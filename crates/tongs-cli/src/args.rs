@@ -16,6 +16,8 @@
 //!            [--allow-all] [--no-memory]
 //! tongs memory [--edit [--user]] [--work DIR] [--state-dir DIR]
 //! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
+//! tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME] [--state-dir DIR]
+//!              [--json] [--save]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
 //!
@@ -46,6 +48,8 @@ pub(crate) enum Verb {
     Memory,
     /// `tongs config`.
     Config,
+    /// `tongs doctor`.
+    Doctor,
 }
 
 /// Where the person who typed the command is: at a terminal, or not. Read once where the process is built (R18), and the
@@ -62,12 +66,13 @@ pub(crate) enum Attached {
 impl Verb {
     /// Every command that takes flags, in the order the texts list them: the one table the parser, `tongs help
     /// COMMAND`, the refusal of an unknown command and the top help read.
-    pub(crate) const ALL: [Self; 5] = [
+    pub(crate) const ALL: [Self; 6] = [
         Self::Run,
         Self::Chat,
         Self::Sessions,
         Self::Memory,
         Self::Config,
+        Self::Doctor,
     ];
 
     /// The command typed as `word`, if there is one.
@@ -83,6 +88,7 @@ impl Verb {
             Self::Sessions => Topic::Sessions,
             Self::Memory => Topic::Memory,
             Self::Config => Topic::Config,
+            Self::Doctor => Topic::Doctor,
         }
     }
 
@@ -94,6 +100,7 @@ impl Verb {
             Self::Sessions => "sessions",
             Self::Memory => "memory",
             Self::Config => "config",
+            Self::Doctor => "doctor",
         }
     }
 
@@ -105,6 +112,7 @@ impl Verb {
             Self::Sessions => &SESSIONS_FLAGS,
             Self::Memory => &MEMORY_FLAGS,
             Self::Config => &CONFIG_FLAGS,
+            Self::Doctor => &DOCTOR_FLAGS,
         }
     }
 }
@@ -493,6 +501,92 @@ pub(crate) const CONFIG_FLAGS: [Flag; 5] = [
     },
 ];
 
+/// The flags of `tongs doctor`: the server's flags are `tongs run`'s, and the two that say what to do with what was found.
+pub(crate) const DOCTOR_FLAGS: [Flag; 8] = [
+    Flag {
+        name: "--endpoint",
+        short: None,
+        value: Some("URL"),
+        about: "the server's address, e.g. http://127.0.0.1:8080; without it, the endpoint of the engine --engine names, else $TONGS_ENDPOINT, else the file's default engine's",
+    },
+    Flag {
+        name: "--engine",
+        short: None,
+        value: Some("NAME"),
+        about: "an entry of `engines` in the config file; without it, the file's `default`; with it, $TONGS_ENDPOINT is not read",
+    },
+    Flag {
+        name: "--config",
+        short: None,
+        value: Some("FILE"),
+        about: "the config file (place below)",
+    },
+    Flag {
+        name: "--model",
+        short: None,
+        value: Some("NAME"),
+        about: "the model to ask about; without it, the one the server serves",
+    },
+    Flag {
+        name: "--key-env",
+        short: None,
+        value: Some("NAME"),
+        about: "the environment variable that holds the bearer key; the key itself is never a flag",
+    },
+    Flag {
+        name: "--state-dir",
+        short: None,
+        value: Some("DIR"),
+        about: "where --save keeps what it measured (default below)",
+    },
+    Flag {
+        name: "--json",
+        short: None,
+        value: None,
+        about: "print one JSON object with the same facts instead of the rows",
+    },
+    Flag {
+        name: "--save",
+        short: None,
+        value: None,
+        about: "keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed; without it nothing is written",
+    },
+];
+
+/// The arguments of `tongs doctor`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DoctorArgs {
+    /// `--endpoint`, when given; the environment or the chosen engine may give it instead.
+    pub(crate) endpoint: Option<String>,
+    /// `--engine`.
+    pub(crate) engine: Option<String>,
+    /// `--config`.
+    pub(crate) config: Option<PathBuf>,
+    /// `--model`.
+    pub(crate) model: Option<String>,
+    /// `--key-env`.
+    pub(crate) key_env: Option<String>,
+    /// `--state-dir`.
+    pub(crate) state_dir: Option<PathBuf>,
+    /// `--json`.
+    pub(crate) json: bool,
+    /// `--save`.
+    pub(crate) save: bool,
+}
+
+impl DoctorArgs {
+    /// What the flags say of the settings.
+    pub(crate) fn flags(&self) -> Flags<'_> {
+        Flags {
+            engine: self.engine.as_deref(),
+            endpoint: self.endpoint.as_deref(),
+            model: self.model.as_deref(),
+            key_env: self.key_env.as_deref(),
+            ..Flags::default()
+        }
+    }
+}
+
 /// The arguments of `tongs config`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfigArgs {
@@ -829,6 +923,8 @@ pub(crate) enum Topic {
     Memory,
     /// `tongs config --help`.
     Config,
+    /// `tongs doctor --help`.
+    Doctor,
 }
 
 /// What the command line asks for.
@@ -850,6 +946,8 @@ pub(crate) enum Command {
     Memory(MemoryArgs),
     /// Show the config file and the settings it gives, or write a starter.
     Config(ConfigArgs),
+    /// Ask the server what it can do, and say what tongs will do about each gap.
+    Doctor(DoctorArgs),
 }
 
 /// Why a command line is not accepted; every variant names the flag or word it is about.
@@ -1020,6 +1118,14 @@ impl fmt::Display for ArgError {
             } => write!(
                 f,
                 "`{}` is not a flag, and `tongs config` takes flags only — `tongs config` shows the settings, and `tongs config --init` writes a starter file",
+                quoted(given)
+            ),
+            Self::UnexpectedArgument {
+                verb: Verb::Doctor,
+                given,
+            } => write!(
+                f,
+                "`{}` is not a flag, and `tongs doctor` takes flags only — `tongs doctor --endpoint URL` asks the server at URL what it can do",
                 quoted(given)
             ),
             Self::NothingToRun => f.write_str(
@@ -1500,6 +1606,21 @@ fn parse_config(args: &[OsString]) -> Result<ConfigArgs, ArgError> {
     })
 }
 
+/// Reads the arguments after `tongs doctor`.
+fn parse_doctor(args: &[OsString]) -> Result<DoctorArgs, ArgError> {
+    let given = parse_flags(Verb::Doctor, args)?;
+    Ok(DoctorArgs {
+        endpoint: given.text("--endpoint")?,
+        engine: given.text("--engine")?,
+        config: given.value("--config").map(PathBuf::from),
+        model: given.text("--model")?,
+        key_env: given.text("--key-env")?,
+        state_dir: given.value("--state-dir").map(PathBuf::from),
+        json: given.has("--json"),
+        save: given.has("--save"),
+    })
+}
+
 /// The refusal of `tongs run` when no flag, variable or engine gave the server's address: the flag's own entry in the
 /// table, so the help and the refusal say the same.
 pub(crate) fn missing_endpoint() -> ArgError {
@@ -1569,6 +1690,10 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
             Ok(Command::Help(Topic::Config))
         }
         "config" => parse_config(rest).map(Command::Config),
+        "doctor" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
+            Ok(Command::Help(Topic::Doctor))
+        }
+        "doctor" => parse_doctor(rest).map(Command::Doctor),
         other => Err(ArgError::UnknownCommand {
             given: other.to_owned(),
         }),

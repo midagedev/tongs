@@ -17,12 +17,13 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use tongs_core::clock::SystemClock;
 use tongs_core::engine::openai::{
-    Bearer, ConnectError, Endpoint, OpenAi, OpenAiConfig, SetupError,
+    Bearer, ConnectError, Endpoint, OpenAi, OpenAiConfig, SetupError, Wait,
 };
 use tongs_core::engine::{Engine, ModelName};
 use tongs_core::facts::{EngineFacts, Tenancy};
-use tongs_core::run::{Harness, SessionSpec};
+use tongs_core::run::{Harness, SessionSpec, TokioTimer};
 use tongs_core::store::Holder;
 use tongs_core::tools::{Kept, Probe, Protected, Sandbox, SandboxChoice, SandboxState};
 use tongs_core::wire::WireProfile;
@@ -39,7 +40,7 @@ use crate::script::{self, Script};
 use crate::situation::Today;
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Listing, Parts};
-use crate::{chat, eventlog, headless, help, memory, sessions};
+use crate::{chat, doctor, eventlog, headless, help, loading, memory, sessions};
 
 /// The version line and the version in the help texts.
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -153,6 +154,7 @@ fn command(
         Command::Help(Topic::Sessions) => help::sessions(VERSION),
         Command::Help(Topic::Memory) => help::memory(VERSION),
         Command::Help(Topic::Config) => help::config(VERSION),
+        Command::Help(Topic::Doctor) => help::doctor(VERSION),
         Command::Run(args) => {
             return run(&args, env, here, process, input, out, err).map(|()| Exit::Ok);
         }
@@ -161,6 +163,7 @@ fn command(
         Command::Sessions(args) => return sessions::list(&args, env, here, process, out),
         Command::Memory(args) => return memory::command(&args, env, here, process, out),
         Command::Config(args) => return config::show(&args, env, here, process.os, out, err),
+        Command::Doctor(args) => return doctor::run(&args, env, process, out),
     };
     out.write_all(text.as_bytes()).map_err(Failure::Output)?;
     Ok(Exit::Ok)
@@ -392,9 +395,25 @@ fn run(
     let (show, lines) = layout(args);
     let mut printer = Printer::new(out, err, show, args.events, lines);
     runtime.block_on(async {
-        let engine = OpenAi::connect(config)
-            .await
-            .map_err(|error| Failure::connect(error, &settings))?;
+        // A server that is loading its model is waited for as long as the transport waits for a silent one, and said once
+        // on stderr (not with `--events`, whose stderr is JSON lines).
+        let limit = loading::Limit::of(&config, None);
+        let address = config.endpoint().to_string();
+        let wait = Wait {
+            clock: &SystemClock,
+            timer: &TokioTimer,
+            limit: limit.wait,
+        };
+        let mut told = args.events;
+        let engine = OpenAi::connect_ready(config, &wait, &mut |_| {
+            if !told {
+                told = true;
+                // R4 reason: a courtesy line; a standard error that is gone has nowhere to take it, and the wait goes on.
+                writeln!(printer.err, "{}", loading::once(&address, limit.wait)).ok();
+            }
+        })
+        .await
+        .map_err(|error| limit.ended(error, |error| Failure::connect(error, &settings)))?;
         let id = engine.id().clone();
         let journal = state.join(SESSIONS);
         // One directory holds the journals, the facts a probe records and the images of a session; the run reads all

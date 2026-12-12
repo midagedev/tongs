@@ -59,6 +59,7 @@ pub mod journal;
 pub mod mcp;
 pub mod memory;
 pub mod outcome;
+pub mod probe;
 pub mod projection;
 pub mod run;
 pub mod sight;

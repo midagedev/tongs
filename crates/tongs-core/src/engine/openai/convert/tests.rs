@@ -215,6 +215,7 @@ fn counts_and_the_refusal_note_arrive_with_the_answer() {
         completion: Some(wire::Tokens::new(12)),
         cache_refused: Some("cache_not_found".to_owned()),
         timed: wire::Timed::default(),
+        report: wire::Report::default(),
     });
     assert_eq!(reported.answer, expected());
     assert_eq!(
@@ -235,6 +236,7 @@ fn counts_and_the_refusal_note_arrive_with_the_answer() {
         completion: None,
         cache_refused: None,
         timed: wire::Timed::default(),
+        report: wire::Report::default(),
     });
     assert_eq!(
         bare.usage,
@@ -298,6 +300,7 @@ fn told_of(prompt: wire::Figures, predicted: wire::Figures) -> Told {
         completion: None,
         cache_refused: None,
         timed: wire::Timed { prompt, predicted },
+        report: wire::Report::default(),
     })
     .told
 }

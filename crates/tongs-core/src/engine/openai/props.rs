@@ -11,6 +11,10 @@
 //! | what the template is | `chat_template` | `chat_template` |
 //! | the context window | `default_generation_settings.n_ctx` | `default_generation_settings.n_ctx` |
 //! | whether it takes images | `modalities.vision` | `modalities.vision` |
+//! | the build | `build_info` | `build_info` |
+//! | the slots | `total_slots` | `total_slots` |
+//! | what the template supports | `chat_template_caps` (`supports_tools`, `supports_parallel_tool_calls`) | `chat_template_caps` (the same, and `supports_preserve_reasoning`, `reasoning_effort_levels`) |
+//! | how thinking is switched off | `thinking_off` | not declared |
 //!
 //! `modalities.vision` is not part of the identity: it says whether this run has an image encoder, which a restart of
 //! the same model may change. It is read as a declaration ([`Props::vision`]) and never fingerprinted.
@@ -47,6 +51,36 @@ pub(crate) struct Props {
     context: Option<Tokens>,
     /// `modalities.vision`, when the server declares it as a boolean.
     vision: Option<bool>,
+    /// What the server declares beyond the identity: the build, the slots, the template's capabilities.
+    declared: Declaration,
+}
+
+/// What a server declares at `/props` besides what makes up its engine id: each part is `None` when the server did not
+/// say it (absent, or of another type), never a guess. `tongs doctor` shows it as the server's own word.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Declaration {
+    /// The serving software's name (`engine.name`).
+    pub software: Option<String>,
+    /// The build (`build_info`), as the server writes it.
+    pub build: Option<String>,
+    /// The name the model is served under (`model_alias`).
+    pub model_alias: Option<String>,
+    /// The context window in tokens (`default_generation_settings.n_ctx`).
+    pub window: Option<Tokens>,
+    /// `modalities.vision`.
+    pub vision: Option<bool>,
+    /// `total_slots`: how many requests the server holds a sequence for at once.
+    pub slots: Option<u64>,
+    /// `chat_template_caps.supports_tools`.
+    pub tools: Option<bool>,
+    /// `chat_template_caps.supports_parallel_tool_calls`.
+    pub parallel_tools: Option<bool>,
+    /// `chat_template_caps.supports_preserve_reasoning`.
+    pub preserve_reasoning: Option<bool>,
+    /// `chat_template_caps.reasoning_effort_levels`, in the order the server lists them.
+    pub reasoning_effort_levels: Option<Vec<String>>,
+    /// `thinking_off`: how the server turns the model's thinking off, as it words it.
+    pub thinking_off: Option<String>,
 }
 
 /// A `/props` body that is not a document this reads.
@@ -94,23 +128,62 @@ impl Props {
         {
             model.push(("model_path", path));
         }
+        // A window that is not a positive whole number is one the server did not declare.
+        let context = top
+            .get("default_generation_settings")
+            .and_then(|settings| settings.get("n_ctx"))
+            .and_then(Value::as_u64)
+            .filter(|window| *window > 0)
+            .map(Tokens::new);
+        let vision = top
+            .get("modalities")
+            .and_then(|modalities| modalities.get("vision"))
+            .and_then(Value::as_bool);
+        let software = text(engine.and_then(|engine| engine.get("name")));
+        let model_alias = text(top.get("model_alias"));
+        let caps = top.get("chat_template_caps");
+        let flag = |name: &str| {
+            caps.and_then(|caps| caps.get(name))
+                .and_then(Value::as_bool)
+        };
+        let declared = Declaration {
+            software: software.clone(),
+            build: text(top.get("build_info")),
+            model_alias: model_alias.clone(),
+            window: context,
+            vision,
+            slots: top
+                .get("total_slots")
+                .and_then(Value::as_u64)
+                .filter(|slots| *slots > 0),
+            tools: flag("supports_tools"),
+            parallel_tools: flag("supports_parallel_tool_calls"),
+            preserve_reasoning: flag("supports_preserve_reasoning"),
+            reasoning_effort_levels: caps
+                .and_then(|caps| caps.get("reasoning_effort_levels"))
+                .and_then(Value::as_array)
+                .and_then(|levels| {
+                    levels
+                        .iter()
+                        .map(|level| level.as_str().map(str::to_owned))
+                        .collect::<Option<Vec<String>>>()
+                }),
+            thinking_off: text(top.get("thinking_off")),
+        };
         Ok(Self {
-            software: text(engine.and_then(|engine| engine.get("name"))),
-            model_alias: text(top.get("model_alias")),
+            software,
+            model_alias,
             model,
             chat_template: text(top.get("chat_template")),
-            // A window that is not a positive whole number is one the server did not declare.
-            context: top
-                .get("default_generation_settings")
-                .and_then(|settings| settings.get("n_ctx"))
-                .and_then(Value::as_u64)
-                .filter(|window| *window > 0)
-                .map(Tokens::new),
-            vision: top
-                .get("modalities")
-                .and_then(|modalities| modalities.get("vision"))
-                .and_then(Value::as_bool),
+            context,
+            vision,
+            declared,
         })
+    }
+
+    /// What the server declares beyond its identity.
+    pub(crate) fn declaration(&self) -> Declaration {
+        self.declared.clone()
     }
 
     /// Whether the server declares that it takes images, and the route it said so at; `None` when it declares none.

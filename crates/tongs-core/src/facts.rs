@@ -396,6 +396,18 @@ impl<T> Fact<T> {
         }
     }
 
+    /// A value a probe measured: `requests` requests under `server_version`, the build the server declared or `unknown`.
+    #[must_use]
+    pub fn probed(value: T, requests: u32, server_version: &str) -> Self {
+        Self {
+            value,
+            source: FactSource::Probed {
+                requests,
+                server_version: server_version.to_owned(),
+            },
+        }
+    }
+
     /// A value no source gave: the default.
     #[must_use]
     pub const fn default_value(value: T) -> Self {
@@ -454,7 +466,13 @@ pub struct EngineFacts {
     pub echo: Fact<Echo>,
     /// Whether tongs is the only client.
     pub tenancy: Fact<Tenancy>,
-    /// The slowest prefill rate recorded for the engine; `None` gives no time to a count of tokens.
+    /// The prefill rate recorded for the engine, which design §6.3 means to be the slowest one seen; `None` gives no
+    /// time to a count of tokens. What the source says it is: `Configured` is the person's word for the slowest, and
+    /// `Probed` is what `tongs doctor --save` read off the server's own timings for one short prompt, which is the
+    /// optimistic end of the engine's rates (a long prompt reads slower per token). A probed rate prices a re-read as an
+    /// estimate, and the first-token limit multiplies the read time by a margin for it
+    /// (`run::turn::PROBED_READ_MARGIN`) so that it never cuts off a long prompt the engine is still reading. A writer
+    /// that sees a slower read replaces it.
     pub prefill: Option<Fact<PrefillRate>>,
 }
 

@@ -31,6 +31,16 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   (`partial_result`), and `--json` carries it as `changed`.
 - `tongs run --script FILE` plays a session from a script, one outcome line per model turn, and `tongs run -p TEXT` runs
   one prompt with no tools, with standard input after the `-p` text.
+- `tongs doctor`: asks a server what it can do before a first session. It reads what `/props` declares (name and build,
+  window, slots, the template's tool and parallel-call support, sight), then sends at most four small streamed requests,
+  one after the other, the whole run bound to one minute: whether the stream carries `usage` and the server counts cached
+  tokens or sends `timings`, how fast it read the prompt, the reuse rule its counts show, and whether a native tool call
+  comes back with arguments that parse. Each check is passed with its numbers, failed with a named reason, not declared
+  or not checked; the closing lines say what tongs will do about each gap. `--json` prints one object. `--save` writes
+  the reuse rule and the prompt rate as the engine's facts, source `probed`, which the reopen card's seconds (an
+  estimate: the rate is one short prompt's) and the first-token limit read. For a probed rate the limit is 30 s plus
+  four times the read of the request at that rate, so an engine that reads a long prompt slower than the probe saw is
+  not cut off. It exits 0 when the engine can run a tool session.
 - `tongs sessions` lists the sessions; `tongs config` shows the settings the flags, the environment and the config file
   came to, `--init` writes a starter file and `--system` prints the system text a new session would send.
 - `tongs` alone on a terminal is `tongs chat`; piped, it is refused by name (`no_command`, exit 64). `tongs help COMMAND`
@@ -87,6 +97,14 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   server's own declaration); for an engine that does not, it is refused by name (`cannot_see`). Other formats and larger
   files are refused by name.
 - `reasoning` in an engine's entry says whether the model's reasoning text goes back to the server.
+- A server that takes the connection and is still loading its model is named, not mistaken for a dead one: `loading`
+  (503 `unavailable_error` "Loading model", which `llama-server` and `bloomery-serve` answer until the model is loaded),
+  `busy` (503 `unavailable_error` with `Retry-After`) and `key_refused` (401 or 403) each have their own words and next
+  step, in `tongs chat`, `tongs run` and `tongs doctor`. `tongs chat` shows one live line, `ADDRESS is loading the
+  model · 48 s`, and opens when the server is ready; `tongs run` says it once on standard error and waits at most as long
+  as the transport waits for a silent server, or `--timeout` seconds when that is shorter (exit 81 when it ends the
+  wait). A busy or key-refusing server is not waited for. The wait is the start's alone, and none of it counts toward a
+  request's first-token time; a 503 that comes back to a request is the retry policy's (five retries with back-off).
 
 ### Sessions
 

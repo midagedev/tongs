@@ -8,7 +8,7 @@
 //! and a lock file holds that name, so a refused lock says whether the holder is this process (design §3.5).
 //!
 //! Both also keep engines' facts ([`FactStore`], design §4.2, M1): one fact file per [`EngineId`], shared by every
-//! session. No command writes one today (`tongs probe`, which would, is not built). `DirStore` keeps them under the
+//! session. Only `tongs doctor --save` writes one today. `DirStore` keeps them under the
 //! root's `facts` directory, which no session id names.
 //!
 //! And both keep the images of a session's entries ([`BlobStore`], the vision design §b): one blob file per image,

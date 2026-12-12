@@ -16,11 +16,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 
+use super::answer::{Completion as Sampled, Delta, Sink as WireSink};
 use super::convert;
 use super::endpoint::{Bearer, Endpoint, SetupError};
-use super::error::{OpenAiError, ServerError};
+use super::error::{OpenAiError, RetryAfter, ServerError, ServerState, refusal_step};
 use super::identity::{IdentityError, identify, identify_unlisted};
-use super::props::Props;
+use super::props::{Declaration, Props};
 use super::stream::{Cancelled, already_read};
 use super::transport::{Timeouts, Transport};
 use super::units::Millis;
@@ -79,6 +80,21 @@ impl OpenAiConfig {
         self.timeouts = timeouts;
         self
     }
+
+    /// The server's base URL.
+    #[must_use]
+    pub const fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
+    /// How long the client waits for a silent server's first byte: the longest a wait for a server that is loading its
+    /// model lasts unless the host bounds it shorter.
+    #[must_use]
+    pub fn first_byte_limit(&self) -> crate::units::Millis {
+        crate::units::Millis::new(
+            u64::try_from(self.timeouts.first_byte.as_millis()).unwrap_or(u64::MAX),
+        )
+    }
 }
 
 /// Why the adapter could not attach to a server. Each `Display` is `<name>: <what> — <next step>` (R3, design §12), and
@@ -102,6 +118,19 @@ pub enum ConnectError {
         status: u16,
         /// The server's error, or the start of its body.
         error: ServerError,
+    },
+    /// The server answered the model list with a refusal that names what it is doing: loading its model, without a free
+    /// slot, or wanting another credential. The words and the next step are the state's own.
+    Named {
+        /// The endpoint, as given.
+        endpoint: String,
+        /// What the server is doing.
+        state: ServerState,
+        /// The status.
+        status: u16,
+        /// The server's error, or the start of its body. Boxed so that a failure holding this one stays small: the state
+        /// is a part of it that the other refusals have no use for.
+        error: Box<ServerError>,
     },
     /// The model list did not come within the first-byte limit.
     TimedOut {
@@ -154,9 +183,21 @@ impl NoList {
     /// answer, or sent nothing in the first-byte limit, would meet the first request the same way.
     fn of(refusal: &ConnectError) -> Option<Self> {
         match refusal {
-            ConnectError::Refused { status, .. } => Some(Self::Refused { status: *status }),
+            // A busy server or a refused key is kept like any refusal of the list.
+            ConnectError::Refused { status, .. }
+            | ConnectError::Named {
+                state: ServerState::Busy { .. } | ServerState::Unauthorized,
+                status,
+                ..
+            } => Some(Self::Refused { status: *status }),
             ConnectError::NotOpenAi { .. } => Some(Self::NotAList),
-            ConnectError::Setup(_)
+            // A server loading its model would meet the first request the same way: that is the wait of the attach, and
+            // the first request is sent when it is over.
+            ConnectError::Named {
+                state: ServerState::Loading,
+                ..
+            }
+            | ConnectError::Setup(_)
             | ConnectError::Unreachable { .. }
             | ConnectError::TimedOut { .. }
             | ConnectError::Identity(_) => None,
@@ -188,15 +229,41 @@ enum Known {
 }
 
 impl ConnectError {
+    /// What the server is doing, when its refusal said so: the state the chat and `tongs run` wait on or name.
+    #[must_use]
+    pub const fn state(&self) -> Option<ServerState> {
+        match self {
+            Self::Named { state, .. } => Some(*state),
+            Self::Setup(_)
+            | Self::Unreachable { .. }
+            | Self::Refused { .. }
+            | Self::TimedOut { .. }
+            | Self::NotOpenAi { .. }
+            | Self::Identity(_) => None,
+        }
+    }
+
     /// A failure of the model list request at `endpoint`. Every variant of the wire error is named, as in `convert::error`.
     fn of_models(endpoint: &Endpoint, failure: OpenAiError) -> Self {
         let endpoint = endpoint.to_string();
         match failure {
             OpenAiError::Connect { url: _, detail } => Self::Unreachable { endpoint, detail },
-            OpenAiError::Http { status, error, .. } => Self::Refused {
-                endpoint,
+            OpenAiError::Http {
                 status,
                 error,
+                retry_after,
+            } => match ServerState::of_refusal(status, &error, retry_after) {
+                Some(state) => Self::Named {
+                    endpoint,
+                    state,
+                    status,
+                    error: Box::new(error),
+                },
+                None => Self::Refused {
+                    endpoint,
+                    status,
+                    error,
+                },
             },
             OpenAiError::FirstTokenTimeout { waited } => Self::TimedOut { endpoint, waited },
             OpenAiError::Malformed { what, .. } => Self::NotOpenAi { endpoint, what },
@@ -212,17 +279,14 @@ impl ConnectError {
     }
 }
 
-/// What a person does about a refusal of the model list request with this status.
+/// What a person does about a refusal of the model list request with this status that names no state: the one table's
+/// row, except a 404, which here means the address is wrong.
 fn refused_step(status: u16) -> &'static str {
     match status {
-        401 | 403 => {
-            "the server wants a credential: put the key in an environment variable and name it (tongs run --key-env NAME)"
-        }
         404 => {
             "give a server's address alone (tongs asks it for /v1/models and /v1/chat/completions), or a hosted API's base as its documentation gives it, ending in its version (https://host/api/v4); a server that has no model list needs the model named (tongs run --model NAME)"
         }
-        500..=599 => "the server failed; ask again, or look at its log",
-        _ => "the server will not take this request as it is",
+        _ => refusal_step(status, None),
     }
 }
 
@@ -244,6 +308,12 @@ impl fmt::Display for ConnectError {
                 "http_{status}: {endpoint} refused the request for its model list: {error} — {}",
                 refused_step(*status)
             ),
+            Self::Named {
+                endpoint,
+                state,
+                status,
+                error,
+            } => state_line(f, endpoint, *state, *status, error),
             Self::TimedOut { endpoint, waited } => write!(
                 f,
                 "first_byte_timeout: {endpoint} sent nothing in {waited} — check that the server is up and has finished loading its model, then run again"
@@ -253,6 +323,48 @@ impl fmt::Display for ConnectError {
                 "not_openai: {endpoint} did not answer the request for its model list with one: {what} — check that the URL is an OpenAI-compatible server's; a server whose model list cannot be read needs the model named (tongs run --model NAME)"
             ),
             Self::Identity(error) => error.fmt(f),
+        }
+    }
+}
+
+/// A named state's line: its name, what it is, the server's own words, and what to do.
+fn state_line(
+    f: &mut fmt::Formatter<'_>,
+    endpoint: &str,
+    state: ServerState,
+    status: u16,
+    error: &ServerError,
+) -> fmt::Result {
+    write!(f, "{}: ", state.name())?;
+    match state {
+        ServerState::Loading => write!(
+            f,
+            "{endpoint} is loading its model ({error}) — {}",
+            state.next_step()
+        ),
+        ServerState::Busy { retry_after } => write!(
+            f,
+            "{endpoint} is busy ({error}; it asks to wait {}) — {}",
+            Asked(retry_after),
+            state.next_step()
+        ),
+        ServerState::Unauthorized => write!(
+            f,
+            "{endpoint} refused the key with {status} ({error}) — {}",
+            state.next_step()
+        ),
+    }
+}
+
+/// A `Retry-After` as a person reads it: whole seconds, rounded up, the unit it is written in; a date is not turned into
+/// a wait here, since that needs the clock (R18), so it is said as the date the server named.
+struct Asked(RetryAfter);
+
+impl fmt::Display for Asked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            RetryAfter::Delay(delay) => write!(f, "{} s", delay.get().div_ceil(1_000)),
+            RetryAfter::At(_) => f.write_str("until the date it named"),
         }
     }
 }
@@ -273,6 +385,8 @@ pub struct OpenAi {
     vision: Option<Declared>,
     /// Why the model list was not read, when the model was named and used as named without it.
     unlisted: Option<NoList>,
+    /// What the server declared at `/props` when it attached; `None` for a server with no such document.
+    declared: Option<Declaration>,
 }
 
 impl OpenAi {
@@ -322,12 +436,14 @@ impl OpenAi {
         };
         let context = props.as_ref().and_then(Props::context);
         let vision = props.as_ref().and_then(Props::vision);
+        let declared = props.as_ref().map(Props::declaration);
         Ok(Self {
             id,
             transport,
             context,
             vision,
             unlisted,
+            declared,
         })
     }
 
@@ -344,6 +460,33 @@ impl OpenAi {
     #[must_use]
     pub const fn context_window(&self) -> Option<Tokens> {
         self.context
+    }
+
+    /// What the server declared at `/props` when this attached, or `None` for a server that does not answer it as a
+    /// document. A part it did not say is `None` inside, never a guess.
+    #[must_use]
+    pub const fn declared(&self) -> Option<&Declaration> {
+        self.declared.as_ref()
+    }
+
+    /// One request outside any session, and what the server reported of it: the answer, the counts as they came and the
+    /// prompt's reuse. `tongs doctor` asks a server small questions this way; nothing is journaled and no session sees it.
+    ///
+    /// # Errors
+    ///
+    /// The [`OpenAiError`] the request or its stream raised, as [`Engine::complete`] would convert it.
+    ///
+    /// # Cancel safety
+    ///
+    /// Cancel safe: dropped at an await, the connection closes and nothing is kept.
+    pub async fn sample(&self, request: &ChatRequest) -> Result<Sampled, OpenAiError> {
+        /// The deltas are not wanted: only the finished answer and its counts.
+        struct Unheard;
+        impl WireSink for Unheard {
+            fn delta(&mut self, _delta: Delta<'_>) {}
+        }
+        let mut stream = self.transport.chat(Bytes::from(request.body())).await?;
+        stream.read(&mut Unheard).await
     }
 
     /// What the server declares at `/props`, or `None` for a server that does not answer it as a document.
@@ -378,6 +521,7 @@ impl OpenAi {
             context: self.context,
             vision: self.vision,
             unlisted: self.unlisted,
+            declared: self.declared.clone(),
         }
     }
 }
@@ -412,7 +556,7 @@ impl Engine for OpenAi {
                 // A token that fires after `[DONE]`, while the stream waits for the body's closing bytes, finds the
                 // answer whole: it is the answer, not a partial one.
                 None => match stream.cancelled() {
-                    Some(Cancelled::Whole(done)) => Ok(convert::completion(done)),
+                    Some(Cancelled::Whole(done)) => Ok(convert::completion(*done)),
                     Some(Cancelled::Partial(answer)) => Err(EngineError::Cancelled {
                         partial: Box::new(convert::answer(answer)),
                     }),

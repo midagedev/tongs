@@ -42,11 +42,12 @@ use std::time::Duration;
 use tokio::select;
 use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep_until};
-use tongs_core::engine::openai::{OpenAi, OpenAiConfig};
+use tongs_core::clock::SystemClock;
+use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
 use tongs_core::events::{Event, EventStream, Wait};
-use tongs_core::run::{Harness, Limits, RunEnd, RunError, Session, Stop, UserInput};
+use tongs_core::run::{Harness, Limits, RunEnd, RunError, Session, Stop, TokioTimer, UserInput};
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
@@ -67,6 +68,7 @@ use crate::chat::{
 use crate::config::{self, Resolved};
 use crate::exit::Exit;
 use crate::failure::Failure;
+use crate::loading;
 use crate::mcp::{InSession, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
@@ -280,10 +282,32 @@ async fn sail(
         }
         Ok(exit)
     };
-    let engine = match signals.or_exit(OpenAi::connect(config)).await {
-        Ok(connected) => {
-            connected.map_err(|error| Failure::connect(error, &afloat.basis.settings))?
-        }
+    // A server that is loading its model is waited for, as long as `--timeout` leaves (else as long as the transport waits
+    // for a silent server), and said once on stderr, where the progress rows go; `--json` and `--quiet` keep stderr for
+    // refusals.
+    let limit = loading::Limit::of(&config, afloat.bounds.timeout);
+    let server = config.endpoint().to_string();
+    let wait = LoadingWait {
+        clock: &SystemClock,
+        timer: &TokioTimer,
+        limit: limit.wait,
+    };
+    let mut told = output != Output::Human;
+    let connected = signals
+        .or_exit(OpenAi::connect_ready(config, &wait, &mut |_| {
+            if !told {
+                told = true;
+                // R4 reason: a courtesy line; a standard error that is gone has nowhere to take it, and the wait goes on.
+                writeln!(err, "{}", loading::once(&server, limit.wait)).ok();
+            }
+        }))
+        .await;
+    let engine = match connected {
+        Ok(connected) => connected.map_err(|error| {
+            limit.ended(error, |error| {
+                Failure::connect(error, &afloat.basis.settings)
+            })
+        })?,
         Err(exit) => return nothing(exit, out),
     };
     let servers = match mcp.start_quietly(&mut signals).await? {

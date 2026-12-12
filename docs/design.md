@@ -4,7 +4,7 @@ Status: the design the code was written from (2026-12-09, before any code, revis
 and not a manual: `README.md` says what the program does, and `docs/features.md` and `docs/ideas.md` say what is built
 and what is planned. Where this file and the program differ, the program is right. A section about something that is
 not built says so under its heading: §5 (the cache policy), §10 (jobs), §11.3 (ACP), the tasks of §15.3, the VM tests
-of §15.4, §17 (the kill check), and the parts of §11.2 and §16 that name `tongs probe`, `tongs acp` and jobs. Decisions
+of §15.4, §17 (the kill check), and the parts of §11.2 and §16 that name `tongs acp` and jobs, and the sweep of extensions of `tongs doctor` (§11.2). Decisions
 **D1–D14** are in §19, the choices once left open in §20.
 
 **Marks.** [m: source] measured, with the file that records it; [d] derived here from marked inputs; [r: source]
@@ -403,7 +403,7 @@ bytes, files) and `chat_template` (`crates/serve/src/api.rs:2909-2932`, `:3037-3
 `chat_template` [u]. A fact is `Fact<T> { value, source }`, `source` one of `Declared(route)`, `Probed { requests,
 server_version }`, `Configured`, `Default`. The facts built are configured ones (`HarnessConfig::facts`, the CLI's
 `--reuse` and `--exclusive`). The store can keep a fact file per EngineId, shared by every session, and a session reads
-it; no command writes one, because `tongs probe`, which would, is not built (`docs/ideas.md`). A session journals a
+it; `tongs doctor --save` writes the reuse rule and the prompt rate it measured (source `Probed`), and no other command writes one. A session journals a
 `fact` copy of each fact it uses, and a fact probed under another server version is to be probed again. The fact files
 are `<root>/facts/<SHA-256 of the id>.json`, each written under a temporary name of its own (the writer's pid and token,
 and a counter the file system settles with `create_new`, so two overlapping writes of one engine never share one),
@@ -497,7 +497,7 @@ whole run [u].
 **The verdict.** With no counts it is `NotReported`; with no `reuse` fact or no qualifying request (step 2),
 `NoFloor`. Otherwise cached ≥ floor is `Met`. Below it: `Displaced` when the engine named a cause (`cache_refused`,
 `crates/serve/src/genloop.rs:254-257`); else `Unknown` under `Tenancy::Shared`; else `Missed`, which the host shows
-with both numbers and (designed, not built: it needs `tongs probe`) a `fact` entry marks suspect until the next probe;
+with both numbers and (designed, not built: it needs a probe that runs again by itself; `tongs doctor --save` measures on request) a `fact` entry marks suspect until the next probe;
 tongs never retries it away. M0's live
 runs have no `reuse` fact, so every line is `no_floor`: tongs predicts nothing it cannot back.
 
@@ -640,7 +640,7 @@ each row from the fields named; the baseline classifier knows every row but the 
 | `Http` 429, 502, 503, 504 or 529 before any stream; `Connect` after an earlier request of the run was answered | status, `Retry-After` | up to 5 retries after 1, 2, 4, 8 and 16 s, each moved up to ±20 % by the run's jitter seat, or after `Retry-After` (seconds or a date; waited as written, not spread) when it is at most 60 s; one over 60 s is not waited and the run ends naming how long the server asked [design values, 2026-12-12]; each wait a `retry` event; the retried request is byte for byte the first and no attempt is journaled; retries exhausted: `rate_limited` (429, 529) or `engine_unavailable` (the rest), exit 75, the server's message quoted; the `--timeout` counts the waits and a signal or Esc ends one at once | M2a |
 | `Connect` with no earlier request of the run answered | — | the run fails at once (`connect`, exit 69): a server that was never there is not waited for | M2a |
 | `StreamCut`; `StreamError` (not the last row) | `error.type`, `code`, `message` as sent | a `partial` entry; the run fails naming them; the host may `resume_run` (an exact repeat, a prefix hit) | M0 |
-| `FirstTokenTimeout` | — | the limit is 30 s + the predicted re-read ÷ the slowest prefill rate recorded for the EngineId [design values]; any fixed limit under 78 s fails a cold 32k prompt on an M5 (77.7 s [r]); with no rate recorded the run sets no limit and the transport's ceiling (600 s to the first body byte [design value]) stands, the wait shown and cancellable | M2a |
+| `FirstTokenTimeout` | — | the limit is 30 s + the predicted re-read ÷ the slowest prefill rate recorded for the EngineId [design values], the re-read times 4 for a rate that `tongs doctor --save` measured on one short prompt [u]; any fixed limit under 78 s fails a cold 32k prompt on an M5 (77.7 s [r]); with no rate recorded the run sets no limit and the transport's ceiling (600 s to the first body byte [design value]) stands, the wait shown and cancellable | M2a |
 | context full: `Http` 400, `type` `exceed_context_size_error` (`docs/serving.md:1507`) | `type` | predicted and compacted first; refused anyway, one more compaction, then `ContextFull` | M2b (M0: `ContextFull`) |
 | a named cache refused | `type` | §5.2 | M3 |
 | the model's call cannot be parsed: a 500 or an in-stream error, `type` `server_error`, message starting `tool-call markup:` (`crates/serve/src/api.rs:6049-6056`, streamed `:6371-6374`) | `type` and the message's first words: bloomery gives it no code of its own (ask 8) | a `refused` entry; one retry with `tool_choice: "required"` when every tool is constrainable (§7.2), else with one context note; a second failure ends the run `Unreadable` | M2a |
@@ -985,7 +985,7 @@ no global state, reads no environment variable and takes every path from the hos
 |---|---|---|
 | `tongs run --endpoint URL [--model M] [--reuse SPEC] [--exclusive] (--script FILE \| -p TEXT)` | one session; one line a model turn, no tools | yes (M0) |
 | `tongs run --endpoint URL [--mode ask\|edits\|plan\|all] [--max-turns N] [--timeout S] [--json \| --quiet] [-c] PROMPT` | one task with the chat's tools and nobody to ask; the session is the chat's | yes (M1) |
-| `tongs probe --endpoint URL [--model M] [--reuse]` | the EngineId and each fact with its source; `--reuse` sends a base, its exact repeat and extensions that diverge at set depths, counted with `render_probe` where served | no (M1) |
+| `tongs doctor [--endpoint URL \| --engine NAME] [--model M] [--key-env NAME] [--json] [--save]` | what the server declares at `/props`, then at most four small streamed requests (usage, cached counts or timings, the prompt rate, the reuse rule from a base, its exact repeat and one extension, and a native tool call), and the lines of what tongs will do about each gap; `--save` writes the reuse rule and the prompt rate as `Probed` facts. Not built: the design's sweep of extensions that diverge at set depths, counted with `render_probe` where served (`docs/ideas.md`) | yes (M1; the live run on both endpoints is opt-in) |
 | `tongs chat [--session ID]`; `tongs sessions [list]` | a chat with slash commands (built: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/quit`, in `docs/commands.md`; named here and not built: `/branch`, `/switch`); journals read without their lock | yes (M1) |
 | `tongs sessions show ID`, `tongs sessions tree ID` | one session's entries, its tree | no |
 | `tongs memory [--edit [--user]] [--work DIR]` | the notes files earlier sessions saved, their paths and lines; `--edit` opens one in `$VISUAL` or `$EDITOR` (§7.7) | yes |
@@ -1282,15 +1282,15 @@ guest), copies the journals out and resets the guest. A red in the lane is a red
 | M | delivers | acceptance |
 |---|---|---|
 | M0 | the wire function and profile; the linear journal (append, sync, repair, lock); the `OpenAi` adapter; floors and verdicts from configured facts; cancellation by token and by drop; `resume_run`; the prefix test with goldens; `tongs run` | `cargo test --workspace`, holding `-p tongs-cli --test prefix` and `--test m0`, and `-p tongs-core --test overhead`; `TONGS_LIVE=1 TONGS_ENDPOINT=<bloomery> cargo test -p tongs-cli --test live -- --ignored m0`, and the same on `llama-server`: one line a model turn, `no_floor` without a fact |
-| M1 | tree, heads, branch and switch, `view_session`; the fact store; `tongs probe --reuse`; `tongs chat`; `tongs sessions` | `cargo test --workspace`; `tongs probe --reuse` on both endpoints, then the live m0 test with the probed facts: every line `met` or `unknown` |
+| M1 | tree, heads, branch and switch, `view_session`; the fact store; `tongs doctor --save`; `tongs chat`; `tongs sessions` | `cargo test --workspace`; `tongs doctor --save` on both endpoints, then the live m0 test with the probed facts: every line `met` or `unknown` |
 | M1b | `tongs-tui`: the inline chat, the reuse meter, the fork rule, the tree overlay with prices, the resume card | `cargo test -p tongs-tui` (snapshots, replay); the recorded hand check |
 | M2a | the loop with tools, `shell` tested on fixed commands; approval; the work folder; retries and the unreadable-call retry | `cargo test --workspace`; the tasks command with `T4` on both endpoints |
 | M2b | compaction; `tongs acp`; the VM lane's model-chosen tests | `cargo test --workspace` (with `--test acp`: a client runs a prompt with a permission round); `T12` on both endpoints; `tools/vm/remote.sh test -- --test vm -- --ignored` green |
 | M3 | the `Bloomery` adapter (pins, budget, spill, restore, files, sweep); jobs with scores; the kill check | the tasks command with `T1 T2 T3 T5 T13 T14` on bloomery; `cargo test -p tongs-cli --test kill -- --ignored` (§17) |
 | M4 | the desktop app links tongs-core; its web, desktop and app tools are host tools | in the app's repository, its tasks test with `T6 T7 T8 T10 T11` (the same scripts through its host tools) |
 
-Built: M0, M1 without `tongs probe`, M1b, M2a and the compaction of M2b, and an MCP client that no milestone named. Not
-built: `tongs probe`, `tongs acp`, the VM lane's model-chosen tests, M3 and M4. An acceptance cell that names `--test
+Built: M0, M1, M1b, M2a and the compaction of M2b, and an MCP client that no milestone named. Not
+built: `tongs acp`, the VM lane's model-chosen tests, M3 and M4. An acceptance cell that names `--test
 acp`, `--test vm`, `--test tasks` or `--test kill` names a test that does not exist.
 
 ## 17. Kill condition

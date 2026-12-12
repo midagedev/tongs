@@ -359,9 +359,9 @@ fn no_arguments_and_an_unknown_command_say_what_to_type() {
     );
     assert!(
         unknown.to_string().contains(
-            "the commands are `run`, `chat`, `sessions`, `memory` and `config`; type `tongs --help`, or `tongs help COMMAND` for one"
+            "the commands are `run`, `chat`, `sessions`, `memory`, `config` and `doctor`; type `tongs --help`, or `tongs help COMMAND` for one"
         ),
-        "the refusal lists the commands the table has (2026-12-11: it named two of the four): {unknown}"
+        "the refusal lists the commands the table has (2026-12-11: it named two of the four; 2026-12-12: `doctor` is the sixth, after `memory`): {unknown}"
     );
     assert_eq!(
         parse(&words("--endpoint http://h"), Attached::Elsewhere)
@@ -1686,6 +1686,7 @@ fn the_advice_of_the_cli_s_refusals_names_only_commands_that_exist() {
         crate::help::chat("0"),
         crate::help::sessions("0"),
         crate::help::config("0"),
+        crate::help::doctor("0"),
     ]);
     let mut named = 0_usize;
     for text in &texts {

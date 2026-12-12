@@ -14,12 +14,14 @@ work, with the price of every move on screen.
 
 Open decision: snapshots through git (a shadow ref per node) or a store of tongs's own.
 
-## 2. `tongs probe`: learn any server's cache rule
+## 2. Learn a hosted API's cache rule
 
-Hosted APIs report cached tokens too, but without their rule every verdict is `no_floor`. A few probe requests would
-measure the shortest prefix a server reuses, its step and how long it keeps it, and store that as the engine's reuse
-fact. Then a local server and a hosted API both get `met`/`missed` and a quoted price, and on a hosted API the price
-is money: what this turn saved, and how long until the cache goes cold.
+`tongs doctor --save` measures one rule today: `live-append`, from a base request, its exact repeat and one extension,
+on a server that reports cached tokens. Hosted APIs report cached tokens too, but their rule is another shape, and
+without it every verdict is `no_floor`. More probe requests, diverging at set depths and waiting between, would measure
+the shortest prefix a server reuses, its step and how long it keeps it, and store that as the engine's reuse fact. Then a
+local server and a hosted API both get `met`/`missed` and a quoted price, and on a hosted API the price is money: what
+this turn saved, and how long until the cache goes cold.
 
 ## 3. Racing branches
 

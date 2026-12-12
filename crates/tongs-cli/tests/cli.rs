@@ -1858,3 +1858,34 @@ mod memory {
         Ok(())
     }
 }
+
+#[tokio::test]
+async fn a_script_run_says_once_that_the_server_is_loading_and_with_events_says_nothing() -> Res<()>
+{
+    let server = FakeServer::builder(tongs_fake::Profile::Slot)
+        .loading(1)
+        .replies([Reply::text("one")])
+        .start()
+        .await?;
+    let ran = run_script(&server.url(), "user hi\n", &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        ran.stderr.matches("is loading the model").count(),
+        1,
+        "said once on stderr: {}",
+        ran.stderr
+    );
+    let server = FakeServer::builder(tongs_fake::Profile::Slot)
+        .loading(1)
+        .replies([Reply::text("one")])
+        .start()
+        .await?;
+    let ran = run_script(&server.url(), "user hi\n", &["--events"]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert!(
+        !ran.stderr.contains("loading"),
+        "with --events stderr holds JSON lines and nothing else: {}",
+        ran.stderr
+    );
+    Ok(())
+}

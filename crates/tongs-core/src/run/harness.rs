@@ -742,7 +742,7 @@ impl Harness {
         Ok(())
     }
 
-    /// Replaces `engine`'s stored facts with `facts` (what a probe measured: no command probes yet). Sessions opened
+    /// Replaces `engine`'s stored facts with `facts` (what a probe measured: `tongs doctor --save` is the command that does). Sessions opened
     /// after read them; one open now keeps the facts it read.
     ///
     /// # Errors

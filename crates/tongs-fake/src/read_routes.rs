@@ -4,7 +4,7 @@
 use bytes::Bytes;
 use serde_json::{Value, json};
 
-use crate::config::{ModelsRoute, PropsRoute};
+use crate::config::{Declares, ModelsRoute, PropsRoute};
 use crate::dialect::{Dialect, Health, N_CTX};
 use crate::wire::CREATED;
 
@@ -33,6 +33,7 @@ pub(crate) fn health_json(dialect: Dialect) -> Option<Bytes> {
 pub(crate) fn props_json(
     dialect: Dialect,
     route: PropsRoute,
+    declares: &Declares,
     model: &str,
     window: Option<u64>,
 ) -> Option<Bytes> {
@@ -73,6 +74,9 @@ pub(crate) fn props_json(
             );
         }
     }
+    if let Some(document) = body.as_object_mut() {
+        declare(document, declares);
+    }
     Some(Bytes::from(body.to_string()))
 }
 
@@ -87,6 +91,35 @@ pub(crate) fn models_body(
         ModelsRoute::Listed => Some(models_json(dialect, models)),
         ModelsRoute::Absent => None,
         ModelsRoute::Unreadable => Some(Bytes::from_static(b"[]")),
+    }
+}
+
+/// Adds the keys a test declared, each where the captured documents hold it.
+fn declare(document: &mut serde_json::Map<String, Value>, declares: &Declares) {
+    if let Some(window) = declares.window {
+        document.insert(
+            "default_generation_settings".to_owned(),
+            json!({"n_ctx": window}),
+        );
+    }
+    if let Some(build) = &declares.build {
+        document.insert("build_info".to_owned(), json!(build));
+    }
+    if let Some(slots) = declares.slots {
+        document.insert("total_slots".to_owned(), json!(slots));
+    }
+    if let Some(caps) = declares.caps {
+        document.insert(
+            "chat_template_caps".to_owned(),
+            json!({
+                "supports_tools": caps.tools,
+                "supports_tool_calls": caps.tools,
+                "supports_parallel_tool_calls": caps.parallel,
+            }),
+        );
+    }
+    if let Some(thinking_off) = &declares.thinking_off {
+        document.insert("thinking_off".to_owned(), json!(thinking_off));
     }
 }
 

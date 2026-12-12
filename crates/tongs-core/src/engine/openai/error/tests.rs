@@ -320,3 +320,92 @@ fn a_failure_after_the_stream_began_has_the_class_design_6_3_gives_it() {
         assert_eq!(error.retryable(), class, "{name}");
     }
 }
+
+#[test]
+fn the_state_table_reads_status_type_message_and_retry_after_and_nothing_else() {
+    let error = |kind: Option<&str>, message: &str| ServerError {
+        kind: kind.map(str::to_owned),
+        code: None,
+        message: message.to_owned(),
+    };
+    let wait = Some(RetryAfter::Delay(Millis::new(2_000)));
+    let dated = Some(RetryAfter::At(UnixMillis::new(1_800_000_000_000)));
+    let table = [
+        (
+            503,
+            error(Some("unavailable_error"), "Loading model"),
+            None,
+            Some(ServerState::Loading),
+        ),
+        (
+            503,
+            error(Some("unavailable_error"), "Loading model"),
+            wait,
+            Some(ServerState::Loading),
+        ),
+        (
+            503,
+            error(Some("unavailable_error"), "queue full"),
+            wait,
+            Some(ServerState::Busy {
+                retry_after: RetryAfter::Delay(Millis::new(2_000)),
+            }),
+        ),
+        (
+            503,
+            error(Some("unavailable_error"), "queue full"),
+            dated,
+            Some(ServerState::Busy {
+                retry_after: RetryAfter::At(UnixMillis::new(1_800_000_000_000)),
+            }),
+        ),
+        (
+            503,
+            error(Some("unavailable_error"), "queue full"),
+            None,
+            None,
+        ),
+        (503, error(Some("unavailable"), "Loading model"), None, None),
+        (503, error(None, "Loading model"), None, None),
+        (
+            500,
+            error(Some("unavailable_error"), "Loading model"),
+            None,
+            None,
+        ),
+        (401, error(None, ""), None, Some(ServerState::Unauthorized)),
+        (
+            403,
+            error(Some("permission_error"), "no"),
+            None,
+            Some(ServerState::Unauthorized),
+        ),
+        (429, error(Some("rate_limit_error"), "slow"), wait, None),
+        (404, error(None, "no route"), None, None),
+    ];
+    for (status, error, retry_after, expected) in table {
+        assert_eq!(
+            ServerState::of_refusal(status, &error, retry_after),
+            expected,
+            "{status} {error:?} retry-after {retry_after:?}"
+        );
+    }
+}
+
+#[test]
+fn a_refusal_in_the_middle_of_a_session_says_the_states_words_too() {
+    let loading = OpenAiError::Http {
+        status: 503,
+        error: ServerError {
+            kind: Some("unavailable_error".to_owned()),
+            code: Some("503".to_owned()),
+            message: "Loading model".to_owned(),
+        },
+        retry_after: None,
+    };
+    let text = loading.to_string();
+    assert!(
+        text.starts_with("http_503: ") && text.contains("answers when its model is loaded"),
+        "{text}"
+    );
+}

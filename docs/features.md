@@ -6,7 +6,7 @@ behaviour, and a few cells could not be verified from the pages read. This table
 `yes` in the commit that builds it.
 
 Size: S is a day or less, M a few days, L a project. A `-` in the "of seven" column is a feature the first survey did not
-list: its row was added when it was built (the system text, the notes, the last turn and the retries, 2026-12-12), and no count is
+list: its row was added when it was built (the system text, the notes, the last turn and the retries, the engine check and the connection states, 2026-12-12), and no count is
 written for it.
 
 | feature | what it is | of seven | tongs | size |
@@ -61,6 +61,8 @@ written for it.
 | Context meter | share of the window used | 4 | yes (the status line shows the last request's prompt as the engine counted it, and with the engine's window known (`context` in the config file, else what the server declares at `/props`) the window and the share: `44k/131k ctx (33%)`) | - |
 | LSP or lint feedback | diagnostics or test output back to the agent | 4 | no | L |
 | Prompt-cache care | keep the cache warm or use it | 4 | partial | M |
+| Engine check | ask the server what it can do (tool calls, usage, cached counts, speed, the reuse rule, window, slots) before the first session, and say what the harness does about each gap | - | yes (`tongs doctor`: what `/props` declares, then at most four small streamed requests, one after the other and the whole run bound to one minute; each check is passed with its numbers, failed with a named reason, not declared or not checked; `--json`; `--save` writes the reuse rule and the prompt rate as probed facts, which the reopen card's seconds (an estimate) and the first-token limit read, the limit at four times the read of the request for a probed rate; exit 0 when the engine can run a tool session) | - |
+| Connection states | a server that is loading, busy or refusing the key is told apart from a dead one, with its next step | - | yes (`loading`, `busy` and `key_refused`, decided from the status, the error object and `Retry-After` of the two servers' own answers; `tongs chat` shows `ADDRESS is loading the model · 48 s` and opens by itself, `tongs run` says it once on stderr and waits at most the transport's ten minutes or `--timeout`; `/model NAME` names the state and does not wait; the wait is the start's alone, and a 503 that comes back to a request is the retry policy's) | - |
 | Embed, RPC or SDK | drive the agent from another program | 4 | partial | L |
 | Custom provider endpoint | any OpenAI-style server | 3 | yes | - |
 | Documented exit codes | named process exit codes | 3 | yes | - |
@@ -80,4 +82,4 @@ written for it.
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
 
-68 rows: 32 yes, 11 partial, 0 in progress, 25 no.
+70 rows: 34 yes, 11 partial, 0 in progress, 25 no.

@@ -127,6 +127,42 @@ pub enum ModelsRoute {
     Unreadable,
 }
 
+/// What a `/props` document declares beyond the server's identity and its sight, in the keys of the captured documents
+/// (`tests/shapes/*/03-props.body`, which are captures). A part left `None` is a key the document does not have.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Declares {
+    /// `default_generation_settings.n_ctx`: the window in tokens.
+    pub window: Option<u64>,
+    /// `build_info`.
+    pub build: Option<String>,
+    /// `total_slots`, instead of the profile's 1.
+    pub slots: Option<u64>,
+    /// `chat_template_caps`: the template's capabilities; `None` leaves the key out.
+    pub caps: Option<Caps>,
+    /// `thinking_off`.
+    pub thinking_off: Option<String>,
+}
+
+/// What `chat_template_caps` says of tool calls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Caps {
+    /// `supports_tools` (and `supports_tool_calls`).
+    pub tools: bool,
+    /// `supports_parallel_tool_calls`.
+    pub parallel: bool,
+}
+
+/// What a server answers every route with before it answers anything else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Gate {
+    /// 503 `unavailable_error` "Loading model" for the first `requests` requests of any route, then ready.
+    Loading { requests: usize },
+    /// 503 `unavailable_error` with `Retry-After` of `retry_after` seconds, on every request.
+    Busy { retry_after: u64 },
+    /// 401 on every request that does not carry `Authorization: Bearer <key>`.
+    Key(String),
+}
+
 /// How an answer sent back renders for the server (design §4.3, the `echo` fact).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Echo {
@@ -169,6 +205,12 @@ pub(crate) struct Config {
     pub(crate) props_window: Option<u64>,
     /// The time its `timings` claim.
     pub(crate) spoken: Spoken,
+    /// What the `/props` document declares beyond the sight.
+    pub(crate) declares: Declares,
+    /// What every route is answered with first, when the server is not ready, is busy or wants a key.
+    pub(crate) gate: Option<Gate>,
+    /// The prompt rate `timings` reports, in tokens a second, for the dialects that carry rates; `None` reports 0.
+    pub(crate) prompt_rate: Option<u64>,
 }
 
 /// The model id `GET /v1/models` lists, and the name an answer carries when its request names none.
@@ -218,6 +260,9 @@ impl Config {
             props: PropsRoute::Absent,
             props_window: None,
             spoken: Spoken::Nothing,
+            declares: Declares::default(),
+            gate: None,
+            prompt_rate: None,
         }
     }
 }

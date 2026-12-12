@@ -19,6 +19,14 @@ const UNREADABLE_CALL_TYPE: &str = "server_error";
 /// The first words of the message of that error: the only thing that tells it from any other `server_error`.
 const UNREADABLE_CALL_PREFIX: &str = "tool-call markup:";
 
+/// The `type` of the 503 a server sends for a request it cannot take now (llama-server's and bloomery-serve's, which
+/// answers it from its early listener, before the model is served: `crates/serve/src/listener.rs` of the bloomery repository).
+const UNAVAILABLE_TYPE: &str = "unavailable_error";
+
+/// The `message` of that 503 while the server is loading its model: llama-server's own wording, which bloomery-serve
+/// repeats. Compared whole and as written, never as a substring.
+const LOADING_MESSAGE: &str = "Loading model";
+
 /// Characters of an unparsable body kept as the message of an error that has none of its own.
 // PIN(2026-12-09): design value; long enough to show an HTML error page's title and first line, short enough for a line.
 const SNIPPET_CHARS: usize = 200;
@@ -186,6 +194,82 @@ pub enum RetryAfter {
     At(UnixMillis),
 }
 
+/// What a server that refused a request is doing, decided from the refusal's status, its error object and its
+/// `Retry-After` alone, in this one table (R26). Only the shapes the two servers this repository was checked against
+/// answer are read: llama-server and bloomery-serve answer 503 `unavailable_error` "Loading model" until the model is
+/// loaded (llama-server's from `tools/server/server-http.cpp` at the commit `tests/shapes` names, which answers every route
+/// but its frontend's so; `tests/shapes` holds no loading answer);
+/// bloomery-serve answers 503 `unavailable_error` with `Retry-After` when it cannot take the request now (its connection
+/// limit, a cache action that has to wait for a running request); a refused credential is 401 or 403.
+/// Anything else is no state, and the caller's generic named failure (`http_<status>`) stands.
+///
+/// The table only names. What is done about a state has one owner for each place it is met: a refusal of the model list,
+/// when the attach asks for it, is [`super::OpenAi::connect_ready`]'s wait (loading) or the attach's own failure (busy, key);
+/// a refusal of a request is the run's retry policy (`run::retry`), which sends a 503 again after its back-off and never
+/// waits for a loading server a second way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServerState {
+    /// 503 `unavailable_error` whose message is exactly "Loading model": the server took the connection and is loading
+    /// its model.
+    Loading,
+    /// 503 `unavailable_error` with another message and a `Retry-After`: the server is up and cannot take the request
+    /// now.
+    Busy {
+        /// The `Retry-After` the server named, in the form it wrote it.
+        retry_after: RetryAfter,
+    },
+    /// 401 or 403: the server wants a credential, or another.
+    Unauthorized,
+}
+
+impl ServerState {
+    /// The state a refusal with this `status`, `error` object and `Retry-After` says, or `None` when it names none.
+    #[must_use]
+    pub fn of_refusal(
+        status: u16,
+        error: &ServerError,
+        retry_after: Option<RetryAfter>,
+    ) -> Option<Self> {
+        match status {
+            401 | 403 => Some(Self::Unauthorized),
+            503 if error.kind.as_deref() == Some(UNAVAILABLE_TYPE) => {
+                if error.message == LOADING_MESSAGE {
+                    Some(Self::Loading)
+                } else {
+                    retry_after.map(|retry_after| Self::Busy { retry_after })
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// The state's name, as a line and a JSON object write it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Loading => "loading",
+            Self::Busy { .. } => "busy",
+            Self::Unauthorized => "key_refused",
+        }
+    }
+
+    /// What a person does about this state, in words that follow its name.
+    #[must_use]
+    pub const fn next_step(self) -> &'static str {
+        match self {
+            Self::Loading => {
+                "the server answers when its model is loaded; ask again then, or look at its log for how far it is"
+            }
+            Self::Busy { .. } => {
+                "the server cannot take a request now; ask again after the wait it names, or when a running request has finished"
+            }
+            Self::Unauthorized => {
+                "the server wants a credential, or another: put the key in an environment variable and name it (--key-env NAME)"
+            }
+        }
+    }
+}
+
 /// What design §6.3 does with a failure: the class a caller's retry loop reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Retry {
@@ -293,10 +377,17 @@ impl fmt::Display for OpenAiError {
                 f,
                 "connect: no response from {url} ({detail}) — check that the server is running and the endpoint is right"
             ),
-            Self::Http { status, error, .. } => write!(
+            Self::Http {
+                status,
+                error,
+                retry_after,
+            } => write!(
                 f,
                 "http_{status}: the server refused the request: {error} — {}",
-                http_next_step(*status)
+                refusal_step(
+                    *status,
+                    ServerState::of_refusal(*status, error, *retry_after)
+                )
             ),
             Self::StreamError { error, .. } => write!(
                 f,
@@ -320,10 +411,18 @@ impl fmt::Display for OpenAiError {
 
 impl std::error::Error for OpenAiError {}
 
-/// What a person does about a refusal with this status.
+/// What a person does about a refusal: the one table of next steps (R26), read by the chat's errors and the connect's.
+/// A state the refusal names says its own; any other is the status's.
+pub(super) fn refusal_step(status: u16, state: Option<ServerState>) -> &'static str {
+    match (state, status) {
+        (Some(state), _) => state.next_step(),
+        _ => http_next_step(status),
+    }
+}
+
+/// What a person does about a refusal with this status that names no state.
 fn http_next_step(status: u16) -> &'static str {
     match status {
-        401 | 403 => "check the credential the endpoint needs",
         404 => "check the endpoint's address and path",
         429 | 529 => {
             "the server is rate limiting; wait before asking again (this layer does not retry it; the run does)"

@@ -1,0 +1,578 @@
+//! The questions `tongs doctor` asks a server, and what each answer comes to.
+//!
+//! Stage 0 asks nothing: what the server declares is read once when the adapter attaches ([`OpenAi::declared`]). Stage 1
+//! sends at most four small streamed requests, one after the other, to settle what a declaration cannot:
+//!
+//! 1. a plain question, long enough that the server reads well over [`RATE_FLOOR`] tokens of it: whether `usage` comes
+//!    back with `include_usage`, whether the server counts cached tokens or sends `timings`, and how fast it read the prompt;
+//! 2. the same request again: how much of the prompt the server reports it did not read again;
+//! 3. the first request, its answer and one follow-up: whether that reuse holds when a session extends its prompt, which
+//!    with the second request settles a `live-append` rule (the one rule three counts can show);
+//! 4. one tool offered and a weather question: whether a native call comes back with arguments that parse, and, when the
+//!    server declares parallel calls, whether two come back in one turn.
+//!
+//! Every result is a [`Check`]: it passed with evidence, it failed for a named reason, the server declares nothing and no
+//! request settles it, or it was not tried because an earlier step failed. The whole run has a bound ([`BOUND`]); each
+//! request has its own first-byte limit. The bound is counted from the mark the host passes, taken before it attached to the
+//! server. Time comes from the host's seats (R18).
+
+mod cases;
+mod judge;
+
+use std::fmt;
+use std::time::Duration;
+
+use crate::clock::Clock;
+use crate::engine::Engine;
+use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused};
+use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel};
+use crate::run::Timer;
+use crate::units::{Millis, Tokens, UnixMillis};
+use crate::wire::{ChatRequest, WireError};
+
+use cases::Cases;
+
+#[cfg(test)]
+mod tests;
+
+/// The fewest prompt tokens a server must have read again for its prompt rate to count as one.
+// PIN(2026-12-12): design value [u], not measured here: below this a server's first tokens are taken to be mostly
+// start-up (scheduling, the first kernel launches), so a rate from them is not the rate it reads a long prompt at.
+pub const RATE_FLOOR: Tokens = Tokens::new(100);
+
+/// How long the whole run may take, from its first request.
+// PIN(2026-12-12): design value [u], not measured here: four small questions are taken to need seconds on a server that is
+// up, so a run past one minute is a server that is stuck, and the person should read that, not wait.
+pub const BOUND: Millis = Millis::new(60_000);
+
+/// How long one request may go without a byte before it is given up.
+// PIN(2026-12-12): design value [u], not measured here: the prompts are a few hundred tokens, which a server that is up
+// reads in well under this; the bound above caps the sum.
+const FIRST_BYTE: Duration = Duration::from_secs(20);
+
+/// How many requests a run sends at most.
+pub const MOST_REQUESTS: u32 = 4;
+
+/// What a prompt's counts were: the whole prompt and the part the server did not read again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PromptCounts {
+    /// The whole prompt.
+    pub prompt: Tokens,
+    /// The part served from the server's cache.
+    pub cached: Tokens,
+}
+
+/// One result of a run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Check<E> {
+    /// It held, with what showed it.
+    Passed(E),
+    /// It was tried and did not hold, for a named reason.
+    Failed(Failure),
+    /// The server declares nothing of it, and what it sent settles nothing: not a failure.
+    NotDeclared,
+    /// It was not tried.
+    NotChecked(Skipped),
+}
+
+/// Why a check was not tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skipped {
+    /// The plain request, the first, failed, so nothing was asked after it.
+    PlainRequestFailed,
+    /// The server reports no counts of the prompt, so a repeat and an extension would show nothing.
+    CountsNotReported,
+    /// The run's bound was spent.
+    Bound,
+}
+
+impl Skipped {
+    /// The reason's name, as a JSON object writes it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::PlainRequestFailed => "plain_request_failed",
+            Self::CountsNotReported => "counts_not_reported",
+            Self::Bound => "bound",
+        }
+    }
+}
+
+/// The reason as a person reads it after `not checked:`.
+impl fmt::Display for Skipped {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PlainRequestFailed => f.write_str("the first request failed"),
+            Self::CountsNotReported => {
+                f.write_str("the server reports no counts, so a repeat would show nothing")
+            }
+            Self::Bound => write!(f, "the {} bound was spent", BOUND.words()),
+        }
+    }
+}
+
+/// Why a check failed. Each names what was wrong; none is a default standing in for a result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The request itself failed: refused, cut, not the protocol, or no byte in time.
+    Request(OpenAiError),
+    /// The probe's own request could not be made.
+    NotBuilt(String),
+    /// The stream carried no `usage`, though the request asked for it.
+    NoUsage,
+    /// The `usage` lacked its prompt count or its completion count.
+    UsageIncomplete,
+    /// `timings` came without a prompt rate, or with one under 1 token a second.
+    NoRate,
+    /// The server read fewer prompt tokens than [`RATE_FLOOR`], so its rate is not one.
+    TooFewTokens {
+        /// How many it read.
+        computed: Tokens,
+    },
+    /// The answer to the tool question was text and no call.
+    NoCall,
+    /// The answer to the tool question was text that names the tool: the call came back as words, not as a call.
+    CallAsText,
+    /// A call came back, but not of the tool offered or with arguments that parse.
+    BadCall {
+        /// The name it gave.
+        name: String,
+        /// The start of its arguments, as received.
+        arguments: String,
+    },
+    /// The exact repeat reused nothing.
+    NoReuse {
+        /// The prompt it re-read.
+        prompt: Tokens,
+    },
+    /// A count of cached tokens above the prompt's.
+    CachedAbovePrompt,
+    /// The counts show reuse, and none of the rules a three-request run can show fits them.
+    NoRule {
+        /// The exact repeat's counts.
+        repeat: PromptCounts,
+        /// The extension's counts.
+        extended: PromptCounts,
+    },
+}
+
+impl Failure {
+    /// The request's own failure, when that is what this is: the server refused, was cut, or did not answer in time.
+    #[must_use]
+    pub const fn request(&self) -> Option<&OpenAiError> {
+        match self {
+            Self::Request(error) => Some(error),
+            Self::NotBuilt(_)
+            | Self::NoUsage
+            | Self::UsageIncomplete
+            | Self::NoRate
+            | Self::TooFewTokens { .. }
+            | Self::NoCall
+            | Self::CallAsText
+            | Self::BadCall { .. }
+            | Self::NoReuse { .. }
+            | Self::CachedAbovePrompt
+            | Self::NoRule { .. } => None,
+        }
+    }
+
+    /// The failure's name, as a line and a JSON object write it.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Request(_) => "request_failed",
+            Self::NotBuilt(_) => "request_not_built",
+            Self::NoUsage => "no_usage",
+            Self::UsageIncomplete => "usage_incomplete",
+            Self::NoRate => "no_prompt_rate",
+            Self::TooFewTokens { .. } => "too_few_tokens",
+            Self::NoCall => "no_tool_call",
+            Self::CallAsText => "call_as_text",
+            Self::BadCall { .. } => "bad_tool_call",
+            Self::NoReuse { .. } => "no_reuse",
+            Self::CachedAbovePrompt => "cached_above_prompt",
+            Self::NoRule { .. } => "no_rule_fits",
+        }
+    }
+}
+
+/// `<name>: <what>` and, where the next step is the person's, what it is (R3).
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Request(error) => error.fmt(f),
+            Self::NotBuilt(error) => write!(f, "{}: {error}", self.name()),
+            Self::NoUsage => write!(
+                f,
+                "{}: the stream carried no usage though the request asked for it",
+                self.name()
+            ),
+            Self::UsageIncomplete => write!(
+                f,
+                "{}: the usage lacked its prompt or its completion count",
+                self.name()
+            ),
+            Self::NoRate => write!(
+                f,
+                "{}: timings came without a prompt rate of 1 token a second or more",
+                self.name()
+            ),
+            Self::TooFewTokens { computed } => write!(
+                f,
+                "{}: the server read {computed} of the prompt, under the {RATE_FLOOR} a rate needs",
+                self.name()
+            ),
+            Self::NoCall => write!(
+                f,
+                "{}: the model answered the tool question in text and called nothing",
+                self.name()
+            ),
+            Self::CallAsText => write!(
+                f,
+                "{}: the call came back as text, not as a tool call",
+                self.name()
+            ),
+            Self::BadCall { name, arguments } => write!(
+                f,
+                "{}: a call of {name} with arguments {arguments:?} is not the tool offered with a city",
+                self.name()
+            ),
+            Self::NoReuse { prompt } => write!(
+                f,
+                "{}: the exact repeat re-read all {prompt} of its prompt",
+                self.name()
+            ),
+            Self::CachedAbovePrompt => write!(
+                f,
+                "{}: the server counted more cached tokens than prompt tokens",
+                self.name()
+            ),
+            Self::NoRule { repeat, extended } => write!(
+                f,
+                "{}: the repeat reused {} of {} and the extension {} of {}, which no rule of tongs' fits",
+                self.name(),
+                repeat.cached.get(),
+                repeat.prompt,
+                extended.cached.get(),
+                extended.prompt
+            ),
+        }
+    }
+}
+
+/// Where a count of cached tokens was read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CountSource {
+    /// `usage.prompt_tokens_details.cached_tokens`.
+    Usage,
+    /// `timings.cache_n` with `timings.prompt_n`.
+    Timings,
+}
+
+/// What a `usage` object held.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsageSeen {
+    /// `usage.prompt_tokens` of the first request.
+    pub prompt: Tokens,
+    /// `usage.completion_tokens` of the first request.
+    pub completion: Tokens,
+}
+
+/// A server that counts the prompt tokens it did not read again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CachedSeen {
+    /// The counts of the request they were read from: the exact repeat when it was sent, else the first.
+    pub counts: PromptCounts,
+    /// Where they came from.
+    pub from: CountSource,
+}
+
+/// The prompt rate a server reported for a prompt it read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpeedSeen {
+    /// Tokens a second, as the server reported it, rounded down.
+    pub rate: Tokens,
+    /// The prompt tokens the server read for it: at least [`RATE_FLOOR`].
+    pub computed: Tokens,
+}
+
+/// The reuse rule the counts show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReuseSeen {
+    /// The rule.
+    pub model: ReuseModel,
+    /// The first request's counts.
+    pub first: PromptCounts,
+    /// The exact repeat's counts.
+    pub repeat: PromptCounts,
+    /// The extension's counts.
+    pub extended: PromptCounts,
+}
+
+/// How a server answered a request for two calls in one turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parallel {
+    /// Two or more calls came in the one turn.
+    Seen {
+        /// How many.
+        calls: u32,
+    },
+    /// Two were asked for and one came.
+    OneCall,
+    /// The server declares no parallel calls (or nothing of them), so one was asked for.
+    NotAsked,
+}
+
+/// A native tool call, as it came back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ToolsSeen {
+    /// How many calls the answer held.
+    pub calls: u32,
+    /// What came of the ask for two.
+    pub parallel: Parallel,
+}
+
+/// Everything one run found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Findings {
+    /// How many requests were sent.
+    pub requests: u32,
+    /// Whether the stream carries `usage`.
+    pub usage: Check<UsageSeen>,
+    /// Whether the server counts what it served from its cache.
+    pub cached: Check<CachedSeen>,
+    /// How fast it read the first prompt, by its own `timings`.
+    pub speed: Check<SpeedSeen>,
+    /// The reuse rule its counts show.
+    pub reuse: Check<ReuseSeen>,
+    /// Whether it returns a native tool call.
+    pub tools: Check<ToolsSeen>,
+}
+
+impl Findings {
+    /// Every check not tried, for `skip`.
+    fn skipped(skip: Skipped) -> Self {
+        Self {
+            requests: 0,
+            usage: Check::NotChecked(skip),
+            cached: Check::NotChecked(skip),
+            speed: Check::NotChecked(skip),
+            reuse: Check::NotChecked(skip),
+            tools: Check::NotChecked(skip),
+        }
+    }
+
+    /// The facts this run measured, as a fact file keeps them: the reuse rule the counts showed and the prompt rate of a
+    /// prompt of at least [`RATE_FLOOR`] tokens. A check that did not pass gives none, and the rest of an engine's facts
+    /// are not this run's to say. `server_version` is what the server declared as its build, else `unknown`.
+    #[must_use]
+    pub fn facts(&self, server_version: &str) -> Measured {
+        let reuse = match &self.reuse {
+            Check::Passed(seen) => Some(Fact::probed(seen.model, 3, server_version)),
+            Check::Failed(_) | Check::NotDeclared | Check::NotChecked(_) => None,
+        };
+        let prefill = match &self.speed {
+            Check::Passed(seen) => {
+                PrefillRate::per_second(seen.rate).map(|rate| Fact::probed(rate, 1, server_version))
+            }
+            Check::Failed(_) | Check::NotDeclared | Check::NotChecked(_) => None,
+        };
+        Measured { reuse, prefill }
+    }
+}
+
+/// The facts a run measured: each only when its check passed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Measured {
+    /// The reuse rule, source `Probed` with its three requests.
+    pub reuse: Option<Fact<ReuseModel>>,
+    /// The prompt rate, source `Probed` with its one request.
+    pub prefill: Option<Fact<PrefillRate>>,
+}
+
+impl Measured {
+    /// Whether the run measured no fact to keep.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.reuse.is_none() && self.prefill.is_none()
+    }
+
+    /// `stored`, an engine's facts as its store keeps them, with each fact this run measured written over its own: a fact
+    /// the run did not measure stays as it was.
+    #[must_use]
+    pub fn over(self, stored: EngineFacts) -> EngineFacts {
+        EngineFacts {
+            reuse: self.reuse.or(stored.reuse),
+            prefill: self.prefill.or(stored.prefill),
+            ..stored
+        }
+    }
+}
+
+/// Where a run reads the time and waits.
+#[derive(Clone, Copy)]
+pub struct Seats<'a> {
+    /// The clock the bound is read on, and the mark of the first request.
+    pub clock: &'a dyn Clock,
+    /// The timer the bound races.
+    pub timer: &'a dyn Timer,
+}
+
+impl fmt::Debug for Seats<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Seats").finish_non_exhaustive()
+    }
+}
+
+/// What one request came to.
+enum Asked {
+    Answer(Box<Sampled>),
+    Failed(Failure),
+    /// The run's bound was spent before or during it.
+    Bound,
+}
+
+/// The requests of one run: their count and the bound they share.
+struct Ask<'a> {
+    engine: &'a OpenAi,
+    seats: &'a Seats<'a>,
+    started: UnixMillis,
+    sent: u32,
+}
+
+impl Ask<'_> {
+    /// Sends `request` within what is left of the bound: the answer, its failure, or the bound.
+    async fn sample(&mut self, request: Result<ChatRequest, WireError>) -> Asked {
+        let request = match request {
+            Ok(request) => request,
+            Err(error) => return Asked::Failed(Failure::NotBuilt(error.to_string())),
+        };
+        let spent = self
+            .seats
+            .clock
+            .now()
+            .get()
+            .saturating_sub(self.started.get());
+        let Some(left) = BOUND
+            .checked_sub(Millis::new(spent))
+            .filter(|left| left.get() > 0)
+        else {
+            return Asked::Bound;
+        };
+        let limit = FIRST_BYTE.min(Duration::from_millis(left.get()));
+        let engine = self.engine.with_first_byte(limit);
+        self.sent += 1;
+        // Biased: a request that is ready wins over a timer that is too (a fixed timer in a test fires at once).
+        tokio::select! {
+            biased;
+            done = engine.sample(&request) => match done {
+                Ok(done) => Asked::Answer(Box::new(done)),
+                Err(error) => Asked::Failed(Failure::Request(error)),
+            },
+            () = self.seats.timer.sleep(left) => Asked::Bound,
+        }
+    }
+}
+
+/// Asks the server its questions. Stage 0 is what `engine` declared when it attached; this is stage 1. The run's [`BOUND`]
+/// is counted from `started`, the mark the host took before it began to attach, so a server that held the connect for a
+/// while leaves the questions the rest of the minute, not a new one.
+///
+/// # Cancel safety
+///
+/// Cancel safe: dropped at an await, the request in flight is cancelled and nothing is kept.
+pub async fn run(engine: &OpenAi, seats: &Seats<'_>, started: UnixMillis) -> Findings {
+    let cases = Cases::new(engine.id().served_model.clone(), started.get());
+    let mut ask = Ask {
+        engine,
+        seats,
+        started,
+        sent: 0,
+    };
+    let mut found = Findings::skipped(Skipped::Bound);
+    let stopped = text(&mut ask, &cases, &mut found).await;
+    if stopped.is_none() {
+        let parallel = engine
+            .declared()
+            .and_then(|declared| declared.parallel_tools);
+        tools(&mut ask, &cases, parallel == Some(true), &mut found).await;
+    }
+    found.requests = ask.sent;
+    found
+}
+
+/// The first three requests: what the plain question, its repeat and its extension show. `Some` when nothing after them
+/// may be asked, with why.
+async fn text(ask: &mut Ask<'_>, cases: &Cases, found: &mut Findings) -> Option<Skipped> {
+    let first = match ask.sample(Ok(cases.base())).await {
+        Asked::Answer(done) => done,
+        Asked::Failed(failure) => {
+            *found = Findings::skipped(Skipped::PlainRequestFailed);
+            found.usage = Check::Failed(failure);
+            return Some(Skipped::PlainRequestFailed);
+        }
+        Asked::Bound => return Some(Skipped::Bound),
+    };
+    found.usage = judge::usage(&first.report);
+    found.speed = judge::speed(&first.report);
+    found.cached = judge::cached(&first);
+    found.reuse = Check::NotChecked(Skipped::CountsNotReported);
+    let first_counts = counts_of(&first)?;
+    let repeat = match ask.sample(Ok(cases.base())).await {
+        Asked::Answer(done) => done,
+        Asked::Failed(failure) => {
+            found.reuse = Check::Failed(failure);
+            return None;
+        }
+        Asked::Bound => {
+            found.reuse = Check::NotChecked(Skipped::Bound);
+            return Some(Skipped::Bound);
+        }
+    };
+    // The repeat is where reuse shows, so it is the one whose counts the row reports.
+    found.cached = judge::cached(&repeat);
+    let extension = cases.extension(&first.answer.text);
+    let extended = match ask.sample(Ok(extension.clone())).await {
+        Asked::Answer(done) => done,
+        Asked::Failed(failure) => {
+            found.reuse = Check::Failed(failure);
+            return None;
+        }
+        Asked::Bound => {
+            found.reuse = Check::NotChecked(Skipped::Bound);
+            return Some(Skipped::Bound);
+        }
+    };
+    let (Some(repeat_counts), Some(extended_counts)) = (counts_of(&repeat), counts_of(&extended))
+    else {
+        return None;
+    };
+    found.reuse = judge::reuse(
+        &cases.base(),
+        &extension,
+        first_counts,
+        repeat_counts,
+        extended_counts,
+    );
+    None
+}
+
+/// The tool question, and what its answer shows.
+async fn tools(ask: &mut Ask<'_>, cases: &Cases, two: bool, found: &mut Findings) {
+    found.tools = match ask.sample(cases.tool(two)).await {
+        Asked::Answer(done) => judge::tools(&done.answer, two),
+        Asked::Failed(failure) => Check::Failed(failure),
+        Asked::Bound => Check::NotChecked(Skipped::Bound),
+    };
+}
+
+/// The prompt counts a request reported, from usage or from timings, in the core's unit.
+fn counts_of(done: &Sampled) -> Option<PromptCounts> {
+    match done.reused {
+        Reused::Reported { prompt, cached } => Some(PromptCounts {
+            prompt: Tokens::new(prompt.get()),
+            cached: Tokens::new(cached.get()),
+        }),
+        Reused::NotReported => None,
+    }
+}

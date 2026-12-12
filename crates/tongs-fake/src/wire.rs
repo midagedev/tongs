@@ -38,6 +38,8 @@ pub(crate) struct Meta {
     pub(crate) dialect: Dialect,
     /// The times its `timings` claim.
     pub(crate) spoken: Spoken,
+    /// The prompt rate to report in `timings`, in tokens a second, where the dialect carries rates.
+    pub(crate) prompt_rate: Option<u64>,
 }
 
 /// A count as a `f64`, for the rate it makes with a time.
@@ -108,6 +110,13 @@ impl Meta {
                 )
             };
             let (prompt_time, prompt_per_token, prompt_rate) = said(prompt_n, prompt_ms);
+            // A prompt rate a test set stands for the times it did not script.
+            let (prompt_time, prompt_per_token, prompt_rate) = match self.prompt_rate {
+                Some(rate) if rates && matches!(self.spoken, Spoken::Nothing) => {
+                    prompt_times(prompt_n, rate)
+                }
+                Some(_) | None => (prompt_time, prompt_per_token, prompt_rate),
+            };
             let (predicted_time, predicted_per_token, predicted_rate) =
                 said(self.completion, predicted_ms);
             Timings {
@@ -129,6 +138,17 @@ impl Meta {
             }
         })
     }
+}
+
+/// The prompt's time in ms, per token in ms and per second, for `read` tokens at `rate` tokens a second.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "token counts and rates in a test are far below 2^52"
+)]
+fn prompt_times(read: Tokens, rate: u64) -> (f64, Option<f64>, Option<f64>) {
+    let rate = rate as f64;
+    let read = read.get() as f64;
+    (read * 1_000.0 / rate, Some(1_000.0 / rate), Some(rate))
 }
 
 #[derive(Serialize, Clone, Copy)]

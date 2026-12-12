@@ -47,14 +47,17 @@ use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tokio::task::JoinError;
-use tongs_core::engine::openai::OpenAi;
+use tongs_core::clock::SystemClock;
+use tongs_core::engine::openai::{OpenAi, Wait};
 use tongs_core::engine::{Engine, EngineId};
 use tongs_core::entry::EngineEntry;
 use tongs_core::facts::EngineFacts;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::memory::Notebook;
-use tongs_core::run::{Harness, HarnessConfig, Session, SessionError, SessionSpec, Toolset};
+use tongs_core::run::{
+    Harness, HarnessConfig, Session, SessionError, SessionSpec, TokioTimer, Toolset,
+};
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
@@ -83,6 +86,7 @@ use crate::args::{ChatArgs, McpUse, Opening, Placing};
 use crate::config::{self, McpServer, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
+use crate::loading;
 use crate::mcp::{self, Off, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::printed::Shell;
@@ -818,15 +822,30 @@ async fn sail(mcp: &Mcp, afloat: Afloat<'_>, out: &mut dyn Write) -> Result<Ran,
     let cols = afloat.look.cols;
     let mut signals = Signals::new().map_err(|error| Failure::Chat(ChatError::Signals(error)))?;
     // The connect can wait as long as the engine's first-byte bound (a server that took the connection and is loading
-    // its model answers nothing), so a signal that comes meanwhile ends the chat with its exit: it is not swallowed by
-    // the listener, and not left queued to cancel the servers' start.
-    let engine = match signals
-        .or_exit(OpenAi::connect(afloat.engaged.basis.config.clone()))
-        .await
-    {
+    // its model answers nothing, or says 503 "Loading model" until it is ready, which `connect_ready` waits out with one
+    // live line), so a signal that comes meanwhile ends the chat with its exit: it is not swallowed by the listener, and
+    // not left queued to cancel the servers' start. The terminal is not taken yet, so the way out is Ctrl-C, not Esc.
+    let config = afloat.engaged.basis.config.clone();
+    let wait = Wait {
+        clock: &SystemClock,
+        timer: &TokioTimer,
+        limit: config.first_byte_limit(),
+    };
+    let mut line = loading::Line::new(&mut *out, config.endpoint().to_string(), cols);
+    let connected = signals
+        .or_exit(OpenAi::connect_ready(config, &wait, &mut |loading| {
+            line.notice(loading);
+        }))
+        .await;
+    let line_erased = line.finish();
+    let engine = match connected {
         Ok(connected) => {
-            connected.map_err(|error| Failure::connect(error, &afloat.engaged.basis.settings))?
+            let engine = connected
+                .map_err(|error| Failure::connect(error, &afloat.engaged.basis.settings))?;
+            line_erased.map_err(Failure::Output)?;
+            engine
         }
+        // A signal's exit outranks the failure to erase the line it ended.
         Err(exit) => return Ok(Ran::Signalled(exit)),
     };
     let Up { started, erased } = started(mcp, cols, &mut signals, out).await?;

@@ -6,7 +6,9 @@ use std::fmt::Write as _;
 
 use crate::app::input::STDIN_LIMIT;
 use crate::app::project;
-use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS};
+use crate::args::{
+    CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS,
+};
 use crate::chat::KEYS;
 use crate::config::{ENGINE, LINES, MCP_SERVER, MOTION_WORDS, PERMISSIONS, Shape, TOP};
 use crate::eventlog::EVENTS;
@@ -252,6 +254,10 @@ pub(crate) fn top(version: &str) -> String {
         (
             "tongs run PROMPT [flags]",
             "run one prompt with the chat's tools and nobody to ask (tongs run --help)",
+        ),
+        (
+            "tongs doctor [--endpoint URL] [--save]",
+            "ask a server what it can do, and see what tongs will do about each gap (tongs doctor --help)",
         ),
         (
             "tongs",
@@ -530,6 +536,38 @@ pub(crate) fn config(version: &str) -> String {
         .collect();
     columns(&mut out, "  ", &rows);
     out.push('\n');
+    config_file(&mut out);
+    exit_codes(&mut out);
+    out
+}
+
+/// `tongs doctor --help`.
+pub(crate) fn doctor(version: &str) -> String {
+    let mut out = format!(
+        "tongs {version} doctor: ask a server what it can do, in at most four small requests, and say what tongs will do about each gap\n\n"
+    );
+    out.push_str("usage: tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME]\n");
+    out.push_str("                    [--state-dir DIR] [--json] [--save]\n\n");
+    out.push_str("flags (a value is the next argument or follows `=`):\n");
+    flag_rows(&mut out, &DOCTOR_FLAGS);
+    out.push('\n');
+    paragraph(
+        &mut out,
+        "what it asks: first nothing: the model list and what the server declares at /props (its name and build, its window, its slots, whether its template takes tools and parallel calls, whether it takes images); a key the server does not declare is `not declared`, never guessed. Then four small streamed requests, one after the other, each with a limit of its own and the whole run bound to one minute: a plain question (does the stream carry usage, does the server count cached tokens or send timings, how fast did it read the prompt); the same question again, and once more with its answer and a follow-up (how much of the prompt the server reports it did not read again, which gives the reuse rule); and one question with one tool offered (does a native call come back with arguments that parse; when the server declares parallel calls, two are asked for in that same request).",
+    );
+    paragraph(
+        &mut out,
+        "output: a header line (the software and build, the model asked for, the slots, the window), what the server declares, one row a check marked ✓ (passed, with its numbers), ✗ (failed, with its named reason) or – (not declared, or not checked and why), then the heading \"tongs will:\" and one line for what tongs does about each fact or gap, then a last line that says what was saved or how to save. At most 80 columns. --json prints one object with the same facts: connected, model, declared, requests, checks (each with its status passed, failed, not_declared or not_checked), can_run_tools, will and kept. A server that is loading its model, is busy or refuses the key is not asked further: the refusal names which (loading, busy, key_refused) and what to do, and with --json the object says connected: false.",
+    );
+    paragraph(
+        &mut out,
+        "--save: without it nothing is written. With it, the reuse rule the counts showed (only live-append can be read from three counts; any other shape is shown with its numbers and no rule is made up) and the prompt rate of a prompt of at least 100 tokens are written as this engine's facts in the state directory, with the source probed, over the facts already stored there (a fact the run did not measure stays). Sessions on the engine read them as they read a `--reuse` fact: the reopen card's seconds, the tree's prices and the first-token limit come from the rate. A flag or an engine entry that says a fact wins over the stored one. The usage, the cached counts and the tool check are shown and not stored: no part of tongs reads them as facts.",
+    );
+    paragraph(
+        &mut out,
+        "exit: 0 when the engine can run a tool session (a native call came back). Otherwise the exit of what stopped it: 75 (try_again) for a server that is loading, busy or cut, or when the run's bound was spent; 77 (no_permission) for a refused key; 69 (unavailable) for a server that is not there, that refuses the request with tools in it, or whose model writes a call as text or never calls; 76 (protocol) for bytes that are not an OpenAI chat stream; 73 (cant_create) for a fact file that cannot be read or written; 78 (config) and 64 (usage) as for every command.",
+    );
+    out.push_str("state directory: as for tongs run (tongs run --help); `tongs doctor --save` writes the engine's facts beside the journals.\n\n");
     config_file(&mut out);
     exit_codes(&mut out);
     out

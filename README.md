@@ -33,6 +33,68 @@ $ tongs chat --endpoint http://127.0.0.1:8080
 ███████████████████░  95% warm · 2.1k reused · 105 re-read · last of 5 requests
 ```
 
+## Check your engine
+
+Before a first session, ask the server what it can do. `tongs doctor` reads what the server declares, sends at most four
+small questions, one after the other, and says, for each thing it found or could not find, what tongs will do about it:
+
+```
+$ tongs doctor --endpoint http://127.0.0.1:8080
+server build b13129-79fb30779 · model tongs-fake · 1 slot · window 16384
+declares tools yes · parallel calls yes · images yes
+
+✓ usage   prompt 256 · completion 16 tokens
+✓ cached  252 of 256 prompt tokens counted cached, in usage
+✓ speed   909 tokens a second, reading 256 tokens of prompt
+✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
+✓ tools   a native call with arguments that parse · 2 calls in one turn
+
+tongs will:
+  - offer its tools and run the calls the model makes
+  - show what each request kept and re-read, from the server's usage, and judge
+    it against a floor where a reuse rule gives one
+  - with --save, limit the wait for a first token at 30 s plus 4 times the
+    prompt's size read at 909 tokens a second (a long prompt reads slower than
+    this short one), and give a reopened session's re-read its seconds as an
+    estimate
+  - with --save, price a session and its tree by live-append:4, and judge each
+    request against that rule's floor
+  - use the window of 16384 the server declares for the context meter and
+    compaction, unless `context` in the engine's entry names another
+
+nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
+  rate 909 tokens a second as this engine's facts
+```
+
+The transcript was run against `tongs-fake`, the stand-in server the tests use, so its numbers are the stand-in's and
+yours will differ. A row is `✓` (it held, with the numbers it held on), `✗` (it was tried and failed, with the reason's
+name) or `–` (the server declares nothing of it, or it was not tried and why). Nothing is guessed: a key the server does
+not declare is `not declared`.
+
+- **What it asks.** First nothing: the model list and the server's `/props` (its name and build, its window, its slots,
+  whether its template takes tools and parallel calls). Then four streamed requests, never at once, the whole run bound to
+  one minute: a plain question (does the stream carry `usage`, does the server count cached tokens or send `timings`,
+  how fast did it read the prompt), the same question again and once more with its answer and a follow-up (how much of
+  the prompt it reports it did not read again, which gives the reuse rule), and one question with one tool offered (does
+  a native call come back with arguments that parse; two are asked for when `/props` declares parallel calls).
+- **The exit.** 0 when the engine can run a tool session. Otherwise the named exit of what stopped it: 69 when the server
+  is not there or the model never calls a tool (a model that writes the call out as text is named `call_as_text`), 75 for
+  a server that is loading, busy or cut, 77 for a key it refuses.
+- **`--json`** prints one object with the same facts. **`--save`** writes the reuse rule and the prompt rate it measured
+  as this engine's facts, source `probed`, so that the reopen card's seconds and the first-token limit come from them;
+  without it nothing is written, and the last line says how to save. The rate is that of one short prompt, and a long
+  prompt reads slower per token, so the card's seconds are an estimate (`~`), and the first-token limit is 30 s plus four
+  times the read of the request at that rate: an engine that reads a long prompt three times slower than the probe saw
+  is not cut off while it is still reading.
+
+A server that is still loading its model, is busy or refuses the key is named, with the next step, by `tongs doctor`, by
+`tongs run` and by `tongs chat`: see "Attaching to a server".
+
+**Which servers tongs has been run against.** No server is listed here yet. A server's row is made from one real run of
+`tongs doctor` against it: the server's build as `tongs doctor` printed it on its first line, the date of the run, and the
+output pasted as printed, without `--save`. A row is not made from the fake server `tongs` tests against, and not from a
+server that was not run.
+
 ## Install
 
 There is no release yet. From the first release on, a release is four archives and a checksum file. tongs is not
@@ -116,6 +178,20 @@ says; tongs does not start or stop one.
   status line shows how full the context is and the chat can compact by itself. "The config file" below has the rule.
 - **A server that serves several models** is refused as `model_ambiguous` until you pass `--model NAME` (or `model` in
   the engine's entry).
+- **A server that is not ready** is named by what it is doing, with its own next step, never by a bare status. While
+  it loads its model (`llama-server` and `bloomery-serve` answer 503 `unavailable_error` "Loading model" until it is
+  loaded), `tongs chat` shows one live line, `tongs: ADDRESS is loading the model · 48 s`, and opens by itself when the
+  server is ready; Ctrl-C stops waiting, since the chat has not taken the terminal yet. `tongs run` says it once on
+  standard error (not with `--json`, `--quiet` or `--events`) and waits as long as the transport waits for a silent
+  server (ten minutes), or `--timeout` seconds when that is shorter. A server that answers 503 `unavailable_error` with
+  `Retry-After` is `busy` (exit 75), and one that answers 401 or 403 is `key_refused` (exit 77): neither is waited for at
+  the start, and when `--model` names the model the start goes on without the list, so the request meets the refusal
+  itself (a busy one is the next bullet's, a refused key is `http_401`). Any other refusal stays the generic
+  `http_<status>`. `tongs doctor` names the same three. The loading words are the two servers' own (`llama-server`'s are
+  in `tools/server/server-http.cpp` at the commit `tests/shapes` names); `tests/shapes` holds no loading answer. This
+  wait is for the start alone: it ends when the server first answers its model list, and no time in it counts toward
+  the first-token time of the first request. A 503 that comes back to a request (a server that loads again, or is
+  busy) is the next bullet's retry policy, never this wait.
 - **A hosted API** is an engine with the API's base address (the one that ends in its version, as `/v1`), a `model`,
   and `key_env`, the name of the environment variable that holds the key: the key is never a flag and never in the
   file. `https` is supported. `--model` names the model to ask for: a server that lists several is refused as
@@ -129,8 +205,9 @@ says; tongs does not start or stop one.
   $ tongs chat --endpoint https://api.example.com/v1 --model MODEL-NAME --key-env EXAMPLE_API_KEY
   ```
 
-  Without `--reuse` the verdicts are `no_floor` (see above). A key the server refuses is `http_401`, exit 77, and says to
-  pass the variable's name with `--key-env`.
+  Without `--reuse` the verdicts are `no_floor` (see above). A key the server refuses is `key_refused` when it refuses
+  the model list and `http_401` when it refuses a request, exit 77 either way, and says to pass the variable's name with
+  `--key-env`.
 - **A server that says "not now" is waited for.** A request answered before any output with `429` or `529` (a hosted
   service limiting its clients) or `502`, `503` or `504` is sent again, up to five times, after 1, 2, 4, 8 and 16 seconds
   (each moved up to 20 % either way) or after the `Retry-After` the server gave, in seconds or as a date, when that is
@@ -488,6 +565,7 @@ argument or after `=`.
 | `tongs sessions` | the sessions in the state directory, one line each (`tongs sessions list` is the same) |
 | `tongs memory` | the notes earlier sessions saved: where the two files are and what they hold; `--edit` opens one in your editor |
 | `tongs config` | the config file and the settings it gives; `--init` writes a starter file |
+| `tongs doctor` | ask a server what it can do, in at most four small requests, and say what tongs will do about each gap; `--save` keeps what it measured |
 | `tongs --help` | the help text (`-h` and `tongs help` print it too) |
 | `tongs --version` | the version (`-V`) |
 
@@ -544,7 +622,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--system SETTING` | with `-p` or a PROMPT: `default`, `none` or the path of a text file for the system text; not with `--script` |
 | `--mode MODE` | with a PROMPT: `ask` (the default), `edits`, `plan` or `all`; a call that would ask is refused by name |
 | `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 100 |
-| `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81); default none |
+| `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81); a server still loading its model after this many seconds ends the run before it starts (exit 81); default none |
 | `--json` | with a PROMPT: every event as a JSON line on stdout and a last `result`; not with `--quiet` |
 | `--quiet` | with a PROMPT: the final text alone, no rows and no summary line; a refusal and a `no sandbox` line still print |
 | `--work DIR` | with a PROMPT: the folder the tools may read and change; default the current directory |
@@ -583,6 +661,20 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--init` | write a starter config file where the config goes, only if there is none |
 | `--system` | print the system text a new session started here would send, to stdout and nothing else |
 | `--no-tools` | with `--system`: the text of a session with no tools |
+| `-h, --help` | the help text |
+
+### `tongs doctor`
+
+| flag | what it does |
+|---|---|
+| `--endpoint URL` | the server's address; without it the endpoint of the engine `--engine` names, else `$TONGS_ENDPOINT`, else the file's default engine's |
+| `--engine NAME` | an entry of `engines` in the config file; without it the file's `default`; with it `$TONGS_ENDPOINT` is not read |
+| `--config FILE` | the config file to read |
+| `--model NAME` | the model to ask about; default the one the server serves |
+| `--key-env NAME` | the environment variable that holds the bearer key |
+| `--state-dir DIR` | where `--save` keeps what it measured |
+| `--json` | print one JSON object with the same facts instead of the rows |
+| `--save` | keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed; without it nothing is written |
 | `-h, --help` | the help text |
 
 ## The config file

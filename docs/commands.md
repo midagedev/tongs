@@ -135,7 +135,9 @@ fails by name when one of them disagrees with it.
     the chat stays on the engine it was on; a signal that ends the chat cancels it too. What you send meanwhile waits as
     behind a turn: it goes out when the switch has ended on the new engine, and comes back to the composer as typed when
     the switch failed or was stopped.
-  - **When it fails.** A connection that fails (`connect_failed:`), an engine whose settings are refused
+  - **When it fails.** A server that is loading its model, is busy or refuses the key is named in the row
+    (`connect_failed: NAME: loading: …`, `busy`, `key_refused`), with its next step, and the switch does not wait for it
+    as the chat's start does. A connection that fails (`connect_failed:`), an engine whose settings are refused
     (`engine_unusable:`), a name the host holds no engine for (`unknown_engine:`) or a session that cannot be moved
     (`switch_failed:`) leaves the chat on the engine it was on, and the refusal row says so (`the chat stays on NAME`). A
     switch that does not end after its cancel is dropped at the end of the grace the chat's other tasks have

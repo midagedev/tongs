@@ -1,0 +1,561 @@
+//! What `tongs doctor` prints from what a run found: the header, one row a check, the lines of what tongs will do about
+//! each gap, and the one closing line; or the same facts as one JSON object. Pure: no network, no clock, no file.
+//!
+//! A row is `✓` (passed, with its numbers), `✗` (failed, with its named reason) or `–` (the server declares nothing, or
+//! the check was not tried and why). The text is at most [`WIDTH`] columns; a server's own words (a build, a failure's
+//! message) are written out so that none reaches the terminal as a control.
+
+use std::path::Path;
+
+use serde_json::{Value, json};
+use tongs_core::engine::EngineId;
+use tongs_core::engine::openai::Declaration;
+use tongs_core::facts::ReuseModel;
+use tongs_core::probe::{
+    CachedSeen, Check, CountSource, Failure, Findings, Parallel, ReuseSeen, Skipped, SpeedSeen,
+    ToolsSeen, UsageSeen,
+};
+use tongs_core::run::PROBED_READ_MARGIN;
+use tongs_core::units::Tokens;
+
+use crate::exit::Exit;
+use crate::failure::of_probe;
+use crate::printed::inert;
+
+/// The columns a line of the report fits in.
+// PIN(2026-12-12): the width of a terminal that has not been resized: the report is read in the window the command was
+// typed in.
+pub(crate) const WIDTH: usize = 80;
+
+/// The columns a row's mark and label take before its text.
+const LABEL: usize = 10;
+
+/// What a run found, and who it was asked.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen<'a> {
+    /// The engine's id: the model the requests asked for and the software the connection named.
+    pub(crate) id: &'a EngineId,
+    /// What the server declared at `/props`; `None` when it answered no such document.
+    pub(crate) declared: Option<&'a Declaration>,
+    /// What the questions came to.
+    pub(crate) found: &'a Findings,
+}
+
+/// What became of the facts the run measured.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Kept<'a> {
+    /// The run measured no fact to keep.
+    Nothing,
+    /// There is something to keep and `--save` was not given.
+    NotAsked {
+        /// The reuse rule measured.
+        reuse: Option<ReuseModel>,
+        /// The prompt rate measured, in tokens a second.
+        rate: Option<Tokens>,
+    },
+    /// `--save` wrote these facts, as the engine's, in the state directory `state`.
+    Written {
+        /// The reuse rule written.
+        reuse: Option<ReuseModel>,
+        /// The prompt rate written, in tokens a second.
+        rate: Option<Tokens>,
+        /// The state directory.
+        state: &'a Path,
+    },
+}
+
+/// How a row's mark reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    Passed,
+    Failed,
+    Open,
+}
+
+impl Mark {
+    const fn glyph(self) -> char {
+        match self {
+            Self::Passed => '✓',
+            Self::Failed => '✗',
+            Self::Open => '–',
+        }
+    }
+}
+
+/// One check's row.
+struct Row {
+    mark: Mark,
+    label: &'static str,
+    text: String,
+}
+
+/// A check's row, from how it came out: `passed` writes the evidence of a pass, `none` what a server that declares
+/// nothing is said to.
+fn row<E>(
+    label: &'static str,
+    check: &Check<E>,
+    passed: impl FnOnce(&E) -> String,
+    none: &str,
+) -> Row {
+    let (mark, text) = match check {
+        Check::Passed(seen) => (Mark::Passed, passed(seen)),
+        Check::Failed(failure) => (Mark::Failed, failure.to_string()),
+        Check::NotDeclared => (Mark::Open, format!("not declared: {none}")),
+        Check::NotChecked(skipped) => (Mark::Open, format!("not checked: {skipped}")),
+    };
+    Row { mark, label, text }
+}
+
+fn usage_text(seen: &UsageSeen) -> String {
+    format!(
+        "prompt {} · completion {}",
+        seen.prompt.get(),
+        seen.completion
+    )
+}
+
+fn cached_text(seen: &CachedSeen) -> String {
+    let from = match seen.from {
+        CountSource::Usage => "usage",
+        CountSource::Timings => "timings",
+    };
+    format!(
+        "{} of {} prompt tokens counted cached, in {from}",
+        seen.counts.cached.get(),
+        seen.counts.prompt.get()
+    )
+}
+
+fn speed_text(seen: &SpeedSeen) -> String {
+    format!(
+        "{} tokens a second, reading {} of prompt",
+        seen.rate.get(),
+        seen.computed
+    )
+}
+
+fn reuse_text(seen: &ReuseSeen) -> String {
+    format!(
+        "{} · the repeat kept {} of {}, the extension {} of {}",
+        seen.model,
+        seen.repeat.cached.get(),
+        seen.repeat.prompt.get(),
+        seen.extended.cached.get(),
+        seen.extended.prompt.get()
+    )
+}
+
+fn tools_text(seen: &ToolsSeen) -> String {
+    let rest = match seen.parallel {
+        Parallel::Seen { calls } => format!(" · {calls} calls in one turn"),
+        Parallel::OneCall => " · two were asked for, one came".to_owned(),
+        Parallel::NotAsked => " · parallel calls not declared, one was asked for".to_owned(),
+    };
+    format!("a native call with arguments that parse{rest}")
+}
+
+/// The five rows, in the order a request settles them.
+fn rows(found: &Findings) -> [Row; 5] {
+    [
+        row(
+            "usage",
+            &found.usage,
+            usage_text,
+            "the stream has no token counts",
+        ),
+        row(
+            "cached",
+            &found.cached,
+            cached_text,
+            "the server counts no cached tokens",
+        ),
+        row(
+            "speed",
+            &found.speed,
+            speed_text,
+            "the stream has no timings",
+        ),
+        row("reuse", &found.reuse, reuse_text, "no rule can be read"),
+        row("tools", &found.tools, tools_text, "no call was asked for"),
+    ]
+}
+
+/// `text` on lines of at most [`WIDTH`] columns, the first after `first` and each later one indented by `indent`; a word
+/// longer than a line is kept whole on its own.
+fn put(out: &mut String, first: &str, indent: usize, text: &str) {
+    let mut line = first.to_owned();
+    let mut empty = true;
+    for word in inert(text).split_whitespace() {
+        let width = line.chars().count() + usize::from(!empty) + word.chars().count();
+        if !empty && width > WIDTH {
+            out.push_str(&line);
+            out.push('\n');
+            line = " ".repeat(indent);
+            empty = true;
+        }
+        if !empty {
+            line.push(' ');
+        }
+        line.push_str(word);
+        empty = false;
+    }
+    out.push_str(&line);
+    out.push('\n');
+}
+
+/// `yes` or `no`, for a declared boolean.
+const fn yes(declared: bool) -> &'static str {
+    if declared { "yes" } else { "no" }
+}
+
+/// The header: the software and build, the model asked for, the slots and the window; then, when the server declared
+/// any, what its template and sight say.
+fn header(out: &mut String, seen: &Seen<'_>) {
+    let declared = seen.declared.cloned().unwrap_or_default();
+    let backend = (seen.id.backend != "unknown").then(|| seen.id.backend.clone());
+    let name = match (declared.software.clone().or(backend), &declared.build) {
+        (Some(name), Some(build)) => format!("{name} {build}"),
+        (Some(name), None) => name,
+        (None, Some(build)) => format!("server build {build}"),
+        (None, None) => "server not named".to_owned(),
+    };
+    let slots = match declared.slots {
+        Some(1) => "1 slot".to_owned(),
+        Some(slots) => format!("{slots} slots"),
+        None => "slots not declared".to_owned(),
+    };
+    let window = declared.window.map_or_else(
+        || "window not declared".to_owned(),
+        |window| format!("window {}", window.get()),
+    );
+    let parts = [
+        name,
+        format!("model {}", seen.id.served_model.as_str()),
+        slots,
+        window,
+    ];
+    put(out, "", 2, &parts.join(" · "));
+    if seen.declared.is_none() {
+        put(
+            out,
+            "",
+            2,
+            "/props was not answered, so nothing is declared",
+        );
+        return;
+    }
+    let mut says = Vec::new();
+    if let Some(tools) = declared.tools {
+        says.push(format!("tools {}", yes(tools)));
+    }
+    if let Some(parallel) = declared.parallel_tools {
+        says.push(format!("parallel calls {}", yes(parallel)));
+    }
+    if let Some(vision) = declared.vision {
+        says.push(format!("images {}", yes(vision)));
+    }
+    if let Some(keeps) = declared.preserve_reasoning {
+        says.push(format!("keeps reasoning {}", yes(keeps)));
+    }
+    if let Some(levels) = &declared.reasoning_effort_levels {
+        says.push(format!("reasoning effort {}", levels.join(", ")));
+    }
+    if let Some(off) = &declared.thinking_off {
+        says.push(format!("thinking off: {off}"));
+    }
+    if says.is_empty() {
+        says.push("nothing of its template or its sight".to_owned());
+    }
+    put(out, "declares ", 2, &says.join(" · "));
+}
+
+/// The sentence that opens a line about a fact `--save` keeps: said with the condition until it is kept.
+fn later(kept: &Kept<'_>, line: &str) -> String {
+    match kept {
+        Kept::Written { .. } => line.to_owned(),
+        Kept::Nothing | Kept::NotAsked { .. } => format!("with --save, {line}"),
+    }
+}
+
+/// What tongs does about the tool check.
+fn about_tools(check: &Check<ToolsSeen>) -> String {
+    match check {
+        Check::Passed(_) => "offer its tools and run the calls the model makes".to_owned(),
+        Check::Failed(Failure::NoCall | Failure::CallAsText) => "show what the model writes as its answer, a call written out as text included, and run nothing; start with --no-tools to leave the tools out, or serve a model whose template calls tools".to_owned(),
+        Check::Failed(Failure::BadCall { .. }) => "answer a call that does not fit with unknown_tool or bad_arguments, and end the run after several in a row; start with --no-tools to leave the tools out".to_owned(),
+        Check::Failed(
+            Failure::Request(_)
+            | Failure::NotBuilt(_)
+            | Failure::NoUsage
+            | Failure::UsageIncomplete
+            | Failure::NoRate
+            | Failure::TooFewTokens { .. }
+            | Failure::NoReuse { .. }
+            | Failure::CachedAbovePrompt
+            | Failure::NoRule { .. },
+        ) => "not know whether the model calls tools, as the request failed; run doctor again, and start with --no-tools meanwhile".to_owned(),
+        Check::NotDeclared | Check::NotChecked(_) => "not know whether the model calls tools, as that check was not made; run doctor again".to_owned(),
+    }
+}
+
+/// What tongs does with the counts of the prompt.
+fn about_counts(found: &Findings) -> Option<String> {
+    if matches!(
+        found.usage,
+        Check::Failed(Failure::Request(_) | Failure::NotBuilt(_)) | Check::NotChecked(_)
+    ) {
+        return None;
+    }
+    Some(match (&found.usage, &found.cached) {
+        (_, Check::Passed(seen)) => {
+            let from = match seen.from {
+                CountSource::Usage => "usage",
+                CountSource::Timings => "timings",
+            };
+            format!(
+                "show what each request kept and re-read, from the server's {from}, and judge it against a floor where a reuse rule gives one"
+            )
+        }
+        (Check::Passed(_), _) => "write each request's verdict as not_reported and show no reuse count: the server counts no cached tokens".to_owned(),
+        _ => "write each request's verdict as not_reported and show no token counts: the server sends no usage".to_owned(),
+    })
+}
+
+/// What tongs does with the prompt rate.
+fn about_speed(found: &Findings, kept: &Kept<'_>) -> Option<String> {
+    match &found.speed {
+        Check::Passed(seen) => Some(later(
+            kept,
+            &format!(
+                "limit the wait for a first token at 30 s plus {} times the prompt's size read at {} tokens a second (a long prompt reads slower than this short one), and give a reopened session's re-read its seconds as an estimate",
+                PROBED_READ_MARGIN,
+                seen.rate.get()
+            ),
+        )),
+        Check::Failed(Failure::Request(_) | Failure::NotBuilt(_)) | Check::NotChecked(_) => None,
+        Check::Failed(_) | Check::NotDeclared => Some("keep no prompt rate: the wait for a first token has no limit but the transport's ceiling, and a reopened session's re-read has no seconds".to_owned()),
+    }
+}
+
+/// What tongs does with the reuse rule.
+fn about_reuse(found: &Findings, kept: &Kept<'_>) -> Option<String> {
+    match &found.reuse {
+        Check::Passed(seen) => Some(later(
+            kept,
+            &format!(
+                "price a session and its tree by {}, and judge each request against that rule's floor",
+                seen.model
+            ),
+        )),
+        Check::Failed(Failure::Request(_) | Failure::NotBuilt(_)) | Check::NotChecked(_) => None,
+        Check::Failed(_) | Check::NotDeclared => Some("judge no request against a floor, so verdicts stay no_floor; pass --reuse SPEC if the server's documentation names a rule".to_owned()),
+    }
+}
+
+/// What tongs does with the window and the slots.
+fn about_window(declared: Option<&Declaration>) -> Vec<String> {
+    let window = declared.and_then(|declared| declared.window);
+    let slots = declared.and_then(|declared| declared.slots);
+    let mut lines = Vec::new();
+    match window {
+        Some(window) => lines.push(format!(
+            "use the window of {} the server declares for the context meter and compaction, unless `context` in the engine's entry names another",
+            window.get()
+        )),
+        None => lines.push("name no window: write `context` in the engine's entry to show how full the context is and to compact by itself".to_owned()),
+    }
+    if let (Some(window), Some(slots)) = (window, slots)
+        && slots > 1
+    {
+        lines.push(format!(
+            "with {slots} slots, {} is one slot's window or the whole server's: llama-server and bloomery-serve declare a slot's; if this server declares the whole, write `context` as one slot's share",
+            window.get()
+        ));
+    }
+    lines
+}
+
+/// The lines after `tongs will:`, one a fact or gap.
+fn will(seen: &Seen<'_>, kept: &Kept<'_>) -> Vec<String> {
+    let found = seen.found;
+    let mut lines = Vec::new();
+    if matches!(found.usage, Check::Failed(Failure::Request(_))) {
+        lines.push("ask nothing more of this server: its first request failed, so what it can do is not known".to_owned());
+        return lines;
+    }
+    lines.push(about_tools(&found.tools));
+    lines.extend(about_counts(found));
+    lines.extend(about_speed(found, kept));
+    lines.extend(about_reuse(found, kept));
+    lines.extend(about_window(seen.declared));
+    lines
+}
+
+/// What the facts are called in a line that says what was or would be kept.
+fn facts_words(reuse: Option<ReuseModel>, rate: Option<Tokens>) -> String {
+    let mut parts = Vec::new();
+    if let Some(reuse) = reuse {
+        parts.push(format!("the reuse rule {reuse}"));
+    }
+    if let Some(rate) = rate {
+        parts.push(format!("the prompt rate {} tokens a second", rate.get()));
+    }
+    parts.join(" and ")
+}
+
+/// The last line: what was kept, or how to keep it.
+fn closing(kept: &Kept<'_>) -> String {
+    match kept {
+        Kept::Nothing => "nothing saved: no check measured a fact to keep".to_owned(),
+        Kept::NotAsked { reuse, rate } => format!(
+            "nothing saved: add --save to keep {} as this engine's facts",
+            facts_words(*reuse, *rate)
+        ),
+        Kept::Written { reuse, rate, state } => format!(
+            "saved as this engine's facts, source probed: {}, in {}",
+            facts_words(*reuse, *rate),
+            state.display()
+        ),
+    }
+}
+
+/// The report as it is printed: header, rows, what tongs will do, and the closing line.
+pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
+    let mut out = String::new();
+    header(&mut out, seen);
+    out.push('\n');
+    for row in rows(seen.found) {
+        let first = format!(
+            "{} {:<width$}",
+            row.mark.glyph(),
+            row.label,
+            width = LABEL - 2
+        );
+        put(&mut out, &first, LABEL, &row.text);
+    }
+    out.push_str("\ntongs will:\n");
+    for line in will(seen, kept) {
+        put(&mut out, "  - ", 4, &line);
+    }
+    out.push('\n');
+    put(&mut out, "", 2, &closing(kept));
+    out
+}
+
+/// How a run ends: `0` when the engine can run a tool session, else the exit of what stopped it.
+pub(crate) fn exit(found: &Findings) -> Exit {
+    if let Check::Failed(failure) = &found.usage
+        && let Some(error) = failure.request()
+    {
+        return of_probe(error);
+    }
+    match &found.tools {
+        Check::Passed(_) => Exit::Ok,
+        Check::Failed(failure) => failure.request().map_or(Exit::Unavailable, of_probe),
+        Check::NotChecked(Skipped::Bound) => Exit::TryAgain,
+        Check::NotChecked(Skipped::PlainRequestFailed | Skipped::CountsNotReported)
+        | Check::NotDeclared => Exit::Unavailable,
+    }
+}
+
+/// A check as a JSON object: its status, and what the status carries.
+fn check_json<E>(check: &Check<E>, passed: impl FnOnce(&E) -> Value) -> Value {
+    match check {
+        Check::Passed(seen) => json!({"status": "passed", "seen": passed(seen)}),
+        Check::Failed(failure) => json!({
+            "status": "failed",
+            "name": failure.name(),
+            "detail": failure.to_string(),
+        }),
+        Check::NotDeclared => json!({"status": "not_declared"}),
+        Check::NotChecked(skipped) => json!({
+            "status": "not_checked",
+            "why": skipped.name(),
+            "detail": skipped.to_string(),
+        }),
+    }
+}
+
+/// The server's declarations as a JSON object; every key is `null` where the server did not say it.
+fn declared_json(seen: &Seen<'_>) -> Value {
+    let declared = seen.declared.cloned().unwrap_or_default();
+    json!({
+        "answered": seen.declared.is_some(),
+        "software": declared.software,
+        "build": declared.build,
+        "model_alias": declared.model_alias,
+        "window": declared.window.map(Tokens::get),
+        "slots": declared.slots,
+        "vision": declared.vision,
+        "tools": declared.tools,
+        "parallel_tools": declared.parallel_tools,
+        "preserve_reasoning": declared.preserve_reasoning,
+        "reasoning_effort_levels": declared.reasoning_effort_levels,
+        "thinking_off": declared.thinking_off,
+    })
+}
+
+/// The facts that were or would be kept, as a JSON object.
+fn kept_json(kept: &Kept<'_>) -> Value {
+    let (state, reuse, rate) = match kept {
+        Kept::Nothing => ("nothing_measured", None, None),
+        Kept::NotAsked { reuse, rate } => ("not_saved", *reuse, *rate),
+        Kept::Written { reuse, rate, .. } => ("saved", *reuse, *rate),
+    };
+    json!({
+        "state": state,
+        "reuse": reuse.map(|reuse| reuse.to_string()),
+        "prompt_rate": rate.map(Tokens::get),
+    })
+}
+
+/// The report as one JSON object on one line, with the same facts as the text: the server's declarations, each check, the
+/// lines of what tongs will do, and what was kept.
+pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
+    let found = seen.found;
+    let object = json!({
+        "connected": true,
+        "model": seen.id.served_model.as_str(),
+        "declared": declared_json(seen),
+        "requests": found.requests,
+        "checks": {
+            "usage": check_json(&found.usage, |seen| json!({
+                "prompt": seen.prompt.get(),
+                "completion": seen.completion.get(),
+            })),
+            "cached": check_json(&found.cached, |seen| json!({
+                "prompt": seen.counts.prompt.get(),
+                "cached": seen.counts.cached.get(),
+                "from": match seen.from {
+                    CountSource::Usage => "usage",
+                    CountSource::Timings => "timings",
+                },
+            })),
+            "speed": check_json(&found.speed, |seen| json!({
+                "tokens_a_second": seen.rate.get(),
+                "prompt_tokens": seen.computed.get(),
+            })),
+            "reuse": check_json(&found.reuse, |seen| json!({
+                "rule": seen.model.to_string(),
+                "first": {"prompt": seen.first.prompt.get(), "cached": seen.first.cached.get()},
+                "repeat": {"prompt": seen.repeat.prompt.get(), "cached": seen.repeat.cached.get()},
+                "extension": {"prompt": seen.extended.prompt.get(), "cached": seen.extended.cached.get()},
+            })),
+            "tools": check_json(&found.tools, |seen| json!({
+                "calls": seen.calls,
+                "parallel": match seen.parallel {
+                    Parallel::Seen { calls } => json!({"seen": calls}),
+                    Parallel::OneCall => json!("one_call"),
+                    Parallel::NotAsked => json!("not_asked"),
+                },
+            })),
+        },
+        "can_run_tools": exit(found) == Exit::Ok,
+        "will": will(seen, kept),
+        "kept": kept_json(kept),
+    });
+    object.to_string()
+}
+
+#[cfg(test)]
+mod tests;

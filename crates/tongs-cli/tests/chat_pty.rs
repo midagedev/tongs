@@ -26,8 +26,8 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{
-    Answer, FakeServer, ModelsRoute, Profile, PropsRoute, RecordedRequest, Reply, Spoken,
-    ToolCallReply,
+    Answer, Caps, Declares, FakeServer, ModelsRoute, Profile, PropsRoute, RecordedRequest, Reply,
+    Spoken, ToolCallReply,
 };
 
 /// How a test reads the numbers the fake MCP server writes to files: waited for until they hold a whole number.
@@ -1126,6 +1126,204 @@ fn a_server_with_no_model_list_opens_the_chat_for_a_named_model_and_says_once_wh
     );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
+/// The fake with its gate set by `gate`, on a runtime of its own, for the test's length.
+fn gated(
+    gate: impl FnOnce(tongs_fake::FakeBuilder) -> tongs_fake::FakeBuilder,
+) -> Res<(tokio::runtime::Runtime, FakeServer)> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(gate(FakeServer::builder(Profile::Slot)).start())?;
+    Ok((runtime, server))
+}
+
+#[test]
+fn a_chat_attached_to_a_server_that_is_loading_shows_one_live_line_and_opens_by_itself() -> Res<()>
+{
+    let dir = Tmp::new("loading")?;
+    // Two refusals, then the server is ready: one second apart, so the line counts 0 s and 1 s.
+    let (_runtime, server) = gated(|server| server.loading(2).replies([Reply::text("Hello.")]))?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.until("the live line", |text| {
+        text.contains("is loading the model · 0 s")
+    })?;
+    // It proceeds by itself when the server answers: the composer opens, and the line is gone from the screen.
+    chat.expect("send")?;
+    let text = chat.text();
+    assert!(
+        !text.contains("is loading the model"),
+        "the line was erased:\n{text}"
+    );
+    let bytes = String::from_utf8_lossy(&chat.bytes()).into_owned();
+    for wanted in [
+        "tongs: http://127.0.0.1:",
+        " is loading the model · 0 s (Ctrl-C stops waiting)",
+        " is loading the model · 1 s (Ctrl-C stops waiting)",
+    ] {
+        assert!(bytes.contains(wanted), "`{wanted}` was drawn:\n{bytes:?}");
+    }
+    let asks = server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/models")
+        .count();
+    assert_eq!(asks, 3, "two refusals and the answer: one ask a second");
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn ctrl_c_while_the_server_loads_ends_the_chat_before_the_terminal_is_taken() -> Res<()> {
+    let dir = Tmp::new("loading-int")?;
+    let (_runtime, server) = gated(|server| server.loading(1_000))?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.until("the live line", |text| {
+        text.contains("is loading the model")
+    })?;
+    kill_process(Pid::from_child(&chat.child), Signal::INT)?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(130), "interrupted:\n{text}");
+    assert!(
+        !chat
+            .bytes()
+            .windows(8)
+            .any(|window| window == b"\x1b[?2004h"),
+        "the terminal was never taken"
+    );
+    assert!(chat.cooked()?, "and is still cooked");
+    Ok(())
+}
+
+#[test]
+fn a_busy_server_and_a_refused_key_are_named_before_the_terminal_is_taken() -> Res<()> {
+    // The terminal is 80 columns wide and wraps a refusal's one long line where a column ends, in the middle of a word or
+    // at a space, so a phrase is looked for with the whitespace of both sides dropped.
+    fn flat(text: &str) -> String {
+        text.split_whitespace().collect()
+    }
+    let dir = Tmp::new("states")?;
+    let (_runtime, server) = gated(|server| server.busy(7))?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(75), "try again:\n{text}");
+    let joined = flat(&text);
+    assert!(
+        joined.contains(&flat("tongs: busy: ")) && joined.contains(&flat("asks to wait 7 s")),
+        "the refusal names the state and how long the server asks to wait:\n{text}"
+    );
+    let (_runtime, server) = gated(|server| server.requires_key("sesame"))?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    let code = chat.exit()?;
+    let text = chat.text();
+    assert_eq!(code, Some(77), "no permission:\n{text}");
+    let joined = flat(&text);
+    assert!(
+        joined.contains(&flat("tongs: key_refused: ")) && joined.contains(&flat("--key-env NAME")),
+        "the refusal names the state and the flag that names the key:\n{text}"
+    );
+    Ok(())
+}
+
+#[test]
+fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card_has_none()
+-> Res<()> {
+    let dir = Tmp::new("doctor-save")?;
+    let tool = Reply::tool_call(ToolCallReply::new(
+        "c1",
+        "get_weather",
+        r#"{"city":"Paris"}"#,
+    ));
+    let (_runtime, server) = gated(|server| {
+        server
+            .props(PropsRoute::Sees)
+            .declares(Declares {
+                window: Some(16_384),
+                build: Some("b1".to_owned()),
+                slots: Some(1),
+                caps: Some(Caps {
+                    tools: true,
+                    parallel: false,
+                }),
+                thinking_off: None,
+            })
+            .prompt_rate(909)
+            .replies([
+                Reply::text("A keeper tends a lighthouse."),
+                Reply::text("A keeper tends a lighthouse."),
+                Reply::text("Keeper, lighthouse."),
+                tool,
+                Reply::text("First."),
+                Reply::text("Second."),
+            ])
+    })?;
+    // The four questions of the doctor come first and are answered in order; `--save` keeps what they showed.
+    let state = dir.0.join("state");
+    let saved = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        .env_clear()
+        .args([
+            "doctor",
+            "--endpoint",
+            &server.url(),
+            "--save",
+            "--state-dir",
+        ])
+        .arg(&state)
+        .output()?;
+    assert_eq!(
+        saved.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+
+    let start = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.turn_over()?;
+    chat.keys(b"two\r")?;
+    chat.expect("Second.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let id = last_id(&chat.text())?;
+
+    // Reopened, the card says what the next request keeps and re-reads, and with the rate in seconds.
+    let reopen = Start {
+        more: &["--no-tools", "--session", &id],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &reopen)?;
+    chat.expect("resumed · 2 turns")?;
+    chat.until("the card priced in seconds", |text| {
+        text.lines().any(|line| {
+            line.contains("tokens kept") && line.contains("re-read") && line.contains("(~ ")
+        })
+    })?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+
+    // The same session without the facts the doctor kept: no reuse fact, so no price at all.
+    fs::remove_dir_all(state.join("sessions").join("facts"))?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &reopen)?;
+    chat.expect("resumed · 2 turns")?;
+    chat.until("the card without a fact", |text| {
+        text.contains("engine state unknown")
+    })?;
+    assert!(!chat.text().contains("(~ "), "{}", chat.text());
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
 

@@ -849,3 +849,116 @@ fn a_timing_figure_that_is_not_a_number_is_no_figure_and_does_not_fault_the_answ
         "the answer arrived in spite of them"
     );
 }
+
+/// A captured stream as one run: its body fed whole, then its end.
+fn captured_run(set: &str, file: &str) -> Run {
+    let body = shape(set, file);
+    run(&[&body])
+}
+
+#[test]
+fn the_report_keeps_which_counts_came_and_the_prompt_rate_of_each_captured_server() {
+    let llama = captured_run("llama", "12-chat-stream-repeat.body");
+    let report = completed(&llama).report;
+    assert_eq!(
+        report.usage_prompt,
+        Some(Tokens::new(70)),
+        "usage.prompt_tokens"
+    );
+    assert_eq!(
+        report.usage_completion,
+        Some(Tokens::new(5)),
+        "usage.completion_tokens"
+    );
+    assert_eq!(
+        report.usage_cached,
+        Some(Tokens::new(66)),
+        "prompt_tokens_details.cached_tokens"
+    );
+    assert_eq!(
+        report.timings,
+        Some(TimingsReport {
+            prompt_read: Some(Tokens::new(4)),
+            cache: Some(Tokens::new(66)),
+            prompt_rate: Some(Tokens::new(86)),
+        }),
+        "timings.prompt_n, cache_n and prompt_per_second 86.74 as whole tokens a second"
+    );
+
+    let bloomery = captured_run("bloomery", "12-chat-stream-repeat.body");
+    let report = completed(&bloomery).report;
+    assert_eq!(report.usage_cached, Some(Tokens::new(69)));
+    assert_eq!(
+        report.timings.and_then(|timings| timings.prompt_rate),
+        Some(Tokens::new(24)),
+        "prompt_per_second 24.31 on one token read again"
+    );
+}
+
+#[test]
+fn a_server_that_sends_usage_alone_has_no_timings_and_one_that_sends_no_cached_count_has_none() {
+    let with_cached = run(&[&stream(TEXT, true)]);
+    let report = completed(&with_cached).report;
+    assert_eq!(
+        (report.usage_prompt, report.usage_cached, report.timings),
+        (Some(Tokens::new(10)), Some(Tokens::new(4)), None),
+        "usage with a cached count, no timings"
+    );
+    let bare_usage = stream(
+        &[
+            TEXT[1],
+            TEXT[3],
+            r#"{"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#,
+        ],
+        true,
+    );
+    let report = completed(&run(&[&bare_usage])).report;
+    assert_eq!(
+        (
+            report.usage_prompt,
+            report.usage_completion,
+            report.usage_cached
+        ),
+        (Some(Tokens::new(10)), Some(Tokens::new(3)), None),
+        "a server that counts tokens and not cached ones"
+    );
+    let nothing = stream(&[TEXT[1], TEXT[3]], true);
+    assert_eq!(
+        completed(&run(&[&nothing])).report,
+        Report::default(),
+        "no usage and no timings reports nothing, not zeros"
+    );
+}
+
+#[test]
+fn the_rate_is_the_servers_own_or_the_read_tokens_over_the_read_time_and_never_a_guess() {
+    let rate = |timings: &str| {
+        let body = stream(
+            &[
+                TEXT[1],
+                TEXT[3],
+                &format!(r#"{{"choices":[],"timings":{timings}}}"#),
+            ],
+            true,
+        );
+        completed(&run(&[&body]))
+            .report
+            .timings
+            .and_then(|timings| timings.prompt_rate)
+    };
+    assert_eq!(
+        rate(r#"{"prompt_n":200,"prompt_per_second":909.5}"#),
+        Some(Tokens::new(909))
+    );
+    assert_eq!(
+        rate(r#"{"prompt_n":200,"prompt_ms":400.0}"#),
+        Some(Tokens::new(500)),
+        "200 tokens in 400 ms, when no rate is given"
+    );
+    assert_eq!(rate(r#"{"prompt_n":200}"#), None, "neither: no rate");
+    assert_eq!(
+        rate(r#"{"prompt_n":200,"prompt_ms":0.0,"prompt_per_second":0.0}"#),
+        None,
+        "a zero is no measure"
+    );
+}

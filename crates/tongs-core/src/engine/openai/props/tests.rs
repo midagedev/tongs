@@ -289,3 +289,109 @@ fn a_window_that_is_not_a_positive_whole_number_is_none_declared() -> Res<()> {
     );
     Ok(())
 }
+
+#[test]
+fn the_declaration_of_each_captured_server_is_what_its_document_says() -> Res<()> {
+    let llama = Props::parse(&read("llama", "03-props.body")?)?.declaration();
+    assert_eq!(llama.software, None, "llama-server names no software");
+    assert_eq!(
+        llama.build.as_deref(),
+        Some("b13129-79fb30779"),
+        "build_info"
+    );
+    assert_eq!(llama.slots, Some(1), "total_slots");
+    assert_eq!(llama.tools, Some(true), "chat_template_caps.supports_tools");
+    assert_eq!(
+        llama.parallel_tools,
+        Some(true),
+        "supports_parallel_tool_calls"
+    );
+    assert_eq!(
+        llama.preserve_reasoning,
+        Some(true),
+        "supports_preserve_reasoning"
+    );
+    assert_eq!(
+        llama.reasoning_effort_levels.as_deref(),
+        Some(&["low".to_owned(), "high".to_owned(), "xhigh".to_owned()][..]),
+        "reasoning_effort_levels, in the order sent"
+    );
+    assert_eq!(
+        llama.thinking_off, None,
+        "llama-server declares no thinking_off"
+    );
+
+    let bloomery = Props::parse(&read("bloomery", "03-props.body")?)?.declaration();
+    assert_eq!(
+        bloomery.software.as_deref(),
+        Some("bloomery"),
+        "engine.name"
+    );
+    assert_eq!(
+        bloomery.build.as_deref(),
+        Some("bloomery-serve 0.4.6 (9572620802ce)"),
+        "build_info"
+    );
+    assert_eq!(bloomery.tools, Some(true), "supports_tools");
+    assert_eq!(
+        bloomery.parallel_tools,
+        Some(true),
+        "supports_parallel_tool_calls"
+    );
+    assert_eq!(
+        bloomery.preserve_reasoning, None,
+        "bloomery's caps hold no supports_preserve_reasoning: not declared, not false"
+    );
+    assert_eq!(bloomery.reasoning_effort_levels, None, "none declared");
+    assert_eq!(
+        bloomery.thinking_off.as_deref(),
+        Some("switch"),
+        "thinking_off"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_part_that_is_absent_or_of_another_type_is_not_declared_and_never_guessed() -> Res<()> {
+    let declared =
+        |document: Value| -> Res<_> { Ok(Props::parse(&bytes(&document))?.declaration()) };
+    let none = declared(json!({"model_alias": "m"}))?;
+    assert_eq!(
+        (
+            none.slots,
+            none.tools,
+            none.parallel_tools,
+            none.thinking_off,
+            none.build
+        ),
+        (None, None, None, None, None),
+        "a document with no caps, no slots and no build declares none of them"
+    );
+    let odd = declared(json!({
+        "total_slots": "one",
+        "build_info": 7,
+        "thinking_off": ["switch"],
+        "chat_template_caps": {"supports_tools": "yes", "supports_parallel_tool_calls": null,
+                               "reasoning_effort_levels": "low"}
+    }))?;
+    assert_eq!(
+        (
+            odd.slots,
+            odd.build,
+            odd.thinking_off,
+            odd.tools,
+            odd.parallel_tools
+        ),
+        (None, None, None, None, None),
+        "a value of another type is a part the server did not declare"
+    );
+    assert_eq!(
+        odd.reasoning_effort_levels, None,
+        "levels that are not a list of words"
+    );
+    let zero = declared(json!({"total_slots": 0}))?;
+    assert_eq!(zero.slots, None, "no slots at all is not a count of slots");
+    let off = declared(json!({"chat_template_caps": {"supports_tools": false}}))?;
+    assert_eq!(off.tools, Some(false), "a declared false is a declaration");
+    Ok(())
+}

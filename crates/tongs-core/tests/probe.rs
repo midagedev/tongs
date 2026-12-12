@@ -1,0 +1,474 @@
+#![cfg(test)]
+//! `tongs doctor`'s questions against `tongs-fake`, through the public API only: a full-featured engine and each gap an engine
+//! can have, what each check comes to, how many requests were sent, what is kept as a fact, and the run's bound.
+
+use std::sync::Arc;
+
+use tongs_core::clock::{Clock, FixedClock, SystemClock};
+use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
+use tongs_core::entry::FactSource;
+use tongs_core::facts::{EngineFacts, Fact, PrefillRate, ReuseModel};
+use tongs_core::probe::{
+    BOUND, CachedSeen, Check, CountSource, Failure, Findings, Measured, Parallel, RATE_FLOOR,
+    Seats, Skipped, run,
+};
+use tongs_core::run::{FixedTimer, TokioTimer};
+use tongs_core::units::{Tokens, UnixMillis};
+use tongs_fake::{
+    Answer, Caps, CountsMode, Declares, FakeServer, Profile, PropsRoute, Reply, StatusCode,
+    ToolCallReply,
+};
+
+type Res<T> = Result<T, Box<dyn std::error::Error>>;
+
+/// A call of the offered tool for `city`.
+fn weather(id: &str, city: &str) -> ToolCallReply {
+    ToolCallReply::new(id, "get_weather", format!(r#"{{"city":"{city}"}}"#))
+}
+
+/// The three answers to the plain, repeated and extended questions.
+fn three_texts() -> [Reply; 3] {
+    [
+        Reply::text("A keeper tends a lighthouse."),
+        Reply::text("A keeper tends a lighthouse."),
+        Reply::text("Keeper, lighthouse."),
+    ]
+}
+
+/// The tool question answered with two calls in one turn.
+fn two_calls() -> Reply {
+    Reply::Answer(
+        Answer::tool_call(weather("call_1", "Paris")).with_call(weather("call_2", "Rome")),
+    )
+}
+
+/// What llama-server declares in the captured document, as far as the probe reads it.
+fn llama_declares(parallel: bool) -> Declares {
+    Declares {
+        window: Some(16_384),
+        build: Some("b13129-79fb30779".to_owned()),
+        slots: Some(1),
+        caps: Some(Caps {
+            tools: true,
+            parallel,
+        }),
+        thinking_off: None,
+    }
+}
+
+/// A llama-server-like fake with `replies`, a prompt rate of 909 a second and the declarations above.
+async fn llama(replies: impl IntoIterator<Item = Reply>, parallel: bool) -> Res<FakeServer> {
+    Ok(FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .declares(llama_declares(parallel))
+        .prompt_rate(909)
+        .replies(replies)
+        .start()
+        .await?)
+}
+
+/// Runs the probe against `server` on the real timer.
+async fn probe(server: &FakeServer) -> Res<Findings> {
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let seats = Seats {
+        clock: &SystemClock,
+        timer: &TokioTimer,
+    };
+    Ok(run(&engine, &seats, SystemClock.now()).await)
+}
+
+/// The three answers to the text questions and then `tool`.
+fn four(tool: Reply) -> [Reply; 4] {
+    let [a, b, c] = three_texts();
+    [a, b, c, tool]
+}
+
+#[tokio::test]
+async fn a_full_featured_engine_passes_every_check_with_the_numbers_it_showed() -> Res<()> {
+    let server = llama(four(two_calls()), true).await?;
+    let found = probe(&server).await?;
+    let requests = server.requests();
+    server.shutdown().await?;
+
+    assert_eq!(found.requests, 4, "{found:#?}");
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.path == "/v1/chat/completions")
+            .count(),
+        4,
+        "four chat requests reached the server"
+    );
+    let Check::Passed(usage) = found.usage else {
+        return Err(format!("usage: {:?}", found.usage).into());
+    };
+    assert!(
+        usage.prompt >= RATE_FLOOR && usage.completion.get() > 0,
+        "{usage:?}"
+    );
+    let Check::Passed(CachedSeen { counts, from }) = found.cached else {
+        return Err(format!("cached: {:?}", found.cached).into());
+    };
+    assert_eq!(from, CountSource::Usage);
+    assert_eq!(
+        counts.prompt.get() - counts.cached.get(),
+        4,
+        "the fake's llama-server re-reads 4 tokens of an exact repeat, as the capture shows"
+    );
+    let Check::Passed(speed) = found.speed else {
+        return Err(format!("speed: {:?}", found.speed).into());
+    };
+    assert_eq!(speed.rate, Tokens::new(909));
+    assert!(speed.computed >= RATE_FLOOR, "{speed:?}");
+    let Check::Passed(reuse) = found.reuse else {
+        return Err(format!("reuse: {:?}", found.reuse).into());
+    };
+    assert_eq!(reuse.model.to_string(), "live-append:4");
+    assert_eq!(
+        reuse.first.cached,
+        Tokens::new(0),
+        "the first request found nothing cached"
+    );
+    let Check::Passed(tools) = found.tools else {
+        return Err(format!("tools: {:?}", found.tools).into());
+    };
+    assert_eq!(tools.calls, 2);
+    assert_eq!(tools.parallel, Parallel::Seen { calls: 2 });
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_probe_asks_for_one_call_when_the_server_declares_no_parallel_calls() -> Res<()> {
+    let server = llama(four(Reply::tool_call(weather("call_1", "Paris"))), false).await?;
+    let found = probe(&server).await?;
+    let asked = server
+        .requests()
+        .last()
+        .map(|request| request.body.clone())
+        .ok_or("no request")?;
+    server.shutdown().await?;
+    assert!(
+        asked.contains("Paris right now?") && !asked.contains("Rome"),
+        "{asked}"
+    );
+    let Check::Passed(tools) = found.tools else {
+        return Err(format!("tools: {:?}", found.tools).into());
+    };
+    assert_eq!((tools.calls, tools.parallel), (1, Parallel::NotAsked));
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_were_asked_for_and_one_came_is_named_not_failed() -> Res<()> {
+    let server = llama(four(Reply::tool_call(weather("call_1", "Paris"))), true).await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    let Check::Passed(tools) = found.tools else {
+        return Err(format!("tools: {:?}", found.tools).into());
+    };
+    assert_eq!(
+        tools.parallel,
+        Parallel::OneCall,
+        "the call itself came back native"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_call_that_comes_back_as_text_is_named_and_so_is_an_answer_with_no_call() -> Res<()> {
+    let as_text = r#"{"name":"get_weather","arguments":{"city":"Paris"}}"#;
+    let server = llama(four(Reply::text(as_text)), true).await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    assert_eq!(found.tools, Check::Failed(Failure::CallAsText));
+
+    let server = llama(four(Reply::text("It is sunny in Paris.")), true).await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    assert_eq!(found.tools, Check::Failed(Failure::NoCall));
+
+    let broken = Reply::tool_call(ToolCallReply::new("call_1", "get_weather", "{not json"));
+    let server = llama(four(broken), true).await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    assert!(
+        matches!(&found.tools, Check::Failed(Failure::BadCall { name, arguments }) if name == "get_weather" && arguments == "{not json"),
+        "{:?}",
+        found.tools
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_reports_no_counts_gets_two_requests_and_each_gap_named() -> Res<()> {
+    let [a, _, _] = three_texts();
+    let server = FakeServer::builder(Profile::Slot)
+        .counts(CountsMode::Unreported)
+        .replies([a, Reply::tool_call(weather("call_1", "Paris"))])
+        .start()
+        .await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    assert_eq!(
+        found.requests, 2,
+        "nothing a repeat could show, so none was sent: {found:#?}"
+    );
+    assert_eq!(found.usage, Check::Failed(Failure::NoUsage));
+    assert_eq!(found.cached, Check::NotDeclared);
+    assert_eq!(found.speed, Check::NotDeclared);
+    assert_eq!(found.reuse, Check::NotChecked(Skipped::CountsNotReported));
+    assert!(matches!(found.tools, Check::Passed(_)), "{:?}", found.tools);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_sends_timings_and_no_usage_still_counts_its_cache() -> Res<()> {
+    let server = FakeServer::builder(Profile::Slot)
+        .counts(CountsMode::TimingsOnly)
+        .prompt_rate(500)
+        .replies(four(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    assert_eq!(found.usage, Check::Failed(Failure::NoUsage));
+    assert!(
+        matches!(
+            found.cached,
+            Check::Passed(CachedSeen {
+                from: CountSource::Timings,
+                ..
+            })
+        ),
+        "{:?}",
+        found.cached
+    );
+    assert!(matches!(found.speed, Check::Passed(_)), "{:?}", found.speed);
+    assert!(matches!(found.reuse, Check::Passed(_)), "{:?}", found.reuse);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_with_usage_only_has_no_speed_to_report_and_one_that_reuses_nothing_says_so()
+-> Res<()> {
+    let server = FakeServer::builder(Profile::Plain)
+        .replies(four(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    assert!(matches!(found.usage, Check::Passed(_)), "{:?}", found.usage);
+    assert_eq!(
+        found.speed,
+        Check::NotDeclared,
+        "usage only: no timings, no rate"
+    );
+    assert!(
+        matches!(found.reuse, Check::Failed(Failure::NoReuse { prompt }) if prompt >= RATE_FLOOR),
+        "{:?}",
+        found.reuse
+    );
+    let kept = found.facts("unknown");
+    assert!(kept.reuse.is_none() && kept.prefill.is_none(), "{kept:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refused_first_request_stops_the_run_with_the_reason_and_asks_nothing_more() -> Res<()> {
+    let refused = Reply::error(
+        StatusCode::BAD_REQUEST,
+        "unsupported parameter: stream_options",
+    );
+    let server = llama([refused], true).await?;
+    let found = probe(&server).await?;
+    let chats = server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .count();
+    server.shutdown().await?;
+    assert_eq!((found.requests, chats), (1, 1), "{found:#?}");
+    assert!(
+        matches!(&found.usage, Check::Failed(Failure::Request(error)) if error.to_string().starts_with("http_400: ")),
+        "{:?}",
+        found.usage
+    );
+    assert_eq!(found.cached, Check::NotChecked(Skipped::PlainRequestFailed));
+    assert_eq!(found.speed, Check::NotChecked(Skipped::PlainRequestFailed));
+    assert_eq!(found.reuse, Check::NotChecked(Skipped::PlainRequestFailed));
+    assert_eq!(found.tools, Check::NotChecked(Skipped::PlainRequestFailed));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_goes_silent_ends_the_run_at_its_bound_with_every_check_not_tried() -> Res<()>
+{
+    let server = llama([Reply::Stall(Answer::text("A keeper"))], true).await?;
+    let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
+    let timer = FixedTimer::new(Arc::clone(&clock));
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let seats = Seats {
+        clock: &*clock,
+        timer: &timer,
+    };
+    assert_eq!(
+        BOUND.get(),
+        60_000,
+        "the whole doctor, its connect and its questions, is bound to one minute"
+    );
+    let before = clock.now();
+    let found = run(&engine, &seats, before).await;
+    server.shutdown().await?;
+    assert_eq!(found.requests, 1, "{found:#?}");
+    assert_eq!(
+        timer
+            .slept()
+            .iter()
+            .map(|slept| slept.get())
+            .collect::<Vec<_>>(),
+        [BOUND.get()],
+        "the request raced the whole bound"
+    );
+    assert_eq!(
+        clock.now().get() - before.get(),
+        BOUND.get(),
+        "the clock moved by the bound"
+    );
+    assert_eq!(
+        found.cached,
+        Check::NotChecked(Skipped::Bound),
+        "the cached count was not asked once the bound was spent"
+    );
+    assert_eq!(found.usage, Check::NotChecked(Skipped::Bound));
+    assert_eq!(found.tools, Check::NotChecked(Skipped::Bound));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_connect_that_took_part_of_the_minute_leaves_the_questions_the_rest_of_it() -> Res<()> {
+    let server = llama([Reply::Stall(Answer::text("A keeper"))], true).await?;
+    let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
+    let timer = FixedTimer::new(Arc::clone(&clock));
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let seats = Seats {
+        clock: &*clock,
+        timer: &timer,
+    };
+    let connect_took = 45_000;
+    let began = UnixMillis::new(clock.now().get() - connect_took);
+    let found = run(&engine, &seats, began).await;
+    server.shutdown().await?;
+    assert_eq!(found.requests, 1, "{found:#?}");
+    assert_eq!(
+        timer
+            .slept()
+            .iter()
+            .map(|slept| slept.get())
+            .collect::<Vec<_>>(),
+        [BOUND.get() - connect_took],
+        "the request raced what the connect left of the bound, not the whole bound"
+    );
+    assert_eq!(
+        found.usage,
+        Check::NotChecked(Skipped::Bound),
+        "the bound ended the first request"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn what_a_run_measured_becomes_probed_facts_with_the_requests_and_the_build_behind_them()
+-> Res<()> {
+    let server = llama(four(two_calls()), true).await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    let kept = found.facts("b13129-79fb30779");
+    let reuse = kept.reuse.ok_or("no reuse fact")?;
+    assert_eq!(reuse.value.to_string(), "live-append:4");
+    assert_eq!(
+        reuse.source,
+        FactSource::Probed {
+            requests: 3,
+            server_version: "b13129-79fb30779".to_owned()
+        }
+    );
+    let prefill = kept.prefill.ok_or("no prefill fact")?;
+    assert_eq!(prefill.value.get(), Tokens::new(909));
+    assert_eq!(
+        prefill.source,
+        FactSource::Probed {
+            requests: 1,
+            server_version: "b13129-79fb30779".to_owned()
+        }
+    );
+    Ok(())
+}
+
+/// A prompt rate of `tokens` a second, probed once under `build`.
+fn rate(tokens: u64, build: &str) -> Res<Fact<PrefillRate>> {
+    let rate = PrefillRate::per_second(Tokens::new(tokens)).ok_or("a rate of zero")?;
+    Ok(Fact::probed(rate, 1, build))
+}
+
+#[test]
+fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_other_as_it_was()
+-> Res<()> {
+    let stored = EngineFacts {
+        reuse: Some(Fact::probed("whole".parse::<ReuseModel>()?, 3, "b1")),
+        prefill: Some(rate(500, "b1")?),
+        ..EngineFacts::default()
+    };
+    // Only the rate was measured: the stored reuse rule stays, the rate is the new one, and the facts a probe never
+    // measures (the echo, the tenancy) are untouched.
+    let measured = Measured {
+        reuse: None,
+        prefill: Some(rate(909, "b2")?),
+    };
+    let merged = measured.over(stored.clone());
+    assert_eq!(
+        merged.reuse, stored.reuse,
+        "a fact not measured stays as stored"
+    );
+    assert_eq!(
+        merged.prefill,
+        Some(rate(909, "b2")?),
+        "a fact measured is the probed one"
+    );
+    assert_eq!(merged.echo, stored.echo, "the echo is not a probe's to say");
+    assert_eq!(
+        merged.tenancy, stored.tenancy,
+        "the tenancy is not a probe's to say"
+    );
+    // The reuse rule measured replaces the stored one, with its own build.
+    let measured = Measured {
+        reuse: Some(Fact::probed(
+            "live-append:4".parse::<ReuseModel>()?,
+            3,
+            "b2",
+        )),
+        prefill: None,
+    };
+    let merged = measured.over(stored.clone());
+    assert_eq!(
+        merged.reuse,
+        Some(Fact::probed(
+            "live-append:4".parse::<ReuseModel>()?,
+            3,
+            "b2"
+        )),
+        "the rule measured replaces the stored one"
+    );
+    assert_eq!(merged.prefill, stored.prefill, "the stored rate stays");
+    // A run that measured nothing changes nothing.
+    let none = Measured {
+        reuse: None,
+        prefill: None,
+    };
+    assert!(none.is_empty(), "no fact measured");
+    assert_eq!(
+        none.over(stored.clone()),
+        stored,
+        "nothing measured, nothing changed"
+    );
+    Ok(())
+}

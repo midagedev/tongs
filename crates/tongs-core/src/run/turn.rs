@@ -28,8 +28,8 @@ use crate::engine::{
     ToolName,
 };
 use crate::entry::{
-    AssistantEntry, Class, CutEntry, Ended, Entry, EntryBody, NOTE_LEAD, NoteEntry, NoteKind,
-    Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, UserEntry,
+    AssistantEntry, Class, CutEntry, Ended, Entry, EntryBody, FactSource, NOTE_LEAD, NoteEntry,
+    NoteKind, Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, UserEntry,
 };
 use crate::events::{Channel, Event, TurnEnd, Wait};
 use crate::facts::EngineFacts;
@@ -986,13 +986,34 @@ impl Sink for Events<'_> {
 // PIN(2026-12-09): design §6.3's 30 s.
 const FIRST_TOKEN_BASE: Millis = Millis::new(30_000);
 
+/// How many times longer than the rate says the limit lets the read of the request take, when the rate is one a probe
+/// measured on a short prompt (`tongs doctor --save`) and not the slowest one the engine was seen to have.
+// PIN(2026-12-12): 4, a design value [u], not measured here. A probe reads a few hundred tokens, and an engine reads a
+// long prompt slower per token (design §6.3 recorded 77.7 s for a cold 32k prompt on an M5), so the probed rate is the
+// optimistic end of the engine's rates. The limit errs long, never short (a request cut off while the engine is still
+// reading is lost work, and the next attempt meets the same limit; a limit too long only waits longer on a hung
+// server, and the transport's 600 s ceiling ends that); 4 lets an engine read a long prompt 3 times slower than the
+// probe saw and still answer inside the limit, with a third of that to spare. A rate that was configured or declared is
+// the person's or the server's own word for the slowest, so it is not multiplied.
+pub const PROBED_READ_MARGIN: u64 = 4;
+
+/// What multiplies the read time of the request in the limit for a rate that came from `source`. Every source is named,
+/// so a new one has to say what it is worth here.
+const fn read_margin(source: &FactSource) -> u64 {
+    match source {
+        FactSource::Probed { .. } => PROBED_READ_MARGIN,
+        FactSource::Declared { .. } | FactSource::Configured | FactSource::Default => 1,
+    }
+}
+
 /// Design §6.3's first-token limit, when the engine's slowest prefill rate is known: [`FIRST_TOKEN_BASE`] plus the time
-/// to read the whole request cold at that rate. A give-up limit may err long, never short, so it does not assume the
-/// engine still holds anything, and the request's bytes (header and messages) stand for its tokens: a derived bound,
-/// since a byte-level vocabulary never has more tokens than bytes and the template's markup is shorter than the JSON
-/// around each message.
+/// to read the whole request cold at that rate, times [`PROBED_READ_MARGIN`] when the rate is a probe's. A give-up
+/// limit may err long, never short, so it does not assume the engine still holds anything, and the request's bytes
+/// (header and messages) stand for its tokens: a derived bound, since a byte-level vocabulary never has more tokens
+/// than bytes and the template's markup is shorter than the JSON around each message.
 fn first_token_limit(request: &ChatRequest, facts: &EngineFacts) -> Option<Millis> {
-    let rate = facts.prefill.as_ref()?.value;
+    let fact = facts.prefill.as_ref()?;
+    let rate = fact.value;
     let bytes = request
         .messages()
         .iter()
@@ -1000,9 +1021,9 @@ fn first_token_limit(request: &ChatRequest, facts: &EngineFacts) -> Option<Milli
             sum.saturating_add(message.as_bytes().len())
         });
     let read = rate.time(Tokens::new(u64::try_from(bytes).unwrap_or(u64::MAX)));
-    Some(Millis::new(
-        FIRST_TOKEN_BASE.get().saturating_add(read.get()),
-    ))
+    Some(Millis::new(FIRST_TOKEN_BASE.get().saturating_add(
+        read.get().saturating_mul(read_margin(&fact.source)),
+    )))
 }
 
 /// `call`'s answer, or [`EngineError::FirstTokenTimeout`] when `timer` (`limit` long) ends before its first delta set

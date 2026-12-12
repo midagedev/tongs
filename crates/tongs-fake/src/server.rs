@@ -4,13 +4,14 @@ use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
+use hyper::header::AUTHORIZATION;
 use hyper::server::conn::http1;
 use hyper::service::service_fn;
-use hyper::{Method, Request, Response};
+use hyper::{HeaderMap, Method, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -20,7 +21,8 @@ use crate::answer::Answer;
 use crate::api_error::ApiError;
 use crate::body::ScriptedBody;
 use crate::config::{
-    Config, CountsMode, DEFAULT_MODEL, Echo, ImageInput, ModelsRoute, Profile, PropsRoute, Spoken,
+    Config, CountsMode, DEFAULT_MODEL, Declares, Echo, Gate, ImageInput, ModelsRoute, Profile,
+    PropsRoute, Spoken,
 };
 use crate::delivery::{self, Ending};
 use crate::dialect::Dialect;
@@ -31,7 +33,7 @@ use crate::read_routes;
 use crate::record::RecordedRequest;
 use crate::request::ChatRequest;
 use crate::reuse::ReuseModel;
-use crate::script::Reply;
+use crate::script::{ErrorCode, ErrorObject, Reply, RetryAfter};
 use crate::state::{Departure, Shared, State, Tap};
 use crate::units::Prompt;
 use crate::wire::Meta;
@@ -110,6 +112,41 @@ impl FakeBuilder {
         self
     }
 
+    /// Declares more in the `/props` document than the sight: the window, the build, the slots, the template's
+    /// capabilities and how thinking is switched off, each where the captured documents hold it. Only a server that serves
+    /// `/props` ([`FakeBuilder::props`]) has a document to put them in.
+    pub fn declares(mut self, declares: Declares) -> Self {
+        self.config.declares = declares;
+        self
+    }
+
+    /// Answers every route 503 `unavailable_error` "Loading model", llama-server's own wording, for the first `requests`
+    /// requests, then serves as it was set up: a server that takes the connection and is not ready.
+    pub fn loading(mut self, requests: usize) -> Self {
+        self.config.gate = Some(Gate::Loading { requests });
+        self
+    }
+
+    /// Answers every route 503 `unavailable_error` (not the loading words) with `Retry-After` of `retry_after` seconds,
+    /// on every request: a server that is busy.
+    pub fn busy(mut self, retry_after: u64) -> Self {
+        self.config.gate = Some(Gate::Busy { retry_after });
+        self
+    }
+
+    /// Answers 401 on every route for a request that does not send `Authorization: Bearer <key>`.
+    pub fn requires_key(mut self, key: impl Into<String>) -> Self {
+        self.config.gate = Some(Gate::Key(key.into()));
+        self
+    }
+
+    /// Reports `tokens_per_second` as the prompt rate in `timings`, with a `prompt_ms` that matches it, for the profiles
+    /// whose `timings` carry rates (`Slot` and `Bloomery`). Without this the times are 0, as they always were.
+    pub fn prompt_rate(mut self, tokens_per_second: u64) -> Self {
+        self.config.prompt_rate = Some(tokens_per_second);
+        self
+    }
+
     /// Lists these model ids at `GET /v1/models`, instead of the one default.
     pub fn models(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.config.models = ids.into_iter().map(Into::into).collect();
@@ -152,7 +189,14 @@ impl FakeBuilder {
             return Err(FakeError::NoRefusalWords);
         }
         if self.config.props != PropsRoute::Absent
-            && read_routes::props_json(self.config.dialect, self.config.props, "", None).is_none()
+            && read_routes::props_json(
+                self.config.dialect,
+                self.config.props,
+                &self.config.declares,
+                "",
+                None,
+            )
+            .is_none()
         {
             return Err(FakeError::NoPropsDocument);
         }
@@ -322,7 +366,7 @@ async fn respond(
         shared,
         &mut state,
         &departure,
-        &head.method,
+        (&head.method, &head.headers),
         head.uri.path(),
         &body,
     );
@@ -368,7 +412,7 @@ fn serve_request(
     shared: &Arc<Shared>,
     state: &mut State,
     departure: &Departure,
-    method: &Method,
+    (method, headers): (&Method, &HeaderMap),
     path: &str,
     body: &[u8],
 ) -> Served {
@@ -381,6 +425,9 @@ fn serve_request(
     );
     let config = &shared.config;
     let dialect = config.dialect;
+    if let Some(refusal) = gate(config, state.requests.len(), headers) {
+        return refuse(&refusal, dialect, tap);
+    }
     match path {
         CHAT_PATH if method == Method::POST => chat(shared, state, departure, body, tap),
         MODELS_PATH if method == Method::GET => {
@@ -391,7 +438,13 @@ fn serve_request(
         }
         PROPS_PATH if method == Method::GET => {
             let model = config.models.first().map_or(DEFAULT_MODEL, String::as_str);
-            match read_routes::props_json(dialect, config.props, model, config.props_window) {
+            match read_routes::props_json(
+                dialect,
+                config.props,
+                &config.declares,
+                model,
+                config.props_window,
+            ) {
                 Some(props) => Served::of(delivery::json_ok(props, dialect, tap)),
                 None => refuse(&ApiError::not_found(path), dialect, tap),
             }
@@ -421,6 +474,40 @@ fn serve_request(
             tap,
         ),
         _ => refuse(&ApiError::not_found(path), dialect, tap),
+    }
+}
+
+/// The refusal a gated server answers this request with, if it does: `seen` is how many requests came before it.
+fn gate(config: &Config, seen: usize, headers: &HeaderMap) -> Option<ApiError> {
+    let unavailable = |message: &str, retry_after: Option<RetryAfter>| {
+        ApiError::scripted(
+            StatusCode::SERVICE_UNAVAILABLE,
+            ErrorObject::new("unavailable_error", message).with_code(ErrorCode::Number(503)),
+            retry_after,
+        )
+    };
+    match config.gate.as_ref()? {
+        Gate::Loading { requests } => {
+            (seen < *requests).then(|| unavailable("Loading model", None))
+        }
+        Gate::Busy { retry_after } => Some(unavailable(
+            "all slots are busy",
+            Some(Duration::from_secs(*retry_after).into()),
+        )),
+        Gate::Key(key) => {
+            let sent = headers
+                .get(AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "));
+            (sent != Some(key.as_str())).then(|| {
+                ApiError::scripted(
+                    StatusCode::UNAUTHORIZED,
+                    ErrorObject::new("authentication_error", "invalid api key")
+                        .with_code(ErrorCode::Text("invalid_api_key".to_owned())),
+                    None,
+                )
+            })
+        }
     }
 }
 
@@ -483,6 +570,7 @@ fn chat(
         counts: config.counts,
         dialect,
         spoken: config.spoken,
+        prompt_rate: config.prompt_rate,
     };
     match delivery::answer_response(&request, &meta, &answer, ending, tap) {
         Ok(response) => Served {

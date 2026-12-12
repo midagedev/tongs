@@ -3,18 +3,25 @@
 //! dropped, and what `connect` says when the server is not there.
 
 use std::io;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 
-use super::super::{Bearer, ConnectError, Endpoint, OpenAi, OpenAiConfig, Timeouts};
+use super::super::{
+    Bearer, ConnectError, Endpoint, Loading, Millis, OpenAi, OpenAiConfig, RetryAfter, ServerState,
+    Timeouts, Wait,
+};
 use super::raw::{Conn, RawServer, Request};
 use super::shapes::read;
 use super::support::GENEROUS;
+use crate::clock::FixedClock;
 use crate::engine::{CancellationToken, Delta, Engine, EngineError, ModelName, Sink};
 use crate::outcome::Reused;
-use crate::units::Tokens;
+use crate::run::FixedTimer;
+use crate::units::{Tokens, UnixMillis};
 use crate::wire::{ChatRequest, RequestFields, UserPart, WireHeader, WireMessage, WireVersion};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -58,6 +65,8 @@ enum Chat {
 struct Routes {
     models_status: &'static str,
     models: Vec<u8>,
+    /// A `Retry-After` header the model list's answer carries, in seconds.
+    models_retry_after: Option<&'static str>,
     /// The status line and the body, or `None` for the route that is not there.
     props: Option<(&'static str, Vec<u8>)>,
 }
@@ -68,6 +77,7 @@ impl Routes {
         Ok(Self {
             models_status: "200 OK",
             models: read(set, "02-models.body")?,
+            models_retry_after: None,
             props: Some(("200 OK", read(set, "03-props.body")?)),
         })
     }
@@ -78,6 +88,7 @@ impl Routes {
         Self {
             models_status: "200 OK",
             models: models.into_bytes(),
+            models_retry_after: None,
             props: None,
         }
     }
@@ -161,7 +172,11 @@ async fn serve(
         let line = request.request_line().to_owned();
         seen.send(request).ok();
         let sent = if line.starts_with("GET /v1/models ") {
-            conn.respond(routes.models_status, JSON, &routes.models)
+            let retry = routes
+                .models_retry_after
+                .map(|s| format!("retry-after: {s}"));
+            let headers: Vec<&str> = JSON.iter().copied().chain(retry.as_deref()).collect();
+            conn.respond(routes.models_status, &headers, &routes.models)
                 .await
         } else if line.starts_with("GET /props ") {
             match &routes.props {
@@ -588,14 +603,18 @@ async fn a_refused_model_list_names_the_endpoint_and_what_to_do() -> Res<()> {
         b"{\"error\":{\"message\":\"bad key\",\"type\":\"authentication_error\"}}",
     )
     .await?;
-    assert!(
-        matches!(&unauthorized, ConnectError::Refused { status: 401, .. }),
+    assert_eq!(
+        unauthorized.state(),
+        Some(ServerState::Unauthorized),
         "{unauthorized:?}"
     );
     let text = unauthorized.to_string();
-    assert!(text.starts_with("http_401: "), "{text}");
+    assert!(text.starts_with("key_refused: "), "{text}");
     assert!(
-        text.contains(&url) && text.contains("bad key") && text.contains("--key-env NAME"),
+        text.contains(&url)
+            && text.contains("401")
+            && text.contains("bad key")
+            && text.contains("--key-env NAME"),
         "{text}"
     );
 
@@ -680,6 +699,254 @@ async fn a_model_the_server_does_not_list_is_refused_before_any_turn() -> Res<()
     assert_eq!(
         error.to_string(),
         "model_not_served: the server serves Qwen4-35B-A3B, not gpt-nope — pick one of them (tongs run --model NAME)"
+    );
+    Ok(())
+}
+
+/// The refusal `connect` gives for a model list answered with `status`, `body` and, when given, `Retry-After`.
+async fn refusal_after(
+    status: &'static str,
+    body: &[u8],
+    retry_after: Option<&'static str>,
+) -> Res<(String, ConnectError)> {
+    let mut routes = Routes::plain("m");
+    routes.models_status = status;
+    routes.models = body.to_vec();
+    routes.models_retry_after = retry_after;
+    let harness = Harness::start(routes, Chat::Whole).await?;
+    let url = harness.url();
+    let failed = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&url)?)).await;
+    Ok((url, failed.err().ok_or("connect succeeded")?))
+}
+
+/// Not captured: the loading answer both servers document (llama-server's own wording, which bloomery-serve repeats
+/// and puts its progress beside).
+const LOADING_LLAMA: &[u8] =
+    br#"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#;
+const LOADING_BLOOMERY: &[u8] = br#"{"status":"loading","phase":"load","bytes_done":1048576,"bytes_total":4194304,"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#;
+
+#[tokio::test]
+async fn a_server_that_is_loading_its_model_is_named_loading_in_both_documented_bodies() -> Res<()>
+{
+    for (who, body) in [
+        ("llama-server", LOADING_LLAMA),
+        ("bloomery-serve", LOADING_BLOOMERY),
+    ] {
+        let (url, error) = refusal_after("503 Service Unavailable", body, None).await?;
+        assert_eq!(
+            error.state(),
+            Some(ServerState::Loading),
+            "{who}: {error:?}"
+        );
+        let text = error.to_string();
+        assert!(
+            text.starts_with("loading: ")
+                && text.contains(&url)
+                && text.contains("loading its model"),
+            "{who}: {text}"
+        );
+        assert!(
+            !text.contains("http_503"),
+            "{who}: a state has its own name, not the status's: {text}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_with_no_free_slot_is_named_busy_with_the_wait_it_asked_for() -> Res<()> {
+    let body =
+        br#"{"error":{"code":503,"message":"all slots are busy","type":"unavailable_error"}}"#;
+    let (_, busy) = refusal_after("503 Service Unavailable", body, Some("7")).await?;
+    assert_eq!(
+        busy.state(),
+        Some(ServerState::Busy {
+            retry_after: RetryAfter::Delay(Millis::new(7_000))
+        }),
+        "{busy:?}"
+    );
+    let text = busy.to_string();
+    assert!(
+        text.starts_with("busy: ") && text.contains("all slots are busy") && text.contains("7 s"),
+        "{text}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_that_names_no_state_stays_the_generic_failure() -> Res<()> {
+    let busy_words =
+        br#"{"error":{"code":503,"message":"all slots are busy","type":"unavailable_error"}}"#;
+    // The same 503 with no Retry-After says nothing of waiting; the other 503s name no state either.
+    let (_, no_wait) = refusal_after("503 Service Unavailable", busy_words, None).await?;
+    let (_, lowercase) = refusal_after(
+        "503 Service Unavailable",
+        br#"{"error":{"message":"loading model","type":"unavailable_error"}}"#,
+        None,
+    )
+    .await?;
+    let (_, other_type) = refusal_after(
+        "503 Service Unavailable",
+        br#"{"error":{"message":"Loading model","type":"server_error"}}"#,
+        Some("1"),
+    )
+    .await?;
+    let (_, limited) = refusal_after(
+        "429 Too Many Requests",
+        br#"{"error":{"message":"slow down","type":"rate_limit_error"}}"#,
+        Some("2"),
+    )
+    .await?;
+    for (what, error) in [
+        ("no Retry-After", no_wait),
+        ("another case of the words", lowercase),
+        ("another type", other_type),
+        ("a rate limit", limited),
+    ] {
+        assert_eq!(error.state(), None, "{what}: {error:?}");
+        assert!(error.to_string().starts_with("http_"), "{what}: {error}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_forbidden_key_is_the_same_state_as_a_missing_one() -> Res<()> {
+    let (_, forbidden) = refusal_after(
+        "403 Forbidden",
+        br#"{"error":{"message":"no access","type":"permission_error"}}"#,
+        None,
+    )
+    .await?;
+    assert_eq!(forbidden.state(), Some(ServerState::Unauthorized));
+    assert!(forbidden.to_string().contains("403"), "{forbidden}");
+    Ok(())
+}
+
+/// A server whose model list answers 503 "Loading model" the first `loading` times it is asked, then lists `m`.
+async fn loading_server(loading: usize) -> Res<RawServer> {
+    const JSON: &[&str] = &["content-type: application/json"];
+    let asked = Arc::new(AtomicUsize::new(0));
+    Ok(RawServer::start(move |_, mut conn| {
+        let asked = Arc::clone(&asked);
+        async move {
+            while let Ok(Some(request)) = conn.request().await {
+                let line = request.request_line().to_owned();
+                let sent = if line.starts_with("GET /v1/models ") {
+                    if asked.fetch_add(1, Ordering::SeqCst) < loading {
+                        conn.respond("503 Service Unavailable", JSON, LOADING_LLAMA)
+                            .await
+                    } else {
+                        conn.respond(
+                            "200 OK",
+                            JSON,
+                            br#"{"object":"list","data":[{"id":"m","object":"model"}]}"#,
+                        )
+                        .await
+                    }
+                } else {
+                    conn.respond("404 Not Found", JSON, b"{}").await
+                };
+                if sent.is_err() {
+                    return;
+                }
+            }
+        }
+    })
+    .await?)
+}
+
+#[tokio::test]
+async fn a_loading_server_is_waited_for_by_the_second_and_attached_when_ready() -> Res<()> {
+    let server = loading_server(3).await?;
+    let clock = Arc::new(FixedClock::new(UnixMillis::new(1_000_000)));
+    let timer = FixedTimer::new(Arc::clone(&clock));
+    let wait = Wait {
+        clock: &*clock,
+        timer: &timer,
+        limit: crate::units::Millis::new(60_000),
+    };
+    let mut told = Vec::new();
+    let config = OpenAiConfig::new(Endpoint::parse(&server.url())?);
+    let engine = OpenAi::connect_ready(config, &wait, &mut |loading: Loading| {
+        told.push(loading.elapsed.get());
+    })
+    .await?;
+    assert_eq!(engine.id().served_model.as_str(), "m", "it attached");
+    assert_eq!(
+        told,
+        [0, 1_000, 2_000],
+        "each ask that found it loading, at the second"
+    );
+    assert_eq!(
+        timer
+            .slept()
+            .iter()
+            .map(|slept| slept.get())
+            .collect::<Vec<_>>(),
+        [1_000, 1_000, 1_000],
+        "one second between asks"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_wait_for_a_loading_server_ends_at_its_limit_with_the_loading_state() -> Res<()> {
+    let server = loading_server(usize::MAX).await?;
+    let clock = Arc::new(FixedClock::new(UnixMillis::new(0)));
+    let timer = FixedTimer::new(Arc::clone(&clock));
+    let wait = Wait {
+        clock: &*clock,
+        timer: &timer,
+        limit: crate::units::Millis::new(2_500),
+    };
+    let mut told = Vec::new();
+    let config = OpenAiConfig::new(Endpoint::parse(&server.url())?);
+    let error = OpenAi::connect_ready(config, &wait, &mut |loading: Loading| {
+        told.push(loading.elapsed.get());
+    })
+    .await
+    .err()
+    .ok_or("attached to a server that never finished loading")?;
+    assert_eq!(error.state(), Some(ServerState::Loading), "{error}");
+    assert_eq!(
+        timer
+            .slept()
+            .iter()
+            .map(|slept| slept.get())
+            .collect::<Vec<_>>(),
+        [1_000, 1_000, 500],
+        "the last sleep is what the limit leaves"
+    );
+    assert_eq!(told, [0, 1_000, 2_000]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_the_loading_state_is_waited_for() -> Res<()> {
+    let clock = Arc::new(FixedClock::new(UnixMillis::new(0)));
+    let timer = FixedTimer::new(Arc::clone(&clock));
+    let wait = Wait {
+        clock: &*clock,
+        timer: &timer,
+        limit: crate::units::Millis::new(60_000),
+    };
+    let mut told = 0_u32;
+    let mut routes = Routes::plain("m");
+    routes.models_status = "403 Forbidden";
+    let harness = Harness::start(routes, Chat::Whole).await?;
+    let error = OpenAi::connect_ready(
+        OpenAiConfig::new(Endpoint::parse(&harness.url())?),
+        &wait,
+        &mut |_| told += 1,
+    )
+    .await
+    .err()
+    .ok_or("attached")?;
+    assert_eq!(error.state(), Some(ServerState::Unauthorized), "{error}");
+    assert_eq!(
+        (told, timer.slept().len()),
+        (0, 0),
+        "a refused key is not waited on"
     );
     Ok(())
 }

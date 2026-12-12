@@ -76,6 +76,32 @@ pub enum Reused {
     NotReported,
 }
 
+/// Which counts the server sent with an answer, each as it sent it: what `tongs doctor` shows of a server's reporting.
+/// A part the server did not send is `None`, never zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    /// `usage.prompt_tokens`.
+    pub usage_prompt: Option<Tokens>,
+    /// `usage.completion_tokens`.
+    pub usage_completion: Option<Tokens>,
+    /// `usage.prompt_tokens_details.cached_tokens`.
+    pub usage_cached: Option<Tokens>,
+    /// The `timings` object, when the server sent one.
+    pub timings: Option<TimingsReport>,
+}
+
+/// What a `timings` object held of the prompt.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TimingsReport {
+    /// `prompt_n`: the tokens the server read again.
+    pub prompt_read: Option<Tokens>,
+    /// `cache_n`: the tokens it did not read again.
+    pub cache: Option<Tokens>,
+    /// How many prompt tokens the server read in a second: its `prompt_per_second`, else `prompt_n` over `prompt_ms`,
+    /// in whole tokens (rounded down); `None` when neither was sent or the time was zero.
+    pub prompt_rate: Option<Tokens>,
+}
+
 /// A finished answer with what the server reported beside it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Completion {
@@ -89,6 +115,8 @@ pub struct Completion {
     pub cache_refused: Option<String>,
     /// What the server's `timings` said of its own speed.
     pub timed: Timed,
+    /// Which counts came, as they came.
+    pub report: Report,
 }
 
 /// What the server's `timings` said of its own speed, one [`Figures`] for the prompt it computed and one for the tokens

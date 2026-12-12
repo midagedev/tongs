@@ -809,7 +809,7 @@ pub enum FactSource {
         /// The route, as requested (`/props`, `/cache`).
         route: String,
     },
-    /// A probe measured it (`tongs probe`, which is not built).
+    /// A probe measured it (`tongs doctor --save`).
     Probed {
         /// How many requests the probe sent.
         requests: u32,

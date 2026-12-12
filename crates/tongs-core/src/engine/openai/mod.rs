@@ -47,6 +47,7 @@ mod error;
 mod http_date;
 mod identity;
 mod props;
+mod ready;
 mod sse;
 mod stream;
 mod tls;
@@ -54,10 +55,14 @@ mod transport;
 mod units;
 
 pub use adapter::{ConnectError, NoList, OpenAi, OpenAiConfig};
-pub use answer::{Answer, Call, Completion, Delta, Figures, Reused, Sink, Timed};
+pub use answer::{
+    Answer, Call, Completion, Delta, Figures, Report, Reused, Sink, Timed, TimingsReport,
+};
 pub use endpoint::{Bearer, Endpoint, SetupError};
-pub use error::{OpenAiError, Retry, RetryAfter, ServerError};
+pub use error::{OpenAiError, Retry, RetryAfter, ServerError, ServerState};
 pub use identity::IdentityError;
+pub use props::Declaration;
+pub use ready::{Loading, POLL, Wait};
 pub use stream::ChatStream;
 pub use transport::{Timeouts, Transport};
 pub use units::{Millis, Tokens, UnixMillis};

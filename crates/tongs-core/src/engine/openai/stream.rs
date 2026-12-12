@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 
-use super::answer::{Answer, Call, Completion, Delta, Figures, Reused, Sink, Timed};
+use super::answer::{
+    Answer, Call, Completion, Delta, Figures, Report, Reused, Sink, Timed, TimingsReport,
+};
 use super::chunk::{Choice, Chunk, DeltaBody, Text, Timings, ToolFragment, Usage};
 use super::error::{OpenAiError, ServerError, chain, snippet, text_of};
 use super::sse::{Event, OnEvent, SseDecoder, TooLong};
@@ -177,12 +179,14 @@ impl Machine {
             .as_ref()
             .map(timed)
             .unwrap_or_default();
+        let report = report_of(self.receiver.usage.as_ref(), self.receiver.timings.as_ref());
         Ok(Completion {
             answer: self.take_partial(),
             reused,
             completion,
             cache_refused,
             timed,
+            report,
         })
     }
 }
@@ -415,6 +419,56 @@ fn counts(
     Ok((reused, completion))
 }
 
+/// Which counts the server sent: each part as sent, none made up from another (a rate is the server's own, or the one the
+/// read tokens and the read time give).
+fn report_of(usage: Option<&Usage>, timings: Option<&Timings>) -> Report {
+    let tokens = |count: Option<u64>| count.map(Tokens::new);
+    Report {
+        usage_prompt: usage.and_then(|usage| tokens(usage.prompt_tokens)),
+        usage_completion: usage.and_then(|usage| tokens(usage.completion_tokens)),
+        usage_cached: usage
+            .and_then(|usage| usage.prompt_tokens_details.as_ref())
+            .and_then(|details| tokens(details.cached_tokens)),
+        timings: timings.map(|timings| TimingsReport {
+            prompt_read: tokens(timings.prompt_n),
+            cache: tokens(timings.cache_n),
+            prompt_rate: prompt_rate(timings),
+        }),
+    }
+}
+
+/// Whole prompt tokens a second from a `timings`: its own `prompt_per_second` when positive, else `prompt_n` over
+/// `prompt_ms` when both are positive. A rate is a float on the wire and a count here, rounded down.
+fn prompt_rate(timings: &Timings) -> Option<Tokens> {
+    let own = timings.prompt_per_second.0.filter(|rate| *rate > 0.0);
+    let derived = || {
+        let read = timings.prompt_n.filter(|read| *read > 0)?;
+        let millis = timings.prompt_ms.0.filter(|millis| *millis > 0.0)?;
+        Some(per_second(read, millis))
+    };
+    whole_tokens(own.or_else(derived)?)
+}
+
+/// `read` tokens in `millis` milliseconds, as tokens a second.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a count of tokens is far below 2^52, so the float holds it exactly"
+)]
+fn per_second(read: u64, millis: f64) -> f64 {
+    read as f64 * 1_000.0 / millis
+}
+
+/// A rate as a whole count, rounded down; `None` for one that is not finite, not positive or past what a count holds
+/// (R4: a rate that cannot be a count is no rate).
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the rate is finite, positive and below 1e15 where it is cast"
+)]
+fn whole_tokens(rate: f64) -> Option<Tokens> {
+    (rate.is_finite() && rate > 0.0 && rate < 1.0e15).then(|| Tokens::new(rate.floor() as u64))
+}
+
 /// Where a [`ChatStream`] stands. Each phase owns what exists in it, and the machine is in the one phase that may feed it.
 ///
 /// ```text
@@ -448,7 +502,7 @@ impl Phase {
     fn held(self) -> Option<Cancelled> {
         match self {
             Self::Reading(mut machine) => Some(Cancelled::Partial(machine.take_partial())),
-            Self::Finished(done) => Some(Cancelled::Whole(done)),
+            Self::Finished(done) => Some(Cancelled::Whole(Box::new(done))),
             Self::Spent => None,
         }
     }
@@ -458,8 +512,9 @@ impl Phase {
 #[derive(Debug)]
 pub(crate) enum Cancelled {
     /// `[DONE]` had been read and the stream was waiting for the body's closing bytes: the answer is whole, with its
-    /// counts, and is the answer, not a partial one.
-    Whole(Completion),
+    /// counts, and is the answer, not a partial one. Boxed: a finished answer carries what the server reported beside it,
+    /// and the other case is only an answer.
+    Whole(Box<Completion>),
     /// `[DONE]` had not come: the answer that arrived before the cancel.
     Partial(Answer),
 }
@@ -597,6 +652,7 @@ fn moved_out(done: &mut Completion) -> Completion {
         completion,
         cache_refused,
         timed,
+        report,
     } = done;
     Completion {
         answer: std::mem::take(answer),
@@ -604,6 +660,7 @@ fn moved_out(done: &mut Completion) -> Completion {
         completion: *completion,
         cache_refused: cache_refused.take(),
         timed: *timed,
+        report: *report,
     }
 }
 

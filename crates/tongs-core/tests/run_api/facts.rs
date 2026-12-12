@@ -223,6 +223,80 @@ async fn the_first_token_limit_is_30_s_plus_the_request_read_cold_at_the_rate() 
     );
 }
 
+/// The first-token limit the first request announces when it carries `prompt` and the engine's stored facts are `facts`.
+async fn limit_of(facts: &EngineFacts, prompt: &str) -> Millis {
+    let store = Arc::new(MemStore::new());
+    store.write_facts(&engine_id(), facts).await.unwrap();
+    let rig = rig()
+        .fact_store(store as _)
+        .build(vec![Step::reply(&["Hi."])]);
+    let session = rig
+        .harness
+        .new_session(SessionSpec::new().system("s"))
+        .await
+        .unwrap();
+    let mut events = session.events();
+    session
+        .prompt(typed(prompt), CancellationToken::new())
+        .await
+        .unwrap();
+    drain(&mut events)
+        .iter()
+        .find_map(|event| {
+            if let Event::Waiting {
+                wait:
+                    Wait::RequestSent {
+                        first_token_limit, ..
+                    },
+                ..
+            } = event
+            {
+                *first_token_limit
+            } else {
+                None
+            }
+        })
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_limit_from_a_probed_rate_does_not_cut_off_a_60k_token_prompt_on_an_engine_three_times_slower()
+ {
+    // A probe read a short prompt at 909 tokens a second. The engine reads a 60,000 token prompt at a third of that:
+    // 303 tokens a second, so 60,000 tokens take 198,020 ms to read, and the first token comes after that. A token is
+    // at least a byte, so the request of 60,000 tokens is at least 60,000 bytes long: the prompt below has that many
+    // bytes, and the limit, which counts bytes for tokens, cannot be larger for a request with fewer tokens.
+    let prompt = "x".repeat(60_000);
+    let probed_rate = 909;
+    let slow = PrefillRate::per_second(Tokens::new(probed_rate / 3)).unwrap();
+    let first_token_at = FIRST_TOKEN_BASE_MS + slow.time(Tokens::new(60_000)).get();
+    let limit = limit_of(&probed(Some(probed_rate)), &prompt).await;
+    assert!(
+        limit.get() > first_token_at,
+        "a first token 30 s after a read of 198,020 ms is inside the limit: {limit} against {first_token_at} ms"
+    );
+    // With the limit as the rate alone gives it (the same facts as a configured rate), the same engine is cut off, which
+    // is what the probed rate's margin prevents.
+    let mut configured = probed(Some(probed_rate));
+    if let Some(rate) = configured.prefill.as_mut() {
+        rate.source = FactSource::Configured;
+    }
+    let bare = limit_of(&configured, &prompt).await;
+    assert!(
+        bare.get() < first_token_at,
+        "a rate somebody configured as the slowest is not given the margin: {bare} against {first_token_at} ms"
+    );
+    // The margin is the whole difference: the read time, 4 times, over the same 30 s.
+    assert_eq!(
+        limit.get() - FIRST_TOKEN_BASE_MS,
+        4 * (bare.get() - FIRST_TOKEN_BASE_MS),
+        "{limit} for the probed rate, {bare} for the configured one"
+    );
+}
+
+/// Design §6.3's 30 s, which the limit adds to the time to read the request.
+const FIRST_TOKEN_BASE_MS: u64 = 30_000;
+
 #[tokio::test]
 async fn recorded_facts_are_read_back_and_a_harness_without_a_store_refuses_by_name() {
     let kept = rig()

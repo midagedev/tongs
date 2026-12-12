@@ -3314,3 +3314,117 @@ async fn an_mcp_server_that_cannot_start_names_the_command_and_where_it_is_confi
     assert!(!ran.stderr.contains("entity not found"), "{}", ran.stderr);
     Ok(())
 }
+
+// ---- the states a server is in before it answers ---------------------------------------------------------------
+
+/// The exits of a refused key and of a server that is busy, by number.
+const NO_PERMISSION: i32 = 77;
+const TRY_AGAIN: i32 = 75;
+
+/// A fake server that answers every route 503 "Loading model" `refusals` times, then answers `text`.
+async fn loading(refusals: usize, text: &str) -> Res<FakeServer> {
+    Ok(FakeServer::builder(Profile::Slot)
+        .loading(refusals)
+        .replies([Reply::text(text)])
+        .start()
+        .await?)
+}
+
+#[tokio::test]
+async fn a_server_that_is_loading_its_model_is_said_once_on_stderr_and_waited_for() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = loading(2, "Hello.").await?;
+    let ran = rig.run(&server.url(), &[], "hi").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        ran.stdout, "Hello.\n",
+        "the answer, once the server was ready"
+    );
+    assert_eq!(
+        ran.stderr.matches("is loading the model").count(),
+        1,
+        "said once, however long the wait: {}",
+        ran.stderr
+    );
+    let said = ran.stderr.lines().next().ok_or("empty stderr")?;
+    assert!(
+        said.starts_with("tongs: http://127.0.0.1:")
+            && said.contains("is loading the model — waiting for it, at most 600 s"),
+        "the line names the server and how long the wait lasts: {said}"
+    );
+    assert_eq!(chats(&server).len(), 1, "one request, after the wait");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_quiet_run_and_a_json_run_keep_stderr_for_refusals_and_still_wait() -> Res<()> {
+    for flag in ["--quiet", "--json"] {
+        let rig = Rig::new()?;
+        let server = loading(1, "Hello.").await?;
+        let ran = rig.run(&server.url(), &[flag], "hi").await?;
+        assert_eq!(ran.code, Some(OK), "{flag}: stderr: {}", ran.stderr);
+        assert!(
+            !ran.stderr.contains("loading"),
+            "{flag} says nothing of the wait on stderr: {}",
+            ran.stderr
+        );
+        assert!(
+            ran.stdout.contains("Hello."),
+            "{flag}: the answer came: {}",
+            ran.stdout
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn timeout_ends_the_wait_for_a_server_that_does_not_finish_loading() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = loading(1_000, "never").await?;
+    let started = Instant::now();
+    let ran = rig.run(&server.url(), &["--timeout", "1"], "hi").await?;
+    assert_eq!(ran.code, Some(TIMED_OUT), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("timed_out: ")
+            && ran
+                .stderr
+                .contains("was still loading its model after --timeout 1 s")
+            && ran.stderr.contains("the run did not start"),
+        "the refusal says the run never started, not that a run was cut: {}",
+        ran.stderr
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(15),
+        "the wait ended at --timeout, not at the transport's ten minutes: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(ran.stdout, "", "nothing on stdout");
+    assert_eq!(chats(&server).len(), 0, "no request was sent");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_busy_server_and_a_refused_key_are_named_and_not_waited_for() -> Res<()> {
+    let rig = Rig::new()?;
+    let busy = FakeServer::builder(Profile::Slot).busy(7).start().await?;
+    let ran = rig.run(&busy.url(), &[], "hi").await?;
+    assert_eq!(ran.code, Some(TRY_AGAIN), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.starts_with("tongs: busy: ") && ran.stderr.contains("asks to wait 7 s"),
+        "{}",
+        ran.stderr
+    );
+    assert_eq!(ran.stdout, "");
+    let locked = FakeServer::builder(Profile::Slot)
+        .requires_key("sesame")
+        .start()
+        .await?;
+    let ran = rig.run(&locked.url(), &[], "hi").await?;
+    assert_eq!(ran.code, Some(NO_PERMISSION), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.starts_with("tongs: key_refused: ") && ran.stderr.contains("--key-env NAME"),
+        "{}",
+        ran.stderr
+    );
+    Ok(())
+}

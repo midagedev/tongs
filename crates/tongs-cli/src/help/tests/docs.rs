@@ -3,7 +3,9 @@
 //! slash commands are held the same way, by the table in `tongs-tui`'s `slash` module (its tests read the README and
 //! `docs/commands.md`).
 
-use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS, Verb};
+use crate::args::{
+    CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SESSIONS_FLAGS, Verb,
+};
 use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, Shape, TOP};
 use crate::exit::Exit;
 
@@ -20,7 +22,7 @@ const SIZE: &str = include_str!("../../../../../docs/size.md");
 /// Every document that says what the program does, with whether its prose is about tongs alone: a document that is not
 /// (the contract's `cargo` lines) has its `tongs …` lines held to the parser and its other `--flags` left alone.
 /// `docs/design.md` and `docs/ideas.md` are not here: they say what is planned or was designed, and name commands that
-/// are not built (`tongs probe`, `tongs acp`).
+/// are not built (`tongs acp`).
 const DOCS: [(&str, &str, bool); 9] = [
     ("README.md", README, true),
     ("AGENTS.md", AGENTS, false),
@@ -52,12 +54,13 @@ const FOREIGN: [(&str, &str); 6] = [
     ),
 ];
 
-const VERBS: [Verb; 5] = [
+const VERBS: [Verb; 6] = [
     Verb::Run,
     Verb::Chat,
     Verb::Sessions,
     Verb::Memory,
     Verb::Config,
+    Verb::Doctor,
 ];
 
 /// The flags of a command, in the table `--help` is written from. No wildcard: a new command is a compile error here.
@@ -68,6 +71,7 @@ fn flags_of(verb: Verb) -> &'static [Flag] {
         Verb::Sessions => &SESSIONS_FLAGS,
         Verb::Memory => &MEMORY_FLAGS,
         Verb::Config => &CONFIG_FLAGS,
+        Verb::Doctor => &DOCTOR_FLAGS,
     }
 }
 
@@ -207,6 +211,12 @@ fn every_tongs_command_a_document_runs_is_one_the_parser_has_with_flags_it_takes
                 }
                 if !first.starts_with(|c: char| c.is_ascii_lowercase()) {
                     // `tongs 0.1.0 (…)` is the version line, not a command.
+                    continue;
+                }
+                if words.first().is_some_and(|word| word.ends_with(':')) {
+                    // 2026-12-12: `tongs will:` is the heading `tongs doctor` prints over what it will do, which a
+                    // transcript holds in a fence; a command word is never followed by a colon, so such a line is
+                    // output. Every other word after `tongs` is still checked against the parser.
                     continue;
                 }
                 if first == "help" {

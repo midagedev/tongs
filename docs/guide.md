@@ -10,7 +10,48 @@ You need a server that is already running and speaks the OpenAI chat protocol, s
 script, so the model's words are the script's and the token counts are the stand-in's own. Yours will differ. The work
 folder is a small folder with `src/lib.rs` (a `parse` function) and `notes.md`; its real path is written `~/demo`.
 
-## 1. Check the address
+## 1. Check the engine
+
+```
+$ tongs doctor --endpoint http://127.0.0.1:8080
+server build b13129-79fb30779 · model tongs-fake · 1 slot · window 16384
+declares tools yes · parallel calls yes · images yes
+
+✓ usage   prompt 256 · completion 16 tokens
+✓ cached  252 of 256 prompt tokens counted cached, in usage
+✓ speed   909 tokens a second, reading 256 tokens of prompt
+✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
+✓ tools   a native call with arguments that parse · 2 calls in one turn
+
+tongs will:
+  - offer its tools and run the calls the model makes
+  - show what each request kept and re-read, from the server's usage, and judge
+    it against a floor where a reuse rule gives one
+  - with --save, limit the wait for a first token at 30 s plus 4 times the
+    prompt's size read at 909 tokens a second (a long prompt reads slower than
+    this short one), and give a reopened session's re-read its seconds as an
+    estimate
+  - with --save, price a session and its tree by live-append:4, and judge each
+    request against that rule's floor
+  - use the window of 16384 the server declares for the context meter and
+    compaction, unless `context` in the engine's entry names another
+
+nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
+  rate 909 tokens a second as this engine's facts
+```
+
+`tongs doctor` asks the server's model list and `/props` first, then at most four small questions, one after the other,
+and prints a row for each thing it found: `✓` held, `✗` failed (with the reason's name), `–` the server says nothing of
+it. The lines after `tongs will:` say what tongs does about each fact or gap: with no `usage` in the stream the verdicts
+are `not_reported`, with no window it asks you to write `context`, and a model that writes its call out as text is
+shown as writing text, with `--no-tools` as the way out. It exits 0 when the engine can run a tool session.
+`tongs doctor --save` keeps the reuse rule and the prompt rate it measured, so a reopened session can say how long its
+re-read takes (section 10). Nothing is written without `--save`.
+
+A server that is still loading its model is not an error. `tongs chat` and `tongs run` say `ADDRESS is loading the
+model` and wait for it (Ctrl-C stops the wait); one that is busy, or that wants a key, is named with its next step.
+
+Then the shortest real run, one prompt with no tools:
 
 ```
 $ tongs run --endpoint http://127.0.0.1:8080 -p "say hello" < /dev/null

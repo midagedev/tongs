@@ -1,11 +1,11 @@
 //! The `tongs` command (design §11.2): `tongs chat`, a session talked to in this terminal; `tongs run`, one outcome
-//! line a model turn for a script or one prompt; `tongs sessions`, the journals on disk; and `tongs config`, the config
-//! file and the settings it gives.
+//! line a model turn for a script or one prompt; `tongs sessions`, the journals on disk; `tongs config`, the config file
+//! and the settings it gives; and `tongs doctor`, what a server can do and what tongs will do about each gap.
 //!
 //! The crate is a thin skin on `tongs-core`: [`args`] reads the command line from one table that also writes `--help`
 //! ([`help`]); [`script`] reads a script; [`app`] builds the harness and [`player`] runs the script on it, writing the
 //! outcome lines ([`lines`]) and, on request, the text and the event log ([`eventlog`]); [`chat`] runs the terminal
-//! chat; [`config`] reads the config file and combines it with the flags and the environment into the settings both
+//! chat; [`doctor`] asks a server its questions; [`config`] reads the config file and combines it with the flags and the environment into the settings both
 //! commands run with; [`failure`] is the one enum every refusal is, and [`exit`] the one enum of exit codes; [`printed`]
 //! is how a path from a journal or the disk is written in a line or in a command.
 
@@ -16,12 +16,14 @@ mod args;
 mod chat;
 mod civil;
 mod config;
+mod doctor;
 mod eventlog;
 mod exit;
 mod failure;
 mod headless;
 mod help;
 mod lines;
+mod loading;
 mod mcp;
 mod memory;
 mod player;

@@ -301,8 +301,9 @@ pub enum Wait {
         /// one (an exact repeat, such as a retry); `None` otherwise, never a guess.
         reread_estimate: Option<Tokens>,
         /// When the run gives up on the first token (design §6.3): 30 s plus the whole request read cold at the
-        /// engine's slowest recorded prefill rate, its bytes standing for its tokens (a derived bound that errs
-        /// long); `None` without a rate, where the adapter's own timeout is the only limit.
+        /// engine's recorded prefill rate, its bytes standing for its tokens (a derived bound that errs long), with the
+        /// read time multiplied for a rate a probe measured ([`crate::facts::EngineFacts::prefill`]); `None` without a
+        /// rate, where the adapter's own timeout is the only limit.
         first_token_limit: Option<Millis>,
     },
     /// The summary request of a compaction is sent; its answer has not come (design §8). The answer does not stream.

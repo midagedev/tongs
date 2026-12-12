@@ -8,7 +8,7 @@ use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 
 use tongs_core::engine::EngineError;
-use tongs_core::engine::openai::{ConnectError, SetupError};
+use tongs_core::engine::openai::{ConnectError, OpenAiError, ServerState, SetupError};
 use tongs_core::facts::FactError;
 use tongs_core::ids::{IdsError, ParseIdError, SessionId};
 use tongs_core::journal::JournalError;
@@ -155,6 +155,8 @@ pub(crate) enum Failure {
     Open(SessionError),
     /// The state directory's sessions could not be listed.
     List(StoreError),
+    /// `tongs doctor --save` could not read the engine's stored facts or write the new ones.
+    Facts(StoreError),
     /// `--continue` found no session of this folder to go on from: `elsewhere` sessions with turns were started in
     /// other folders, `unrecorded` have a journal that records no folder, `unreadable` journals could not be read, and
     /// no other holds a turn.
@@ -187,6 +189,14 @@ pub(crate) enum Failure {
     Chat(ChatError),
     /// `tongs run PROMPT` was still going when `--timeout` (`seconds`) ran out, and stopped.
     TimedOut { seconds: NonZeroU64 },
+    /// `tongs run PROMPT` was still waiting for a server that is loading its model when `--timeout` (`seconds`) ran out:
+    /// no request was sent and no session was made.
+    LoadingTimedOut {
+        /// The server's address.
+        endpoint: String,
+        /// `--timeout`.
+        seconds: NonZeroU64,
+    },
 }
 
 /// The command that needed the current directory, so that a refusal offers what that command can do: not every one has
@@ -335,7 +345,13 @@ fn connect_text(
             ConnectError::Refused { status: 404, .. } | ConnectError::NotOpenAi { .. },
             Some(from),
         ) => write!(f, ". {}", address_sentence(from, Heard::Another)),
-        (ConnectError::Refused { .. } | ConnectError::Setup(_) | ConnectError::Identity(_), _)
+        (
+            ConnectError::Refused { .. }
+            | ConnectError::Named { .. }
+            | ConnectError::Setup(_)
+            | ConnectError::Identity(_),
+            _,
+        )
         | (
             ConnectError::Unreachable { .. }
             | ConnectError::TimedOut { .. }
@@ -424,6 +440,18 @@ fn of_engine(error: &EngineError) -> Exit {
     }
 }
 
+/// The exit of a request `tongs doctor` sent that failed.
+pub(crate) fn of_probe(error: &OpenAiError) -> Exit {
+    match error {
+        OpenAiError::Connect { .. } => Exit::Unavailable,
+        OpenAiError::Http { status, .. } => of_status(*status),
+        OpenAiError::StreamError { .. }
+        | OpenAiError::StreamCut { .. }
+        | OpenAiError::FirstTokenTimeout { .. } => Exit::TryAgain,
+        OpenAiError::Malformed { .. } => Exit::Protocol,
+    }
+}
+
 fn of_run(error: &RunError) -> Exit {
     match error {
         RunError::Engine(error) | RunError::EngineWithImages { error, .. } => of_engine(error),
@@ -461,6 +489,11 @@ fn of_connect(error: &ConnectError) -> Exit {
         ConnectError::Setup(error) => of_setup(error),
         ConnectError::Unreachable { .. } | ConnectError::NotOpenAi { .. } => Exit::Unavailable,
         ConnectError::Refused { status, .. } => of_status(*status),
+        // A server loading its model or busy is well again soon; one that refuses the key is not.
+        ConnectError::Named { state, .. } => match state {
+            ServerState::Loading | ServerState::Busy { .. } => Exit::TryAgain,
+            ServerState::Unauthorized => Exit::NoPermission,
+        },
         ConnectError::TimedOut { .. } => Exit::TryAgain,
         ConnectError::Identity(_) => Exit::Config,
     }
@@ -532,9 +565,10 @@ impl Failure {
                 | SessionError::Busy { .. }
                 | SessionError::NoFactStore,
             ) => Exit::Internal,
-            Self::Session(SessionError::Journal(_)) | Self::SessionTooLarge(_) | Self::List(_) => {
-                Exit::CantCreate
-            }
+            Self::Session(SessionError::Journal(_))
+            | Self::SessionTooLarge(_)
+            | Self::List(_)
+            | Self::Facts(_) => Exit::CantCreate,
             Self::Play(error) => match &**error {
                 PlayError::Run { error, .. } => of_run(error),
                 PlayError::Output(_) => Exit::Output,
@@ -547,7 +581,7 @@ impl Failure {
             Self::Output(_) => Exit::Output,
             Self::Open(error) => of_open(error),
             Self::Chat(error) => error.exit(),
-            Self::TimedOut { .. } => Exit::TimedOut,
+            Self::TimedOut { .. } | Self::LoadingTimedOut { .. } => Exit::TimedOut,
         }
     }
 }
@@ -794,7 +828,9 @@ impl fmt::Display for Failure {
                 f,
                 "{error}; the tools of the MCP servers are in it: pass --no-mcp, or list fewer servers under mcpServers in the config file"
             ),
-            Self::List(error) => write!(f, "{error} — check the state directory (--state-dir)"),
+            Self::List(error) | Self::Facts(error) => {
+                write!(f, "{error} — check the state directory (--state-dir)")
+            }
             Self::Prompt(error) => error.fmt(f),
             Self::ProjectFile(error) => f.write_str(&error.says(project::Asker::CommandLine)),
             Self::SystemFile(error) => f.write_str(&error.says()),
@@ -852,6 +888,10 @@ impl fmt::Display for Failure {
             Self::DumbTerminal { term } => dumb_terminal(f, term.as_deref()),
             Self::Chat(error) => error.fmt(f),
             Self::TimedOut { seconds } => timed_out(f, *seconds),
+            Self::LoadingTimedOut { endpoint, seconds } => write!(
+                f,
+                "timed_out: {endpoint} was still loading its model after --timeout {seconds} s, so the run did not start — raise --timeout, or run again when the server has loaded it"
+            ),
         }
     }
 }
