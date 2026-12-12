@@ -211,6 +211,9 @@ pub(crate) struct Config {
     pub(crate) gate: Option<Gate>,
     /// The prompt rate `timings` reports, in tokens a second, for the dialects that carry rates; `None` reports 0.
     pub(crate) prompt_rate: Option<u64>,
+    /// The model name every answer carries, in place of the request's own: a server that serves another model than the
+    /// one asked for.
+    pub(crate) answers_as: Option<String>,
 }
 
 /// The model id `GET /v1/models` lists, and the name an answer carries when its request names none.
@@ -263,6 +266,7 @@ impl Config {
             declares: Declares::default(),
             gate: None,
             prompt_rate: None,
+            answers_as: None,
         }
     }
 }

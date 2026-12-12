@@ -57,7 +57,7 @@ impl Tool for EditTool {
                 detail: "old_text is empty; to create or replace a whole file use write".to_owned(),
             });
         }
-        let path = cx.work().resolve(&args.path)?;
+        let path = cx.work().resolve_for_write(&args.path)?;
         if path.is_root() {
             return Err(ToolError::IsRoot {
                 path: path.shown().to_owned(),

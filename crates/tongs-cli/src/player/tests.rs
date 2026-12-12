@@ -35,6 +35,7 @@ fn turn_ended() -> Event {
         },
         reread: Some(Tokens::new(10)),
         verdict: Verdict::NoFloor,
+        model: None,
     }
 }
 

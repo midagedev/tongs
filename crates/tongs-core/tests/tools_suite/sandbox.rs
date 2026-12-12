@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::support::{TEST_GRACE, TEST_PATH, TempDir, cx_with};
@@ -22,7 +23,7 @@ use tongs_core::tools::{
     Protected, Sandbox, SandboxChoice, SandboxError, SandboxState, ShellConfig, ShellEnv,
     ShellReport, ShellTool, Tool, ToolCx, ToolError, Unavailable,
 };
-use tongs_core::workfolder::WorkFolder;
+use tongs_core::workfolder::{Access, WorkFolder};
 
 /// The refusal phrases a failed command prints (the first is macOS's and Landlock's `EPERM` in some paths, the second
 /// is Landlock's `EACCES`).
@@ -383,6 +384,41 @@ async fn a_symlink_inside_that_points_outside_cannot_be_written_through() {
         fs::read_to_string(&victim).ok().as_deref(),
         Some("keep me\n")
     );
+}
+
+#[tokio::test]
+async fn a_folder_added_read_only_is_readable_and_not_writable_by_a_confined_command_and_one_added_read_write_is()
+ {
+    let Some(rig) = Rig::confined("sandbox_added") else {
+        return;
+    };
+    let reference = rig.base.dir("ref");
+    rig.base.file("ref/doc.txt", "reference\n");
+    let extra = rig.base.dir("extra");
+    let held = WorkFolder::granting([
+        (rig.work(), Access::ReadWrite),
+        (reference.clone(), Access::ReadOnly),
+        (extra.clone(), Access::ReadWrite),
+    ])
+    .expect("grant the work folder and two beside it");
+    let cx = ToolCx::new(held, Arc::new(LocalExecutor::new(TEST_GRACE)))
+        .with_shell(rig.cx.shell().clone());
+    let read = rig
+        .run_in(&cx, &format!("cat {}", word(&reference.join("doc.txt"))))
+        .await;
+    assert_eq!(exit_code(&read), 0, "{}", read.render());
+    let target = reference.join("new.txt");
+    let refused = rig
+        .run_in(&cx, &format!("echo x > {}", word(&target)))
+        .await;
+    assert_ne!(exit_code(&refused), 0, "{}", refused.render());
+    assert!(!target.exists(), "the read-only folder took no file");
+    let allowed = extra.join("new.txt");
+    let wrote = rig
+        .run_in(&cx, &format!("echo x > {}", word(&allowed)))
+        .await;
+    assert_eq!(exit_code(&wrote), 0, "{}", wrote.render());
+    assert!(allowed.exists(), "the read-write folder took it");
 }
 
 #[tokio::test]

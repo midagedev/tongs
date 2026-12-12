@@ -32,9 +32,13 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use tongs_core::entry::EnvName;
 use tongs_core::tools::{BUILTIN, Rules, Sandbox};
-use tongs_core::wire::ReasoningRule;
+use tongs_core::wire::{ReasoningEffort, ReasoningRule};
 use tongs_tui::{Form, Notify, Show, ShowKey};
+
+use crate::adddir::{AddDir, Empty};
+use crate::effort::{Effort, EffortField};
 
 use super::error::Error;
 use super::history::History;
@@ -120,6 +124,18 @@ pub(crate) const TOP: Shape = Shape {
             "a whole number of seconds, 1 or more: stop `tongs run PROMPT` after this long, counted from its first request (exit 81); --timeout wins; no bound when it says nothing",
         ),
         (
+            "shell_env",
+            "an array of environment variable names: the variables of tongs's own environment that the commands the model runs with shell and the MCP servers are given besides the default seven (PATH, HOME, LANG, LC_ALL, TERM, TMPDIR and USER; PATH, PATHEXT, SYSTEMROOT, COMSPEC, TEMP, TMP and USERPROFILE on Windows), for tongs chat and tongs run PROMPT; `--shell-env NAME` adds one for a command. Names only: no value is written here, in a journal or in a note, and a name that is not set is skipped and said once",
+        ),
+        (
+            "add_dirs",
+            "an array of folders, each `PATH` or `PATH:ro`: the folders the file tools may read, list and search beside the work folder, and write and edit in unless the path ends in `:ro`, for tongs chat and tongs run PROMPT; `--add-dir PATH` adds one for a command, and the two add up; a relative path starts at the work folder; the folder is recorded in each session started with it, so a saved session is granted the same again; a shell command is held to the writable ones by the sandbox",
+        ),
+        (
+            "effort",
+            "off, low, medium, high, xhigh or max: how much the model is asked to reason, for tongs chat and tongs run PROMPT, sent the way the engine's `effort_field` says; it applies to an engine that declares it takes the value (the engine's own `effort` wins over this one, and `--effort` over both); a value the engine does not declare is refused by name when the session starts, never dropped",
+        ),
+        (
             "show",
             "what the chat and the run's summary show, with the keys below; every key is optional and without them everything is shown; a refusal, an error, an approval, the sandbox state and a wait before a retry are never a choice here",
         ),
@@ -176,6 +192,18 @@ pub(crate) const ENGINE: Shape = Shape {
         (
             "reasoning",
             "send (the default) or drop: whether a model's reasoning text goes back to the server with the answer it came in, for sessions started on this engine; drop is for a server that refuses the field (a session keeps the rule it started with)",
+        ),
+        (
+            "effort",
+            "off, low, medium, high, xhigh or max: what this engine's requests ask for when `--effort` says none; wins over the top-level `effort`; must be a value the engine declares it takes (`effort_field`, and for a level `effort_levels`)",
+        ),
+        (
+            "effort_levels",
+            "an array of the words low, medium, high, xhigh and max: the values of `reasoning_effort` this server is known to take, which only the person who set the engine up can say (no server is asked); read when `effort_field` is reasoning_effort, and with none listed a level is refused by name",
+        ),
+        (
+            "effort_field",
+            "reasoning_effort, thinking or template_kwargs: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; with none declared `--effort` is refused by name",
         ),
         (
             "vision",
@@ -291,6 +319,13 @@ pub(crate) struct Engine {
     /// Whether the server takes images, as the file says it; `None` when the file says nothing. The session decides its
     /// sight from this and from what the server declares.
     pub(crate) vision: Option<bool>,
+    /// This engine's own `effort`, as the file says it.
+    pub(crate) effort: Option<Effort>,
+    /// How the engine takes an effort, as the file declares it.
+    pub(crate) effort_field: Option<EffortField>,
+    /// The levels of `reasoning_effort` the engine is declared to take, in the order the file lists them; none when it
+    /// lists none.
+    pub(crate) effort_levels: Vec<ReasoningEffort>,
 }
 
 /// The largest context window the file may name, in tokens: a typo's guard (a count with an extra digit), not a claim
@@ -381,6 +416,13 @@ pub(crate) struct File {
     /// The choices of `show` the file makes, each with the words it wrote it as, in the order [`ShowKey::ALL`] lists them;
     /// a key the file does not make is not here and keeps its default.
     pub(crate) show: Vec<(ShowKey, String)>,
+    /// The names of the variables `shell` and the MCP servers are given besides the default ones; none when the file says
+    /// nothing.
+    pub(crate) shell_env: Vec<String>,
+    /// The `effort` every engine without its own is asked for; none when the file says nothing.
+    pub(crate) effort: Option<Effort>,
+    /// The folders granted beside the work folder; none when the file says nothing.
+    pub(crate) add_dirs: Vec<AddDir>,
 }
 
 impl File {
@@ -389,7 +431,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `sandbox`, `max_turns`, `timeout`, `show`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -620,6 +662,18 @@ impl Reader<'_> {
             Some(value) => self.show(value, &root_key.child("show"))?,
             None => Vec::new(),
         };
+        let shell_env = match map.get("shell_env") {
+            Some(value) => self.env_names(value, &root_key.child("shell_env"))?,
+            None => Vec::new(),
+        };
+        let effort = map
+            .get("effort")
+            .map(|value| self.effort(value, &root_key.child("effort")))
+            .transpose()?;
+        let add_dirs = match map.get("add_dirs") {
+            Some(value) => self.add_dirs(value, &root_key.child("add_dirs"))?,
+            None => Vec::new(),
+        };
         Ok(File {
             default,
             engines,
@@ -635,6 +689,9 @@ impl Reader<'_> {
             max_turns,
             timeout,
             show,
+            shell_env,
+            effort,
+            add_dirs,
         })
     }
 
@@ -786,7 +843,52 @@ impl Reader<'_> {
                 .get("vision")
                 .map(|value| self.flag(value, &key.child("vision")))
                 .transpose()?,
+            effort: map
+                .get("effort")
+                .map(|value| self.effort(value, &key.child("effort")))
+                .transpose()?,
+            effort_levels: match map.get("effort_levels") {
+                Some(value) => self.effort_levels(value, &key.child("effort_levels"))?,
+                None => Vec::new(),
+            },
+            effort_field: map
+                .get("effort_field")
+                .map(|value| self.effort_field(value, &key.child("effort_field")))
+                .transpose()?,
         })
+    }
+
+    /// An effort: one of the words `off`, `low`, `medium`, `high`, `xhigh` and `max`.
+    fn effort(&self, value: &Value, key: &Key) -> Result<Effort, Error> {
+        let word = self.text(value, key)?;
+        Effort::from_word(&word)
+            .ok_or_else(|| self.bad(key, "is not off, low, medium, high, xhigh or max"))
+    }
+
+    /// A level of reasoning effort: one of the words `low`, `medium`, `high`, `xhigh` and `max`.
+    fn level(&self, value: &Value, key: &Key) -> Result<ReasoningEffort, Error> {
+        let word = self.text(value, key)?;
+        ReasoningEffort::from_word(&word)
+            .ok_or_else(|| self.bad(key, "is not low, medium, high, xhigh or max"))
+    }
+
+    /// How an engine takes an effort: one of the words `reasoning_effort`, `thinking` and `template_kwargs`.
+    fn effort_field(&self, value: &Value, key: &Key) -> Result<EffortField, Error> {
+        let word = self.text(value, key)?;
+        EffortField::from_word(&word)
+            .ok_or_else(|| self.bad(key, "is not reasoning_effort, thinking or template_kwargs"))
+    }
+
+    /// An array of levels, each named by its place when it is not one.
+    fn effort_levels(&self, value: &Value, key: &Key) -> Result<Vec<ReasoningEffort>, Error> {
+        let Value::Array(items) = value else {
+            return Err(self.wrong(key, "an array", value));
+        };
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| self.level(item, &key.item(index)))
+            .collect()
     }
 
     /// Whether reasoning goes back: the word `send` or `drop`.
@@ -864,6 +966,50 @@ impl Reader<'_> {
             args,
             env,
         })
+    }
+
+    /// An array of folders, each `PATH` or `PATH:ro`, the first that names nothing named by its place (`add_dirs[1]`).
+    fn add_dirs(&self, value: &Value, key: &Key) -> Result<Vec<AddDir>, Error> {
+        let Value::Array(items) = value else {
+            return Err(self.wrong(key, "an array", value));
+        };
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let at = key.item(index);
+                let text = self.text(item, &at)?;
+                AddDir::parse(&text).map_err(|Empty| {
+                    self.bad(
+                        &at,
+                        "is not a folder: it names no path, `PATH` or `PATH:ro`",
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// The names of an array of environment variables: every item a string that is a variable name, the first that is not
+    /// named by its place (`shell_env[1]`).
+    fn env_names(&self, value: &Value, key: &Key) -> Result<Vec<String>, Error> {
+        let Value::Array(items) = value else {
+            return Err(self.wrong(key, "an array", value));
+        };
+        items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let at = key.item(index);
+                let name = self.argument(item, &at)?;
+                if EnvName::new(&name).is_err() {
+                    return Err(self.bad(
+                        &at,
+                        "is not a variable name: it is empty, too long or holds `=` or NUL",
+                    ));
+                }
+                Ok(name)
+            })
+            .collect()
     }
 
     fn arguments(&self, value: &Value, key: &Key) -> Result<Vec<String>, Error> {

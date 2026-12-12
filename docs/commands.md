@@ -467,7 +467,7 @@ A line whose first character is `!` (nothing before it, not even a space) is not
   "Your own commands and `/model`"). A switch of the mode made while it runs is written to the journal when it ends.
 - **Environment.** A `!` line runs with the environment the chat was started with, as a command typed in your own
   terminal does. The model's `shell` calls keep the allow-list (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and
-  `USER`, where set): a variable of the chat's environment that is on no list is seen by `!echo $NAME` and `!env` and
+  `USER`, where set, and the names `--shell-env` or the file's `shell_env` add): a variable of the chat's environment that is on no list is seen by `!echo $NAME` and `!env` and
   not by the model's own call. **What a `!` line prints is shown on screen and is read by the model with the next
   message**, `!env` and `!echo $SECRET` included: a secret a command prints is a secret the model reads. The `policy`
   entry still records only the model's allow-list names.
@@ -711,6 +711,51 @@ bind, so a draft made of held keys leaves them out, as it leaves out Ctrl-G.
   silently. One bell covers all the keys dropped from one hold, however many there are.
 - A paste is text in the composer and nothing else: it never runs anything. A pasted `/quit` runs when you press Enter,
   because it is one line that parses as a command; a pasted draft of several lines is a message.
+
+## Running tongs from another program
+
+A program that starts `tongs run PROMPT` for work that goes on for hours needs a few things a person at a terminal does not,
+and each is a flag, a config key and a line that says what happened.
+
+- **Variables of the environment, by name.** The `shell` tool and the MCP servers get seven variables of tongs's own
+  environment (`PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`) and no others. `--shell-env NAME`, repeated, and the
+  config key `shell_env` (a list) add the variables a job needs (`SSH_AUTH_SOCK`, `CARGO_HOME`). Only the name is ever
+  recorded, in the journal, the policy and the first note, which tells the model which names its shell has; a name that is
+  not set is skipped and said once on stderr as `shell_env_not_set`, in every output mode.
+- **Folders beyond the work folder.** `--add-dir PATH` (repeated) and the config key `add_dirs` let `read`, `list`, `grep`,
+  `write`, `edit` and `move` reach `PATH` as they reach the work folder; `PATH:ro` is for reading only, and a write, an edit
+  or a move into or out of it is refused as `read_only_folder`. A relative `PATH` starts at the work folder, links are
+  followed and a path that leads out of every folder is still `outside_work_folder`, whose text now names the flag. With a
+  folder added the model is shown every path in full, and so are the `changed` list of a run's result, the events' effects
+  and an approval's text, work-folder files too (with one folder they are relative to it); a permission rule is about a
+  tool, a server or a command, never a path, so none reads differently. The
+  folders are recorded in the session's first header, so `-c` and `--session` grant them again; a start that gives others is
+  refused as `session_other_folders`. A command the model runs is held by the sandbox to the writable ones;
+  `--sandbox off` leaves commands unconfined and holds none of it, and does not widen the file tools.
+- **Reasoning effort.** `--effort off|low|medium|high|xhigh|max` (or the config keys `effort` and an engine's own) asks the
+  model to think less or more. How a server takes the ask is a fact only the engine's entry in the config file can declare
+  (`effort_field`, never guessed from the address): `reasoning_effort` sends that request field for each level in the entry's
+  `effort_levels`; `thinking` sends `"thinking":{"type":"disabled"}` for `off`; `template_kwargs` writes
+  `{"enable_thinking":false}` as the session's render settings for `off`. A value the entry does not declare, and any value
+  for an entry that declares nothing, is refused before the first request and names the key to set; with no flag and no key
+  the request is byte for byte what it was. The first two are fields of each request, written in the `assistant` entry, so a
+  reopened session is asked of the engine it last ran on, not the file's default, and goes on with its last request's (when
+  that engine is declared to take it, else `session_effort_not_taken`
+  and a flag for one it does) and a new `--effort` changes it from the next request. `template_kwargs` is in the session's
+  first header, which is never made again: a session started without it is refused `session_effort_in_header`, and a
+  `/model` move does not apply it (a row says so).
+- **The model the server says answered.** A response that names a model other than the one asked for (a router, a swapped
+  model) is written once per session as `model_served_differs`, and the name is on each `turn_ended` event as `model` and
+  on the journal's `assistant` entry.
+- **A smaller `--json`.** `--json-deltas off` writes one `text` and one `reasoning` event a finished block instead of one a
+  streamed piece; every other event and the `result` object are the same.
+
+`tongs config` shows what a start settled for each of these (`shell_env`, `add_dirs`, `effort`, `effort_source`,
+`effort_field`, `effort_levels`).
+
+One limit of the effort is stated plainly: `template_kwargs` writes into the first header, which every request of the
+session sends whichever engine it runs on, so a session started with it keeps sending it after a reopen or a `/model` move
+onto an engine that declares otherwise.
 
 ## What a command is not
 

@@ -79,11 +79,12 @@ use super::{ChatError, Start};
 use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
 use crate::config::{History, Listed, Resolved, listed};
+use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::mcp::{InSession, Servers, SessionTools};
 use crate::sessions::Admitted;
 use crate::signals::Signals;
-use crate::situation::{self, Attention, Today, Where};
+use crate::situation::{self, Also, Attention, Today, Where};
 use crate::system::{self, Base, Parts};
 
 /// How long a run whose token fired (a stop, a quit) may take to end before its future is dropped (the journal is
@@ -176,6 +177,8 @@ pub(crate) struct Fixed {
     pub(crate) context: Context,
     /// Whether a new session sends reasoning back: the rule of the engine the chat is on, which a move brings with it.
     pub(crate) reasoning: ReasoningRule,
+    /// The reasoning effort a new session asks for: the start's flag or the file's, then each move's own engine entry's.
+    pub(crate) effort: Settled,
     /// Whether the prompts sent are kept in the project's history file.
     pub(crate) history: History,
     /// The notes files, when memory is on: a new session's first message reads them into a note.
@@ -184,6 +187,8 @@ pub(crate) struct Fixed {
     pub(crate) show: Show,
     /// The settings in force as `/config` lists them, with where each came from.
     pub(crate) entries: Vec<Listed>,
+    /// What the tools are given beyond the defaults, which a new session's place note names.
+    pub(crate) also: Also,
 }
 
 impl Fixed {
@@ -207,10 +212,12 @@ impl Fixed {
             engines: settings.engines.clone(),
             context: Context::of(window.tokens(), settings.compact_at),
             reasoning: settings.reasoning,
+            effort: Settled::default(),
             history: settings.history,
             memory,
             show: settings.show,
             entries: listed(settings),
+            also: Also::default(),
         }
     }
 }
@@ -224,6 +231,7 @@ impl Saved {
             today: self.fixed.today,
             listing: system::Listing::of(&self.fixed.tools),
             memory: self.fixed.memory.clone(),
+            also: self.fixed.also.clone(),
         }
     }
 
@@ -239,6 +247,7 @@ impl Saved {
         if let Finish::Returned(Connected::Moved(moved)) = &finish {
             self.placed.moved_to(moved);
             self.fixed.reasoning = moved.reasoning;
+            self.fixed.effort = moved.effort;
         }
         finish
     }
@@ -310,6 +319,25 @@ pub(crate) async fn open(
     Ok((session, replay, held))
 }
 
+/// [`open`] for a session opened inside the running chat: it then asks what the engine the chat is on is declared to take
+/// ([`crate::effort::carry`]), and a row after the transcript says when it cannot ask for what the session carried.
+///
+/// # Errors
+///
+/// What [`open`] refuses, and [`SessionError::Busy`] where a call of the session is running, which one just opened has none.
+async fn open_in_chat(
+    saved: &Saved,
+    admitted: Admitted,
+    engine_holds: bool,
+) -> Result<(Session, Replay, Held), SessionError> {
+    let (session, mut replay, held) =
+        open(&saved.harness, &saved.servers, admitted, engine_holds).await?;
+    if let Some(row) = crate::effort::carry(&session, saved.fixed.effort)? {
+        replay.say(&[row]);
+    }
+    Ok((session, replay, held))
+}
+
 /// A new session in this folder, made as the chat's first was: the project file is read now (the new session's header
 /// takes its text, and the file may have changed since the chat began) and the session made on `saved`'s harness.
 ///
@@ -327,17 +355,20 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         engines: _,
         context: _,
         reasoning,
+        effort,
         history: _,
         memory: _,
         show: _,
         entries: _,
+        also: _,
     } = &saved.fixed;
-    let (project, system, root, tools, reasoning) = (
+    let (project, system, root, tools, reasoning, effort) = (
         *project,
         system.clone(),
         root.clone(),
         tools.clone(),
         *reasoning,
+        *effort,
     );
     // The files are read on the blocking pool: the loop's one thread does not wait on the disk. The setting's file is read
     // again, as the project file is: a new session starts from what they hold now.
@@ -364,6 +395,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
             saved.placed.engine(),
             tools,
             reasoning,
+            effort,
         )
         .await
         .map_err(|failure| Refusal::of(&failure))?;
@@ -927,7 +959,7 @@ fn act(
             } => {
                 let saved = saved.clone();
                 tasks.spawn(async move {
-                    Done::Opened(open(&saved.harness, &saved.servers, admitted, engine_holds).await)
+                    Done::Opened(open_in_chat(&saved, admitted, engine_holds).await)
                 });
             }
             Action::New => {

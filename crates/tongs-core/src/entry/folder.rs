@@ -6,8 +6,20 @@
 //! never a folder guessed from where the journal lies. [`Folder::standing`] is the one place that decides whether two
 //! folders are the same, for `--continue`, `--session`, both session lists and the resume card.
 
+use serde::{Deserialize, Serialize};
+
 use super::names::FolderPath;
-use crate::workfolder::WorkFolder;
+use crate::workfolder::{Access, WorkFolder};
+
+/// A folder granted beyond the one a session started in, with what it allows, as the header records it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Added {
+    /// The folder, absolute with its links followed, as the work folder held it.
+    pub path: FolderPath,
+    /// What the file tools may do below it.
+    pub access: Access,
+}
 
 /// The folder a session was started in: recorded, or not.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -18,6 +30,13 @@ pub enum Folder {
     Unrecorded,
     /// The folder, as the work folder held it when the session was made: absolute, symlinks followed.
     At(FolderPath),
+    /// The folder, and the folders granted beside it ([`Added`], at least one): a reopened session is granted the same.
+    With {
+        /// The folder the session started in.
+        start: FolderPath,
+        /// The folders beyond it, in the order granted.
+        added: Vec<Added>,
+    },
 }
 
 /// How a session's recorded folder stands to the folder the chat or the list works in.
@@ -33,10 +52,31 @@ pub enum Standing<'a> {
 
 impl Folder {
     /// The folder a session made with `work` is started in: the first granted root, where a relative path and a
-    /// command start; none when no folder is granted.
+    /// command start, with the folders granted beside it; none when no folder is granted.
     #[must_use]
     pub fn started_in(work: &WorkFolder) -> Self {
-        work.start().cloned().map_or(Self::Unrecorded, Self::At)
+        work.start()
+            .cloned()
+            .map_or(Self::Unrecorded, |start| Self::granted(start, work.added()))
+    }
+
+    /// `start` with the folders `added` beside it: [`Folder::At`] when there are none, so one folder has one spelling.
+    #[must_use]
+    pub fn granted(start: FolderPath, added: Vec<Added>) -> Self {
+        if added.is_empty() {
+            Self::At(start)
+        } else {
+            Self::With { start, added }
+        }
+    }
+
+    /// The folders granted beside the one the session started in; none for a journal that records none.
+    #[must_use]
+    pub fn added(&self) -> &[Added] {
+        match self {
+            Self::With { added, .. } => added,
+            Self::At(_) | Self::Unrecorded => &[],
+        }
     }
 
     /// Whether the journal records no folder.
@@ -49,7 +89,7 @@ impl Folder {
     #[must_use]
     pub const fn recorded(&self) -> Option<&FolderPath> {
         match self {
-            Self::At(path) => Some(path),
+            Self::At(path) | Self::With { start: path, .. } => Some(path),
             Self::Unrecorded => None,
         }
     }
@@ -63,26 +103,28 @@ impl Folder {
     /// here, and a session taken for another folder is opened on purpose, never lost.
     #[must_use]
     pub fn standing(&self, work: &WorkFolder) -> Standing<'_> {
-        match (self, work.start()) {
-            (Self::Unrecorded, _) => Standing::Unrecorded,
-            (Self::At(recorded), Some(here)) if recorded == here => Standing::Here,
-            (Self::At(recorded), Some(_) | None) => Standing::Elsewhere(recorded),
+        match (self.recorded(), work.start()) {
+            (None, _) => Standing::Unrecorded,
+            (Some(recorded), Some(here)) if recorded == here => Standing::Here,
+            (Some(recorded), Some(_) | None) => Standing::Elsewhere(recorded),
         }
     }
 }
 
 /// The header field's wire form, read by `#[serde(deserialize_with = "folder::wire::deserialize")]`: the folder is its
-/// text, and a header that records none has no field. There is no writing half: the header writes the field by hand and
-/// leaves it out for an unrecorded folder, and `Folder` has no `Serialize` of its own, so no value of it fails to write,
-/// no struct that holds one can write what the reader refuses, and no other struct can hold one without saying how.
+/// text, and a header that records none has no field. The folders granted beside it are a field of their own (`added`,
+/// optional like every field the format grew), joined to the text by the header's reader ([`Folder::granted`]), so a
+/// build that does not know them refuses the line as `unknown_field` and not as a `folder` of another shape. The writing
+/// half is [`Folder::start`] and [`Folder::added`]: the header writes the fields by hand and leaves them out for an
+/// unrecorded folder, and `Folder` has no `Serialize` of its own, so no value of it fails to write, no struct that holds
+/// one can write what the reader refuses, and no other struct can hold one without saying how.
 pub(super) mod wire {
     use serde::{Deserialize, Deserializer};
 
     use super::{Folder, FolderPath};
 
-    /// A folder is its text; a field that is there and is not an absolute path does not read (a journal that records
-    /// no folder has no field, which the header's `default` reads as [`Folder::Unrecorded`]), and `null` is not an
-    /// absent field.
+    /// A folder is its text; a field that is there and is not does not read (a journal that records no folder has no
+    /// field, which the header's `default` reads as [`Folder::Unrecorded`]), and `null` is not an absent field.
     pub(in crate::entry) fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> Result<Folder, D::Error> {

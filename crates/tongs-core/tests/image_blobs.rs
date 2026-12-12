@@ -389,6 +389,7 @@ fn assistant_with_call() -> EntryBody {
         },
         speed: None,
         verdict: Verdict::NoFloor,
+        model: None,
     })
 }
 

@@ -73,6 +73,8 @@ struct Receiver {
     call_indices: Vec<u32>,
     usage: Option<Usage>,
     timings: Option<Timings>,
+    /// The `model` of the first chunk that names one: what the server says it answered with.
+    model: Option<String>,
 }
 
 /// What the read loop hands the machine next.
@@ -187,6 +189,7 @@ impl Machine {
             cache_refused,
             timed,
             report,
+            model: self.receiver.model.take(),
         })
     }
 }
@@ -224,6 +227,12 @@ impl Receiver {
         };
         if let Some(error) = chunk.error.as_ref().filter(|error| !error.is_null()) {
             return Err(Fault::Server(ServerError::of_value(error)));
+        }
+        // The first name a chunk gives is the answer's: a server sends the same one on every chunk.
+        if self.model.is_none()
+            && let Some(model) = chunk.model.filter(|model| !model.0.is_empty())
+        {
+            self.model = Some(model.0.into_owned());
         }
         if let Some(choice) = chunk.choice {
             self.choice(choice, sink)?;
@@ -653,6 +662,7 @@ fn moved_out(done: &mut Completion) -> Completion {
         cache_refused,
         timed,
         report,
+        model,
     } = done;
     Completion {
         answer: std::mem::take(answer),
@@ -661,6 +671,7 @@ fn moved_out(done: &mut Completion) -> Completion {
         cache_refused: cache_refused.take(),
         timed: *timed,
         report: *report,
+        model: model.take(),
     }
 }
 

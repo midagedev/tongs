@@ -46,7 +46,7 @@ pub(crate) const EVENTS: [(&str, &str); 25] = [
     ("call_args", "index, piece"),
     (
         "turn_ended",
-        "turn, entry, end (the outcome line's last field), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it), speed ({decode_tps, decode_source, decode_sample, prompt_tps, prompt_source, prompt_sample, first_token_ms}: this request's own figures, each null when it was not measured; the sources are `server` or `clock`; a `_sample` is true when the rate is over too few tokens to be one (under 32 completion or 100 computed prompt tokens); null as a whole for a request that was cut or refused)",
+        "turn, entry, end (the outcome line's last field), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it), speed ({decode_tps, decode_source, decode_sample, prompt_tps, prompt_source, prompt_sample, first_token_ms}: this request's own figures, each null when it was not measured; the sources are `server` or `clock`; a `_sample` is true when the rate is over too few tokens to be one (under 32 completion or 100 computed prompt tokens); null as a whole for a request that was cut or refused), model (the `model` the response's chunks named, as sent, only when it named one: what the server says answered, which a router or a swap can make another than the one asked for)",
     ),
     ("slip", "call, tool, error"),
     (
@@ -378,8 +378,23 @@ fn requested_json(name: &str, call: &CallId, request: &ApprovalRequest) -> Value
     })
 }
 
-/// The JSON of an event.
+/// The JSON of an event: its fields as [`fields`] has them, and the model a response named, which only a `turn_ended`
+/// whose server named one carries. A line without it is the line every earlier build wrote, and a reader that does not
+/// know the key reads it as `unknown_field` (the optional-field rule of design §3).
 pub(crate) fn json(event: &Event) -> Value {
+    let mut line = fields(event);
+    if let Event::TurnEnded {
+        model: Some(model), ..
+    } = event
+        && let Some(object) = line.as_object_mut()
+    {
+        object.insert("model".to_owned(), json!(model.as_str()));
+    }
+    line
+}
+
+/// The fields of an event that every build wrote.
+fn fields(event: &Event) -> Value {
     let name = kind(event);
     match event {
         Event::RunStarted { how, engine } => {
@@ -412,6 +427,7 @@ pub(crate) fn json(event: &Event) -> Value {
             reread,
             verdict,
             speed,
+            ..
         } => json!({
             "event": name,
             "turn": turn,

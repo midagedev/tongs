@@ -101,6 +101,17 @@ no disk, so a folder that is gone is simply another one. `tongs chat -c` and the
 sessions of this folder, `tongs chat --session ID` asks for `--here` to open another's, and `tongs sessions` shows each
 session's folder.
 
+**Folders beside the work folder.** A work folder may hold more roots than the one a session starts in (`--add-dir PATH[:ro]`,
+the config key `add_dirs`), each read-write or read-only (`Access`). A session that has any records them in an optional
+field `"added":[{"path":"<path>","access":"read_write"|"read_only"}]` after `folder`, which stays the start's text, so a
+journal with none is the line it always was and an older build refuses one with them as an `unknown_field` (the
+optional-field rule above). `Folder::standing` compares the start alone. A reopened session is granted
+the recorded folders again when the start gives none, the same ones when it gives the same, and a start that gives others
+is refused by name (`session_other_folders`). One work folder decides what is writable (`WorkFolder::writable_roots`):
+the file tools' write, edit and move refuse a read-only root (`read_only_folder`) at the plan and again where the file is
+written, and the shell's sandbox is handed the writable roots and no others; a read-only root may not overlap another
+root, so a path never has two accesses.
+
 **Images.** A tool's output may carry images, and an attachment one. An entry records an image as a hash, never as
 bytes: `{"label", "sha256", "media", "bytes", "width", "height"}` for a tool's (the `label` is the text the model reads
 before the picture, stored as the tool wrote it and never made when a request is rendered), `sha256`, `media`, `bytes`,
@@ -251,8 +262,12 @@ A session is a directory under a root the host gives (the CLI's is §11.2): `jou
 held while the session is open, and `blobs/`, the images of the session (below). A process names itself once, at the top of its `main`, with a `Holder`: its pid and a
 random 128-bit token from the operating system (R18: the host reads them and hands the `Holder` to every `DirStore`).
 The lock file holds one line, `<pid> <token as 32 lowercase hex digits>` and a newline, the record of the holder that
-took the lock last, and it stays after the lock is let go. A refused open reads it (at most 45 bytes) and says
-`held_here` only when the token is the asking store's own, which is this process's: the pid decides nothing, since two
+took the lock last, and it stays after the lock is let go. The lock is let go by name when its handle drops (an explicit unlock, not the close of the file): a command another
+thread is starting keeps a copy of every open descriptor, the lock's among them, from its `fork` to its `exec`, and an
+`flock` is on the open file description that copy keeps open, so a lock left to the close could outlive its handle and
+refuse a reopen made at once [m: 240 of 500 drop-and-reopen pairs refused on a loaded Linux machine with two threads
+starting processes, 161 and 179 in two more runs; none with the unlock, `reopen::the_race…`]. A refused open reads the
+lock file (at most 45 bytes) and says `held_here` only when the token is the asking store's own, which is this process's: the pid decides nothing, since two
 containers over one state directory can both be process 1. Any other holder is `locked`, naming its pid. A file that is
 not exactly a record (empty, a record cut before its newline, the pid-only line an earlier build wrote, other text, too
 long, or unreadable) names nobody: the refusal is `locked` with no pid, never a guess. In the instant between another
@@ -291,7 +306,7 @@ pub struct WireMessage(Arc<[u8]>);  // one message (§3.4)
 pub struct ChatRequest {
     pub header: WireHeader,
     pub messages: Vec<WireMessage>, // the system message, then the projection
-    pub fields: RequestFields,      // `model`; `max_tokens`, `temperature`, `tool_choice`, `parallel_tool_calls` if set
+    pub fields: RequestFields,      // `model`; `max_tokens`, `temperature`, `tool_choice`, `parallel_tool_calls`, `reasoning_effort` if set
     pub digest: PrefixDigest,       // §3.2, over `header` and `messages` exactly as `body` writes them
 }
 impl ChatRequest {
@@ -342,6 +357,21 @@ pub trait Store: Send + Sync {
 pub trait Clock: Send + Sync { fn now(&self) -> UnixMillis; }
 pub trait Ids: Send + Sync { fn entry(&self) -> EntryId; fn session(&self) -> SessionId; }
 ```
+
+**The reasoning effort** is asked of a model in one of three ways, and which one a server takes is a fact the engine's entry
+declares (`effort_field`), never a guess from its address: the request field `reasoning_effort` (`low`, `medium`, `high`,
+`xhigh` or `max`, for the levels the entry's `effort_levels` lists), the request field `thinking` (`{"type":"disabled"}`
+for `off`), or the render settings `{"enable_thinking":false}` (`template_kwargs`, for `off`). The two request fields are
+written after `parallel_tool_calls` when a session sets one and not at all otherwise, so a session that sets none sends the
+bytes every earlier build sent, and no `PREFIX_MOVES` entry is needed (a field is in no digest). Each `assistant` entry
+records the request's fields, so the journal says what each request asked for; a reopened session goes on with its last
+request's when the engine is declared to take it, and `Session::set_reasoning` changes it for the next call (the change is
+in the journal from the request that carries it). The render settings are the header's: they are in the first header and so
+in the digest, only a session's start can ask for them, and a reopen or a `/model` move that would need them added says so by
+name. A server may refuse a field or take and ignore it, which no wire says, so tongs sends only what the entry declares:
+a value it does not declare is refused by name before the first request, and the file's top-level `effort` applies to an
+engine that declares it and to no other. A `/model` move leaves the old engine's ask behind and asks the new engine's own
+(its `effort`, else the file's).
 
 M0 ships the `OpenAi` adapter (§4.2), `DirStore` (§3.5; the lock is `std::fs::File::try_lock` [u: stable since Rust
 1.89]) and `MemStore`, `SystemClock` and `RandomIds`, and the test seats `FixedClock` and `SeqIds`. Timeouts run on
@@ -777,7 +807,14 @@ received. Each clause has a test, on fixed commands in a temporary directory:
 - **`sh -c <command>`** (Unix only: elsewhere the executor refuses by name, `Unsupported`), `cwd` under a granted root
   (default: the first), stdin closed, and an environment of exactly the variables the session's config lists, the
   child's own cleared first. The CLI lists `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where set, and
-  nothing else (no flag adds one); never its whole environment, so an API key or `SSH_AUTH_SOCK` does not reach a
+  nothing else but the names the person gave (2026-12-12: repeatable `--shell-env NAME`, the config file's
+  `shell_env`; a program that starts tongs for long unattended work needs `SSH_AUTH_SOCK` or a token variable and
+  has no other way to hand it over). A name is one variable, never a pattern or "all"; it is checked at the flag
+  (1 to 255 bytes, no `=`, no NUL) and a name that is not set in tongs's environment is skipped and said once on
+  stderr (`shell_env_not_set`), never an error, because one config file serves machines that differ. The `policy`
+  entry records the names the shell has, never a value, and the first run's place note lists the extra names so the
+  model does not hunt for others; a session that names none sends the bytes it always sent. The same set goes to the MCP
+  servers (`docs/mcp.md`). Never its whole environment, so an API key or `SSH_AUTH_SOCK` that was not named does not reach a
   command.
 - **A timeout always exists** (the host's default; the model may ask for less, never more). At the timeout or on cancel
   the whole process group ends: terminate, then kill after a grace period. The result names
@@ -884,7 +921,7 @@ that must be used, the trap. Memory keeps those as **plain text the person owns*
   set), and `/memory` in a chat draws the same listing in the transcript.
 - **Who can write the files.** The model's `shell` commands cannot: the sandbox lets a command write the work folder and
   its temp folder only (permissions, "The sandbox"), and the state directory is in neither unless the person put it inside
-  the work folder, where it is a protected place; the file tools reach only the work folder. A note is not a change of
+  the work folder, where it is a protected place; the file tools reach only the work folder and the folders `--add-dir` names. A note is not a change of
   the work folder, so `changed` does not list it.
 - **A line is data, and the risk that stays.** tongs follows no instruction in a line, and the note names its lines as
   notes that may be out of date. A model that has read a hostile file can still ask `remember` to save a line that says
@@ -1137,9 +1174,8 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   CLI as is and sent by ACP as the error's message. `locked`: close the session in the other client, which
   the refusal names by its process when the lock file does (`open in another client (process N)`; `tongs sessions`
   reads it meanwhile), or go on in another session (`tongs sessions` lists them). `held_here`: the lock file names
-  this process's own token (§3.5), so the holder is this process (a command it is starting keeps a copy of the
-  descriptor from its `fork` to its `exec`, which cannot be avoided with `flock`; or another handle of the session is
-  still open in it): try again, or close the other handle.
+  this process's own token (§3.5), so the holder is this process (another handle of the session is still open in it;
+  a handle that was dropped has let the lock go, § 3.5): close the other handle.
   `busy`: wait for `run_ended`, or cancel.
   `nothing_to_resume`: send a prompt.
   `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,

@@ -93,6 +93,7 @@ fn done(reused: Reused, report: Report) -> Completion {
         cache_refused: None,
         timed: Timed::default(),
         report,
+        model: None,
     }
 }
 

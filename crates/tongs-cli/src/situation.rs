@@ -151,8 +151,19 @@ impl Git {
     }
 }
 
+/// What a session's tools are given beyond the defaults, as the place note says it: names and folders, never a value.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Also {
+    /// The variables of tongs's own environment the shell has besides the default ones (`--shell-env`).
+    pub(crate) shell_names: Vec<String>,
+    /// The folders the file tools are granted beside the work folder, as `PATH` or `PATH:ro` (`--add-dir`).
+    pub(crate) folders: Vec<String>,
+}
+
 /// The place note's text for the work folder `folder`, a machine of `os` and `arch`, and the day `date`. A session with
-/// tools is told that commands run with sh; a session with none has no shell, and its note leaves that clause out.
+/// tools is told that commands run with sh, and which variables of tongs's environment the shell has besides the default
+/// ones when it has any (`also`), so it does not look for others; a session with none has no shell, and its note leaves
+/// that clause out. With nothing in `also` the text is the one every session had before it could.
 pub(crate) fn place_text(
     folder: &str,
     os: &str,
@@ -160,13 +171,26 @@ pub(crate) fn place_text(
     date: Date,
     git: Git,
     listing: Listing,
+    also: &Also,
 ) -> String {
-    let shell = match listing {
-        Listing::Tools => "commands run with sh; ",
-        Listing::NoTools => "",
+    let shell = match (listing, also.shell_names.is_empty()) {
+        (Listing::Tools, true) => "commands run with sh; ".to_owned(),
+        (Listing::Tools, false) => format!(
+            "commands run with sh, and the shell also has the variables {} from tongs's own environment; ",
+            also.shell_names.join(", ")
+        ),
+        (Listing::NoTools, _) => String::new(),
+    };
+    let folders = if also.folders.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "the file tools also reach {} (`:ro` is read-only: a write there is refused); ",
+            also.folders.join(", ")
+        )
     };
     format!(
-        "{NOTE_LEAD}the work folder is {folder}; the system is {os} {arch}; {shell}today is {date} (UTC); {}.",
+        "{NOTE_LEAD}the work folder is {folder}; {folders}the system is {os} {arch}; {shell}today is {date} (UTC); {}.",
         git.clause()
     )
 }
@@ -182,6 +206,8 @@ pub(crate) struct Where {
     pub(crate) listing: Listing,
     /// The notes files, when memory is on; `None` when it is off, and then no memory note is written and no file is read.
     pub(crate) memory: Option<Arc<Notebook>>,
+    /// What the tools are given beyond the defaults, which the place note names.
+    pub(crate) also: Also,
 }
 
 /// What both notes files hold, read on a blocking thread (R19).
@@ -235,6 +261,7 @@ pub(crate) async fn notes(
                 here.today.date(),
                 Git::look(Path::new(&here.folder)).await,
                 here.listing,
+                &here.also,
             ),
             NoteKind::Memory => {
                 let Some(book) = here.memory.clone() else {

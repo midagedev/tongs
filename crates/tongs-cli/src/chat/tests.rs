@@ -33,7 +33,7 @@ fn a_folder_the_person_named_is_repeated_by_the_exit_hint_and_the_current_direct
         asked.set(asked.get() + 1);
         Ok(place.path().to_path_buf())
     };
-    let current = work_folder(None, &here).expect("the folder `here` gives is granted");
+    let current = work_folder(None, &here, &[]).expect("the folder `here` gives is granted");
     assert!(
         matches!(current, Chosen::Current(_)),
         "no `--work`: the current directory, as such: {current:?}"
@@ -51,7 +51,7 @@ fn a_folder_the_person_named_is_repeated_by_the_exit_hint_and_the_current_direct
         not_asked.set(not_asked.get() + 1);
         Err(std::io::Error::other("a command with `--work` never asks"))
     };
-    let named = work_folder(Some(named_place.path()), &nowhere).expect("a folder that exists");
+    let named = work_folder(Some(named_place.path()), &nowhere, &[]).expect("a folder that exists");
     assert!(
         matches!(named, Chosen::Named(_)),
         "`--work`: the folder named, as such: {named:?}"
@@ -377,4 +377,67 @@ fn a_call_on_the_blocking_pool_that_does_not_return_does_not_delay_the_end_of_th
     );
     // R4 reason: the call may have ended by its own bound; there is then nothing to release.
     release.send(()).ok();
+}
+
+#[test]
+fn the_shell_gets_the_named_variables_that_are_set_skips_the_others_by_name_and_no_value_is_ever_named()
+ {
+    use std::ffi::OsString;
+
+    use super::shell_env;
+
+    let vars = [
+        ("PATH", "/usr/bin"),
+        ("SSH_AUTH_SOCK", "/run/agent-secret-value"),
+        ("OPENAI_API_KEY", "sk-never-passed"),
+    ];
+    let env = |name: &str| {
+        vars.iter()
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| OsString::from(*value))
+    };
+    let asked: Vec<String> = [
+        "SSH_AUTH_SOCK",
+        "PATH",
+        "CARGO_HOME",
+        "SSH_AUTH_SOCK",
+        "GH_TOKEN",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let (shell, names) = shell_env(&env, &asked);
+    let given: Vec<(&str, &str)> = shell.vars().collect();
+    assert_eq!(
+        given,
+        [
+            ("PATH", "/usr/bin"),
+            ("SSH_AUTH_SOCK", "/run/agent-secret-value")
+        ],
+        "the default variables that are set, and the named one that is set: an unnamed key is withheld, a name asked twice \
+         or already a default one is not given twice"
+    );
+    assert_eq!(
+        names.passed,
+        ["SSH_AUTH_SOCK"],
+        "only the extra name that was set"
+    );
+    assert_eq!(
+        names.skipped,
+        ["CARGO_HOME", "GH_TOKEN"],
+        "the names that are not set"
+    );
+    let row = names.row().expect("two names were skipped");
+    assert!(
+        row.starts_with("shell_env_not_set: CARGO_HOME, GH_TOKEN are not set")
+            && !row.contains("agent-secret-value")
+            && !row.contains("sk-never-passed"),
+        "the row names the skipped names and no value: {row}"
+    );
+    let (_, none) = shell_env(&env, &[]);
+    assert_eq!(
+        none,
+        super::ShellNames::default(),
+        "nothing asked, nothing to say"
+    );
+    assert_eq!(none.row(), None);
 }

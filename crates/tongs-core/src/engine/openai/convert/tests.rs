@@ -4,7 +4,7 @@
 
 use super::{answer, completion, error};
 use crate::engine::openai as wire;
-use crate::engine::{self, Delta, EngineError, RetryAfter, Sink as _};
+use crate::engine::{self, Delta, EngineError, ModelName, RetryAfter, Sink as _};
 use crate::outcome::{Reused, Usage};
 use crate::speed::{Pace, Prefill, Rate, Told};
 use crate::units::{Millis, Tokens};
@@ -216,6 +216,7 @@ fn counts_and_the_refusal_note_arrive_with_the_answer() {
         cache_refused: Some("cache_not_found".to_owned()),
         timed: wire::Timed::default(),
         report: wire::Report::default(),
+        model: Some("served-as".to_owned()),
     });
     assert_eq!(reported.answer, expected());
     assert_eq!(
@@ -229,6 +230,11 @@ fn counts_and_the_refusal_note_arrive_with_the_answer() {
         }
     );
     assert_eq!(reported.cache_refused.as_deref(), Some("cache_not_found"));
+    assert_eq!(
+        reported.model.as_ref().map(ModelName::as_str),
+        Some("served-as"),
+        "the model the stream named arrives as the engine contract's name, as sent"
+    );
 
     let bare = completion(wire::Completion {
         answer: wire::Answer::default(),
@@ -237,6 +243,7 @@ fn counts_and_the_refusal_note_arrive_with_the_answer() {
         cache_refused: None,
         timed: wire::Timed::default(),
         report: wire::Report::default(),
+        model: None,
     });
     assert_eq!(
         bare.usage,
@@ -301,6 +308,7 @@ fn told_of(prompt: wire::Figures, predicted: wire::Figures) -> Told {
         cache_refused: None,
         timed: wire::Timed { prompt, predicted },
         report: wire::Report::default(),
+        model: None,
     })
     .told
 }

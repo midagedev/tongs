@@ -113,6 +113,72 @@ impl ReasoningRule {
     }
 }
 
+/// How much a model is asked to reason before it answers: the words of the OpenAI field `reasoning_effort`, which the
+/// request carries as `reasoning_effort` when a host asked for one (design §3.4). It is a request field, never part of
+/// the prefix digest, so a session may change it between requests, and the `assistant` entry of each request records
+/// the one it was sent with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ReasoningEffort {
+    /// `low`.
+    #[serde(rename = "low")]
+    Low,
+    /// `medium`.
+    #[serde(rename = "medium")]
+    Medium,
+    /// `high`.
+    #[serde(rename = "high")]
+    High,
+    /// `xhigh`.
+    #[serde(rename = "xhigh")]
+    Xhigh,
+    /// `max`.
+    #[serde(rename = "max")]
+    Max,
+}
+
+impl ReasoningEffort {
+    /// Every level, lowest first.
+    pub const ALL: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
+
+    /// The level a word names: `low`, `medium`, `high`, `xhigh` or `max`.
+    #[must_use]
+    pub fn from_word(word: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|level| level.word() == word)
+    }
+
+    /// The word the level is spelled with, in a config file and on the wire.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+}
+
+/// The other way a host switches a model's thinking off through a request field: `thinking`, which an endpoint declared to
+/// take it reads as `{"type":"disabled"}` (design §3.4). A request field like [`ReasoningEffort`]:
+/// in no digest, recorded by the `assistant` entry of each request that carried it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Thinking {
+    /// `{"type":"disabled"}`.
+    #[serde(rename = "disabled")]
+    Disabled,
+}
+
+/// What a host asks of a model's reasoning through request fields: a level, the switch, both or neither. None is the
+/// request every earlier build wrote.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Reasoning {
+    /// `reasoning_effort`.
+    pub effort: Option<ReasoningEffort>,
+    /// `thinking`.
+    pub thinking: Option<Thinking>,
+}
+
 /// The wire version and reasoning rule a header fixes for its series.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -614,6 +680,12 @@ pub struct RequestFields {
     /// `parallel_tool_calls`, when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
+    /// `reasoning_effort`, when a host asked for one: a request without it is the request every earlier build wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// `thinking`, when a host asked for it, after `reasoning_effort`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<Thinking>,
 }
 
 impl RequestFields {
@@ -626,6 +698,27 @@ impl RequestFields {
             temperature: None,
             tool_choice: None,
             parallel_tool_calls: None,
+            reasoning_effort: None,
+            thinking: None,
+        }
+    }
+
+    /// These fields with `reasoning` as the request's reasoning fields.
+    #[must_use]
+    pub fn reasoning(self, reasoning: Reasoning) -> Self {
+        Self {
+            reasoning_effort: reasoning.effort,
+            thinking: reasoning.thinking,
+            ..self
+        }
+    }
+
+    /// The reasoning fields the request carries.
+    #[must_use]
+    pub const fn reasoning_of(&self) -> Reasoning {
+        Reasoning {
+            effort: self.reasoning_effort,
+            thinking: self.thinking,
         }
     }
 
@@ -658,6 +751,14 @@ impl RequestFields {
         if let Some(parallel) = self.parallel_tool_calls {
             out.extend_from_slice(b",\"parallel_tool_calls\":");
             out.extend_from_slice(if parallel { b"true" } else { b"false" });
+        }
+        if let Some(effort) = self.reasoning_effort {
+            out.extend_from_slice(b",\"reasoning_effort\":\"");
+            out.extend_from_slice(effort.word().as_bytes());
+            out.push(b'"');
+        }
+        if let Some(Thinking::Disabled) = self.thinking {
+            out.extend_from_slice(b",\"thinking\":{\"type\":\"disabled\"}");
         }
     }
 }
@@ -898,6 +999,64 @@ mod tests {
         }
     }
 
+    // 2026-12-12: `reasoning_effort` is a request field a host may set; unset, the body is the one every earlier build wrote
+    // (the test below pins those bytes), set, it follows `parallel_tool_calls` and precedes `stream`.
+    #[test]
+    fn a_reasoning_effort_is_sent_after_the_other_fields_and_only_when_set() {
+        let body = |effort: Option<ReasoningEffort>| {
+            let fields = RequestFields {
+                max_tokens: Some(Tokens::new(64)),
+                temperature: Some(Temperature::new(0.7).unwrap()),
+                tool_choice: Some(ToolChoice::Required),
+                parallel_tool_calls: Some(false),
+                reasoning_effort: effort,
+                ..RequestFields::model(ModelName::new("m"))
+            };
+            let request = ChatRequest::new(
+                WireVersion::V1,
+                WireHeader::new(None, None),
+                vec![WireMessage::user(&[UserPart::Text("u")])],
+                fields,
+            );
+            String::from_utf8(request.body()).unwrap()
+        };
+        let plain = body(None);
+        assert!(
+            !plain.contains("reasoning_effort"),
+            "no effort asked, none sent: {plain}"
+        );
+        for level in ReasoningEffort::ALL {
+            let sent = body(Some(level));
+            assert_eq!(
+                sent,
+                plain.replacen(
+                    r#""parallel_tool_calls":false,"#,
+                    &format!(
+                        r#""parallel_tool_calls":false,"reasoning_effort":"{}","#,
+                        level.word()
+                    ),
+                    1
+                ),
+                "the one field is added, in the order the fields are declared: {sent}"
+            );
+            assert_eq!(ReasoningEffort::from_word(level.word()), Some(level));
+        }
+        assert_eq!(ReasoningEffort::from_word("extreme"), None);
+        // The switch is its own field, after the level when both are asked for, and its own bytes.
+        let fields = RequestFields {
+            thinking: Some(Thinking::Disabled),
+            ..RequestFields::model(ModelName::new("m"))
+        };
+        let mut out = Vec::new();
+        fields.write(&mut out);
+        assert!(
+            String::from_utf8(out)
+                .unwrap()
+                .ends_with(r#","thinking":{"type":"disabled"}"#),
+            "`thinking` is `{{\"type\":\"disabled\"}}`"
+        );
+    }
+
     #[test]
     fn one_whole_body_has_its_exact_bytes() {
         let fields = RequestFields {
@@ -906,6 +1065,8 @@ mod tests {
             temperature: Some(Temperature::new(0.7).unwrap()),
             tool_choice: Some(ToolChoice::Required),
             parallel_tool_calls: Some(false),
+            reasoning_effort: None,
+            thinking: None,
         };
         let request = ChatRequest::new(
             WireVersion::V1,

@@ -58,10 +58,9 @@ pub enum SessionError {
         /// The pid the lock file names as the holder's, when it names one ([`crate::store::StoreError::Locked`]).
         holder: Option<u32>,
     },
-    /// This process holds the session's lock: a handle of it is still open in this process, or a command the process
-    /// was starting still has a copy of the lock's descriptor for an instant.
+    /// This process holds the session's lock: a handle of it is still open in this process.
     #[error(
-        "held_here: session {session} is still held by this process — a command it is starting may keep the lock for an instant; try again, or close the other handle of it"
+        "held_here: session {session} is still held by this process — close the other handle of it, or go on in another session"
     )]
     HeldHere {
         /// The session.

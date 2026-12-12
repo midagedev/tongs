@@ -10,9 +10,9 @@ use crate::system;
 use tongs_core::tools::ApprovalMode;
 
 use super::{
-    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, McpUse, MemoryArgs,
-    MemoryUse, Opening, Output, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, Tooling,
-    Topic, Verb, commands_in_words, missing_endpoint, parse,
+    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, JsonDeltas, McpUse,
+    MemoryArgs, MemoryUse, Opening, Output, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource,
+    Said, Tooling, Topic, Verb, commands_in_words, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -129,6 +129,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--max-turns",
             "--timeout",
             "--json",
+            // 2026-12-12: how `--json` writes streamed text, beside the flag it modifies.
+            "--json-deltas",
             "--quiet",
             "--work",
             "--session",
@@ -139,7 +141,13 @@ fn the_flag_table_and_the_parser_agree() {
             // 2026-12-12: the memory switch of `tongs run PROMPT`, beside the other switch of what is listed.
             "--no-memory",
             // 2026-12-11: the sandbox level, the one flag a prompt run took from the chat's table.
-            "--sandbox"
+            "--sandbox",
+            // 2026-12-12: the variables the shell is handed by name, repeatable, beside the sandbox that confines it.
+            "--shell-env",
+            // 2026-12-12: the reasoning effort the requests ask for, and the folders the file tools reach beside the work
+            // folder: both of a run with a prompt, after the flags that place its tools.
+            "--effort",
+            "--add-dir"
         ]
     );
     let switches: Vec<&str> = RUN_FLAGS
@@ -521,6 +529,8 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
     assert_eq!(
         chat("chat").unwrap_or_else(|error| panic!("{error}")),
         ChatArgs {
+            add_dirs: Vec::new(),
+            effort: None,
             endpoint: None,
             engine: None,
             config: None,
@@ -533,6 +543,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             theme: None,
             reduced_motion: false,
             sandbox: None,
+            shell_env: Vec::new(),
             model: None,
             reuse: None,
             exclusive: false,
@@ -555,6 +566,8 @@ fn every_chat_flag_is_read() {
     assert_eq!(
         args,
         ChatArgs {
+            add_dirs: Vec::new(),
+            effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: Some("e".to_owned()),
             config: Some(PathBuf::from("/c.json")),
@@ -570,6 +583,7 @@ fn every_chat_flag_is_read() {
             theme: Some("light".to_owned()),
             reduced_motion: true,
             sandbox: Some("work-folder".to_owned()),
+            shell_env: Vec::new(),
             model: Some("m".to_owned()),
             reuse: Some("whole".to_owned()),
             exclusive: true,
@@ -602,6 +616,9 @@ fn every_chat_flag_is_read() {
             "--theme",
             "--reduced-motion",
             "--sandbox",
+            "--shell-env",
+            "--effort",
+            "--add-dir",
             "--model",
             "--reuse",
             "--exclusive",
@@ -1277,6 +1294,8 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
     assert_eq!(
         args,
         Agent {
+            add_dirs: Vec::new(),
+            effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: None,
             config: None,
@@ -1290,11 +1309,13 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             max_turns: None,
             timeout: None,
             output: Output::Human,
+            json_deltas: JsonDeltas::On,
             opening: Opening::New,
             work: None,
             tooling: Tooling::Listed,
             memory: MemoryUse::Config,
             sandbox: None,
+            shell_env: Vec::new(),
             project: ProjectFile::Read,
             system: None,
         }
@@ -1311,6 +1332,8 @@ fn every_flag_of_a_prompt_run_is_read() {
     assert_eq!(
         args,
         Agent {
+            add_dirs: Vec::new(),
+            effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: None,
             config: None,
@@ -1324,6 +1347,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             max_turns: std::num::NonZeroU32::new(5),
             timeout: std::num::NonZeroU64::new(30),
             output: Output::Json,
+            json_deltas: JsonDeltas::On,
             opening: Opening::Resume {
                 id: "0a".to_owned(),
                 placing: Placing::HereAnyway
@@ -1332,6 +1356,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             tooling: Tooling::Builtin,
             memory: MemoryUse::Off,
             sandbox: Some("work-folder".to_owned()),
+            shell_env: Vec::new(),
             project: ProjectFile::Skip,
             system: Some(system::Source::None),
         }
@@ -1810,5 +1835,193 @@ fn the_advice_of_the_cli_s_refusals_names_only_commands_that_exist() {
         from_sources > 10,
         "the walk read {from_sources} command lines from the sources: the texts or the walk changed so that it reads \
          nothing"
+    );
+}
+
+#[test]
+fn shell_env_may_be_given_more_than_once_on_run_prompt_and_chat_and_each_name_must_be_a_variable_name()
+ {
+    let agent =
+        agent("run --endpoint http://h:1 --shell-env SSH_AUTH_SOCK --shell-env=CARGO_HOME go")
+            .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        agent.shell_env,
+        ["SSH_AUTH_SOCK", "CARGO_HOME"],
+        "every occurrence adds a name, in the order given"
+    );
+    let chatted =
+        chat("chat --shell-env A --shell-env B").unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(chatted.shell_env, ["A", "B"]);
+    for bad in ["A=B", ""] {
+        let line = vec![
+            OsString::from("run"),
+            OsString::from("--shell-env"),
+            OsString::from(bad),
+            OsString::from("go"),
+        ];
+        let Err(ArgError::BadValue { flag, given, .. }) = parse(&line, Attached::Elsewhere) else {
+            panic!("{bad:?}: not refused as a bad value");
+        };
+        assert_eq!(
+            (flag, given.as_str()),
+            ("--shell-env", bad),
+            "named by flag"
+        );
+    }
+    assert!(
+        matches!(
+            run("run --endpoint http://h:1 --script s.txt --shell-env A"),
+            Err(ArgError::NeedsPrompt {
+                flag: "--shell-env"
+            })
+        ),
+        "a script or -p run has no tools: the flag is of `tongs run PROMPT`"
+    );
+    assert!(
+        matches!(
+            chat("chat --sandbox off --sandbox off"),
+            Err(ArgError::RepeatedFlag { flag: "--sandbox" })
+        ),
+        "another flag given twice is still refused"
+    );
+}
+
+#[test]
+fn json_deltas_is_on_or_off_and_goes_only_with_json() {
+    let agent = |line: &str| agent(line).unwrap_or_else(|error| panic!("{line}: {error}"));
+    assert_eq!(
+        agent("run --endpoint http://h:1 --json go").json_deltas,
+        JsonDeltas::On,
+        "no flag: every piece is a line, as it always was"
+    );
+    assert_eq!(
+        agent("run --endpoint http://h:1 --json --json-deltas off go").json_deltas,
+        JsonDeltas::Off
+    );
+    assert_eq!(
+        agent("run --endpoint http://h:1 --json --json-deltas=on go").json_deltas,
+        JsonDeltas::On
+    );
+    assert!(
+        matches!(
+            self::agent("run --endpoint http://h:1 --json --json-deltas sometimes go"),
+            Err(ArgError::BadValue {
+                flag: "--json-deltas",
+                ..
+            })
+        ),
+        "a word that is neither"
+    );
+    for line in [
+        "run --endpoint http://h:1 --json-deltas off go",
+        "run --endpoint http://h:1 --quiet --json-deltas off go",
+    ] {
+        assert!(
+            matches!(
+                self::agent(line),
+                Err(ArgError::NeedsFlag {
+                    flag: "--json-deltas",
+                    needs: "--json"
+                })
+            ),
+            "{line}: the flag changes what --json writes and means nothing without it"
+        );
+    }
+    assert!(
+        matches!(
+            run("run --endpoint http://h:1 --script s.txt --json-deltas off"),
+            Err(ArgError::NeedsPrompt {
+                flag: "--json-deltas"
+            })
+        ),
+        "a script run has no --json to modify"
+    );
+}
+
+#[test]
+fn effort_is_one_of_six_words_on_run_prompt_and_chat() {
+    use crate::effort::Effort::{Level, Off};
+    use tongs_core::wire::ReasoningEffort;
+
+    let agent = agent("run --endpoint http://h:1 --effort xhigh go")
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(agent.effort, Some(Level(ReasoningEffort::Xhigh)));
+    assert_eq!(
+        chat("chat --effort off")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .effort,
+        Some(Off)
+    );
+    assert_eq!(
+        chat("chat --effort=low")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .effort,
+        Some(Level(ReasoningEffort::Low))
+    );
+    assert_eq!(
+        chat("chat")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .effort,
+        None,
+        "no flag, none asked"
+    );
+    let Err(ArgError::BadValue {
+        flag,
+        given,
+        expected,
+    }) = chat("chat --effort extreme")
+    else {
+        panic!("not a level");
+    };
+    assert_eq!((flag, given.as_str()), ("--effort", "extreme"));
+    // RE-PIN(2026-12-12): `off` is a word of the flag now (the engine's `effort_field` says how it is sent); FAIL-first: this
+    // read `left: "one of off, low, medium, high, xhigh or max"` against the five words it pinned before.
+    assert_eq!(expected, "one of off, low, medium, high, xhigh or max");
+    assert!(
+        matches!(
+            run("run --endpoint http://h:1 --script s.txt --effort low"),
+            Err(ArgError::NeedsPrompt { flag: "--effort" })
+        ),
+        "a script or -p run sends the requests of its engine as it is: the flag is of `tongs run PROMPT`"
+    );
+}
+
+#[test]
+fn add_dir_may_be_given_more_than_once_with_a_ro_suffix_and_goes_only_with_a_prompt_or_the_chat() {
+    use tongs_core::workfolder::Access;
+
+    let got = agent("run --endpoint http://h:1 --add-dir /a --add-dir=../b:ro go")
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got.add_dirs
+            .iter()
+            .map(|dir| (dir.path.as_str(), dir.access))
+            .collect::<Vec<_>>(),
+        [("/a", Access::ReadWrite), ("../b", Access::ReadOnly)],
+        "each occurrence adds a folder, in the order given"
+    );
+    assert_eq!(
+        chat("chat --add-dir /a")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .add_dirs
+            .len(),
+        1
+    );
+    assert!(
+        chat("chat")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .add_dirs
+            .is_empty()
+    );
+    let Err(ArgError::BadValue { flag, given, .. }) = chat("chat --add-dir :ro") else {
+        panic!("a suffix alone names no folder");
+    };
+    assert_eq!((flag, given.as_str()), ("--add-dir", ":ro"));
+    assert!(
+        matches!(
+            run("run --endpoint http://h:1 --script s.txt --add-dir /a"),
+            Err(ArgError::NeedsPrompt { flag: "--add-dir" })
+        ),
+        "a script or -p run has no file tools to grant"
     );
 }

@@ -93,6 +93,8 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // compact_at, reasoning, vision, theme, notify, history, memory), and the lines of the keys `max_turns`, `timeout` and
 // `show.*`, each with its source, after `sandbox_machine`: a setting's value and where it came from are now both on
 // every key. No line that was there changed or moved. FAIL-first: this test against the tree before the lines.
+// RE-PIN(2026-12-12): and one line, `effort_field`, after `effort_source`, beside `effort`, `effort_levels` and `add_dirs`: the
+// keys they show are new, none moved. Pre-edited with the keys, no red run of the old goldens.
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
     let turns = tongs_core::run::Limits::default().turns;
@@ -152,6 +154,12 @@ show.splash true
 show.splash_source -
 show.eyes true
 show.eyes_source -
+shell_env -
+effort -
+effort_source -
+effort_field -
+effort_levels -
+add_dirs -
 allow_rules 1
 allow.0 read
 deny_rules 1
@@ -388,6 +396,12 @@ show.splash true
 show.splash_source -
 show.eyes true
 show.eyes_source -
+shell_env -
+effort -
+effort_source -
+effort_field -
+effort_levels -
+add_dirs -
 allow_rules 0
 deny_rules 0
 mcp_servers 0
@@ -1379,4 +1393,104 @@ fn a_named_file_that_is_missing_is_a_mistake_for_set_and_for_get() {
         &path,
     );
     assert!(exit.is_err(), "{exit:?}");
+}
+
+// 2026-12-12: `shell_env` is the one line this report gained for the variables the shell is handed besides the default
+// ones: the names alone, comma-separated, and `-` when none.
+#[test]
+fn the_shell_env_line_shows_the_names_the_file_and_the_flags_add_and_never_a_value() {
+    let with = EXAMPLE.replace(
+        "\"reduced_motion\": false",
+        "\"reduced_motion\": false, \"shell_env\": [\"SSH_AUTH_SOCK\", \"CARGO_HOME\"]",
+    );
+    let flags = ["GH_TOKEN".to_owned()];
+    let text = shown(
+        &with,
+        &Flags {
+            shell_env: &flags,
+            ..Flags::default()
+        },
+        &[("GH_TOKEN", "ghp_never_shown")],
+    );
+    assert!(
+        text.lines()
+            .any(|line| line == "shell_env SSH_AUTH_SOCK,CARGO_HOME,GH_TOKEN"),
+        "{text}"
+    );
+    assert!(!text.contains("ghp_never_shown"), "no value is shown");
+    assert!(
+        shown(EXAMPLE, &Flags::default(), &[])
+            .lines()
+            .any(|line| line == "shell_env -"),
+        "none asked: a dash"
+    );
+}
+
+// 2026-12-12: the three `effort` lines say what the requests ask for, where that came from and what the engine lists.
+#[test]
+fn the_effort_lines_show_the_level_in_force_its_source_and_the_engines_levels() {
+    let with = EXAMPLE.replace(
+        "\"local\": {",
+        "\"local\": { \"effort\": \"high\", \"effort_field\": \"reasoning_effort\", \"effort_levels\": [\"low\", \"high\"],",
+    );
+    let text = shown(&with, &Flags::default(), &[]);
+    assert!(text.lines().any(|line| line == "effort high"), "{text}");
+    assert!(
+        text.lines()
+            .any(|line| line.starts_with("effort_source ") && line.contains("engines.local.effort")),
+        "{text}"
+    );
+    assert!(
+        text.lines().any(|line| line == "effort_levels low,high"),
+        "{text}"
+    );
+    assert!(
+        text.lines()
+            .any(|line| line == "effort_field reasoning_effort"),
+        "{text}"
+    );
+}
+
+// 2026-12-12: `tongs config get effort` answers with the effort in force and what set it, as `/config` lists it: a key of
+// the file that `get` reads from the listed rows and finds none would say `-` and "not set" for a value that is set.
+#[test]
+fn get_effort_says_the_level_in_force_and_where_it_was_written() {
+    use crate::args::ConfigEdit::Get;
+    let dir = Dir::new("get-effort");
+    let path = dir.0.join("c.json");
+    fs::write(
+        &path,
+        r#"{
+  "default": "local",
+  "engines": { "local": { "endpoint": "http://127.0.0.1:8080", "effort": "off", "effort_field": "thinking" } }
+}
+"#,
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    let (exit, out, err) = edit_run(
+        Get {
+            key: "effort".to_owned(),
+        },
+        &path,
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(
+        out, "off\n",
+        "the effort in force, alone on standard output"
+    );
+    assert_eq!(
+        err,
+        format!("effort: set in {}\n", path.display()),
+        "and what set it"
+    );
+    fs::write(&path, "{}\n").unwrap_or_else(|error| panic!("{error}"));
+    let (exit, out, err) = edit_run(
+        Get {
+            key: "effort".to_owned(),
+        },
+        &path,
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(out, "-\n", "none in force");
+    assert_eq!(err, "effort: not set: the default holds\n");
 }

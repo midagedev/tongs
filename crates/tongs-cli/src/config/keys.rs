@@ -37,6 +37,9 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("sandbox", Kind::Session),
     ("max_turns", Kind::Session),
     ("timeout", Kind::Session),
+    ("effort", Kind::Session),
+    ("shell_env", Kind::Structured),
+    ("add_dirs", Kind::Structured),
     ("engines", Kind::Structured),
     ("mcpServers", Kind::Structured),
     ("permissions", Kind::Structured),
@@ -223,6 +226,14 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
             .as_ref()
             .map_or_else(|| "-".to_owned(), |given| given.value.to_string()),
         from(resolved.timeout.as_ref().map(|given| &given.origin)),
+    );
+    add(
+        "effort",
+        resolved
+            .effort
+            .as_ref()
+            .map_or_else(|| "-".to_owned(), |(level, _)| level.word().to_owned()),
+        from(resolved.effort.as_ref().map(|(_, origin)| origin)),
     );
     for choice in ShowKey::ALL {
         add(

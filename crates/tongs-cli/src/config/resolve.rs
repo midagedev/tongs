@@ -17,7 +17,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use tongs_core::tools::{Rules, Sandbox, SandboxChoice};
-use tongs_core::wire::ReasoningRule;
+use tongs_core::wire::{ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
 use super::error::Error;
@@ -25,7 +25,9 @@ use super::file::{CompactAt, Engine, File, McpServer, Name};
 use super::history::History;
 use super::load::Loaded;
 use super::memory::Memory;
+use crate::adddir::{self, AddDir};
 use crate::app::Env;
+use crate::effort::{Effort, EffortField};
 use crate::failure::Failure;
 use crate::system;
 
@@ -119,12 +121,18 @@ pub(crate) struct Flags<'a> {
     pub(crate) reduced_motion: bool,
     /// `--sandbox`.
     pub(crate) sandbox: Option<&'a str>,
+    /// Every `--shell-env`, in the order given.
+    pub(crate) shell_env: &'a [String],
     /// `--no-memory`; a switch can only turn the setting off.
     pub(crate) no_memory: bool,
     /// `--max-turns`.
     pub(crate) max_turns: Option<NonZeroU32>,
     /// `--timeout`, in seconds.
     pub(crate) timeout: Option<NonZeroU64>,
+    /// `--effort`.
+    pub(crate) effort: Option<Effort>,
+    /// Every `--add-dir`, in the order given.
+    pub(crate) add_dirs: &'a [AddDir],
 }
 
 /// Where a setting's value came from, so a refusal names the place to change.
@@ -328,6 +336,10 @@ pub(crate) struct Resolved {
     /// How far the model's shell commands are confined, as `--sandbox` or the file's `sandbox` wrote it: `None` when
     /// neither did, which is on where the machine can enforce it. The flag's word is checked where it is used.
     pub(crate) sandbox: Option<Setting>,
+    /// The names of the variables `shell` and the MCP servers are given besides the default ones: the file's `shell_env`,
+    /// then every `--shell-env`, each name once, in that order. Names only; the values are read where the shell's
+    /// environment is made.
+    pub(crate) shell_env: Vec<String>,
     /// Whether reduced motion is on: the command line's switch (on only), else `$TONGS_REDUCED_MOTION`, else the
     /// file's `reduced_motion`.
     pub(crate) reduced_motion: bool,
@@ -349,6 +361,16 @@ pub(crate) struct Resolved {
     /// Whether the chosen engine takes images, from the file's `vision` of that engine; `None` where it says nothing (the
     /// session then believes the server's declaration, and with none sends no image). No flag or variable sets it.
     pub(crate) vision: Option<bool>,
+    /// The level of reasoning effort asked for and where it came from: `--effort`, else the chosen engine's `effort`, else
+    /// the file's own when the engine lists it. Whether the engine takes it is [`crate::effort::settle`]'s to say.
+    pub(crate) effort: Option<(Effort, Origin)>,
+    /// How the chosen engine is declared to take an effort; none when its entry says nothing.
+    pub(crate) effort_field: Option<EffortField>,
+    /// The levels of `reasoning_effort` the chosen engine is declared to take; none for an engine that lists none and
+    /// for an address given alone.
+    pub(crate) effort_levels: Vec<ReasoningEffort>,
+    /// The folders granted beside the work folder: the file's `add_dirs`, then the flags' `--add-dir`, none twice.
+    pub(crate) add_dirs: Vec<AddDir>,
     /// Whether the chat keeps the prompts sent: the file's `history`, else on. No flag or variable sets it.
     pub(crate) history: History,
     /// Whether sessions read and save notes (design §7.7): off for `--no-memory`, else the file's `memory`, else on.
@@ -600,6 +622,38 @@ fn choose<'l>(
     }
 }
 
+/// The names of the file, then of the flags, each once.
+fn names_merged(file: &[String], flags: &[String]) -> Vec<String> {
+    let mut all: Vec<String> = Vec::with_capacity(file.len() + flags.len());
+    for name in file.iter().chain(flags) {
+        if !all.contains(name) {
+            all.push(name.clone());
+        }
+    }
+    all
+}
+
+/// The effort the chosen engine's own `effort` key asks for, with the key it was written at.
+fn engine_effort(chosen: &Chosen, listed: &Engine, place: &Path) -> Option<(Effort, Origin)> {
+    listed.effort.map(|level| {
+        let key = format!("engines.{}.effort", chosen.name.as_str());
+        (level, Origin::file(place, key))
+    })
+}
+
+/// The file's own `effort` is the default of the engines that take it: one that does not declare it goes without, and
+/// `tongs config` shows the effort in force.
+fn file_effort(
+    file: &File,
+    place: &Path,
+    field: Option<EffortField>,
+    levels: &[ReasoningEffort],
+) -> Option<(Effort, Origin)> {
+    file.effort
+        .filter(|asked| asked.declared(field, levels))
+        .map(|level| (level, Origin::file(place, "effort".to_owned())))
+}
+
 /// The settings for `flags`, the environment and the file `loaded` holds.
 ///
 /// # Errors
@@ -637,6 +691,9 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut compact_at = CompactAt::DEFAULT;
     let mut reasoning = ReasoningRule::default();
     let mut vision = None;
+    let mut effort = flags.effort.map(|level| (level, Origin::Flag));
+    let mut effort_levels = Vec::new();
+    let mut effort_field = None;
     let mut history = History::default();
     let mut memory = Memory::default();
     let mut show = Show::default();
@@ -657,6 +714,11 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             reasoning = listed.reasoning.unwrap_or_default();
             vision = listed.vision;
             origins.of_engine(&picked.name, listed, &place.path);
+            effort_levels.clone_from(&listed.effort_levels);
+            effort_field = listed.effort_field;
+            if effort.is_none() {
+                effort = engine_effort(&picked, listed, &place.path);
+            }
             layer = layer.over(Layer::of_engine(&picked.name, listed, &place.path));
             engine = Some(picked);
         }
@@ -667,6 +729,9 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             file.reduced_motion,
             &place.path,
         ));
+        if effort.is_none() {
+            effort = file_effort(file, &place.path, effort_field, &effort_levels);
+        }
         mcp_servers.clone_from(&file.mcp_servers);
         rules.clone_from(&file.rules);
         engines = file
@@ -675,6 +740,11 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             .map(|name| name.as_str().to_owned())
             .collect();
     }
+    let (file_env, file_dirs): (&[String], &[AddDir]) = loaded
+        .found()
+        .map_or((&[], &[]), |(_, file)| (&file.shell_env, &file.add_dirs));
+    let shell_env = names_merged(file_env, flags.shell_env);
+    let add_dirs = adddir::merged(file_dirs, flags.add_dirs);
     Ok(Resolved {
         engine,
         endpoint: layer.endpoint,
@@ -685,6 +755,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         system: layer.system,
         theme: layer.theme,
         sandbox: layer.sandbox,
+        shell_env,
         reduced_motion: layer
             .reduced_motion
             .as_ref()
@@ -695,6 +766,10 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         compact_at,
         reasoning,
         vision,
+        effort,
+        effort_field,
+        effort_levels,
+        add_dirs,
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },
         show,

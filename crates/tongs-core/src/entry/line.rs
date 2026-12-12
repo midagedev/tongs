@@ -395,10 +395,14 @@ mod tests {
             &["name", "to"],
             "the probe returns the derive's field list, in declared order"
         );
+        // RE-PIN(2026-12-12): the header declares the optional `added` after `folder` (the folders beside the work folder);
+        // the probe reads the list from the reader's derive, so it moves with the field.
         assert_eq!(
             declared_fields(Kind::Header),
-            &["system", "tools", "settings", "wire", "why", "folder"],
-            "optional fields are declared too, the header's folder last"
+            &[
+                "system", "tools", "settings", "wire", "why", "folder", "added"
+            ],
+            "optional fields are declared too, the header's folder and the folders beside it last"
         );
         assert_eq!(
             declared_fields(Kind::Tool),

@@ -109,6 +109,7 @@ pub(crate) fn turn_ended(usage: Usage, verdict: Verdict, end: TurnEnd) -> Event 
         usage,
         reread: None,
         verdict,
+        model: None,
     }
 }
 

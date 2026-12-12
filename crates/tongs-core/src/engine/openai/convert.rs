@@ -4,7 +4,8 @@
 
 use crate::engine::openai as wire;
 use crate::engine::{
-    Answer, Call, CallId, Completion, Delta, EngineError, RetryAfter, ServerError, Sink, ToolName,
+    Answer, Call, CallId, Completion, Delta, EngineError, ModelName, RetryAfter, ServerError, Sink,
+    ToolName,
 };
 use crate::outcome::{Reused, Usage};
 use crate::speed::{Micros, Pace, Prefill, Told};
@@ -27,6 +28,7 @@ pub(super) fn completion(done: wire::Completion) -> Completion {
         },
         cache_refused: done.cache_refused,
         told: told(done.timed),
+        model: done.model.map(ModelName::new),
     }
 }
 

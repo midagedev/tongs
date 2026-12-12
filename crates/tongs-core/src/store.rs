@@ -163,12 +163,11 @@ pub enum StoreError {
         /// earlier build or not a record names nobody, and the refusal says only that it is another client.
         holder: Option<u32>,
     },
-    /// This process holds the session's lock: the handle that held it is gone or is another of this process, and a
-    /// command this process was starting (a child between its `fork` and its `exec`) may still have a copy of the
-    /// lock's descriptor, which keeps the lock for that instant. Said only when the lock file names this process's
-    /// token ([`Holder`]).
+    /// This process holds the session's lock: another handle of it is still open in this process. A handle that was
+    /// dropped has let the lock go, whatever a command this process is starting holds of its descriptor. Said only when
+    /// the lock file names this process's token ([`Holder`]).
     #[error(
-        "held_here: session {session} is still held by this process — a command it is starting may keep the lock for an instant; try again, or close the other handle of it"
+        "held_here: session {session} is still held by this process — close the other handle of it, or go on in another session"
     )]
     HeldHere {
         /// The session asked for.

@@ -17,6 +17,8 @@ mod command;
 mod compaction;
 #[path = "run_api/drop.rs"]
 mod dropped;
+#[path = "run_api/effort.rs"]
+mod effort;
 #[path = "run_api/engines.rs"]
 mod engines;
 #[path = "run_api/events.rs"]
@@ -31,6 +33,8 @@ mod folder;
 mod m0;
 #[path = "run_api/modes.rs"]
 mod modes;
+#[path = "run_api/reopen.rs"]
+mod reopen;
 #[path = "run_api/retry.rs"]
 mod retry;
 #[path = "run_api/sight.rs"]

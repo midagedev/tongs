@@ -154,13 +154,65 @@ fn the_place_note_says_the_folder_the_platform_the_utc_date_and_the_repository_i
             "x86_64",
             date,
             Git::Inside,
-            Listing::Tools
+            Listing::Tools,
+            &Also::default()
         ),
         "Context from tongs, not from the user: the work folder is /work/app; the system is linux x86_64; commands run with sh; today is 2026-12-12 (UTC); the work folder is inside a git repository."
     );
     assert_eq!(
-        place_text("/w", "macos", "aarch64", date, Git::Outside, Listing::Tools),
+        place_text(
+            "/w",
+            "macos",
+            "aarch64",
+            date,
+            Git::Outside,
+            Listing::Tools,
+            &Also::default()
+        ),
         "Context from tongs, not from the user: the work folder is /w; the system is macos aarch64; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository."
+    );
+}
+
+#[test]
+fn the_place_note_names_the_extra_variables_the_shell_has_and_never_a_value_and_only_when_it_has_any()
+ {
+    let date = ymd(2026, 12, 12);
+    let also = Also {
+        folders: Vec::new(),
+        shell_names: vec!["SSH_AUTH_SOCK".to_owned(), "CARGO_HOME".to_owned()],
+    };
+    assert_eq!(
+        place_text(
+            "/w",
+            "linux",
+            "x86_64",
+            date,
+            Git::Outside,
+            Listing::Tools,
+            &also
+        ),
+        "Context from tongs, not from the user: the work folder is /w; the system is linux x86_64; commands run with sh, and the shell also has the variables SSH_AUTH_SOCK, CARGO_HOME from tongs's own environment; today is 2026-12-12 (UTC); the work folder is not in a git repository."
+    );
+    assert_eq!(
+        place_text(
+            "/w",
+            "linux",
+            "x86_64",
+            date,
+            Git::Outside,
+            Listing::NoTools,
+            &also
+        ),
+        place_text(
+            "/w",
+            "linux",
+            "x86_64",
+            date,
+            Git::Outside,
+            Listing::NoTools,
+            &Also::default()
+        ),
+        "a session with no shell is told nothing of its variables"
     );
 }
 
@@ -174,7 +226,8 @@ fn the_place_note_of_a_session_with_no_tool_leaves_out_the_clause_about_the_shel
             "x86_64",
             date,
             Git::Outside,
-            Listing::NoTools
+            Listing::NoTools,
+            &Also::default()
         ),
         "Context from tongs, not from the user: the work folder is /w; the system is linux x86_64; today is 2026-12-12 (UTC); the work folder is not in a git repository.",
         "no shell in the session, so the note does not say commands run with sh"
@@ -338,5 +391,26 @@ fn the_memory_note_lists_each_file_s_lines_under_its_heading_in_the_lead_s_words
         memory_text(&blank, &blank),
         None,
         "a file of blank lines holds no note"
+    );
+}
+
+#[test]
+fn the_place_note_names_the_folders_beside_the_work_folder_and_which_are_read_only_and_only_when_there_are_some()
+ {
+    let also = Also {
+        folders: vec!["/data/in".to_owned(), "/data/ref:ro".to_owned()],
+        shell_names: Vec::new(),
+    };
+    assert_eq!(
+        place_text(
+            "/w",
+            "linux",
+            "x86_64",
+            ymd(2026, 12, 12),
+            Git::Outside,
+            Listing::Tools,
+            &also
+        ),
+        "Context from tongs, not from the user: the work folder is /w; the file tools also reach /data/in, /data/ref:ro (`:ro` is read-only: a write there is refused); the system is linux x86_64; commands run with sh; today is 2026-12-12 (UTC); the work folder is not in a git repository."
     );
 }

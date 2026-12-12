@@ -755,6 +755,7 @@ impl<'s, 'c> Run<'s, 'c> {
             usage,
             cache_refused,
             told,
+            model,
         } = completion;
         let speed = Speed::of(told, observed, usage.completion);
         let state = &*self.state;
@@ -788,6 +789,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 usage,
                 speed: Some(speed),
                 verdict: verdict.clone(),
+                model: model.clone(),
             }))
             .await?;
         // The list plus its answer: the chain one message past the request, now that the answer closed it.
@@ -804,6 +806,7 @@ impl<'s, 'c> Run<'s, 'c> {
             reread: usage.reused.reread(),
             verdict,
             speed: Some(speed),
+            model,
         });
         Ok(Decided { entry, then })
     }
@@ -857,6 +860,7 @@ impl<'s, 'c> Run<'s, 'c> {
             reread: None,
             verdict: Verdict::NotReported,
             speed: None,
+            model: None,
         });
         Ok(Some(entry))
     }
@@ -906,6 +910,7 @@ impl Run<'_, '_> {
             reread: None,
             verdict: Verdict::NotReported,
             speed: None,
+            model: None,
         });
         Ok(entry)
     }

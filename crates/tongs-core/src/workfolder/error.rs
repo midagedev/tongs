@@ -9,7 +9,7 @@ use thiserror::Error;
 use super::lexical::PathFault;
 
 /// Why a granted root cannot be used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootFault {
     /// The root is not an absolute path.
     NotAbsolute,
@@ -28,6 +28,11 @@ pub enum RootFault {
     /// The folder it leads to, written as a journal records a session's folder, would not read back as a folder
     /// path ([`crate::entry::FolderPath`]), so a session started in it would leave a journal nothing can read.
     Unrecordable,
+    /// It is the same place as another granted folder, or lies inside it or holds it, and one of the two is read-only.
+    Overlaps {
+        /// The granted folder it overlaps.
+        with: String,
+    },
 }
 
 impl fmt::Display for RootFault {
@@ -43,6 +48,10 @@ impl fmt::Display for RootFault {
             Self::Unrecordable => f.write_str(
                 "the folder it leads to would not read back from a journal as a folder path",
             ),
+            Self::Overlaps { with } => write!(
+                f,
+                "it overlaps the granted folder {with} (the same place, or one inside the other) and one of them is read-only, so a path under both would have two accesses"
+            ),
         }
     }
 }
@@ -57,7 +66,7 @@ pub enum WorkFolderError {
     NotGranted,
     /// The path resolves, symlinks followed, to a place under no granted root.
     #[error(
-        "outside_work_folder: {requested} resolves to {resolved}, which is outside every granted folder ({}) — grant that folder or use a path inside one",
+        "outside_work_folder: {requested} resolves to {resolved}, which is outside every granted folder ({}) — use a path inside one, or start tongs with `--add-dir PATH` to grant that folder (`--add-dir PATH:ro` to read it only)",
         .roots.join(", ")
     )]
     Outside {
@@ -67,6 +76,16 @@ pub enum WorkFolderError {
         resolved: String,
         /// The granted roots.
         roots: Vec<String>,
+    },
+    /// The path is under a root that was granted for reading only, and a tool was about to change it.
+    #[error(
+        "read_only_folder: {requested} is in {root}, which was granted read-only — write inside a read-write folder, or grant it without `:ro` (`--add-dir PATH`)"
+    )]
+    ReadOnly {
+        /// The path as the call wrote it.
+        requested: String,
+        /// The granted root that holds it.
+        root: String,
     },
     /// The text is not a path the limit accepts.
     #[error(
@@ -114,7 +133,7 @@ pub enum WorkFolderError {
     },
     /// A granted root cannot be used.
     #[error(
-        "bad_root: {root} cannot be a work folder because {why} — grant an existing directory by its absolute path"
+        "bad_root: {root} cannot be granted as a folder because {why} — grant an existing directory by its absolute path"
     )]
     BadRoot {
         /// The root as the host wrote it.
@@ -141,6 +160,7 @@ impl WorkFolderError {
         match self {
             Self::NotGranted => "not_granted",
             Self::Outside { .. } => "outside_work_folder",
+            Self::ReadOnly { .. } => "read_only_folder",
             Self::BadPath { .. } => "bad_path",
             Self::BadLink { .. } => "bad_link",
             Self::SymlinkLoop { .. } => "symlink_loop",
@@ -163,8 +183,11 @@ impl WorkFolderError {
             Self::Outside {
                 requested, roots, ..
             } => format!(
-                "{name}: {requested} is outside the work folder ({}); use a path inside it.",
+                "{name}: {requested} is outside the work folder ({}); use a path inside it, or tell the user the folder must be granted with `--add-dir PATH`.",
                 roots.join(", ")
+            ),
+            Self::ReadOnly { requested, root } => format!(
+                "{name}: {requested} is in {root}, which can be read but not changed; write inside the work folder, or tell the user it needs write access."
             ),
             Self::BadPath { requested, fault } => {
                 format!(

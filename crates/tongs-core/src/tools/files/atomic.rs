@@ -32,6 +32,8 @@ pub(super) fn atomic_write(
     bytes: &[u8],
     stop: &Stop,
 ) -> Result<Written, ToolError> {
+    // The plan refused a read-only root already; the one place that writes a file asks again.
+    path.ensure_writable()?;
     let target = path.as_path();
     let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
         return Err(ToolError::IsRoot {

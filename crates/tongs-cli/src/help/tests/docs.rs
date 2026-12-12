@@ -442,6 +442,9 @@ const FLAGS: &[(&str, Link)] = &[
     ("--no-memory", Link::Key("memory")),
     ("--max-turns", Link::Key("max_turns")),
     ("--timeout", Link::Key("timeout")),
+    ("--shell-env", Link::Key("shell_env")),
+    ("--add-dir", Link::Key("add_dirs")),
+    ("--effort", Link::Key("effort")),
     ("--config", Link::PerCommand("names the config file itself")),
     ("--script", Link::PerCommand("what to run: a task")),
     ("--prompt", Link::PerCommand("what to run: a task")),
@@ -454,6 +457,10 @@ const FLAGS: &[(&str, Link)] = &[
         Link::PerCommand("the output form of one script run"),
     ),
     ("--json", Link::PerCommand("the output form of one run")),
+    (
+        "--json-deltas",
+        Link::PerCommand("the output form of one run"),
+    ),
     ("--quiet", Link::PerCommand("the output form of one run")),
     (
         "--session",

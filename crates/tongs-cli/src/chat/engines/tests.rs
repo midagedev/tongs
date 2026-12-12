@@ -304,6 +304,7 @@ fn one_transition_moves_the_chat_and_every_reading_of_where_it_is_follows() {
     assert_eq!((named.chosen(), named.moved()), (Some("first"), None));
     let mut placed = started;
     placed.moved_to(&Moved {
+        effort: crate::effort::Settled::default(),
         name: "second".to_owned(),
         engine: engine_of("m-two"),
         served_by: "host".to_owned(),

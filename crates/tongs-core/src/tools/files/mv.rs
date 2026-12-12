@@ -52,8 +52,8 @@ impl Tool for MoveTool {
 
     fn plan(&self, arguments: &str, cx: &ToolCx) -> Result<Plan, ToolError> {
         let args: Args = parse_args(self.spec.name(), arguments)?;
-        let from = cx.work().resolve(&args.from)?;
-        let to = cx.work().resolve(&args.to)?;
+        let from = cx.work().resolve_for_write(&args.from)?;
+        let to = cx.work().resolve_for_write(&args.to)?;
         for path in [&from, &to] {
             if path.is_root() {
                 return Err(ToolError::IsRoot {
@@ -87,6 +87,9 @@ impl Tool for MoveTool {
             blocking(cancel, move |stop| {
                 let from = work.recheck(&from)?;
                 let to = work.recheck(&to)?;
+                // The plan refused a read-only root already; the place that renames asks again.
+                from.ensure_writable()?;
+                to.ensure_writable()?;
                 match fs::symlink_metadata(from.as_path()) {
                     Ok(_) => {}
                     Err(error) => return Err(io_error("move", &from, &error)),

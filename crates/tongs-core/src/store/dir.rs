@@ -214,9 +214,7 @@ fn record_holder(file: &mut File, holder: Holder) -> io::Result<()> {
 
 /// The refusal of a lock another description holds: [`StoreError::HeldHere`] when the file names `ours`, this process's
 /// holder, as the last that took it, else [`StoreError::Locked`] with the holder's pid when the file names one. A
-/// process
-/// holds the lock through a handle it dropped only while a child it was starting has a copy of the descriptor (a `fork`
-/// keeps every descriptor until the child's `exec`), and then the file still names it. A file that does not name a
+/// file that does not name a
 /// holder (empty, cut short, from an earlier build, not a record, too long, or unreadable: [`Holder::read`]) names
 /// nobody, and the refusal keeps the words that say another client: it is never `HeldHere` on a guess. The read is
 /// bounded.
@@ -240,6 +238,19 @@ fn first_line_of(source: impl Read) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
     BufReader::new(source.take(FIRST_LINE_MAX.get() + 1)).read_until(b'\n', &mut line)?;
     Ok(line)
+}
+
+/// A session's lock, let go by name when this drops, not by closing the file: a command another thread is starting keeps
+/// a copy of every open descriptor from its `fork` to its `exec`, and an `flock` is on the open file description, which
+/// a copy keeps open. An explicit unlock on any descriptor of the description lets the lock go at once, so a session
+/// that is dropped can be opened again straight after.
+struct SessionLock(File);
+
+impl Drop for SessionLock {
+    fn drop(&mut self) {
+        // A lock that cannot be let go here goes with the file's last copy.
+        self.0.unlock().ok();
+    }
 }
 
 impl Store for DirStore {
@@ -332,7 +343,7 @@ impl Store for DirStore {
             match file.try_lock() {
                 Ok(()) => {
                     record_holder(&mut file, holder).map_err(error())?;
-                    Ok(StoreLock::new(file))
+                    Ok(StoreLock::new(SessionLock(file)))
                 }
                 Err(TryLockError::WouldBlock) => Err(refusal(&mut file, id, holder)),
                 Err(TryLockError::Error(source)) => Err(error()(source)),

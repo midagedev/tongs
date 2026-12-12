@@ -283,8 +283,9 @@ pub(crate) fn run(version: &str) -> String {
     );
     out.push_str("usage: tongs run (PROMPT | - | -p TEXT | --script FILE) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]\n");
     out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
-    out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
-    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--sandbox NAME]\n\n");
+    out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json [--json-deltas WORD] | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
+    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--sandbox NAME]\n");
+    out.push_str("                 [--shell-env NAME]... [--effort WORD] [--add-dir PATH]...\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &RUN_FLAGS);
     out.push('\n');
@@ -376,7 +377,7 @@ fn agent_run(out: &mut String) {
     );
     paragraph(
         out,
-        "output: stdout is the final text alone, and stderr one row a tool call (a mark, the tool, its argument, the outcome and its time, as the chat's rows), one row for each wait before a retry (a request refused with 429, 529, 502, 503 or 504, or whose connection was refused or reset after the server had answered this run before, is sent again up to five times; the row says why, which retry of five, and in how long), and last one line with the turns, tool calls, refusals, tokens and cache verdicts, and the retries and the time they waited when there were any. --json: stdout is one JSON object a line and nothing else: the session line, then the events as --events writes them (the kinds below), then a last `result` object; stderr then has no row and no summary line, but still a refusal's line, the `no sandbox` line and the lines about the MCP servers; --quiet: only the final text (no retry row), a refusal's line when the exit is not 0, and the `no sandbox` line when the machine could not give the sandbox; --json with --quiet is refused (exit 64). A refusal before the first request (a flag, the config file, the prompt, the work folder, a server that cannot be reached, a session that cannot be made) is its named line on stderr and its exit, with nothing on stdout; from the first request on, the last line of stdout is the result, also when a signal, --timeout or an engine failure ended the run (not when stdout cannot be written, or the events fell behind, which is a defect). Compaction: after a whole answer, when the policy of the config file says the prompt reached its share of the window, as in the chat; a compaction that fails is in the result's `compaction` and changes no exit.",
+        "output: stdout is the final text alone, and stderr one row a tool call (a mark, the tool, its argument, the outcome and its time, as the chat's rows), one row for each wait before a retry (a request refused with 429, 529, 502, 503 or 504, or whose connection was refused or reset after the server had answered this run before, is sent again up to five times; the row says why, which retry of five, and in how long), and last one line with the turns, tool calls, refusals, tokens and cache verdicts, and the retries and the time they waited when there were any. --json: stdout is one JSON object a line and nothing else: the session line, then the events as --events writes them (the kinds below), then a last `result` object; stderr then has no row and no summary line, but still a refusal's line, the `no sandbox` line, the `shell_env_not_set` line and the lines about the MCP servers; --json-deltas off writes the streamed text a block at a time: the pieces of one text or reasoning block are held and written as one `text_delta` or `thought_delta` line when the next event comes (or the run ends), holding all of the block's text in order, so a long answer is a few lines, not one a piece; no other event and not the `result` changes, and without the flag (or with `on`) the lines are the ones every earlier build wrote; --quiet: only the final text (no retry row), a refusal's line when the exit is not 0, and the `no sandbox` line when the machine could not give the sandbox; --json with --quiet is refused (exit 64). A refusal before the first request (a flag, the config file, the prompt, the work folder, a server that cannot be reached, a session that cannot be made) is its named line on stderr and its exit, with nothing on stdout; from the first request on, the last line of stdout is the result, also when a signal, --timeout or an engine failure ended the run (not when stdout cannot be written, or the events fell behind, which is a defect). Compaction: after a whole answer, when the policy of the config file says the prompt reached its share of the window, as in the chat; a compaction that fails is in the result's `compaction` and changes no exit.",
     );
     out.push_str("result (the last --json line):\n");
     let rows: Vec<(String, String)> = RESULT
@@ -401,7 +402,8 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str(
         "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n",
     );
-    out.push_str("                  [--system SETTING] [--no-memory]\n\n");
+    out.push_str("                  [--system SETTING] [--no-memory] [--shell-env NAME]...\n");
+    out.push_str("                  [--effort WORD] [--add-dir PATH]...\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);
     out.push('\n');

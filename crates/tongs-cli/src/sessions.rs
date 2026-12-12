@@ -12,13 +12,13 @@ use std::cmp::Reverse;
 use std::io::Write;
 use std::path::Path;
 
-use tongs_core::entry::{Folder, Standing};
+use tongs_core::entry::{Added, Folder, Standing};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::{Journal, JournalError};
 use tongs_core::run::SessionError;
 use tongs_core::store::{DirStore, Holder, Store, StoreError};
 use tongs_core::tree::{Listed, SessionCard};
-use tongs_core::workfolder::WorkFolder;
+use tongs_core::workfolder::{Access, WorkFolder};
 
 pub(crate) use self::admitted::{Admitted, Refused};
 use crate::app::current::Current;
@@ -115,7 +115,9 @@ pub(crate) fn latest(listed: &[Listed], work: &WorkFolder) -> Result<Admitted, F
     }) {
         match Admitted::of(card, work) {
             Ok(admitted) => here.push((card, admitted)),
-            Err(Refused::Elsewhere(_)) => elsewhere += 1,
+            // A session started with folders this start does not grant is no candidate either: it is counted with the
+            // sessions of other folders, and `--session` names it by its own refusal.
+            Err(Refused::Elsewhere(_) | Refused::Roots(_)) => elsewhere += 1,
             Err(Refused::Unrecorded) => unrecorded += 1,
         }
     }
@@ -167,8 +169,28 @@ pub(crate) async fn belongs_here(
                 here,
             },
             Refused::Unrecorded => Failure::FolderNotRecorded { session: id, here },
+            Refused::Roots(recorded) => Failure::OtherRoots {
+                session: id,
+                recorded: roots_text(recorded),
+                given: roots_text(&work.added()),
+            },
         }
     })
+}
+
+/// The folders as the person wrote them, `PATH` or `PATH:ro`, comma-separated; `none` for no folder.
+fn roots_text(added: &[Added]) -> String {
+    if added.is_empty() {
+        return "none".to_owned();
+    }
+    added
+        .iter()
+        .map(|each| match each.access {
+            Access::ReadWrite => each.path.to_string(),
+            Access::ReadOnly => format!("{}:ro", each.path),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Every session of the journals under `root`, with its card or why it could not be read.
@@ -225,9 +247,9 @@ pub(crate) fn line(listed: &Listed, viewpoint: &Viewpoint<'_>) -> String {
 
 /// The FOLDER column of one session.
 fn folder_cell(folder: &Folder, viewpoint: &Viewpoint<'_>) -> String {
-    match folder {
-        Folder::Unrecorded => "-".to_owned(),
-        Folder::At(path) => {
+    match folder.recorded() {
+        None => "-".to_owned(),
+        Some(path) => {
             let shown = inert(&chat::under_home(path.as_str(), viewpoint.home)).into_owned();
             match viewpoint.work.map(|work| folder.standing(work)) {
                 Some(Standing::Here) => format!("{shown} (here)"),

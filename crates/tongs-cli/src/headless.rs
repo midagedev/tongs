@@ -51,7 +51,6 @@ use tongs_core::run::{Harness, Limits, RunEnd, RunError, Session, Stop, TokioTim
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
-use tongs_core::wire::ReasoningRule;
 use tongs_tui::{ToolOutcome, UiEvent};
 
 pub(crate) use self::report::RESULT;
@@ -60,12 +59,13 @@ use self::tally::{Refusal, Tally};
 use self::unattended::Unattended;
 use crate::app::input::{Input, Prompt};
 use crate::app::{Env, Here, Process, SESSIONS};
-use crate::args::{Agent, ArgError, Output, Said};
+use crate::args::{Agent, ArgError, JsonDeltas, Output, Said};
 use crate::chat::{
     self, Basis, Context, Finish, Mapper, Mcp, Now, Placed, Running, Served, Start, Tools,
     Unworked, Window, unlisted_row,
 };
 use crate::config::{self, Resolved};
+use crate::effort;
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::loading;
@@ -73,8 +73,9 @@ use crate::mcp::{InSession, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
 use crate::script::Place;
+use crate::served::ServedAs;
 use crate::signals::Signals;
-use crate::situation::{self, Attention, Where};
+use crate::situation::{self, Also, Attention, Where};
 use crate::system::{Choice, Listing};
 use crate::{eventlog, state_dir};
 
@@ -136,10 +137,10 @@ pub(crate) fn run(
         return Err(Failure::Args(crate::args::missing_endpoint()));
     }
     let prompt = prompt_of(&args.said, input)?;
-    let chosen = chat::work_folder(args.work.as_deref(), here)?;
+    let chosen = chat::work_folder(args.work.as_deref(), here, &settings.add_dirs)?;
     let work = chosen.folder().clone();
     let root = work.roots().into_iter().next().unwrap_or_default();
-    let mut basis = Basis::of(settings, &args.flags(), env)?;
+    let mut basis = Basis::of_owing(settings, &args.flags(), env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let protected = chat::protected_of(&work, basis.settings.config_path.as_deref(), &state, here)?;
@@ -176,10 +177,12 @@ pub(crate) fn run(
     ) {
         return Err(Failure::SessionEngine(unplaced));
     }
+    // The effort is asked of the engine the session runs on, so a refusal of it waits for that engine to be placed.
+    basis.pay()?;
     // The chat's one function makes the tools and settles what holds the `shell` tool's commands (`--sandbox`, the file's
     // `sandbox`, what this machine can enforce, the places of tongs's own in the folder), once, before anything is sent.
     // `sandbox` owns the session's temp folder, so it lives until the run is over.
-    let (tools, mcp, sandbox) = chat::tools_of(
+    let (tools, mcp, sandbox, shell_names) = chat::tools_of(
         permit,
         args.tooling.mcp(),
         args.tooling.no_tools(),
@@ -217,7 +220,12 @@ pub(crate) fn run(
                 Listing::Tools
             },
             memory,
+            also: Also {
+                shell_names: shell_names.passed.clone(),
+                folders: chat::folders_text(&work),
+            },
         },
+        shell_row: shell_names.row(),
         bounds: Bounds {
             max_turns: limits.turns,
             timeout: basis.settings.timeout.as_ref().map(|given| given.value),
@@ -247,6 +255,8 @@ struct Afloat<'a> {
     sandbox: Sandboxing,
     /// The row that says it when this machine could not give the sandbox, said once before the first request.
     sandbox_row: Option<String>,
+    /// The line that names the `--shell-env` names that were not set, said in every output like the sandbox's.
+    shell_row: Option<String>,
     /// Where the work folder is and where the date comes from, for the place note of a new session.
     place: Where,
     bounds: Bounds,
@@ -356,23 +366,105 @@ enum Driven {
     Forced(Exit),
 }
 
+/// The pieces of one block of streamed text, gathered under `--json-deltas off`.
+struct Held {
+    /// Whether the pieces are the answer's text or its reasoning.
+    reasoning: bool,
+    /// The pieces so far, in the order they came.
+    text: String,
+}
+
+impl Held {
+    /// The one event line of the whole block.
+    fn line(self) -> String {
+        let text = Arc::<str>::from(self.text);
+        eventlog::line(&if self.reasoning {
+            Event::ThoughtDelta { text }
+        } else {
+            Event::TextDelta { text }
+        })
+    }
+}
+
 /// What is written where, as the events go by.
 struct Sink<'a> {
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
     output: Output,
+    /// With `--json`: whether each streamed piece of text is a line or each finished block is.
+    deltas: JsonDeltas,
+    /// With `--json-deltas off`: the text or reasoning block being gathered, written as one line before whatever line
+    /// comes next on stdout.
+    held: Option<Held>,
+    /// The model the request asked for, and whether the server's answering as another has been said.
+    asked: String,
+    served: ServedAs,
     /// The chat's mapping of events to its rows: only the rows of tool calls are read from it.
     mapper: Mapper,
     /// The calls whose rows are open: the tool, and the short argument its row shows.
     open: Vec<(u64, String, Option<String>)>,
 }
 
+impl<'a> Sink<'a> {
+    /// The sink of a run of `agent` that asked the server for `asked`.
+    fn new(out: &'a mut dyn Write, err: &'a mut dyn Write, agent: &Agent, asked: &str) -> Self {
+        Self {
+            out,
+            err,
+            output: agent.output,
+            deltas: agent.json_deltas,
+            held: None,
+            asked: asked.to_owned(),
+            served: ServedAs::default(),
+            mapper: Mapper::new(None),
+            open: Vec::new(),
+        }
+    }
+}
+
 impl Sink<'_> {
-    /// A line on stdout, flushed: a reader of a pipe sees each event when it happens.
+    /// A line on stdout, flushed: a reader of a pipe sees each event when it happens. A block of text that is being
+    /// gathered ([`JsonDeltas::Off`]) is written first, so no line passes the text that came before it.
     fn stdout_line(&mut self, line: &str) -> Result<(), PlayError> {
+        if let Some(held) = self.held.take() {
+            self.write_line(&held.line())?;
+        }
+        self.write_line(line)
+    }
+
+    /// One line on stdout, flushed, with nothing held back ahead of it.
+    fn write_line(&mut self, line: &str) -> Result<(), PlayError> {
         writeln!(self.out, "{line}")
             .and_then(|()| self.out.flush())
             .map_err(PlayError::Output)
+    }
+
+    /// With `--json-deltas off`, a piece of text joins the block being gathered (a piece of the other kind ends that
+    /// block first); true when `event` was such a piece and is held, so it is not a line of its own.
+    fn hold(&mut self, event: &Event) -> Result<bool, PlayError> {
+        if self.deltas == JsonDeltas::On {
+            return Ok(false);
+        }
+        let (reasoning, text) = if let Event::TextDelta { text } = event {
+            (false, text)
+        } else if let Event::ThoughtDelta { text } = event {
+            (true, text)
+        } else {
+            return Ok(false);
+        };
+        match &mut self.held {
+            Some(held) if held.reasoning == reasoning => held.text.push_str(text),
+            other => {
+                if let Some(held) = other.take() {
+                    self.write_line(&held.line())?;
+                }
+                self.held = Some(Held {
+                    reasoning,
+                    text: text.to_string(),
+                });
+            }
+        }
+        Ok(true)
     }
 
     /// A line on stderr, flushed: unless the output is `--quiet`.
@@ -393,8 +485,21 @@ impl Sink<'_> {
 
     /// One event: a JSON line on stdout with `--json`, a row on stderr when it ends a tool call in the default output.
     fn event(&mut self, event: &Event, refusal: Option<Refusal>) -> Result<(), PlayError> {
+        // A server that answers as another model than the one asked for is said once, whatever the output is: what a
+        // reader must not miss, as the sandbox's state is.
+        if let Event::TurnEnded { model, .. } = event
+            && let Some(note) = self.served.note(&self.asked, model.as_ref())
+        {
+            self.stderr_always(&note)?;
+        }
         match self.output {
-            Output::Json => self.stdout_line(&eventlog::line(event)),
+            Output::Json => {
+                if self.hold(event)? {
+                    Ok(())
+                } else {
+                    self.stdout_line(&eventlog::line(event))
+                }
+            }
             Output::Quiet => Ok(()),
             Output::Human => self.rows(event, refusal),
         }
@@ -627,26 +732,14 @@ impl Afloat<'_> {
         }
         let placed = Placed::started(self.basis, engine_id.clone());
         let session = open_session(
-            &harness,
-            &engine_id,
-            names,
-            self.basis.settings.reasoning,
-            self.start,
-            servers,
-            &mut notes,
+            &harness, &engine_id, names, self.basis, self.start, servers, &mut notes,
         )
         .await?;
         let id = session.id();
         let mut driver = Driver {
             events: session.events(),
             tally: Tally::default(),
-            sink: Sink {
-                out,
-                err,
-                output: agent.output,
-                mapper: Mapper::new(None),
-                open: Vec::new(),
-            },
+            sink: Sink::new(out, err, agent, engine_id.served_model.as_str()),
             signals,
             cancel: CancellationToken::new(),
             deadline: deadline_of(&self.basis.settings),
@@ -662,6 +755,10 @@ impl Afloat<'_> {
         // A sandbox this machine could not give is said in every output, a quiet run's too: what the commands run under is
         // not progress, and a run that hid it would be the silent downgrade the sandbox rules out.
         if let Some(row) = &self.sandbox_row {
+            driver.sink.stderr_always(row).map_err(play)?;
+        }
+        // A name asked for that is not set is a fact about what the commands get, as the sandbox's state is.
+        if let Some(row) = &self.shell_row {
             driver.sink.stderr_always(row).map_err(play)?;
         }
         for note in &notes {
@@ -734,8 +831,8 @@ impl Afloat<'_> {
     }
 }
 
-/// The session the run goes on in: a new one, with the tools' names the harness listed and its requests written under
-/// `reasoning`, or the saved one `-c` or `--session` named, reopened with the folder it was admitted for; what the servers
+/// The session the run goes on in: a new one, with the tools' names the harness listed and its requests written under the
+/// reasoning rule of `basis` and asking for its effort, or the saved one `-c` or `--session` named, reopened with the folder it was admitted for; what the servers
 /// say of a reopened session's tools goes to `notes`.
 ///
 /// # Errors
@@ -745,14 +842,15 @@ async fn open_session(
     harness: &Harness,
     engine_id: &EngineId,
     names: Vec<String>,
-    reasoning: ReasoningRule,
+    basis: &Basis,
     start: Start,
     servers: &Servers,
     notes: &mut Vec<String>,
 ) -> Result<Session, Failure> {
     match start {
         Start::New(parts, work) => {
-            chat::new_session(harness, engine_id, names, reasoning, &parts, work).await
+            let (reasoning, effort) = (basis.settings.reasoning, basis.effort);
+            chat::new_session(harness, engine_id, names, reasoning, effort, &parts, work).await
         }
         Start::Reopen(admitted) => {
             let session = harness
@@ -765,6 +863,8 @@ async fn open_session(
                 session.unavailable_tools().map_err(Failure::Open)?,
             );
             notes.extend(servers.session_rows(&tools));
+            // A saved session goes on with the effort of its last request, unless this run asked for one.
+            effort::apply(&session, basis.effort)?;
             Ok(session)
         }
     }

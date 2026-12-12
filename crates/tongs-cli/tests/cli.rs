@@ -1176,6 +1176,9 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // reasoning, vision, theme, notify, history, memory), and the lines of `max_turns`, `timeout` and `show.*`, each with its
 // source: the same lines the unit test of `tongs config` pins in src/config/command/tests.rs. No line that was there
 // changed or moved. FAIL-first: this test against the tree before those lines.
+// RE-PIN(2026-12-12): and the lines `shell_env`, `effort`, `effort_source`, `effort_field`, `effort_levels` and
+// `add_dirs`, after the `show.*` lines: the keys they show are new, none moved. Pre-edited with them, no red run of the old
+// golden.
 fn example_report(config: &str, project: &str) -> String {
     let turns = tongs_core::run::Limits::default().turns;
     format!(
@@ -1230,6 +1233,12 @@ show.splash true
 show.splash_source -
 show.eyes true
 show.eyes_source -
+shell_env -
+effort -
+effort_source -
+effort_field -
+effort_levels -
+add_dirs -
 allow_rules 0
 deny_rules 0
 mcp_servers 1

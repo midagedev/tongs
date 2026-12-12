@@ -11,12 +11,14 @@
 
 #![forbid(unsafe_code)]
 
+mod adddir;
 mod app;
 mod args;
 mod chat;
 mod civil;
 mod config;
 mod doctor;
+mod effort;
 mod eventlog;
 mod exit;
 mod failure;
@@ -29,6 +31,7 @@ mod memory;
 mod player;
 mod printed;
 mod script;
+mod served;
 mod sessions;
 mod signals;
 mod situation;

@@ -99,6 +99,7 @@ impl Run<'_, '_> {
             usage,
             cache_refused: _,
             told: _,
+            model: _,
         } = completion;
         if !answer.calls.is_empty() {
             return Err(called(&answer.calls));

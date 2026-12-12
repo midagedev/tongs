@@ -550,7 +550,7 @@ you do not say again that the tests run with `just test`, or that replies are to
 - **Off.** `"memory": "off"` in the config file, or `--no-memory` on `tongs chat` and `tongs run PROMPT`: no note, no
   `remember` or `forget`, and no notes file read or written.
 - **Who can write them.** The model's commands cannot: the state directory is one of the places the sandbox keeps a
-  command out of, and the file tools reach only the work folder. A line is only text the model reads: tongs
+  command out of, and the file tools reach only the work folder and the folders `--add-dir` names. A line is only text the model reads: tongs
   runs nothing from it. Your own `!` commands and your editor are yours.
 
 ## Commands and flags
@@ -597,6 +597,9 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--theme NAME` | `dark` or `light` |
 | `--reduced-motion` | nothing moves on screen |
 | `--sandbox NAME` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder; default the file's `sandbox`, else `work-folder` where this machine can enforce it |
+| `--shell-env NAME` | repeatable: also give the variable NAME of tongs's own environment to the commands the model runs and to the MCP servers (only the name is recorded; one that is not set is skipped and said once) |
+| `--effort WORD` | how much the model is asked to reason: `off`, `low`, `medium`, `high`, `xhigh` or `max`, sent the way the engine's `effort_field` in the config file says (`reasoning_effort` for a level, `thinking` or `template_kwargs` for `off`); a value the entry does not declare is refused by name |
+| `--add-dir PATH` | repeatable: also let the file tools read, list and search the folder PATH, and write and edit in it; `PATH:ro` for reading only; recorded in the session |
 | `--model NAME` | the model to ask for; default the one the server serves |
 | `--reuse SPEC` | the server's reuse rule, which backs each request's floor and verdict |
 | `--exclusive` | tongs is the server's only client |
@@ -626,7 +629,8 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 100 |
 | `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81); a server still loading its model after this many seconds ends the run before it starts (exit 81); default none |
 | `--json` | with a PROMPT: every event as a JSON line on stdout and a last `result`; not with `--quiet` |
-| `--quiet` | with a PROMPT: the final text alone, no rows and no summary line; a refusal and a `no sandbox` line still print |
+| `--json-deltas WORD` | with `--json`, `on` (the default) or `off`: `on` writes a line for every streamed piece of text or reasoning; `off` writes one line a finished block, holding all of it |
+| `--quiet` | with a PROMPT: the final text alone, no rows and no summary line; a refusal, a `no sandbox` line and a `shell_env_not_set` line still print |
 | `--work DIR` | with a PROMPT: the folder the tools may read and change; default the current directory |
 | `--session ID` | with a PROMPT: go on in this session, in the folder it was started in |
 | `--here` | with `--session`: open a session of another folder in this one, on purpose |
@@ -635,6 +639,9 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-mcp` | with a PROMPT: start none of the config file's MCP servers |
 | `--no-memory` | with a PROMPT: as `tongs chat --no-memory` |
 | `--sandbox NAME` | with a PROMPT: `work-folder` or `off`, as `tongs chat --sandbox`; `work-folder` asked for by name where this machine cannot enforce it ends the run before its first request (exit 78) |
+| `--shell-env NAME` | with a PROMPT: repeatable, as `tongs chat --shell-env` |
+| `--effort WORD` | with a PROMPT: as `tongs chat --effort` |
+| `--add-dir PATH` | with a PROMPT: repeatable, as `tongs chat --add-dir` |
 | `-h, --help` | the help text |
 
 ### `tongs sessions`
@@ -768,6 +775,9 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `theme` | `dark` or `light`, for `tongs chat` |
 | `reduced_motion` | `true` turns `--reduced-motion` on, for `tongs chat` |
 | `sandbox` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder (`tongs chat` and `tongs run PROMPT`; `--sandbox` wins) |
+| `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones (`tongs chat` and `tongs run PROMPT`; `--shell-env` names add to it) |
+| `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder (`tongs chat` and `tongs run PROMPT`; `--add-dir` adds to it) |
+| `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it (`effort_field`, `effort_levels`); an engine's own `effort` wins, `--effort` wins over both |
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 | `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
@@ -800,6 +810,9 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 | `context` | the server's context window in tokens (1 to 1000000000), for `tongs chat` and `tongs run PROMPT` |
 | `compact_at` | percent of `context` (1 to 99) or `"off"`: when the chat compacts by itself, and a `tongs run PROMPT` after its answer; 75 if absent |
 | `reasoning` | `send` (the default) or `drop`: whether the model's reasoning text goes back to the server, for sessions started on this engine |
+| `effort_levels` | a list of `low`, `medium`, `high`, `xhigh` and `max`: the `reasoning_effort` values this server is known to take (only you can say); with none listed `--effort` is refused by name |
+| `effort` | `off` or one of those levels: what this engine's requests ask for when `--effort` says none; wins over the file's `effort`, and must be a value the engine declares it takes |
+| `effort_field` | `reasoning_effort`, `thinking` or `template_kwargs`: how this server takes an effort, declared and never guessed from the address; `reasoning_effort` sends that request field for each level in `effort_levels`, `thinking` sends `"thinking":{"type":"disabled"}` for `off`, and `template_kwargs` writes `{"enable_thinking":false}` as the session's render settings for `off`, in its first header, so only a session's start can ask for it; with none declared `--effort` is refused by name |
 | `vision` | `true` or `false`: whether the engine takes images; `false` is final, `true` is believed unless the server declares it takes none (`/props` `modalities.vision`), and with none written the server's declaration decides |
 
 ### Keys of an MCP server

@@ -4,6 +4,7 @@
 //! (AGENTS.md "Never"): every command here is a literal in this directory.
 #![cfg(test)]
 
+mod added_folders;
 mod approval;
 mod files;
 mod memory;

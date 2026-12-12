@@ -31,9 +31,13 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 
+use tongs_core::entry::EnvName;
 use tongs_core::tools::{AllPermit, ApprovalMode};
 
+use crate::adddir::{AddDir, Empty};
+
 use crate::config::Flags;
+use crate::effort::Effort;
 use crate::system;
 
 /// A command that takes flags.
@@ -131,7 +135,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 27] = [
+pub(crate) const RUN_FLAGS: [Flag; 31] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -238,7 +242,13 @@ pub(crate) const RUN_FLAGS: [Flag; 27] = [
         name: "--json",
         short: None,
         value: None,
-        about: "with a PROMPT: one JSON object a line on stdout for every event (schema below), the last a `result`; no row and no summary line on stderr, which still takes a refusal's line, a `no sandbox` line and the lines about the MCP servers",
+        about: "with a PROMPT: one JSON object a line on stdout for every event (schema below), the last a `result`; no row and no summary line on stderr, which still takes a refusal's line, a `no sandbox` line, a `shell_env_not_set` line and the lines about the MCP servers",
+    },
+    Flag {
+        name: "--json-deltas",
+        short: None,
+        value: Some("WORD"),
+        about: "with --json, WORD is on or off: `on` (the default) writes a text_delta or thought_delta line for every piece the engine streams; `off` writes one for each finished block of text or reasoning, holding all of it, so a long answer is a few lines instead of thousands. Every other event and the result are the same either way",
     },
     Flag {
         name: "--quiet",
@@ -294,10 +304,28 @@ pub(crate) const RUN_FLAGS: [Flag; 27] = [
         value: Some("NAME"),
         about: "with a PROMPT: work-folder or off, as `tongs chat --sandbox`: work-folder lets a command the model runs write only in the work folder and the session's temp folder ($TMPDIR), and reads, the network and MCP servers are not confined; without it, the config file's `sandbox`, else work-folder where this machine can enforce it (where it cannot, the run says so once on stderr and in the result, and commands run unconfined; with the word given by name, the run ends before its first model turn, exit 78)",
     },
+    Flag {
+        name: "--shell-env",
+        short: None,
+        value: Some("NAME"),
+        about: "with a PROMPT: pass the variable NAME of tongs's own environment to the commands the model runs with shell, and to the MCP servers, which get the same variables beside their own; repeat the flag for more; the config file's `shell_env` lists names too, and the two add up. Only the name is ever recorded, never a value; a name that is not set is skipped and said once on stderr. The session's first note tells the model which names the shell has, so it does not look for others",
+    },
+    Flag {
+        name: "--effort",
+        short: None,
+        value: Some("WORD"),
+        about: "with a PROMPT: how much the model is asked to reason, as `tongs chat --effort`: off, low, medium, high, xhigh or max, sent the way the engine's `effort_field` in the config file says; a value the engine's entry does not declare it takes is refused before the first request (exit 64), never dropped; with none, the file's `effort`, else nothing is sent",
+    },
+    Flag {
+        name: "--add-dir",
+        short: None,
+        value: Some("PATH"),
+        about: "with a PROMPT: also let the file tools read, list and search the folder PATH, and write and edit in it, beside the work folder; `PATH:ro` for reading only (a write, an edit or a move into or out of it is refused by name); repeat the flag for more; a relative PATH starts at the work folder; the config file's `add_dirs` lists folders too, and the two add up. The folder is recorded in the session, so a saved one is granted the same again, and a start that gives others is refused by name. A command the model runs with shell is held to the writable ones by the sandbox (`--sandbox off` leaves commands unconfined and holds nothing, and does not widen the file tools)",
+    },
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 22] = [
+pub(crate) const CHAT_FLAGS: [Flag; 25] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -399,6 +427,24 @@ pub(crate) const CHAT_FLAGS: [Flag; 22] = [
         short: None,
         value: Some("NAME"),
         about: "work-folder or off: work-folder lets a command the model runs write only in the work folder and the session's temp folder ($TMPDIR), and reads, the network, MCP servers and your own `!` lines are not confined; without it, the config file's `sandbox`, else work-folder where this machine can enforce it (where it cannot, the chat starts, says so, and commands run unconfined; with the word given by name, no command runs there)",
+    },
+    Flag {
+        name: "--shell-env",
+        short: None,
+        value: Some("NAME"),
+        about: "pass the variable NAME of tongs's own environment to the commands the model runs with shell, and to the MCP servers, which get the same variables beside their own; repeat the flag for more; the config file's `shell_env` lists names too, and the two add up. Only the name is ever recorded, never a value; a name that is not set is skipped and said once on stderr. The session's first note tells the model which names the shell has, so it does not look for others",
+    },
+    Flag {
+        name: "--effort",
+        short: None,
+        value: Some("WORD"),
+        about: "how much the model is asked to reason: off, low, medium, high, xhigh or max, sent the way the engine's `effort_field` in the config file says (`reasoning_effort` for a level; `thinking` or `template_kwargs` for off); a value the engine's entry does not declare it takes is refused before the chat starts, never dropped; with none, the engine's `effort` in the file, else the file's `effort`, else nothing is sent; a `/model` switch applies the other engine's own `effort`, never this flag",
+    },
+    Flag {
+        name: "--add-dir",
+        short: None,
+        value: Some("PATH"),
+        about: "also let the file tools read, list and search the folder PATH, and write and edit in it, beside the work folder; `PATH:ro` for reading only (a write, an edit or a move into or out of it is refused by name); repeat the flag for more; a relative PATH starts at the work folder; the config file's `add_dirs` lists folders too, and the two add up. The folder is recorded in the session, so a saved one is granted the same again, and a start that gives others is refused by name. A command the model runs with shell is held to the writable ones by the sandbox (`--sandbox off` leaves commands unconfined and holds nothing, and does not widen the file tools)",
     },
     Flag {
         name: "--model",
@@ -735,6 +781,17 @@ pub(crate) enum Output {
     Quiet,
 }
 
+/// How `--json` writes the text a model streams.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum JsonDeltas {
+    /// `--json-deltas on`, and what `--json` has always done: one `text_delta` or `thought_delta` line a piece the engine
+    /// sent.
+    #[default]
+    On,
+    /// `--json-deltas off`: one `text_delta` or `thought_delta` line a finished block, holding all of its text.
+    Off,
+}
+
 /// Which tools `tongs run PROMPT` lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tooling {
@@ -783,6 +840,8 @@ pub(crate) struct Agent {
     /// `--timeout`, in seconds; `None` is no bound.
     pub(crate) timeout: Option<NonZeroU64>,
     pub(crate) output: Output,
+    /// `--json-deltas`: with `--json`, whether each streamed piece of text is a line or each finished block is.
+    pub(crate) json_deltas: JsonDeltas,
     /// A new session, or the one `--session` or `-c` names.
     pub(crate) opening: Opening,
     /// `--work`, when given.
@@ -792,6 +851,12 @@ pub(crate) struct Agent {
     pub(crate) memory: MemoryUse,
     /// `--sandbox`, as written; its word is checked where it is used.
     pub(crate) sandbox: Option<String>,
+    /// Every `--shell-env`, in the order given: names of variables of tongs's own environment, each already a variable name.
+    pub(crate) shell_env: Vec<String>,
+    /// `--effort`: the level asked for; checked against the engine where the session starts.
+    pub(crate) effort: Option<Effort>,
+    /// Every `--add-dir`, in the order given.
+    pub(crate) add_dirs: Vec<AddDir>,
     /// What a new session's system text reads of the project file.
     pub(crate) project: ProjectFile,
     /// `--system`, when given: the config file's `system` and then the default stand behind it.
@@ -844,10 +909,13 @@ impl Agent {
             exclusive: self.exclusive,
             key_env: self.key_env.as_deref(),
             sandbox: self.sandbox.as_deref(),
+            shell_env: &self.shell_env,
             system: self.system.as_ref(),
             no_memory: self.memory.is_off(),
             max_turns: self.max_turns,
             timeout: self.timeout,
+            effort: self.effort,
+            add_dirs: &self.add_dirs,
             ..Flags::default()
         }
     }
@@ -895,6 +963,12 @@ pub(crate) struct ChatArgs {
     pub(crate) reduced_motion: bool,
     /// `--sandbox`, as written; its word is checked where it is used.
     pub(crate) sandbox: Option<String>,
+    /// Every `--shell-env`, in the order given: names of variables of tongs's own environment, each already a variable name.
+    pub(crate) shell_env: Vec<String>,
+    /// `--effort`: the level asked for; checked against the engine where the session starts.
+    pub(crate) effort: Option<Effort>,
+    /// Every `--add-dir`, in the order given.
+    pub(crate) add_dirs: Vec<AddDir>,
     pub(crate) model: Option<String>,
     pub(crate) reuse: Option<String>,
     pub(crate) exclusive: bool,
@@ -919,7 +993,10 @@ impl ChatArgs {
             theme: self.theme.as_deref(),
             reduced_motion: self.reduced_motion,
             sandbox: self.sandbox.as_deref(),
+            shell_env: &self.shell_env,
             no_memory: self.memory.is_off(),
+            effort: self.effort,
+            add_dirs: &self.add_dirs,
             ..Flags::default()
         }
     }
@@ -1207,9 +1284,12 @@ fn flag_named(verb: Verb, name: &str) -> Option<&'static Flag> {
         .find(|flag| flag.name == name || flag.short == Some(name))
 }
 
+/// The flags that may be given more than once: each occurrence adds a value.
+const REPEATABLE: [&str; 2] = ["--shell-env", "--add-dir"];
+
 impl Given {
     fn set(&mut self, flag: &'static Flag, value: Option<OsString>) -> Result<(), ArgError> {
-        if self.has(flag.name) {
+        if self.has(flag.name) && !REPEATABLE.contains(&flag.name) {
             return Err(ArgError::RepeatedFlag { flag: flag.name });
         }
         self.entries.push((flag, value));
@@ -1225,6 +1305,23 @@ impl Given {
             .iter()
             .find(|(flag, _)| flag.name == name)
             .and_then(|(_, value)| value.as_ref())
+    }
+
+    /// Every value of a repeatable flag, in the order given, each of which must be text.
+    fn texts(&self, name: &str) -> Result<Vec<String>, ArgError> {
+        self.entries
+            .iter()
+            .filter(|(flag, _)| flag.name == name)
+            .filter_map(|(_, value)| value.as_ref())
+            .map(|value| {
+                value
+                    .to_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| ArgError::NotUnicode {
+                        what: format!("a value of {name}"),
+                    })
+            })
+            .collect()
     }
 
     /// A value that must be text.
@@ -1309,11 +1406,12 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 13] = [
+const AGENT_ONLY: [&str; 17] = [
     "--mode",
     "--max-turns",
     "--timeout",
     "--json",
+    "--json-deltas",
     "--quiet",
     "--work",
     "--session",
@@ -1323,6 +1421,9 @@ const AGENT_ONLY: [&str; 13] = [
     "--no-mcp",
     "--no-memory",
     "--sandbox",
+    "--shell-env",
+    "--effort",
+    "--add-dir",
 ];
 
 /// The flags only a script or `-p` run has, which `tongs run PROMPT` refuses by name.
@@ -1343,6 +1444,52 @@ fn count<T: std::str::FromStr>(
         given: text,
         expected,
     })
+}
+
+/// The names `--shell-env` was given, each checked to be a variable name: a name `shell` could never be handed is refused
+/// here, by flag, and not as a defect where the session records its variables.
+fn shell_env_of(given: &Given) -> Result<Vec<String>, ArgError> {
+    let names = given.texts("--shell-env")?;
+    match names
+        .iter()
+        .find(|name| EnvName::new(name.as_str()).is_err())
+    {
+        None => Ok(names),
+        Some(bad) => Err(ArgError::BadValue {
+            flag: "--shell-env",
+            given: bad.clone(),
+            expected: "the name of an environment variable: 1 to 255 bytes with no `=` and no NUL",
+        }),
+    }
+}
+
+/// The folders `--add-dir` was given, each `PATH` or `PATH:ro`: text with no path in it is refused here, by flag.
+fn add_dirs_of(given: &Given) -> Result<Vec<AddDir>, ArgError> {
+    given
+        .texts("--add-dir")?
+        .into_iter()
+        .map(|text| {
+            AddDir::parse(&text).map_err(|Empty| ArgError::BadValue {
+                flag: "--add-dir",
+                given: text,
+                expected: "a folder, `PATH` or `PATH:ro`",
+            })
+        })
+        .collect()
+}
+
+/// `--effort`: one of the words `off`, `low`, `medium`, `high`, `xhigh` and `max`.
+fn effort_of(given: &Given) -> Result<Option<Effort>, ArgError> {
+    given
+        .text("--effort")?
+        .map(|word| {
+            Effort::from_word(&word).ok_or(ArgError::BadValue {
+                flag: "--effort",
+                given: word,
+                expected: "one of off, low, medium, high, xhigh or max",
+            })
+        })
+        .transpose()
 }
 
 /// What `tongs run PROMPT` is, from the one word and the flags.
@@ -1381,6 +1528,23 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
             expected: "one of ask, edits, plan or all",
         })?,
     };
+    if given.has("--json-deltas") && !given.has("--json") {
+        return Err(ArgError::NeedsFlag {
+            flag: "--json-deltas",
+            needs: "--json",
+        });
+    }
+    let json_deltas = match given.text("--json-deltas")?.as_deref() {
+        None | Some("on") => JsonDeltas::On,
+        Some("off") => JsonDeltas::Off,
+        Some(word) => {
+            return Err(ArgError::BadValue {
+                flag: "--json-deltas",
+                given: word.to_owned(),
+                expected: "on or off",
+            });
+        }
+    };
     let output = match (given.has("--json"), given.has("--quiet")) {
         (true, _) => Output::Json,
         (false, true) => Output::Quiet,
@@ -1400,11 +1564,15 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         max_turns: count(given, "--max-turns", "a whole number of turns, 1 or more")?,
         timeout: count(given, "--timeout", "a whole number of seconds, 1 or more")?,
         output,
+        json_deltas,
         opening: opening(given)?,
         work: given.value("--work").map(PathBuf::from),
         tooling,
         memory: MemoryUse::of(given),
         sandbox: given.text("--sandbox")?,
+        shell_env: shell_env_of(given)?,
+        effort: effort_of(given)?,
+        add_dirs: add_dirs_of(given)?,
         project: ProjectFile::of(given),
         system: system_of(given)?,
     })
@@ -1548,6 +1716,9 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         theme: given.text("--theme")?,
         reduced_motion: given.has("--reduced-motion"),
         sandbox: given.text("--sandbox")?,
+        shell_env: shell_env_of(&given)?,
+        effort: effort_of(&given)?,
+        add_dirs: add_dirs_of(&given)?,
         model: given.text("--model")?,
         reuse: given.text("--reuse")?,
         exclusive: given.has("--exclusive"),

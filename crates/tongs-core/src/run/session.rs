@@ -36,7 +36,7 @@ use crate::store::{BlobStore, Durability, FactStore, Store};
 use crate::tools::{ApprovalMode, Recorded, recorded_mode};
 use crate::tree::{Tree, TreeView};
 use crate::units::{Bytes, Tokens};
-use crate::wire::{RequestFields, Temperature};
+use crate::wire::{Reasoning, RenderSettings, RequestFields, Temperature};
 use crate::workfolder::WorkFolder;
 
 /// The engines a harness holds: the default, every one, and the configured facts and `vision` of each. A harness is made with its
@@ -249,12 +249,14 @@ pub(crate) fn fields(
     engine: &EngineId,
     max_tokens: Option<Tokens>,
     temperature: Option<Temperature>,
+    reasoning: Reasoning,
 ) -> RequestFields {
     RequestFields {
         max_tokens,
         temperature,
         ..RequestFields::model(engine.served_model.clone())
     }
+    .reasoning(reasoning)
 }
 
 /// One shared session.
@@ -412,6 +414,9 @@ impl Session {
             engine.id(),
             last_fields.and_then(|last| last.max_tokens),
             last_fields.and_then(|last| last.temperature),
+            last_fields
+                .map(RequestFields::reasoning_of)
+                .unwrap_or_default(),
         );
         let sight = seats.sight_of(engine.as_ref());
         let tools = SessionTools::opened(seats.tools.as_ref(), journal.tree(), work, sight);
@@ -687,6 +692,69 @@ impl Session {
             .map_err(|Busy| SessionError::Busy { session })?;
         self.settle_interrupted(&mut state).await?;
         state.record_mode(self.inner.seats.as_ref(), mode).await?;
+        Ok(())
+    }
+
+    /// The reasoning fields the session's next request carries: what its last request carried when it was opened, or what
+    /// the host set since.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a call of the session is running.
+    pub fn reasoning(&self) -> Result<Reasoning, SessionError> {
+        self.inner
+            .door
+            .read(|state| state.fields.reasoning_of())
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
+    /// The render settings (`chat_template_kwargs`) of the active path's last header, as written; `None` when it has
+    /// none. A header is never made again, so a host that needs a setting to be there asks the session what it holds.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    pub fn render_settings(&self) -> Result<Option<RenderSettings>, SessionError> {
+        self.inner
+            .door
+            .read(|state| {
+                state
+                    .journal
+                    .tree()
+                    .path()
+                    .iter()
+                    .rev()
+                    .find_map(|entry| {
+                        let EntryBody::Header(header) = &entry.body else {
+                            return None;
+                        };
+                        Some(header.settings.clone())
+                    })
+                    .flatten()
+            })
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
+    /// Puts the session's requests under `reasoning` from the next one on (the default sends neither `reasoning_effort` nor
+    /// `thinking`): what a host that reopens a session with a reasoning ask of its own says, since a reopened session
+    /// otherwise carries the one its last request was sent with. Nothing is written: each `assistant` entry records the
+    /// fields of its request, so a change is in the journal from the request that carried it.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a call of the session is running.
+    pub fn set_reasoning(&self, reasoning: Reasoning) -> Result<(), SessionError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| SessionError::Busy { session })?;
+        state.fields = state.fields.clone().reasoning(reasoning);
         Ok(())
     }
 

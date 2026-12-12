@@ -904,6 +904,7 @@ fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
     rig.key(Key::plain(KeyCode::Enter));
     drop(rig.prompts());
     rig.chat.connected(Finish::Returned(Connected::Moved(Moved {
+        effort: crate::effort::Settled::default(),
         name: "zai".to_owned(),
         engine: EngineId {
             backend: "llama-server".into(),

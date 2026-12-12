@@ -22,8 +22,9 @@ is `docs/design.md` (part of it is not built: `docs/features.md` says which); th
   in a temporary directory. A test that lets a model choose the command belongs in the VM lane (`tools/vm/`, design
   §15.5), whose guest sets `TONGS_VM_GUEST=1`. No such test exists yet, and nothing in the code refuses a run outside
   the guest, so the rule is held by review.
-- **Never hand `shell` the whole environment.** It gets a short fixed list of variables (`SECURITY.md` has it), never
-  an API key (design §7.5).
+- **Never hand `shell` the whole environment.** It gets a short fixed list of variables (`SECURITY.md` has it) and the
+  names the person lists by `--shell-env` or the config file's `shell_env`, one name each; never a pattern, never "all",
+  never a value in a record (design §7.5).
 - **Never write a number you did not measure.** Mark it [m: source], [d], [r: source] or [u], as `docs/design.md` does.
 - **Never add global state.** No mutable statics, no `thread_local!`, no environment reads in `tongs-core` (R18).
 - **Never add a dependency without its licence and a one-line reason** in the change (MIT, Apache-2.0, BSD, ISC, Zlib or

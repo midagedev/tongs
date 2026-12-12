@@ -133,6 +133,7 @@ use super::tree::{Moved, PathImages, Refreshed, Shown, Target, elsewhere, held_b
 use crate::config::{History, Listed, chat_text, settable, show_key};
 use crate::exit::Exit;
 use crate::mcp::{Off, Servers, SessionTools};
+use crate::served::ServedAs;
 use crate::sessions::Admitted;
 use crate::speed;
 
@@ -447,6 +448,8 @@ struct Here {
     /// The answered requests of the path on screen with what each measured: `/stats` reads it. Read from the path at each
     /// refresh, which follows every run, so a reopened session and a switched branch show their own.
     speeds: Ledger,
+    /// Whether this session has said that the server answers with another model than the one asked for.
+    served: ServedAs,
 }
 
 /// Whether a tree was read in the session on screen: before one is, the overlay has nothing to show.
@@ -475,6 +478,7 @@ impl Here {
             prompt: None,
             images: PathImages::default(),
             speeds: Ledger::new(),
+            served: ServedAs::default(),
         }
     }
 }
@@ -1421,6 +1425,13 @@ impl Controller {
             self.show(UiEvent::TurnStarted);
         }
         self.scratch = mapped;
+        // The server answers as another model than the one the header names: one row for the session, never an error.
+        if let Event::TurnEnded { model, .. } = event
+            && let Some(header) = &self.header
+            && let Some(text) = self.here.served.note(&header.model, model.as_ref())
+        {
+            self.show(UiEvent::Info { text });
+        }
         // Each request's end is the last one's, until the next: its prompt is what the meter and the policy read.
         if let Event::TurnEnded { usage, .. } = event {
             // A reported count holds every image the request carried: none stands uncounted until a call returns more.

@@ -26,7 +26,7 @@ use tongs_core::facts::EngineFacts;
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::mcp::ListedText;
-use tongs_core::run::{Harness, RunError, Session, Unrecorded};
+use tongs_core::run::{Harness, RunError, Session, SwitchError, Unrecorded};
 use tongs_core::sight::Sight;
 use tongs_core::store::Store;
 use tongs_core::wire::ReasoningRule;
@@ -37,6 +37,7 @@ use super::served_by;
 use crate::app::{Env, engine_config};
 use crate::args::ChatArgs;
 use crate::config::{self, CompactAt, Flags, Resolved};
+use crate::effort::{self, Settled};
 use crate::failure::Failure;
 use crate::state_dir::Os;
 
@@ -50,6 +51,12 @@ pub(crate) struct Basis {
     pub(crate) facts: EngineFacts,
     /// Where and how to connect.
     pub(crate) config: OpenAiConfig,
+    /// The reasoning effort the engine's requests ask for, held to what the engine is declared to take ([`effort::settle`]).
+    pub(crate) effort: Settled,
+    /// The refusal of that effort by this engine's entry, owed until the start has placed the session's engine
+    /// ([`Basis::of_owing`], [`Basis::pay`]): a saved session goes on where it last ran, whose entry may take what the
+    /// start's own refuses.
+    owed: Option<Failure>,
     /// Whether the command line named what serves, by the engine, an address or the model ([`names_server`]): the sessions
     /// the start sends requests in are then recorded as on it ([`Placed::started`]), whatever they held before. Settled
     /// once, from the command line the host was started with, and kept when a reopened session's own engine takes the
@@ -65,19 +72,51 @@ impl Basis {
     /// [`Failure::NoEndpoint`] when nothing gave the address, then the refusal of the first of the reuse fact, the key and
     /// the address that cannot be used ([`engine_config`]).
     pub(crate) fn of(settings: Resolved, flags: &Flags<'_>, env: Env<'_>) -> Result<Self, Failure> {
+        let mut basis = Self::of_owing(settings, flags, env)?;
+        basis.pay()?;
+        Ok(basis)
+    }
+
+    /// [`Basis::of`] for a start: an effort the engine's entry refuses is owed, not raised, because a saved session goes on
+    /// on the engine it last ran on (`Basis::continue_on_last`), and the effort is asked of that engine's entry. The start
+    /// pays it ([`Basis::pay`]) once the session's engine is placed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Basis::of`], except for the effort.
+    pub(crate) fn of_owing(
+        settings: Resolved,
+        flags: &Flags<'_>,
+        env: Env<'_>,
+    ) -> Result<Self, Failure> {
         let endpoint = settings
             .endpoint
             .as_ref()
             .map(|setting| setting.value.clone())
             .ok_or(Failure::NoEndpoint)?;
         let (facts, config) = engine_config(&settings, env)?;
+        let (effort, owed) = match effort::settle(&settings) {
+            Ok(settled) => (settled, None),
+            Err(refusal) => (Settled::default(), Some(refusal)),
+        };
         Ok(Self {
             settings,
             endpoint,
             facts,
             config,
+            effort,
+            owed,
             asked: names_server(flags),
         })
+    }
+
+    /// The effort's refusal this basis owes, once the start has placed the engine the session runs on.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Args`] for a flag's effort the engine does not declare, [`Failure::ConfigFile`] for the file's.
+    pub(crate) fn pay(&mut self) -> Result<(), Failure> {
+        self.owed.take().map_or(Ok(()), Err)
     }
 
     /// The basis `flags` give against the config file `file` and the environment, or the refusal's text.
@@ -523,6 +562,9 @@ struct Prepared {
     compact_at: CompactAt,
     /// Whether a new session on the engine sends reasoning back.
     reasoning: ReasoningRule,
+    /// The reasoning effort the engine's requests ask for: its own entry's, else the file's, never the start's flag when
+    /// it is another engine.
+    effort: Settled,
     /// What the file says of the engine's taking images: the session that moves onto it takes its sight from this and
     /// from what the server declares, as a session that started on it does.
     vision: Option<bool>,
@@ -553,6 +595,7 @@ impl Prepared {
             window: basis.settings.context,
             compact_at: basis.settings.compact_at,
             reasoning: basis.settings.reasoning,
+            effort: basis.effort,
             vision: basis.settings.vision,
         }
     }
@@ -619,6 +662,9 @@ pub(crate) struct Moved {
     pub(crate) info: Vec<String>,
     /// Whether a new session on it sends reasoning back, as its entry in the config file says.
     pub(crate) reasoning: ReasoningRule,
+    /// The reasoning effort its requests ask for, as its entry in the config file says: a move leaves the old engine's
+    /// level behind, since the levels are each engine's own.
+    pub(crate) effort: Settled,
 }
 
 /// Why a move did not happen: each is one refusal, named, with its next step and the engine the chat stays on.
@@ -713,12 +759,18 @@ pub(crate) async fn switch(
     };
     let id = engine.id().clone();
     let window = Window::settle(prepared.window, engine.context_window());
-    let info = info_rows(
+    let mut info = info_rows(
         window,
         prepared.compact_at,
         engine.unlisted().map(|why| (&id.served_model, why)),
         Sight::decide(prepared.vision, engine.declared_vision()),
     );
+    info.extend(prepared.effort.asked.then(|| {
+        format!(
+            "the requests to {name} ask for {}, as its entry in the config file says; the effort the chat started with is left behind",
+            prepared.effort.says()
+        )
+    }));
     let held: Arc<dyn Engine> = Arc::new(engine);
     harness.adopt(held, prepared.facts.clone(), prepared.vision);
     let on = EngineEntry {
@@ -727,7 +779,14 @@ pub(crate) async fn switch(
     };
     let moved = async {
         session.use_engine(&on, Unrecorded::Record).await?;
-        harness.make_default(&id)
+        harness.make_default(&id)?;
+        // The levels are each engine's own: the new engine's entry says what it is asked for, or nothing. Busy is the
+        // setter's only refusal, and the move just held the session.
+        session
+            .set_reasoning(prepared.effort.reasoning)
+            .map_err(|_busy| SwitchError::Busy {
+                session: session.id(),
+            })
     }
     .await;
     match moved {
@@ -737,6 +796,7 @@ pub(crate) async fn switch(
             context: Context::of(window.tokens(), prepared.compact_at),
             info,
             reasoning: prepared.reasoning,
+            effort: prepared.effort,
             engine: id,
         }),
         Err(error) => failed(Why::Session {

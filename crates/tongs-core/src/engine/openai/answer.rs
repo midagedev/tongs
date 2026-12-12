@@ -117,6 +117,8 @@ pub struct Completion {
     pub timed: Timed,
     /// Which counts came, as they came.
     pub report: Report,
+    /// The `model` of the stream's chunks, as sent: what the server says answered, when it says.
+    pub model: Option<String>,
 }
 
 /// What the server's `timings` said of its own speed, one [`Figures`] for the prompt it computed and one for the tokens

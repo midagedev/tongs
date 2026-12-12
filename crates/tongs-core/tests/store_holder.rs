@@ -2,9 +2,8 @@
 #![cfg(unix)]
 //! Who holds a session's lock (design §3.5): the lock file holds the record of the holder that took it, `<pid>
 //! <token>`,
-//! and a refused lock says `held_here` when that token is the asking store's own (a child this process is starting
-//! keeps
-//! a copy of the descriptor from its `fork` to its `exec`, and `flock` has no way to refuse the copy) and `locked`
+//! and a refused lock says `held_here` when that token is the asking store's own (another handle of this process holds
+//! it) and `locked`
 //! otherwise, with the holder's pid when the file names one. Never `held_here` on a guess: a pid decides nothing, since
 //! two processes of two containers can share one.
 //!

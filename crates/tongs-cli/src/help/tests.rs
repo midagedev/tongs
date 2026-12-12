@@ -1099,6 +1099,9 @@ fn the_chat_help_states_the_order_a_call_is_decided_in_as_the_gate_decides_it() 
 fn the_json_flag_says_what_still_reaches_standard_error() {
     // `headless`: under `--json` the rows and the summary line go, while a refusal's line, the `no sandbox` line and
     // the lines about the MCP servers are written as ever.
+    // RE-PIN(2026-12-12): the `shell_env_not_set` line joins them: a name given to `--shell-env` that is not set is said
+    // on stderr in every output, as the sandbox's state is, so a program reading `--json` sees it too. The two phrases
+    // below name it; the test failed on the old text before the help said it.
     let text = run("0.0.0");
     let row = row_starting(&text, "--json");
     let whole = one_line(&text);
@@ -1108,6 +1111,7 @@ fn the_json_flag_says_what_still_reaches_standard_error() {
             "no row and no summary line on stderr",
             "a refusal's line",
             "`no sandbox` line",
+            "`shell_env_not_set` line",
             "the lines about the MCP servers",
         ],
         &["keeps only refusals"],
@@ -1115,8 +1119,8 @@ fn the_json_flag_says_what_still_reaches_standard_error() {
     let (unsaid, _) = disagreements(
         &whole,
         &[
-            "stderr then has no row and no summary line, but still a refusal's line, the `no sandbox` line and the \
-           lines about the MCP servers",
+            "stderr then has no row and no summary line, but still a refusal's line, the `no sandbox` line, the \
+           `shell_env_not_set` line and the lines about the MCP servers",
         ],
         &[],
     );

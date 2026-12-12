@@ -7,7 +7,19 @@ use std::path::{Path, PathBuf};
 use super::error::{RootFault, WorkFolderError};
 use super::lexical::{CaseRule, Lexical, PathFault, PathStyle};
 use super::walk::{Kind, Probe, ProbeError, WalkError, walk};
-use crate::entry::FolderPath;
+use crate::entry::{Added, FolderPath};
+
+/// What a granted root lets the file tools do below it. A root is granted for reading and writing, or for reading only;
+/// the shell's sandbox is handed the same decision ([`WorkFolder::writable_roots`]), so the file tools and a confined
+/// command agree on which folders take a write.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Access {
+    /// Read, list, search, write, edit and move.
+    ReadWrite,
+    /// Read, list and search only: a write, an edit or a move into or out of it is refused by name.
+    ReadOnly,
+}
 
 /// A path that was resolved, symlinks followed, and found under a granted root (R8). Only a [`WorkFolder`] makes one,
 /// so holding one is the proof; nothing downstream checks it again, except that a run re-resolves it
@@ -30,9 +42,34 @@ pub struct WorkPath {
     root_path: String,
     /// Whether the volume of that root takes two names that differ in letter case as one.
     case: CaseRule,
+    /// What the root that holds it allows.
+    access: Access,
 }
 
 impl WorkPath {
+    /// Whether the root that holds this path was granted for writing.
+    #[must_use]
+    pub fn is_writable(&self) -> bool {
+        self.access == Access::ReadWrite
+    }
+
+    /// Proof that a write below this path's root is allowed: the one check every tool that changes a file makes, at its
+    /// plan and again where it writes.
+    ///
+    /// # Errors
+    ///
+    /// [`WorkFolderError::ReadOnly`] when the root that holds it was granted for reading only.
+    pub fn ensure_writable(&self) -> Result<(), WorkFolderError> {
+        if self.is_writable() {
+            Ok(())
+        } else {
+            Err(WorkFolderError::ReadOnly {
+                requested: self.requested.clone(),
+                root: self.root_path.clone(),
+            })
+        }
+    }
+
     /// The resolved absolute path, to hand to the file system.
     #[must_use]
     pub fn as_path(&self) -> &Path {
@@ -106,6 +143,7 @@ impl WorkPath {
 struct Root {
     canonical: Lexical,
     case: CaseRule,
+    access: Access,
     /// `canonical` as a journal records a session's folder: made once, by the checking constructor, so a folder that
     /// is written reads back.
     folder: FolderPath,
@@ -117,13 +155,20 @@ impl Root {
     /// # Errors
     ///
     /// [`RootFault::Unrecordable`] when the text `canonical` renders as is not a [`FolderPath`].
-    fn new(canonical: Lexical, case: CaseRule) -> Result<Self, RootFault> {
+    fn new(canonical: Lexical, case: CaseRule, access: Access) -> Result<Self, RootFault> {
         let folder = FolderPath::new(canonical.render()).map_err(|_| RootFault::Unrecordable)?;
         Ok(Self {
             canonical,
             case,
+            access,
             folder,
         })
+    }
+
+    /// Whether the two roots are the same place or one lies inside the other.
+    fn overlaps(&self, other: &Self) -> bool {
+        self.canonical.is_within(&other.canonical, other.case)
+            || other.canonical.is_within(&self.canonical, self.case)
     }
 }
 
@@ -142,8 +187,8 @@ impl WorkFolder {
         Self { roots: Vec::new() }
     }
 
-    /// Grants `roots`, each an existing directory named by an absolute path. The first is where a relative path and
-    /// a command start.
+    /// Grants `roots`, each an existing directory named by an absolute path, all for reading and writing. The first is
+    /// where a relative path and a command start.
     ///
     /// # Errors
     ///
@@ -154,14 +199,70 @@ impl WorkFolder {
         I: IntoIterator<Item = P>,
         P: AsRef<Path>,
     {
+        Self::granting(roots.into_iter().map(|root| (root, Access::ReadWrite)))
+    }
+
+    /// Grants `roots`, each an existing directory named by an absolute path with what it allows. The first is where a
+    /// relative path and a command start. A read-only root may not overlap another root, the same place or one inside the
+    /// other: a path would have two accesses, and the shell's sandbox, which is handed the writable roots, could not
+    /// tell them apart.
+    ///
+    /// # Errors
+    ///
+    /// What [`WorkFolder::new`] refuses, and [`WorkFolderError::BadRoot`] with [`RootFault::Overlaps`] for a read-only
+    /// root that overlaps another.
+    pub fn granting<I, P>(roots: I) -> Result<Self, WorkFolderError>
+    where
+        I: IntoIterator<Item = (P, Access)>,
+        P: AsRef<Path>,
+    {
         let mut granted: Vec<Root> = Vec::new();
-        for given in roots {
-            let root = grant(&StdProbe, given.as_ref())?;
-            if !granted.contains(&root) {
-                granted.push(root);
+        for (given, access) in roots {
+            let root = grant(&StdProbe, given.as_ref(), access)?;
+            if granted.contains(&root) {
+                continue;
             }
+            let clash = granted.iter().find(|held| {
+                root.overlaps(held)
+                    && (root.access == Access::ReadOnly || held.access == Access::ReadOnly)
+            });
+            if let Some(held) = clash {
+                return Err(WorkFolderError::BadRoot {
+                    root: given.as_ref().to_string_lossy().into_owned(),
+                    why: RootFault::Overlaps {
+                        with: held.folder.as_str().to_owned(),
+                    },
+                });
+            }
+            granted.push(root);
         }
         Ok(Self { roots: granted })
+    }
+
+    /// The roots the file tools and a confined command may write below, as text, in the order granted: the one answer
+    /// to which folders take a write, which the file tools ([`WorkPath::ensure_writable`]) and the shell's sandbox
+    /// ([`crate::tools::SandboxState::confine`]) both read.
+    #[must_use]
+    pub fn writable_roots(&self) -> Vec<String> {
+        self.roots
+            .iter()
+            .filter(|root| root.access == Access::ReadWrite)
+            .map(|root| root.folder.as_str().to_owned())
+            .collect()
+    }
+
+    /// The roots after the first, with their access: what a session's journal records of the folders beyond the one it
+    /// started in, so a reopened session is granted the same ones ([`crate::entry::Folder`]).
+    #[must_use]
+    pub fn added(&self) -> Vec<Added> {
+        self.roots
+            .iter()
+            .skip(1)
+            .map(|root| Added {
+                path: root.folder.clone(),
+                access: root.access,
+            })
+            .collect()
     }
 
     /// The granted roots as text, in the order granted.
@@ -197,6 +298,18 @@ impl WorkFolder {
         resolve_in(&StdProbe, &self.roots, requested)
     }
 
+    /// [`resolve`](Self::resolve) for a path a tool is about to change.
+    ///
+    /// # Errors
+    ///
+    /// Everything [`resolve`](Self::resolve) returns, and [`WorkFolderError::ReadOnly`] for a path under a root that was
+    /// granted for reading only.
+    pub fn resolve_for_write(&self, requested: &str) -> Result<WorkPath, WorkFolderError> {
+        let path = self.resolve(requested)?;
+        path.ensure_writable()?;
+        Ok(path)
+    }
+
     /// Resolves `planned`'s words again and finds it where it was: the run's second check.
     ///
     /// # Errors
@@ -216,7 +329,7 @@ impl WorkFolder {
 }
 
 /// Resolves a granted root: it must exist and be a directory; the place it leads to is what is kept.
-fn grant<P: Probe>(probe: &P, given: &Path) -> Result<Root, WorkFolderError> {
+fn grant<P: Probe>(probe: &P, given: &Path, access: Access) -> Result<Root, WorkFolderError> {
     let bad = |why| WorkFolderError::BadRoot {
         root: given.to_string_lossy().into_owned(),
         why,
@@ -240,7 +353,7 @@ fn grant<P: Probe>(probe: &P, given: &Path) -> Result<Root, WorkFolderError> {
         Err(error) => return Err(bad(RootFault::Unreadable(error.kind))),
     }
     let case = detect_case(&canonical);
-    Root::new(canonical, case).map_err(bad)
+    Root::new(canonical, case, access).map_err(bad)
 }
 
 /// The resolver itself, over any `Probe`: the real disk in `WorkFolder::resolve`, a map of names in tests.
@@ -297,6 +410,7 @@ fn resolve_in<P: Probe>(
         shown,
         root_path: held.canonical.render(),
         case: held.case,
+        access: held.access,
     })
 }
 
@@ -417,8 +531,12 @@ mod tests {
     }
 
     fn root_of(text: &str, style: PathStyle, case: CaseRule) -> Root {
-        Root::new(Lexical::parse(style, text).expect("root text parses"), case)
-            .expect("root text is a folder path")
+        Root::new(
+            Lexical::parse(style, text).expect("root text parses"),
+            case,
+            Access::ReadWrite,
+        )
+        .expect("root text is a folder path")
     }
 
     fn posix_roots() -> Vec<Root> {
@@ -806,9 +924,10 @@ mod tests {
                         continue;
                     }
                     absolute += 1;
-                    let root = Root::new(lexical, CaseRule::Sensitive).unwrap_or_else(|fault| {
-                        panic!("{style:?} {text:?} is absolute and must be recordable: {fault}")
-                    });
+                    let root = Root::new(lexical, CaseRule::Sensitive, Access::ReadWrite)
+                        .unwrap_or_else(|fault| {
+                            panic!("{style:?} {text:?} is absolute and must be recordable: {fault}")
+                        });
                     assert_eq!(
                         written_and_read(&root.folder),
                         root.folder,
@@ -838,7 +957,7 @@ mod tests {
         let base = Lexical::parse(PathStyle::Posix, "/a").expect("parses");
         let broken = base.with_names(vec!["b\0c".to_owned()]);
         assert_eq!(
-            Root::new(broken, CaseRule::Sensitive),
+            Root::new(broken, CaseRule::Sensitive, Access::ReadWrite),
             Err(RootFault::Unrecordable),
             "no folder is made that a journal could not read"
         );

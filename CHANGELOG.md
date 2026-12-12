@@ -16,6 +16,30 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 The first release. What is in it, from the rows of [`docs/features.md`](docs/features.md) that say `yes` or `partial`:
 
+### Long unattended runs
+
+- `--shell-env NAME` (repeatable) and the config key `shell_env` give the `shell` tool and the MCP servers named variables
+  of tongs's own environment beside the default seven. Only the name is recorded; a name that is not set is skipped and
+  said once.
+- `--add-dir PATH[:ro]` (repeatable) and the config key `add_dirs` grant the file tools folders beside the work folder;
+  `:ro` is read-only (`read_only_folder`), the sandbox is handed the writable ones, and the session's first header records
+  them (an optional `added` field after `folder`, written only for a session that has some). A saved session is granted them again;
+  `session_other_folders` refuses a start that gives others. `--sandbox off` holds no `:ro` folder against a command. With a
+  folder added the model, the `changed` list, the events and an approval show work-folder paths in full, as they always did
+  for more than one folder.
+- `--effort off|low|medium|high|xhigh|max` and the config keys `effort`, `effort_field` and `effort_levels` ask the model to
+  reason less or not at all, the way the engine's entry declares it takes the ask: `reasoning_effort` for a level,
+  `thinking` (`{"type":"disabled"}`) or `template_kwargs` (`{"enable_thinking":false}` in the first header's render
+  settings) for `off`. A value the entry does not declare is refused by name before the first request. Unset, the request is
+  byte for byte the same, so no `PREFIX_MOVES` entry: the request fields are in no digest. The assistant entry's request
+  fields grow the optional `reasoning_effort` and `thinking`.
+- The model a response names is on each `turn_ended` event and the journal's `assistant` entry (optional fields), and one
+  `model_served_differs` line a session says when it is not the model asked for.
+- `--json-deltas off` writes one event a finished text or reasoning block.
+- A session's lock is let go where the session is dropped, by name (`flock` is per open file description, so a child that
+  inherited the descriptor kept the lock): a drop followed by an immediate reopen in one process no longer finds
+  `held_here`.
+
 ### Commands
 
 - `tongs chat`: a terminal chat with tools in a work folder, drawn inline so the conversation stays in the terminal's own

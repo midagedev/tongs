@@ -45,6 +45,9 @@ impl<'de: 'a, 'a> Deserialize<'de> for Text<'a> {
 /// stream has no choices, and `timings` rides on the finish chunk or on a chunk of its own.
 #[derive(Debug, Deserialize)]
 pub(crate) struct Chunk<'a> {
+    /// The model the server says answered: absent, `null` or empty on a server that does not say.
+    #[serde(default, borrow)]
+    pub(crate) model: Option<Text<'a>>,
     /// `choices[0]`; the rest (a server asked for `n` > 1) are skipped, as are the choice's own `index` and role.
     #[serde(default, borrow, rename = "choices", deserialize_with = "first_choice")]
     pub(crate) choice: Option<Choice<'a>>,

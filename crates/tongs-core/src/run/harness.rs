@@ -23,7 +23,7 @@ use crate::tools::{
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::Tokens;
-use crate::wire::{RenderSettings, Temperature, WireProfile};
+use crate::wire::{Reasoning, RenderSettings, Temperature, WireProfile};
 use crate::workfolder::WorkFolder;
 
 /// How many events a reader may fall behind before it loses the oldest: from 1 to [`EventCapacity::MAX`]. The ring
@@ -411,6 +411,8 @@ pub struct SessionSpec {
     max_tokens: Option<Tokens>,
     /// `temperature` for every request.
     temperature: Option<Temperature>,
+    /// The reasoning fields of every request, when set.
+    reasoning: Reasoning,
     /// The harness's tools the session lists, in header order.
     tools: Vec<String>,
     /// The granted folders; `None` grants none.
@@ -463,6 +465,13 @@ impl SessionSpec {
     #[must_use]
     pub fn temperature(mut self, temperature: Temperature) -> Self {
         self.temperature = Some(temperature);
+        self
+    }
+
+    /// Asks for `reasoning` in every request's fields (`reasoning_effort`, `thinking`).
+    #[must_use]
+    pub fn reasoning(mut self, reasoning: Reasoning) -> Self {
+        self.reasoning = reasoning;
         self
     }
 
@@ -581,7 +590,12 @@ impl Harness {
             why: Why::Start,
             folder,
         };
-        let fields = super::session::fields(engine.id(), spec.max_tokens, spec.temperature);
+        let fields = super::session::fields(
+            engine.id(),
+            spec.max_tokens,
+            spec.temperature,
+            spec.reasoning,
+        );
         Session::create(
             &self.seats,
             self.seats.ids.session(),

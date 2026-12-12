@@ -71,7 +71,8 @@ async fn one_run_reads_as_its_grammar() {
                     decode: None,
                     prompt: None,
                     wall: Millis::new(0)
-                })
+                }),
+                model: None,
             },
             Event::RunEnded {
                 stop: Stop::EndTurn,

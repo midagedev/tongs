@@ -50,6 +50,9 @@ request), and **structured** when it holds several values and is edited in the f
 | `engines.NAME.compact_at` | percent of `context` at which the chat compacts, or `"off"` | session |
 | `engines.NAME.reasoning` | `send` or `drop`: whether the model's reasoning goes back to the server | session |
 | `engines.NAME.vision` | `true` or `false`: whether the engine takes images | session |
+| `engines.NAME.effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: what this engine's requests ask for when `--effort` says none | session |
+| `engines.NAME.effort_levels` | a list of `low`, `medium`, `high`, `xhigh` and `max`: the `reasoning_effort` values this server takes | session |
+| `engines.NAME.effort_field` | `reasoning_effort`, `thinking` or `template_kwargs`: how this server takes an effort, declared and never guessed | session |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session | session |
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
 | `sandbox` | `work-folder` or `off`: what holds a command the model runs | session |
@@ -59,6 +62,9 @@ request), and **structured** when it holds several values and is edited in the f
 | `reduced_motion` | `true` turns reduced motion on | read at start |
 | `notify` | `bell`, `osc9` or `off`: how the chat calls you back to a window you left | read at start |
 | `history` | `on` or `off`: whether the chat keeps the prompts you send | read at start |
+| `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it | session |
+| `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones | structured |
+| `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder | structured |
 | `show.speed` | `all`, `off` or a list of `decode`, `prompt` and `first_token` | shown |
 | `show.meter` | `true` or `false`: the reuse meter row after a turn | shown |
 | `show.thinking` | `true` or `false`: the rows of the model's reasoning | shown |
@@ -73,7 +79,9 @@ request), and **structured** when it holds several values and is edited in the f
 What a session sends is recorded with the session already (its header holds the system text and the tools), so a session
 reopened later is read as it was made. `max_turns` and `timeout` change no byte of any request: they bound the run, and
 the run's result reports them. No `show` key changes a byte of a request either: they decide what is drawn, not what is
-sent.
+sent. `effort` changes a request only when it is set (the engine's entry declares how it is sent; with none set the
+request is the one it always was). `shell_env` and `add_dirs` change what the shell is handed and which folders the file
+tools reach: a session records the names and the folders, never a value.
 
 ## What is shown
 
@@ -100,7 +108,7 @@ outcome of a tool call. Those are not choices.
   is made in the text of the file: a comment, the order and the spacing of the rest stay exactly as they were, a key a
   comment line only mentions is not a key, and a file that does not exist yet is made. The file is checked again as the
   typed parser reads it before anything is written, and replaced by a rename of a finished file, so a refusal leaves the
-  old file. A key that holds several values (`engines`, `mcpServers`, `permissions`, `show` as a whole), a file whose top
+  old file. A key that holds several values (`engines`, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `show` as a whole), a file whose top
   level is not one object and a file that is a symbolic link are refused by name.
 - A VALUE is read as JSON when it is a boolean or a whole number and as text otherwise; `show.speed` takes words
   separated by commas (`decode,first_token`). `speed` is also `show.speed`, as the chat takes it.
@@ -129,12 +137,16 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--no-memory` | `memory` |
 | `--max-turns` | `max_turns` |
 | `--timeout` | `timeout` |
+| `--shell-env` | `shell_env` |
+| `--add-dir` | `add_dirs` |
+| `--effort` | `effort` |
 | `--config` | none |
 | `--script` | none |
 | `--prompt` | none |
 | `--show` | none |
 | `--events` | none |
 | `--json` | none |
+| `--json-deltas` | none |
 | `--quiet` | none |
 | `--session` | none |
 | `--here` | none |

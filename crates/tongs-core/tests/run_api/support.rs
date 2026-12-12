@@ -461,6 +461,7 @@ async fn stream(
                 },
                 cache_refused: cache_refused.map(Into::into),
                 told: step.pacing.told,
+                model: None,
             })
         }
         End::Refuse(error) => Err(error),

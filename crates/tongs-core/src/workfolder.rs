@@ -17,5 +17,5 @@ mod lexical;
 mod walk;
 
 pub use error::{RootFault, WorkFolderError};
-pub use folder::{WorkFolder, WorkPath};
+pub use folder::{Access, WorkFolder, WorkPath};
 pub use lexical::PathFault;

@@ -395,6 +395,45 @@ fn the_cache_refusal_is_kept_as_sent() {
     );
 }
 
+// 2026-12-12: the model a response names is carried to the finished answer, as sent.
+#[test]
+fn the_model_the_first_chunk_names_is_the_answer_s_and_none_named_is_none() {
+    let named = stream(
+        &[
+            r#"{"model":"served-as","choices":[{"delta":{"content":"a"}}]}"#,
+            r#"{"model":"served-as-later","choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}"#,
+        ],
+        true,
+    );
+    let done = run(&[&named]);
+    assert_eq!(
+        completed(&done).model.as_deref(),
+        Some("served-as"),
+        "the first name a chunk gives; a server sends the same one on each"
+    );
+    for (what, event) in [
+        (
+            "absent",
+            r#"{"choices":[{"delta":{"content":"a"},"finish_reason":"stop"}]}"#,
+        ),
+        (
+            "null",
+            r#"{"model":null,"choices":[{"delta":{"content":"a"},"finish_reason":"stop"}]}"#,
+        ),
+        (
+            "empty",
+            r#"{"model":"","choices":[{"delta":{"content":"a"},"finish_reason":"stop"}]}"#,
+        ),
+    ] {
+        let run = run(&[&stream(&[event], true)]);
+        assert_eq!(
+            completed(&run).model,
+            None,
+            "{what}: a server that names none has none"
+        );
+    }
+}
+
 #[test]
 fn an_error_event_ends_the_stream_with_what_arrived_and_nothing_after_it_is_read() {
     let (_, bytes) = cases()

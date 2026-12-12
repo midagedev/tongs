@@ -147,6 +147,13 @@ impl FakeBuilder {
         self
     }
 
+    /// Has every answer carry `model` as its `model`, whatever the request asked for: a server that serves another model
+    /// than the one named, as a router or a silent swap does.
+    pub fn answers_as(mut self, model: impl Into<String>) -> Self {
+        self.config.answers_as = Some(model.into());
+        self
+    }
+
     /// Lists these model ids at `GET /v1/models`, instead of the one default.
     pub fn models(mut self, ids: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.config.models = ids.into_iter().map(Into::into).collect();
@@ -564,7 +571,10 @@ fn chat(
     );
     let meta = Meta {
         id: format!("chatcmpl-fake-{}", state.requests.len() + 1),
-        model: Meta::model_or_default(request.model.as_deref()),
+        model: config
+            .answers_as
+            .clone()
+            .unwrap_or_else(|| Meta::model_or_default(request.model.as_deref())),
         measured,
         completion: answer.completion_tokens(),
         counts: config.counts,

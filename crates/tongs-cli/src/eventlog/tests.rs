@@ -89,6 +89,7 @@ fn turn_ended() -> Event {
             floor: Tokens::new(70),
             cached: Tokens::new(75),
         },
+        model: None,
     }
 }
 
@@ -785,6 +786,7 @@ fn a_turn_that_ended_short_says_how_in_the_same_word_the_outcome_line_uses() {
         },
         reread: None,
         verdict: Verdict::NotReported,
+        model: None,
     };
     let value = json(&ended);
     assert_eq!(value["end"], "cancelled");

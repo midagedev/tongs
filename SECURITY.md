@@ -20,7 +20,9 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   file, or `--sandbox off`, lifts it); where it cannot, tongs says so by name and the commands run unconfined, unless
   `work-folder` was asked for by name, when none runs (`docs/permissions.md`, "The sandbox"). Your own `!` lines and the
   MCP servers are not held. It starts with a cleared environment that holds only `PATH`, `HOME`, `LANG`, `LC_ALL`,
-  `TERM`, `TMPDIR` and `USER` where they are set, so an API key in your environment is not passed to it. Its standard
+  `TERM`, `TMPDIR` and `USER` where they are set, and each variable you name with `--shell-env NAME` (or the config
+  file's `shell_env`) where it is set, so an API key you did not name is not passed to it. A name you give reaches the
+  MCP servers too, and tongs tells the model which extra names the shell has (names, not values). Its standard
   input is closed and it runs in its own process group. In the mode `ask` (the default) every command asks before it
   runs; the modes `all` and an `allow` rule of your config file let one run without asking (`docs/permissions.md`).
   There is no `shell` on Windows, and no Windows build.

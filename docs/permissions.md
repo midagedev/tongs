@@ -48,8 +48,8 @@ removed, and the modes judge it as a file write:
 - **Not a change of the folder.** The files are outside the work folder, so a note is not in the `changed` list of a
   run's summary or result; the events carry it as an effect of kind `memory` (`act`, `scope`, `file`, `text`).
 - **Who can write the files.** The model's commands cannot: the sandbox lets a command write the work folder and its
-  temp folder only, and the state directory is not in either; the file tools reach only the work folder
-  (`outside_work_folder`). Where the state directory lies inside the work folder it is a protected place (`tongs
+  temp folder only (and the folders `--add-dir` grants for writing), and the state directory is not in either; the file
+  tools reach only the work folder and the folders `--add-dir` names (`outside_work_folder`). Where the state directory lies inside the work folder it is a protected place (`tongs
   state`), and the sandbox cannot keep a place there read-only (`sandbox_protected_inside_write_root`, below). The
   notes are read once, when a session is created: a line a model saves reaches the next session, not its own.
 
@@ -249,6 +249,19 @@ exactly as in the chat, and a protected path asks in every mode but `all`, so un
 session's recorded mode is not read: a run does what its command line says. The exit is 0 when the answer is whole and
 nothing was refused, and 80 (`refused`) when it is whole and at least one call was refused: the answer may speak of work
 that was not done.
+
+## Folders beyond the work folder, and the shell's variables
+
+`--add-dir PATH` (and the config key `add_dirs`) grants the file tools another root. `PATH:ro` grants it for reading: a write,
+an edit or a move into or out of it is refused as `read_only_folder` before any approval, and refused again where the file
+would be written. The sandbox is handed the writable roots from the same work folder and no others, so a confined command
+and a file tool agree. Two limits are plain: `--sandbox off` leaves the shell unconfined, so a `:ro` folder is held against the
+file tools and not against a command; and the folders are a limit on paths, like the work folder, not a jail. A read-only
+folder may not overlap another granted folder, so a path never has two accesses.
+
+The shell gets seven variables of tongs's environment and no more (`docs/design.md` §7.5). `--shell-env NAME` and the config
+key `shell_env` add named ones, for the shell and the MCP servers alike; the journal and the policy record the names and
+never a value. A secret the model's command can read is a secret it can print, so name only what the job needs.
 
 ## Protected paths
 

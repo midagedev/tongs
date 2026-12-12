@@ -919,3 +919,129 @@ fn a_show_key_or_value_that_is_none_of_the_table_s_is_refused_by_its_path_with_w
         Error::BadValue { .. }
     ));
 }
+
+#[test]
+fn shell_env_is_an_array_of_variable_names_and_a_bad_item_is_named_by_its_place() {
+    assert_eq!(
+        parse(r#"{"shell_env": ["SSH_AUTH_SOCK", "CARGO_HOME"]}"#)
+            .expect("names")
+            .shell_env,
+        ["SSH_AUTH_SOCK", "CARGO_HOME"],
+        "the names, in the order the file has them"
+    );
+    assert!(
+        parse("{}").expect("empty").shell_env.is_empty(),
+        "no key, no name"
+    );
+    for (text, key) in [
+        (r#"{"shell_env": ["OK", ""]}"#, "shell_env[1]"),
+        (r#"{"shell_env": ["A=B"]}"#, "shell_env[0]"),
+    ] {
+        let Error::BadValue { key: at, why, .. } = refused(text) else {
+            panic!("{text}: not a bad value");
+        };
+        assert_eq!(at.as_str(), key, "{text}: the item that is no name");
+        assert!(why.starts_with("is not a variable name"), "{text}: {why}");
+    }
+    assert!(
+        matches!(refused(r#"{"shell_env": "PATH"}"#), Error::WrongType { .. }),
+        "a string is not a list of names"
+    );
+}
+
+#[test]
+fn effort_and_the_levels_an_engine_takes_are_words_and_a_bad_one_is_named_by_its_place() {
+    use crate::effort::{Effort::Level, EffortField};
+    use tongs_core::wire::ReasoningEffort;
+
+    let file = parse(
+        r#"{"effort": "low", "engines": {"zai": {"endpoint": "http://h", "effort": "high", "effort_field": "reasoning_effort", "effort_levels": ["low", "high", "max"]}}}"#,
+    )
+    .expect("an effort and its levels");
+    assert_eq!(file.effort, Some(Level(ReasoningEffort::Low)));
+    let zai = file.engines.values().next().expect("one engine");
+    assert_eq!(zai.effort, Some(Level(ReasoningEffort::High)));
+    assert_eq!(zai.effort_field, Some(EffortField::ReasoningEffort));
+    assert_eq!(
+        zai.effort_levels,
+        [
+            ReasoningEffort::Low,
+            ReasoningEffort::High,
+            ReasoningEffort::Max
+        ],
+        "the levels in the order the file has them"
+    );
+    let none = parse(r#"{"engines": {"a": {"endpoint": "http://h"}}}"#).expect("no effort");
+    assert!(none.effort.is_none());
+    let a = none.engines.values().next().expect("one engine");
+    assert!(a.effort.is_none() && a.effort_levels.is_empty());
+    for (text, key) in [
+        (r#"{"effort": "extreme"}"#, "effort"),
+        (
+            r#"{"engines": {"a": {"endpoint": "http://h", "effort": "HIGH"}}}"#,
+            "engines.a.effort",
+        ),
+        (
+            r#"{"engines": {"a": {"endpoint": "http://h", "effort_levels": ["low", "none"]}}}"#,
+            "engines.a.effort_levels[1]",
+        ),
+    ] {
+        let Error::BadValue { key: at, why, .. } = refused(text) else {
+            panic!("{text}: not a bad value");
+        };
+        assert_eq!(at.as_str(), key, "{text}");
+        // RE-PIN(2026-12-12): `effort` takes `off` too, `effort_levels` stays the five levels; FAIL-first: the `effort` row read
+        // `left: "is not off, low, medium, high, xhigh or max"` against the five words it pinned before.
+        let words = if key.contains("effort_levels") {
+            "is not low, medium, high, xhigh or max"
+        } else {
+            "is not off, low, medium, high, xhigh or max"
+        };
+        assert_eq!(why, words, "{text}");
+    }
+    assert!(
+        matches!(
+            refused(r#"{"engines": {"a": {"endpoint": "http://h", "effort_field": "guess"}}}"#),
+            Error::BadValue { why, .. } if why == "is not reasoning_effort, thinking or template_kwargs"
+        ),
+        "a field that is not one of the three is named by its place"
+    );
+    assert!(
+        matches!(
+            refused(r#"{"engines": {"a": {"endpoint": "http://h", "effort_levels": "high"}}}"#),
+            Error::WrongType { .. }
+        ),
+        "a word is not a list of levels"
+    );
+}
+
+#[test]
+fn add_dirs_is_an_array_of_folders_with_an_optional_ro_suffix_and_a_bad_item_is_named_by_its_place()
+{
+    use tongs_core::workfolder::Access;
+
+    let got = parse(r#"{"add_dirs": ["/data/in", "../ref:ro"]}"#).expect("folders");
+    assert_eq!(
+        got.add_dirs
+            .iter()
+            .map(|dir| (dir.path.as_str(), dir.access))
+            .collect::<Vec<_>>(),
+        [
+            ("/data/in", Access::ReadWrite),
+            ("../ref", Access::ReadOnly)
+        ]
+    );
+    assert!(
+        parse("{}").expect("empty").add_dirs.is_empty(),
+        "no key, no folder"
+    );
+    let Error::BadValue { key, why, .. } = refused(r#"{"add_dirs": ["/a", ":ro"]}"#) else {
+        panic!("not a bad value");
+    };
+    assert_eq!(key.as_str(), "add_dirs[1]");
+    assert!(why.starts_with("is not a folder"), "{why}");
+    assert!(
+        matches!(refused(r#"{"add_dirs": "/a"}"#), Error::WrongType { .. }),
+        "a string is not a list of folders"
+    );
+}

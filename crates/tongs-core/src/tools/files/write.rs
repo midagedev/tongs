@@ -55,7 +55,7 @@ impl Tool for WriteTool {
         if size > limit {
             return Err(ToolError::ContentTooLarge { bytes: size, limit });
         }
-        let path = cx.work().resolve(&args.path)?;
+        let path = cx.work().resolve_for_write(&args.path)?;
         if path.is_root() {
             return Err(ToolError::IsRoot {
                 path: path.shown().to_owned(),

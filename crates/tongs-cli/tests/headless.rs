@@ -252,6 +252,1040 @@ fn sleeper() -> Value {
     json!({"command": "/bin/sleep 300 & echo $! > child.pid; echo $$ > sh.pid; wait"})
 }
 
+// ---- the shell's variables ----------------------------------------------------------------------------------------------
+
+/// `tongs run FLAGS PROMPT` in the work folder with `vars` in its environment.
+async fn run_with_vars(
+    rig: &Rig,
+    url: &str,
+    flags: &[&str],
+    prompt: &str,
+    vars: &[(&str, &str)],
+) -> Res<Ran> {
+    let state = rig.state();
+    let words = Rig::words(url, &state, flags, prompt);
+    let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let work = rig.work();
+    tongs_with(
+        DEADLINE,
+        &args,
+        vars,
+        Setup {
+            dir: Some(&work),
+            stdin: None,
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_variable_named_by_shell_env_reaches_the_shell_and_only_its_name_is_ever_recorded()
+-> Res<()> {
+    // The default seven stay the only others: a variable that is set in tongs's environment and not named is withheld, a
+    // named one that is not set is skipped and said once, and the value of the named one is in no journal line, no
+    // event and no note: only the command's own output could show it, and this command prints no value.
+    let rig = Rig::new()?;
+    let command = r#"{"command":"test -n \"$TONGS_PROBE_PASSED\" && echo passed; test -z \"$TONGS_PROBE_WITHHELD\" && echo withheld","timeout_s":20}"#;
+    let server = fake(vec![
+        Reply::Answer(Answer::text("").with_call(ToolCallReply::new("c1", "shell", command))),
+        Reply::text("done"),
+    ])
+    .await?;
+    let ran = run_with_vars(
+        &rig,
+        &server.url(),
+        &[
+            "--mode",
+            "all",
+            "--sandbox",
+            "off",
+            "--json",
+            "--shell-env",
+            "TONGS_PROBE_PASSED",
+            "--shell-env",
+            "TONGS_PROBE_UNSET",
+        ],
+        "probe",
+        &[
+            ("TONGS_PROBE_PASSED", "s3cr3t-value-one"),
+            ("TONGS_PROBE_WITHHELD", "s3cr3t-value-two"),
+        ],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let output = tool_result(&server, 1)?;
+    assert!(
+        output.contains("passed") && output.contains("withheld"),
+        "the named variable is set for the command and the unnamed one is not: {output}"
+    );
+    assert_eq!(
+        ran.stderr
+            .lines()
+            .filter(|line| line.starts_with("shell_env_not_set: TONGS_PROBE_UNSET is not set"))
+            .count(),
+        1,
+        "the name that is not set is said once, by name: {}",
+        ran.stderr
+    );
+    for value in ["s3cr3t-value-one", "s3cr3t-value-two"] {
+        assert!(
+            !ran.stdout.contains(value) && !ran.stderr.contains(value),
+            "no value reaches an event or a line: {value}"
+        );
+        let journal = serde_json::to_string(&journal_entries(&rig)?)?;
+        assert!(
+            !journal.contains(value),
+            "no value is in a journal: {value}"
+        );
+    }
+    let entries = journal_entries(&rig)?;
+    let policy = entries
+        .iter()
+        .find(|entry| entry["kind"] == "policy" && entry["event"]["start"].is_object())
+        .ok_or("the session's policy entry")?;
+    let names: Vec<&str> = policy["event"]["start"]["env"]
+        .as_array()
+        .ok_or("the policy's variable names")?
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        names.contains(&"TONGS_PROBE_PASSED")
+            && !names.contains(&"TONGS_PROBE_UNSET")
+            && !names.contains(&"TONGS_PROBE_WITHHELD"),
+        "the policy names the variables the shell has: {names:?}"
+    );
+    let first = first_body(&server)?;
+    assert!(
+        first.contains(
+            "the shell also has the variables TONGS_PROBE_PASSED from tongs's own environment"
+        ) && !first.contains("TONGS_PROBE_UNSET")
+            && !first.contains("TONGS_PROBE_WITHHELD"),
+        "the place note names the extra variables the shell has, and only those: {first}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn with_no_shell_env_the_first_request_is_the_bytes_it_always_was() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("ok")]).await?;
+    let ran = run_with_vars(
+        &rig,
+        &server.url(),
+        &[],
+        "hello",
+        &[("TONGS_PROBE_PASSED", "x")],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let first = first_body(&server)?;
+    assert!(
+        first.contains("commands run with sh; today is")
+            && !first.contains("also has the variables"),
+        "a run that names no variable gets the place note it always had: {first}"
+    );
+    assert!(
+        !ran.stderr.contains("shell_env_not_set"),
+        "nothing asked, nothing skipped: {}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+// ---- --json-deltas -------------------------------------------------------------------------------------------------------
+
+/// The `--json` lines of a run of one answer, with `flags` added.
+async fn json_lines_of(flags: &[&str]) -> Res<Vec<Value>> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::Answer(
+        Answer::text("The answer is long enough to be streamed in pieces.")
+            .with_reasoning("Thinking it over, piece by piece."),
+    )])
+    .await?;
+    let mut all = vec!["--json"];
+    all.extend_from_slice(flags);
+    let ran = rig.run(&server.url(), &all, "say it").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    objects(&ran.stdout).map_err(Into::into)
+}
+
+/// The `text` of every line of `kind`, in order.
+fn texts_of<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a str> {
+    lines
+        .iter()
+        .filter(|line| line["event"] == kind)
+        .filter_map(|line| line["text"].as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn json_deltas_off_writes_one_line_a_finished_block_and_changes_no_other_line() -> Res<()> {
+    let each = json_lines_of(&[]).await?;
+    let on = json_lines_of(&["--json-deltas", "on"]).await?;
+    let off = json_lines_of(&["--json-deltas", "off"]).await?;
+    assert_eq!(
+        kinds(&each),
+        kinds(&on),
+        "`on` is the default: the same lines"
+    );
+    assert!(
+        texts_of(&each, "text_delta").len() > 3 && texts_of(&each, "thought_delta").len() > 2,
+        "the engine streams in pieces, so the default has many lines of each kind: {:?}",
+        kinds(&each)
+    );
+    assert_eq!(
+        texts_of(&off, "text_delta"),
+        ["The answer is long enough to be streamed in pieces."],
+        "one text line, all of the block"
+    );
+    assert_eq!(
+        texts_of(&off, "thought_delta"),
+        ["Thinking it over, piece by piece."],
+        "one reasoning line, all of the block"
+    );
+    assert_eq!(
+        texts_of(&each, "text_delta").concat(),
+        texts_of(&off, "text_delta").concat(),
+        "the same text either way"
+    );
+    // The reasoning block comes before the text block, and both before the turn's end, as the pieces did.
+    let (thought, text, ended) = (
+        position(&off, "thought_delta", 0)?,
+        position(&off, "text_delta", 0)?,
+        position(&off, "turn_ended", 0)?,
+    );
+    assert!(thought < text && text < ended, "{:?}", kinds(&off));
+    let without = |lines: &[Value]| -> Vec<Value> {
+        lines
+            .iter()
+            .filter(|line| line["event"] != "text_delta" && line["event"] != "thought_delta")
+            .cloned()
+            .collect()
+    };
+    let (kept_each, kept_off) = (without(&each), without(&off));
+    assert_eq!(
+        kinds(&kept_each),
+        kinds(&kept_off),
+        "every other event is there, in the order it had"
+    );
+    let result = |lines: &[Value]| -> Res<Vec<String>> {
+        let last = lines.last().ok_or("no lines")?;
+        let mut keys: Vec<String> = last
+            .as_object()
+            .ok_or("the result is an object")?
+            .keys()
+            .cloned()
+            .collect();
+        keys.sort();
+        Ok(keys)
+    };
+    assert_eq!(
+        result(&each)?,
+        result(&off)?,
+        "the result object has the same keys"
+    );
+    assert_eq!(
+        off.last().map(|line| &line["text"]),
+        each.last().map(|line| &line["text"]),
+        "and the same text"
+    );
+    Ok(())
+}
+
+// ---- --effort ----------------------------------------------------------------------------------------------------------
+
+/// The config file `c.json` of a rig, with one engine `e` that lists `levels` and says `extra` (a comma and members, or
+/// nothing) of itself and `top` (the same) beside it; its path.
+fn effort_config(rig: &Rig, url: &str, levels: &str, extra: &str, top: &str) -> Res<String> {
+    let path = rig.tmp.path().join("c.json");
+    fs::write(
+        &path,
+        format!(
+            r#"{{"engines":{{"e":{{"endpoint":"{url}","effort_field":"reasoning_effort","effort_levels":{levels}{extra}}}}}{top}}}"#
+        ),
+    )?;
+    Ok(path.display().to_string())
+}
+
+/// The `reasoning_effort` of each chat request the fake saw, as the body wrote it.
+fn efforts_sent(server: &FakeServer) -> Res<Vec<Option<String>>> {
+    chats(server)
+        .iter()
+        .map(|chat| {
+            let body: Value = serde_json::from_str(&chat.body)?;
+            Ok(body
+                .get("reasoning_effort")
+                .and_then(Value::as_str)
+                .map(str::to_owned))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn effort_is_sent_in_every_request_when_the_engine_lists_it_and_is_in_the_journal_and_with_none_it_is_not()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        Reply::Answer(Answer::text("").with_call(ToolCallReply::new("c1", "list", "{}"))),
+        Reply::text("done"),
+        Reply::text("again"),
+    ])
+    .await?;
+    let config = effort_config(&rig, &server.url(), r#"["low","high"]"#, "", "")?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--config", &config, "--engine", "e", "--effort", "high"],
+            "look",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        efforts_sent(&server)?,
+        [Some("high".to_owned()), Some("high".to_owned())],
+        "both requests of the run ask for it"
+    );
+    let entries = journal_entries(&rig)?;
+    assert!(
+        entries
+            .iter()
+            .filter(|entry| entry["kind"] == "assistant")
+            .all(|entry| entry["request"]["fields"]["reasoning_effort"] == "high"),
+        "each assistant entry records the request's field: {entries:?}"
+    );
+    // The same engine and file, no flag and no `effort` key: no field in the request, and none in the journal.
+    let before = chats(&server).len();
+    let plain = Rig::new()?;
+    let config = effort_config(&plain, &server.url(), r#"["low","high"]"#, "", "")?;
+    let ran = plain
+        .run(
+            &server.url(),
+            &["--config", &config, "--engine", "e"],
+            "again",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        efforts_sent(&server)?[before..],
+        [None],
+        "listing the levels asks for none"
+    );
+    assert!(
+        !chats(&server)[before].body.contains("reasoning_effort"),
+        "the body is the one it always was"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_files_effort_is_the_default_the_engines_own_wins_and_the_flag_wins_over_both()
+-> Res<()> {
+    let server = fake(vec![
+        Reply::text("ok"),
+        Reply::text("ok"),
+        Reply::text("ok"),
+        Reply::text("ok"),
+    ])
+    .await?;
+    let mut seen = Vec::new();
+    // (the engine's extra members, the file's top-level member, the flags) -> the level the request asked for.
+    let cases: [(&str, &str, &[&str]); 4] = [
+        ("", r#","effort":"low""#, &[]),
+        (r#","effort":"high""#, r#","effort":"low""#, &[]),
+        (
+            r#","effort":"high""#,
+            r#","effort":"low""#,
+            &["--effort", "low"],
+        ),
+        ("", r#","effort":"max""#, &[]),
+    ];
+    for (extra, top, flags) in cases {
+        let rig = Rig::new()?;
+        let config = effort_config(&rig, &server.url(), r#"["low","high"]"#, extra, top)?;
+        let mut all = vec!["--config", config.as_str(), "--engine", "e"];
+        all.extend_from_slice(flags);
+        let ran = rig.run(&server.url(), &all, "hi").await?;
+        assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+        seen.push(efforts_sent(&server)?.last().cloned().flatten());
+    }
+    assert_eq!(
+        seen,
+        [
+            Some("low".to_owned()),
+            Some("high".to_owned()),
+            Some("low".to_owned()),
+            None
+        ],
+        "file default, engine over file, flag over both, and a file default the engine does not list is not asked for"
+    );
+    Ok(())
+}
+
+/// `tongs run` against `server` with an engine `e` that lists `levels` and says `extra` of itself, and `flags`.
+async fn refused_effort(
+    rig: &Rig,
+    server: &FakeServer,
+    levels: &str,
+    extra: &str,
+    flags: &[&str],
+) -> Res<Ran> {
+    let config = effort_config(rig, &server.url(), levels, extra, "")?;
+    let mut all = vec!["--config", config.as_str(), "--engine", "e"];
+    all.extend_from_slice(flags);
+    rig.run(&server.url(), &all, "hi").await
+}
+
+#[tokio::test]
+async fn an_effort_the_engine_does_not_list_is_a_named_refusal_before_any_request() -> Res<()> {
+    let server = fake(vec![Reply::text("never")]).await?;
+    let rig = Rig::new()?;
+    let not_listed = refused_effort(&rig, &server, r#"["low"]"#, "", &["--effort", "max"]).await?;
+    assert_eq!(not_listed.code, Some(64), "stderr: {}", not_listed.stderr);
+    assert!(
+        not_listed
+            .stderr
+            .contains("--effort takes a level the engine's entry in the config file lists"),
+        "{}",
+        not_listed.stderr
+    );
+    let none_listed = refused_effort(&rig, &server, "[]", "", &["--effort", "low"]).await?;
+    assert_eq!(none_listed.code, Some(64), "stderr: {}", none_listed.stderr);
+    assert!(
+        none_listed.stderr.contains("and this engine lists none"),
+        "{}",
+        none_listed.stderr
+    );
+    let in_file = refused_effort(&rig, &server, r#"["low"]"#, r#","effort":"max""#, &[]).await?;
+    assert_eq!(in_file.code, Some(78), "stderr: {}", in_file.stderr);
+    assert!(
+        in_file.stderr.contains("engines.e.effort") && in_file.stderr.contains("effort_levels"),
+        "the file's own key is named: {}",
+        in_file.stderr
+    );
+    assert!(
+        chats(&server).is_empty(),
+        "no request was sent by any refused start"
+    );
+    assert!(
+        !rig.tmp.path().join("state").join("sessions").exists()
+            || fs::read_dir(rig.tmp.path().join("state").join("sessions"))?
+                .next()
+                .is_none(),
+        "a refused start made no session"
+    );
+    Ok(())
+}
+
+/// The config file `c.json` of a rig with the engines `e` and `n`: `e` declares `field` (and the levels `low` and `high`),
+/// `n` declares nothing; its path.
+fn declared_config(rig: &Rig, url: &str, field: &str) -> Res<String> {
+    declared_config_in(rig, url, field, "")
+}
+
+/// [`declared_config`] with `top` (a comma and members, or nothing) beside the engines, to name a default or an effort.
+fn declared_config_in(rig: &Rig, url: &str, field: &str, top: &str) -> Res<String> {
+    let path = rig.tmp.path().join("c.json");
+    fs::write(
+        &path,
+        format!(
+            r#"{{"engines":{{"e":{{"endpoint":"{url}","effort_field":"{field}","effort_levels":["low","high"]}},"n":{{"endpoint":"{url}"}}}}{top}}}"#
+        ),
+    )?;
+    Ok(path.display().to_string())
+}
+
+#[tokio::test]
+async fn off_is_sent_as_the_engine_declares_it_a_request_field_or_the_first_headers_settings_and_never_unasked()
+-> Res<()> {
+    let server = fake(vec![Reply::text("a"), Reply::text("b"), Reply::text("c")]).await?;
+    let mut bodies = Vec::new();
+    for field in ["thinking", "template_kwargs"] {
+        let rig = Rig::new()?;
+        let config = declared_config(&rig, &server.url(), field)?;
+        let ran = rig
+            .run(
+                &server.url(),
+                &["--config", &config, "--engine", "e", "--effort", "off"],
+                "hi",
+            )
+            .await?;
+        assert_eq!(ran.code, Some(OK), "{field}: {}", ran.stderr);
+        bodies.push(chats(&server).last().ok_or("no request")?.body.clone());
+        let entries = journal_entries(&rig)?;
+        let header = entries
+            .iter()
+            .find(|entry| entry["kind"] == "header")
+            .ok_or("no header")?;
+        let assistant = entries
+            .iter()
+            .find(|entry| entry["kind"] == "assistant")
+            .ok_or("no assistant")?;
+        if field == "thinking" {
+            assert_eq!(
+                assistant["request"]["fields"]["thinking"], "disabled",
+                "recorded per request"
+            );
+            assert!(
+                header.get("settings").is_none_or(Value::is_null),
+                "the header is untouched: {header}"
+            );
+        } else {
+            assert_eq!(
+                header["settings"],
+                json!({"enable_thinking": false}),
+                "the first header holds it"
+            );
+            assert!(
+                assistant["request"]["fields"].get("thinking").is_none(),
+                "no request field"
+            );
+        }
+    }
+    assert!(
+        bodies[0].contains(r#","thinking":{"type":"disabled"}"#)
+            && !bodies[0].contains("chat_template_kwargs"),
+        "thinking is the request field and nothing else: {}",
+        bodies[0]
+    );
+    assert!(
+        bodies[1].contains(r#""chat_template_kwargs":{"enable_thinking":false}"#)
+            && !bodies[1].contains(r#""thinking""#),
+        "template_kwargs is the render settings and nothing else: {}",
+        bodies[1]
+    );
+    // The same engines with no flag: neither field is sent, whatever the entry declares.
+    let rig = Rig::new()?;
+    let config = declared_config(&rig, &server.url(), "thinking")?;
+    let ran = rig
+        .run(&server.url(), &["--config", &config, "--engine", "e"], "hi")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    let seen = chats(&server);
+    let plain = &seen.last().ok_or("no request")?.body;
+    assert!(
+        !plain.contains("thinking") && !plain.contains("chat_template_kwargs"),
+        "{plain}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_off_the_engine_cannot_take_is_a_named_refusal_that_says_which_key_to_set() -> Res<()> {
+    let server = fake(vec![Reply::text("never")]).await?;
+    let rig = Rig::new()?;
+    let level_field = declared_config(&rig, &server.url(), "reasoning_effort")?;
+    let on_levels = rig
+        .run(
+            &server.url(),
+            &["--config", &level_field, "--engine", "e", "--effort", "off"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(on_levels.code, Some(64), "{}", on_levels.stderr);
+    assert!(
+        on_levels.stderr.contains("no word for off"),
+        "{}",
+        on_levels.stderr
+    );
+    let on_none = rig
+        .run(
+            &server.url(),
+            &["--config", &level_field, "--engine", "n", "--effort", "off"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(on_none.code, Some(64), "{}", on_none.stderr);
+    assert!(
+        on_none.stderr.contains("declares no `effort_field`"),
+        "{}",
+        on_none.stderr
+    );
+    let switch = declared_config(&rig, &server.url(), "thinking")?;
+    let level_of_switch = rig
+        .run(
+            &server.url(),
+            &["--config", &switch, "--engine", "e", "--effort", "high"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(level_of_switch.code, Some(64), "{}", level_of_switch.stderr);
+    assert!(
+        level_of_switch.stderr.contains("takes off only"),
+        "{}",
+        level_of_switch.stderr
+    );
+    assert!(chats(&server).is_empty(), "no refused start sent a request");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reopened_session_keeps_the_effort_only_where_the_engine_declares_it_and_the_headers_is_never_added_later()
+-> Res<()> {
+    let server = fake(vec![Reply::text("a"), Reply::text("b"), Reply::text("c")]).await?;
+    let rig = Rig::new()?;
+    let config = declared_config(&rig, &server.url(), "reasoning_effort")?;
+    let first = rig
+        .run(
+            &server.url(),
+            &[
+                "--json", "--config", &config, "--engine", "e", "--effort", "high",
+            ],
+            "hi",
+        )
+        .await?;
+    assert_eq!(first.code, Some(OK), "{}", first.stderr);
+    let id = objects(&first.stdout)?[0]["session"]
+        .as_str()
+        .ok_or("no session")?
+        .to_owned();
+    // Same engine, no flag: the session goes on with what it asked for.
+    let kept = rig
+        .run(
+            &server.url(),
+            &["--config", &config, "--engine", "e", "--session", &id],
+            "again",
+        )
+        .await?;
+    assert_eq!(kept.code, Some(OK), "{}", kept.stderr);
+    assert_eq!(
+        efforts_sent(&server)?,
+        [Some("high".to_owned()), Some("high".to_owned())]
+    );
+    // An engine that declares nothing is not given what the session carries, and the refusal says so by name.
+    let other = rig
+        .run(
+            &server.url(),
+            &["--config", &config, "--engine", "n", "--session", &id],
+            "third",
+        )
+        .await?;
+    assert_eq!(other.code, Some(64), "{}", other.stderr);
+    assert!(
+        other.stderr.contains("session_effort_not_taken"),
+        "{}",
+        other.stderr
+    );
+    assert_eq!(chats(&server).len(), 2, "the refused start sent no request");
+    // The first header holds what a session started with: one that started without `template_kwargs` is not given it.
+    let template = declared_config(&rig, &server.url(), "template_kwargs")?;
+    let late = rig
+        .run(
+            &server.url(),
+            &[
+                "--config",
+                &template,
+                "--engine",
+                "e",
+                "--session",
+                &id,
+                "--effort",
+                "off",
+            ],
+            "late",
+        )
+        .await?;
+    assert_eq!(late.code, Some(64), "{}", late.stderr);
+    assert!(
+        late.stderr.contains("session_effort_in_header"),
+        "{}",
+        late.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saved_session_asks_what_the_entry_of_the_engine_it_runs_on_declares_not_the_files_default()
+-> Res<()> {
+    let server = fake(vec![
+        Reply::text("a"),
+        Reply::text("b"),
+        Reply::text("c"),
+        Reply::text("d"),
+        Reply::text("e"),
+    ])
+    .await?;
+    let first_id = |ran: &Ran| -> Res<String> {
+        Ok(objects(&ran.stdout)?[0]["session"]
+            .as_str()
+            .ok_or("no session")?
+            .to_owned())
+    };
+    // The file's default engine `n` declares nothing; the session ran on `e`, which declares the levels. No `--endpoint`
+    // and no `--engine` on the later runs, so the session's own engine is the one that serves.
+    let rig = Rig::new()?;
+    let config = declared_config_in(&rig, &server.url(), "reasoning_effort", r#","default":"n""#)?;
+    let config = Path::new(&config);
+    let first = rig
+        .run_engine(
+            config,
+            &["--json", "--engine", "e", "--effort", "high"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(first.code, Some(OK), "{}", first.stderr);
+    let id = first_id(&first)?;
+    let kept = rig.run_engine(config, &["--session", &id], "again").await?;
+    assert_eq!(
+        kept.code,
+        Some(OK),
+        "the carried effort is held to e's entry, not the default's: {}",
+        kept.stderr
+    );
+    let changed = rig
+        .run_engine(config, &["--session", &id, "--effort", "low"], "once more")
+        .await?;
+    assert_eq!(
+        changed.code,
+        Some(OK),
+        "a flag is held to it too: {}",
+        changed.stderr
+    );
+    assert_eq!(
+        efforts_sent(&server)?,
+        [
+            Some("high".to_owned()),
+            Some("high".to_owned()),
+            Some("low".to_owned())
+        ],
+        "the session's engine is the one asked, and a flag changes it from the next request"
+    );
+    // The reverse: the default `e` declares and the file's top-level effort would apply to it; the session ran on `n`.
+    let other = Rig::new()?;
+    let config = declared_config_in(
+        &other,
+        &server.url(),
+        "reasoning_effort",
+        r#","default":"e","effort":"high""#,
+    )?;
+    let config = Path::new(&config);
+    let on_n = other
+        .run_engine(config, &["--json", "--engine", "n"], "hi")
+        .await?;
+    assert_eq!(on_n.code, Some(OK), "{}", on_n.stderr);
+    let id = first_id(&on_n)?;
+    let again = other
+        .run_engine(config, &["--session", &id], "again")
+        .await?;
+    assert_eq!(again.code, Some(OK), "{}", again.stderr);
+    assert_eq!(
+        efforts_sent(&server)?[3..],
+        [None, None],
+        "the engine the session ran on declares nothing, so the default engine's effort is not sent to it"
+    );
+    Ok(())
+}
+
+// ---- --add-dir -----------------------------------------------------------------------------------------------------------
+
+/// The canonical text of `path`: the roots a session records are the places they lead to.
+fn real(path: &Path) -> Res<String> {
+    Ok(fs::canonicalize(path)?.display().to_string())
+}
+
+/// A rig with two folders beside its work folder, `extra` (read-write) and `docs` (read-only), and a first session that
+/// reads, is refused a write into `docs` and writes into `extra`: the rig, the session's id, the two folders' canonical
+/// text, the read-only one as `--add-dir` takes it, and the run.
+async fn session_with_added_folders() -> Res<(Rig, FakeServer, String, [String; 3], Ran)> {
+    let rig = Rig::new()?;
+    let extra = rig.tmp.path().join("extra");
+    let docs = rig.tmp.path().join("docs");
+    fs::create_dir_all(&extra)?;
+    fs::create_dir_all(&docs)?;
+    fs::write(extra.join("e.txt"), "extra text\n")?;
+    fs::write(docs.join("d.txt"), "doc text\n")?;
+    let (extra, docs) = (real(&extra)?, real(&docs)?);
+    let read_only = format!("{docs}:ro");
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": format!("{extra}/e.txt")})),
+        call(
+            "c2",
+            "write",
+            &json!({"path": format!("{docs}/new.txt"), "content": "x"}),
+        ),
+        call(
+            "c3",
+            "write",
+            &json!({"path": format!("{extra}/w.txt"), "content": "w"}),
+        ),
+        Reply::text("done"),
+    ])
+    .await?;
+    let flags = [
+        "--json",
+        "--mode",
+        "edits",
+        "--add-dir",
+        &extra,
+        "--add-dir",
+        &read_only,
+    ];
+    let ran = rig.run(&server.url(), &flags, "look around").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let id = objects(&ran.stdout)?[0]["session"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    Ok((rig, server, id, [extra, docs, read_only], ran))
+}
+
+#[tokio::test]
+async fn an_added_folder_is_reached_by_the_tools_a_read_only_one_refuses_a_write_by_name_and_the_header_records_both()
+-> Res<()> {
+    let (rig, server, _, [extra, docs, read_only], _) = session_with_added_folders().await?;
+    assert!(
+        tool_result(&server, 1)?.contains("extra text"),
+        "an added folder is read"
+    );
+    let refused = tool_result(&server, 2)?;
+    assert!(
+        refused.contains("read_only_folder") && refused.contains("can be read but not changed"),
+        "a write into the read-only folder is refused by name: {refused}"
+    );
+    assert!(
+        !rig.tmp.path().join("docs").join("new.txt").exists(),
+        "nothing was written there"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.tmp.path().join("extra").join("w.txt"))?,
+        "w",
+        "a read-write one takes a write"
+    );
+    let first = first_body(&server)?;
+    assert!(
+        first.contains("the file tools also reach") && first.contains(&read_only),
+        "the place note names the added folders: {first}"
+    );
+    let entries = journal_entries(&rig)?;
+    let header = entries
+        .iter()
+        .find(|entry| entry["kind"] == "header")
+        .ok_or("no header")?;
+    assert_eq!(
+        header["added"],
+        json!([{"path": extra, "access": "read_write"}, {"path": docs, "access": "read_only"}]),
+        "the header records the folders and what each allows"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_saved_session_is_granted_its_folders_again_the_same_flags_are_the_same_and_others_are_refused_by_name()
+-> Res<()> {
+    let (rig, _, id, [extra, docs, read_only], _) = session_with_added_folders().await?;
+    // No flag: the recorded folders are granted again, the read-only one readable and still not writable.
+    let again = fake(vec![
+        call("r1", "read", &json!({"path": format!("{docs}/d.txt")})),
+        call(
+            "r2",
+            "write",
+            &json!({"path": format!("{docs}/later.txt"), "content": "x"}),
+        ),
+        Reply::text("back"),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &again.url(),
+            &["--mode", "edits", "--session", &id],
+            "again",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert!(
+        tool_result(&again, 1)?.contains("doc text"),
+        "the recorded folder is granted again"
+    );
+    assert!(
+        tool_result(&again, 2)?.contains("read_only_folder"),
+        "and keeps what it allows"
+    );
+    // The same flags are the same folders; others are refused by name, before any request.
+    let same = fake(vec![Reply::text("same")]).await?;
+    let flags = [
+        "--session",
+        &id,
+        "--add-dir",
+        &extra,
+        "--add-dir",
+        &read_only,
+    ];
+    let ran = rig.run(&same.url(), &flags, "same").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let other = fake(vec![Reply::text("never")]).await?;
+    let ran = rig
+        .run(
+            &other.url(),
+            &["--session", &id, "--add-dir", &extra],
+            "other",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(64), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("session_other_folders:") && ran.stderr.contains(&read_only),
+        "the refusal names the recorded folders: {}",
+        ran.stderr
+    );
+    assert!(chats(&other).is_empty(), "no request was sent");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_added_folder_that_cannot_be_granted_is_a_named_refusal_with_the_flag_and_no_session()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("never")]).await?;
+    let missing = rig.tmp.path().join("missing").display().to_string();
+    let ran = rig
+        .run(&server.url(), &["--add-dir", &missing], "hi")
+        .await?;
+    assert_eq!(ran.code, Some(64), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("bad_root: --add-dir") && ran.stderr.contains("it does not exist"),
+        "{}",
+        ran.stderr
+    );
+    // A read-only folder inside the work folder is one decision twice, refused by name.
+    let inside = format!("{}:ro", real(&rig.work())?);
+    let ran = rig
+        .run(&server.url(), &["--add-dir", &inside], "hi")
+        .await?;
+    assert_eq!(ran.code, Some(64), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("overlaps the granted folder"),
+        "{}",
+        ran.stderr
+    );
+    assert!(chats(&server).is_empty(), "no request was sent");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_permission_rule_reads_the_same_with_a_folder_added_and_the_changed_list_shows_absolute_paths()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let extra = rig.tmp.path().join("extra");
+    fs::create_dir_all(&extra)?;
+    fs::write(extra.join("e.txt"), "extra\n")?;
+    fs::write(rig.work().join("a.txt"), "a\n")?;
+    let extra = real(&extra)?;
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({"permissions": {"deny": ["read"], "allow": ["write"]}}).to_string(),
+    )?;
+    let config = config.display().to_string();
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "a.txt"})),
+        call("c2", "read", &json!({"path": format!("{extra}/e.txt")})),
+        call("c3", "write", &json!({"path": "out.txt", "content": "x"})),
+        Reply::text("done"),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--json", "--config", &config, "--add-dir", &extra],
+            "try",
+        )
+        .await?;
+    for (call, why) in [
+        (1, "a read of the work folder by its relative path"),
+        (2, "a read of the added folder"),
+    ] {
+        assert!(
+            tool_result(&server, call)?.contains("denied_by_rule"),
+            "{why}: {}",
+            tool_result(&server, call)?
+        );
+    }
+    assert!(
+        rig.work().join("out.txt").exists(),
+        "the allow rule still allows a write in the work folder: {}",
+        ran.stderr
+    );
+    let work = real(&rig.work())?;
+    let result = objects(&ran.stdout)?
+        .into_iter()
+        .last()
+        .ok_or("no result")?;
+    assert!(
+        result.to_string().contains(&format!("{work}/out.txt")),
+        "with a folder added the changed list shows each path in full: {result}"
+    );
+    Ok(())
+}
+
+// ---- the model the server says answered ---------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_model_a_response_names_is_on_turn_ended_and_in_the_journal_and_another_than_asked_is_said_once()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = FakeServer::builder(Profile::Slot)
+        .answers_as("swapped-model")
+        .replies([
+            Reply::Answer(Answer::text("").with_call(ToolCallReply::new("c1", "list", "{}"))),
+            Reply::text("done"),
+        ])
+        .start()
+        .await?;
+    let ran = rig.run(&server.url(), &["--json"], "look").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let lines = objects(&ran.stdout)?;
+    let ended: Vec<&Value> = lines
+        .iter()
+        .filter(|line| line["event"] == "turn_ended")
+        .collect();
+    assert_eq!(ended.len(), 2, "two turns");
+    assert!(
+        ended.iter().all(|line| line["model"] == "swapped-model"),
+        "each turn_ended names the model the response named: {ended:?}"
+    );
+    let said: Vec<&str> = ran
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("model_served_differs: "))
+        .collect();
+    assert_eq!(said.len(), 1, "said once for the session: {}", ran.stderr);
+    assert!(
+        said[0].contains("answered as swapped-model, not the tongs-fake that was asked for"),
+        "{}",
+        said[0]
+    );
+    let entries = journal_entries(&rig)?;
+    let assistants: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "assistant")
+        .collect();
+    assert!(
+        assistants.len() == 2
+            && assistants
+                .iter()
+                .all(|entry| entry["model"] == "swapped-model"),
+        "the journal's assistant entries name it: {assistants:?}"
+    );
+    assert_eq!(
+        assistants[0]["request"]["fields"]["model"], "tongs-fake",
+        "beside the model the request asked for"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_answers_as_the_model_asked_says_nothing_about_it() -> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("ok")]).await?;
+    let ran = rig.run(&server.url(), &[], "hello").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert!(
+        !ran.stderr.contains("model_served_differs"),
+        "the echo of the request's own model is no difference: {}",
+        ran.stderr
+    );
+    Ok(())
+}
+
 // ---- the loop: the output ------------------------------------------------------------------------------------
 
 #[tokio::test]

@@ -1167,3 +1167,209 @@ fn the_choices_of_show_come_from_the_file_alone_and_a_key_the_file_leaves_out_ke
         Show::default()
     );
 }
+
+#[test]
+fn shell_env_names_of_the_file_and_the_flags_add_up_each_name_once_in_that_order() {
+    let file = r#"{"shell_env": ["B", "A", "B"]}"#;
+    let flags = ["C".to_owned(), "A".to_owned()];
+    let got = resolve(
+        &loaded(file),
+        &Flags {
+            shell_env: &flags,
+            ..Flags::default()
+        },
+        &env(&[]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got.shell_env,
+        ["B", "A", "C"],
+        "the file's names first, the flags' after, none twice"
+    );
+    let none = resolve(&loaded("{}"), &Flags::default(), &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(none.shell_env.is_empty(), "nothing asked, nothing passed");
+}
+
+#[test]
+fn the_effort_is_the_flags_then_the_engines_then_the_files_when_the_engine_lists_it() {
+    use crate::effort::Effort::{self, Level};
+    use tongs_core::wire::ReasoningEffort::{High, Low, Max};
+
+    let file = |top: &str, own: &str, levels: &str| {
+        loaded(&format!(
+            r#"{{{top} "engines": {{"a": {{"endpoint": "http://h", "effort_field": "reasoning_effort" {own} {levels}}}, "b": {{"endpoint": "http://h2"}}}}, "default": "a"}}"#
+        ))
+    };
+    let of = |loaded: &Loaded, flag: Option<Effort>, engine: Option<&str>| {
+        let flags = Flags {
+            effort: flag,
+            engine,
+            ..Flags::default()
+        };
+        resolve(loaded, &flags, &env(&[])).unwrap_or_else(|error| panic!("{error}"))
+    };
+    let both = file(
+        r#""effort": "low","#,
+        r#", "effort": "high""#,
+        r#", "effort_levels": ["low", "high", "max"]"#,
+    );
+    let got = of(&both, Some(Level(Max)), None);
+    assert!(
+        matches!(got.effort, Some((Level(Max), Origin::Flag))),
+        "the flag wins"
+    );
+    let got = of(&both, None, None);
+    let Some((Level(High), Origin::File(at))) = got.effort else {
+        panic!("the engine's own wins over the file's: {:?}", got.effort);
+    };
+    assert_eq!(at.key, "engines.a.effort", "named by its place");
+    assert_eq!(got.effort_levels, [Low, High, Max]);
+    let top_only = file(r#""effort": "low","#, "", r#", "effort_levels": ["low"]"#);
+    let Some((Level(Low), Origin::File(at))) = of(&top_only, None, None).effort else {
+        panic!("the file's own `effort` is the engine's default");
+    };
+    assert_eq!(at.key, "effort");
+    assert!(
+        of(&top_only, None, Some("b")).effort.is_none(),
+        "an engine that lists no level goes without the file's default, never asked for what it is not known to take"
+    );
+    assert!(
+        of(
+            &file(r#""effort": "max","#, "", r#", "effort_levels": ["low"]"#),
+            None,
+            None
+        )
+        .effort
+        .is_none(),
+        "a default the engine does not list is not asked for either"
+    );
+    assert!(of(&file("", "", ""), None, None).effort.is_none());
+    let switch = loaded(
+        r#"{"effort": "off", "engines": {"a": {"endpoint": "http://h", "effort_field": "thinking"}, "b": {"endpoint": "http://h2", "effort_field": "reasoning_effort", "effort_levels": ["low"]}}, "default": "a"}"#,
+    );
+    assert!(
+        matches!(
+            of(&switch, None, None).effort,
+            Some((Effort::Off, Origin::File(_)))
+        ),
+        "the file's `off` is the default of an engine that declares a switch"
+    );
+    assert!(
+        of(&switch, None, Some("b")).effort.is_none(),
+        "and of no engine that declares levels, which has no word for it"
+    );
+}
+
+#[test]
+fn an_effort_the_engine_declares_is_asked_for_and_one_it_does_not_is_refused_by_name_whatever_its_source()
+ {
+    use crate::args::ArgError;
+    use crate::effort::Effort::{Level, Off};
+    use crate::effort::settle;
+    use crate::failure::Failure;
+    use tongs_core::wire::{
+        Reasoning,
+        ReasoningEffort::{High, Max},
+        Thinking,
+    };
+
+    let settled = |text: &str, flag| {
+        let flags = Flags {
+            effort: flag,
+            ..Flags::default()
+        };
+        let got =
+            resolve(&loaded(text), &flags, &env(&[])).unwrap_or_else(|error| panic!("{error}"));
+        settle(&got)
+    };
+    let listed = r#"{"engines": {"a": {"endpoint": "http://h", "effort_field": "reasoning_effort", "effort_levels": ["low", "high"]}}, "default": "a"}"#;
+    let sent = settled(listed, Some(Level(High))).unwrap_or_else(|_| panic!("a listed level"));
+    assert_eq!(sent.reasoning.effort, Some(High));
+    assert!(
+        settled(listed, None)
+            .is_ok_and(|none| !none.asked && none.reasoning == Reasoning::default()),
+        "none asked, none sent"
+    );
+    let Err(Failure::Args(ArgError::BadValue {
+        flag,
+        given,
+        expected,
+    })) = settled(listed, Some(Level(Max)))
+    else {
+        panic!("a flag's level the engine does not list is a bad value of the flag");
+    };
+    assert_eq!((flag, given.as_str()), ("--effort", "max"));
+    assert!(expected.contains("add the level there"), "{expected}");
+    let undeclared = r#"{"engines": {"a": {"endpoint": "http://h", "effort_levels": ["high"]}}, "default": "a"}"#;
+    let Err(Failure::Args(ArgError::BadValue { expected, .. })) =
+        settled(undeclared, Some(Level(High)))
+    else {
+        panic!("an engine that declares no `effort_field` takes no effort, listed levels or not");
+    };
+    assert!(
+        expected.contains("declares no `effort_field`"),
+        "{expected}"
+    );
+    let unlisted = r#"{"engines": {"a": {"endpoint": "http://h", "effort_field": "reasoning_effort"}}, "default": "a"}"#;
+    let Err(Failure::Args(ArgError::BadValue { expected, .. })) =
+        settled(unlisted, Some(Level(High)))
+    else {
+        panic!("an engine that lists none takes none");
+    };
+    assert!(expected.contains("this engine lists none"), "{expected}");
+    // Each declaration takes what its table row says: the switches take `off`, the field takes levels, and no one the other.
+    let engine = |field: &str| {
+        format!(
+            r#"{{"engines": {{"a": {{"endpoint": "http://h", "effort_field": "{field}", "effort_levels": ["high"]}}}}, "default": "a"}}"#
+        )
+    };
+    let thinking = settled(&engine("thinking"), Some(Off)).unwrap_or_else(|_| panic!("off"));
+    assert_eq!(thinking.reasoning.thinking, Some(Thinking::Disabled));
+    assert!(!thinking.template_off);
+    let template = settled(&engine("template_kwargs"), Some(Off)).unwrap_or_else(|_| panic!("off"));
+    assert!(template.template_off && template.reasoning == Reasoning::default());
+    for field in ["thinking", "template_kwargs"] {
+        let Err(Failure::Args(ArgError::BadValue { expected, .. })) =
+            settled(&engine(field), Some(Level(High)))
+        else {
+            panic!("a level of a switch is refused");
+        };
+        assert!(expected.contains("takes off only"), "{expected}");
+    }
+    let Err(Failure::Args(ArgError::BadValue { expected, .. })) =
+        settled(&engine("reasoning_effort"), Some(Off))
+    else {
+        panic!("off has no word on the level field");
+    };
+    assert!(expected.contains("no word for off"), "{expected}");
+    let own = r#"{"engines": {"a": {"endpoint": "http://h", "effort": "max", "effort_field": "reasoning_effort", "effort_levels": ["low"]}}, "default": "a"}"#;
+    let Err(Failure::ConfigFile(Error::BadValue { key, why, .. })) = settled(own, None) else {
+        panic!("the engine's own level that it does not list is the file's bad value");
+    };
+    assert_eq!(key, "engines.a.effort");
+    assert_eq!(why, "is not one of the engine's `effort_levels`");
+}
+
+#[test]
+fn the_files_add_dirs_come_first_then_the_flags_and_none_twice() {
+    use crate::adddir::AddDir;
+
+    let flags = [
+        AddDir::parse("/c").unwrap_or_else(|_| panic!("a path")),
+        AddDir::parse("/a").unwrap_or_else(|_| panic!("a path")),
+    ];
+    let got = resolve(
+        &loaded(r#"{"add_dirs": ["/a", "/b:ro"]}"#),
+        &Flags {
+            add_dirs: &flags,
+            ..Flags::default()
+        },
+        &env(&[]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got.add_dirs.iter().map(AddDir::text).collect::<Vec<_>>(),
+        ["/a", "/b:ro", "/c"]
+    );
+}

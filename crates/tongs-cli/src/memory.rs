@@ -139,7 +139,7 @@ pub(crate) fn command(
 ) -> Result<Exit, Failure> {
     let state = state_dir::resolve(process.os, args.state_dir.as_deref(), env)
         .map_err(Failure::StateDir)?;
-    let chosen = chat::work_folder(args.work.as_deref(), here)?;
+    let chosen = chat::work_folder(args.work.as_deref(), here, &[])?;
     let root = chosen
         .folder()
         .roots()

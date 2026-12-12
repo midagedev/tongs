@@ -472,7 +472,7 @@ impl ShellTool {
             Whose::Model => cx
                 .shell()
                 .sandbox
-                .confine(&cx.work().roots())
+                .confine(&cx.work().writable_roots())
                 .map_err(|error| ToolError::Exec(ExecError::Sandbox(error))),
             Whose::Person => Ok(Confine::Unconfined),
         }

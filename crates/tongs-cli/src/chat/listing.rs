@@ -64,7 +64,8 @@ pub(crate) fn listing(
             Ok(view) if view.card().turns == 0 => {}
             Ok(view) => match Admitted::of(view.card(), work) {
                 Ok(admitted) => views.push((admitted, view)),
-                Err(Refused::Elsewhere(_)) => left_out.other_folders += 1,
+                // A session started with folders this chat does not grant is left out like one of another folder.
+                Err(Refused::Elsewhere(_) | Refused::Roots(_)) => left_out.other_folders += 1,
                 Err(Refused::Unrecorded) => left_out.unrecorded += 1,
             },
             Err(_) => unreadable += 1,

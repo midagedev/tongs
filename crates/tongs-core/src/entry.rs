@@ -38,7 +38,7 @@ use serde::ser::SerializeStruct;
 use serde::{Deserialize, Serialize, Serializer};
 
 use crate::digest::PrefixDigest;
-use crate::engine::{Answer, CallId, EngineId, ServerError, ToolName};
+use crate::engine::{Answer, CallId, EngineId, ModelName, ServerError, ToolName};
 use crate::ids::EntryId;
 use crate::image::ImageRef;
 use crate::outcome::{Usage, Verdict};
@@ -47,7 +47,7 @@ use crate::tools::ApprovalMode;
 use crate::units::{Millis, UnixMillis};
 use crate::wire::{RenderSettings, RequestFields, ToolSpecs, WireProfile};
 
-pub use folder::{Folder, Standing};
+pub use folder::{Added, Folder, Standing};
 pub use line::{FORMAT_VERSION, FormatError};
 pub use names::{EnvName, ErrorName, FolderPath, HeadName, NameError};
 pub use tool::{ToolEntry, ToolResult};
@@ -252,7 +252,7 @@ pub enum Class {
 /// starts here. The session's first entry is one (`why: start`), which also records the work folder; every later one is
 /// a break.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawHeader")]
 pub struct HeaderEntry {
     /// The system text; an empty one sends no system message.
     pub system: String,
@@ -269,9 +269,49 @@ pub struct HeaderEntry {
     /// The work folder the session was started in. Only the session's first header (the root, `why: start`) holds
     /// one: it is written once, with the session, and a later header leaves the field out. A journal written before
     /// the field existed has none and reads as [`Folder::Unrecorded`]; a journal that holds a folder on a header with a
-    /// parent does not read ([`FormatError::Malformed`]).
-    #[serde(default, deserialize_with = "folder::wire::deserialize")]
+    /// parent does not read ([`FormatError::Malformed`]). The folders granted beside it are the optional field `added`
+    /// of the same line, read with it, and a line that holds `added` without a `folder` does not read.
     pub folder: Folder,
+}
+
+/// What the line of a header holds, field by field: the reader of [`HeaderEntry`], which joins the folder with the folders
+/// granted beside it. A field the line holds that is not one of these is refused by name.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawHeader {
+    system: String,
+    #[serde(default)]
+    tools: Option<ToolSpecs>,
+    #[serde(default)]
+    settings: Option<RenderSettings>,
+    wire: WireProfile,
+    why: Why,
+    #[serde(default, deserialize_with = "folder::wire::deserialize")]
+    folder: Folder,
+    #[serde(default)]
+    added: Vec<Added>,
+}
+
+impl TryFrom<RawHeader> for HeaderEntry {
+    type Error = String;
+
+    fn try_from(raw: RawHeader) -> Result<Self, String> {
+        let folder = match (raw.folder, raw.added.is_empty()) {
+            (Folder::At(start), _) => Folder::granted(start, raw.added),
+            (Folder::Unrecorded | Folder::With { .. }, true) => Folder::Unrecorded,
+            (Folder::Unrecorded | Folder::With { .. }, false) => {
+                return Err("`added` folders without the `folder` they are beside".to_owned());
+            }
+        };
+        Ok(Self {
+            system: raw.system,
+            tools: raw.tools,
+            settings: raw.settings,
+            wire: raw.wire,
+            why: raw.why,
+            folder,
+        })
+    }
 }
 
 /// A header is written by hand, not derived, so that the folder has one way to the wire and no attribute pair has to
@@ -288,18 +328,24 @@ impl Serialize for HeaderEntry {
             why,
             folder,
         } = self;
-        let folder = folder.recorded();
+        let (start, added) = (folder.recorded(), folder.added());
         let written = 3
             + usize::from(tools.is_some())
             + usize::from(settings.is_some())
-            + usize::from(folder.is_some());
+            + usize::from(start.is_some())
+            + usize::from(!added.is_empty());
         let mut out = serializer.serialize_struct("HeaderEntry", written)?;
         out.serialize_field("system", system)?;
         field_or_skip(&mut out, "tools", tools.as_ref())?;
         field_or_skip(&mut out, "settings", settings.as_ref())?;
         out.serialize_field("wire", wire)?;
         out.serialize_field("why", why)?;
-        field_or_skip(&mut out, "folder", folder)?;
+        field_or_skip(&mut out, "folder", start)?;
+        if added.is_empty() {
+            out.skip_field("added")?;
+        } else {
+            out.serialize_field("added", added)?;
+        }
         out.end()
     }
 }
@@ -499,6 +545,11 @@ pub struct AssistantEntry {
     pub speed: Option<Speed>,
     /// The floor beside what the engine reported (the verdict carries the floor).
     pub verdict: Verdict,
+    /// The `model` the response's chunks named, as sent: what the server says answered, which may not be the model the
+    /// request asked for (`request.fields.model`). Absent when the server named none, and on a journal written before
+    /// the field: an optional field of format v1 (design §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelName>,
 }
 
 /// A `command` entry: a shell line the person ran themselves (`!cmd` in the chat), and what came of it. It is a path

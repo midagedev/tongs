@@ -18,7 +18,8 @@ file covers it; `--no-mcp` starts none.
 default place). Never from the work folder (a `.mcp.json` there is not read), never from a project file (`AGENTS.md`), never
 from a session's journal: a folder you open cannot start a program on your machine. A test starts the chat in a work folder
 that holds a `.mcp.json` and checks that nothing starts. A server gets the variables the `shell` tool gets (`PATH`, `HOME`,
-`LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`, where set) and the `env` of its own entry, nothing else of tongs's environment.
+`LANG`, `LC_ALL`, `TERM`, `TMPDIR`, `USER`, where set, and each name given by `--shell-env` or the file's `shell_env`) and the
+`env` of its own entry, nothing else of tongs's environment.
 A server's stderr is a pipe tongs reads, so what the server writes there never reaches the terminal; a start that fails
 may carry the last kilobyte of it in the error row, where control characters are drawn inert. That is a statement about
 the pipe: a program the server starts can open the terminal device itself and write to it, and tongs does not stop that.

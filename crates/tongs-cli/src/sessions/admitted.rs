@@ -6,10 +6,10 @@
 //! was made against, and an opening grants that folder and no other: the folder that was checked and the folder that
 //! is granted cannot differ, because there is only one and an opening is given nothing but the admission.
 
-use tongs_core::entry::{Folder, FolderPath, Standing};
+use tongs_core::entry::{Added, Folder, FolderPath, Standing};
 use tongs_core::ids::SessionId;
 use tongs_core::tree::SessionCard;
-use tongs_core::workfolder::WorkFolder;
+use tongs_core::workfolder::{Access, WorkFolder};
 
 use crate::args::Placing;
 
@@ -29,6 +29,9 @@ pub(crate) enum Refused<'a> {
     Elsewhere(&'a FolderPath),
     /// Its journal records no folder.
     Unrecorded,
+    /// It was started in this folder with the folders it records beside it, and this start grants others, or those
+    /// cannot be granted now.
+    Roots(&'a [Added]),
 }
 
 impl Admitted {
@@ -58,7 +61,7 @@ impl Admitted {
             Standing::Here => Ok(Self {
                 session,
                 how: Placing::OnlyHere,
-                work: work.clone(),
+                work: same_roots(folder.added(), work)?,
             }),
             Standing::Elsewhere(recorded) => Err(Refused::Elsewhere(recorded)),
             Standing::Unrecorded => Err(Refused::Unrecorded),
@@ -88,4 +91,27 @@ impl Admitted {
     pub(crate) const fn work(&self) -> &WorkFolder {
         &self.work
     }
+}
+
+/// The folders a session opened in `work`'s folder is granted: the ones its journal records beside the start, granted
+/// again when this start gives none, `work` as it is when it gives the same, and a refusal when it gives others. A
+/// session keeps the folders it was started with: the header is written once, so what a saved session is granted is
+/// never a matter of which flags a later start happened to carry.
+fn same_roots<'a>(recorded: &'a [Added], work: &WorkFolder) -> Result<WorkFolder, Refused<'a>> {
+    let given = work.added();
+    if given == recorded {
+        return Ok(work.clone());
+    }
+    if !given.is_empty() {
+        return Err(Refused::Roots(recorded));
+    }
+    let Some(start) = work.start() else {
+        return Ok(work.clone());
+    };
+    let granted = std::iter::once((start.as_str(), Access::ReadWrite)).chain(
+        recorded
+            .iter()
+            .map(|added| (added.path.as_str(), added.access)),
+    );
+    WorkFolder::granting(granted).map_err(|_| Refused::Roots(recorded))
 }

@@ -65,7 +65,7 @@ use tongs_core::tools::{
     SchemaSubset, ShellConfig, ShellEnv, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
-use tongs_core::workfolder::WorkFolder;
+use tongs_core::workfolder::{Access, WorkFolder};
 use tongs_tui::{Held, Motion, Notify, SandboxShown, Theme};
 
 pub(crate) use context::{Context, Window, unlisted_row};
@@ -79,11 +79,13 @@ use self::context::info_rows;
 pub(crate) use self::engines::Basis;
 use self::engines::Engaged;
 use self::resume::{Placement, Resume};
+use crate::adddir::AddDir;
 use crate::app::current::Current;
 use crate::app::project::Project;
 use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::{ChatArgs, McpUse, Opening, Placing};
 use crate::config::{self, McpServer, Resolved, Setting};
+use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::loading;
@@ -92,7 +94,7 @@ use crate::memory::notebook_of;
 use crate::printed::Shell;
 use crate::sessions::{self, Admitted};
 use crate::signals::Signals;
-use crate::situation::Today;
+use crate::situation::{Also, Today};
 use crate::state_dir;
 use crate::system::{Base, Choice, Listing, Parts};
 
@@ -207,13 +209,58 @@ pub(crate) fn theme(given: Option<&Setting>) -> Result<Theme, Failure> {
     }
 }
 
-/// The shell's environment: the listed variables that are set and are text.
-pub(crate) fn shell_env(env: Env<'_>) -> ShellEnv {
-    ShellEnv::new(SHELL_VARS.iter().filter_map(|name| {
-        env(name)
-            .and_then(|value| value.into_string().ok())
-            .map(|value| (*name, value))
-    }))
+/// What the names `--shell-env` and the file's `shell_env` asked for came to against this process's environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ShellNames {
+    /// The asked names that are set, and text, so the shell has them besides its default ones; in the order asked.
+    pub(crate) passed: Vec<String>,
+    /// The asked names that are not set or are not text: left out, and said once ([`ShellNames::row`]).
+    pub(crate) skipped: Vec<String>,
+}
+
+impl ShellNames {
+    /// The line that names the skipped names, when there are any: a name that is not set is no error, since the same
+    /// config file serves a machine that has the variable and one that has not.
+    pub(crate) fn row(&self) -> Option<String> {
+        if self.skipped.is_empty() {
+            return None;
+        }
+        let (verb, it) = if self.skipped.len() == 1 {
+            ("is", "it")
+        } else {
+            ("are", "them")
+        };
+        Some(format!(
+            "shell_env_not_set: {} {verb} not set (or not text) in tongs's environment, so the shell does not get {it} — export {it} before starting tongs, or drop {it} from --shell-env and the config file's `shell_env`",
+            self.skipped.join(", ")
+        ))
+    }
+}
+
+/// The shell's environment: the default variables that are set and are text, then each name in `asked` that is set and is
+/// text (design §7.5). A name already among the default ones is not asked twice; one that is not set or not text is in
+/// [`ShellNames::skipped`] and never an error. Names are all that is kept of the asked ones: the values are read here, for
+/// the commands' environment, and go no further.
+pub(crate) fn shell_env(env: Env<'_>, asked: &[String]) -> (ShellEnv, ShellNames) {
+    let text = |name: &str| env(name).and_then(|value| value.into_string().ok());
+    let mut vars: Vec<(String, String)> = SHELL_VARS
+        .iter()
+        .filter_map(|name| text(name).map(|value| ((*name).to_owned(), value)))
+        .collect();
+    let mut names = ShellNames::default();
+    for name in asked {
+        if SHELL_VARS.contains(&name.as_str()) || names.passed.contains(name) {
+            continue;
+        }
+        match text(name) {
+            Some(value) => {
+                vars.push((name.clone(), value));
+                names.passed.push(name.clone());
+            }
+            None => names.skipped.push(name.clone()),
+        }
+    }
+    (ShellEnv::new(vars), names)
 }
 
 /// The person's home folder, which the chat writes folders under as `~`.
@@ -252,24 +299,58 @@ impl Chosen {
     }
 }
 
-/// The work folder: `--work`, else the current directory as `here` reads it ([`Current`], the one owner of that).
+/// The work folder: `--work`, else the current directory as `here` reads it ([`Current`], the one owner of that), with the
+/// folders `adds` grant beside it (a relative one starts at the work folder).
 ///
 /// # Errors
 ///
 /// [`Failure::Work`] when `--work` names a folder that cannot be granted; for the current directory, what
-/// [`Current::required`] refuses.
-pub(crate) fn work_folder(given: Option<&Path>, here: Here<'_>) -> Result<Chosen, Failure> {
-    if let Some(path) = given {
-        return WorkFolder::new([path])
+/// [`Current::required`] refuses; [`Failure::AddDir`] for a folder of `adds` that cannot be granted beside it.
+pub(crate) fn work_folder(
+    given: Option<&Path>,
+    here: Here<'_>,
+    adds: &[AddDir],
+) -> Result<Chosen, Failure> {
+    let chosen = if let Some(path) = given {
+        WorkFolder::new([path])
             .map(Chosen::Named)
             .map_err(|error| Failure::Work {
                 error,
                 asker: Asker::Chat,
-            });
+            })?
+    } else {
+        let current = Current::read(here);
+        let (_, work) = current.required(Asker::Chat)?;
+        Chosen::Current(work.clone())
+    };
+    let Some(first) = chosen.folder().roots().into_iter().next() else {
+        return Ok(chosen);
+    };
+    if adds.is_empty() {
+        return Ok(chosen);
     }
-    let current = Current::read(here);
-    let (_, work) = current.required(Asker::Chat)?;
-    Ok(Chosen::Current(work.clone()))
+    let beside = adds
+        .iter()
+        .map(|dir| (dir.place(Path::new(&first)), dir.access));
+    let granted = WorkFolder::granting(
+        std::iter::once((PathBuf::from(&first), Access::ReadWrite)).chain(beside),
+    )
+    .map_err(Failure::AddDir)?;
+    Ok(match chosen {
+        Chosen::Named(_) => Chosen::Named(granted),
+        Chosen::Current(_) => Chosen::Current(granted),
+    })
+}
+
+/// The folders granted beside the work folder's first root, as `PATH` or `PATH:ro`, for the place note.
+pub(crate) fn folders_text(work: &WorkFolder) -> Vec<String> {
+    work.added()
+        .into_iter()
+        .map(|added| match added.access {
+            Access::ReadWrite => added.path.to_string(),
+            Access::ReadOnly => format!("{}:ro", added.path),
+        })
+        .collect()
 }
 
 /// How the chat's session begins, with what that needs, settled before the terminal is taken. `tongs run PROMPT` begins
@@ -372,10 +453,12 @@ impl Start {
         engine: &EngineId,
         tools: Vec<String>,
         reasoning: ReasoningRule,
+        effort: Settled,
     ) -> Result<(Session, restore::Replay, Began), Failure> {
         match self {
             Self::New(parts, work) => {
-                let session = new_session(harness, engine, tools, reasoning, &parts, work).await?;
+                let session =
+                    new_session(harness, engine, tools, reasoning, effort, &parts, work).await?;
                 Ok((session, restore::Replay::default(), Began::New))
             }
             Self::Reopen(admitted) => {
@@ -385,6 +468,8 @@ impl Start {
                     runtime::open(harness, servers, admitted, engine_holds)
                         .await
                         .map_err(Failure::Open)?;
+                // A reopened session goes on with the effort of its last request when the engine takes it, unless this start asked.
+                crate::effort::apply(&session, effort)?;
                 Ok((session, replay, Began::Reopened(held)))
             }
         }
@@ -394,7 +479,8 @@ impl Start {
 /// A new session on `harness` in `work`, listing `tools`, whose header's system text `parts` make ([`Parts::text`]: the
 /// chosen text for a session with or without tools, and the project file) and whose
 /// requests are written under `reasoning` (the engine's entry in the config file says it, and a session keeps the rule it
-/// starts with): the one way a session is made, for the chat's first and `/new` and for `tongs run PROMPT`.
+/// starts with), each asking for `effort` when one is given ([`crate::effort`]): the one way a session is made, for the
+/// chat's first and `/new` and for `tongs run PROMPT`.
 ///
 /// # Errors
 ///
@@ -404,6 +490,7 @@ pub(crate) async fn new_session(
     engine: &EngineId,
     tools: Vec<String>,
     reasoning: ReasoningRule,
+    effort: Settled,
     parts: &Parts,
     work: WorkFolder,
 ) -> Result<Session, Failure> {
@@ -418,6 +505,10 @@ pub(crate) async fn new_session(
         });
     if let Some(system) = system {
         spec = spec.system(system);
+    }
+    spec = spec.reasoning(effort.reasoning);
+    if let Some(settings) = effort.settings()? {
+        spec = spec.settings(settings);
     }
     harness.new_session(spec).await.map_err(new_session_failure)
 }
@@ -488,10 +579,10 @@ impl Prepared {
         let settings = config::settings(os, args.config.as_deref(), &args.flags(), env)
             .map_err(Failure::ConfigFile)?;
         let theme = theme(settings.theme.as_ref())?;
-        let basis = Basis::of(settings, &args.flags(), env)?;
+        let basis = Basis::of_owing(settings, &args.flags(), env)?;
         let state =
             state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-        let chosen = work_folder(args.work.as_deref(), here)?;
+        let chosen = work_folder(args.work.as_deref(), here, &basis.settings.add_dirs)?;
         // The flags that placed this chat, repeated by every command it prints that starts a chat like it.
         let placement = Placement::new(
             chosen.named(),
@@ -520,7 +611,8 @@ impl Prepared {
         // A reopened session continues on the engine it last ran on: the settings are resolved again on that engine, unless
         // the person named the engine (or the address) on the command line.
         let last = start.left_on(&DirStore::new(&journal, holder), &runtime);
-        let engaged = Engaged::of(basis, last, args, os, env);
+        let mut engaged = Engaged::of(basis, last, args, os, env);
+        engaged.basis.pay()?;
         Ok(Self {
             holder,
             theme,
@@ -578,7 +670,7 @@ pub(crate) fn chat(
     let seam = term::Seam::new(env(term::SEAM_VAR));
     let editing = editing_of(env, &state, holder);
     let protected = protected_of(&work, settings.config_path.as_deref(), &state, here)?;
-    let (tools, mcp, sandbox) = tools_of(
+    let (tools, mcp, sandbox, shell_names) = tools_of(
         args.all,
         args.mcp,
         args.no_tools,
@@ -592,6 +684,7 @@ pub(crate) fn chat(
     let tools = tools.remembering(memory.clone());
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
+        shell_names,
         sandbox_shown: sandbox.shown(),
         args,
         engaged: &engaged,
@@ -681,6 +774,9 @@ struct Afloat<'a> {
     tools: Tools,
     /// The row the start line says about a sandbox the machine could not give, when it could not.
     sandbox_row: Option<String>,
+    /// What the names `--shell-env` asked for came to: the passed ones go into the place note, the skipped ones are said
+    /// with the start rows.
+    shell_names: ShellNames,
     /// What the status rule says of it, by the same name.
     sandbox_shown: SandboxShown,
     folder: String,
@@ -742,6 +838,7 @@ impl Afloat<'_> {
                 &engine_id,
                 names.clone(),
                 self.engaged.basis.settings.reasoning,
+                self.engaged.basis.effort,
             )
             .await?;
         let first = session.id();
@@ -749,10 +846,12 @@ impl Afloat<'_> {
             .into_iter()
             .collect::<Vec<_>>();
         notes.extend(self.sandbox_row);
+        notes.extend(self.shell_names.row());
         notes.extend(servers.start_rows());
         if !self.args.no_tools {
             notes.extend(servers.rule_rows(&self.engaged.basis.settings.rules, &names));
         }
+        let folders = folders_text(&self.work);
         let header = controller::Header {
             model: engine_id.served_model.as_str().to_owned(),
             engine: served_by(&engine_id.backend, &self.engaged.basis.endpoint),
@@ -781,15 +880,22 @@ impl Afloat<'_> {
                 placed: engines::Placed::started(&self.engaged.basis, engine_id),
                 engines: Arc::clone(&self.engaged.engines),
                 work: self.work,
-                fixed: runtime::Fixed::of(
-                    self.args,
-                    &self.engaged.basis.settings,
-                    window,
-                    self.root,
-                    names,
-                    self.today,
-                    self.memory,
-                ),
+                fixed: runtime::Fixed {
+                    also: Also {
+                        shell_names: self.shell_names.passed,
+                        folders,
+                    },
+                    effort: self.engaged.basis.effort,
+                    ..runtime::Fixed::of(
+                        self.args,
+                        &self.engaged.basis.settings,
+                        window,
+                        self.root,
+                        names,
+                        self.today,
+                        self.memory,
+                    )
+                },
                 servers: Arc::clone(servers),
                 mode,
                 sandbox: self.sandbox_shown,
@@ -919,7 +1025,9 @@ impl Tools {
 /// This is also where the sandbox of the `shell` tool is settled, for the chat and for `tongs run PROMPT` alike: one rule
 /// ([`sandbox::Held::open`]) reads the person's word and what this machine can enforce, once, and the state it settles
 /// is what every command of the model runs under. The returned [`sandbox::Held`] owns the session's temp folder, so the
-/// caller keeps it until its commands are over, and says the state it holds ([`sandbox::Held::row`]).
+/// caller keeps it until its commands are over, and says the state it holds ([`sandbox::Held::row`]). The variables of the
+/// environment the person asked the shell to get besides the default ones (`--shell-env`, the file's `shell_env`) are made
+/// here too, and the names that were not set come back to be said ([`ShellNames`]).
 ///
 /// # Errors
 ///
@@ -933,9 +1041,9 @@ pub(crate) fn tools_of(
     env: Env<'_>,
     work: &Path,
     protected: Protected,
-) -> Result<(Tools, Mcp, sandbox::Held), Failure> {
+) -> Result<(Tools, Mcp, sandbox::Held, ShellNames), Failure> {
     let sandbox = sandbox::Held::open(no_tools, settings, env, &protected)?;
-    let allowed = shell_env(env);
+    let (allowed, names) = shell_env(env, &settings.shell_env);
     let shell = ShellConfig {
         env: allowed.clone(),
         ..ShellConfig::under(sandbox.state())
@@ -951,6 +1059,7 @@ pub(crate) fn tools_of(
         tools,
         Mcp::of(mcp, no_tools, settings, allowed, work),
         sandbox,
+        names,
     ))
 }
 

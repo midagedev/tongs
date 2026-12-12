@@ -171,6 +171,19 @@ pub(crate) enum Failure {
         recorded: String,
         here: String,
     },
+    /// `--session` or `-c` names a session started with other folders beside the work folder than this start grants
+    /// (`--add-dir`), or with ones that cannot be granted now.
+    OtherRoots {
+        session: SessionId,
+        recorded: String,
+        given: String,
+    },
+    /// A folder `--add-dir` or the config file's `add_dirs` names cannot be granted beside the work folder.
+    AddDir(WorkFolderError),
+    /// A session's effort and the engine's declaration disagree (`name` is the refusal's, `why` what to do): the ask is in
+    /// the session's first header and the session started without it, or the session's last request asked for what this
+    /// engine is not declared to take.
+    SessionEffort { name: &'static str, why: String },
     /// `--session` names a session whose journal records no folder (it is older than the record), and `--here` was not
     /// given.
     FolderNotRecorded { session: SessionId, here: String },
@@ -521,6 +534,9 @@ impl Failure {
             | Self::Protect(_)
             | Self::NoSessionToContinue { .. }
             | Self::OtherFolder { .. }
+            | Self::OtherRoots { .. }
+            | Self::AddDir(_)
+            | Self::SessionEffort { .. }
             | Self::FolderNotRecorded { .. }
             | Self::FirstLineTooLong { .. } => Exit::Usage,
             Self::StateDir(_)
@@ -844,6 +860,21 @@ impl fmt::Display for Failure {
                 recorded,
                 here,
             } => other_folder(f, *session, recorded, here),
+            Self::OtherRoots {
+                session,
+                recorded,
+                given,
+            } => write!(
+                f,
+                "session_other_folders: session {session} was started with the folders {recorded} beside its work folder, and this start grants {given} — start it with the same `--add-dir` flags, or with none to have the recorded ones granted again (each must still exist), or start a new session",
+                recorded = inert(recorded),
+                given = inert(given)
+            ),
+            Self::AddDir(error) => f.write_str(&inert(&with_flag(
+                &error.to_string(),
+                "--add-dir/add_dirs",
+            ))),
+            Self::SessionEffort { name, why } => write!(f, "{name}: {why}"),
             Self::FolderNotRecorded { session, here } => write!(
                 f,
                 "session_folder_not_recorded: session {session} is older than the record of a session's folder, so it is not known to belong to {here} — pass --here to open it in {here} on purpose, or start a new session with `tongs chat`",

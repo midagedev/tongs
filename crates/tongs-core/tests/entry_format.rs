@@ -6,11 +6,11 @@
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ServerError, ToolName};
 use tongs_core::entry::{
-    ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction, CutEntry,
-    Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName, FactEntry, FactSource,
-    Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, NoteEntry, NoteKind,
-    Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, StartedEntry, ToolEntry,
-    ToolResult, UserEntry, Why,
+    Added, ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction,
+    CutEntry, Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName, FactEntry,
+    FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry, Kind, NoteEntry,
+    NoteKind, Origin, PartialEntry, PolicyEntry, PolicyEvent, RefusedEntry, Sent, StartedEntry,
+    ToolEntry, ToolResult, UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
@@ -21,6 +21,7 @@ use tongs_core::wire::{
     ReasoningRule, RenderSettings, RequestFields, Temperature, ToolChoice, ToolSpecs, WireProfile,
     WireVersion,
 };
+use tongs_core::workfolder::Access;
 
 fn id(n: u128) -> EntryId {
     EntryId::from_bytes(n.to_be_bytes())
@@ -54,6 +55,8 @@ fn sent() -> Sent {
             temperature: Some(Temperature::new(0.7).unwrap()),
             tool_choice: Some(ToolChoice::Required),
             parallel_tool_calls: Some(false),
+            reasoning_effort: None,
+            thinking: None,
         },
     }
 }
@@ -159,6 +162,35 @@ fn header_goldens() -> Vec<(Entry, &'static str)> {
             r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","wire":{"version":1,"reasoning":"send"},"why":"start","folder":"/work/a"}"#,
         ),
         (
+            // 2026-12-12: a session that was granted folders beside its own records them in an `added` field after
+            // `folder`, which stays its text; a header with none is the line above, byte for byte.
+            entry(
+                1,
+                None,
+                EntryBody::Header(HeaderEntry {
+                    system: "You are terse.".into(),
+                    tools: None,
+                    settings: None,
+                    wire: WireProfile::default(),
+                    why: Why::Start,
+                    folder: Folder::granted(
+                        FolderPath::new("/work/a").unwrap(),
+                        vec![
+                            Added {
+                                path: FolderPath::new("/data/in").unwrap(),
+                                access: Access::ReadWrite,
+                            },
+                            Added {
+                                path: FolderPath::new("/data/ref").unwrap(),
+                                access: Access::ReadOnly,
+                            },
+                        ],
+                    ),
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","wire":{"version":1,"reasoning":"send"},"why":"start","folder":"/work/a","added":[{"path":"/data/in","access":"read_write"},{"path":"/data/ref","access":"read_only"}]}"#,
+        ),
+        (
             entry(9, Some(8), EntryBody::Header(compaction)),
             r#"{"v":1,"id":"00000000000000000000000000000009","parent":"00000000000000000000000000000008","at":1765000000000,"kind":"header","system":"","wire":{"version":1,"reasoning":"drop"},"why":{"compaction":{"summary":"We named red.","tail_start":"00000000000000000000000000000002","instruction":"Summarise.","usage":{}}}}"#,
         ),
@@ -216,6 +248,7 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
                         floor: Tokens::new(99),
                         cached: Tokens::new(100),
                     },
+                    model: None,
                 }),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000003","parent":"00000000000000000000000000000002","at":1765000000000,"kind":"assistant","answer":{"text":"","reasoning":"think","calls":[{"id":"c1","name":"read","arguments":"{\"path\": \"a\"}"}],"finish":"tool_calls"},"request":{"digest":"abababababababababababababababababababababababababababababababab","messages":3,"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"fields":{"model":"qwen","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false}},"usage":{"prompt":120,"cached":100,"completion":9},"verdict":{"met":{"floor":99,"cached":100}}}"#,
@@ -301,6 +334,7 @@ fn speed_goldens() -> Vec<(Entry, &'static str)> {
                     wall: Millis::new(650),
                 }),
                 verdict: Verdict::NoFloor,
+                model: None,
             }),
         ),
         r#"{"v":1,"id":"00000000000000000000000000000003","parent":"00000000000000000000000000000002","at":1765000000000,"kind":"assistant","answer":{"text":"Blue.","finish":"stop"},"request":{"digest":"abababababababababababababababababababababababababababababababab","messages":3,"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"fields":{"model":"qwen","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false}},"usage":{"prompt":120,"cached":100,"completion":9},"speed":{"first_token":412,"decode":{"server":{"tokens":9,"milli_per_second":47232}},"prompt":{"tokens":20,"milli_per_second":112746},"wall":650},"verdict":"no_floor"}"#,
@@ -585,6 +619,61 @@ fn every_kind_writes_its_golden_line_and_reads_back() {
     }
 }
 
+/// An `assistant` entry whose response named `model`.
+fn assistant_naming(model: Option<&str>) -> Entry {
+    entry(
+        9,
+        Some(2),
+        EntryBody::Assistant(AssistantEntry {
+            answer: Answer {
+                text: "hi".into(),
+                reasoning: String::new(),
+                calls: Vec::new(),
+                finish: Some("stop".into()),
+            },
+            request: sent(),
+            usage: reported(),
+            speed: None,
+            verdict: Verdict::NoFloor,
+            model: model.map(ModelName::new),
+        }),
+    )
+}
+
+// 2026-12-12: `model` is an optional field of the `assistant` entry (design §3): the model the response's chunks named.
+// A line with none is the line every earlier build wrote; a line with one names it last, and a build that does not know
+// the key refuses the line by name, which is the rule for any later field.
+#[test]
+fn an_assistant_entry_names_the_model_the_response_named_only_when_one_did() {
+    let line = |entry: &Entry| {
+        let mut written = Vec::new();
+        entry.write_line(&mut written).unwrap();
+        String::from_utf8(written).unwrap()
+    };
+    let without = line(&assistant_naming(None));
+    let top: serde_json::Value = serde_json::from_str(&without).unwrap();
+    assert!(
+        top.get("model").is_none(),
+        "no model named, no key: the line is the one earlier builds wrote: {without}"
+    );
+    assert_eq!(read(&without).unwrap(), assistant_naming(None));
+    let named = assistant_naming(Some("served-as"));
+    let with = line(&named);
+    assert!(
+        with.trim_end().ends_with(r#","model":"served-as"}"#),
+        "the key comes last: {with}"
+    );
+    assert_eq!(read(&with).unwrap(), named, "and reads back");
+    let unknown = format!(
+        "{},\"mystery\":1}}",
+        without.trim_end().trim_end_matches('}')
+    );
+    assert!(
+        matches!(read(&unknown), Err(FormatError::UnknownField { .. })),
+        "a key no build knows is still refused by name"
+    );
+}
+
 /// The header golden line with `extra` spliced in before its closing brace.
 fn header_with(extra: &str) -> String {
     let (line, _) = goldens().swap_remove(0);
@@ -746,17 +835,23 @@ fn images_are_top_level_fields_so_an_older_build_names_them_unknown() {
 }
 
 /// The top-level fields the build before images (`9eae2c2`) read in a line, by kind, for the two kinds images touched:
-/// its `UserEntry` is `text` and `origin`, its `ToolEntry` `call` and `result`, behind `v`, `id`, `parent`, `at` and `kind`.
+/// its `UserEntry` is `text` and `origin`, its `ToolEntry` `call` and `result`, behind `v`, `id`, `parent`, `at` and `kind`;
+/// and, since 2026-12-12, for the header, whose fields were `system`, `tools`, `settings`, `wire`, `why` and `folder` before
+/// the folders granted beside the first (`added`) were recorded.
 /// A test cannot run that build, so this is its list, copied from its `declared_fields` sources, and a line of this build
 /// is judged by it; the review ran the real build once on a session with a picture and got the same two refusals.
 ///
 /// 2026-12-12: the assistant kind joins, with the fields it had before `speed` (`answer`, `request`, `usage`,
 /// `verdict`); a line with a speed adds that one top-level field, which the build before refuses by name as it refuses a
 /// picture, and a line with none is written as before.
-const PREVIOUS_FIELDS: [(Kind, &[&str]); 3] = [
+const PREVIOUS_FIELDS: [(Kind, &[&str]); 4] = [
     (Kind::User, &["text", "origin"]),
     (Kind::Tool, &["call", "result"]),
     (Kind::Assistant, &["answer", "request", "usage", "verdict"]),
+    (
+        Kind::Header,
+        &["system", "tools", "settings", "wire", "why", "folder"],
+    ),
 ];
 
 /// The fields of every line.
@@ -787,6 +882,10 @@ fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_fo
             (!tool.result.images().is_empty()).then_some("images")
         } else if let EntryBody::Assistant(answer) = &entry.body {
             answer.speed.is_some().then_some("speed")
+        } else if let EntryBody::Header(header) = &entry.body {
+            // 2026-12-12: folders granted beside the work folder are the optional field `added`, which the previous
+            // build refuses by name like the picture fields: the one new top-level field, and `folder` keeps its type.
+            (!header.folder.added().is_empty()).then_some("added")
         } else {
             None
         };
@@ -808,9 +907,11 @@ fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_fo
             }
         }
     }
+    // RE-PIN(2026-12-12): the pictures and the speed were three judged lines; the header with folders beside the first is a
+    // fourth: it adds the one field `added`, which the previous reader refuses by name.
     assert!(
-        judged.0 > 0 && judged.1 == 3,
-        "the goldens hold lines of both kinds, with and without a picture or a speed (the two pictures and the one speed): {judged:?}"
+        judged.0 > 0 && judged.1 == 4,
+        "the goldens hold lines of both kinds, with and without a picture, a speed or folders beside the first (the two pictures, the one speed and the one header): {judged:?}"
     );
 }
 
@@ -877,6 +978,14 @@ fn everything_else_that_is_not_an_entry_is_malformed() {
         ("a relative folder", header_with(r#""folder":"work/a""#)),
         ("a null folder", header_with(r#""folder":null"#)),
         ("a folder that is not text", header_with(r#""folder":7"#)),
+        (
+            "folders beside no folder",
+            header_with(r#""added":[{"path":"/d","access":"read_only"}]"#),
+        ),
+        (
+            "a folder beside the folder that is an object, as the field no build wrote",
+            header_with(r#""folder":{"start":"/w","added":[]}"#),
+        ),
         ("trailing bytes", format!("{} x", header_with(r#""z":1"#))),
         (
             "an uppercase id",

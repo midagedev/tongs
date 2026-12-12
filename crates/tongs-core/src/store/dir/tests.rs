@@ -283,3 +283,63 @@ fn sync_dir_is_a_sync_and_says_so_when_it_cannot_be() {
         );
     }
 }
+
+/// A session's lock is let go the moment its guard drops, even while a process this one started holds a copy of the
+/// descriptor (design §3.5). A child given the lock file as its standard input holds the same open file description
+/// the lock is on, as a `fork` does between its start and its `exec`. `flock` is released by an explicit unlock on any
+/// descriptor of the description and by the close of the last one, so only the unlock lets go with the copy alive: the
+/// control below is a plain close, which does not.
+#[cfg(unix)]
+#[test]
+fn a_session_lock_is_let_go_at_the_drop_while_a_child_still_holds_a_copy_of_its_descriptor() {
+    use std::process::{Child, Command, Stdio};
+
+    /// A child that holds `copy` as its standard input until it is ended.
+    fn holding(copy: File) -> Child {
+        Command::new("sleep")
+            .arg("30")
+            .stdin(Stdio::from(copy))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the child starts")
+    }
+
+    let scratch = Scratch::new("lock-copy");
+    let path = scratch.0.join("lock");
+    let open = || {
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .expect("the lock file opens")
+    };
+
+    // The control: closed without an unlock, the lock outlives the handle for as long as the child holds its copy.
+    let file = open();
+    file.try_lock().expect("the lock is free");
+    let mut child = holding(file.try_clone().expect("a copy of the descriptor"));
+    drop(file);
+    let held = open().try_lock();
+    child.kill().expect("the child ends");
+    child.wait().expect("the child is reaped");
+    assert!(
+        matches!(held, Err(TryLockError::WouldBlock)),
+        "a plain close leaves the lock with the child's copy, or this test proves nothing: {held:?}"
+    );
+
+    // The guard of a session's lock: let go by name.
+    let file = open();
+    file.try_lock().expect("the lock is free again");
+    let mut child = holding(file.try_clone().expect("a copy of the descriptor"));
+    drop(super::SessionLock(file));
+    let taken = open().try_lock();
+    child.kill().expect("the child ends");
+    child.wait().expect("the child is reaped");
+    assert!(
+        taken.is_ok(),
+        "the lock is gone at the drop although the child still holds a copy of the descriptor: {taken:?}"
+    );
+}

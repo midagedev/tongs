@@ -111,6 +111,11 @@ pub(crate) fn cx_over(roots: &[&Path]) -> ToolCx {
     ToolCx::new(work, Arc::new(LocalExecutor::new(TEST_GRACE))).with_shell(shell_config(&[]))
 }
 
+/// A context over `work` as it is granted, with the default limits and a local executor.
+pub(crate) fn cx_of(work: WorkFolder) -> ToolCx {
+    ToolCx::new(work, Arc::new(LocalExecutor::new(TEST_GRACE))).with_shell(shell_config(&[]))
+}
+
 /// A context over `roots` with `shell` as its shell configuration and a local executor.
 #[cfg(unix)]
 pub(crate) fn cx_with(roots: &[&Path], shell: ShellConfig) -> ToolCx {

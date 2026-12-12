@@ -27,10 +27,12 @@ use super::keys::{Listed, listed};
 use super::load::{self, Loaded};
 use super::path::{self, Named, Place};
 use super::resolve::{Flags, Origin, Pick, Resolved, resolve, show_key};
+use crate::adddir::AddDir;
 use crate::app::project::{Presence, Project};
 use crate::app::{Env, Here};
 use crate::args::{ConfigArgs, ConfigEdit, ProjectFile};
 use crate::chat;
+use crate::effort::EffortField;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::inert;
@@ -184,6 +186,27 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
 
 /// The lines of `tongs config` after those of `show`.
 const LINES_AFTER_SHOW: &[(&str, &str)] = &[
+    (
+        "shell_env",
+        "the names, comma-separated and never the values, of the variables of tongs's own environment the file's `shell_env` (and --shell-env) hands the shell and the MCP servers besides the default ones, for tongs chat and tongs run PROMPT; - when none",
+    ),
+    (
+        "effort",
+        "the reasoning effort the requests ask for: off, low, medium, high, xhigh or max, from --effort, the engine's `effort` or the file's `effort` (the file's only when the engine lists it in `effort_levels`); - when none is asked for, and then the request has no `reasoning_effort` field",
+    ),
+    ("effort_source", "where `effort` came from; - when none"),
+    (
+        "effort_field",
+        "how the engine's entry declares it takes an effort: reasoning_effort, thinking or template_kwargs; - when it declares none, and then --effort is refused by name",
+    ),
+    (
+        "effort_levels",
+        "the levels the engine's `effort_levels` lists, comma-separated; - when it lists none, and then a level is refused by name",
+    ),
+    (
+        "add_dirs",
+        "the folders `--add-dir` and the file's `add_dirs` grant the file tools beside the work folder, as written (`PATH` or `PATH:ro`), comma-separated; - when none",
+    ),
     ("allow_rules", "how many allow rules `permissions` lists"),
     ("deny_rules", "how many deny rules `permissions` lists"),
     (
@@ -748,6 +771,13 @@ fn report(
     for choice in ShowKey::ALL {
         pair_lines(&mut out, &rows, show_key(choice));
     }
+    let shell_env = resolved.shell_env.join(",");
+    optional(
+        &mut out,
+        "shell_env",
+        (!shell_env.is_empty()).then_some(shell_env.as_str()),
+    );
+    granted_lines(&mut out, &rows, resolved);
     rule_lines(&mut out, &resolved.rules);
     line(
         &mut out,
@@ -756,6 +786,35 @@ fn report(
     );
     mcp_lines(&mut out, resolved);
     out
+}
+
+/// The `effort` lines and the `add_dirs` line: what the requests ask for and the folders the file tools reach beside the
+/// work folder. `effort` and its source are the row `/config` lists, so `tongs config get effort` says the same.
+fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
+    pair_lines(out, rows, "effort");
+    optional(
+        out,
+        "effort_field",
+        resolved.effort_field.map(EffortField::word),
+    );
+    let levels = resolved
+        .effort_levels
+        .iter()
+        .map(|level| level.word())
+        .collect::<Vec<_>>()
+        .join(",");
+    optional(
+        out,
+        "effort_levels",
+        (!levels.is_empty()).then_some(levels.as_str()),
+    );
+    let dirs = resolved
+        .add_dirs
+        .iter()
+        .map(AddDir::text)
+        .collect::<Vec<_>>()
+        .join(",");
+    optional(out, "add_dirs", (!dirs.is_empty()).then_some(dirs.as_str()));
 }
 
 /// The three lines of each MCP server the file names: its command, how many arguments it has, and the names (never the

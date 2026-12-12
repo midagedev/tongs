@@ -50,7 +50,7 @@ mod stream;
 use std::sync::Arc;
 
 use crate::compaction::Kept;
-use crate::engine::{CallId, EngineId, ServerError, ToolName};
+use crate::engine::{CallId, EngineId, ModelName, ServerError, ToolName};
 use crate::entry::{Ended, ErrorName, HeadName, NoteKind};
 use crate::ids::EntryId;
 use crate::journal::RepairedCall;
@@ -145,6 +145,9 @@ pub enum Event {
         verdict: Verdict,
         /// What the request measured of the engine; absent for a turn that did not finish an answer.
         speed: Option<Speed>,
+        /// The model the response named, as sent: what the server says answered. `None` when it named none, and for a
+        /// `partial` entry, whose stream did not finish.
+        model: Option<ModelName>,
     },
     /// A call that could not be used was answered with a named error (design §6.4): a slip, `unknown_tool` or
     /// `bad_arguments`. Its [`Event::CallFinished`] follows.

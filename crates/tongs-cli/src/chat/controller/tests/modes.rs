@@ -781,6 +781,7 @@ mod yours {
 
     fn moved() -> Connected {
         Connected::Moved(Moved {
+            effort: crate::effort::Settled::default(),
             name: "zai".to_owned(),
             engine: EngineId {
                 backend: "llama-server".into(),

@@ -6,7 +6,7 @@ behaviour, and a few cells could not be verified from the pages read. This table
 `yes` in the commit that builds it.
 
 Size: S is a day or less, M a few days, L a project. A `-` in the "of seven" column is a feature the first survey did not
-list: its row was added when it was built (the system text, the notes, the last turn, the retries, the engine check and the connection states, and the choice of what is shown, 2026-12-12), and no count is
+list: its row was added when it was built (the system text, the notes, the last turn, the retries, the engine check and the connection states, the choice of what is shown, the shell's variables by name, folders beside the work folder, the reasoning effort, the served model and the size of `--json`, 2026-12-12), and no count is
 written for it.
 
 | feature | what it is | of seven | tongs | size |
@@ -82,5 +82,10 @@ written for it.
 | Share link | upload a session, get a URL | 1 | no | M |
 | Repo map | compact map of the repo in the prompt | 1 | no | L |
 | Auto-commit | commit after each edit | 1 | no | M |
+| Shell variables by name | hand the shell and the MCP servers named variables of the harness's own environment, and no others | - | yes (`--shell-env NAME`, repeatable, and the config key `shell_env`, beside the default seven; only the name is recorded, a name that is not set is skipped and said once, and the first note names the extra names) | - |
+| Folders beside the work folder | let the file tools and the sandbox reach more folders, some read-only | - | yes (`--add-dir PATH[:ro]` and the config key `add_dirs`; `read`, `list` and `grep` reach all, `write`, `edit` and `move` refuse a `:ro` folder by name, the sandbox is handed the writable ones, and the session's header records them so a saved session is granted the same) | - |
+| Reasoning effort | ask the model to reason less, more or not at all | - | yes (`--effort off|low|medium|high|xhigh|max` or the config keys, sent the way the engine's entry declares in `effort_field`: `reasoning_effort` for a level, `thinking` or `template_kwargs` for `off`; any other is refused by name before the first request; unset, the request is unchanged) | - |
+| Served model | say which model a server answered with when it is not the one asked for | - | yes (`model` on `turn_ended` and the journal's `assistant` entry, and one `model_served_differs` line a session) | - |
+| Event stream size | a smaller `--json` stream for a long run | - | yes (`--json-deltas off` writes one event a finished text or reasoning block; the other events and the `result` are unchanged) | - |
 
-71 rows: 35 yes, 11 partial, 0 in progress, 25 no.
+76 rows: 40 yes, 11 partial, 0 in progress, 25 no.

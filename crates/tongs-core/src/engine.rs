@@ -182,6 +182,8 @@ pub struct Completion {
     pub cache_refused: Option<String>,
     /// What the engine said of its own speed (`timings`): the tokens it read and wrote and how fast.
     pub told: Told,
+    /// The `model` of the response's chunks, as sent: what the server says answered, `None` when it says nothing.
+    pub model: Option<ModelName>,
 }
 
 /// Why an engine did not finish an answer (design §4.1, §6.3). A variant that began a stream carries what arrived of

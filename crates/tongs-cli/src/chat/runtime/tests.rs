@@ -507,3 +507,102 @@ async fn keep_appends_in_order_counts_the_prompts_over_the_bound_and_names_a_fai
         "a write that cannot be made is an error naming the file: {failed:?}"
     );
 }
+
+/// A session whose first request asked for `reasoning_effort` high (and whose first header holds `enable_thinking: false`
+/// when `header_off`), written by one harness and opened by a second that has locked nothing: what the chat's own opening
+/// is given, and what keeps it all alive.
+async fn opened_asking_high(
+    tag: &str,
+    header_off: bool,
+) -> (Box<dyn std::any::Any>, tongs_core::run::Session) {
+    use tongs_core::engine::CancellationToken;
+    use tongs_core::run::{SessionSpec, UserInput};
+    use tongs_core::store::Store as _;
+    use tongs_core::wire::{Reasoning, ReasoningEffort, RenderSettings};
+    use tongs_fake::{FakeServer, Profile, Reply};
+
+    use crate::chat::tests::journals::{Dir, harness, stored};
+
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([Reply::text("First.")])
+        .start()
+        .await
+        .unwrap();
+    let written = Dir::new(&format!("{tag}-written"));
+    let (author, author_store, _engine) = harness(&written.0, &fake, None).await;
+    let work = WorkFolder::new([written.0.join("work")]).unwrap();
+    let mut spec = SessionSpec::new().work(work.clone()).reasoning(Reasoning {
+        effort: Some(ReasoningEffort::High),
+        thinking: None,
+    });
+    if header_off {
+        spec = spec.settings(RenderSettings::from_json(r#"{"enable_thinking":false}"#).unwrap());
+    }
+    let made = author.new_session(spec).await.unwrap();
+    made.prompt(UserInput::typed("one"), CancellationToken::new())
+        .await
+        .unwrap();
+    let id = made.id();
+    let journal = author_store.read(&id).await.unwrap();
+    let (kept, reader, _store) = stored(&format!("{tag}-stored"), &fake, None, id, &journal).await;
+    let opened = reader.open_session_with(&id, work).await.unwrap();
+    (
+        Box::new((fake, written, author, made, kept, reader)),
+        opened,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_opened_in_a_chat_keeps_its_effort_where_the_engine_declares_it_and_says_so_where_it_does_not()
+ {
+    use tongs_core::wire::{Reasoning, ReasoningEffort};
+
+    use crate::effort::{EffortField, Settled, carry};
+
+    let (_alive, opened) = opened_asking_high("carry-effort", false).await;
+    let high = Reasoning {
+        effort: Some(ReasoningEffort::High),
+        thinking: None,
+    };
+    assert_eq!(
+        opened.reasoning().unwrap(),
+        high,
+        "a reopened session carries its last request's"
+    );
+    let declares = Settled::declaring(Some(EffortField::ReasoningEffort), &[ReasoningEffort::High]);
+    assert_eq!(
+        carry(&opened, declares).unwrap(),
+        None,
+        "an engine that declares it keeps it quietly"
+    );
+    assert_eq!(opened.reasoning().unwrap(), high);
+    let row = carry(&opened, Settled::declaring(None, &[]))
+        .unwrap()
+        .expect("a row says it is dropped");
+    assert!(row.starts_with("session_effort_not_taken: "), "{row}");
+    assert_eq!(
+        opened.reasoning().unwrap(),
+        Reasoning::default(),
+        "and none is asked of that engine"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_opened_in_a_chat_is_told_when_its_first_header_lacks_the_effort_the_engine_asks_for()
+ {
+    use crate::effort::{EffortField, Settled, carry};
+
+    let mut header_off = Settled::declaring(Some(EffortField::TemplateKwargs), &[]);
+    (header_off.asked, header_off.template_off) = (true, true);
+    let (_alive, with) = opened_asking_high("carry-header-with", true).await;
+    assert_eq!(
+        carry(&with, header_off).unwrap(),
+        None,
+        "this session's header holds it"
+    );
+    let (_alive, without) = opened_asking_high("carry-header-without", false).await;
+    let row = carry(&without, header_off)
+        .unwrap()
+        .expect("a row says the header lacks it");
+    assert!(row.starts_with("session_effort_in_header: "), "{row}");
+}

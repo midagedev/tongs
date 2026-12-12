@@ -111,6 +111,7 @@ impl Path {
             },
             speed: None,
             verdict: Verdict::NoFloor,
+            model: None,
         }));
     }
 
@@ -167,6 +168,7 @@ impl Path {
             },
             speed: None,
             verdict: Verdict::NoFloor,
+            model: None,
         }));
     }
 
