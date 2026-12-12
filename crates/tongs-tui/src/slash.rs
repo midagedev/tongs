@@ -157,6 +157,9 @@ table! {
     Memory: "memory", Shape::NoArgument,
         "the notes earlier sessions saved, and the files they are in",
         "the notes files read now: the chat answers with each file's path and lines, in the transcript";
+    Stats: "stats", Shape::NoArgument,
+        "last run and session speed: tokens a second, prompt processing, first token",
+        "the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript";
     Quit: "quit", Shape::NoArgument,
         "leave the chat (Ctrl-D)",
         "the chat ended, as Ctrl-D on an empty composer ends it";
@@ -214,6 +217,8 @@ pub(crate) enum Command {
     Mcp,
     /// `/memory`.
     Memory,
+    /// `/stats`.
+    Stats,
     /// `/quit`.
     Quit,
 }
@@ -232,6 +237,7 @@ impl Command {
             Name::Mode => Command::Mode(argument.map(|word| Word(word.to_owned()))),
             Name::Mcp => Command::Mcp,
             Name::Memory => Command::Memory,
+            Name::Stats => Command::Stats,
             Name::Quit => Command::Quit,
         }
     }

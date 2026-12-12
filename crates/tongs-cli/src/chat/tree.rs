@@ -23,11 +23,13 @@ use tongs_core::events::Event;
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Reused;
 use tongs_core::run::{Price, Session, SessionError};
+use tongs_core::speed::Ledger;
 use tongs_core::tree::{Node, Tree, TreeView};
 use tongs_core::units::{Millis, Tokens as CoreTokens};
 use tongs_tui::{Held, NodeId, Price as TreePrice, Tokens, TreeNode, TreeSnapshot, UiEvent};
 
 use super::restore::{Replay, replay_entries};
+use crate::speed::ledger_of;
 
 /// Where Enter on a node goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +121,8 @@ pub(crate) struct Refreshed {
     /// The images the next request on the active path carries, and how many of them no counted answer follows
     /// ([`path_images`]).
     pub(crate) images: PathImages,
+    /// The answered requests of the active path with what each measured, for `/stats`.
+    pub(crate) speeds: Ledger,
 }
 
 /// A refresh's result from the tree read and its prices, both of one snapshot (pure; the runtime works it out off the
@@ -138,6 +142,7 @@ pub(crate) fn refreshed(
         title: view.card().title.clone(),
         used: last_prompt(&view.tree().path()).map(|tokens| Tokens(tokens.get())),
         images: path_images(&view.tree().path()),
+        speeds: ledger_of(&view.tree().path()),
     }
 }
 

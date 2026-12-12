@@ -7,6 +7,7 @@
 
 use crate::event::{Mono, RetryWhy, WaitKind};
 use crate::meter::format_tokens;
+use crate::speed::{Figures, wait_words};
 use crate::style::{EMBER_HEAT, Palette, Role, Style, breath};
 use crate::text::Line;
 use crate::width::{display_width, suffix_within};
@@ -99,34 +100,74 @@ pub(crate) fn cooling(tick: u64, palette: Palette) -> Option<(&'static str, Styl
 /// The cells of rule that stay beside the words of a finished turn, for the row to still read as a rule.
 const DONE_RULE: u16 = 4;
 
-/// The shortest turn the rule says the time of, in milliseconds: under it the elapsed text is `0s`, which a person reads
-/// as a timer that never ran.
+/// The shortest turn the rule says the time of whatever it measured, in milliseconds: under it the elapsed text is `0s`,
+/// which a person reads as a timer that never ran. A quicker turn is said only for the speed it measured (see
+/// [`Said::of`]), in tenths of a second or milliseconds.
 const SAID_MS: u64 = 1_000;
 
-/// How long a turn took, as the status rule says it. Only a turn of a second or more has one: a quicker turn says
-/// nothing, so no `done in 0s` can be made.
+/// The narrowest row that says any speed beside `done in`: under it the speed parts are left out and the words stay.
+// PIN(2026-12-12): design value: 60 columns; below it a row has no room for a rate beside the time, so the time alone
+// is said.
+const SPEED_MIN_COLS: u16 = 60;
+
+/// How long a turn took, as the status rule says it, and the speed it measured. A turn of a second or more has one; a
+/// quicker turn has one only when it measured a rate that is no sample, so no `done in 0s` can be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Said(u64);
+pub(crate) struct Said {
+    took: u64,
+    speed: Figures,
+}
 
 impl Said {
     /// The shortest time that is said: it sizes the room a quicker turn's cooling ember keeps, which has no words.
-    pub(crate) const FASTEST: Said = Said(SAID_MS);
+    pub(crate) const FASTEST: Said = Said {
+        took: SAID_MS,
+        speed: Figures::NONE,
+    };
 
-    /// The time of a turn that took `took_ms`, when the rule says it.
-    pub(crate) const fn of(took_ms: u64) -> Option<Said> {
-        if took_ms >= SAID_MS {
-            Some(Said(took_ms))
+    /// The time of a turn that took `took_ms` and measured `speed`, when the rule says it: a turn of a second or more
+    /// always, a quicker one when `speed` holds a rate that is no sample (the speed is what it speaks for: a turn with
+    /// only samples, or with no rate, stays silent).
+    pub(crate) const fn of(took_ms: u64, speed: Figures) -> Option<Said> {
+        if took_ms >= SAID_MS || speed.has_rate() {
+            Some(Said {
+                took: took_ms,
+                speed,
+            })
         } else {
             None
         }
     }
 }
 
-/// The left end of the status rule after a turn that ended well, in the longest form the row holds: `done in 14s`, then
-/// `14s`, then nothing.
+/// The left end of the status rule after a turn that ended well, in the longest form the row holds: `done in 14s ·
+/// 142 tok/s · pp 2.1k tok/s · first token 0.4s`, the speed parts leaving from the right as the row narrows and all of
+/// them under [`SPEED_MIN_COLS`], then `done in 14s`, then `14s`, then nothing.
 pub(crate) fn done_line(took: Said, width: u16, palette: Palette) -> Option<Line> {
-    let time = elapsed(took.0);
-    [format!("done in {time}"), time]
+    // Under a second the time is in tenths of a second or milliseconds, as the waits are: `0.4s`, never `0s`.
+    let time = if took.took >= SAID_MS {
+        elapsed(took.took)
+    } else {
+        wait_words(took.took)
+    };
+    let parts = if width >= SPEED_MIN_COLS {
+        took.speed.parts()
+    } else {
+        Vec::new()
+    };
+    let mut forms: Vec<String> = (0..=parts.len())
+        .rev()
+        .map(|kept| {
+            let mut words = format!("done in {time}");
+            for part in parts.iter().take(kept) {
+                words.push_str(" · ");
+                words.push_str(part);
+            }
+            words
+        })
+        .collect();
+    forms.push(time);
+    forms
         .into_iter()
         .find(|words| display_width(words) + 1 + DONE_RULE <= width)
         .map(|words| Line::styled(&words, palette.style(Role::Dim)))
@@ -745,7 +786,8 @@ mod tests {
     #[test]
     fn the_done_line_gives_way_in_whole_forms_and_always_fits() {
         let said = |ms, width| {
-            done_line(Said::of(ms).expect("said"), width, palette()).map(|line| line.plain())
+            done_line(Said::of(ms, Figures::NONE).expect("said"), width, palette())
+                .map(|line| line.plain())
         };
         assert_eq!(said(14_000, 72).as_deref(), Some("done in 14s"), "wide");
         assert_eq!(
@@ -767,7 +809,11 @@ mod tests {
         assert_eq!(said(14_000, 7), None, "narrower still: nothing");
         assert_eq!(said(14_000, 0), None, "none at all");
         for width in 0..=100u16 {
-            if let Some(line) = done_line(Said::of(14_000).expect("said"), width, palette()) {
+            if let Some(line) = done_line(
+                Said::of(14_000, Figures::NONE).expect("said"),
+                width,
+                palette(),
+            ) {
                 assert!(
                     line.width() < width,
                     "width {width}: a rule cell stays beside the words: {:?}",
@@ -776,7 +822,12 @@ mod tests {
             }
         }
         assert_eq!(
-            done_line(Said::of(14_000).expect("said"), 72, palette()).map(|line| line
+            done_line(
+                Said::of(14_000, Figures::NONE).expect("said"),
+                72,
+                palette()
+            )
+            .map(|line| line
                 .spans()
                 .iter()
                 .map(crate::text::Span::style)
@@ -788,6 +839,8 @@ mod tests {
 
     #[test]
     fn only_a_turn_of_a_second_or_more_has_a_time_to_say() {
+        // 2026-12-12: of a turn that measured no rate (`Figures::NONE`); a quicker turn that measured one is said too,
+        // which `a_turn_under_a_second_says_its_line_when_it_measured_a_rate_that_is_no_sample` holds.
         for (took_ms, said) in [
             (0, false),
             (999, false),
@@ -796,7 +849,7 @@ mod tests {
             (u64::MAX, true),
         ] {
             assert_eq!(
-                Said::of(took_ms).is_some(),
+                Said::of(took_ms, Figures::NONE).is_some(),
                 said,
                 "{took_ms} ms: `done in 0s` is never made, `done in 1s` is"
             );

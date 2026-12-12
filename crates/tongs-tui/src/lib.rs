@@ -113,6 +113,7 @@ mod sessions;
 mod settle;
 mod shell;
 mod slash;
+mod speed;
 mod state;
 mod status;
 mod stream;
@@ -129,9 +130,10 @@ pub use buffer::{Buffer, Cell};
 pub use composer::{HISTORY_LIMIT, KeyUse, is_interrupt_key, key_use, opens_editor};
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setup, teardown};
 pub use event::{
-    Ask, Cut, Edited, Engine, FileListing, Held, KeptTurn, LeftOut, McpCard, McpListing, McpState,
-    Mono, MoveKind, NodeId, Price, RetryWhy, SessionCard, SessionId, ShellEnd, SkippedTool, Stop,
-    Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
+    Ask, Cut, DecodeRate, Edited, Engine, Figures, FileListing, Held, KeptTurn, LeftOut, McpCard,
+    McpListing, McpState, Mono, MoveKind, NodeId, Price, RateSource, RetryWhy, SessionCard,
+    SessionId, ShellEnd, SkippedTool, StatsCard, StatsRequest, StatsSession, Stop, Tokens,
+    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};
@@ -141,6 +143,7 @@ pub use plain::tool_row;
 pub use present::{Frame, Presenter};
 pub use settle::SETTLE_MS;
 pub use slash::words as slash_words;
+pub use speed::{rate_words, wait_words};
 pub use state::{Config, State, Ticked, commit, reduce, reduce_at};
 pub use status::Motion;
 pub use status::retry_words;

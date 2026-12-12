@@ -129,7 +129,7 @@
 //! [`CountsMode`] says which counts reach the client: `usage` (`prompt_tokens`, `completion_tokens`,
 //! `prompt_tokens_details.cached_tokens`; in a stream only when the request set `stream_options.include_usage`),
 //! `timings` (`prompt_n`, `cache_n`, `predicted_n`, and the keys the profile's dialect adds: the prompt is
-//! `prompt_n + cache_n`; in the last chunk of a stream), both, or neither. `completion_tokens` is the cost of the answer's unit, so the next prompt is the last one plus the
+//! `prompt_n + cache_n`; in the last chunk of a stream), both, or neither. The milliseconds and rates in `timings` are zero (the fake does no work) unless a test scripts them with [`Spoken`]. `completion_tokens` is the cost of the answer's unit, so the next prompt is the last one plus the
 //! answer plus what is new. The record ([`RecordedRequest`]) holds what the fake counted, reported or not.
 //!
 //! # The record
@@ -196,7 +196,9 @@ mod units;
 mod wire;
 
 pub use answer::{Answer, Finish, ToolCallReply};
-pub use config::{CountsMode, Echo, ImageInput, ModelsRoute, PastReasoning, Profile, PropsRoute};
+pub use config::{
+    CountsMode, Echo, ImageInput, ModelsRoute, PastReasoning, Profile, PropsRoute, Spoken,
+};
 pub use dead_port::DeadPort;
 pub use error::FakeError;
 pub use hyper::StatusCode;

@@ -61,6 +61,30 @@ impl CountsMode {
     }
 }
 
+/// What the fake's `timings` say of time it did not spend. The fake does no work, so by default its figures are zero and
+/// a client reads the counts and never them; a test of a client that shows speed scripts the figures here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Spoken {
+    /// Zero milliseconds and zero rates, as a server that did no work writes them.
+    #[default]
+    Nothing,
+    /// `prompt_ms` and `predicted_ms` as given, and the rates they make (`*_per_second`, `*_per_token_ms`): what
+    /// `llama-server` and bloomery send. A dialect with only the three counts has no such keys and writes none.
+    Rates {
+        /// The time to read the prompt it did read again, in milliseconds.
+        prompt_ms: u32,
+        /// The time to write the answer, in milliseconds.
+        predicted_ms: u32,
+    },
+    /// The same times and no rate keys: a server a client has to divide for.
+    Times {
+        /// The time to read the prompt it did read again, in milliseconds.
+        prompt_ms: u32,
+        /// The time to write the answer, in milliseconds.
+        predicted_ms: u32,
+    },
+}
+
 /// Whether the server reads the images a request carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ImageInput {
@@ -143,6 +167,8 @@ pub(crate) struct Config {
     /// The context window `GET /props` declares in `default_generation_settings.n_ctx`; none by default, as the fake has
     /// no window of its own to declare.
     pub(crate) props_window: Option<u64>,
+    /// The time its `timings` claim.
+    pub(crate) spoken: Spoken,
 }
 
 /// The model id `GET /v1/models` lists, and the name an answer carries when its request names none.
@@ -191,6 +217,7 @@ impl Config {
             images: ImageInput::Read,
             props: PropsRoute::Absent,
             props_window: None,
+            spoken: Spoken::Nothing,
         }
     }
 }

@@ -97,6 +97,7 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::memory::MemoryError;
 use tongs_core::outcome::Reused;
 use tongs_core::run::{CommandError, RunEnd, RunError, SessionError, Stop as CoreStop};
+use tongs_core::speed::Ledger;
 use tongs_core::store::{Recalled, StoreError};
 use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, WorkFiles};
 use tongs_core::units::Tokens as CoreTokens;
@@ -133,6 +134,7 @@ use crate::config::History;
 use crate::exit::Exit;
 use crate::mcp::{Off, Servers, SessionTools};
 use crate::sessions::Admitted;
+use crate::speed;
 
 /// The shortest time between two frames: about 60 a second (design §11.4).
 // PIN(2026-12-09): design value, design §11.4 ("capped near 60 a second"); the same cap as tongs-tui's demo runtime.
@@ -442,6 +444,9 @@ struct Here {
     /// meter's `+N images` and the policy's second input. Read from the path at each refresh; a call of the run on screen
     /// that returned images adds to it, and an answer that reported a count holds them.
     images: PathImages,
+    /// The answered requests of the path on screen with what each measured: `/stats` reads it. Read from the path at each
+    /// refresh, which follows every run, so a reopened session and a switched branch show their own.
+    speeds: Ledger,
 }
 
 /// Whether a tree was read in the session on screen: before one is, the overlay has nothing to show.
@@ -469,6 +474,7 @@ impl Here {
             tools: SessionTools::Made,
             prompt: None,
             images: PathImages::default(),
+            speeds: Ledger::new(),
         }
     }
 }
@@ -1880,6 +1886,7 @@ impl Controller {
             });
         }
         self.here.images = refreshed.images;
+        self.here.speeds = refreshed.speeds;
         self.measured(refreshed.used.map(|used| CoreTokens::new(used.0)));
         self.here.shown = refreshed.shown;
         self.here.tip = refreshed.tip;
@@ -2499,6 +2506,9 @@ impl Controller {
                 Effect::ListMemory => self.actions.push(Action::Memory),
                 Effect::ListMcp => self.show(UiEvent::McpListed {
                     listing: self.servers.listing(&self.here.tools),
+                }),
+                Effect::ListStats => self.show(UiEvent::StatsListed {
+                    card: speed::card(&self.here.speeds),
                 }),
                 Effect::OpenTree => self.tree_asked(),
                 Effect::NewSession => self.ask_for(Want::New),

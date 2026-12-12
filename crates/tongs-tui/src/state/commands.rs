@@ -170,6 +170,8 @@ impl State {
             // The notes files are the host's to read, off the loop's thread: the command asks, and the answer is drawn when
             // it comes.
             Command::Memory => Answered::Used(vec![Effect::ListMemory]),
+            // The speed of the requests is the host's to read, from what it kept and the journal: the command asks.
+            Command::Stats => Answered::Used(vec![Effect::ListStats]),
             Command::Sessions => match self.sessions_ask() {
                 Some(effect) => Answered::Used(vec![effect]),
                 None => self.refuse(&busy_refusal(Name::Sessions)),

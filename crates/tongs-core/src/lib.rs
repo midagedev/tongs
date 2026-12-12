@@ -62,6 +62,7 @@ pub mod outcome;
 pub mod projection;
 pub mod run;
 pub mod sight;
+pub mod speed;
 pub mod store;
 pub mod tools;
 pub mod tree;

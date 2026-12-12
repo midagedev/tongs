@@ -13,6 +13,7 @@ use tongs_core::entry::{
 use tongs_core::ids::{EntryId, Ids, SeqIds};
 use tongs_core::image::{BlobHash, CheckedImage, ImageMedia, ImageRef, ToolImage};
 use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::speed::Speed;
 use tongs_core::tree::{Tree, TreeView};
 use tongs_core::units::{Bytes, Tokens, UnixMillis};
 use tongs_core::wire::{RequestFields, WireProfile};
@@ -60,6 +61,24 @@ impl Path {
         self.answer_counting(reported, None);
     }
 
+    /// An answer that carries the `speed` its request measured, or none (an entry written before speed was kept).
+    pub(super) fn answer_speed(&mut self, speed: Option<Speed>) {
+        self.answer_counting(true, Some(Tokens::new(10)));
+        if let Some(entry) = self.entries.pop()
+            && let Some(mut entry) = Arc::into_inner(entry)
+        {
+            if let EntryBody::Assistant(answer) = &mut entry.body {
+                answer.speed = speed;
+            }
+            self.entries.push(Arc::new(entry));
+        }
+    }
+
+    /// The entries so far, in order.
+    pub(super) fn entries(&self) -> &[Arc<Entry>] {
+        &self.entries
+    }
+
     /// [`Path::answer`] that also reports `completion` tokens.
     fn answer_counting(&mut self, reported: bool, completion: Option<Tokens>) {
         self.push(EntryBody::Assistant(AssistantEntry {
@@ -90,6 +109,7 @@ impl Path {
                 },
                 completion,
             },
+            speed: None,
             verdict: Verdict::NoFloor,
         }));
     }
@@ -145,6 +165,7 @@ impl Path {
                 reused: Reused::NotReported,
                 completion: None,
             },
+            speed: None,
             verdict: Verdict::NoFloor,
         }));
     }

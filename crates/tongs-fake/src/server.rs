@@ -20,7 +20,7 @@ use crate::answer::Answer;
 use crate::api_error::ApiError;
 use crate::body::ScriptedBody;
 use crate::config::{
-    Config, CountsMode, DEFAULT_MODEL, Echo, ImageInput, ModelsRoute, Profile, PropsRoute,
+    Config, CountsMode, DEFAULT_MODEL, Echo, ImageInput, ModelsRoute, Profile, PropsRoute, Spoken,
 };
 use crate::delivery::{self, Ending};
 use crate::dialect::Dialect;
@@ -73,6 +73,12 @@ impl FakeBuilder {
     /// Reports `mode`'s counts instead of the profile's.
     pub fn counts(mut self, mode: CountsMode) -> Self {
         self.config.counts = mode;
+        self
+    }
+
+    /// Claims `spoken` times in `timings`, instead of the zeros of a server that did no work.
+    pub fn spoken(mut self, spoken: Spoken) -> Self {
+        self.config.spoken = spoken;
         self
     }
 
@@ -476,6 +482,7 @@ fn chat(
         completion: answer.completion_tokens(),
         counts: config.counts,
         dialect,
+        spoken: config.spoken,
     };
     match delivery::answer_response(&request, &meta, &answer, ending, tap) {
         Ok(response) => Served {

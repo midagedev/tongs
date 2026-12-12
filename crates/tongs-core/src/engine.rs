@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::BoxFuture;
 use crate::outcome::Usage;
 use crate::sight::Declared;
+use crate::speed::Told;
 use crate::units::{Millis, UnixMillis};
 use crate::wire::ChatRequest;
 
@@ -179,6 +180,8 @@ pub struct Completion {
     pub usage: Usage,
     /// bloomery's `timings.cache_refused`: the cause the engine named for not reusing a state, as sent.
     pub cache_refused: Option<String>,
+    /// What the engine said of its own speed (`timings`): the tokens it read and wrote and how fast.
+    pub told: Told,
 }
 
 /// Why an engine did not finish an answer (design §4.1, §6.3). A variant that began a stream carries what arrived of

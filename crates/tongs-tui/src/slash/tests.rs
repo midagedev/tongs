@@ -36,6 +36,7 @@ fn name_of(command: &Command) -> Name {
         Command::Mode(_) => Name::Mode,
         Command::Mcp => Name::Mcp,
         Command::Memory => Name::Memory,
+        Command::Stats => Name::Stats,
         Command::Quit => Name::Quit,
     }
 }
@@ -280,10 +281,18 @@ fn a_bare_slash_offers_every_command_and_letters_offer_those_they_start() {
         Some(Offer::Names(Name::ALL.to_vec())),
         "a slash alone lists what can follow it"
     );
+    // 2026-12-12: `/stats` was added to the table, so `/s` starts two names (`sessions` and `stats`); `/se` is the one
+    // that starts `/sessions` alone, as `/s` did before. FAIL-first: with `/stats` out of the table the earlier line comes
+    // back.
     assert_eq!(
         offer("/s"),
+        Some(Offer::Names(vec![Name::Sessions, Name::Stats])),
+        "two commands start with s"
+    );
+    assert_eq!(
+        offer("/se"),
         Some(Offer::Names(vec![Name::Sessions])),
-        "one command starts with s"
+        "one command starts with se"
     );
     assert_eq!(
         offer("/ne"),
@@ -365,10 +374,17 @@ fn a_near_name_is_offered_from_three_letters_and_never_from_one_or_two() {
 
 #[test]
 fn tab_writes_out_exactly_one_name_and_only_that() {
+    // 2026-12-12: `/stats` was added to the table, so `/s` starts two names and Tab has no one to choose; `/se` is the one
+    // that starts `/sessions` alone, as `/s` did before.
     assert_eq!(
-        completed("/s").as_deref(),
+        completed("/s"),
+        None,
+        "two names start with s: Tab chooses none"
+    );
+    assert_eq!(
+        completed("/se").as_deref(),
         Some("/sessions"),
-        "one name starts with s"
+        "one name starts with se"
     );
     // 2026-12-11: `/mcp` was added to the table, so `/m` starts two names and Tab has no one to choose; `/mo` is the
     // one that starts `/model` alone, as `/m` did before. 2026-12-11 (permission modes): `/mode` was added, so `/m` starts

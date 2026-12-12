@@ -5,7 +5,9 @@ use std::iter;
 
 use super::{Name, Offer, ShellWhy, Why, completed};
 use crate::cards::wrap_pieces;
-use crate::event::{Engine, McpCard, McpListing, McpState};
+use crate::event::{Engine, McpCard, McpListing, McpState, Tokens};
+use crate::meter::format_tokens;
+use crate::speed::{Figures, StatsCard, wait_words};
 use crate::style::{Palette, Role, Style};
 use crate::text::Line;
 use crate::width::{clean, display_width, wrap_words};
@@ -219,6 +221,104 @@ pub(crate) fn memory_rows(text: &str, width: u16, palette: Palette) -> Vec<Line>
             rows.push(indented);
         }
     }
+    rows
+}
+
+/// `/stats`'s answer: a row a model request of the last run, then the session's totals. A part the engine did not
+/// report, or the figure of which was not measured, is not on the row: no zero stands for it. Every row wraps.
+pub(crate) fn stats_rows(card: &StatsCard, width: u16, palette: Palette) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let faint = palette.style(Role::Faint);
+    let mut rows = Vec::new();
+    let mut put = |pieces: &[(String, Style)], extra: u16| {
+        let lead = INDENT + extra;
+        for row in wrap_pieces(pieces, width.saturating_sub(lead)) {
+            let mut line = Line::styled(&" ".repeat(usize::from(lead)), Style::DEFAULT);
+            line.append(&row);
+            rows.push(line);
+        }
+    };
+    let counts = |reused: Option<Tokens>,
+                  computed: Option<Tokens>,
+                  completion: Option<Tokens>,
+                  figures: Figures,
+                  wait: &str,
+                  wall_ms: u64| {
+        let mut parts: Vec<String> = Vec::new();
+        parts.extend(reused.map(|n| format!("reused {}", format_tokens(n))));
+        parts.extend(computed.map(|n| format!("computed {}", format_tokens(n))));
+        parts.extend(completion.map(|n| format!("wrote {}", format_tokens(n))));
+        parts.extend(figures.parts_with(wait));
+        parts.push(format!("wall {}", wait_words(wall_ms)));
+        let mut pieces: Vec<(String, Style)> = Vec::new();
+        for (at, part) in parts.into_iter().enumerate() {
+            if at > 0 {
+                pieces.push(("·".to_owned(), faint));
+            }
+            pieces.push((part, ash));
+        }
+        pieces
+    };
+    let plural = |n: usize| if n == 1 { "request" } else { "requests" };
+    if card.last_run.is_empty() {
+        put(
+            &[(
+                "no model request has been answered in this session yet".to_owned(),
+                ash,
+            )],
+            0,
+        );
+    } else {
+        put(
+            &[
+                ("last run".to_owned(), text),
+                (
+                    format!("{} {}", card.last_run.len(), plural(card.last_run.len())),
+                    ash,
+                ),
+            ],
+            0,
+        );
+        for (at, request) in card.last_run.iter().enumerate() {
+            let mut pieces = vec![((at + 1).to_string(), faint)];
+            pieces.extend(counts(
+                request.reused,
+                request.computed,
+                request.completion,
+                request.figures,
+                "first token",
+                request.wall_ms,
+            ));
+            put(&pieces, INDENT);
+        }
+    }
+    let session = &card.session;
+    put(
+        &[
+            ("session".to_owned(), text),
+            (
+                format!(
+                    "{} {}",
+                    session.requests,
+                    plural(usize::try_from(session.requests).unwrap_or(usize::MAX))
+                ),
+                ash,
+            ),
+        ],
+        0,
+    );
+    put(
+        &counts(
+            session.reused,
+            session.computed,
+            session.completion,
+            session.figures,
+            "first token median",
+            session.wall_ms,
+        ),
+        INDENT,
+    );
     rows
 }
 

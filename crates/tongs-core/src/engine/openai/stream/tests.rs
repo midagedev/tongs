@@ -742,3 +742,110 @@ mod the_drain {
         );
     }
 }
+
+/// What a real server sent for one step of `tests/shapes`, byte for byte.
+fn shape(set: &str, file: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/shapes")
+        .join(set)
+        .join(file);
+    std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
+}
+
+/// A finish chunk and a closing `timings` chunk holding `timings`, as the servers send them.
+fn with_timings(timings: &str) -> Vec<u8> {
+    stream(
+        &[
+            r#"{"choices":[{"delta":{"content":"hi"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+            &format!(r#"{{"choices":[],"timings":{timings}}}"#),
+        ],
+        true,
+    )
+}
+
+fn figures(tokens: u64, micros: Option<u64>, milli_per_second: Option<u64>) -> Figures {
+    Figures {
+        tokens: Some(Tokens::new(tokens)),
+        micros,
+        milli_per_second,
+    }
+}
+
+#[test]
+fn what_a_real_llama_server_and_a_real_bloomery_server_say_of_their_speed_is_read_whole() {
+    // Read from the files: llama-server `prompt_n` 18 at `prompt_per_second` 149.85139736428044 over `prompt_ms` 120.119,
+    // `predicted_n` 5 at 52.40884137153938 over 76.323 ms; bloomery 17 at 247.6957158956948 over 68.632596 ms, 5 at
+    // 73.19023529840916 over 68.315124 ms. A rate is kept in thousandths, rounded to the nearest, a time in microseconds.
+    let llama = run(&[&shape("llama", "11-chat-stream-extend.body")]);
+    assert_eq!(
+        completed(&llama).timed,
+        Timed {
+            prompt: figures(18, Some(120_119), Some(149_851)),
+            predicted: figures(5, Some(76_323), Some(52_409)),
+        },
+        "llama-server: the prompt tokens it computed (18 of 70, the other 52 cached) and the 5 it wrote"
+    );
+    let bloomery = run(&[&shape("bloomery", "11-chat-stream-extend.body")]);
+    assert_eq!(
+        completed(&bloomery).timed,
+        Timed {
+            prompt: figures(17, Some(68_633), Some(247_696)),
+            predicted: figures(5, Some(68_315), Some(73_190)),
+        },
+        "bloomery: 17 computed (53 cached), 5 written"
+    );
+}
+
+#[test]
+fn a_server_that_sends_times_and_no_rates_gives_times_alone_and_one_that_sends_neither_gives_only_counts()
+ {
+    let times = run(&[&with_timings(
+        r#"{"prompt_n":18,"prompt_ms":120.119,"predicted_n":5,"predicted_ms":76.323}"#,
+    )]);
+    assert_eq!(
+        completed(&times).timed,
+        Timed {
+            prompt: figures(18, Some(120_119), None),
+            predicted: figures(5, Some(76_323), None),
+        },
+        "times without rates: the rate is the adapter's to make"
+    );
+    let counts = run(&[&with_timings(
+        r#"{"prompt_n":3,"cache_n":97,"predicted_n":5}"#,
+    )]);
+    assert_eq!(
+        completed(&counts).timed,
+        Timed {
+            prompt: figures(3, None, None),
+            predicted: figures(5, None, None),
+        },
+        "counts and no timing"
+    );
+    let none = run(&[&stream(TEXT, true)]);
+    assert_eq!(
+        completed(&none).timed,
+        Timed::default(),
+        "a stream with no `timings` at all says nothing of speed"
+    );
+}
+
+#[test]
+fn a_timing_figure_that_is_not_a_number_is_no_figure_and_does_not_fault_the_answer() {
+    let odd = run(&[&with_timings(
+        r#"{"prompt_n":3,"prompt_ms":null,"prompt_per_second":"fast","predicted_n":5,"predicted_ms":-4.0,"predicted_per_second":[1]}"#,
+    )]);
+    assert_eq!(
+        completed(&odd).timed,
+        Timed {
+            prompt: figures(3, None, None),
+            predicted: figures(5, None, None),
+        },
+        "null, a string, a negative time and an array are each no measurement; the answer is whole"
+    );
+    assert_eq!(
+        completed(&odd).answer.text,
+        "hi",
+        "the answer arrived in spite of them"
+    );
+}

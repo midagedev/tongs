@@ -8,6 +8,7 @@ use tongs_core::entry::EntryBody;
 use tongs_core::events::{Event, RunStart, TurnEnd, Wait};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::{EventCapacity, Limits, SessionSpec, Stop, UserInput};
+use tongs_core::speed::Speed;
 use tongs_core::units::{Millis, Tokens};
 
 use super::support::{Step, drain, engine_id, rig};
@@ -64,7 +65,13 @@ async fn one_run_reads_as_its_grammar() {
                 },
                 usage,
                 reread: Some(Tokens::new(30)),
-                verdict: Verdict::NoFloor
+                verdict: Verdict::NoFloor,
+                speed: Some(Speed {
+                    first_token: Some(Millis::new(0)),
+                    decode: None,
+                    prompt: None,
+                    wall: Millis::new(0)
+                })
             },
             Event::RunEnded {
                 stop: Stop::EndTurn,

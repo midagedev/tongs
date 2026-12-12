@@ -173,9 +173,95 @@ pub(crate) struct Timings {
     /// The tokens the model wrote.
     #[serde(default)]
     pub(crate) predicted_n: Option<u64>,
+    /// The milliseconds the server spent reading the prompt it computed.
+    #[serde(default)]
+    pub(crate) prompt_ms: Reading,
+    /// The server's own prompt rate, tokens a second.
+    #[serde(default)]
+    pub(crate) prompt_per_second: Reading,
+    /// The milliseconds the server spent writing the tokens.
+    #[serde(default)]
+    pub(crate) predicted_ms: Reading,
+    /// The server's own decode rate, tokens a second.
+    #[serde(default)]
+    pub(crate) predicted_per_second: Reading,
     /// Why the server's cache was refused (bloomery); kept as sent.
     #[serde(default)]
     pub(crate) cache_refused: Option<Value>,
+}
+
+/// A timing figure as a server sent it: a number, or nothing. A `null`, a string or anything else is no measurement, so
+/// it reads as nothing and the answer it rode on is not faulted for a figure it did not need.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Reading(pub(crate) Option<f64>);
+
+impl<'de> Deserialize<'de> for Reading {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct NumberVisitor;
+
+        impl<'de> Visitor<'de> for NumberVisitor {
+            type Value = Reading;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a number")
+            }
+
+            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E> {
+                Ok(Reading(Some(value)))
+            }
+
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "a timing figure is a measurement, not an identifier: rounding past 2^53 changes nothing it says"
+            )]
+            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E> {
+                Ok(Reading(Some(value as f64)))
+            }
+
+            #[expect(clippy::cast_precision_loss, reason = "as in visit_u64")]
+            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E> {
+                Ok(Reading(Some(value as f64)))
+            }
+
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(Reading(None))
+            }
+
+            fn visit_none<E>(self) -> Result<Self::Value, E> {
+                Ok(Reading(None))
+            }
+
+            fn visit_some<D2: Deserializer<'de>>(
+                self,
+                deserializer: D2,
+            ) -> Result<Self::Value, D2::Error> {
+                deserializer.deserialize_any(self)
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(Reading(None))
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(Reading(None))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Reading(None))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(Reading(None))
+            }
+        }
+
+        deserializer.deserialize_any(NumberVisitor)
+    }
 }
 
 #[cfg(test)]

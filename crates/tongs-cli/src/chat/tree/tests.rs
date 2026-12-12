@@ -18,6 +18,7 @@ use tongs_tui::{Held, Msg, Price, Tokens, UiEvent};
 
 mod images;
 mod notes;
+mod speeds;
 
 use super::{
     Moved, Target, elsewhere, held_by_price, refreshed, reopened_held, resume_card, shown,

@@ -104,6 +104,12 @@ an empty string is one of those parts.
   window known the share of the window that is used: `1.4k/33k ctx (4%)`. When the share gets high, `/compact` summarizes
   the earlier turns, and with the window known the chat does it by itself (README, "What works today": "Compaction and
   the context meter").
+- A turn ends with its speed on the line at the left of the rule (a turn under a second only when it measured a rate
+  that is no sample, as `done in 0.4s · 224 tok/s · pp 3.7k tok/s`): `done in 17s · 142 tok/s · pp 2.1k
+  tok/s · first token 0.4s`. `tok/s` is how fast the model wrote, `pp` how fast the server read your prompt, and `first
+  token` how long you waited for the first piece. A tilde, `~142 tok/s`, says tongs timed the rate itself because the
+  server gave none; a part that could not be measured is not shown, nor a rate over only a few tokens (under 32 written or 100 read), which would say how short the turn was. `/stats` lists the same numbers for each request of
+  the last run and for the session (README, "What works today": "Speed").
 
 `Esc` stops a run. The text that had arrived stays, and your next message carries it. `Ctrl-D` on an empty composer ends
 the chat.

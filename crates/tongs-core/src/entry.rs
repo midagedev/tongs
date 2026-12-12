@@ -42,6 +42,7 @@ use crate::engine::{Answer, CallId, EngineId, ServerError, ToolName};
 use crate::ids::EntryId;
 use crate::image::ImageRef;
 use crate::outcome::{Usage, Verdict};
+use crate::speed::Speed;
 use crate::tools::ApprovalMode;
 use crate::units::{Millis, UnixMillis};
 use crate::wire::{RenderSettings, RequestFields, ToolSpecs, WireProfile};
@@ -490,6 +491,12 @@ pub struct AssistantEntry {
     pub request: Sent,
     /// The counts the response reported.
     pub usage: Usage,
+    /// What the request measured of the engine: its first-token wait, decode and prompt rates, each with its source. A
+    /// line written before this field has none and reads as before; a line without a measurement is written without the
+    /// field. A build older than the field refuses a line that holds it, by name (`unknown_field`), as the strict
+    /// reader of design §3 does for every field a later build adds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<Speed>,
     /// The floor beside what the engine reported (the verdict carries the floor).
     pub verdict: Verdict,
 }

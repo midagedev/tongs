@@ -38,6 +38,7 @@ fn failed(name: &str) -> Event {
 fn turn_ended(prompt: Option<(u64, u64)>, completion: Option<u64>, verdict: Verdict) -> Event {
     Event::TurnEnded {
         turn: 1,
+        speed: None,
         entry: EntryId::from_bytes([2; 16]),
         end: TurnEnd::Answered { finish: None },
         usage: Usage {

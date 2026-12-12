@@ -267,6 +267,9 @@ pub enum Effect {
     /// The person asked for the notes earlier sessions saved with `/memory`: the host reads both files and answers with
     /// [`UiEvent::MemoryListed`], which the UI draws.
     ListMemory,
+    /// The person asked for the speed figures with `/stats`: the host reads the requests of the last run and of the
+    /// session and answers with [`UiEvent::StatsListed`], which the UI draws.
+    ListStats,
     /// The person chose a session to resume.
     Resume {
         /// The session.

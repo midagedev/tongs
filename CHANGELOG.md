@@ -41,12 +41,22 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Chat
 
-- Slash commands from one table: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`
-  and `/quit`. A line that is not a command is never run; `//` sends a line that starts with one slash.
+- Slash commands from one table: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`,
+  `/stats` and `/quit`. A line that is not a command is never run; `//` sends a line that starts with one slash.
 - `!cmd` runs a shell line in the work folder with no approval and no model turn, in every permission mode; the model
   reads what it printed with your next message.
 - `/model NAME` moves the session to another engine of the config file between turns. The journal records the engine, and
   a reopened session goes on at the engine it last ran on.
+- Speed, shown. A turn ends with `done in 17s · 142 tok/s · pp 2.1k tok/s · first token 0.4s` (a turn under a second
+  says its line when it measured a rate that is no sample, `done in 0.4s · 224 tok/s`): the
+  rate the server reported where it did, else tokens over the time between the first and the last piece (at least
+  250 ms, marked `~`), the rate the server read the prompt at over the tokens it computed, and the wait for the first
+  token. A figure that was not measured is left out, and so is a rate over too few tokens (under 32 completion or 100
+  computed prompt tokens: a sample, kept and marked in `/stats` and `--json`; a run's rates are judged on their sums). `/stats` lists each request of the last run and the session's
+  totals. `tongs run` adds the same parts to its summary line, `--json` adds a `speed` object to the `result` and to each
+  `turn_ended` event, and the journal's `assistant` entry carries the request's own `speed` (an optional field: a
+  journal with a `speed` needs this tongs or a newer one, and a tongs that has no `speed` refuses such a line by its name,
+  `unknown_field`, as it refuses a line with a picture).
 - The status line shows the prompt the engine counted for the last request, and with the window known (`context` in the
   config file, else the server's `/props`) the share of it that is used. Gleed, a small flame in the start header, shows
   what the server still holds of a reopened session, and one sign at the left of the status line shows whose turn it is.

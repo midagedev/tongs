@@ -230,7 +230,8 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
 
 /// The status rule's left piece after a turn that ended well: its ember cooling in the first cell, then `done in 14s`.
 /// A row too narrow for any words has neither: the cell the ember cools in is the words' own. A turn under a second
-/// has no words: its ember cools in the room the shortest ones would have, and then the cell is the rule's.
+/// that measured no rate has no words: its ember cools in the room the shortest ones would have, and then the cell is
+/// the rule's.
 fn after_line(state: &State, after: After, width: u16) -> Option<Line> {
     let palette = state.palette;
     match after {

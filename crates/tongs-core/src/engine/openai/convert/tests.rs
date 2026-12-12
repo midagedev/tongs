@@ -6,6 +6,7 @@ use super::{answer, completion, error};
 use crate::engine::openai as wire;
 use crate::engine::{self, Delta, EngineError, RetryAfter, Sink as _};
 use crate::outcome::{Reused, Usage};
+use crate::speed::{Pace, Prefill, Rate, Told};
 use crate::units::{Millis, Tokens};
 
 /// An answer with every part filled: text, reasoning, two calls (one with arguments that are not canonical JSON) and a
@@ -213,6 +214,7 @@ fn counts_and_the_refusal_note_arrive_with_the_answer() {
         },
         completion: Some(wire::Tokens::new(12)),
         cache_refused: Some("cache_not_found".to_owned()),
+        timed: wire::Timed::default(),
     });
     assert_eq!(reported.answer, expected());
     assert_eq!(
@@ -232,6 +234,7 @@ fn counts_and_the_refusal_note_arrive_with_the_answer() {
         reused: wire::Reused::NotReported,
         completion: None,
         cache_refused: None,
+        timed: wire::Timed::default(),
     });
     assert_eq!(
         bare.usage,
@@ -286,4 +289,85 @@ fn every_delta_kind_reaches_the_sink_in_order_and_unchanged() {
     // The relay only borrows: the sink is still the caller's.
     lines.delta(Delta::Text("after"));
     assert_eq!(lines.0.len(), 5);
+}
+
+fn told_of(prompt: wire::Figures, predicted: wire::Figures) -> Told {
+    completion(wire::Completion {
+        answer: wire::Answer::default(),
+        reused: wire::Reused::NotReported,
+        completion: None,
+        cache_refused: None,
+        timed: wire::Timed { prompt, predicted },
+    })
+    .told
+}
+
+fn figures(tokens: u64, micros: Option<u64>, milli_per_second: Option<u64>) -> wire::Figures {
+    wire::Figures {
+        tokens: Some(wire::Tokens::new(tokens)),
+        micros,
+        milli_per_second,
+    }
+}
+
+fn pace(tokens: u64, milli: u64) -> Pace {
+    Pace {
+        tokens: Tokens::new(tokens),
+        rate: Rate::try_from(milli).expect("a rate"),
+    }
+}
+
+#[test]
+fn the_servers_own_rates_are_the_figures_and_times_alone_make_them_when_the_rates_are_missing() {
+    let own = told_of(
+        figures(18, Some(120_119), Some(149_851)),
+        figures(5, Some(76_323), Some(52_409)),
+    );
+    assert_eq!(
+        own,
+        Told {
+            prefill: Some(Prefill(pace(18, 149_851))),
+            decode: Some(pace(5, 52_409)),
+        },
+        "a server that sent its rates: those are the figures"
+    );
+    // 18 tokens in 0.120119 s is 149.851 a second; 5 in 0.076323 s is 65.511.
+    let derived = told_of(
+        figures(18, Some(120_119), None),
+        figures(5, Some(76_323), None),
+    );
+    assert_eq!(
+        derived,
+        Told {
+            prefill: Some(Prefill(pace(18, 149_851))),
+            decode: Some(pace(5, 65_511)),
+        },
+        "a server that sent times only: the tokens over the time"
+    );
+}
+
+#[test]
+fn a_phase_with_no_tokens_or_no_rate_and_no_time_has_no_figure_and_a_zero_is_not_a_measurement() {
+    assert_eq!(
+        told_of(figures(3, None, None), figures(5, None, None)),
+        Told::default(),
+        "counts and no timing: nothing to say"
+    );
+    assert_eq!(
+        told_of(figures(0, Some(0), Some(0)), figures(5, Some(0), Some(0))),
+        Told::default(),
+        "a server that did no work writes zeros: no tokens, or tokens over no time, is no rate"
+    );
+    assert_eq!(
+        told_of(
+            wire::Figures {
+                tokens: None,
+                micros: Some(5),
+                milli_per_second: Some(5)
+            },
+            wire::Figures::default()
+        ),
+        Told::default(),
+        "a rate with no token count is not a pace"
+    );
 }

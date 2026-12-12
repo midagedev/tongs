@@ -1,7 +1,7 @@
 //! The wire: chat completions streamed and not, reasoning, calls, the counts a server reports, the model list.
 
 use serde_json::{Value, json};
-use tongs_fake::{Answer, CountsMode, Finish, Profile, Reply, StatusCode, ToolCallReply};
+use tongs_fake::{Answer, CountsMode, Finish, Profile, Reply, Spoken, StatusCode, ToolCallReply};
 
 use crate::support::{
     Res, assistant, call, chat, cost, count, echoed, field, request, start, start_as, streaming,
@@ -761,4 +761,75 @@ async fn an_answer_a_limit_cut_finishes_with_length() -> Res<()> {
         "so does the finish chunk of a stream"
     );
     Ok(server.shutdown().await?)
+}
+
+/// A server's `timings` carry the times a test scripted, in the keys of the profile's dialect: `Rates` with the rates they
+/// make, `Times` alone, and nothing scripted as zeros. Derived: "hello there" costs 11 tokens (the test above), so 11
+/// tokens in 400 ms is 27.5 a second and 36.363… ms a token; the prompt is 8 tokens read in 120 ms.
+#[tokio::test]
+async fn scripted_times_reach_timings_in_the_keys_of_the_dialect() -> Res<()> {
+    for profile in [Profile::Slot, Profile::Bloomery] {
+        let sent = request(&[user("hi")]);
+        let rates = start_as(
+            profile,
+            |builder| {
+                builder.spoken(Spoken::Rates {
+                    prompt_ms: 120,
+                    predicted_ms: 400,
+                })
+            },
+            [Reply::text("hello there")],
+        )
+        .await?;
+        let body = chat(rates.addr(), &sent).await?.json()?;
+        assert_eq!(
+            (
+                field(&body, "/timings/prompt_ms")?,
+                field(&body, "/timings/predicted_ms")?,
+                field(&body, "/timings/predicted_per_second")?,
+            ),
+            (&json!(120.0), &json!(400.0), &json!(27.5)),
+            "{profile:?}: the scripted times and the rate they make"
+        );
+        rates.shutdown().await?;
+
+        let times = start_as(
+            profile,
+            |builder| {
+                builder.spoken(Spoken::Times {
+                    prompt_ms: 120,
+                    predicted_ms: 400,
+                })
+            },
+            [Reply::text("hello there")],
+        )
+        .await?;
+        let body = chat(times.addr(), &sent).await?.json()?;
+        let timings = body.get("timings").ok_or("no timings")?;
+        assert_eq!(
+            (
+                timings.get("prompt_ms"),
+                timings.get("predicted_ms"),
+                timings.get("prompt_per_second"),
+                timings.get("predicted_per_second"),
+                timings.get("predicted_per_token_ms"),
+            ),
+            (Some(&json!(120.0)), Some(&json!(400.0)), None, None, None),
+            "{profile:?}: times with no rate keys"
+        );
+        times.shutdown().await?;
+
+        let zeros = start_as(profile, |builder| builder, [Reply::text("hello there")]).await?;
+        let body = chat(zeros.addr(), &sent).await?.json()?;
+        assert_eq!(
+            (
+                field(&body, "/timings/prompt_ms")?,
+                field(&body, "/timings/predicted_per_second")?,
+            ),
+            (&json!(0.0), &json!(0.0)),
+            "{profile:?}: nothing scripted is the zeros of a server that did no work"
+        );
+        zeros.shutdown().await?;
+    }
+    Ok(())
 }

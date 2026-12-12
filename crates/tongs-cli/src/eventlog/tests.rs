@@ -72,6 +72,7 @@ fn switched(price: Price) -> Event {
 fn turn_ended() -> Event {
     Event::TurnEnded {
         turn: 1,
+        speed: None,
         entry: EntryId::from_bytes([1; 16]),
         end: TurnEnd::Answered {
             finish: Some("stop".to_owned()),
@@ -291,10 +292,12 @@ fn the_documented_fields_are_the_fields_a_line_has() {
         ("thought_delta", &["event", "text"]),
         ("call_start", &["event", "id", "index", "name"]),
         ("call_args", &["event", "index", "piece"]),
+        // 2026-12-12: `speed` joined the line (the request's own figures, null when none was measured), documented in the
+        // same change as its row in `EVENTS`; the keys that were there are all still pinned.
         (
             "turn_ended",
             &[
-                "end", "entry", "event", "reread", "turn", "usage", "verdict",
+                "end", "entry", "event", "reread", "speed", "turn", "usage", "verdict",
             ],
         ),
         ("slip", &["call", "error", "event", "tool"]),
@@ -771,6 +774,7 @@ fn every_outcome_of_a_call_has_its_own_kind_and_unreported_times_are_null() {
 fn a_turn_that_ended_short_says_how_in_the_same_word_the_outcome_line_uses() {
     let ended = Event::TurnEnded {
         turn: 2,
+        speed: None,
         entry: EntryId::from_bytes([2; 16]),
         end: TurnEnd::Partial {
             ended: Ended::Cancelled,

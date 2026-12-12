@@ -36,6 +36,7 @@ use crate::cards::MoveRead;
 use crate::event::{Mono, NodeId, Price, Stop, Tokens, WaitKind};
 use crate::msg::{Effect, Key, KeyCode};
 use crate::sessions::SessionsModel;
+use crate::speed::Figures;
 use crate::status::{COOL_TICKS, Motion, Pulse, Said, TICK_MS};
 use crate::stream::Stream;
 use crate::style::Palette;
@@ -72,7 +73,7 @@ pub(crate) enum After {
     /// Nothing: no turn has ended well in this session since a turn, an edit or another session ended what it left.
     Nothing,
     /// A turn ended well at `since`; its ember cools in the rule's first cell for [`COOL_TICKS`] ticks, then the rule
-    /// says `done in <said>`, or nothing for a turn under a second.
+    /// says `done in <said>`, or nothing for a turn under a second that measured no rate (see [`Said::of`]).
     Cooling {
         /// How long the turn took, from its start to its end on the clock, when the rule says it.
         said: Option<Said>,
@@ -80,7 +81,7 @@ pub(crate) enum After {
         since: Mono,
     },
     /// The same turn once the ember has cooled, or at once with reduced motion: the rule says how long it took. A turn
-    /// under a second is [`After::Nothing`] by then.
+    /// under a second that measured no rate is [`After::Nothing`] by then.
     Done {
         /// How long the turn took.
         took: Said,
@@ -90,15 +91,15 @@ pub(crate) enum After {
 impl After {
     /// A turn that took `took_ms` ended well at `now`: it cools first under full motion; reduced motion shows the end
     /// state at once.
-    fn ended(took_ms: u64, now: Mono, motion: Motion) -> After {
-        let said = Said::of(took_ms);
+    fn ended(took_ms: u64, speed: Figures, now: Mono, motion: Motion) -> After {
+        let said = Said::of(took_ms, speed);
         match motion {
             Motion::Full => After::Cooling { said, since: now },
             Motion::Reduced => After::settled(said),
         }
     }
 
-    /// The rule once the ember has cooled: the words, or nothing for a turn under a second.
+    /// The rule once the ember has cooled: the words, or nothing for a turn under a second that measured no rate.
     const fn settled(said: Option<Said>) -> After {
         match said {
             Some(took) => After::Done { took },
@@ -116,7 +117,7 @@ impl After {
         }
     }
 
-    /// The ember has cooled all the way: the words, or nothing for a turn under a second.
+    /// The ember has cooled all the way: the words, or nothing for a turn under a second that measured no rate.
     const fn cooled_through(self) -> After {
         match self {
             After::Cooling { said, .. } => After::settled(said),
@@ -335,6 +336,9 @@ pub(crate) struct Run {
     pub(crate) usage: Option<Reuse>,
     /// Requests it has reported usage for.
     pub(crate) requests: u32,
+    /// The speed its requests measured, in total, which the host sends once before the run ends; the status rule says it
+    /// beside `done in`.
+    pub(crate) speed: Figures,
     /// What its first request re-read after a move, for the row under its meter; its end (its meter, or a refusal
     /// row) always takes it.
     pub(crate) read: Option<MoveRead>,
@@ -402,6 +406,7 @@ impl Run {
             queued: Vec::new(),
             usage: None,
             requests: 0,
+            speed: Figures::NONE,
             read: None,
             answer: String::new(),
             source,
@@ -923,6 +928,7 @@ pub(crate) struct Finished {
     pub(crate) queued: Vec<Queued>,
     pub(crate) usage: Option<Reuse>,
     pub(crate) requests: u32,
+    pub(crate) speed: Figures,
     pub(crate) read: Option<MoveRead>,
     pub(crate) answer: String,
     pub(crate) source: Source,
@@ -1225,6 +1231,7 @@ impl Mode {
                     queued,
                     usage,
                     requests,
+                    speed,
                     read,
                     answer,
                     source,
@@ -1253,6 +1260,7 @@ impl Mode {
                     queued,
                     usage,
                     requests,
+                    speed,
                     read,
                     answer,
                     source,
@@ -1265,14 +1273,14 @@ impl Mode {
     /// A turn that took `took` ms ended well at `now`: the status rule says so, and under full motion the ember cools
     /// into it first. Only an idle composer that is not editing says it: a turn that began since, or an edit, has the
     /// rule's words.
-    pub(crate) fn done(self, took: u64, now: Mono, motion: Motion) -> Mode {
+    pub(crate) fn done(self, took: u64, speed: Figures, now: Mono, motion: Motion) -> Mode {
         match self {
             Mode::Idle {
                 compose: Compose::Message { after: _ },
                 overlay,
             } => Mode::Idle {
                 compose: Compose::Message {
-                    after: After::ended(took, now, motion),
+                    after: After::ended(took, speed, now, motion),
                 },
                 overlay,
             },
@@ -1830,7 +1838,7 @@ mod tests {
     /// The `After` of a turn that took `took_ms` and was said.
     fn done(took_ms: u64) -> After {
         After::Done {
-            took: Said::of(took_ms).expect("a turn of a second or more is said"),
+            took: Said::of(took_ms, Figures::NONE).expect("a turn of a second or more is said"),
         }
     }
 
@@ -1851,13 +1859,13 @@ mod tests {
 
     #[test]
     fn a_turn_that_ended_well_cools_for_its_ticks_and_is_then_done_for_good() {
-        let ended = || Mode::default().done(14_000, Mono(14_000), Motion::Full);
+        let ended = || Mode::default().done(14_000, Figures::NONE, Mono(14_000), Motion::Full);
         let mut mode = ended();
         let cooled = |mode: &Mode, ms| after_of(mode).and_then(|a| a.cooled(Mono(ms)));
         assert_eq!(
             after_of(&mode),
             Some(After::Cooling {
-                said: Said::of(14_000),
+                said: Said::of(14_000, Figures::NONE),
                 since: Mono(14_000)
             }),
             "under full motion the ember cools first"
@@ -1897,7 +1905,8 @@ mod tests {
         // 999 ms is under the second: the ember cools as for any turn, and the end of it is no words. 1000 ms is the
         // second: the words.
         for (took_ms, settled) in [(999, After::Nothing), (1_000, done(1_000))] {
-            let mut mode = Mode::default().done(took_ms, Mono(took_ms), Motion::Full);
+            let mut mode =
+                Mode::default().done(took_ms, Figures::NONE, Mono(took_ms), Motion::Full);
             assert!(
                 mode.cooling(),
                 "{took_ms} ms: the ember cools whatever it took"
@@ -1908,7 +1917,8 @@ mod tests {
                 (Some(settled), false),
                 "{took_ms} ms: after the cooling"
             );
-            let reduced = Mode::default().done(took_ms, Mono(took_ms), Motion::Reduced);
+            let reduced =
+                Mode::default().done(took_ms, Figures::NONE, Mono(took_ms), Motion::Reduced);
             assert_eq!(
                 (after_of(&reduced), reduced.cooling()),
                 (Some(settled), false),
@@ -1919,20 +1929,20 @@ mod tests {
 
     #[test]
     fn reduced_motion_is_done_at_once_and_owes_no_clock() {
-        let mode = Mode::default().done(3_000, Mono(3_000), Motion::Reduced);
+        let mode = Mode::default().done(3_000, Figures::NONE, Mono(3_000), Motion::Reduced);
         assert_eq!(after_of(&mode), Some(done(3_000)));
         assert!(!mode.cooling(), "nothing moves");
     }
 
     #[test]
     fn only_an_idle_composer_that_is_not_editing_says_how_long_a_turn_took() {
-        let edit = Mode::branch(editing()).done(1_000, Mono(1_000), Motion::Full);
+        let edit = Mode::branch(editing()).done(1_000, Figures::NONE, Mono(1_000), Motion::Full);
         assert_eq!(
             (compose(&edit), after_of(&edit)),
             (Some(Compose::Branch(editing())), None),
             "an edit has the rule's words, and no turn's time beside it"
         );
-        let run = running().done(1_000, Mono(1_000), Motion::Full);
+        let run = running().done(1_000, Figures::NONE, Mono(1_000), Motion::Full);
         assert!(
             matches!(run, Mode::Running(_)),
             "a turn that began has them too: {run:?}"
@@ -1941,7 +1951,7 @@ mod tests {
 
     #[test]
     fn what_ends_what_the_rule_said_of_the_last_turn() {
-        let said = || Mode::default().done(5_000, Mono(5_000), Motion::Reduced);
+        let said = || Mode::default().done(5_000, Figures::NONE, Mono(5_000), Motion::Reduced);
         for (what, mode) in [
             ("a new turn", said().begin(Mono(6_000))),
             ("an edit's end", said().without_edit()),

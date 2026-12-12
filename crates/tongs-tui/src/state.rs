@@ -30,7 +30,7 @@ use crate::composer::{
 };
 use crate::esc::Keys;
 use crate::event::{
-    Edited, Engine, Held, KeptTurn, Mono, NodeId, ShellEnd, Stop, Tokens, ToolOutcome,
+    Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, ShellEnd, Stop, Tokens, ToolOutcome,
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::mention::{Arrival, Files, Mention};
@@ -41,7 +41,8 @@ use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
 use crate::slash;
-use crate::slash::rows::{engine_rows, mcp_rows, memory_rows};
+use crate::slash::rows::{engine_rows, mcp_rows, memory_rows, stats_rows};
+use crate::speed::{Figures, StatsCard};
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
 use crate::style::{Depth, Palette, Theme};
@@ -815,6 +816,7 @@ impl State {
                     since: _,
                     usage: _,
                     requests: _,
+                    speed: _,
                     source: _,
                 } = *finished;
                 self.end_live(reasoning, tools);
@@ -899,6 +901,7 @@ impl State {
             queued,
             usage,
             requests,
+            speed,
             read,
             answer,
             source: _,
@@ -946,7 +949,7 @@ impl State {
         // goes, so a message sent behind the turn starts the next one over it.
         if let Some(took) = took {
             let motion = self.motion;
-            self.step(|mode, now| mode.done(took, now, motion));
+            self.step(|mode, now| mode.done(took, speed, now, motion));
         }
         // The turn ended: the person who looked away is called back before whatever the queue starts.
         let mut effects: Vec<Effect> = self.notice(Notice::TurnEnded).into_iter().collect();
@@ -1017,6 +1020,15 @@ impl State {
                 self.push_spaced(lines);
             }
             (Mode::Idle { .. }, None) => {}
+        }
+    }
+
+    /// The speed a running turn's requests measured in total: kept for the status rule at the turn's end. Outside a turn
+    /// there is nothing to say it beside, and it is dropped.
+    fn speed_reported(&mut self, figures: Figures) {
+        match &mut self.mode {
+            Mode::Running(run) => run.speed = figures,
+            Mode::Idle { .. } => {}
         }
     }
 
@@ -1116,6 +1128,18 @@ impl State {
         self.put_notice(rows);
     }
 
+    /// The MCP servers, as `/mcp` lists them: drawn beside whatever runs.
+    fn mcp_listed(&mut self, listing: &McpListing) {
+        let rows = mcp_rows(listing, self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
+    /// The speed of the requests, as `/stats` lists it: drawn beside whatever runs.
+    fn stats_listed(&mut self, card: &StatsCard) {
+        let rows = stats_rows(card, self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
     /// The notes the person owns, as `/memory` lists them: drawn beside whatever runs.
     fn memory_listed(&mut self, text: &str) {
         let rows = memory_rows(text, self.cols, self.palette);
@@ -1199,10 +1223,8 @@ impl State {
                 folder,
                 held,
             } => self.session_opened(&model, &engine, &folder, held),
-            UiEvent::McpListed { listing } => {
-                let rows = mcp_rows(&listing, self.cols, self.palette);
-                self.put_notice(rows);
-            }
+            UiEvent::McpListed { listing } => self.mcp_listed(&listing),
+            UiEvent::StatsListed { card } => self.stats_listed(&card),
             UiEvent::MemoryListed { text } => self.memory_listed(&text),
             UiEvent::FilesListed { listing } => self.files_listed(listing),
             UiEvent::FilesFailed { reason } => self.files_arrived(Arrival::failed(&reason)),
@@ -1263,6 +1285,7 @@ impl State {
                 reread,
                 verdict,
             } => self.usage_reported(reused, reread, verdict),
+            UiEvent::Speed { figures } => self.speed_reported(figures),
             UiEvent::MoveRead {
                 what,
                 reread,
@@ -5064,4 +5087,5 @@ mod tests {
     mod mention;
     mod modes;
     mod sandbox;
+    mod stats;
 }

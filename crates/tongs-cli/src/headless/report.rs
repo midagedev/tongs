@@ -24,6 +24,7 @@ use tongs_core::units::Millis;
 use super::tally::{Refusal, Sum, Tally};
 use crate::exit::Exit;
 use crate::player::Incomplete;
+use crate::speed;
 
 /// What stopped a run that the run did not stop itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,7 +71,7 @@ pub(crate) fn exit_of(cause: Option<Cause>, whole: &Result<(), Incomplete>, refu
 
 /// The keys of the `result` object `--json` ends with and what each holds: `tongs run --help` prints them, and a test holds
 /// the table to the object [`Report::result_json`] writes, so the help cannot say what the object does not.
-pub(crate) const RESULT: [(&str, &str); 19] = [
+pub(crate) const RESULT: [(&str, &str); 20] = [
     ("event", "always `result`"),
     (
         "stop",
@@ -102,6 +103,10 @@ pub(crate) const RESULT: [(&str, &str); 19] = [
     (
         "retry_wait_ms",
         "the waits those retries were given, summed in milliseconds (a wait cut short by a signal or --timeout counts whole)",
+    ),
+    (
+        "speed",
+        "decode_tps and prompt_tps (tokens a second: the run's tokens over its time, over the requests that had the figure), decode_source and prompt_source (`server` where the engine said it, `clock` where tongs timed it: only decode can be `clock`), decode_sample and prompt_sample (true when the rate is over fewer than 32 completion tokens or 100 computed prompt tokens, so it is a sample and not a rate: the value stays, and the summary line leaves it out), first_token_ms (the first request's wait); each null when it was not measured",
     ),
     (
         "bounds",
@@ -260,6 +265,7 @@ impl Report<'_> {
             "cache": cache,
             "retries": tally.retries(),
             "retry_wait_ms": tally.retry_wait().get(),
+            "speed": speed::totals_json(tally.speed()),
             "bounds": {
                 "max_turns": self.bounds.max_turns,
                 "timeout_seconds": self.bounds.timeout.map(NonZeroU64::get),
@@ -325,6 +331,8 @@ impl Report<'_> {
             shown(tally.cached()),
             shown(tally.completion())
         ));
+        // What the run's requests measured, as the chat's end line says it; a figure that was not measured is not here.
+        parts.extend(speed::totals_figures(tally.speed()).parts());
         let verdicts: Vec<String> = tally
             .verdicts()
             .map(|(name, count)| format!("{name} {count}"))

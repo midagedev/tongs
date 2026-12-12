@@ -87,4 +87,28 @@ pub struct Completion {
     pub completion: Option<Tokens>,
     /// bloomery's `timings.cache_refused`, as sent: a string as it is, any other value as its JSON text.
     pub cache_refused: Option<String>,
+    /// What the server's `timings` said of its own speed.
+    pub timed: Timed,
+}
+
+/// What the server's `timings` said of its own speed, one [`Figures`] for the prompt it computed and one for the tokens
+/// it wrote. Nothing in it is checked against the other counts: the adapter decides what a figure is worth.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timed {
+    /// The prompt tokens the server computed (`prompt_n`), not the ones it reused.
+    pub prompt: Figures,
+    /// The tokens the model wrote (`predicted_n`).
+    pub predicted: Figures,
+}
+
+/// One phase of a request as the server timed it: its tokens, its time and its rate. Every part is absent when the server did not send it, or sent a
+/// value that is not a number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Figures {
+    /// The tokens the phase covered.
+    pub tokens: Option<Tokens>,
+    /// The time it took, in whole microseconds (`*_ms` carries three decimals).
+    pub micros: Option<u64>,
+    /// The server's own rate, in thousandths of a token a second (`*_per_second`).
+    pub milli_per_second: Option<u64>,
 }

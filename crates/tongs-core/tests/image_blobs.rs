@@ -387,6 +387,7 @@ fn assistant_with_call() -> EntryBody {
             },
             completion: Some(Tokens::new(3)),
         },
+        speed: None,
         verdict: Verdict::NoFloor,
     })
 }

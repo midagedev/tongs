@@ -15,6 +15,7 @@ use tongs_core::entry::{
 use tongs_core::ids::EntryId;
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
 use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::speed::{Decode, Pace, Prefill, Rate, Speed};
 use tongs_core::units::{Bytes, Millis, Tokens, UnixMillis};
 use tongs_core::wire::{
     ReasoningRule, RenderSettings, RequestFields, Temperature, ToolChoice, ToolSpecs, WireProfile,
@@ -99,6 +100,7 @@ fn goldens() -> Vec<(Entry, &'static str)> {
     [
         header_goldens(),
         turn_goldens(),
+        speed_goldens(),
         command_goldens(),
         cut_goldens(),
         off_path_goldens(),
@@ -209,6 +211,7 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
                     answer: calls,
                     request: sent(),
                     usage: reported(),
+                    speed: None,
                     verdict: Verdict::Met {
                         floor: Tokens::new(99),
                         cached: Tokens::new(100),
@@ -268,6 +271,40 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
             r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":"not_run"}"#,
         ),
     ]
+}
+
+/// The assistant line of a request that measured its speed: one more top-level field, written only when there is one.
+fn speed_goldens() -> Vec<(Entry, &'static str)> {
+    vec![(
+        entry(
+            3,
+            Some(2),
+            EntryBody::Assistant(AssistantEntry {
+                answer: Answer {
+                    text: "Blue.".into(),
+                    reasoning: String::new(),
+                    calls: Vec::new(),
+                    finish: Some("stop".into()),
+                },
+                request: sent(),
+                usage: reported(),
+                speed: Some(Speed {
+                    first_token: Some(Millis::new(412)),
+                    decode: Some(Decode::Server(Pace {
+                        tokens: Tokens::new(9),
+                        rate: Rate::try_from(47_232).unwrap(),
+                    })),
+                    prompt: Some(Prefill(Pace {
+                        tokens: Tokens::new(20),
+                        rate: Rate::try_from(112_746).unwrap(),
+                    })),
+                    wall: Millis::new(650),
+                }),
+                verdict: Verdict::NoFloor,
+            }),
+        ),
+        r#"{"v":1,"id":"00000000000000000000000000000003","parent":"00000000000000000000000000000002","at":1765000000000,"kind":"assistant","answer":{"text":"Blue.","finish":"stop"},"request":{"digest":"abababababababababababababababababababababababababababababababab","messages":3,"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"fields":{"model":"qwen","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false}},"usage":{"prompt":120,"cached":100,"completion":9},"speed":{"first_token":412,"decode":{"server":{"tokens":9,"milli_per_second":47232}},"prompt":{"tokens":20,"milli_per_second":112746},"wall":650},"verdict":"no_floor"}"#,
+    )]
 }
 
 /// A command a person ran, of each way it ended.
@@ -712,9 +749,14 @@ fn images_are_top_level_fields_so_an_older_build_names_them_unknown() {
 /// its `UserEntry` is `text` and `origin`, its `ToolEntry` `call` and `result`, behind `v`, `id`, `parent`, `at` and `kind`.
 /// A test cannot run that build, so this is its list, copied from its `declared_fields` sources, and a line of this build
 /// is judged by it; the review ran the real build once on a session with a picture and got the same two refusals.
-const PREVIOUS_FIELDS: [(Kind, &[&str]); 2] = [
+///
+/// 2026-12-12: the assistant kind joins, with the fields it had before `speed` (`answer`, `request`, `usage`,
+/// `verdict`); a line with a speed adds that one top-level field, which the build before refuses by name as it refuses a
+/// picture, and a line with none is written as before.
+const PREVIOUS_FIELDS: [(Kind, &[&str]); 3] = [
     (Kind::User, &["text", "origin"]),
     (Kind::Tool, &["call", "result"]),
+    (Kind::Assistant, &["answer", "request", "usage", "verdict"]),
 ];
 
 /// The fields of every line.
@@ -743,6 +785,8 @@ fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_fo
             user.image.is_some().then_some("image")
         } else if let EntryBody::Tool(tool) = &entry.body {
             (!tool.result.images().is_empty()).then_some("images")
+        } else if let EntryBody::Assistant(answer) = &entry.body {
+            answer.speed.is_some().then_some("speed")
         } else {
             None
         };
@@ -765,8 +809,8 @@ fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_fo
         }
     }
     assert!(
-        judged.0 > 0 && judged.1 == 2,
-        "the goldens hold lines of both kinds, with and without a picture: {judged:?}"
+        judged.0 > 0 && judged.1 == 3,
+        "the goldens hold lines of both kinds, with and without a picture or a speed (the two pictures and the one speed): {judged:?}"
     );
 }
 

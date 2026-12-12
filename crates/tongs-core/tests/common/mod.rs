@@ -117,6 +117,7 @@ pub(crate) fn assistant(text: &str, calls: &[&str]) -> EntryBody {
             },
             completion: Some(Tokens::new(3)),
         },
+        speed: None,
         verdict: Verdict::NoFloor,
     })
 }

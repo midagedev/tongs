@@ -7,13 +7,15 @@ use tongs_core::ids::EntryId;
 use tongs_core::mcp::{McpToolName, ServerName};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
+use tongs_core::speed::{Decode, Pace, Prefill, Rate, Speed};
 use tongs_core::tools::{
     AllowAll, Allowance, ApprovalGate, ApprovalPolicy, Effect, Judgment, Plan,
 };
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
 use tongs_tui::{
-    Ask, Config, Depth, KeptTurn, Keys, Mono, Motion, Msg, RetryWhy, Stop as UiStop, Theme, Tokens,
-    ToolOutcome, Ui, UiEvent, UiImage, UiVerdict, WaitKind,
+    Ask, Config, DecodeRate, Depth, Figures, KeptTurn, Keys, Mono, Motion, Msg, RateSource,
+    RetryWhy, Stop as UiStop, Theme, Tokens, ToolOutcome, Ui, UiEvent, UiImage, UiVerdict,
+    WaitKind,
 };
 
 use super::{IMAGE_REFUSALS, Mapper, Now, Reader, Running, failed, retry_why};
@@ -1623,4 +1625,104 @@ fn a_request_that_did_not_finish_names_what_the_chat_has_to_ask_again_and_not_th
             "{error}: the chat has no `resume`; a message is how it asks again"
         );
     }
+}
+
+/// A request that measured `decode` tokens written at `decode_tps`, `prompt` tokens computed at `prompt_tps` (both the
+/// engine's own figures) and a wait of `wait` ms for the first token, as the core's `TurnEnded` carries it.
+fn measured_request(decode: (u64, u64), prompt: (u64, u64), wait: u64) -> Event {
+    let pace = |(tokens, per_second): (u64, u64)| Pace {
+        tokens: CoreTokens::new(tokens),
+        rate: Rate::try_from(per_second * 1_000).unwrap(),
+    };
+    let mut event = turn_ended(
+        reported(100, 0),
+        Verdict::NotReported,
+        TurnEnd::Answered { finish: None },
+    );
+    if let Event::TurnEnded { speed, .. } = &mut event {
+        *speed = Some(Speed {
+            first_token: Some(Millis::new(wait)),
+            decode: Some(Decode::Server(pace(decode))),
+            prompt: Some(Prefill(pace(prompt))),
+            wall: Millis::new(wait + 500),
+        });
+    }
+    event
+}
+
+#[test]
+fn a_run_says_its_requests_added_up_before_its_end_and_a_run_that_measured_none_says_nothing() {
+    let mut mapper = Mapper::new(None);
+    // A tool call and the answer after it: 35 tokens at 140 a second (0.25 s) and 10 at 40 (0.25 s); 1837 prompt tokens
+    // at 3674 a second (0.5 s) and 18 at 36 (0.5 s). Tokens over the sum of the time: 45 / 0.5 s and 1855 / 1 s, and the
+    // wait of the first request.
+    for event in [
+        measured_request((35, 140), (1_837, 3_674), 400),
+        measured_request((10, 40), (18, 36), 150),
+    ] {
+        let rows = map(&mut mapper, &event);
+        assert!(
+            rows.iter().all(|row| !matches!(row, UiEvent::Speed { .. })),
+            "a request's speed is held for the run's end: {rows:?}"
+        );
+    }
+    assert_eq!(
+        map(
+            &mut mapper,
+            &Event::RunEnded {
+                stop: Stop::EndTurn,
+                turns: 2
+            }
+        ),
+        [
+            UiEvent::Speed {
+                figures: Figures {
+                    decode: Some(DecodeRate {
+                        milli: 90_000,
+                        source: RateSource::Server,
+                        sample: false
+                    }),
+                    prompt_milli: Some(1_855_000),
+                    prompt_sample: false,
+                    first_token_ms: Some(400),
+                }
+            },
+            UiEvent::TurnEnded { stop: UiStop::Done }
+        ],
+        "the run's totals come before the end that draws the line, with the first request's wait"
+    );
+    // The next run starts from nothing: no request measured, no event, and no leftover of the run before.
+    assert_eq!(
+        map(
+            &mut mapper,
+            &Event::RunEnded {
+                stop: Stop::EndTurn,
+                turns: 1
+            }
+        ),
+        [UiEvent::TurnEnded { stop: UiStop::Done }],
+        "a run with no measured request sends the UI no speed"
+    );
+    // A failed run drops what it had held.
+    map(
+        &mut mapper,
+        &measured_request((35, 140), (1_837, 3_674), 400),
+    );
+    map(
+        &mut mapper,
+        &Event::RunFailed {
+            refusal: Refusal::of(&"connect: cannot reach the engine at host:1 — start it"),
+        },
+    );
+    assert_eq!(
+        map(
+            &mut mapper,
+            &Event::RunEnded {
+                stop: Stop::EndTurn,
+                turns: 1
+            }
+        ),
+        [UiEvent::TurnEnded { stop: UiStop::Done }],
+        "the failed run's requests are not in the next run's totals"
+    );
 }

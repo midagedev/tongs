@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tokio::time::timeout;
 
-use super::answer::{Answer, Call, Completion, Delta, Reused, Sink};
+use super::answer::{Answer, Call, Completion, Delta, Figures, Reused, Sink, Timed};
 use super::chunk::{Choice, Chunk, DeltaBody, Text, Timings, ToolFragment, Usage};
 use super::error::{OpenAiError, ServerError, chain, snippet, text_of};
 use super::sse::{Event, OnEvent, SseDecoder, TooLong};
@@ -171,11 +171,18 @@ impl Machine {
             .and_then(|timings| timings.cache_refused.as_ref())
             .filter(|value| !value.is_null())
             .map(text_of);
+        let timed = self
+            .receiver
+            .timings
+            .as_ref()
+            .map(timed)
+            .unwrap_or_default();
         Ok(Completion {
             answer: self.take_partial(),
             reused,
             completion,
             cache_refused,
+            timed,
         })
     }
 }
@@ -333,6 +340,39 @@ impl Receiver {
 fn piece<'t>(text: Option<&'t Text<'_>>) -> Option<&'t str> {
     text.map(|text| text.0.as_ref())
         .filter(|text| !text.is_empty())
+}
+
+/// The largest figure a timing is read as: 2^53, so a `f64` held it exactly. A server that sends more sent a corrupt
+/// figure, and it is no measurement.
+// PIN(2026-12-12): design value: the largest whole number a `f64` holds without rounding.
+const MAX_FIGURE: f64 = 9_007_199_254_740_992.0;
+
+/// `value` times `scale` as a whole number, rounded to the nearest; `None` for a figure that is not a finite number
+/// from zero up to [`MAX_FIGURE`].
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the value is checked finite and within [0, 2^53] on the line before the cast, so it is a whole count"
+)]
+fn whole(value: Option<f64>, scale: f64) -> Option<u64> {
+    let scaled = (value? * scale).round();
+    (scaled.is_finite() && (0.0..=MAX_FIGURE).contains(&scaled)).then_some(scaled as u64)
+}
+
+/// What `timings` says of the server's speed, in whole units.
+fn timed(timings: &Timings) -> Timed {
+    Timed {
+        prompt: Figures {
+            tokens: timings.prompt_n.map(Tokens::new),
+            micros: whole(timings.prompt_ms.0, 1_000.0),
+            milli_per_second: whole(timings.prompt_per_second.0, 1_000.0),
+        },
+        predicted: Figures {
+            tokens: timings.predicted_n.map(Tokens::new),
+            micros: whole(timings.predicted_ms.0, 1_000.0),
+            milli_per_second: whole(timings.predicted_per_second.0, 1_000.0),
+        },
+    }
 }
 
 /// The reuse and the completion tokens: `usage` when it has both counts, else `timings` when it has both, else none
@@ -556,12 +596,14 @@ fn moved_out(done: &mut Completion) -> Completion {
         reused,
         completion,
         cache_refused,
+        timed,
     } = done;
     Completion {
         answer: std::mem::take(answer),
         reused: *reused,
         completion: *completion,
         cache_refused: cache_refused.take(),
+        timed: *timed,
     }
 }
 

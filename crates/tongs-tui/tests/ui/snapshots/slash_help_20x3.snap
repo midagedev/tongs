@@ -57,6 +57,13 @@ tongs
     saved, and the
     files they are
     in
+  /stats
+    last run and
+    session speed:
+    tokens a second,
+    prompt
+    processing,
+    first token
   /quit
     leave the chat
     (Ctrl-D)

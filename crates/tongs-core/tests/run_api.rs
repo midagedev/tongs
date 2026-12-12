@@ -35,6 +35,8 @@ mod modes;
 mod retry;
 #[path = "run_api/sight.rs"]
 mod sight;
+#[path = "run_api/speed.rs"]
+mod speed;
 #[path = "run_api/support.rs"]
 mod support;
 #[path = "run_api/tools.rs"]

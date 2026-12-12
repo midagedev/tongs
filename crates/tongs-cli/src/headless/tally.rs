@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use tongs_core::events::{CallOutcome, Event, Wait};
 use tongs_core::outcome::{Reused, Usage};
+use tongs_core::speed::Totals;
 use tongs_core::tools::Bar;
 use tongs_core::units::{Millis, Tokens};
 
@@ -103,6 +104,8 @@ pub(crate) struct Tally {
     /// The waits those retries were given, summed. A wait cut short by a signal or `--timeout` counts whole: the events
     /// say when a wait began, not when it ended.
     retry_wait: Millis,
+    /// The speed of the run's requests added up.
+    speed: Totals,
 }
 
 impl Tally {
@@ -115,8 +118,16 @@ impl Tally {
                 self.text.clear();
             }
             Event::TextDelta { text } => self.text.push_str(text),
-            Event::TurnEnded { usage, verdict, .. } => {
+            Event::TurnEnded {
+                usage,
+                verdict,
+                speed,
+                ..
+            } => {
                 self.usage(usage);
+                if let Some(speed) = speed {
+                    self.speed = self.speed.with(speed);
+                }
                 if let Reused::Reported { prompt, .. } = usage.reused {
                     self.last_prompt = Some(prompt);
                 }
@@ -209,6 +220,11 @@ impl Tally {
     /// The verdicts by name with how many turns got each, in the order of the names.
     pub(crate) fn verdicts(&self) -> impl Iterator<Item = (&'static str, u32)> + '_ {
         self.verdicts.iter().map(|(name, count)| (*name, *count))
+    }
+
+    /// What the run's requests measured, added up ([`Totals`]).
+    pub(crate) const fn speed(&self) -> &Totals {
+        &self.speed
     }
 
     /// The text of the last model turn.

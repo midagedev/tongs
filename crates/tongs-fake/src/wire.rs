@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::answer::{Answer, Piece};
-use crate::config::{CountsMode, DEFAULT_MODEL};
+use crate::config::{CountsMode, DEFAULT_MODEL, Spoken};
 use crate::dialect::{Dialect, Emptiness, N_CTX, TimingsKeys};
 use crate::held::Measured;
 use crate::units::Tokens;
@@ -36,6 +36,27 @@ pub(crate) struct Meta {
     pub(crate) counts: CountsMode,
     /// The shape the answer is written in.
     pub(crate) dialect: Dialect,
+    /// The times its `timings` claim.
+    pub(crate) spoken: Spoken,
+}
+
+/// A count as a `f64`, for the rate it makes with a time.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a token count of a fake answer is far below 2^53, so it is exact"
+)]
+fn exact(tokens: Tokens) -> f64 {
+    tokens.get() as f64
+}
+
+/// `tokens` over `ms` milliseconds as tokens a second, and as milliseconds a token; zero for a time of zero.
+fn rate(tokens: Tokens, ms: u32) -> (f64, f64) {
+    if ms == 0 || tokens.get() == 0 {
+        return (NO_TIME, NO_TIME);
+    }
+    let count = exact(tokens);
+    let ms = f64::from(ms);
+    (count * 1000.0 / ms, ms / count)
 }
 
 impl Meta {
@@ -65,15 +86,39 @@ impl Meta {
                 TimingsKeys::Bloomery => (true, true),
             };
             let time = |wanted: bool| wanted.then_some(NO_TIME);
+            let prompt_n = self.measured.prompt.saturating_sub(self.measured.cached);
+            // The times the test scripted, where the dialect has the keys: with the rates they make, or alone.
+            let (prompt_ms, predicted_ms, with_rates) = match self.spoken {
+                Spoken::Nothing => (None, None, false),
+                Spoken::Rates {
+                    prompt_ms,
+                    predicted_ms,
+                } => (Some(prompt_ms), Some(predicted_ms), true),
+                Spoken::Times {
+                    prompt_ms,
+                    predicted_ms,
+                } => (Some(prompt_ms), Some(predicted_ms), false),
+            };
+            let said = |tokens: Tokens, ms: Option<u32>| {
+                let (per_second, per_token) = ms.map_or((NO_TIME, NO_TIME), |ms| rate(tokens, ms));
+                (
+                    ms.map_or(NO_TIME, f64::from),
+                    (rates && (with_rates || ms.is_none())).then_some(per_token),
+                    (rates && (with_rates || ms.is_none())).then_some(per_second),
+                )
+            };
+            let (prompt_time, prompt_per_token, prompt_rate) = said(prompt_n, prompt_ms);
+            let (predicted_time, predicted_per_token, predicted_rate) =
+                said(self.completion, predicted_ms);
             Timings {
-                prompt_n: self.measured.prompt.saturating_sub(self.measured.cached),
-                prompt_ms: time(rates),
-                prompt_per_token_ms: time(rates),
-                prompt_per_second: time(rates),
+                prompt_n,
+                prompt_ms: rates.then_some(prompt_time),
+                prompt_per_token_ms: prompt_per_token,
+                prompt_per_second: prompt_rate,
                 predicted_n: self.completion,
-                predicted_ms: time(rates),
-                predicted_per_token_ms: time(rates),
-                predicted_per_second: time(rates),
+                predicted_ms: rates.then_some(predicted_time),
+                predicted_per_token_ms: predicted_per_token,
+                predicted_per_second: predicted_rate,
                 n_ctx: bloomery.then_some(Tokens::new(N_CTX)),
                 // The last token sampled is not in the cache: the position after the prompt and the answer, less one.
                 n_past: bloomery.then(|| {

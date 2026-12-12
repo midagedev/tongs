@@ -56,6 +56,7 @@ use crate::ids::EntryId;
 use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
 use crate::run::{Price, Stop};
+use crate::speed::Speed;
 use crate::tools::{Allowance, ApprovalRequest, Effect};
 use crate::units::{Bytes, Millis, Tokens, UnixMillis};
 
@@ -142,6 +143,8 @@ pub enum Event {
         reread: Option<Tokens>,
         /// The floor beside the counts.
         verdict: Verdict,
+        /// What the request measured of the engine; absent for a turn that did not finish an answer.
+        speed: Option<Speed>,
     },
     /// A call that could not be used was answered with a named error (design §6.4): a slip, `unknown_tool` or
     /// `bad_arguments`. Its [`Event::CallFinished`] follows.

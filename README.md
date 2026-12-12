@@ -165,7 +165,7 @@ says; tongs does not start or stop one.
   Alt-Enter and Ctrl-J work everywhere.
 - **One sign for whose turn it is.** The mark at the left of the status line is an ember: it breathes while the
   model works, holds still at its brightest when the chat waits for you (an approval, a question), and cools through
-  four frames when a turn ends well, then says how long the turn took (`done in 9s`; nothing under a second). The
+  four frames when a turn ends well, then says how long the turn took (`done in 9s`; a turn under a second says it only when it measured a rate, see "Speed"). The
   opening shows what the server still holds of a reopened session in the pose of Gleed: eyes shut when the engine keeps
   at least as much of it as it may read again (the session list and the resume card say `warm`; the card shows both
   numbers), eyes narrowed when it may read again more than it keeps, no ember colour when it cannot be known (a new
@@ -231,6 +231,7 @@ says; tongs does not start or stop one.
   | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) |
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/memory` | the notes earlier sessions saved, and the files they are in |
+  | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
   | `/quit` | leave the chat (Ctrl-D) |
 
 - **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
@@ -244,6 +245,30 @@ says; tongs does not start or stop one.
   file, else what the server declares at `/props`), the chat also compacts by itself between turns once the prompt is
   at `compact_at` percent of the window (75 when the file says nothing); see "The config file" below. Details are in
   `docs/commands.md`.
+- **Speed.** A turn ends with `done in 17s · 142 tok/s · pp 2.1k tok/s · first token 0.4s`. Each
+  part is a figure with a named source, and a part that was not measured is left out, never shown as zero. A turn under
+  a second says its line too when it measured a rate that is not a sample (`done in 0.4s · 224 tok/s · pp 3.7k tok/s`,
+  the time in tenths of a second or in milliseconds); one with no rate, or only samples, says nothing, as before.
+  - `142 tok/s` is how fast the model wrote. A rate the server reported (the `timings` of `llama-server` and
+    `bloomery-serve`) is shown as it said it. Where the server reported none, tongs divides the tokens the server counted
+    (`usage`) by the time between the first and the last piece that arrived, when that is at least 250 ms, and marks the
+    result with a tilde, `~142 tok/s`: it is the rate seen from here, network included. No count, or a span under
+    250 ms, gives no rate.
+  - `pp 2.1k tok/s` is how fast the server read the prompt, over the tokens it computed (not the ones it reused). Only a
+    server can say it, so no tilde form exists: with no `timings` the part is absent.
+  - `first token 0.4s` is the time from the request being sent to the first piece of text, reasoning or a tool call.
+  - A rate over too few tokens is a sample, not a rate: a decode rate over fewer than 32 completion tokens and a prompt
+    rate over fewer than 100 computed prompt tokens are left off the line (a short tool call would print a rate that says
+    how short the call was). A run's rates are judged on their sums over all its requests, so two short requests can
+    make a rate. `/stats` and `--json` keep the value and mark it (`(sample)` on the card, `decode_sample` and `prompt_sample` in the JSON).
+  - A turn of several requests (a tool call makes two) shows tokens over time summed over its requests, and the first
+    request's wait, which is the one you sat through. Under 60 columns the speed parts are left out and `done in` stays.
+    The chat shows no rate while a turn streams: tongs counts no tokens as they arrive, and a guess would not be a
+    measurement.
+  - `/stats` lists each request of the last run and the session's totals. `tongs run` adds the same parts to its summary
+    line, and `--json` adds a `speed` object to the `result` and to each `turn_ended` event (`decode_tps`,
+    `decode_source`, `decode_sample`, `prompt_tps`, `prompt_source`, `prompt_sample`, `first_token_ms`; a figure not
+    measured is `null`, a source is `server` or `clock`). The figures are kept in the journal entry, so a reopened session still has them.
 - **Permission modes.** The status line says how much the chat may do without asking: `ask` (the default), `edits`
   (file writes and moves inside the work folder run), `plan` (no call of the model's that changes anything runs; it is
   told and you are not asked) or `all`. Your own `!` lines and `/model NAME` are not the model's calls: they run in

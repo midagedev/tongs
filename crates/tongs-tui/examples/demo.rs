@@ -258,6 +258,7 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             | Effect::ListSessions
             | Effect::ListMcp
             | Effect::ListMemory
+            | Effect::ListStats
             | Effect::Compact
             | Effect::NewSession
             | Effect::CycleMode

@@ -354,6 +354,7 @@ impl Engine for Canned {
                     completion: None,
                 },
                 cache_refused: None,
+                told: tongs_core::speed::Told::default(),
             })
         })
     }

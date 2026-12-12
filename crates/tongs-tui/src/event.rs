@@ -7,6 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::permission::{ApprovalMode, SandboxShown};
+pub use crate::speed::{DecodeRate, Figures, RateSource, StatsCard, StatsRequest, StatsSession};
 
 /// A point on the UI's one monotonic clock, in milliseconds. The runtime counts it from its own start; the core of the
 /// UI never reads a clock (design §11.4 names `Tick(Instant)`: `std`'s `Instant` can be neither stored in a log nor
@@ -619,6 +620,12 @@ pub enum UiEvent {
         /// What the command lists: each file's words and path, then its lines, one to a line of the text.
         text: String,
     },
+    /// The speed figures as they stand now, answering [`crate::Effect::ListStats`]: the UI draws them in the transcript, as
+    /// rows nothing else sees. Absent from a log made before the command existed.
+    StatsListed {
+        /// What the command lists.
+        card: StatsCard,
+    },
     /// The host's walk of the work folder ended, answering [`crate::Effect::ListFiles`]: the `@` mention offers these
     /// files. Without a walk out the event does nothing.
     FilesListed {
@@ -773,6 +780,13 @@ pub enum UiEvent {
         reread: Option<Tokens>,
         /// How that compares with the floor; `None` when there is no floor to compare with.
         verdict: Option<UiVerdict>,
+    },
+    /// What the requests of the turn measured of the engine, in total: the decode rate, the prompt rate and the wait for
+    /// the first token, each absent when it was not measured. Sent once before the turn ends, after the last
+    /// [`UiEvent::Usage`]; the status rule says it beside `done in`. Absent from a log made before speed was shown.
+    Speed {
+        /// The figures.
+        figures: Figures,
     },
     /// What the first request after a move re-read, as the engine counted it (`prompt − cached`), beside the bound the
     /// screen quoted for the move. Sent once a move, after that request's [`UiEvent::Usage`], and only when that request

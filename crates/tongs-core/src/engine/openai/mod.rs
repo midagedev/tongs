@@ -54,7 +54,7 @@ mod transport;
 mod units;
 
 pub use adapter::{ConnectError, NoList, OpenAi, OpenAiConfig};
-pub use answer::{Answer, Call, Completion, Delta, Reused, Sink};
+pub use answer::{Answer, Call, Completion, Delta, Figures, Reused, Sink, Timed};
 pub use endpoint::{Bearer, Endpoint, SetupError};
 pub use error::{OpenAiError, Retry, RetryAfter, ServerError};
 pub use identity::IdentityError;

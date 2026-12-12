@@ -7,6 +7,7 @@ use crate::engine::{
     Answer, Call, CallId, Completion, Delta, EngineError, RetryAfter, ServerError, Sink, ToolName,
 };
 use crate::outcome::{Reused, Usage};
+use crate::speed::{Micros, Pace, Prefill, Told};
 use crate::units::{Millis, Tokens, UnixMillis};
 
 /// A finished answer with its counts.
@@ -25,6 +26,23 @@ pub(super) fn completion(done: wire::Completion) -> Completion {
             completion: done.completion.map(tokens),
         },
         cache_refused: done.cache_refused,
+        told: told(done.timed),
+    }
+}
+
+/// What the server timed, as the speed types read it: a phase with no tokens, or neither a rate nor a time, is no
+/// measurement and is absent.
+fn told(timed: wire::Timed) -> Told {
+    let pace = |figures: wire::Figures| {
+        Pace::reported(
+            figures.tokens.map(tokens),
+            figures.micros.map(Micros::new),
+            figures.milli_per_second,
+        )
+    };
+    Told {
+        prefill: pace(timed.prompt).map(Prefill),
+        decode: pace(timed.predicted),
     }
 }
 

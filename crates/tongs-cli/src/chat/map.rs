@@ -20,17 +20,18 @@
 //! | `Waiting` | `Wait` (request sent: first token, or the engine re-reading the estimate; the summary of a compaction; retry; tool); an approval's wait is the card's, which the UI times itself |
 //! | `FirstToken`, `ApprovalDecided` | `WaitEnded` |
 //! | `TextDelta`, `ThoughtDelta` | `TextDelta`, `ReasoningDelta` |
-//! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more) |
+//! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more); the request's speed is held for the run's end |
 //! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder; for `write` and `edit`, the file's diff (or why there is none); else what the effects would do; what "always" covers; for a protected write, `protected: .git` (or the config or the state) as the first row |
 //! | `CallStarted` | `ToolStarted` |
 //! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first |
 //! | `Compacted` | `Compacted`: the turns summarized, the summary's tokens and the prompt it read, each absent when the engine reported none, and whether the kept turn has its answer |
-//! | `RunEnded` | `TurnEnded`: done (a compaction is done too), cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits; a compaction the person stopped is the row that says nothing was changed |
+//! | `RunEnded` | `Speed` (the run's requests added up, when any was measured), then `TurnEnded`: done (a compaction is done too), cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits; a compaction the person stopped is the row that says nothing was changed |
 //! | `RunFailed`, `Lagged` | a refusal row naming the error (after `Lagged` the run goes on; the controller shows its turn again) |
 //! | `RunStarted` | nothing seen: that the run is a compaction is the controller's fact ([`Running`], from its `Doing`), given with each event, so an event lost to `Lagged` cannot lose it |
 //! | `CallStart`, `CallArgs`, `CallPlanned`, `Slip`, `RepeatBlocked`, `JournalRepaired`, `Branched`, `HeadSwitched` | nothing seen: each is shown by the event that follows it, by the restored transcript, or by the tree read after a move |
 
 use std::fmt;
+use std::mem;
 use std::path::Path;
 
 use tongs_core::compaction::{Kept, Relief};
@@ -41,6 +42,7 @@ use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
+use tongs_core::speed::Totals;
 use tongs_core::tools::{
     AlwaysKey, ApprovalMode, ApprovalRequest, Bar, Effect, KeyPart, ModeError, Reopened,
 };
@@ -52,6 +54,7 @@ use tongs_tui::{
 };
 
 use super::change::{self, Change, NoDiff};
+use crate::speed;
 
 /// Reads a file as it is, for a file tool's card: [`change::current`], or a test's own.
 pub(crate) type Reader = fn(&Path) -> Result<Option<String>, NoDiff>;
@@ -121,6 +124,8 @@ pub(crate) struct Mapper {
     /// so none are kept); emptied when the next turn starts and when the run ends, so a call that was never planned (a
     /// slip) leaves nothing behind.
     streaming: Vec<Streaming>,
+    /// The speed of the run's requests so far, added up: what the run's end line says. Emptied when the run ends.
+    speed: Totals,
     /// The UI id the next call gets.
     next: u64,
     /// The person's home folder, which a folder on an approval card is written under as `~`.
@@ -131,15 +136,16 @@ pub(crate) struct Mapper {
 
 impl Mapper {
     /// A mapper that has seen nothing; `home` is the person's home folder, when known.
-    pub(crate) const fn new(home: Option<String>) -> Self {
+    pub(crate) fn new(home: Option<String>) -> Self {
         Self::reading(home, change::current)
     }
 
     /// [`Mapper::new`] whose file tools' cards read a file with `read`.
-    pub(crate) const fn reading(home: Option<String>, read: Reader) -> Self {
+    pub(crate) fn reading(home: Option<String>, read: Reader) -> Self {
         Self {
             calls: Vec::new(),
             streaming: Vec::new(),
+            speed: Totals::default(),
             next: 0,
             home,
             read,
@@ -264,8 +270,12 @@ impl Mapper {
                 usage,
                 verdict,
                 end,
+                speed,
                 ..
             } => {
+                if let Some(speed) = speed {
+                    self.speed = self.speed.with(speed);
+                }
                 out.push(usage_event(usage, verdict));
                 if let TurnEnd::Refused { error } = end {
                     out.push(unreadable(error, "tongs asks the model once more"));
@@ -299,11 +309,17 @@ impl Mapper {
             Event::RunEnded { stop, turns } => {
                 self.calls.clear();
                 self.streaming.clear();
+                // What the run's requests measured goes before its end, which draws the line that says it.
+                let figures = speed::totals_figures(&mem::take(&mut self.speed));
+                if speed::is_measured(&figures) {
+                    out.push(UiEvent::Speed { figures });
+                }
                 out.push(Self::run_ended(running, *stop, *turns));
             }
             Event::RunFailed { refusal } => {
                 self.calls.clear();
                 self.streaming.clear();
+                self.speed = Totals::default();
                 out.push(refusal_of(refusal));
             }
             Event::Lagged { dropped } => out.push(UiEvent::Refusal {

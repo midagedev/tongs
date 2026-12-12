@@ -18,6 +18,7 @@ fails by name when one of them disagrees with it.
 | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) | the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed |
 | `/mcp` | the MCP servers of the config file and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
 | `/memory` | the notes earlier sessions saved, and the files they are in | the notes files read now: the chat answers with each file's path and lines, in the transcript |
+| `/stats` | last run and session speed: tokens a second, prompt processing, first token | the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
 - `/sessions` and `/tree` are Ctrl-O and Ctrl-T: the same request, by the same rule. With a turn running, Ctrl-O rings
@@ -177,6 +178,15 @@ fails by name when one of them disagrees with it.
   file's `memory`, or `--no-memory`) it says so and shows no file. A file that cannot be read shows its reason by name.
   What the model was told of these files is what they held when the session was created; `/memory` shows what they hold
   now (README, "Memory").
+- `/stats` lists what the requests measured: a row for each model request of the newest run that has an answered
+  request (what it reused and computed of the prompt, the tokens it wrote, tokens a second, prompt processing, the wait
+  for the first token and the request's wall time), then the session's totals over every answered request on the path
+  on screen (the rates are tokens over time, not a mean of rates; the wait is the median). A figure the request did not
+  measure is not on its row, a rate over too few tokens (under 32 completion or 100 computed prompt tokens) is kept and
+  marked `(sample)`, and a session whose requests were written before speed was kept lists none of them. The
+  figures are read from the journal entries, so a reopened session lists the same rows; the card reads the path as the
+  last tree read left it, so a run that is still streaming is not in it. Nothing is sent to the model or journaled.
+  The sources and the 250 ms rule are those of the end-of-turn line (README, "What works today", "Speed").
 - `/quit` ends the chat as Ctrl-D does on an empty composer, including the line that names the command which opens the
   session again.
 

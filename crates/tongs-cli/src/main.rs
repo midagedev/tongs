@@ -30,6 +30,7 @@ mod script;
 mod sessions;
 mod signals;
 mod situation;
+mod speed;
 mod state_dir;
 mod system;
 

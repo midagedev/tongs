@@ -21,6 +21,7 @@ fn text(piece: &str) -> Event {
 fn turn_ended() -> Event {
     Event::TurnEnded {
         turn: 1,
+        speed: None,
         entry: EntryId::from_bytes([1; 16]),
         end: TurnEnd::Answered {
             finish: Some("stop".to_owned()),

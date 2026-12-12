@@ -37,8 +37,9 @@ use crate::ids::EntryId;
 use crate::journal::JournalError;
 use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
+use crate::speed::{Arrival, Observed, Speed, Timing};
 use crate::store::Durability;
-use crate::units::{Millis, Tokens, UnixMillis};
+use crate::units::{Millis, Tokens};
 use crate::wire::{ChatRequest, RequestFields, ToolChoice};
 
 /// What a run reads besides its state.
@@ -195,8 +196,8 @@ const HINTED: u16 = 400;
 
 /// How sending one request ended.
 pub(super) enum Sending {
-    /// The engine answered.
-    Answered(Box<Completion>),
+    /// The engine answered, and what the clock saw of the request.
+    Answered(Box<(Completion, Observed)>),
     /// The engine refused or failed, with no retry the policy gives that failure.
     Failed(EngineError),
     /// The engine refused in a way the run retries, and the retries are over (design §6.3): the last refusal as the engine
@@ -331,9 +332,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 .map_err(JournalError::from)?;
             let sent = self.sent(&request);
             let decided = match self.complete(&request, cancel, Asking::Turn).await {
-                Sending::Answered(completion) => {
-                    self.answered(turns, &request, sent, *completion).await?
-                }
+                Sending::Answered(heard) => self.answered(turns, &request, sent, *heard).await?,
                 Sending::GaveUp { error, why } => return Err(RunError::gave_up(error, why)),
                 Sending::Failed(error) => {
                     let partial = self.partial(turns, sent, &error).await?;
@@ -666,7 +665,7 @@ impl<'s, 'c> Run<'s, 'c> {
                         .send_once(request, cancel, asking, reread_estimate, limit)
                         .await;
                     let error = match sent {
-                        Ok(completion) => return Sending::Answered(Box::new(completion)),
+                        Ok(heard) => return Sending::Answered(Box::new(heard)),
                         Err(error) => error,
                     };
                     let refused = Phase::refused(
@@ -697,7 +696,9 @@ impl<'s, 'c> Run<'s, 'c> {
         }
     }
 
-    /// One attempt of `request`: announced as a wait, streamed as events, and bounded by the first-token `limit`.
+    /// One attempt of `request`: announced as a wait, streamed as events, and bounded by the first-token `limit`. What
+    /// the clock saw of it comes with the answer, from the send of this attempt: a wait before the attempt, for a
+    /// retry, is no part of it.
     async fn send_once(
         &self,
         request: &ChatRequest,
@@ -705,7 +706,7 @@ impl<'s, 'c> Run<'s, 'c> {
         asking: Asking,
         reread_estimate: Option<Tokens>,
         limit: Option<Millis>,
-    ) -> Result<Completion, EngineError> {
+    ) -> Result<(Completion, Observed), EngineError> {
         let seats = self.ctx.seats;
         let engine = Arc::clone(&self.state.engine);
         let since = seats.clock.now();
@@ -723,18 +724,20 @@ impl<'s, 'c> Run<'s, 'c> {
         let mut sink = Events {
             channel: self.ctx.events,
             clock: seats.clock.as_ref(),
-            since,
-            first: true,
+            timing: Timing::sent(since),
             arrived: &arrived,
             asking,
         };
         let call = engine.complete(request, &mut sink, cancel);
-        match limit {
+        let completion = match limit {
             None => call.await,
             Some(limit) => {
                 first_token_within(call, &arrived, seats.timer.sleep(limit), limit).await
             }
-        }
+        }?;
+        // The call is over, so the sink is free: its timing is consumed here, once, at the end of the answered attempt.
+        let observed = sink.timing.end(seats.clock.now());
+        Ok((completion, observed))
     }
 
     /// Journals a completed answer with its verdict (Deciding), and records the request for later floors.
@@ -743,14 +746,17 @@ impl<'s, 'c> Run<'s, 'c> {
         turn: u32,
         request: &ChatRequest,
         sent: Sent,
-        completion: Completion,
+        heard: (Completion, Observed),
     ) -> Result<Decided, RunError> {
         self.earlier = Earlier::Answered;
+        let (completion, observed) = heard;
         let Completion {
             answer,
             usage,
             cache_refused,
+            told,
         } = completion;
+        let speed = Speed::of(told, observed, usage.completion);
         let state = &*self.state;
         let verdict = state.requests.verdict(
             &ThisRequest {
@@ -780,6 +786,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 answer,
                 request: sent,
                 usage,
+                speed: Some(speed),
                 verdict: verdict.clone(),
             }))
             .await?;
@@ -796,6 +803,7 @@ impl<'s, 'c> Run<'s, 'c> {
             usage,
             reread: usage.reused.reread(),
             verdict,
+            speed: Some(speed),
         });
         Ok(Decided { entry, then })
     }
@@ -848,6 +856,7 @@ impl<'s, 'c> Run<'s, 'c> {
             },
             reread: None,
             verdict: Verdict::NotReported,
+            speed: None,
         });
         Ok(Some(entry))
     }
@@ -896,6 +905,7 @@ impl Run<'_, '_> {
             },
             reread: None,
             verdict: Verdict::NotReported,
+            speed: None,
         });
         Ok(entry)
     }
@@ -932,10 +942,8 @@ struct Events<'a> {
     channel: &'a Channel,
     /// The clock seat.
     clock: &'a dyn Clock,
-    /// When the request was sent.
-    since: UnixMillis,
-    /// Whether no delta has come yet.
-    first: bool,
+    /// The request's stream on the clock seat: sent, then streaming; consumed once, when the request ends.
+    timing: Timing,
     /// Set by the first delta, for the first-token limit, which reads it while the engine holds this sink.
     arrived: &'a AtomicBool,
     /// What the request is for: a summary's deltas set `arrived` and are not sent.
@@ -944,15 +952,16 @@ struct Events<'a> {
 
 impl Sink for Events<'_> {
     fn delta(&mut self, delta: Delta<'_>) {
-        if self.first {
-            self.first = false;
-            self.arrived.store(true, Ordering::Release);
-            if self.asking == Asking::Turn {
-                let waited = self.clock.now().get().saturating_sub(self.since.get());
-                self.channel.send(Event::FirstToken {
-                    waited: Millis::new(waited),
-                });
+        let (timing, arrival) = self.timing.arrive(self.clock.now());
+        self.timing = timing;
+        match arrival {
+            Arrival::First { waited } => {
+                self.arrived.store(true, Ordering::Release);
+                if self.asking == Asking::Turn {
+                    self.channel.send(Event::FirstToken { waited });
+                }
             }
+            Arrival::Later => {}
         }
         if self.asking == Asking::Summary {
             return;
@@ -1023,6 +1032,7 @@ mod tests {
     use super::*;
     use crate::engine::ServerError;
     use crate::ids::{Ids, SeqIds};
+    use crate::units::UnixMillis;
 
     #[test]
     fn an_unreadable_answer_gets_one_retry_whichever_answer_came_before_it() {

@@ -103,6 +103,7 @@ pub(crate) fn output(exit: Option<i32>) -> CallOutcome {
 pub(crate) fn turn_ended(usage: Usage, verdict: Verdict, end: TurnEnd) -> Event {
     Event::TurnEnded {
         turn: 1,
+        speed: None,
         entry: EntryId::from_bytes([1; 16]),
         end,
         usage,

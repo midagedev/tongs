@@ -11,12 +11,14 @@ use tongs_core::engine::{CallId, ToolName};
 use tongs_core::entry::{HeadName, NoteKind};
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, RunStart, Wait};
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::Usage;
 use tongs_core::run::Price;
 use tongs_core::tools::{Allowance, ApprovalRequest, Effect, Guard, MemoryAct, Millis};
-use tongs_core::units::Tokens;
+use tongs_core::units::{Bytes, Tokens};
 
 use crate::lines;
+use crate::speed;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
 pub(crate) const EVENTS: [(&str, &str); 25] = [
@@ -44,7 +46,7 @@ pub(crate) const EVENTS: [(&str, &str); 25] = [
     ("call_args", "index, piece"),
     (
         "turn_ended",
-        "turn, entry, end (the outcome line's last field), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it)",
+        "turn, entry, end (the outcome line's last field), usage (prompt, cached, completion: each only when reported), reread, verdict (as the journal writes it), speed ({decode_tps, decode_source, decode_sample, prompt_tps, prompt_source, prompt_sample, first_token_ms}: this request's own figures, each null when it was not measured; the sources are `server` or `clock`; a `_sample` is true when the rate is over too few tokens to be one (under 32 completion or 100 computed prompt tokens); null as a whole for a request that was cut or refused)",
     ),
     ("slip", "call, tool, error"),
     (
@@ -409,6 +411,7 @@ pub(crate) fn json(event: &Event) -> Value {
             usage,
             reread,
             verdict,
+            speed,
         } => json!({
             "event": name,
             "turn": turn,
@@ -417,6 +420,7 @@ pub(crate) fn json(event: &Event) -> Value {
             "usage": value_of(usage),
             "reread": reread.map(Tokens::get),
             "verdict": value_of(verdict),
+            "speed": speed::request_json(speed.as_ref()),
         }),
         Event::Slip { call, tool, error } => json!({
             "event": name,
@@ -473,15 +477,7 @@ pub(crate) fn json(event: &Event) -> Value {
             cut,
             calls,
             blobs_removed,
-        } => json!({
-            "event": name,
-            "cut_bytes": cut.get(),
-            "blobs_removed": blobs_removed,
-            "calls": calls
-                .iter()
-                .map(|repaired| json!({"call": repaired.call.as_str(), "result": value_of(&repaired.result)}))
-                .collect::<Vec<_>>(),
-        }),
+        } => repaired_json(name, *cut, calls, *blobs_removed),
         Event::Branched {
             head,
             at,
@@ -497,6 +493,19 @@ pub(crate) fn json(event: &Event) -> Value {
         } => switched_json(name, from, head, to, entry, price),
         Event::Lagged { dropped } => json!({"event": name, "dropped": dropped}),
     }
+}
+
+/// The `journal_repaired` event: the bytes cut, the calls the repair answered and the image files removed.
+fn repaired_json(name: &str, cut: Bytes, calls: &[RepairedCall], blobs_removed: u32) -> Value {
+    json!({
+        "event": name,
+        "cut_bytes": cut.get(),
+        "blobs_removed": blobs_removed,
+        "calls": calls
+            .iter()
+            .map(|repaired| json!({"call": repaired.call.as_str(), "result": value_of(&repaired.result)}))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// The `noted` event: the note's entry, its kind and the text the model reads.

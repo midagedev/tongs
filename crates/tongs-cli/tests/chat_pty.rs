@@ -26,7 +26,8 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{
-    Answer, FakeServer, ModelsRoute, Profile, PropsRoute, RecordedRequest, Reply, ToolCallReply,
+    Answer, FakeServer, ModelsRoute, Profile, PropsRoute, RecordedRequest, Reply, Spoken,
+    ToolCallReply,
 };
 
 /// How a test reads the numbers the fake MCP server writes to files: waited for until they hold a whole number.
@@ -699,14 +700,16 @@ fn selected(text: &str, said: &str) -> bool {
 
 /// Whether the rule above the composer ends with the breadcrumb `crumb` (the tree's path to where the conversation
 /// is): the tree was read and reached the screen. After a turn that ended well the rule opens with `done in <time>`
-/// instead of its first rule cell; what follows is still the rule. A chat with tools closes the rule with the permission
+/// (and the speed beside it) instead of its first rule cell; what follows is still the rule. A chat with tools closes the rule with the permission
 /// mode (`… › two · mode ask`, 2026-12-11), which is not part of the breadcrumb.
 fn crumb(text: &str, crumb: &str) -> bool {
     text.lines().any(|line| {
+        // 2026-12-12: the words can hold the speed parts (`done in 2ms · pp 498 tok/s · first token 1ms ─── …`), so the
+        // rule is what starts at its first cell, not what follows the time.
         let rule = line
             .strip_prefix("done in ")
-            .and_then(|rest| rest.split_once(' '))
-            .map_or(line, |(_, rule)| rule);
+            .and_then(|rest| rest.find('─').map(|at| &rest[at..]))
+            .unwrap_or(line);
         let shown = rule.trim_end_matches(['─', ' ']);
         let shown = ["ask", "edits", "plan", "all"]
             .iter()
@@ -7718,5 +7721,102 @@ fn remember_under_ask_shows_the_line_and_the_file_waits_and_writes_only_when_all
     );
     assert_eq!(written.lines().count(), 1, "{written:?}");
     quit(&mut chat)?;
+    Ok(())
+}
+
+/// The card `/stats` drew, as one line of words: its rows from `last run` to the blank row after them, joined (a row that
+/// wrapped at the terminal's width is the same words).
+fn stats_card(text: &str) -> String {
+    let rows: Vec<&str> = text.lines().map(str::trim).collect();
+    let Some(from) = rows.iter().rposition(|row| row.starts_with("last run")) else {
+        return String::new();
+    };
+    rows.iter()
+        .skip(from)
+        .take_while(|row| !row.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[test]
+fn stats_lists_the_requests_of_the_last_run_and_a_reopened_session_has_them_again() -> Res<()> {
+    // The numbers a request measured are in its journal entry, so `/stats` reads them off the path
+    // the chat has on screen: the session that ran them and the one reopened later show the same rows.
+    let dir = Tmp::new("stats")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Bloomery)
+            .spoken(Spoken::Rates {
+                prompt_ms: 500,
+                predicted_ms: 250,
+            })
+            .replies([Reply::text("Hello from the fake.")])
+            .start(),
+    )?;
+    let new = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &new)?;
+    chat.expect("send")?;
+    chat.keys(b"one\r")?;
+    chat.expect("Hello from the fake.")?;
+    chat.until_turn_over("one")?;
+    // A turn this quick (milliseconds) says its line for the speed it measured: the engine's prompt rate is no sample
+    // (249 computed tokens), the decode rate over the 14 tokens it wrote is, and the line leaves a sample out.
+    chat.expect("pp 498 tok/s · first token")?;
+    let screen = chat.text();
+    let said = screen
+        .lines()
+        .find(|line| line.starts_with("done in "))
+        .ok_or_else(|| format!("no `done in` row:\n{screen}"))?;
+    assert!(
+        !said.contains("56.0") && !said.contains("56 tok/s"),
+        "the decode rate is a sample and is not on the line: {said:?}"
+    );
+    chat.command("/stats")?;
+    chat.expect("session 1 request")?;
+    let card = stats_card(&chat.text());
+    // The engine said both rates (the fake claims 250 ms for the 14 tokens it wrote and 500 ms for the 249 it computed):
+    // its own figures, bare, in tokens a second (14 / 0.25 s = 56.0, 249 / 0.5 s = 498); 14 tokens are under the decode
+    // floor of 32, so that rate is marked a sample, and 249 are over the prompt floor of 100; the wait is
+    // the clock's, so only its place is pinned.
+    assert!(
+        card.starts_with("last run 1 request 1 reused 0 · computed 249 · wrote 14 · 56.0 tok/s (sample) · pp 498 tok/s · first token ")
+            && card.contains(" session 1 request reused 0 · computed 249 · wrote 14 · 56.0 tok/s (sample) · pp 498 tok/s · first token median "),
+        "{card}"
+    );
+    assert!(
+        !card.contains('~'),
+        "the engine's own rate has no tilde: {card}"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let first_card = card;
+
+    // The same session, opened again: the card is made from the journal alone.
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools", "--continue"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.expect("Hello from the fake.")?;
+    chat.command("/stats")?;
+    chat.expect("session 1 request")?;
+    assert_eq!(
+        stats_card(&chat.text()),
+        first_card,
+        "a reopened session shows the request it ran as it showed it"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }

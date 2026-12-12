@@ -69,7 +69,7 @@ are never on a path, so no branch reaches one.
 |---|---|---|
 | `header` | path | system text; tool specs and render settings as the bytes sent; the wire profile; `why`; for `why: compaction` the summary, `tail_start`, the instruction sent and that request's usage (§8); on the session's first header, the work `folder` it was started in |
 | `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
-| `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; floor and verdict |
+| `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; optional `speed` (the request's measured figures, §4.1 "Speed"); floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
 | `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
@@ -360,6 +360,26 @@ is `StreamError` (bloomery sends it in place of the rest, with no `[DONE]`: `cra
 `:6371-6374`); `[DONE]` after a finish ends it; a body that ends without both is `StreamCut`. Every request sends
 `stream_options.include_usage: true`: without it neither server puts `usage` in a stream (bloomery
 `crates/serve/src/api.rs:2469-2473`, `:6409-6413`; llama-server [r: the review, `tools/server/server-task.cpp:494`]).
+
+**Speed** (2026-12-12). A request's speed is three figures, each with the source named in its type
+(`tongs_core::speed`): the decode rate (`Decode::Server` or `Decode::Clock`), the prompt processing rate
+(`Prefill`, which only a server can say, so it has no clock form), and the wait for the first token (`first_token`,
+always the clock's: from the request sent to the first text, reasoning or tool-call delta). The server's figures are the
+last chunk's `timings`: for each phase its own `*_per_second` when it is a rate, else `*_n` over `*_ms`; a figure that
+is zero or absent (a server that did no work writes zeros) is absent, never a rate. The prompt rate is over `prompt_n`,
+the tokens the server computed, not the ones it reused. Where the server gave no decode rate, the clock's is the
+completion tokens over the time from the first delta to the last, when that is at least 250 ms
+(`speed::CLOCK_DECODE_MIN`, PIN 2026-12-12: under it the first piece's own latency is most of the span, and a rate from
+it is not a measurement); `usage` must have given the count. The timing of a request is one value built as the stream
+goes (`Timing`: sent, then first, then last) and consumed once when the engine call returns, so no flag holds its state.
+A rate over fewer than `DECODE_FLOOR` (32) completion tokens or `PROMPT_FLOOR` (100) computed prompt tokens is a sample
+(PIN 2026-12-12): the end-of-turn line leaves it out and `/stats` and `--json` keep the value and mark it, so a
+short tool call does not print a rate that only says it was short; the floor is applied to the figure as shown, so a run's
+total is judged on its sum. A run's figures are `Totals`: tokens over the sum of the time (never a mean of rates), the first request's wait, and the
+sources add up to `Clock` if any part was. The numbers are the `assistant` entry's optional `speed` field; a line
+without it reads as before and one with it is refused by an older build by name (`unknown_field`, the rule §3 gives
+every added field: a picture's `image` was the first), so `/stats` after a reopen has them and no older reader reads
+them wrong.
 
 **HTTP and TLS** (R35): `reqwest` 0.13 with `rustls-no-provider`, given a `rustls::ClientConfig` built with `ring`'s
 provider passed explicitly (no process-wide default: R18) and `rustls-platform-verifier`, through
@@ -1132,7 +1152,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   cannot be had for a request: `missing` (the store looked and found none), `damaged`, `not_loaded` (this process has not
   read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
-  verdict }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `fast_path_refused
+  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `fast_path_refused
   { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`; `job_progress`,
   `item_done`; `journal_repaired { bytes, blobs_removed }`, `lagged { dropped }`; a `call_finished` that returned images
   lists them (format, size in pixels, bytes of the file) and never their content. Not built: `restoring`,

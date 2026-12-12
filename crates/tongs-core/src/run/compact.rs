@@ -77,7 +77,7 @@ impl Run<'_, '_> {
             )
             .map_err(JournalError::from)?;
         match self.complete(&request, cancel, Asking::Summary).await {
-            Sending::Answered(completion) => self.written(cut, *completion).await,
+            Sending::Answered(heard) => self.written(cut, heard.0).await,
             Sending::Cancelled | Sending::Failed(EngineError::Cancelled { .. }) => {
                 Ok(cancelled(last))
             }
@@ -98,6 +98,7 @@ impl Run<'_, '_> {
             answer,
             usage,
             cache_refused: _,
+            told: _,
         } = completion;
         if !answer.calls.is_empty() {
             return Err(called(&answer.calls));

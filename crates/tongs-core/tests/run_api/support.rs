@@ -29,6 +29,7 @@ use tongs_core::run::{
     Timer, Toolset, UserInput,
 };
 use tongs_core::sight::Declared;
+use tongs_core::speed::Told;
 use tongs_core::store::{Durability, FactStore, MemStore, Store, StoreError, StoreLock, StoreOp};
 use tongs_core::tools::{
     ApprovalError, ApprovalRequest, Approver, Decision, LocalExecutor, SchemaSubset, ShellConfig,
@@ -71,6 +72,19 @@ pub(crate) struct Step {
     /// Each call's id, tool and argument string, as the engine sends them.
     calls: Vec<(&'static str, &'static str, String)>,
     end: End,
+    /// When its deltas arrive and what its server says of its speed.
+    pacing: Pacing,
+}
+
+/// How a step moves the clock seat as it streams, and what its server's `timings` say: the milliseconds before the
+/// first delta, between deltas and after the last, the completion tokens `usage` counts, and the server's own figures.
+#[derive(Clone, Copy, Default)]
+struct Pacing {
+    wait: u64,
+    gap: u64,
+    tail: u64,
+    completion: Option<u64>,
+    told: Told,
 }
 
 impl Step {
@@ -85,7 +99,29 @@ impl Step {
                 counts: Counts::default(),
                 cache_refused: None,
             },
+            pacing: Pacing::default(),
         }
+    }
+
+    /// The step streams on the clock seat: `wait` ms before its first delta, `gap` ms between deltas and `tail` ms
+    /// after the last one, as an engine that prefills, then writes, then closes would show it.
+    pub(crate) fn paced(mut self, wait: u64, gap: u64, tail: u64) -> Self {
+        self.pacing.wait = wait;
+        self.pacing.gap = gap;
+        self.pacing.tail = tail;
+        self
+    }
+
+    /// The step's `usage` counts `tokens` written.
+    pub(crate) fn completion(mut self, tokens: u64) -> Self {
+        self.pacing.completion = Some(tokens);
+        self
+    }
+
+    /// The step's server says `told` of its own speed.
+    pub(crate) fn told(mut self, told: Told) -> Self {
+        self.pacing.told = told;
+        self
     }
 
     /// The step with `usage` counts.
@@ -242,6 +278,8 @@ pub(crate) struct Scripted {
     pub(crate) dropped: Arc<AtomicUsize>,
     /// What the engine's server declared of its sight, if it did.
     declared: Mutex<Option<Declared>>,
+    /// The clock seat a paced step moves: the time its deltas arrive at.
+    clock: Mutex<Option<Arc<FixedClock>>>,
 }
 
 impl Scripted {
@@ -258,7 +296,13 @@ impl Scripted {
             live: Arc::new(AtomicUsize::new(0)),
             dropped: Arc::new(AtomicUsize::new(0)),
             declared: Mutex::new(None),
+            clock: Mutex::new(None),
         })
+    }
+
+    /// Has the steps' pacing move `clock`, the seat the run reads.
+    pub(crate) fn clocked(&self, clock: Arc<FixedClock>) {
+        *self.clock.lock().unwrap() = Some(clock);
     }
 
     /// Has the engine's server declare `declared` from now on, as `/props` does at connect.
@@ -346,7 +390,8 @@ impl Engine for Scripted {
                 .unwrap()
                 .pop_front()
                 .expect("the script has a step for every request");
-            let result = stream(step, sink, cancel).await;
+            let clock = self.clock.lock().unwrap().clone();
+            let result = stream(step, sink, cancel, clock.as_deref()).await;
             alive.returned = true;
             result
         })
@@ -358,23 +403,34 @@ async fn stream(
     step: Step,
     sink: &mut (dyn Sink + Send),
     cancel: &CancellationToken,
+    clock: Option<&FixedClock>,
 ) -> Result<Completion, EngineError> {
     let mut answer = Answer::default();
     if let End::Refuse(error) = step.end {
         return Err(error);
     }
+    // The time before each delta: the step's wait before the first, its gap before every other.
+    let mut waits = std::iter::once(step.pacing.wait).chain(std::iter::repeat(step.pacing.gap));
+    let mut tick = || {
+        if let (Some(clock), Some(ms)) = (clock, waits.next()) {
+            clock.advance(Millis::new(ms));
+        }
+    };
     for piece in &step.reasoning {
+        tick();
         sink.delta(Delta::Reasoning(piece));
         answer.reasoning.push_str(piece);
         YieldOnce::default().await;
     }
     for piece in &step.text {
+        tick();
         sink.delta(Delta::Text(piece));
         answer.text.push_str(piece);
         YieldOnce::default().await;
     }
     for (index, (id, name, arguments)) in step.calls.iter().enumerate() {
         let index = u32::try_from(index).unwrap();
+        tick();
         sink.delta(Delta::CallStart { index, id, name });
         sink.delta(Delta::CallArgs {
             index,
@@ -394,13 +450,17 @@ async fn stream(
             cache_refused,
         } => {
             answer.finish = Some(finish.into());
+            if let Some(clock) = clock {
+                clock.advance(Millis::new(step.pacing.tail));
+            }
             Ok(Completion {
                 answer,
                 usage: Usage {
                     reused: counts.reused().expect("the script's counts read"),
-                    completion: None,
+                    completion: step.pacing.completion.map(Tokens::new),
                 },
                 cache_refused: cache_refused.map(Into::into),
+                told: step.pacing.told,
             })
         }
         End::Refuse(error) => Err(error),
@@ -783,6 +843,7 @@ impl RigBuilder {
         let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
         let timer = Arc::new(FixedTimer::new(Arc::clone(&clock)));
         let engine = Scripted::new(steps);
+        engine.clocked(Arc::clone(&clock));
         let ids = self.ids.unwrap_or_else(|| Arc::new(SeqIds::new()));
         let mut config = HarnessConfig::new(Arc::clone(&self.store), ids)
             .clock(Arc::clone(&clock) as Arc<dyn Clock>)
