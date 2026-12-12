@@ -16,7 +16,7 @@ use std::ffi::{OsStr, OsString};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
-use tongs_core::tools::{Rules, Sandbox, SandboxChoice};
+use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice};
 use tongs_core::wire::{ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
@@ -340,6 +340,9 @@ pub(crate) struct Resolved {
     /// then every `--shell-env`, each name once, in that order. Names only; the values are read where the shell's
     /// environment is made.
     pub(crate) shell_env: Vec<String>,
+    /// The parsers the file adds to the built-in ones or takes away; none when it says nothing. The chat and the run lay
+    /// them over the built-in rows where the tools are made.
+    pub(crate) checks: CheckTable,
     /// Whether reduced motion is on: the command line's switch (on only), else `$TONGS_REDUCED_MOTION`, else the
     /// file's `reduced_motion`.
     pub(crate) reduced_motion: bool,
@@ -657,6 +660,23 @@ fn file_effort(
         .map(|level| (level, Origin::file(place, "effort".to_owned())))
 }
 
+/// The lists the file makes for the shell's variables, the folders of the file tools and the parsers run after a write,
+/// with the command line's added to the first two: the shell's names and the folders, each once, and the file's `checks`.
+fn listed(loaded: &Loaded, flags: &Flags<'_>) -> (Vec<String>, Vec<AddDir>, CheckTable) {
+    let Some((_, file)) = loaded.found() else {
+        return (
+            names_merged(&[], flags.shell_env),
+            adddir::merged(&[], flags.add_dirs),
+            CheckTable::default(),
+        );
+    };
+    (
+        names_merged(&file.shell_env, flags.shell_env),
+        adddir::merged(&file.add_dirs, flags.add_dirs),
+        file.checks.clone(),
+    )
+}
+
 /// The settings for `flags`, the environment and the file `loaded` holds.
 ///
 /// # Errors
@@ -745,11 +765,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             .map(|name| name.as_str().to_owned())
             .collect();
     }
-    let (file_env, file_dirs): (&[String], &[AddDir]) = loaded
-        .found()
-        .map_or((&[], &[]), |(_, file)| (&file.shell_env, &file.add_dirs));
-    let shell_env = names_merged(file_env, flags.shell_env);
-    let add_dirs = adddir::merged(file_dirs, flags.add_dirs);
+    let (shell_env, add_dirs, checks) = listed(loaded, flags);
     Ok(Resolved {
         engine,
         endpoint: layer.endpoint,
@@ -761,6 +777,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         theme: layer.theme,
         sandbox: layer.sandbox,
         shell_env,
+        checks,
         reduced_motion: layer
             .reduced_motion
             .as_ref()

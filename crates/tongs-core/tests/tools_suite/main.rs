@@ -6,6 +6,7 @@
 
 mod added_folders;
 mod approval;
+mod checks;
 mod files;
 mod memory;
 mod modes;

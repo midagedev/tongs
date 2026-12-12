@@ -57,6 +57,7 @@ fn tool_with(call: &str, text: &str, images: &[(&str, &CheckedImage)]) -> EntryB
     EntryBody::Tool(ToolEntry {
         call: CallId::new(call),
         result: ToolResult::Output {
+            check: None,
             text: text.into(),
             exit: None,
             images: images

@@ -192,6 +192,10 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
         "the names, comma-separated and never the values, of the variables of tongs's own environment the file's `shell_env` (and --shell-env) hands the shell and the MCP servers besides the default ones, for tongs chat and tongs run PROMPT; - when none",
     ),
     (
+        "checks",
+        "the rows the file's `checks` adds to the built-in parsers of the files the model writes, comma-separated, each EXTENSION=PROGRAM (EXTENSION=- when the row was taken away), for tongs chat and tongs run PROMPT; - when the file adds none",
+    ),
+    (
         "effort",
         "the reasoning effort the requests ask for: off, low, medium, high, xhigh or max, from --effort, the engine's `effort` or the file's `effort` (the file's only when the engine lists it in `effort_levels`); - when none is asked for, and then the request has no `reasoning_effort` field (an engine whose effort_field is reasoning_budget is asked for medium when none is set, which is not an `effort` and says so on the first screen)",
     ),
@@ -785,6 +789,7 @@ fn report(
         "shell_env",
         (!shell_env.is_empty()).then_some(shell_env.as_str()),
     );
+    checks_line(&mut out, resolved);
     granted_lines(&mut out, &rows, resolved);
     rule_lines(&mut out, &resolved.rules);
     line(
@@ -794,6 +799,22 @@ fn report(
     );
     mcp_lines(&mut out, resolved);
     out
+}
+
+/// The `checks` line: the rows the file adds to the parsers run after a write, each `EXTENSION=PROGRAM` (`EXTENSION=-` for a
+/// built-in row it takes away), comma-separated; `-` when it adds none.
+fn checks_line(out: &mut String, resolved: &Resolved) {
+    let checks = resolved
+        .checks
+        .rows()
+        .map(|(extension, program)| format!("{extension}={}", program.unwrap_or("-")))
+        .collect::<Vec<_>>()
+        .join(",");
+    optional(
+        out,
+        "checks",
+        (!checks.is_empty()).then_some(checks.as_str()),
+    );
 }
 
 /// The `effort` lines and the `add_dirs` line: what the requests ask for and the folders the file tools reach beside the

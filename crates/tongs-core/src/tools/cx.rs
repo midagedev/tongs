@@ -6,6 +6,7 @@ use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::sync::Arc;
 
+use super::check::Session as Checks;
 use super::seam::{Bytes, Millis};
 use super::shell::{Executor, SandboxState};
 use crate::ids::SessionId;
@@ -211,6 +212,8 @@ pub struct ToolCx {
     shell: ShellConfig,
     sight: Sight,
     site: Option<CallSite>,
+    /// What the session's checks of written files remember; shared by every clone, so by every call of the session.
+    checks: Arc<Checks>,
 }
 
 impl ToolCx {
@@ -224,6 +227,7 @@ impl ToolCx {
             shell: ShellConfig::default(),
             sight: Sight::Unknown,
             site: None,
+            checks: Arc::new(Checks::default()),
         }
     }
 
@@ -286,6 +290,11 @@ impl ToolCx {
     #[must_use]
     pub fn shell(&self) -> &ShellConfig {
         &self.shell
+    }
+
+    /// What the session's checks of written files remember between calls.
+    pub(crate) fn checks(&self) -> &Checks {
+        &self.checks
     }
 
     /// Whether the session's engine takes images.

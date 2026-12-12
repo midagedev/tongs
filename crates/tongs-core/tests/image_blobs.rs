@@ -343,6 +343,7 @@ fn turn_entries(
         body: EntryBody::Tool(ToolEntry {
             call: CallId::new("c1"),
             result: ToolResult::Output {
+                check: None,
                 text: "ok".into(),
                 exit: None,
                 images,

@@ -2021,6 +2021,74 @@ async fn plan_refuses_a_write_as_the_chat_does_and_a_deny_rule_by_its_name_and_b
     Ok(())
 }
 
+// ---- the check after a write ---------------------------------------------------------------------------------------------
+
+/// The config key `checks` reaches the tools of a run: a row of the file runs the command it names on a file the model
+/// wrote, what it says is in the result the model reads, and the record of the check is in the journal beside the call.
+/// The command is a script of the test, so the test needs no parser on the machine.
+#[tokio::test]
+async fn a_check_row_of_the_config_file_runs_on_a_write_and_its_finding_reaches_the_model_and_the_journal()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let checker = rig.tmp.path().join("check.sh");
+    fs::write(
+        &checker,
+        "#!/bin/sh\nprintf '%s:3: boom here\\n' \"$1\"\nexit 1\n",
+    )?;
+    let config = rig.tmp.path().join("config.json");
+    fs::write(
+        &config,
+        json!({"checks": {"zz": ["sh", checker.display().to_string()]}}).to_string(),
+    )?;
+    let config = config.display().to_string();
+    let server = fake(vec![
+        call(
+            "c1",
+            "write",
+            &json!({"path": "x.zz", "content": "one\ntwo\nthree\n"}),
+        ),
+        call(
+            "c2",
+            "write",
+            &json!({"path": "y.txt", "content": "nothing reads this kind\n"}),
+        ),
+        Reply::text("done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "edits", "--config", &config, "--json"],
+            "write them",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        tool_result(&server, 1)?,
+        "created x.zz (14 bytes)\nnote: check x.zz (sh): 1 new\nx.zz:3: boom here\n    three",
+        "the finding of the row's command, with the line's own text"
+    );
+    assert_eq!(
+        tool_result(&server, 2)?,
+        "created y.txt (24 bytes)",
+        "a kind no row and no scan reads says nothing, and the result is what it always was"
+    );
+    let entries = journal_entries(&rig)?;
+    let with_record: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "tool" && entry.get("check").is_some())
+        .collect();
+    assert_eq!(with_record.len(), 1, "one call was checked: {entries:?}");
+    let record = &with_record[0]["check"];
+    assert_eq!(
+        (&record["path"], &record["by"], &record["concluded"]),
+        (&json!("x.zz"), &json!({"parser": "sh"}), &json!("found")),
+        "the record names the file, who read it and what it found"
+    );
+    assert_eq!((&record["open"], &record["new"]), (&json!(1), &json!(1)));
+    Ok(())
+}
+
 #[tokio::test]
 async fn an_allow_rule_of_the_config_file_lets_the_exact_command_run_under_ask() -> Res<()> {
     let rig = Rig::new()?;

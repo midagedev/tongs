@@ -18,6 +18,7 @@ use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
 use tongs_core::inbox::{Cause, Mail, Offset, Sender};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::speed::{Decode, Pace, Prefill, Rate, Speed};
+use tongs_core::tools::{By, CheckRecord, Concluded, ContentDigest};
 use tongs_core::units::{Bytes, Millis, Tokens, UnixMillis};
 use tongs_core::wire::{
     ReasoningRule, RenderSettings, RequestFields, Temperature, ToolChoice, ToolSpecs, WireProfile,
@@ -106,6 +107,7 @@ fn goldens() -> Vec<(Entry, &'static str)> {
     [
         header_goldens(),
         turn_goldens(),
+        check_goldens(),
         speed_goldens(),
         command_goldens(),
         cut_goldens(),
@@ -262,6 +264,7 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
                 4,
                 Some(3),
                 tool(ToolResult::Output {
+                    check: None,
                     text: "ok".into(),
                     exit: Some(0),
                     images: Vec::new(),
@@ -274,6 +277,7 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
                 4,
                 Some(3),
                 tool(ToolResult::Output {
+                    check: None,
                     text: "read red.png".into(),
                     exit: None,
                     images: vec![ToolImage::new(
@@ -308,6 +312,31 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
             r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":"not_run"}"#,
         ),
     ]
+}
+
+/// A tool entry of a checked write: the record of the check rides at the top level of the line, beside the result.
+fn check_goldens() -> Vec<(Entry, &'static str)> {
+    vec![(
+        entry(
+            4,
+            Some(3),
+            tool(ToolResult::Output {
+                check: Some(CheckRecord {
+                    path: "a.js".into(),
+                    by: By::Parser("node --check".into()),
+                    concluded: Concluded::Found,
+                    open: 2,
+                    new: 1,
+                    skipped: None,
+                    digest: ContentDigest::from_bytes([0xef; 32]),
+                }),
+                text: "edited a.js (line 1)".into(),
+                exit: None,
+                images: Vec::new(),
+            }),
+        ),
+        r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":{"output":{"text":"edited a.js (line 1)"}},"check":{"path":"a.js","by":{"parser":"node --check"},"concluded":"found","open":2,"new":1,"digest":"efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef"}}"#,
+    )]
 }
 
 /// The assistant line of a request that measured its speed: one more top-level field, written only when there is one.
@@ -999,7 +1028,11 @@ const PREVIOUS_FIELDS: [(Kind, &[&str]); 4] = [
 const COMMON_FIELDS: [&str; 5] = ["v", "id", "parent", "at", "kind"];
 
 #[test]
-fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_for_its_picture_alone()
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the kinds that hold a new field are named; every other kind holds none"
+)]
+fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_for_its_new_fields_alone()
  {
     let mut judged = (0_usize, 0_usize);
     for (entry, golden) in goldens() {
@@ -1017,42 +1050,58 @@ fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_fo
             .map(String::as_str)
             .filter(|field| !COMMON_FIELDS.contains(field) && !declared.contains(field))
             .collect();
-        let picture = if let EntryBody::User(user) = &entry.body {
-            user.image.is_some().then_some("image")
-        } else if let EntryBody::Tool(tool) = &entry.body {
-            (!tool.result.images().is_empty()).then_some("images")
-        } else if let EntryBody::Assistant(answer) = &entry.body {
-            answer.speed.is_some().then_some("speed")
-        } else if let EntryBody::Header(header) = &entry.body {
+        let added: Vec<&str> = match &entry.body {
+            EntryBody::User(user) => user
+                .image
+                .is_some()
+                .then_some("image")
+                .into_iter()
+                .collect(),
+            EntryBody::Tool(tool) => {
+                let mut fields = Vec::new();
+                if !tool.result.images().is_empty() {
+                    fields.push("images");
+                }
+                if tool.result.check().is_some() {
+                    fields.push("check");
+                }
+                fields
+            }
+            EntryBody::Assistant(answer) => answer
+                .speed
+                .is_some()
+                .then_some("speed")
+                .into_iter()
+                .collect(),
             // 2026-12-12: folders granted beside the work folder are the optional field `added`, which the previous
             // build refuses by name like the picture fields: the one new top-level field, and `folder` keeps its type.
-            (!header.folder.added().is_empty()).then_some("added")
-        } else {
-            None
+            EntryBody::Header(header) => (!header.folder.added().is_empty())
+                .then_some("added")
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
         };
-        match picture {
-            None => {
-                assert!(
-                    unknown.is_empty(),
-                    "a line with no picture is written as before, so the previous build reads it; its extra fields: {unknown:?} in {golden}"
-                );
-                judged.0 += 1;
-            }
-            Some(field) => {
-                assert_eq!(
-                    unknown,
-                    vec![field],
-                    "a line with a picture adds the one top-level field the previous build refuses by name (unknown_field), and no other: {golden}"
-                );
-                judged.1 += 1;
-            }
+        if added.is_empty() {
+            assert!(
+                unknown.is_empty(),
+                "a line with none of the new fields is written as before, so the previous build reads it; its extra fields: {unknown:?} in {golden}"
+            );
+            judged.0 += 1;
+        } else {
+            assert_eq!(
+                unknown, added,
+                "a line with a new field adds that top-level field and no other, which the previous build refuses by name (unknown_field): {golden}"
+            );
+            judged.1 += 1;
         }
     }
     // RE-PIN(2026-12-12): the pictures and the speed were three judged lines; the header with folders beside the first is a
-    // fourth: it adds the one field `added`, which the previous reader refuses by name.
+    // fourth: it adds the one field `added`, which the previous reader refuses by name. The tool line of a checked write
+    // is a fifth: it adds the one field `check` (the golden `check` line: one more entry in the table, one more judged line).
+    // Pre-edited with the golden, no red run of the old count; the golden itself was red while it held a placeholder.
     assert!(
-        judged.0 > 0 && judged.1 == 4,
-        "the goldens hold lines of both kinds, with and without a picture, a speed or folders beside the first (the two pictures, the one speed and the one header): {judged:?}"
+        judged.0 > 0 && judged.1 == 5,
+        "the goldens hold lines of both kinds, with and without a picture, a speed, a check or folders beside the first (the two pictures, the one speed, the one check and the one header): {judged:?}"
     );
 }
 
@@ -1103,6 +1152,39 @@ fn a_line_whose_images_cannot_be_what_it_says_is_malformed() {
             Err(FormatError::Malformed { .. })
         ),
         "images on a result that is not an output are refused: no image comes from a call that did not return"
+    );
+}
+
+/// 2026-12-12: the record of a check is a top-level field of the tool line, on the terms of `images`: an output holds it,
+/// no other result does, and one written inside the result is damage, not an unknown field.
+#[test]
+fn a_check_belongs_to_an_output_at_the_top_level_and_nowhere_else() {
+    let at = goldens()
+        .iter()
+        .position(|(entry, golden)| entry.kind() == Kind::Tool && golden.contains(r#""check""#))
+        .unwrap();
+    let golden = goldens()[at].1;
+    let not_an_output = golden.replace(
+        r#""result":{"output":{"text":"edited a.js (line 1)"}}"#,
+        r#""result":"interrupted""#,
+    );
+    assert!(
+        matches!(read(&not_an_output), Err(FormatError::Malformed { .. })),
+        "a check on a result that is not an output is refused: no file was written by a call that did not return"
+    );
+    let nested = golden.replace(
+        r#""result":{"output":{"text":"edited a.js (line 1)"}},"check":"#,
+        r#""result":{"output":{"text":"edited a.js (line 1)","check":"#,
+    );
+    let nested = nested.replacen("}}", "}}}", 1);
+    assert!(
+        matches!(read(&nested), Err(FormatError::Malformed { .. })),
+        "a `check` inside the result is malformed, not unknown_field: the check is the line's"
+    );
+    let unknown_inside = golden.replace(r#""open":2,"#, r#""open":2,"opened":2,"#);
+    assert!(
+        matches!(read(&unknown_inside), Err(FormatError::Malformed { .. })),
+        "a field the record does not have is damage"
     );
 }
 

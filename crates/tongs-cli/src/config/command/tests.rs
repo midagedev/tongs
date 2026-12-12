@@ -98,6 +98,10 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // RE-PIN(2026-12-12): and one line, `effort_budgets`, after `effort_levels`: `-` where the engine takes no budget. No line moved.
 // FAIL-first: `every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help` read `the engine key
 // `effort_budgets` has no line in `tongs config`` before the line was written.
+// RE-PIN(2026-12-12): and one line, `checks`, after `shell_env`: the rows the file adds to the parsers run after a write, `-` when it
+// adds none (the key is new, no line moved). FAIL-first, observed: with the line written and these goldens not yet edited,
+// `the_example_of_the_design_is_shown_line_by_line` and `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` were red
+// (and `tongs_config_prints_the_resolved_settings_as_key_value_lines` in tests/cli.rs).
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
     let turns = tongs_core::run::Limits::default().turns;
@@ -160,6 +164,7 @@ show.eyes_source -
 show.endpoint true
 show.endpoint_source -
 shell_env -
+checks -
 effort -
 effort_source -
 effort_field -
@@ -405,6 +410,7 @@ show.eyes_source -
 show.endpoint true
 show.endpoint_source -
 shell_env -
+checks -
 effort -
 effort_source -
 effort_field -
@@ -1454,6 +1460,28 @@ fn the_shell_env_line_shows_the_names_the_file_and_the_flags_add_and_never_a_val
             .lines()
             .any(|line| line == "shell_env -"),
         "none asked: a dash"
+    );
+}
+
+// 2026-12-12: `checks` is the one line this report gained for the parsers the file adds after a write: each `EXTENSION=PROGRAM`
+// (`EXTENSION=-` for a built-in row it takes away), and `-` when it adds none.
+#[test]
+fn the_checks_line_shows_the_rows_the_file_adds_or_takes_away() {
+    let with = EXAMPLE.replace(
+        "\"reduced_motion\": false",
+        "\"reduced_motion\": false, \"checks\": {\"lua\": [\"luac\", \"-p\"], \"sh\": []}",
+    );
+    assert!(
+        shown(&with, &Flags::default(), &[])
+            .lines()
+            .any(|line| line == "checks lua=luac,sh=-"),
+        "the rows by extension, a dash for the one taken away"
+    );
+    assert!(
+        shown(EXAMPLE, &Flags::default(), &[])
+            .lines()
+            .any(|line| line == "checks -"),
+        "none added: a dash"
     );
 }
 

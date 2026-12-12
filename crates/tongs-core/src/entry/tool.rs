@@ -1,11 +1,13 @@
-//! The `tool` entry (design §3.1): the result of one call, and the images the tool returned with it.
+//! The `tool` entry (design §3.1): the result of one call, the images the tool returned with it, and the check of the
+//! file it wrote.
 //!
 //! The images of a result are a top-level field of the line, `images`, beside `call` and `result`, and not a field of
 //! the result: the reader refuses a top-level field it does not know by name (`unknown_field … — upgrade tongs`,
 //! `line.rs`), while a field inside a kind's body would read as a damaged journal. In memory they belong to the one
 //! result that can hold them, [`ToolResult::Output`], so an error, a rejection or a cancellation with images cannot be
 //! built. The two shapes meet here: [`ToolEntry`] writes the images of its output after its result and reads them back
-//! into it.
+//! into it. The record of the check that followed a `write` or an `edit` ([`CheckRecord`]) is the line's `check` field,
+//! on the same terms.
 
 use serde::de::Error as _;
 use serde::ser::SerializeStruct;
@@ -14,6 +16,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use super::ErrorName;
 use crate::engine::CallId;
 use crate::image::ToolImage;
+use crate::tools::CheckRecord;
 
 /// A `tool` entry: the result for one call. Every call on a path has exactly one, after it and before the next user
 /// or assistant entry (design §3.3, guarantee 1).
@@ -40,6 +43,10 @@ pub enum ToolResult {
         /// result's own JSON: the entry writes them as its top-level `images` ([`ToolEntry`]).
         #[serde(skip)]
         images: Vec<ToolImage>,
+        /// The check that followed the write the call made, when one ran. Never part of the result's own JSON: the entry
+        /// writes it as its top-level `check` ([`ToolEntry`]).
+        #[serde(skip)]
+        check: Option<CheckRecord>,
     },
     /// It failed with a named error (`unknown_tool`, `bad_arguments`, `outside_work_folder`, …).
     Error {
@@ -70,6 +77,21 @@ impl ToolResult {
             text: text.into(),
             exit: None,
             images: Vec::new(),
+            check: None,
+        }
+    }
+
+    /// The record of the check that followed the call's write: one for an output of a call that wrote a file the check
+    /// reads, none for every other result.
+    #[must_use]
+    pub fn check(&self) -> Option<&CheckRecord> {
+        match self {
+            Self::Output { check, .. } => check.as_ref(),
+            Self::Error { .. }
+            | Self::Rejected { .. }
+            | Self::Cancelled
+            | Self::NotRun
+            | Self::Interrupted => None,
         }
     }
 
@@ -89,7 +111,14 @@ impl ToolResult {
     /// This result with `images` as the images of its output.
     fn with_images(self, images: Vec<ToolImage>) -> Result<Self, String> {
         match self {
-            Self::Output { text, exit, .. } => Ok(Self::Output { text, exit, images }),
+            Self::Output {
+                text, exit, check, ..
+            } => Ok(Self::Output {
+                text,
+                exit,
+                images,
+                check,
+            }),
             Self::Error { .. }
             | Self::Rejected { .. }
             | Self::Cancelled
@@ -100,9 +129,31 @@ impl ToolResult {
             ),
         }
     }
+
+    /// This result with `check` as the check of its output.
+    fn with_check(self, check: CheckRecord) -> Result<Self, String> {
+        match self {
+            Self::Output {
+                text, exit, images, ..
+            } => Ok(Self::Output {
+                text,
+                exit,
+                images,
+                check: Some(check),
+            }),
+            Self::Error { .. }
+            | Self::Rejected { .. }
+            | Self::Cancelled
+            | Self::NotRun
+            | Self::Interrupted => Err(
+                "a `tool` entry's check belongs to an output result, and this result is not one"
+                    .to_owned(),
+            ),
+        }
+    }
 }
 
-/// The fields a `tool` line declares: its two, and the images only an output has. Every name the reader accepts is
+/// The fields a `tool` line declares: its two, and the images and the check only an output has. Every name the reader accepts is
 /// listed here, which is where the reader's list of declared fields comes from.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -114,6 +165,9 @@ struct ToolLine {
     /// The images of an output; absent for a result with none, never an empty list.
     #[serde(default)]
     images: Option<Vec<ToolImage>>,
+    /// The check of the file an output's call wrote; absent when none ran.
+    #[serde(default)]
+    check: Option<CheckRecord>,
 }
 
 impl<'de> Deserialize<'de> for ToolEntry {
@@ -122,6 +176,7 @@ impl<'de> Deserialize<'de> for ToolEntry {
             call,
             result,
             images,
+            check,
         } = ToolLine::deserialize(deserializer)?;
         let result = match images {
             None => result,
@@ -132,16 +187,22 @@ impl<'de> Deserialize<'de> for ToolEntry {
             }
             Some(images) => result.with_images(images).map_err(D::Error::custom)?,
         };
+        let result = match check {
+            None => result,
+            Some(check) => result.with_check(check).map_err(D::Error::custom)?,
+        };
         Ok(Self { call, result })
     }
 }
 
-/// The fields are in the line's order (R23): `call`, `result`, then `images` when the output has some.
+/// The fields are in the line's order (R23): `call`, `result`, then `images` when the output has some, then `check` when a
+/// check ran.
 impl Serialize for ToolEntry {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let Self { call, result } = self;
         let images = result.images();
-        let written = 2 + usize::from(!images.is_empty());
+        let check = result.check();
+        let written = 2 + usize::from(!images.is_empty()) + usize::from(check.is_some());
         let mut out = serializer.serialize_struct("ToolEntry", written)?;
         out.serialize_field("call", call)?;
         out.serialize_field("result", result)?;
@@ -149,6 +210,10 @@ impl Serialize for ToolEntry {
             out.skip_field("images")?;
         } else {
             out.serialize_field("images", images)?;
+        }
+        match check {
+            Some(check) => out.serialize_field("check", check)?,
+            None => out.skip_field("check")?,
         }
         out.end()
     }

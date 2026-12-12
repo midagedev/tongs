@@ -766,6 +766,16 @@ returns `ToolError::Cancelled`; dropped, nothing it started outlives the drop (a
 guard). A plan's effects are `Effect::{ Read(WorkPath), Write(WorkPath), Move { from, to }, Network { host }, Process {
 command, cwd }, Host { class }}`.
 
+After a `write` or an `edit` succeeds, the tool reads the file once more (`tools/check`) and appends what it is sure of to its
+result after a line that starts `note: check ` (`docs/config.md`, "Checks after a write"). The first line of the result is
+what it always was, and a file with nothing found adds no byte. The reader is a token-level balance scan with the lexing rules
+of the file's language, and a real parser of the table `extension -> command` when its program is on the machine (found by
+starting it: a missing program is skipped once per session). The parser is started through the `shell` tool's launcher
+(`shell::launch`: its sandbox, environment, process group and output cap), for two seconds. The check never turns a
+successful write into an error: every outcome inside it is a named `SkipWhy` or a finding. Its record (`CheckRecord`: the
+file, who read it, the verdict, the counts, a digest of the bytes read) rides with the tool's journal line, and
+`last_check(records, path, digest)` answers "the last check of this file, and is it stale" from the entries alone.
+
 ### 7.2 Plans and schemas
 
 A `Plan` lists its `Effect`s, which the approval hook and the work-folder limit read; `Plan::always_key()` names what an

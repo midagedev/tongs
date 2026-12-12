@@ -11,6 +11,8 @@ mod call_failures;
 mod cancel;
 #[path = "run_api/carry.rs"]
 mod carry;
+#[path = "run_api/checks.rs"]
+mod checks;
 #[path = "run_api/command.rs"]
 mod command;
 #[path = "run_api/compaction.rs"]

@@ -515,6 +515,7 @@ impl Run<'_, '_> {
                         text: Arc::from(post.text.as_str()),
                     });
                 }
+                let check = output.check().cloned();
                 let (text, shown) = output.into_parts();
                 let kept = self.keep_images(shown).await?;
                 let (result, outcome) = match kept {
@@ -526,7 +527,15 @@ impl Run<'_, '_> {
                             took,
                             images: images.iter().map(ToolImage::image).collect(),
                         };
-                        (ToolResult::Output { text, exit, images }, outcome)
+                        (
+                            ToolResult::Output {
+                                text,
+                                exit,
+                                images,
+                                check,
+                            },
+                            outcome,
+                        )
                     }
                     // The host keeps no image files: the call is answered by name, and the picture is not in the result
                     // (never a result that names an image nothing holds).

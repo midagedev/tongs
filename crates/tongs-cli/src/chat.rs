@@ -62,8 +62,8 @@ use tongs_core::run::{
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
-    AllPermit, Approver, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PersonEnv, Protected,
-    RememberTool, Rules, SchemaSubset, ShellConfig, ShellEnv, TellTool, Toolbox,
+    AllPermit, Approver, CheckTable, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PersonEnv,
+    Protected, RememberTool, Rules, SchemaSubset, ShellConfig, ShellEnv, TellTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -1042,9 +1042,12 @@ pub(crate) struct Served {
 }
 
 /// What the chat's tools are given besides their registry: the `shell` tool's configuration, whether mode `all` can be
-/// chosen, the config file's rules, and the places a write asks about whatever the mode and the rules say.
+/// chosen, the config file's rules, the parsers that read a file after a write, and the places a write asks about whatever
+/// the mode and the rules say.
 pub(crate) struct Tools {
     shell: ShellConfig,
+    /// The parsers `write` and `edit` run on a file they changed: the built-in rows under the config file's `checks`.
+    checks: CheckTable,
     all: AllPermit,
     rules: Rules,
     protected: Protected,
@@ -1107,6 +1110,7 @@ pub(crate) fn tools_of(
     };
     let tools = Tools {
         shell,
+        checks: CheckTable::builtin().overridden_by(&settings.checks),
         all,
         rules: settings.rules.clone(),
         protected,
@@ -1206,13 +1210,15 @@ pub(crate) fn with_tools(
 ) -> Result<(HarnessConfig, Vec<String>, Arc<ModeSeat>), Failure> {
     let Tools {
         shell,
+        checks,
         all,
         rules,
         protected,
         memory,
         outbox,
     } = tools;
-    let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).map_err(Failure::Tools)?;
+    let mut registry =
+        Toolbox::builtin_registry_with(SchemaSubset::BLOOMERY, &checks).map_err(Failure::Tools)?;
     // The memory tools follow the built-in ones, so that the header's tool order is the same with memory off and on up to
     // their place, and precede the servers' tools.
     if let Some(book) = &memory {

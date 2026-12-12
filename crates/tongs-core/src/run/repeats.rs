@@ -186,6 +186,7 @@ mod tests {
         use crate::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
         use crate::units::Bytes;
         ToolResult::Output {
+            check: None,
             text: text.to_owned(),
             exit: None,
             images: vec![ToolImage::new(

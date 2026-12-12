@@ -1,5 +1,6 @@
 //! `ToolOutput`: what a tool that ran hands back.
 
+use super::check::CheckRecord;
 use crate::image::LabeledImage;
 use crate::outbox::Post;
 use crate::sight::Sees;
@@ -13,6 +14,9 @@ pub struct ToolOutput {
     exit: Option<i32>,
     images: Vec<LabeledImage>,
     post: Option<Post>,
+    /// Boxed: a tool's error holds the output it had produced when it stopped, and a record is as long as the whole of the
+    /// rest, so an unboxed one makes every `Result` of every tool larger.
+    check: Option<Box<CheckRecord>>,
 }
 
 impl ToolOutput {
@@ -24,6 +28,7 @@ impl ToolOutput {
             exit: None,
             images: Vec::new(),
             post: None,
+            check: None,
         }
     }
 
@@ -33,6 +38,20 @@ impl ToolOutput {
     pub fn with_post(mut self, post: Post) -> Self {
         self.post = Some(post);
         self
+    }
+
+    /// This output with `check` as the record of the check of the file the call wrote: the `tool` entry keeps it beside
+    /// the result.
+    #[must_use]
+    pub fn with_check(mut self, check: CheckRecord) -> Self {
+        self.check = Some(Box::new(check));
+        self
+    }
+
+    /// The check of the file the call wrote, when one ran.
+    #[must_use]
+    pub fn check(&self) -> Option<&CheckRecord> {
+        self.check.as_deref()
     }
 
     /// The line the call wrote to the outbox, when it wrote one.

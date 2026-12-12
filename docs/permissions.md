@@ -309,6 +309,12 @@ says, not a sandbox: a command you allow can write anywhere you can, and a hard 
 folder in a path that is swapped for a link between the check and the write is refused (`path_changed`): the file tools
 open the path through the granted folder with no link followed (`docs/design.md` §7.4).
 
+**A check after a write.** `write` and `edit` read the file they wrote once more and may start a parser on it (`node --check`,
+`sh -n`, a Python `compile`, or a command the config file's `checks` names) without asking: the call that wrote the file
+was the one approved, and the parser only reads. It runs through the same launcher as `shell`, so it is held to the
+sandbox, gets the shell's environment and no other, and is stopped after two seconds. The config file is the one place
+that adds a command to the table; the model cannot. A deny rule for `shell` does not stop a check, since the check is not a `shell` call; a row taken away (`"checks": {"js": []}`) does, and then the built-in scan alone reads that kind.
+
 ## The sandbox
 
 The mode decides whether a command runs. The sandbox decides what it can do once it runs, and it holds in every mode,

@@ -1181,6 +1181,9 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // golden.
 // RE-PIN(2026-12-12): and one line, `effort_budgets`, after `effort_levels`: `-` for an engine that takes no budget (the key
 // is new, no line moved). FAIL-first: this test read `effort_levels -\nadd_dirs -` where the report now has the line between.
+// RE-PIN(2026-12-12): and one line, `checks -`, between `shell_env` and `effort`: the key is new (the parsers the file adds to those run
+// after a write), none moved. FAIL-first, observed: this test was red with the line written and this golden not yet edited;
+// the unit tests of the report pin the same line.
 fn example_report(config: &str, project: &str) -> String {
     let turns = tongs_core::run::Limits::default().turns;
     format!(
@@ -1238,6 +1241,7 @@ show.eyes_source -
 show.endpoint true
 show.endpoint_source -
 shell_env -
+checks -
 effort -
 effort_source -
 effort_field -

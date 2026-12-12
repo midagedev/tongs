@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::atomic::atomic_write;
 use super::{builtin_name, foreign_plan, read_text};
+use crate::tools::check::{CheckTable, Wrote, checked, scan_file};
 use crate::tools::cx::ToolCx;
 use crate::tools::error::{AMBIGUOUS_LINES_SHOWN, MISMATCH_SHOWN, Near, ToolError};
 use crate::tools::output::ToolOutput;
@@ -29,6 +30,7 @@ struct Args {
 /// The `edit` tool.
 pub struct EditTool {
     spec: ToolSpec,
+    checks: CheckTable,
 }
 
 impl EditTool {
@@ -38,8 +40,19 @@ impl EditTool {
     ///
     /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new() -> Result<Self, ToolError> {
+        Self::with_checks(CheckTable::default())
+    }
+
+    /// The tool with its built-in spec, and `checks` as the parsers that read a file after it is changed: the same as
+    /// [`WriteTool::with_checks`](super::WriteTool::with_checks).
+    ///
+    /// # Errors
+    ///
+    /// As [`EditTool::new`].
+    pub fn with_checks(checks: CheckTable) -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(builtin_name("edit")?.as_str(), DESCRIPTION, SCHEMA)?,
+            checks,
         })
     }
 }
@@ -73,7 +86,8 @@ impl Tool for EditTool {
     /// # Cancel safety
     ///
     /// The same as `write`: the file is untouched until the rename, a token or a drop before it leaves no change and no
-    /// temporary file, and the rename once started completes whole.
+    /// temporary file, and the rename once started completes whole. After it the call is a success: the check of the
+    /// changed file ends on the token and the result is still the edit's.
     fn run<'a>(
         &'a self,
         plan: Plan,
@@ -88,7 +102,7 @@ impl Tool for EditTool {
             let work = cx.work().clone();
             let planned = planned.clone();
             let file_bytes = cx.files().file_bytes;
-            blocking(cancel, move |stop| {
+            let wrote = blocking(cancel, move |stop| {
                 let path = work.recheck(&planned)?;
                 let text = read_text(&path, file_bytes, stop)?;
                 let shown = path.shown().to_owned();
@@ -120,13 +134,23 @@ impl Tool for EditTool {
                 atomic_write(&path, changed.as_bytes(), stop)?;
                 let first = line_of(&text, at);
                 let last = first + args.old_text.matches('\n').count();
-                Ok(ToolOutput::new(if first == last {
+                let said = if first == last {
                     format!("edited {shown} (line {first})")
                 } else {
                     format!("edited {shown} (lines {first}-{last})")
-                }))
+                };
+                let scanned = scan_file(&shown, &changed);
+                Ok((
+                    said,
+                    Wrote {
+                        path,
+                        text: changed,
+                        scanned,
+                    },
+                ))
             })
-            .await
+            .await?;
+            Ok(checked(cx, &self.checks, wrote.0, wrote.1, cancel).await)
         })
     }
 }

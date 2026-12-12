@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use super::approval::{Allowance, ApprovalError, ApprovalGate};
+use super::check::CheckTable;
 use super::cx::{CallSite, ToolCx};
 use super::error::ToolError;
 use super::files::{EditTool, GrepTool, ListTool, MoveTool, ReadTool, WriteTool};
@@ -60,12 +61,26 @@ impl Toolbox {
     /// [`ToolError::BadSchema`] or [`ToolError::DuplicateTool`] if a built-in spec stopped passing the checks (a test
     /// covers it).
     pub fn builtin_registry(subset: SchemaSubset) -> Result<Registry, ToolError> {
+        Self::builtin_registry_with(subset, &CheckTable::default())
+    }
+
+    /// [`builtin_registry`](Self::builtin_registry) with `checks` as the parsers that read a file after `write` and
+    /// `edit` change it. The default table is empty: the built-in scan of brackets and strings speaks, and no command is
+    /// started. A host that lets a check start commands passes [`CheckTable::builtin`] and its own rows.
+    ///
+    /// # Errors
+    ///
+    /// As [`builtin_registry`](Self::builtin_registry).
+    pub fn builtin_registry_with(
+        subset: SchemaSubset,
+        checks: &CheckTable,
+    ) -> Result<Registry, ToolError> {
         let mut registry = Registry::new(subset);
         registry.register(Arc::new(ReadTool::new()?))?;
         registry.register(Arc::new(ListTool::new()?))?;
         registry.register(Arc::new(GrepTool::new()?))?;
-        registry.register(Arc::new(WriteTool::new()?))?;
-        registry.register(Arc::new(EditTool::new()?))?;
+        registry.register(Arc::new(WriteTool::with_checks(checks.clone())?))?;
+        registry.register(Arc::new(EditTool::with_checks(checks.clone())?))?;
         registry.register(Arc::new(MoveTool::new()?))?;
         registry.register(Arc::new(ShellTool::for_model()?))?;
         Ok(registry)

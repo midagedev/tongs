@@ -18,6 +18,14 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Long unattended runs
 
+- A `write` or an `edit` that succeeded now reads the file once and tells the model what it is sure is broken: a bracket,
+  string or comment left open (a built-in scan with rules for JavaScript, TypeScript, JSON, CSS, C, C++, Java, Go, Rust,
+  Python, shell and HTML), and the verdict of a real parser when it is on the machine (`node --check`, a Python `compile`,
+  `sh -n`, `bash -n`, the scripts of an HTML page). The block starts `note: check `, shows at most five new findings in
+  about 600 bytes, and is absent for a clean file. The config key `checks` adds a command for an extension or takes a
+  built-in one away. A parser is only started, never installed, in the shell's sandbox, for two seconds. The check is
+  recorded with the call in the journal (the `check` field of a tool line; a build before this one refuses such a line by
+  name, `unknown_field`).
 - `--shell-env NAME` (repeatable) and the config key `shell_env` give the `shell` tool and the MCP servers named variables
   of tongs's own environment beside the default seven. Only the name is recorded; a name that is not set is skipped and
   said once.

@@ -20,7 +20,8 @@
 //!   "sandbox": "work-folder",
 //!   "max_turns": 40,
 //!   "timeout": 600,
-//!   "show": { "speed": ["decode", "first_token"], "meter": false }
+//!   "show": { "speed": ["decode", "first_token"], "meter": false },
+//!   "checks": { "lua": ["luac", "-p"], "sh": [] }
 //! }
 //! ```
 
@@ -33,7 +34,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use tongs_core::entry::EnvName;
-use tongs_core::tools::{BUILTIN, Rules, Sandbox};
+use tongs_core::tools::{BUILTIN, CheckTable, Rules, Sandbox, TableError};
 use tongs_core::wire::{ReasoningBudget, ReasoningEffort, ReasoningRule};
 use tongs_tui::{Form, Notify, Show, ShowKey};
 
@@ -130,6 +131,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "add_dirs",
             "an array of folders, each `PATH` or `PATH:ro`: the folders the file tools may read, list and search beside the work folder, and write and edit in unless the path ends in `:ro`, for tongs chat and tongs run PROMPT; `--add-dir PATH` adds one for a command, and the two add up; a relative path starts at the work folder; the folder is recorded in each session started with it, so a saved session is granted the same again; a shell command is held to the writable ones by the sandbox",
+        ),
+        (
+            "checks",
+            "an object of file extensions to the command that parses files of that kind, for tongs chat and tongs run PROMPT: after a write or an edit tongs reads the file with a built-in scan of brackets, strings and comments, and, when the command is on this machine, runs it on the file (the path is added after its last word) and puts what it says in the tool's result; a command runs for two seconds at most, with the environment and the sandbox of the model's shell commands, and is never installed. The built-in rows (node --check for .js, .mjs, .cjs and the scripts of .html, a Python compile for .py, sh -n for .sh, bash -n for .bash) are the default; a row written here replaces one, and an empty array takes a built-in row away, so the built-in scan alone reads that kind; the file is read as `path:LINE: message` lines",
         ),
         (
             "effort",
@@ -445,6 +450,8 @@ pub(crate) struct File {
     pub(crate) effort: Option<Effort>,
     /// The folders granted beside the work folder; none when the file says nothing.
     pub(crate) add_dirs: Vec<AddDir>,
+    /// The parsers the file adds to the built-in ones, or takes away; none when the file says nothing.
+    pub(crate) checks: CheckTable,
 }
 
 impl File {
@@ -453,7 +460,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -696,6 +703,10 @@ impl Reader<'_> {
             Some(value) => self.add_dirs(value, &root_key.child("add_dirs"))?,
             None => Vec::new(),
         };
+        let checks = match map.get("checks") {
+            Some(value) => self.checks(value, &root_key.child("checks"))?,
+            None => CheckTable::default(),
+        };
         Ok(File {
             default,
             engines,
@@ -714,6 +725,7 @@ impl Reader<'_> {
             shell_env,
             effort,
             add_dirs,
+            checks,
         })
     }
 
@@ -1064,6 +1076,28 @@ impl Reader<'_> {
                 })
             })
             .collect()
+    }
+
+    /// The `checks` object: each member an extension and the command that parses files of it, whose last word the file's
+    /// path follows; an empty command takes a built-in row away. A refusal names the member.
+    fn checks(&self, value: &Value, key: &Key) -> Result<CheckTable, Error> {
+        let mut table = CheckTable::default();
+        for (extension, member) in self.members(value, key)? {
+            let at = key.child(extension);
+            let command = self.arguments(member, &at)?;
+            table = table
+                .with(extension, &command)
+                .map_err(|error| match error {
+                    TableError::Extension { .. } => self.bad(
+                        &at,
+                        "is not an extension: write it without the dot, letters and digits only",
+                    ),
+                    TableError::Program { .. } => {
+                        self.bad(&at, "starts with an empty word: name the program first")
+                    }
+                })?;
+        }
+        Ok(table)
     }
 
     /// The names of an array of environment variables: every item a string that is a variable name, the first that is not

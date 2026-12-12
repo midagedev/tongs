@@ -415,8 +415,8 @@ mod tests {
         );
         assert_eq!(
             declared_fields(Kind::Tool),
-            &["call", "result", "images"],
-            "a tool line declares its images at the top level, which is how an older build names them unknown"
+            &["call", "result", "images", "check"],
+            "a tool line declares its images and its check at the top level, which is how an older build names them unknown"
         );
         assert_eq!(
             declared_fields(Kind::User),

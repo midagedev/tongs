@@ -5,6 +5,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::atomic::{Written, atomic_write};
 use super::{builtin_name, foreign_plan};
+use crate::tools::check::{CheckTable, Wrote, checked, scan_file};
 use crate::tools::cx::ToolCx;
 use crate::tools::error::ToolError;
 use crate::tools::output::ToolOutput;
@@ -28,6 +29,7 @@ struct Args {
 /// The `write` tool.
 pub struct WriteTool {
     spec: ToolSpec,
+    checks: CheckTable,
 }
 
 impl WriteTool {
@@ -37,8 +39,20 @@ impl WriteTool {
     ///
     /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new() -> Result<Self, ToolError> {
+        Self::with_checks(CheckTable::default())
+    }
+
+    /// The tool with its built-in spec, and `checks` as the parsers that read a file after it is written. The built-in
+    /// scan of brackets and strings runs whatever the table holds; the table adds the commands that only parse
+    /// ([`CheckTable::builtin`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`WriteTool::new`].
+    pub fn with_checks(checks: CheckTable) -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(builtin_name("write")?.as_str(), DESCRIPTION, SCHEMA)?,
+            checks,
         })
     }
 }
@@ -72,7 +86,8 @@ impl Tool for WriteTool {
     ///
     /// On the token the write stops before the temporary file is made or before the rename: the target is untouched
     /// and no temporary file is left. Dropped, the same flag is set; only the rename itself, once started, completes,
-    /// and then the file is whole.
+    /// and then the file is whole. Once the file is whole the call is a success: a token that fires while the file is
+    /// checked ends the checker and the result is the write's, never a cancelled call.
     fn run<'a>(
         &'a self,
         plan: Plan,
@@ -86,20 +101,26 @@ impl Tool for WriteTool {
             };
             let work = cx.work().clone();
             let planned = planned.clone();
-            blocking(cancel, move |stop| {
+            let wrote = blocking(cancel, move |stop| {
                 let path = work.recheck(&planned)?;
                 let how = atomic_write(&path, args.content.as_bytes(), stop)?;
                 let verb = match how {
                     Written::Created => "created",
                     Written::Replaced => "replaced",
                 };
-                Ok(ToolOutput::new(format!(
-                    "{verb} {} ({} bytes)",
-                    path.shown(),
-                    args.content.len()
-                )))
+                let first = format!("{verb} {} ({} bytes)", path.shown(), args.content.len());
+                let scanned = scan_file(path.shown(), &args.content);
+                Ok((
+                    first,
+                    Wrote {
+                        path,
+                        text: args.content,
+                        scanned,
+                    },
+                ))
             })
-            .await
+            .await?;
+            Ok(checked(cx, &self.checks, wrote.0, wrote.1, cancel).await)
         })
     }
 }

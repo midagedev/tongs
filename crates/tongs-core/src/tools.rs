@@ -9,6 +9,7 @@
 //! is a [`ToolError`] with a name, a text for the model and a text for a person.
 
 mod approval;
+mod check;
 mod cx;
 mod error;
 mod files;
@@ -31,6 +32,10 @@ mod toolbox;
 pub use approval::{
     Admission, AllowAll, Allowance, Answer, ApprovalError, ApprovalGate, ApprovalPolicy,
     ApprovalRequest, Approver, Bar, Decision, DenyAll, Judgment, ReadPolicy, Scripted,
+};
+pub use check::{
+    By, CheckRecord, CheckTable, Concluded, ContentDigest, LastCheck, SkipWhy, Skipped, TableError,
+    last_check,
 };
 pub use cx::{CallSite, FileLimits, HeldEnv, PersonEnv, ShellConfig, ShellEnv, ToolCx};
 pub use error::{Near, ToolError};

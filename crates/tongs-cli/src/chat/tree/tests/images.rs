@@ -132,6 +132,7 @@ impl Path {
         self.push(EntryBody::Tool(ToolEntry {
             call: CallId::new("c"),
             result: ToolResult::Output {
+                check: None,
                 text: "ok".into(),
                 exit: None,
                 images: (0..images).map(image).collect(),
@@ -177,6 +178,7 @@ impl Path {
         self.push(EntryBody::Tool(ToolEntry {
             call: CallId::new("c1"),
             result: ToolResult::Output {
+                check: None,
                 text: "red.png: png image".into(),
                 exit: None,
                 images: vec![ToolImage::new(
@@ -192,6 +194,7 @@ impl Path {
         self.push(EntryBody::Tool(ToolEntry {
             call: CallId::new("c1"),
             result: ToolResult::Output {
+                check: None,
                 text: "ok".into(),
                 exit: None,
                 images: Vec::new(),

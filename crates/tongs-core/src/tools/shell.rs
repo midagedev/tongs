@@ -262,9 +262,9 @@ impl Phase {
 
 /// How a run came out: how the command ended, and how its output did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Done {
-    ended: Ended,
-    output_end: OutputEnd,
+pub(crate) struct Done {
+    pub(crate) ended: Ended,
+    pub(crate) output_end: OutputEnd,
 }
 
 /// What the tool heard first while the command runs.
@@ -344,6 +344,33 @@ async fn drive(
             }
         }
     }
+}
+
+/// Starts `request` on the context's executor and reads it to its end: the one place a command of the host's is started,
+/// driven, bounded and ended on a deadline or a cancel. `shell` runs its calls through it, and so does the check that
+/// follows a write ([`crate::tools`]'s `check`), which is a command like any other and runs under the same sandbox, in
+/// the same process-group discipline.
+///
+/// # Errors
+///
+/// [`ToolError::Exec`] when the command could not be started or its output read.
+///
+/// # Cancel safety
+///
+/// On `cancel` the whole process group is ended and the result comes back with `Ended::Cancelled` and the output so
+/// far. Dropped, the running command's guard kills the group at once and nothing outlives the future.
+pub(crate) async fn launch(
+    cx: &ToolCx,
+    request: &ExecRequest,
+    cancel: &CancellationToken,
+    timeout: Millis,
+    output_cap: usize,
+) -> Result<(Done, Captured), ToolError> {
+    let mut running = cx.executor().spawn(request).await?;
+    let mut capture = Capture::new(output_cap);
+    let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
+    let done = drive(&mut *running, &mut capture, cancel, deadline).await?;
+    Ok((done, capture.finish()))
 }
 
 /// The `shell` tool, which runs the model's calls ([`ShellTool::for_model`]) and the lines a person types
@@ -448,12 +475,8 @@ impl ShellTool {
             env: self.whose.env(config),
             confine,
         };
-        let mut running = cx.executor().spawn(&request).await?;
-        let mut capture =
-            Capture::new(usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX));
-        let deadline = tokio::time::sleep(Duration::from_millis(timeout.get()));
-        let done = drive(&mut *running, &mut capture, cancel, deadline).await?;
-        let output = capture.finish();
+        let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
+        let (done, output) = launch(cx, &request, cancel, timeout, cap).await?;
         let denial_hint = denial_hint(request.confine.level(), done.ended, &output);
         Ok(ShellReport {
             ended: done.ended,

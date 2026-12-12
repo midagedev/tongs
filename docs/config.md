@@ -66,6 +66,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it | session |
 | `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones | structured |
 | `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder | structured |
+| `checks` | an object of file extensions to the command that parses files of that kind, which tongs runs on a file after a write or an edit (see below) | structured |
 | `show.speed` | `all`, `off` or a list of `decode`, `prompt` and `first_token` | shown |
 | `show.meter` | `true` or `false`: the reuse meter row after a turn | shown |
 | `show.thinking` | `true` or `false`: the rows of the model's reasoning | shown |
@@ -86,6 +87,36 @@ request is the one it always was), with one exception: an engine whose `effort_f
 `medium` when no flag, engine key or file key sets an effort, and tongs says so once (`thinking capped at 4096 tokens (effort medium); --effort max lifts it`; for an engine that takes a budget by its kept facts and not its entry the line says so: `(effort medium, as this engine's saved facts say it takes a budget)`). The tokens
 are the table `low 1024, medium 4096, high 16384, xhigh 32768, max -1` (-1 is no cap), which `engines.NAME.effort_budgets` changes level by level. `shell_env` and `add_dirs` change what the shell is handed and which folders the file
 tools reach: a session records the names and the folders, never a value.
+
+## Checks after a write
+
+After a `write` or an `edit` succeeds, tongs reads the file once and appends what it is sure of to the tool's result, after
+a line that starts `note: check `. Two readers do it, and neither blocks or undoes the edit.
+
+- **The built-in scan** needs nothing on the machine. It counts brackets, strings and comments with the rules of the
+  file's language (chosen by its extension: JavaScript, TypeScript, JSON, CSS, C, C++, Java, Go, Rust, Python, shell, and
+  HTML, whose `<script>` and `<style>` bodies are read as their own language) and says only an opener that is never closed,
+  a closer with no opener, or a string or comment that runs to the end of the file. A kind it does not know, or a construct
+  it cannot be sure of, is silent.
+- **A parser**, when its program is on this machine: `node --check` for `.js`, `.mjs`, `.cjs` and the scripts of `.html`
+  (the line numbers are the page's), a Python `compile` for `.py`, `sh -n` for `.sh`, `bash -n` for `.bash`, and tongs's own
+  JSON reader for `.json`. A parser that ran replaces the scan's verdict for that file. The parser is only started, never
+  installed: a program that is not found is skipped, once for the session, and the scan speaks. It runs in the shell's
+  sandbox with the shell's environment, for two seconds at most, and its output is read, never pasted.
+
+The `checks` key adds a row or takes one away. A member is an extension (letters and digits, no dot) and the command that
+parses files of it; tongs adds the file's path after the command's last word and reads the output for a `path:LINE:
+message` line. An empty array takes the built-in row away, so the scan alone reads that kind:
+
+```json
+{ "checks": { "lua": ["luac", "-p"], "sh": [] } }
+```
+
+The block holds at most five findings, each as `path:line: message` and the line's text, in about 600 bytes. A check
+reports what is new against the file's last check in the session, and how many are still open; the same findings after
+three checks in a row add a line, `same findings remain since N edits`. A clean scan adds nothing; a parser's pass adds one
+line (`passed`), and so does a fix (`no findings now; N were open`). The check is recorded with the call in the journal (the
+`check` field of the tool's line). `tongs config` lists the rows the file adds as `checks`.
 
 ## What is shown
 
@@ -113,7 +144,7 @@ outcome of a tool call. Those are not choices.
   is made in the text of the file: a comment, the order and the spacing of the rest stay exactly as they were, a key a
   comment line only mentions is not a key, and a file that does not exist yet is made. The file is checked again as the
   typed parser reads it before anything is written, and replaced by a rename of a finished file, so a refusal leaves the
-  old file. A key that holds several values (`engines`, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `show` as a whole), a file whose top
+  old file. A key that holds several values (`engines`, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `show` as a whole), a file whose top
   level is not one object and a file that is a symbolic link are refused by name.
 - A VALUE is read as JSON when it is a boolean or a whole number and as text otherwise; `show.speed` takes words
   separated by commas (`decode,first_token`). `speed` is also `show.speed`, as the chat takes it.
@@ -234,6 +265,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `sandbox` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder (`tongs chat` and `tongs run PROMPT`; `--sandbox` wins) |
 | `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones (`tongs chat` and `tongs run PROMPT`; `--shell-env` names add to it) |
 | `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder (`tongs chat` and `tongs run PROMPT`; `--add-dir` adds to it) |
+| `checks` | an object of file extensions to the command that parses files of that kind: `{"lua": ["luac", "-p"], "sh": []}`; a row replaces the built-in row of its extension and an empty array takes it away (`tongs chat` and `tongs run PROMPT`) |
 | `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it (`effort_field`, `effort_levels`); an engine's own `effort` wins, `--effort` wins over both |
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |

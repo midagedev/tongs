@@ -949,6 +949,62 @@ fn shell_env_is_an_array_of_variable_names_and_a_bad_item_is_named_by_its_place(
     );
 }
 
+// 2026-12-12: `checks`, the parsers run after a write: an object of extension to command, an empty command taking a
+// built-in row away.
+#[test]
+fn checks_are_extensions_with_the_command_that_parses_them_and_a_bad_row_is_named_by_its_place() {
+    let file = parse(r#"{"checks": {"lua": ["luac", "-p"], "sh": []}}"#).expect("rows");
+    assert_eq!(
+        file.checks.rows().collect::<Vec<_>>(),
+        [("lua", Some("luac")), ("sh", None)],
+        "a command, and an empty one that takes a row away"
+    );
+    assert_eq!(
+        parse("{}").expect("empty").checks.rows().count(),
+        0,
+        "no key, no row"
+    );
+    for (text, key, why) in [
+        (
+            r#"{"checks": {".lua": ["luac"]}}"#,
+            "checks..lua",
+            "is not an extension",
+        ),
+        (
+            r#"{"checks": {"": ["luac"]}}"#,
+            "checks.",
+            "is not an extension",
+        ),
+        (
+            r#"{"checks": {"lua": [""]}}"#,
+            "checks.lua",
+            "starts with an empty word",
+        ),
+    ] {
+        let Error::BadValue {
+            key: at, why: said, ..
+        } = refused(text)
+        else {
+            panic!("{text}: not a bad value");
+        };
+        assert_eq!(at.as_str(), key, "{text}: the row that is no row");
+        assert!(said.starts_with(why), "{text}: {said}");
+    }
+    let Error::WrongType { key: at, .. } = refused(r#"{"checks": {"lua": ["luac", 1]}}"#) else {
+        panic!("a number is not a word of a command");
+    };
+    assert_eq!(at.as_str(), "checks.lua[1]", "the word that is no string");
+    for text in [
+        r#"{"checks": ["lua"]}"#,
+        r#"{"checks": {"lua": "luac -p"}}"#,
+    ] {
+        assert!(
+            matches!(refused(text), Error::WrongType { .. }),
+            "{text}: an object of arrays, nothing else"
+        );
+    }
+}
+
 #[test]
 fn effort_and_the_levels_an_engine_takes_are_words_and_a_bad_one_is_named_by_its_place() {
     use crate::effort::{Effort::Level, EffortField};

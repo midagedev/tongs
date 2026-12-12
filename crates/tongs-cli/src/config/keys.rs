@@ -40,6 +40,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("effort", Kind::Session),
     ("shell_env", Kind::Structured),
     ("add_dirs", Kind::Structured),
+    ("checks", Kind::Structured),
     ("engines", Kind::Structured),
     ("mcpServers", Kind::Structured),
     ("permissions", Kind::Structured),
