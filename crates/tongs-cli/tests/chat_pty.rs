@@ -30,9 +30,12 @@ use tongs_fake::{
     Spoken, ToolCallReply,
 };
 
-/// How a test reads the numbers the fake MCP server writes to files: waited for until they hold a whole number.
-#[path = "../../../tests/mcp/numbers.rs"]
-mod numbers;
+/// A process the test reads the pid of and waits to be gone, and how the fake MCP server's pid files are read: what
+/// `headless.rs` waits with too (`tests/common/process.rs`).
+#[path = "common/process.rs"]
+mod process;
+
+use process::{gone as ended, numbers, pid_in as written_pid};
 
 /// The notes `tongs` writes, as the tests expect them (design §7.6).
 #[path = "common/notes.rs"]
@@ -3750,30 +3753,6 @@ fn mcp_config(dir: &Path, servers: &[(&str, &[(&str, &str)])]) -> Res<String> {
     let path = dir.join("mcp-config.json");
     fs::write(&path, serde_json::json!({"mcpServers": listed}).to_string())?;
     Ok(path.display().to_string())
-}
-
-/// The pid in `file`, waited for until the file holds a whole number: a file that exists may not be written yet.
-fn written_pid(file: &Path) -> Res<Pid> {
-    let number = numbers::number_in(file, || std::thread::sleep(Duration::from_millis(5)))?;
-    Pid::from_raw(number).ok_or_else(|| format!("{} holds no pid", file.display()).into())
-}
-
-/// Fails unless the process whose pid `file` holds has ended. A process that was waited for is gone at once; one that
-/// outlived its parent is reaped by init, so the wait is for that fact, and bounded.
-fn ended(file: &Path) -> Res<()> {
-    let pid = written_pid(file)?;
-    let until = Instant::now() + STEP;
-    while test_kill_process(pid).is_ok() {
-        if Instant::now() >= until {
-            return Err(format!(
-                "the process in {} ({pid:?}) is still running",
-                file.display()
-            )
-            .into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    Ok(())
 }
 
 /// The flags and variables a chat of the MCP tests starts with: the config file, then `more`; `PATH` for the fake's own

@@ -100,6 +100,9 @@ pub(super) enum Link {
     },
     /// Dead to callers (shut down, or its input broke); the process may still be winding down.
     Closing { reason: McpError },
+    /// Dead to callers, and the process has exited while something it started holds its output open. The reader is
+    /// still reading, and a shutdown's first step is over: the second ends what is left of the group.
+    Exited { reason: McpError },
     /// The reader has ended: the server's output closed or broke the protocol.
     Gone { reason: McpError },
 }
@@ -117,7 +120,9 @@ impl Link {
                 calls.insert(id, CallState::Unsent { method, waiter });
                 Ok(())
             }
-            Self::Closing { reason } | Self::Gone { reason } => Err(reason.clone()),
+            Self::Closing { reason } | Self::Exited { reason } | Self::Gone { reason } => {
+                Err(reason.clone())
+            }
         }
     }
 
@@ -130,7 +135,7 @@ impl Link {
                 }
             }
             // The call was orphaned with the connection.
-            Self::Closing { .. } | Self::Gone { .. } => {}
+            Self::Closing { .. } | Self::Exited { .. } | Self::Gone { .. } => {}
         }
     }
 
@@ -144,7 +149,7 @@ impl Link {
                 }
                 notice
             }
-            Self::Closing { .. } | Self::Gone { .. } => None,
+            Self::Closing { .. } | Self::Exited { .. } | Self::Gone { .. } => None,
         }
     }
 
@@ -159,7 +164,7 @@ impl Link {
                 )),
             },
             // Every call was orphaned when the connection died.
-            Self::Closing { .. } | Self::Gone { .. } => Ok(Delivery::Late),
+            Self::Closing { .. } | Self::Exited { .. } | Self::Gone { .. } => Ok(Delivery::Late),
         }
     }
 
@@ -173,7 +178,9 @@ impl Link {
                 };
                 Closed { late, reason }
             }
-            Self::Closing { reason: first } | Self::Gone { reason: first } => Closed {
+            Self::Closing { reason: first }
+            | Self::Exited { reason: first }
+            | Self::Gone { reason: first } => Closed {
                 late: 0,
                 reason: first.clone(),
             },
@@ -189,7 +196,7 @@ impl Link {
                 *self = Self::Gone { reason };
                 late
             }
-            Self::Closing { reason: first } => {
+            Self::Closing { reason: first } | Self::Exited { reason: first } => {
                 let reason = first.clone();
                 *self = Self::Gone { reason };
                 0
@@ -198,11 +205,42 @@ impl Link {
         }
     }
 
+    /// The process exited while the link was closing and its output stayed open: a shutdown's first step is over from
+    /// here, though the reader goes on reading to the end of that output. The reason is the one already there.
+    pub(super) fn exited(&mut self) {
+        match self {
+            // The reader asks only once it saw the link close, and never again after this.
+            Self::Open { .. } | Self::Exited { .. } | Self::Gone { .. } => {}
+            Self::Closing { reason } => {
+                *self = Self::Exited {
+                    reason: reason.clone(),
+                }
+            }
+        }
+    }
+
     pub(super) fn state(&self) -> ServerState {
         match self {
             Self::Open { .. } => ServerState::Live,
-            Self::Closing { reason } | Self::Gone { reason } => ServerState::Dead(reason.clone()),
+            Self::Closing { reason } | Self::Exited { reason } | Self::Gone { reason } => {
+                ServerState::Dead(reason.clone())
+            }
         }
+    }
+
+    /// Whether the reader has ended: the link is `Gone`.
+    pub(super) fn is_gone(&self) -> bool {
+        matches!(self, Self::Gone { .. })
+    }
+
+    /// Whether the link stopped taking requests: it is closing, exited or gone.
+    pub(super) fn is_closed(&self) -> bool {
+        !matches!(self, Self::Open { .. })
+    }
+
+    /// Whether a shutdown's first step is over: the server is gone, or its process is and something holds its output.
+    pub(super) fn is_exited_or_gone(&self) -> bool {
+        !matches!(self, Self::Open { .. } | Self::Closing { .. })
     }
 }
 
@@ -289,7 +327,7 @@ mod tests {
     fn held(link: &Link) -> usize {
         match link {
             Link::Open { calls } => calls.len(),
-            Link::Closing { .. } | Link::Gone { .. } => 0,
+            Link::Closing { .. } | Link::Exited { .. } | Link::Gone { .. } => 0,
         }
     }
 
@@ -405,6 +443,53 @@ mod tests {
             fresh.state(),
             ServerState::Dead(exited),
             "an open link that ends takes the exit's reason"
+        );
+    }
+
+    #[test]
+    fn a_process_that_exits_while_the_output_stays_open_ends_the_first_step_and_the_reason_stays() {
+        let mut link = open();
+        assert!(!link.is_closed(), "an open link takes calls");
+        link.exited();
+        assert!(
+            matches!(link, Link::Open { .. }),
+            "the reader asks only once it saw the link close: an open link is left as it is"
+        );
+        link.close(closed());
+        assert!(
+            link.is_closed() && !link.is_exited_or_gone() && !link.is_gone(),
+            "a closing link is dead to callers, and the first step still waits: the process is not known to be gone"
+        );
+        link.exited();
+        assert!(
+            link.is_exited_or_gone() && !link.is_gone(),
+            "the process's exit ends the first step's wait while the reader goes on reading"
+        );
+        assert_eq!(
+            link.state(),
+            ServerState::Dead(closed()),
+            "a caller reads the same as while the link was closing"
+        );
+        let (waiter, _) = oneshot::channel();
+        assert_eq!(
+            link.register(IdSource::new().next(), Method::ToolsCall, waiter),
+            Err(closed()),
+            "and a call is refused with the shutdown's reason"
+        );
+        let exited = McpError::Exited {
+            server: ServerName::new("s").unwrap(),
+            how: ServerExit::Code(0),
+            stderr: String::new(),
+        };
+        assert_eq!(link.gone(exited), 0, "no call is left to orphan");
+        assert!(
+            link.is_gone() && link.is_exited_or_gone(),
+            "the reader's end follows"
+        );
+        assert_eq!(
+            link.state(),
+            ServerState::Dead(closed()),
+            "and the reason is still the shutdown's"
         );
     }
 }

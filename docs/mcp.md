@@ -110,10 +110,15 @@ it for every way out of the chat after the servers started (`ended` in `chat.rs`
 result whatever it is, the servers are ended, and the result follows. Ending is two steps, each bounded by the spec's
 shutdown grace (two seconds; `ServerSpec::with_shutdown_grace` sets it, and the chat uses the default): every server's
 input is closed and each is waited for; the ones that are not gone get SIGTERM and are waited for again, then SIGKILL.
-The line `tongs: ending MCP servers: NAME (Ctrl-C ends them at once)` is written on the terminal the chat gave back when
-the first step left a server alive: it names the servers still here once that step's grace ran out on them, so a server
-that ends at the input's close never makes it. The signals are still listened for through all of it: a signal that comes
-meanwhile ends the wait at once, the groups are killed as the handles are dropped, and the chat's exit is that signal's.
+The first wait is over before the grace when the server is gone, and when its process has exited while something the
+server started holds its output open (a helper that inherited the pipe): the exit is seen as it happens, and the SIGTERM
+follows at once instead of after the grace ("Ending a server whose helper holds its output" below). The line `tongs:
+ending MCP servers: NAME (Ctrl-C ends them at once)` is written on the terminal the chat gave back when the first step
+left a server that is not gone: it names each server whose process is still running once that step's grace ran out on
+it, and each whose process exited while something it started holds its output open (there the line is on the screen for
+only the moment the second step takes). A server that is gone at its input's close never makes it. The signals are still
+listened for through all of it: a signal that comes meanwhile ends the wait at once, the groups are killed as the handles
+are dropped, and the chat's exit is that signal's.
 
 What the chat's exit is when something fails on the way out is one rule, in `settled` (`chat.rs`): an error the chat ended
 with is the exit, whatever else happened; otherwise a signal's exit (the one that ended the loop, or the one that came
@@ -145,7 +150,8 @@ SIGTERM still reaches it, and a SIGHUP that comes then is the exit). The one end
 ends with (see "Known gaps"). Its rule, that the error is the exit whatever else happened, is pinned by the unit tests of `settled` (`chat/tests.rs`, one for each row of
 its table) and its way out is the same call as a quit's (`ended` runs on whatever the loop returned). The shutdown's steps
 are also tested in `tongs-core` with a server that ignores its input and a term (`FAKE_START=deaf`), through a short
-grace.
+grace, and with a server whose helper holds its output open (`FAKE_START=grandchild`, `shutdown`'s tests beside
+`McpServer` in `crates/tongs-core/src/mcp/server.rs`): its exit ends the first step at once.
 
 ## Starting a server
 
@@ -242,19 +248,34 @@ roots are not offered), except `ping`, which gets an empty result.
 Dropping the `McpServer` and every tool of it kills the server's process group. `McpServer::shutdown` closes the
 server's input, waits up to the spec's shutdown grace (two seconds by default) for it to exit, then sends the group
 SIGTERM, waits again, and kills it. A host that wants to say that it is waiting between the two steps calls
-`close_input` (it returns a `Lingering` for a server that is not gone) and `Lingering::end`; `shutdown` is the two in one.
+`close_input` (it returns a `Lingering` for a server that is not gone: one whose process is still running when the grace
+ran out, or one whose process exited while something it started holds its output open) and `Lingering::end`; `shutdown`
+is the two in one.
 A server that reads nothing from its input does not hold a call past its deadline or a shutdown past three graces: the
 close notice has to be put in the server's input queue, which a server that reads nothing may have full, and is waited
 for one grace; the server is then waited for one grace after its input is closed; and one grace after the SIGTERM.
 Normally the first of the three passes at once, so the shutdown of a server that ignores its input and a term is two
 graces.
 
+**Ending a server whose helper holds its output.** A server may start a helper that inherits its stdout and outlives it
+(a package runner's child, a daemon). The pipe then stays open after the server's process is gone, and its end comes
+when the helper ends, not when the server did. From the moment a shutdown closes the link, the reader waits for the server's
+process beside its output. When the process exits while the output is still open, the first step is over at once and the
+second (SIGTERM, one grace, SIGKILL) ends what is left of the group. Before, the first step waited out the whole grace
+for an end of the output that only the SIGTERM could bring, and a `tongs run` with such a server took two seconds longer
+[m: 2026-12-12, a 20-core aarch64 Linux host, 10 runs each, medians: the run 2.05 s before and 0.07 s after, its test
+4.12 s before and 0.12 s after]. A server whose process exits while the link is still open is not noticed: a server may
+leave its output to a helper and exit while the helper goes on answering through it, so only the end of the output ends
+the connection. Whether an output is at its end or held open is asked of the kernel, through a second handle of the pipe
+and without waiting: by the time the process can be waited for, the kernel has closed its end, and the runtime's driver
+may not have reported that yet.
+
 What is over when `shutdown` returns: a server that ended at the input's close or at the SIGTERM was waited for (it is
 gone, not a zombie); one that had to be killed was sent SIGKILL, which is not waited for. A process of the group that kept
 the server's output open is waited for as the end of that output, which closes as the process exits. None of the server's
 descendants is the host's child, so none is reaped by the host: init reaps them, and for a moment after the shutdown (and
 after `tongs run`) one may be finishing its exit or waiting for init. Code that looks for such a process waits for it to
-be gone, bounded, and does not look once; the shutdown's tests do (`gone` in `crates/tongs-cli/tests/headless.rs`).
+be gone, bounded, and does not look once; the shutdown's tests do (`gone` in `crates/tongs-cli/tests/common/process.rs`).
 
 ## Limits
 
@@ -277,7 +298,7 @@ so a text the model reads through `for_model` is never megabytes.
 | Lines waiting for the server's input | 64 | A call waits for room until its deadline; a notification that finds no room is counted (`unsent_cancels`, `unsent_answers`). |
 | The start | 30 s | `mcp_start_timeout`: the server is ended. |
 | A call | 120 s | `mcp_call_timeout`: the call is cancelled at the server. |
-| Each of the three waits of a shutdown | 2 s (`ServerSpec::with_shutdown_grace`) | The close notice's room in the input queue, then the exit after the input's close, then the exit after SIGTERM; at the end of each the next step is taken (SIGTERM, then SIGKILL). |
+| Each of the three waits of a shutdown | 2 s (`ServerSpec::with_shutdown_grace`) | The close notice's room in the input queue, then the server's end after the input's close (its exit with the end of its output, or its exit alone while something holds the output open), then the end after SIGTERM; at the end of each the next step is taken (SIGTERM, then SIGKILL). |
 
 The tools of a server are built from at most 256 x (8 KiB + 32 KiB) = 10 MiB of text, so what the start does after its
 last wait is bounded work, and the duplicate-name check is a set.
@@ -312,7 +333,7 @@ not answer `initialize` at all cannot be told from a hung one without speaking 2
 
 The start is a type per state: a spawned server, then one that answered `initialize`, then one whose tools are listed.
 Each step consumes the one before, and a tool call can only be made on the listed state, so a step out of order does
-not compile. The connection's life (open, closing, gone with its reason) and each call's life (unsent, sent,
+not compile. The connection's life (open, closing, exited, gone with its reason) and each call's life (unsent, sent,
 abandoned) are each one enum moved only by named transitions; the first reason a connection dies with stays. Server
 names, tool names, methods, notices, revisions, request ids and content types are typed; nothing dispatches on a
 string past the line reader.

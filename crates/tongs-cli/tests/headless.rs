@@ -37,17 +37,16 @@ use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 )]
 mod notes;
 
-/// How the fake MCP server's pid and the shell's pids are read: waited for until the file holds a whole number.
-#[path = "../../../tests/mcp/numbers.rs"]
+/// A process the test reads the pid of and waits to be gone, and how the fake MCP server's pid files are read: what
+/// `chat_pty.rs` waits with too (`tests/common/process.rs`).
+#[path = "common/process.rs"]
 #[expect(
     dead_code,
-    reason = "the tests of two crates share this module and each uses a part of it"
+    reason = "the two test binaries that start the fake MCP server share this module and each uses a part of it"
 )]
-mod numbers;
+mod process;
 
-/// How long a process that was asked to end may take to be gone: a hang's bound, never a speed.
-// PIN(2026-12-11): the bound the chat's own tests give a step (`STEP` in chat_pty.rs).
-const GONE: Duration = Duration::from_secs(20);
+use process::{GONE, gone, pid_in};
 
 /// The exits of `tongs run PROMPT`, by number (the table in `tongs run --help`).
 const OK: i32 = 0;
@@ -221,30 +220,6 @@ fn position(lines: &[Value], kind: &str, from: usize) -> Res<usize> {
         .find(|(_, line)| line["event"] == kind)
         .map(|(at, _)| at)
         .ok_or_else(|| format!("no `{kind}` after line {from}: {:?}", kinds(lines)).into())
-}
-
-/// The pid in `file`, waited for until it holds a number.
-fn pid_in(file: &Path) -> Res<Pid> {
-    let number = numbers::number_in(file, || std::thread::sleep(Duration::from_millis(5)))?;
-    Pid::from_raw(number).ok_or_else(|| format!("{} holds no pid", file.display()).into())
-}
-
-/// Fails unless the process whose pid `file` holds has ended; one the run left behind is reaped by init, so the wait is
-/// for that fact, and bounded.
-fn gone(file: &Path) -> Res<()> {
-    let pid = pid_in(file)?;
-    let until = Instant::now() + GONE;
-    while test_kill_process(pid).is_ok() {
-        if Instant::now() >= until {
-            return Err(format!(
-                "the process in {} ({pid:?}) is still running",
-                file.display()
-            )
-            .into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    Ok(())
 }
 
 /// The shell command that starts a `sleep` in the background, writes its pid and its own to the work folder, and waits.

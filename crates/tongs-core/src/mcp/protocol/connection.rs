@@ -4,7 +4,8 @@
 //!
 //! Two state machines ([`link`]), each one enum moved only by its named transitions:
 //! - [`Link`], the connection's life: `Open` (taking requests, with the table of calls in flight), `Closing` (dead to
-//!   callers, the process winding down), `Gone` (the reader has ended). The first reason it dies with stays.
+//!   callers, the process winding down), `Exited` (the process has exited and something it started holds its output
+//!   open: the reader is still reading), `Gone` (the reader has ended). The first reason it dies with stays.
 //! - [`CallState`](link::CallState), one call's life in that table: `Unsent`, `Sent`, `Abandoned`. A call leaves the table with its
 //!   outcome ([`Settled`]: answered, refused, orphaned by the server's end) or when it is given up before the server
 //!   saw it.
@@ -51,9 +52,12 @@ const EXIT_WAIT: Duration = Duration::from_secs(2);
 /// How a server stood when the first step of its end was over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::mcp) enum AfterClose {
-    /// It exited: there is nothing left to end.
+    /// It exited and its output ended: there is nothing left to end.
     Gone,
-    /// It was still running when the wait for it ran out.
+    /// Its process exited, but something it started holds its output open: the server is not gone, and its group is
+    /// left to be ended.
+    Exited,
+    /// Its process was still running when the wait for it ran out.
     Running,
 }
 
@@ -137,7 +141,7 @@ struct Shared {
     server: ServerName,
     ids: IdSource,
     link: Mutex<Link>,
-    /// Rung on every move of `link` to `Closing` or `Gone`; it carries no state.
+    /// Rung on every move of `link` to `Closing`, `Exited` or `Gone`; it carries no state.
     moved: Notify,
     stderr: Mutex<VecDeque<u8>>,
     group: Mutex<ProcessGroup>,
@@ -164,6 +168,12 @@ impl Shared {
         closed.reason
     }
 
+    /// See [`Link::exited`].
+    fn exited(&self) {
+        self.link().exited();
+        self.moved.notify_waiters();
+    }
+
     /// See [`Link::gone`].
     fn gone(&self, reason: McpError) {
         let late = self.link().gone(reason);
@@ -181,18 +191,31 @@ impl Shared {
         Ok(())
     }
 
-    /// Returns once the link is `Gone`.
-    async fn until_gone(&self) {
+    /// Returns once `standing` holds of the link.
+    async fn until(&self, standing: fn(&Link) -> bool) {
         loop {
             // Listening before looking: a move between the look and the wait still wakes it.
             let moved = self.moved.notified();
             tokio::pin!(moved);
             moved.as_mut().enable();
-            match *self.link() {
-                Link::Gone { .. } => return,
-                Link::Open { .. } | Link::Closing { .. } => {}
+            if standing(&self.link()) {
+                return;
             }
             moved.await;
+        }
+    }
+
+    /// Returns once the link is `Gone`.
+    async fn until_gone(&self) {
+        self.until(Link::is_gone).await;
+    }
+
+    /// How the first step of a shutdown left the server, read from the link: a wait that ran out leaves it `Closing`.
+    fn after_close(&self) -> AfterClose {
+        match *self.link() {
+            Link::Open { .. } | Link::Closing { .. } => AfterClose::Running,
+            Link::Exited { .. } => AfterClose::Exited,
+            Link::Gone { .. } => AfterClose::Gone,
         }
     }
 
@@ -227,6 +250,14 @@ impl Shared {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .kill();
+    }
+
+    /// See [`ProcessGroup::leader_waited_for`].
+    fn leader_waited_for(&self) {
+        self.group
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .leader_waited_for();
     }
 }
 
@@ -267,6 +298,7 @@ impl Connection {
             stdin,
             stdout,
             stderr,
+            probe,
             group,
         } = spawned;
         let shared = Arc::new(Shared {
@@ -288,6 +320,7 @@ impl Connection {
         let reader = Task::spawn(read_loop(
             Arc::clone(&shared),
             stdout,
+            probe,
             child,
             drain,
             outgoing.clone(),
@@ -421,7 +454,9 @@ impl Connection {
     /// The first step of ending the server the way MCP's stdio transport asks: close its input and wait for it to exit.
     /// From the start every call fails with [`McpError::Closed`]. Each of the two waits is bounded by `grace`: the
     /// close notice's room in the writer's queue (the queue holds 64 lines, so it is a wait only when the server has
-    /// stopped reading its input with its queue full), then the server's exit. How the server stood after them.
+    /// stopped reading its input with its queue full), then the server's end. That wait is over as soon as the server
+    /// is gone, or its process has exited and something it started holds its output open: the reader waits for the
+    /// process too from the moment the link closes, and says so when it sees that. How the server stood after them.
     ///
     /// # Cancel safety
     ///
@@ -435,13 +470,14 @@ impl Connection {
         timeout(grace, self.outgoing.send(Outgoing::Close))
             .await
             .ok();
-        match timeout(grace, self.shared.until_gone()).await {
-            Ok(()) => AfterClose::Gone,
-            Err(_) => AfterClose::Running,
-        }
+        // A wait that ran out leaves the link as it stands, and that reads as `Running`.
+        timeout(grace, self.shared.until(Link::is_exited_or_gone))
+            .await
+            .ok();
+        self.shared.after_close()
     }
 
-    /// The rest of the end, for a server that did not exit when its input was closed: terminate its group, wait `grace`
+    /// The rest of the end, for a server the first step left with something to end: terminate its group, wait `grace`
     /// again, then kill it. A third and last wait of at most `grace`; the kill is not waited for.
     ///
     /// # Cancel safety
