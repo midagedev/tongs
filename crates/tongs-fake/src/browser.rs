@@ -42,13 +42,16 @@ pub enum Scene {
     Refuses,
     /// Nothing is answered.
     Silent,
+    /// `Browser.getVersion` is answered, and the next command ends the fake with an error: a browser that dies during
+    /// the look.
+    Dies,
     /// The page's own text says: `fake:throws`, `fake:blank` or `fake:refuses` in it plays that scene; any other page
     /// draws.
     FromPage,
 }
 
 impl Scene {
-    /// The scene a word names: `throws`, `draws`, `blank`, `refuses`, `silent` or `page`.
+    /// The scene a word names: `throws`, `draws`, `blank`, `refuses`, `silent`, `dies` or `page`.
     #[must_use]
     pub fn word(word: &str) -> Option<Self> {
         match word {
@@ -57,6 +60,7 @@ impl Scene {
             "blank" => Some(Self::Blank),
             "refuses" => Some(Self::Refuses),
             "silent" => Some(Self::Silent),
+            "dies" => Some(Self::Dies),
             "page" => Some(Self::FromPage),
             _ => None,
         }
@@ -122,6 +126,9 @@ pub fn serve(scene: Scene) -> io::Result<()> {
             .get("method")
             .and_then(Value::as_str)
             .unwrap_or_default();
+        if scene == Scene::Dies && method != "Browser.getVersion" {
+            return Err(io::Error::other(format!("the fake dies at {method}")));
+        }
         let params = message.get("params").unwrap_or(&Value::Null);
         if method == "Page.navigate" {
             playing = scene.of_page(
@@ -216,7 +223,7 @@ fn said(scene: Scene) -> Value {
     match scene {
         Scene::Blank => json!({"title": "", "text": 0}),
         Scene::Draws => json!({"title": "Draws", "text": 12}),
-        Scene::Throws | Scene::Refuses | Scene::Silent | Scene::FromPage => {
+        Scene::Throws | Scene::Refuses | Scene::Silent | Scene::Dies | Scene::FromPage => {
             json!({"title": "Throws", "text": 5})
         }
     }
@@ -254,7 +261,7 @@ fn after_navigate(scene: Scene, address: &str, out: &Out, stop: &Arc<AtomicBool>
                 }
             });
         }
-        Scene::Blank | Scene::Refuses | Scene::Silent | Scene::FromPage => {}
+        Scene::Blank | Scene::Refuses | Scene::Silent | Scene::Dies | Scene::FromPage => {}
     }
     event(out, "Page.loadEventFired", &json!({"timestamp": 1.0}));
     bound(out, &format!("l{}", said(scene)));

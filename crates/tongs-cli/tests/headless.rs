@@ -568,8 +568,11 @@ async fn effort_is_sent_in_every_request_when_the_engine_lists_it_and_is_in_the_
         [None],
         "listing the levels asks for none"
     );
+    // PIN(2026-12-13): the field's key with its quotes, not the word, which a system text may say.
     assert!(
-        !chats(&server)[before].body.contains("reasoning_effort"),
+        !chats(&server)[before]
+            .body
+            .contains(r#""reasoning_effort""#),
         "the body is the one it always was"
     );
     Ok(())

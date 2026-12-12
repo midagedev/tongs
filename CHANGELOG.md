@@ -242,6 +242,10 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   mode that would ask, it says `not checked:` and why. `--json` and `--events` carry a `checked` event, and the `result`
   a `check` key. After the pages, the check names each file whose last syntax check after a write or edit left
   findings open.
+- A browser's profile is made where its socket fits: in your temp folder, or in `/tmp` where that is too deep (a macOS
+  temp folder is), as a fresh folder of mode 0700 with a random name. A browser that ends at start or during a look ends
+  the look at once with what it wrote, and one whose own sandbox cannot start on the machine (AppArmor's user namespace
+  rule on Ubuntu 23.10 and later) is named, `browser_no_sandbox`, with the fix; tongs does not turn that sandbox off.
 - The system text says that only running the real thing is a check (a stand-in or a syntax check never reports "no
   errors"), that what cannot run is said not checked, and that a note starting "Context from tongs" is tongs reporting.
   It also says how to read the `note: check` block after a write or edit: the program adds it, the place it names is

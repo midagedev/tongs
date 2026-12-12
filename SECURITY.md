@@ -59,8 +59,11 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   work-folder file, or a `localhost`, `127.0.0.1` or `[::1]` address, in a Chrome-family browser found on your machine,
   headless. What holds it:
   - **Its own profile, thrown away.** Each look gets a fresh profile folder, removed afterwards, with extensions, sync
-    and default apps off (`--disable-extensions`, `--disable-sync`, `--disable-default-apps`); `HOME`, `TMPDIR`,
-    `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` point at that folder, so your own browser's profile, cookies and saved
+    and default apps off (`--disable-extensions`, `--disable-sync`, `--disable-default-apps`). The folder is made by
+    the look itself, with mode 0700 and 48 random bits in its name, in your temp folder or, where that is too deep for
+    the socket the browser makes below it (a macOS temp folder is), in `/tmp`; a name that exists there, a link
+    included, is never used or followed, and `/tmp`'s sticky bit keeps other users from moving it. `HOME`, `TMPDIR`,
+    `MAC_CHROMIUM_TMPDIR`, `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` point at that folder, so your own browser's profile, cookies and saved
     passwords are not opened, and the system's keychain or keyring is not asked for keys. Downloads are refused.
   - **What it can write.** On Linux, with the sandbox on, the browser runs under the rules a `shell` command runs
     under, narrowed to its profile folder: it can write there and to `/dev/null`, and not in the work folder or anywhere
@@ -74,14 +77,23 @@ can write, and nothing more. Read this before you point it at a folder or a mode
     refusal.
   - **The network is open.** A page's scripts may load from and send to any address, a CDN and your local network
     included.
-  - **Bounds.** A look ends after 20 s; the browser runs in its own process group, which is killed at the end. Run as
-    root, tongs starts the browser with `--no-sandbox`, since Chrome's sandbox refuses root, and the result says so.
+  - **Bounds.** A look ends after 20 s, and at once when the browser's process ends; the browser runs in its own process
+    group, which is killed at the end. Run as root, tongs starts the browser with `--no-sandbox`, since Chrome's sandbox
+    refuses root, and the result says so.
+  - **The browser's own sandbox stays on.** Chrome keeps a page's scripts in renderer processes that cannot read your
+    files or start programs. Where that sandbox cannot start (on Ubuntu 23.10 and later, AppArmor keeps a program it has
+    no profile for from making user namespaces, and a downloaded Chromium has no setuid helper), the browser ends at
+    start; tongs names it (`browser_no_sandbox`, with the cause and the fix) and does not start it again with
+    `--no-sandbox`. tongs's own confinement does not replace it: on Linux it holds the browser's writes, not its reads
+    or the network, so a page that broke out of a renderer could read your files and send them. To use `page` there,
+    give the browser an AppArmor profile that allows user namespaces or install its setuid sandbox helper.
   - **When it asks.** A `page` call asks in the modes `ask` and `edits`, and runs without asking in `all` or under an
     allow rule `page`. The check before a turn ends opens a page only where a `page` call would run without asking;
     elsewhere it says `not checked` and how to allow it, and puts no question to you. It asks in `edits` because of the
     network: a page the model wrote can send what the model has read (in `edits`, any file of the work folder, read
     without asking) to any address, which no edit can do. `--no-page-check` or `page_check` `off` turns the check off.
-  - **Where it was tested.** The confinement above was tested on Linux; on macOS nothing here was run.
+  - **Where it was tested.** The confinement above was tested on Linux, as root and as an unprivileged user (where
+    the browser's sandbox could not start and was named); on macOS nothing here was run.
 - **`read`, `list` and `grep` inside the work folder do not ask.** A file such as `.env` is not excluded. With a hosted
   engine, whatever the model reads is sent to that engine.
 - **The whole request goes to the engine you configured**, `AGENTS.md` and every file the model read included. With a

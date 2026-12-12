@@ -100,8 +100,8 @@ impl Default for PageSeat {
 }
 
 impl PageSeat {
-    /// A seat with `browsers` as the host found them; a profile is made below `profiles` when the session's sandbox has
-    /// no temp folder of its own.
+    /// A seat with `browsers` as the host found them; a profile is made below `profiles`, or below `/tmp` when a profile
+    /// there would be too deep for the browser's socket.
     #[must_use]
     pub fn new(browsers: Browsers, profiles: PathBuf) -> Self {
         Self {
@@ -174,7 +174,7 @@ pub enum PageError {
     },
     /// The profile folder could not be made.
     #[error(
-        "page_profile: the browser's profile folder could not be made ({detail}) — check the session's temp folder"
+        "page_profile: the browser's profile folder could not be made ({detail}) — check that the temp folder or /tmp can be written"
     )]
     Profile {
         /// What failed.
@@ -198,6 +198,14 @@ pub enum PageError {
         /// The last of what it wrote to its standard error.
         stderr: String,
     },
+    /// The browser ended at start because its own sandbox cannot start on this machine.
+    #[error(
+        "browser_no_sandbox: the browser's own sandbox cannot start on this machine, so it ended at start; on Ubuntu 23.10 and later AppArmor keeps a program it has no profile for from making user namespaces, which the sandbox needs — give this browser an AppArmor profile that allows them (Chromium's docs/security/apparmor-userns-restrictions.md), or install its setuid sandbox helper; tongs does not start a browser with its sandbox off for you. It wrote: {stderr}"
+    )]
+    NoSandbox {
+        /// What it wrote to its standard error.
+        stderr: String,
+    },
     /// The pipe to the browser failed.
     #[error("browser_pipe: the pipe to the browser failed ({detail}) — try again")]
     Pipe {
@@ -218,6 +226,7 @@ impl PageError {
             Self::Profile { .. } => "page_profile",
             Self::Start { .. } => "browser_not_started",
             Self::NoAnswer { .. } => "browser_no_answer",
+            Self::NoSandbox { .. } => "browser_no_sandbox",
             Self::Pipe { .. } => "browser_pipe",
             Self::Cancelled => "cancelled",
         }
@@ -234,6 +243,7 @@ impl PageError {
             Self::Profile { .. }
             | Self::Start { .. }
             | Self::NoAnswer { .. }
+            | Self::NoSandbox { .. }
             | Self::Pipe { .. } => {
                 format!(
                     "{name}: the browser could not open the page ({self}); say that the page is not checked and why."
@@ -336,22 +346,10 @@ pub(crate) async fn open(
         .sandbox
         .confine(&cx.work().writable_roots())
         .map_err(|error| ToolError::Exec(super::shell::ExecError::Sandbox(error)))?;
-    // On Linux the browser runs under the session's confinement, which lets it write in the work folder and the
-    // session's temp folder only: its profile goes in the temp folder, and a confinement without one is said by name
-    // rather than met as a browser that dies at start. Elsewhere the browser is not confined, and its profile goes in
-    // the host's folder for them, whose path is shorter (`look::fits`).
-    let confined = cfg!(target_os = "linux") && matches!(confine, super::Confine::Work(_));
-    let profiles = match (confined, confine.temp()) {
-        (true, Some(temp)) => temp.to_path_buf(),
-        (true, None) => {
-            return Err(PageError::Profile {
-                detail: "the sandbox holds the browser to the work folder and gives it no temp folder for its profile"
-                    .to_owned(),
-            }
-            .into());
-        }
-        (false, _) => seat.profiles.clone(),
-    };
+    // The profile goes in the host's folder for them, or in `/tmp` when that is too deep for the browser's socket
+    // (`look::profile_parent`); under a session that confines its commands, the browser is held to the profile alone
+    // (`look::narrowed`), wherever it is.
+    let profiles = seat.profiles.clone();
     let env: Vec<(String, String)> = cx
         .shell()
         .env

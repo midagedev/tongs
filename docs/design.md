@@ -1193,10 +1193,16 @@ draws nothing reads the same as one that draws. tongs opens the page in a real b
   engine takes images (§4.2) and otherwise named as not sent.
 - **Where it runs.** On Linux, under a session that confines its commands, the browser runs under the same Landlock
   rules narrowed to its profile folder (`WorkConfinement::only`): it writes there and to `/dev/null`, not in the work
-  folder. The profile is a short-named folder (`t` and six hex digits, new at each try) in the session's temp folder, the one place the session's
-  rules let it be; a sandbox with no temp folder, or a folder too deep for the socket the browser makes below it (a
-  Unix socket's path is at most 107 bytes on Linux, 103 on macOS), is the named error `page_profile`. Elsewhere the
-  browser is not confined and its profile goes in the host's temp folder. Reads are not held, as for `shell`; a page's
+  folder. Elsewhere the browser is not confined. The profile is a folder the look makes with mode 0700 and a name of
+  `tongs-` and 12 random hex digits, created exclusively (an existing name, a link included, is a new draw), in the
+  host's temp folder, or in `/tmp` where that folder is too deep for the socket the browser makes below its profile
+  (`$TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket`; a Unix socket's path is at most 107 bytes on Linux, 103 on
+  macOS, and a macOS temp folder is 49 to 57 bytes deep): `look::profile_parent`. A profile that still does not fit is
+  the named error `page_profile`. The browser's process is watched beside its pipe: when it ends, the look ends at once
+  with what it wrote (a helper it started, a crash reporter, may hold the pipe open), at start as `browser_no_answer`
+  and during the look as `browser_no_answer` "ended during the look". A browser whose own sandbox cannot start (its
+  fatal line "No usable sandbox!", met where AppArmor restricts user namespaces) is `browser_no_sandbox`, with the
+  cause and the fix; tongs does not start it again without its sandbox (`SECURITY.md`). Reads are not held, as for `shell`; a page's
   `file://` requests outside the work folder are refused by tongs through the browser's request interception (Chrome has
   no switch that holds `file://` to a folder). tongs running as root starts the browser with `--no-sandbox`, since
   Chrome's own sandbox refuses root, and the result says so. The network is open; downloads are refused. A `page` call

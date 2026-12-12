@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::look::{How, Looked, fits, look};
+use super::look::{How, Looked, fits, look, make_profile, profile_parent};
 use super::{
     Browser, Browsers, ErrorKind, Finding, Frames, Load, Missing, PageError, PageSeat, PageTool,
     Rendering, Screen, Search, Target, Waits,
@@ -48,6 +48,44 @@ fn a_profile_too_deep_for_the_browser_s_socket_is_said_by_name_before_the_browse
 }
 
 #[test]
+fn a_temp_folder_too_deep_for_the_socket_gives_its_place_to_slash_tmp_and_a_short_one_keeps_it() {
+    // A macOS runner's temp folder [m: CI, 2026-12-12]: 57 bytes, and 57 + 19 + 45 is over 103.
+    let deep = Path::new("/private/var/folders/jn/h2s6tv791h76hrvb66f711gm0000gn/T");
+    let short = fs::canonicalize("/tmp").expect("/tmp is there");
+    assert_eq!(profile_parent(deep), short, "a deep folder: /tmp");
+    let parent = profile_parent(&deep.join("tongs-page-silent-10549/profiles"));
+    assert_eq!(parent, short, "deeper still: /tmp");
+    fits(&parent.join("tongs-0123456789ab")).expect("a profile in /tmp leaves room for the socket");
+    assert_eq!(profile_parent(&short), short, "a short folder is kept");
+    assert_eq!(
+        profile_parent(Path::new("relative/profiles")),
+        short,
+        "a folder that is not absolute is not used"
+    );
+}
+
+#[tokio::test]
+async fn a_profile_is_a_fresh_folder_of_this_user_alone_with_a_random_name() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let scratch = Scratch::new("fresh");
+    let first = make_profile(scratch.profiles()).await.expect("a profile");
+    let second = make_profile(scratch.profiles()).await.expect("a profile");
+    assert_ne!(first, second, "a new name each time");
+    for profile in [&first, &second] {
+        let name = profile
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("a name");
+        assert!(
+            name.len() == 18 && name.starts_with("tongs-"),
+            "tongs- and 12 hex digits: {name}"
+        );
+        let mode = fs::metadata(profile).expect("made").permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{name}: {mode:o}");
+    }
+}
+
+#[test]
 #[ignore = "the fake browser a driver test starts as a process; run by the harness it does nothing"]
 #[expect(
     clippy::disallowed_methods,
@@ -66,10 +104,12 @@ fn fake_browser() {
     }
 }
 
-/// A work folder with a page in it, a folder for profiles, and the program that starts the fake.
+/// A work folder with a page in it, a folder for profiles, and the program that starts the fake. The profiles' folder
+/// is in `/tmp`, short whatever the machine's temp folder is, so a test sees the profile a look made there.
 struct Scratch {
     root: PathBuf,
     work: WorkFolder,
+    profiles: PathBuf,
 }
 
 impl Scratch {
@@ -85,11 +125,28 @@ impl Scratch {
         .expect("a page");
         let root = fs::canonicalize(&root).expect("the folder resolves");
         let work = WorkFolder::new([root.join("work")]).expect("the work folder");
-        Self { root, work }
+        let profiles = Path::new("/tmp").join(format!("tp-{what}-{}", std::process::id()));
+        fs::remove_dir_all(&profiles).ok();
+        fs::create_dir_all(&profiles).expect("a profiles folder");
+        let profiles = fs::canonicalize(&profiles).expect("the folder resolves");
+        Self {
+            root,
+            work,
+            profiles,
+        }
     }
 
     fn profiles(&self) -> PathBuf {
-        self.root.join("profiles")
+        self.profiles.clone()
+    }
+
+    /// A program that starts a helper holding the browser's pipe open (as a crash reporter does), then runs `rest`.
+    fn holding(&self, rest: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let program = self.root.join("holding-browser");
+        fs::write(&program, format!("#!/bin/sh\nsleep 30 &\n{rest}")).expect("the program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("runnable");
+        program
     }
 
     /// A program that starts this test binary as the fake browser, whatever arguments it is given.
@@ -116,6 +173,7 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         fs::remove_dir_all(&self.root).ok();
+        fs::remove_dir_all(&self.profiles).ok();
     }
 }
 
@@ -139,7 +197,17 @@ async fn look_at(
     scenario: &str,
     cancel: &CancellationToken,
 ) -> Result<Looked, PageError> {
-    let program = scratch.fake();
+    look_through(scratch, &scratch.fake(), scenario, cancel).await
+}
+
+/// Opens the scratch's page with `program_path` as the browser, its scene `scenario`.
+async fn look_through(
+    scratch: &Scratch,
+    program_path: &Path,
+    scenario: &str,
+    cancel: &CancellationToken,
+) -> Result<Looked, PageError> {
+    let program = program_path.to_path_buf();
     let profiles = scratch.profiles();
     let target = Target::of("index.html", &scratch.work).expect("the page is in the work folder");
     let how = How {
@@ -450,6 +518,106 @@ fn only_a_local_web_address_or_a_file_in_the_folder_is_a_target() {
     );
 }
 
+#[tokio::test]
+async fn a_browser_that_ends_at_start_while_a_helper_holds_its_pipe_is_named_at_once_not_at_the_limit()
+ {
+    let scratch = Scratch::new("ends");
+    let program = scratch.holding("echo 'fake: something broke' >&2\nexit 3\n");
+    let started = std::time::Instant::now();
+    let error = look_through(&scratch, &program, "silent", &CancellationToken::new())
+        .await
+        .expect_err("it ended");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "at once, not at the start's 10 s: {:?}",
+        started.elapsed()
+    );
+    let PageError::NoAnswer { why, stderr } = &error else {
+        panic!("not a missing answer: {error:?}");
+    };
+    assert_eq!(why, "it ended before it answered (exit status: 3)");
+    assert!(stderr.contains("fake: something broke"), "{stderr}");
+    assert_eq!(scratch.profiles_left(), 0);
+}
+
+#[tokio::test]
+async fn a_browser_whose_own_sandbox_cannot_start_is_named_with_the_cause_and_the_fix() {
+    let scratch = Scratch::new("nosandbox");
+    // The line a Chromium run as a user writes where user namespaces are restricted [m: the round's run as `nobody`].
+    let program = scratch.holding(
+        "echo '[1:1:1213/032516.949027:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:145] No usable sandbox!' >&2\nkill -ABRT $$\n",
+    );
+    let started = std::time::Instant::now();
+    let error = look_through(&scratch, &program, "silent", &CancellationToken::new())
+        .await
+        .expect_err("it ended");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+    let PageError::NoSandbox { stderr } = &error else {
+        panic!("not the sandbox: {error:?}");
+    };
+    assert!(stderr.contains("No usable sandbox!"), "{stderr}");
+    let text = error.to_string();
+    assert!(
+        text.starts_with(
+            "browser_no_sandbox: the browser's own sandbox cannot start on this machine"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("AppArmor"), "{text}");
+    assert!(
+        error
+            .for_model()
+            .contains("say that the page is not checked and why"),
+        "{}",
+        error.for_model()
+    );
+}
+
+#[tokio::test]
+async fn a_browser_that_dies_during_the_look_ends_it_at_once_with_what_it_wrote() {
+    let scratch = Scratch::new("dies");
+    let exe = std::env::current_exe().expect("the test binary");
+    let program = scratch.holding(&format!(
+        "exec '{}' tools::page::tests::fake_browser --exact --ignored --nocapture --test-threads=1 -q\n",
+        exe.display()
+    ));
+    let started = std::time::Instant::now();
+    let error = look_through(&scratch, &program, "dies", &CancellationToken::new())
+        .await
+        .expect_err("it died");
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "at once, not at the steps' limits: {:?}",
+        started.elapsed()
+    );
+    let PageError::NoAnswer { why, stderr } = &error else {
+        panic!("not a missing answer: {error:?}");
+    };
+    assert!(
+        why.starts_with("ended during the look (exit status: "),
+        "{why}"
+    );
+    assert!(stderr.contains("fake browser: Dies"), "{stderr}");
+    assert_eq!(scratch.profiles_left(), 0);
+}
+
+/// The look of a real browser, or `None` where this machine cannot start one with its own sandbox: that is said by
+/// name, and the test it is for is skipped, not passed or failed.
+async fn real_look(cx: &ToolCx, arguments: &str) -> Option<crate::tools::ToolOutput> {
+    match run_tool(cx, arguments).await {
+        Ok(output) => Some(output),
+        Err(ToolError::Page(error @ PageError::NoSandbox { .. })) => {
+            eprintln!("skipped: this machine cannot start the browser with its sandbox: {error}");
+            None
+        }
+        Err(error) => panic!("the look: {error:?}"),
+    }
+}
+
 /// The real browser this machine has, when it has one: `$TONGS_BROWSER`, else one on `PATH`.
 #[expect(
     clippy::disallowed_methods,
@@ -559,9 +727,9 @@ async fn a_real_browser_is_refused_a_file_outside_the_work_folder_when_one_is_fo
             ..ShellConfig::under(sandbox(&scratch))
         })
         .with_page(seat);
-    let reach = run_tool(&cx, r#"{"path":"reach.html"}"#)
-        .await
-        .expect("the look");
+    let Some(reach) = real_look(&cx, r#"{"path":"reach.html"}"#).await else {
+        return;
+    };
     let text = reach.text();
     eprintln!("{text}");
     assert!(
@@ -628,9 +796,9 @@ async fn a_real_browser_sees_an_error_a_blank_page_and_frames_when_one_is_found(
             ..ShellConfig::under(sandbox(&scratch))
         })
         .with_page(seat);
-    let throws = run_tool(&cx, r#"{"path":"throws.html"}"#)
-        .await
-        .expect("the look");
+    let Some(throws) = real_look(&cx, r#"{"path":"throws.html"}"#).await else {
+        return;
+    };
     eprintln!("{}", throws.text());
     assert!(
         throws
@@ -639,14 +807,14 @@ async fn a_real_browser_sees_an_error_a_blank_page_and_frames_when_one_is_found(
         "{}",
         throws.text()
     );
-    let blank = run_tool(&cx, r#"{"path":"blank.html"}"#)
-        .await
-        .expect("the look");
+    let Some(blank) = real_look(&cx, r#"{"path":"blank.html"}"#).await else {
+        return;
+    };
     eprintln!("{}", blank.text());
     assert!(blank.text().contains("all one colour"), "{}", blank.text());
-    let draws = run_tool(&cx, r#"{"path":"draws.html"}"#)
-        .await
-        .expect("the look");
+    let Some(draws) = real_look(&cx, r#"{"path":"draws.html"}"#).await else {
+        return;
+    };
     eprintln!("{}", draws.text());
     assert!(draws.text().contains("errors: none"), "{}", draws.text());
     assert!(draws.text().contains("frames: "), "{}", draws.text());

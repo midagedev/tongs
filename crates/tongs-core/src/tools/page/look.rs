@@ -86,8 +86,32 @@ pub(super) const SOCKET_PATH_MAX: usize = 103;
 /// What the browser puts below its temp folder for its socket: a folder of a fixed-length random name and the socket.
 const SOCKET_BELOW: &str = "/org.chromium.Chromium.XXXXXX/SingletonSocket";
 
-/// The variables that point the browser's own files at the profile folder.
-pub(super) const PROFILE_VARS: [&str; 4] = ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"];
+/// What a Chromium browser writes when it ends at start because its own sandbox cannot start on this machine.
+// PIN(2026-12-13): Chromium's fatal line in `zygote_host_impl_linux.cc` [m: a Chromium build run as `nobody` on a
+// Linux machine with `kernel.apparmor_restrict_unprivileged_userns = 1` and no setuid helper: "No usable sandbox!"].
+const NO_SANDBOX: &str = "No usable sandbox!";
+
+/// The folder a profile goes in when the host's folder for them is too deep for the socket below a profile.
+// PIN(2026-12-13): the one short temp folder every Unix has. A macOS temp folder is 49 to 57 bytes
+// (`/private/var/folders/xx/<30>/T/`) [m: this Mac 49, a CI runner 57], and 57 + 19 + 45 is over the 103 a socket
+// path may have; `/private/tmp` with a profile name and the socket is 76.
+const SHORT_PARENT: &str = "/tmp";
+
+/// What a profile's name starts with; the rest is [`NAME_DIGITS`] random hex digits.
+const NAME_LEAD: &str = "tongs-";
+
+/// The random hex digits of a profile's name: 48 bits, so a name another user made first is a new draw, not a wait.
+const NAME_DIGITS: usize = 12;
+
+/// The variables that point the browser's own files at the profile folder. `MAC_CHROMIUM_TMPDIR` is the one a macOS
+/// build reads for its temp folder before the system's.
+pub(super) const PROFILE_VARS: [&str; 5] = [
+    "HOME",
+    "TMPDIR",
+    "MAC_CHROMIUM_TMPDIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+];
 
 /// The most request addresses remembered, to name a request that failed.
 const REQUESTS_KEPT: usize = 4096;
@@ -133,13 +157,13 @@ pub(crate) struct Looked {
 /// # Cancel safety
 ///
 /// On the token the browser's group is killed and its profile removed before this returns. Dropped, the group is
-/// killed (the child and the group guard die with the future); the profile is then left in the session's temp folder.
+/// killed (the child and the group guard die with the future); the profile is then left in its temp folder.
 pub(super) async fn look(
     how: &How<'_>,
     target: &Target,
     cancel: &CancellationToken,
 ) -> Result<Looked, PageError> {
-    let profile = make_profile(how.profiles).await?;
+    let profile = make_profile(profile_parent(how.profiles)).await?;
     if let Err(error) = fits(&profile) {
         remove_profile(profile).await;
         return Err(error);
@@ -163,33 +187,55 @@ pub(super) fn fits(profile: &Path) -> Result<(), PageError> {
     }
     Err(PageError::Profile {
         detail: format!(
-            "{} is too deep for the browser's socket below it ({socket} bytes, at most {SOCKET_PATH_MAX}): set TMPDIR \
-             to a shorter folder",
+            "{} is too deep for the browser's socket below it ({socket} bytes, at most {SOCKET_PATH_MAX})",
             profile.display()
         ),
     })
 }
 
-/// Six hex digits from the process, the clock and the try `n`: a profile's name, unlikely to be taken and different at
-/// each try.
-fn short_name(n: u32) -> u32 {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |since| since.subsec_nanos());
-    (std::process::id().wrapping_mul(0x9E37_79B9) ^ nanos ^ n.wrapping_mul(0x85EB_CA6B))
-        & 0x00FF_FFFF
+/// The folder a profile is made in: `preferred` (the host's folder for them) as the system names it, when a profile
+/// there leaves room for the browser's socket, else [`SHORT_PARENT`]. Short by construction: a deep temp folder (a
+/// macOS one, a session's) never decides whether the browser can start.
+pub(super) fn profile_parent(preferred: &Path) -> PathBuf {
+    let named = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+    let preferred = named(preferred);
+    let below = 1 + NAME_LEAD.len() + NAME_DIGITS + SOCKET_BELOW.len();
+    if preferred.is_absolute()
+        && preferred.as_os_str().len().saturating_add(below) <= SOCKET_PATH_MAX
+    {
+        preferred
+    } else {
+        named(Path::new(SHORT_PARENT))
+    }
 }
 
-/// Makes a fresh profile folder below `parent`.
-async fn make_profile(parent: &Path) -> Result<PathBuf, PageError> {
-    let parent = parent.to_owned();
+/// A profile's name: [`NAME_LEAD`] and [`NAME_DIGITS`] hex digits from the system's random source.
+fn random_name() -> Result<String, PageError> {
+    use ring::rand::{SecureRandom as _, SystemRandom};
+    let mut bytes = [0_u8; NAME_DIGITS / 2];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| PageError::Profile {
+            detail: "the system's random source failed".to_owned(),
+        })?;
+    let digits: String = bytes
+        .iter()
+        .flat_map(|byte| [byte >> 4, byte & 0x0F])
+        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
+        .collect();
+    Ok(format!("{NAME_LEAD}{digits}"))
+}
+
+/// Makes a fresh profile folder below `parent`: private to this user (mode 0700) and made by this call, never one that
+/// was there. `create` refuses a name that exists, a link included, and does not follow it, so in a shared folder such
+/// as `/tmp` another user's file or link at the name is a new draw; the sticky bit of `/tmp` keeps others from moving
+/// the folder once it is made, and the folder is removed after the look.
+pub(super) async fn make_profile(parent: PathBuf) -> Result<PathBuf, PageError> {
     tokio::task::spawn_blocking(move || {
         let mut last = None;
-        for n in 0_u32..100 {
-            // Short, as the browser's socket below it must fit (`fits`); unique in its folder by `create_dir`, and new
-            // at each try, so profiles a dropped look left in a shared folder never use up the tries.
-            let path = parent.join(format!("t{:06x}", short_name(n)));
-            match std::fs::create_dir(&path) {
+        for _ in 0_u32..100 {
+            let path = parent.join(random_name()?);
+            match create_private(&path) {
                 Ok(()) => return Ok(path),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                     last = Some(error);
@@ -215,9 +261,22 @@ async fn make_profile(parent: &Path) -> Result<PathBuf, PageError> {
     })?
 }
 
+/// Makes the folder `path`, readable by this user alone; an existing name, a link included, is refused.
+#[cfg(unix)]
+fn create_private(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt as _;
+    std::fs::DirBuilder::new().mode(0o700).create(path)
+}
+
+/// Makes the folder `path` (no mode bits to set here); an existing name is refused.
+#[cfg(not(unix))]
+fn create_private(path: &Path) -> std::io::Result<()> {
+    std::fs::DirBuilder::new().create(path)
+}
+
 /// Removes a profile folder; one that cannot be removed is left in the temp folder it was made in.
 async fn remove_profile(profile: PathBuf) {
-    // R4 reason: the folder is in a temp folder the host removes with the session; a failure leaves bytes, not state.
+    // R4 reason: the folder is in a temp folder, private to this user; a failure leaves bytes there, not state.
     tokio::task::spawn_blocking(move || std::fs::remove_dir_all(profile).ok())
         .await
         .ok();
@@ -311,9 +370,13 @@ async fn watch(
             .to_owned(),
         Err(step) => {
             let stderr = session.wire.kill().await;
+            let stderr = String::from_utf8_lossy(&stderr).trim().to_owned();
+            if stderr.contains(NO_SANDBOX) {
+                return Err(PageError::NoSandbox { stderr });
+            }
             return Err(PageError::NoAnswer {
                 why: step.words(),
-                stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+                stderr,
             });
         }
     };
@@ -341,6 +404,14 @@ async fn watch(
         took: Millis::new(0),
     };
     let png = session.steps(&address, &mut report).await;
+    if let Some(status) = session.wire.exited() {
+        // The browser died during the look (a crash, a kill): what it saw is not a page's report.
+        let stderr = session.wire.kill().await;
+        return Err(PageError::NoAnswer {
+            why: format!("ended during the look ({status})"),
+            stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+        });
+    }
     report.cut = session.past_end();
     let Seen {
         errors,
@@ -364,6 +435,8 @@ enum Step {
     Late,
     /// The browser closed its end.
     Closed,
+    /// The browser's process ended, as its status says.
+    Exited(String),
     /// The browser refused it, with its words.
     Refused(String),
     /// The pipe failed.
@@ -375,6 +448,7 @@ impl Step {
         match self {
             Self::Late => "it did not answer in time".to_owned(),
             Self::Closed => "it closed the pipe".to_owned(),
+            Self::Exited(status) => format!("it ended before it answered ({status})"),
             Self::Refused(why) => format!("it refused ({why})"),
             Self::Broken(error) => error.to_string(),
         }
@@ -450,6 +524,7 @@ impl Session<'_> {
             }
             Err(Quiet::Deadline) => Err(Step::Late),
             Err(Quiet::Closed) => Err(Step::Closed),
+            Err(Quiet::Exited(status)) => Err(Step::Exited(status)),
         }
     }
 

@@ -9,13 +9,13 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Duration, Instant, sleep_until, timeout, timeout_at};
 
 use super::PageError;
 use crate::tools::Confine;
@@ -31,8 +31,19 @@ const MESSAGE_MAX: usize = 32 << 20;
 /// One read from the pipe.
 const READ_CHUNK: usize = 64 * 1024;
 
-/// The most bytes of the browser's standard error kept, for the error of a browser that did not start.
+/// The most bytes of the browser's standard error kept from its end, for the error of a browser that did not start.
 const STDERR_KEPT: usize = 2048;
+
+/// The bytes of the browser's standard error kept from its start: where a browser that ends at start says why (its
+/// fatal line comes before the crash dump that fills the end).
+// PIN(2026-12-13): design value; a fatal line with its explanation is about 900 bytes [m: "No usable sandbox!" from a
+// Chromium run as a user on a machine that restricts user namespaces].
+const STDERR_HEAD: usize = 2048;
+
+/// How long the pipe is read after the browser ended, for what it wrote before it did.
+// PIN(2026-12-13): design value: the bytes are in the pipe already; a helper process the browser started may keep the
+// pipe open, so its end is not waited for.
+const AFTER_EXIT: Duration = Duration::from_millis(100);
 
 /// A message from the browser: the answer to a command (it has an `id`), or an event.
 #[derive(Debug, Deserialize)]
@@ -59,6 +70,8 @@ pub(super) enum Quiet {
     Deadline,
     /// The browser closed its end.
     Closed,
+    /// The browser's process ended, as its status says (a helper it started may still hold the pipe open).
+    Exited(String),
 }
 
 /// The browser as a process: the child, its pipes, and the group it leads.
@@ -70,6 +83,8 @@ pub(super) struct Wire {
     buffer: Vec<u8>,
     next: u64,
     stderr: tokio::task::JoinHandle<Vec<u8>>,
+    /// How the browser's process ended, once it has, and whether the pipe was read after it.
+    exited: Option<(ExitStatus, bool)>,
 }
 
 /// What a browser is started with.
@@ -120,21 +135,31 @@ impl Wire {
         let input = child.stdin.take().ok_or_else(missing)?;
         let output = child.stdout.take().ok_or_else(missing)?;
         let mut error = child.stderr.take().ok_or_else(missing)?;
-        // The browser's own messages are read as they come, so a full pipe never stops it; the last of them are kept
-        // for the error of a browser that did not answer.
+        // The browser's own messages are read as they come, so a full pipe never stops it; the first and the last of
+        // them are kept for the error of a browser that did not answer.
         let stderr = tokio::spawn(async move {
-            let mut kept: Vec<u8> = Vec::new();
+            let mut head: Vec<u8> = Vec::new();
+            let mut tail: Vec<u8> = Vec::new();
             let mut chunk = vec![0_u8; 4096];
             while let Ok(read) = error.read(&mut chunk).await {
-                let Some(read) = chunk.get(..read).filter(|bytes| !bytes.is_empty()) else {
+                let Some(mut read) = chunk.get(..read).filter(|bytes| !bytes.is_empty()) else {
                     break;
                 };
-                kept.extend_from_slice(read);
-                if kept.len() > STDERR_KEPT {
-                    kept.drain(..kept.len() - STDERR_KEPT);
+                let room = STDERR_HEAD.saturating_sub(head.len()).min(read.len());
+                if let Some((first, rest)) = read.split_at_checked(room) {
+                    head.extend_from_slice(first);
+                    read = rest;
+                }
+                tail.extend_from_slice(read);
+                if tail.len() > STDERR_KEPT {
+                    tail.drain(..tail.len() - STDERR_KEPT);
                 }
             }
-            kept
+            if !tail.is_empty() {
+                head.extend_from_slice(b"\n[...]\n");
+                head.extend_from_slice(&tail);
+            }
+            head
         });
         Ok(Self {
             child,
@@ -144,6 +169,7 @@ impl Wire {
             buffer: Vec::new(),
             next: 0,
             stderr,
+            exited: None,
         })
     }
 
@@ -205,19 +231,52 @@ impl Wire {
                 });
             }
             let mut chunk = vec![0_u8; READ_CHUNK];
-            match timeout_at(deadline, self.output.read(&mut chunk)).await {
-                Err(_) => return Ok(Err(Quiet::Deadline)),
-                Ok(Ok(0)) => return Ok(Err(Quiet::Closed)),
-                Ok(Ok(read)) => self
+            // The browser is gone: what it wrote before is read once, briefly, and then the wait ends at once rather
+            // than at the deadline.
+            let read = if let Some((status, drained)) = self.exited {
+                if drained {
+                    return Ok(Err(Quiet::Exited(status.to_string())));
+                }
+                self.exited = Some((status, true));
+                let Ok(read) = timeout(AFTER_EXIT, self.output.read(&mut chunk)).await else {
+                    return Ok(Err(Quiet::Exited(status.to_string())));
+                };
+                read
+            } else {
+                tokio::select! {
+                    biased;
+                    read = self.output.read(&mut chunk) => read,
+                    status = self.child.wait() => {
+                        let status = status.map_err(|error| PageError::Pipe {
+                            detail: format!("wait: {error}"),
+                        })?;
+                        self.exited = Some((status, false));
+                        continue;
+                    }
+                    () = sleep_until(deadline) => return Ok(Err(Quiet::Deadline)),
+                }
+            };
+            match read {
+                Ok(0) => {
+                    return Ok(Err(self.exited.map_or(Quiet::Closed, |(status, _)| {
+                        Quiet::Exited(status.to_string())
+                    })));
+                }
+                Ok(read) => self
                     .buffer
                     .extend_from_slice(chunk.get(..read).unwrap_or_default()),
-                Ok(Err(error)) => {
+                Err(error) => {
                     return Err(PageError::Pipe {
                         detail: format!("read: {error}"),
                     });
                 }
             }
         }
+    }
+
+    /// How the browser's process ended, once it has been seen to end.
+    pub(super) fn exited(&self) -> Option<String> {
+        self.exited.map(|(status, _)| status.to_string())
     }
 
     /// Ends the browser: asks it to close, waits for it until `deadline`, then kills its whole group whatever it did,
