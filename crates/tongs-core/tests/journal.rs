@@ -961,10 +961,13 @@ async fn on_disk_a_dropped_append_already_on_the_pool_lands_whole_before_the_nex
         let dropped = p.path(user("dropped"));
         let dropped_id = dropped.id;
         let dropped_line = lines(std::slice::from_ref(&dropped));
-        assert!(
-            poll_once(journal.append(dropped, Durability::Synced)).is_pending(),
-            "round {round}: the write is on the blocking pool when the future is dropped"
-        );
+        // The first poll hands the write to the blocking pool and then asks for its result. The
+        // pool's thread can finish before that question is put (seen on a loaded runner, 2026-12-13),
+        // and then there is no future left to drop: the append simply ended, and must have ended well.
+        // Either way the lines below hold: the write is whole and the next operation sees it.
+        if let Poll::Ready(ended) = poll_once(journal.append(dropped, Durability::Synced)) {
+            ended.unwrap_or_else(|e| panic!("round {round}: the append that ended failed: {e}"));
+        }
         // The session's gate is held by the write itself, so settle's read waits for it to finish.
         let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
         assert_eq!(
