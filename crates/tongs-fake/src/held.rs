@@ -111,8 +111,11 @@ impl Sent {
 /// What the server holds.
 #[derive(Debug, Default)]
 enum Slot {
-    /// Nothing: a server that answered no request yet, or one whose sequence [`Held::displace`] dropped.
+    /// Nothing, and no prompt was ever read: a server that has just started.
     #[default]
+    Cold,
+    /// Nothing: [`Held::displace`] dropped the sequence, as another client's request would take the slot. That request
+    /// was read, so this server is not one that has just started.
     Empty,
     /// A request's prompt and its answer, as far as it was sent.
     Holding { prompt: Vec<Unit>, answer: Sent },
@@ -122,6 +125,7 @@ impl Slot {
     /// The slot after one frame of the answer it holds.
     fn after(self, progress: Progress) -> Self {
         match self {
+            Self::Cold => Self::Cold,
             Self::Empty => Self::Empty,
             Self::Holding { prompt, answer } => Self::Holding {
                 prompt,
@@ -129,6 +133,25 @@ impl Slot {
             },
         }
     }
+}
+
+/// Whether the prompt that took the slot was the first one this server read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Start {
+    /// The slot had never held a prompt: a server that has just started reads this one slowly
+    /// ([`Config::start_up_rate`](crate::config::Config)).
+    Cold,
+    /// A prompt was read before, or another client took the slot since.
+    Warm,
+}
+
+/// The sequence a request took the slot with: its epoch, and whether it was the first prompt the server read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Sequence {
+    /// Names the sequence ([`Held::epoch`]).
+    pub(crate) epoch: u64,
+    /// What the slot was when the sequence took it.
+    pub(crate) start: Start,
 }
 
 /// The one sequence the server holds, and which request's it is.
@@ -154,7 +177,7 @@ impl Held {
             };
         };
         let (held_prompt, answer) = match &self.slot {
-            Slot::Empty => (&[][..], None),
+            Slot::Cold | Slot::Empty => (&[][..], None),
             Slot::Holding { prompt, answer } => (prompt.as_slice(), answer.unit()),
         };
         let held: Vec<&Unit> = held_prompt.iter().chain(answer.as_ref()).collect();
@@ -181,19 +204,26 @@ impl Held {
     }
 
     /// Holds `prompt` and an answer not sent yet (`pieces` are the deltas its stream sends), in place of what was held.
-    /// Returns the new sequence's epoch.
+    /// Returns the new sequence: its epoch, and whether the slot it took had never held a prompt.
     pub(crate) fn replace(
         &mut self,
         prompt: Prompt,
         answer: Arc<Answer>,
         pieces: Vec<Piece>,
-    ) -> u64 {
+    ) -> Sequence {
+        let start = match self.slot {
+            Slot::Cold => Start::Cold,
+            Slot::Empty | Slot::Holding { .. } => Start::Warm,
+        };
         self.epoch += 1;
         self.slot = Slot::Holding {
             prompt: prompt.into_units(),
             answer: Sent::unsent(answer, pieces),
         };
-        self.epoch
+        Sequence {
+            epoch: self.epoch,
+            start,
+        }
     }
 
     /// Drops the sequence, as another client's request would take the slot.
@@ -262,7 +292,33 @@ mod tests {
     fn replace(held: &mut Held, prompt: Prompt, text: &str) -> u64 {
         let answer = Answer::text(text);
         let pieces = answer.pieces(FirstCallDelta::EmptyArguments);
-        held.replace(prompt, Arc::new(answer), pieces)
+        held.replace(prompt, Arc::new(answer), pieces).epoch
+    }
+
+    #[test]
+    fn only_the_first_prompt_a_server_reads_starts_it_cold() -> Res<()> {
+        let mut held = Held::default();
+        let take = |held: &mut Held| {
+            let answer = Answer::text("a");
+            let pieces = answer.pieces(FirstCallDelta::EmptyArguments);
+            prompt(&[("user", "hi")]).map(|prompt| held.replace(prompt, Arc::new(answer), pieces))
+        };
+        assert_eq!(take(&mut held)?.start, Start::Cold, "nothing was ever read");
+        assert_eq!(take(&mut held)?.start, Start::Warm, "a prompt is held");
+        held.displace();
+        assert_eq!(
+            take(&mut held)?.start,
+            Start::Warm,
+            "another client's request took the slot: the server was not just started"
+        );
+        let mut displaced_first = Held::default();
+        displaced_first.displace();
+        assert_eq!(
+            take(&mut displaced_first)?.start,
+            Start::Warm,
+            "a displaced slot is a warm one even when nothing of ours was held"
+        );
+        Ok(())
     }
 
     #[test]

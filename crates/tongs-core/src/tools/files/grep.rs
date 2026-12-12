@@ -105,12 +105,48 @@ impl Count {
     }
 }
 
-/// What the search skipped, for the footer.
+/// Why a file the walk handed over was not searched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Skip {
+    /// It holds a NUL byte near its start, or bytes that are not UTF-8.
+    Binary,
+    /// It is over the size limit, or grew past it while it was read.
+    Large,
+    /// It is a symbolic link, which the walk reports and never follows.
+    Link,
+    /// It could not be opened or read: no permission, removed after the walk named it, a socket, a read error.
+    Unreadable,
+}
+
+/// What became of one file the walk handed over: searched, or left out for a reason the footer names. A file the glob
+/// rules out is neither: it was never asked for.
+enum Visit {
+    /// The file was read and its lines matched; the walk goes on, or stops when the count reached its bound.
+    Searched(Flow),
+    /// The file was not searched.
+    Skipped(Skip),
+}
+
+/// How many files were skipped for each reason, for the footer.
 #[derive(Default)]
 struct Skipped {
     binary: usize,
     large: usize,
     links: usize,
+    unreadable: usize,
+}
+
+impl Skipped {
+    /// Counts one file skipped for `skip`.
+    fn add(&mut self, skip: Skip) {
+        let count = match skip {
+            Skip::Binary => &mut self.binary,
+            Skip::Large => &mut self.large,
+            Skip::Link => &mut self.links,
+            Skip::Unreadable => &mut self.unreadable,
+        };
+        *count = count.saturating_add(1);
+    }
 }
 
 impl Tool for GrepTool {
@@ -228,7 +264,7 @@ impl<'a> Search<'a> {
         match found.kind {
             Kind::Dir => return Flow::Continue,
             Kind::Link => {
-                self.skipped.links += 1;
+                self.skipped.add(Skip::Link);
                 return Flow::Continue;
             }
             Kind::File(_) => {}
@@ -254,20 +290,30 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Searches one file, opened by the caller below a held directory; a file that cannot be opened or read, or is not
-    /// text, is counted or passed over.
+    /// Searches one file, opened by the caller below a held directory, and counts it when it is not searched: every file
+    /// the walk hands over is searched or skipped for a reason the footer names ([`Visit`]).
     fn file(&mut self, opened: io::Result<File>, shown: &str) -> Result<Flow, ToolError> {
+        match self.read(opened, shown)? {
+            Visit::Searched(flow) => Ok(flow),
+            Visit::Skipped(skip) => {
+                self.skipped.add(skip);
+                Ok(Flow::Continue)
+            }
+        }
+    }
+
+    /// Matches the lines of one file, or says why it was not.
+    fn read(&mut self, opened: io::Result<File>, shown: &str) -> Result<Visit, ToolError> {
         self.stop.check()?;
         let Ok(mut file) = opened else {
-            return Ok(Flow::Continue);
+            return Ok(Visit::Skipped(Skip::Unreadable));
         };
         let Ok(meta) = file.metadata() else {
-            return Ok(Flow::Continue);
+            return Ok(Visit::Skipped(Skip::Unreadable));
         };
         let limit = self.limits.grep_file_bytes.get();
         if meta.len() > limit {
-            self.skipped.large += 1;
-            return Ok(Flow::Continue);
+            return Ok(Visit::Skipped(Skip::Large));
         }
         // One byte past the limit is enough to tell a file that grew since its length was read.
         let mut bytes = Vec::new();
@@ -276,21 +322,17 @@ impl<'a> Search<'a> {
             .read_to_end(&mut bytes)
             .is_err()
         {
-            return Ok(Flow::Continue);
+            return Ok(Visit::Skipped(Skip::Unreadable));
         }
         if Bytes::of_len(bytes.len()).get() > limit {
-            self.skipped.large += 1;
-            return Ok(Flow::Continue);
+            return Ok(Visit::Skipped(Skip::Large));
         }
         let probe = bytes
             .get(..BINARY_PROBE_BYTES.min(bytes.len()))
             .unwrap_or(&[]);
         let text = match std::str::from_utf8(&bytes) {
             Ok(text) if !probe.contains(&0) => text,
-            Ok(_) | Err(_) => {
-                self.skipped.binary += 1;
-                return Ok(Flow::Continue);
-            }
+            Ok(_) | Err(_) => return Ok(Visit::Skipped(Skip::Binary)),
         };
         let max_line = usize::try_from(self.limits.grep_line_bytes.get()).unwrap_or(usize::MAX);
         let before = self.hits.len();
@@ -323,11 +365,11 @@ impl<'a> Search<'a> {
         if self.hits.len() > before {
             self.files_with_hits += 1;
         }
-        Ok(if self.count.done() {
+        Ok(Visit::Searched(if self.count.done() {
             Flow::Stop
         } else {
             Flow::Continue
-        })
+        }))
     }
 }
 
@@ -393,27 +435,40 @@ fn report(pattern: &str, base: &str, search: &Search<'_>, ignored: usize) -> Str
             );
         }
     }
-    let skipped = &search.skipped;
+    // Every way a file is skipped is a field: a new one stops the build here until the footer says it.
+    let Skipped {
+        binary,
+        large,
+        links,
+        unreadable,
+    } = &search.skipped;
     let mut left: Vec<String> = Vec::new();
-    if skipped.binary > 0 {
+    if *binary > 0 {
         left.push(format!(
             "{} binary or non-UTF-8 {}",
-            skipped.binary,
-            plural(skipped.binary, "file", "files")
+            binary,
+            plural(*binary, "file", "files")
         ));
     }
-    if skipped.large > 0 {
+    if *large > 0 {
         left.push(format!(
             "{} {} over the size limit",
-            skipped.large,
-            plural(skipped.large, "file", "files")
+            large,
+            plural(*large, "file", "files")
         ));
     }
-    if skipped.links > 0 {
+    if *links > 0 {
         left.push(format!(
             "{} symbolic {}",
-            skipped.links,
-            plural(skipped.links, "link", "links")
+            links,
+            plural(*links, "link", "links")
+        ));
+    }
+    if *unreadable > 0 {
+        left.push(format!(
+            "{} {} that could not be read",
+            unreadable,
+            plural(*unreadable, "file", "files")
         ));
     }
     if ignored > 0 {

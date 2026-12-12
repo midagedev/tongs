@@ -50,8 +50,13 @@ fn letter(from: &str, text: &str) -> Vec<u8> {
 
 impl Mailbag {
     fn new(rig: &Rig, lines: Vec<(usize, Vec<u8>)>) -> Arc<Self> {
+        Self::at(rig, "/launcher/inbox.jsonl", lines)
+    }
+
+    /// The inbox file called `path`.
+    fn at(rig: &Rig, path: &str, lines: Vec<(usize, Vec<u8>)>) -> Arc<Self> {
         Arc::new(Self {
-            path: InboxPath::new("/launcher/inbox.jsonl").unwrap(),
+            path: InboxPath::new(path).unwrap(),
             engine: Arc::clone(&rig.engine),
             lines: lines
                 .into_iter()
@@ -390,6 +395,101 @@ async fn a_reopened_session_reads_on_from_the_journals_position_and_repeats_noth
         Standing::Attached {
             path: InboxPath::new("/launcher/inbox.jsonl").unwrap(),
             offset: Offset::new((first.len() + second.len()) as u64),
+        }
+    );
+}
+
+/// The `attached` records of a session's journal: which file, and where reading was placed in it.
+async fn attachments(rig: &Rig, session: &Session) -> Vec<(String, u64)> {
+    rig.entries(session.id())
+        .await
+        .iter()
+        .filter_map(|entry| {
+            if let EntryBody::Inbox(InboxEntry {
+                event: InboxEvent::Attached { path, offset },
+            }) = &entry.body
+            {
+                Some((path.as_str().to_owned(), offset.get()))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_file_the_session_read_before_resumes_where_the_journal_left_it_when_attached_again() {
+    let rig = rig()
+        .limits(Limits {
+            turns: 1,
+            ..Limits::default()
+        })
+        .build(vec![
+            Step::reply(&["One."]),
+            Step::reply(&["Two."]),
+            Step::reply(&["Three."]),
+        ]);
+    let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
+    let (first, second) = (letter("lead", "first"), letter("lead", "second"));
+    let a = Mailbag::at(
+        &rig,
+        "/launcher/a.jsonl",
+        vec![(0, first.clone()), (0, second.clone())],
+    );
+    let elsewhere = letter("other", "elsewhere");
+    let b = Mailbag::at(&rig, "/launcher/b.jsonl", vec![(0, elsewhere.clone())]);
+    let read_a = (first.len() + second.len()) as u64;
+
+    session
+        .attach_inbox(Arc::clone(&a) as Arc<dyn Inbox>, Start::Beginning)
+        .await
+        .unwrap();
+    session.prompt(typed("Go."), token()).await.unwrap();
+    assert_eq!(notes(&rig, &session).await.len(), 2, "A's two lines");
+
+    session
+        .attach_inbox(b as Arc<dyn Inbox>, Start::Beginning)
+        .await
+        .unwrap();
+    session.prompt(typed("Again."), token()).await.unwrap();
+    assert_eq!(notes(&rig, &session).await.len(), 3, "B's line");
+
+    session
+        .attach_inbox(a as Arc<dyn Inbox>, Start::Beginning)
+        .await
+        .unwrap();
+    session.prompt(typed("Back."), token()).await.unwrap();
+    let delivered: Vec<String> = notes(&rig, &session)
+        .await
+        .into_iter()
+        .map(|(_, _, text)| text)
+        .collect();
+    assert_eq!(
+        delivered,
+        [
+            framed(&Sender::new("lead").unwrap(), "first"),
+            framed(&Sender::new("lead").unwrap(), "second"),
+            framed(&Sender::new("other").unwrap(), "elsewhere"),
+        ],
+        "A was read to its end before B was attached: going back to it delivers nothing again"
+    );
+    assert_eq!(
+        attachments(&rig, &session).await,
+        [
+            ("/launcher/a.jsonl".to_owned(), 0),
+            ("/launcher/b.jsonl".to_owned(), 0),
+            ("/launcher/a.jsonl".to_owned(), read_a),
+        ],
+        "the second sight of A is recorded where the journal left A, not at the start"
+    );
+    let tree = Journal::view(rig.store.as_ref(), session.id())
+        .await
+        .unwrap();
+    assert_eq!(
+        standing(&tree),
+        Standing::Attached {
+            path: InboxPath::new("/launcher/a.jsonl").unwrap(),
+            offset: Offset::new(read_a),
         }
     );
 }

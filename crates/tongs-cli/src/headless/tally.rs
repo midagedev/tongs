@@ -30,14 +30,6 @@ pub(crate) enum Refusal {
 }
 
 impl Refusal {
-    /// The refusals, in the order the result lists them.
-    pub(crate) const ALL: [Self; 4] = [
-        Self::NeedsApproval,
-        Self::Remembered,
-        Self::DeniedByRule,
-        Self::PlanMode,
-    ];
-
     /// The name the result gives the kind: the model's own for the three the core names.
     pub(crate) const fn name(self) -> &'static str {
         match self {
@@ -70,6 +62,46 @@ impl Refusal {
     }
 }
 
+/// How many calls were refused for each kind. A field per kind and no index: reading or counting a kind is a `match` on
+/// [`Refusal`] with no `_` arm, and [`Counts::each`] names every field, so a kind added to the enum or a field added
+/// here stops the build at each place that must say it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Counts {
+    needs_approval: u32,
+    remembered: u32,
+    denied_by_rule: u32,
+    plan_mode: u32,
+}
+
+impl Counts {
+    /// Counts one more call refused for `kind`.
+    fn bump(&mut self, kind: Refusal) {
+        let count = match kind {
+            Refusal::NeedsApproval => &mut self.needs_approval,
+            Refusal::Remembered => &mut self.remembered,
+            Refusal::DeniedByRule => &mut self.denied_by_rule,
+            Refusal::PlanMode => &mut self.plan_mode,
+        };
+        *count = count.saturating_add(1);
+    }
+
+    /// Each kind with its count, in the order the result lists them.
+    const fn each(&self) -> [(Refusal, u32); 4] {
+        let Self {
+            needs_approval,
+            remembered,
+            denied_by_rule,
+            plan_mode,
+        } = self;
+        [
+            (Refusal::NeedsApproval, *needs_approval),
+            (Refusal::Remembered, *remembered),
+            (Refusal::DeniedByRule, *denied_by_rule),
+            (Refusal::PlanMode, *plan_mode),
+        ]
+    }
+}
+
 /// A token count summed over the requests that reported it: `None` while none did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Sum(Option<u64>);
@@ -90,7 +122,7 @@ impl Sum {
 pub(crate) struct Tally {
     turns: u32,
     calls: u32,
-    refused: [u32; Refusal::ALL.len()],
+    refused: Counts,
     prompt: Sum,
     cached: Sum,
     completion: Sum,
@@ -173,10 +205,8 @@ impl Tally {
             | Event::Lagged { .. } => {}
         }
         let refusal = Refusal::of(event);
-        if let Some(kind) = refusal
-            && let Some(count) = self.refused.get_mut(kind as usize)
-        {
-            *count = count.saturating_add(1);
+        if let Some(kind) = refusal {
+            self.refused.bump(kind);
         }
         refusal
     }
@@ -199,14 +229,17 @@ impl Tally {
         self.calls
     }
 
-    /// How many calls were refused for `kind`.
-    pub(crate) fn refused(&self, kind: Refusal) -> u32 {
-        self.refused.get(kind as usize).copied().unwrap_or(0)
+    /// How many calls were refused for each kind, in the order the result lists them.
+    pub(crate) const fn refusals_by_kind(&self) -> [(Refusal, u32); 4] {
+        self.refused.each()
     }
 
     /// How many calls were refused in all.
     pub(crate) fn refusals(&self) -> u32 {
-        self.refused.iter().fold(0, |sum, n| sum.saturating_add(*n))
+        self.refused
+            .each()
+            .iter()
+            .fold(0, |sum, (_, n)| sum.saturating_add(*n))
     }
 
     pub(crate) const fn prompt(&self) -> Sum {

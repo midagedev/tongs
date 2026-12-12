@@ -14,7 +14,7 @@ use super::turn::Run;
 use crate::entry::{Entry, EntryBody, InboxEntry, InboxEvent, NoteEntry};
 use crate::events::{Event, Refusal};
 use crate::inbox::{
-    Fault, Inbox, InboxError, Letter, Mail, Offset, Standing, Start, framed, position, standing,
+    Attach, Fault, Inbox, InboxError, Ledger, Letter, Mail, Offset, Start, framed, position,
 };
 use crate::store::Durability;
 
@@ -29,36 +29,49 @@ pub(crate) enum Wiring {
 }
 
 impl State {
-    /// Attaches `seat`: the journal says which file this session reads, so a file it already reads is left as it is, and
-    /// another is recorded with the position reading begins at (`start`).
+    /// Attaches `seat`: the journal says which files this session read and how far, so the file it reads is left as it
+    /// is, one it read before resumes where the journal left it, and one it never saw is recorded with the position
+    /// reading begins at (`start`).
     pub(super) async fn attach_inbox(
         &mut self,
         seats: &Seats,
         seat: Arc<dyn Inbox>,
         start: Start,
     ) -> Result<(), SessionError> {
-        match standing(self.journal.tree()) {
-            Standing::Attached { path, .. } if path == *seat.path() => {}
-            Standing::Attached { .. } | Standing::Unattached => {
+        match Ledger::of(self.journal.tree()).attach(seat.path()) {
+            Attach::Current => {}
+            Attach::Resumes(offset) => self.record_attached(seats, &seat, offset).await?,
+            Attach::First => {
                 let offset = match start {
                     Start::Beginning => Offset::START,
                     Start::End => seat.end().await?,
                 };
-                let entry = Entry {
-                    id: seats.ids.entry(),
-                    parent: Some(self.journal.tree().active_entry()),
-                    at: seats.clock.now(),
-                    body: EntryBody::Inbox(InboxEntry {
-                        event: InboxEvent::Attached {
-                            path: seat.path().clone(),
-                            offset,
-                        },
-                    }),
-                };
-                self.journal.append(entry, Durability::Synced).await?;
+                self.record_attached(seats, &seat, offset).await?;
             }
         }
         self.inbox = Wiring::On(seat);
+        Ok(())
+    }
+
+    /// Writes the `attached` record of `seat`, reading from `offset`.
+    async fn record_attached(
+        &mut self,
+        seats: &Seats,
+        seat: &Arc<dyn Inbox>,
+        offset: Offset,
+    ) -> Result<(), SessionError> {
+        let entry = Entry {
+            id: seats.ids.entry(),
+            parent: Some(self.journal.tree().active_entry()),
+            at: seats.clock.now(),
+            body: EntryBody::Inbox(InboxEntry {
+                event: InboxEvent::Attached {
+                    path: seat.path().clone(),
+                    offset,
+                },
+            }),
+        };
+        self.journal.append(entry, Durability::Synced).await?;
         Ok(())
     }
 }

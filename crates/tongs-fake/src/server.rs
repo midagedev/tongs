@@ -27,7 +27,7 @@ use crate::config::{
 use crate::delivery::{self, Ending};
 use crate::dialect::Dialect;
 use crate::error::FakeError;
-use crate::held::Measured;
+use crate::held::{Measured, Sequence, Start};
 use crate::image::SeenImage;
 use crate::read_routes;
 use crate::record::RecordedRequest;
@@ -147,8 +147,10 @@ impl FakeBuilder {
         self
     }
 
-    /// Has the first chat request report `tokens_per_second` as its prompt rate, and every later one the rate
-    /// [`prompt_rate`](Self::prompt_rate) set: a server that has just started reads its first prompt slowly.
+    /// Has the first prompt the server reads report `tokens_per_second` as its prompt rate, and every later one the rate
+    /// [`prompt_rate`](Self::prompt_rate) set: a server that has just started reads its first prompt slowly. A request
+    /// answered with a scripted error reads no prompt, and a slot another client took ([`FakeServer::displace`]) is
+    /// not a start.
     pub fn start_up_rate(mut self, tokens_per_second: u64) -> Self {
         self.config.start_up_rate = Some(tokens_per_second);
         self
@@ -544,7 +546,7 @@ fn chat(
         Err(error) => return refuse(&error, dialect, tap),
     };
     let Some(reply) = state.replies.pop_front() else {
-        return refuse(&ApiError::script_exhausted(state.scripted), dialect, tap);
+        return refuse(&ApiError::script_exhausted(state.script_len), dialect, tap);
     };
     let (answer, ending) = match reply {
         Reply::Error {
@@ -569,7 +571,7 @@ fn chat(
     let answer = Arc::new(answer);
     // The prompt is held from here on; the answer joins it as its stream's deltas go out.
     let pieces = answer.pieces(dialect.first_call_delta());
-    let epoch = state.held.replace(prompt, Arc::clone(&answer), pieces);
+    let Sequence { epoch, start } = state.held.replace(prompt, Arc::clone(&answer), pieces);
     let tap = Tap::new(
         Arc::clone(shared),
         state.requests.len(),
@@ -587,11 +589,9 @@ fn chat(
         counts: config.counts,
         dialect,
         spoken: config.spoken,
-        // `replies` holds what has not been answered: one fewer than were scripted, now, is the first chat request.
-        prompt_rate: if state.replies.len() + 1 == state.scripted {
-            config.start_up_rate.or(config.prompt_rate)
-        } else {
-            config.prompt_rate
+        prompt_rate: match start {
+            Start::Cold => config.start_up_rate.or(config.prompt_rate),
+            Start::Warm => config.prompt_rate,
         },
     };
     match delivery::answer_response(&request, &meta, &answer, ending, tap) {

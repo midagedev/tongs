@@ -60,8 +60,10 @@ async fn tell_at(
     args: serde_json::Value,
 ) -> Result<String, ToolError> {
     let prepared = toolbox.prepare("tell", &args.to_string())?;
+    let cancel = CancellationToken::new();
+    let admitted = toolbox.admit(prepared, &cancel).await?;
     toolbox
-        .run_at(prepared, site, &CancellationToken::new())
+        .run_at(admitted, site, &cancel)
         .await
         .map(tongs_core::tools::ToolOutput::into_text)
 }
@@ -207,8 +209,13 @@ async fn a_call_made_outside_a_run_is_refused_by_name() {
     let prepared = toolbox
         .prepare("tell", &json!({"text": "hello"}).to_string())
         .expect("plans");
+    let cancel = CancellationToken::new();
+    let admitted = toolbox
+        .admit(prepared, &cancel)
+        .await
+        .expect("a call with no effect is let through by the policy");
     let refused = toolbox
-        .run(prepared, &CancellationToken::new())
+        .run(admitted, &cancel)
         .await
         .expect_err("no run stands behind the call");
     assert_eq!(refused.name(), "outbox_outside_run");

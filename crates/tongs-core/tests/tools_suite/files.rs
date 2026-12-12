@@ -483,6 +483,37 @@ async fn grep_skips_binary_ignored_and_linked_files_and_counts_them() {
     );
 }
 
+/// A name the walk hands over as a file that no user can open for reading: a socket (`open` refuses it whoever asks, so
+/// the test does not depend on the user it runs as, as a file with no mode bits would).
+#[cfg(unix)]
+#[tokio::test]
+async fn grep_says_how_many_files_it_could_not_read_and_searches_the_rest() {
+    let dir = TempDir::new("grep_sock");
+    dir.file("src/text.txt", "needle in text\n");
+    dir.file("src/more.txt", "needle again\n");
+    let _listener = std::os::unix::net::UnixListener::bind(dir.join("src/run.sock"))
+        .expect("bind a socket in the folder");
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(&toolbox, "grep", &json!({"pattern": "needle"}))
+        .await
+        .expect("searches");
+    assert!(
+        text.starts_with("2 matches in 2 files"),
+        "the files that can be read are searched: {text}"
+    );
+    assert!(
+        text.ends_with("[skipped: 1 file that could not be read]"),
+        "a file that cannot be opened is counted in the footer, not dropped: {text}"
+    );
+    let none = call(&toolbox, "grep", &json!({"pattern": "absent"}))
+        .await
+        .expect("searches");
+    assert_eq!(
+        none, "no matches for \"absent\" in .\n[skipped: 1 file that could not be read]",
+        "\"no matches\" never stands alone when a file was not read"
+    );
+}
+
 #[tokio::test]
 async fn grep_stops_at_its_match_limit_and_cuts_long_lines() {
     let dir = TempDir::new("grep_cap");
@@ -699,10 +730,14 @@ async fn write_failures_leave_the_original_and_a_cancelled_write_changes_nothing
     let prepared = toolbox
         .prepare("write", r#"{"path":"keep.txt","content":"changed"}"#)
         .expect("planned");
+    let admitted = toolbox
+        .admit(prepared, &CancellationToken::new())
+        .await
+        .expect("the test's toolbox allows everything");
     let cancel = CancellationToken::new();
     cancel.cancel();
     let cancelled = toolbox
-        .run(prepared, &cancel)
+        .run(admitted, &cancel)
         .await
         .expect_err("the token fired first");
     assert_eq!(cancelled.name(), "cancelled", "a cancelled write is named");

@@ -16,8 +16,8 @@ use crate::script::Reply;
 pub(crate) struct State {
     /// The replies not used yet.
     pub(crate) replies: VecDeque<Reply>,
-    /// How many replies the script held at the start.
-    pub(crate) scripted: usize,
+    /// How many replies the script held at the start: what the message of an exhausted script says.
+    pub(crate) script_len: usize,
     /// The sequence the server holds.
     pub(crate) held: Held,
     /// Every request received, oldest first.
@@ -52,12 +52,12 @@ pub(crate) struct Shared {
 
 impl Shared {
     pub(crate) fn new(config: Config, replies: VecDeque<Reply>) -> Self {
-        let scripted = replies.len();
+        let script_len = replies.len();
         Self {
             config,
             state: Mutex::new(State {
                 replies,
-                scripted,
+                script_len,
                 held: Held::default(),
                 requests: Vec::new(),
                 departures: Vec::new(),

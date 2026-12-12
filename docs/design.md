@@ -1099,7 +1099,9 @@ is the thing you asked about. The inbox is a **plain append-only file the launch
   absolute and its folder resolved before it is compared), adds no second `attached` entry; the path in the entry is the
   one `tongs send --to` reads. A run given another file records a new `attached` entry for it, at the start of the file for a
   first session and the file's end otherwise, and reads that one from then on (`tongs send --to` follows the last
-  `attached`). The chat's first session reads from the start; a session the chat opens later (`/new`, the list) starts at
+  `attached`). A file the session read before, and left for another, is recorded at the offset the journal last placed in
+  it, whatever start the run asks: the journal holds how far each file was read (`inbox::Ledger`), so going back to an
+  earlier file delivers no line twice. The chat's first session reads from the start; a session the chat opens later (`/new`, the list) starts at
   the file's **end**, so a person who switches does not receive what the older session left unread. A line written
   between the old session's last boundary and the switch is therefore not delivered to the new one: the cost of not
   sharing one position between two journals, named in `tongs chat --help`.

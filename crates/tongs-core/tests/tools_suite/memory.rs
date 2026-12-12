@@ -385,9 +385,13 @@ async fn a_call_cancelled_before_its_file_work_writes_nothing() {
     let prepared = toolbox
         .prepare("remember", &json!({"text": "never"}).to_string())
         .expect("plans");
+    let admitted = toolbox
+        .admit(prepared, &CancellationToken::new())
+        .await
+        .expect("the edits mode lets the call through");
     let cancel = CancellationToken::new();
     cancel.cancel();
-    let stopped = toolbox.run(prepared, &cancel).await.expect_err("cancelled");
+    let stopped = toolbox.run(admitted, &cancel).await.expect_err("cancelled");
     assert!(
         matches!(stopped, ToolError::Cancelled { .. }),
         "{stopped:?}"

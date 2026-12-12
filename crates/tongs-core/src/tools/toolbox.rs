@@ -1,6 +1,9 @@
 //! `Toolbox`: the registry, the context and the approval gate, and the one order they run in: look up and plan (the
-//! work-folder limit answers here, before any approval), then admit, then run (the tool resolves its paths again).
+//! work-folder limit answers here, before any approval), then admit, then run (the tool resolves its paths again). Each
+//! step takes the value the step before made: a [`Prepared`] is admitted into an [`Admitted`], and only an [`Admitted`]
+//! is run, so a call the gate did not judge has no way to the tool.
 
+use std::fmt;
 use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
@@ -28,6 +31,46 @@ impl Prepared {
     #[must_use]
     pub fn plan(&self) -> &Plan {
         &self.plan
+    }
+}
+
+/// A call the gate let through: the prepared call and how it was allowed. The fields are private. A host gets one from
+/// [`Toolbox::admit`] and [`Toolbox::run`] takes nothing else; the run loop, which writes events between judging a call
+/// and asking about it, makes one with `Admitted::by` once its own judgement or the host's answer allowed the call.
+pub struct Admitted {
+    prepared: Prepared,
+    allowance: Allowance,
+}
+
+impl Admitted {
+    /// The call `prepared`, allowed as `allowance` says. The one way into the type besides [`Toolbox::admit`]: the caller
+    /// has the gate's answer for this very call.
+    pub(crate) const fn by(prepared: Prepared, allowance: Allowance) -> Self {
+        Self {
+            prepared,
+            allowance,
+        }
+    }
+
+    /// What the call will do.
+    #[must_use]
+    pub fn plan(&self) -> &Plan {
+        self.prepared.plan()
+    }
+
+    /// How the gate let it through.
+    #[must_use]
+    pub const fn allowance(&self) -> &Allowance {
+        &self.allowance
+    }
+}
+
+impl fmt::Debug for Admitted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Admitted")
+            .field("plan", self.prepared.plan())
+            .field("allowance", &self.allowance)
+            .finish()
     }
 }
 
@@ -117,7 +160,8 @@ impl Toolbox {
         Ok(Prepared { tool, plan })
     }
 
-    /// Asks the gate about a prepared call.
+    /// Asks the gate about a prepared call. An allowed call comes back as an [`Admitted`], which [`run`](Self::run)
+    /// takes; a refused one is an error and is gone.
     ///
     /// # Errors
     ///
@@ -129,17 +173,44 @@ impl Toolbox {
     /// See [`ApprovalGate::admit`]: nothing is recorded when the token fires or the future is dropped.
     pub async fn admit(
         &self,
-        prepared: &Prepared,
+        prepared: Prepared,
         cancel: &CancellationToken,
-    ) -> Result<Allowance, ToolError> {
+    ) -> Result<Admitted, ToolError> {
         match self.gate.admit(prepared.plan(), cancel).await {
-            Ok(admission) => admission.allowed(prepared.plan().tool()),
+            Ok(admission) => admission
+                .allowed(prepared.plan().tool())
+                .map(|allowance| Admitted::by(prepared, allowance)),
             Err(ApprovalError::Cancelled) => Err(ToolError::Cancelled { partial: None }),
             Err(error @ ApprovalError::Transport { .. }) => Err(ToolError::Approval(error)),
         }
     }
 
     /// Runs an admitted call.
+    ///
+    /// A call that was only prepared is not run. This does not compile:
+    ///
+    /// ```compile_fail
+    /// # use tokio_util::sync::CancellationToken;
+    /// # use tongs_core::tools::{ToolError, Toolbox};
+    /// # async fn run_unadmitted(toolbox: &Toolbox, cancel: &CancellationToken) -> Result<(), ToolError> {
+    /// let prepared = toolbox.prepare("shell", r#"{"command":"ls"}"#)?;
+    /// toolbox.run(prepared, cancel).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    ///
+    /// and this, which differs by the one line that asks the gate, does:
+    ///
+    /// ```
+    /// # use tokio_util::sync::CancellationToken;
+    /// # use tongs_core::tools::{ToolError, Toolbox};
+    /// # async fn run_admitted(toolbox: &Toolbox, cancel: &CancellationToken) -> Result<(), ToolError> {
+    /// let prepared = toolbox.prepare("shell", r#"{"command":"ls"}"#)?;
+    /// let prepared = toolbox.admit(prepared, cancel).await?;
+    /// toolbox.run(prepared, cancel).await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     ///
     /// # Errors
     ///
@@ -150,9 +221,10 @@ impl Toolbox {
     /// See [`Tool::run`].
     pub async fn run(
         &self,
-        prepared: Prepared,
+        admitted: Admitted,
         cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
+        let Admitted { prepared, .. } = admitted;
         prepared.tool.run(prepared.plan, &self.cx, cancel).await
     }
 
@@ -167,10 +239,11 @@ impl Toolbox {
     /// See [`Tool::run`].
     pub async fn run_at(
         &self,
-        prepared: Prepared,
+        admitted: Admitted,
         site: CallSite,
         cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
+        let Admitted { prepared, .. } = admitted;
         prepared
             .tool
             .run(prepared.plan, &self.cx.at(site), cancel)
@@ -193,8 +266,9 @@ impl Toolbox {
         cancel: &CancellationToken,
     ) -> Result<Executed, ToolError> {
         let prepared = self.prepare(name, arguments)?;
-        let allowance = self.admit(&prepared, cancel).await?;
-        let output = self.run(prepared, cancel).await?;
+        let admitted = self.admit(prepared, cancel).await?;
+        let allowance = admitted.allowance().clone();
+        let output = self.run(admitted, cancel).await?;
         Ok(Executed { output, allowance })
     }
 }

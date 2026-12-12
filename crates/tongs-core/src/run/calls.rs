@@ -32,7 +32,7 @@ use crate::image::{CheckedImage, ImagesFull, LabeledImage, ToolImage};
 use crate::journal::JournalError;
 use crate::store::Durability;
 use crate::tools::{
-    Admission, Allowance, Answer, ApprovalError, ApprovalRequest, Effect, Judgment, Prepared,
+    Admission, Admitted, Allowance, Answer, ApprovalError, ApprovalRequest, Effect, Judgment,
     ToolError, Toolbox,
 };
 use crate::units::{Bytes, Millis};
@@ -218,16 +218,6 @@ const REPEAT_BLOCKED: &str = "repeat_blocked";
 const TURN_LIMIT: &str = "turn_limit";
 /// The name of a call an answer cut at the server's length limit made, which was not run.
 const CUT_CALL: &str = "cut_call";
-
-/// A call the gate let through: the toolbox it runs in, its plan and how it was allowed.
-struct Admitted {
-    /// The session's toolbox.
-    toolbox: Arc<Toolbox>,
-    /// The planned call.
-    prepared: Prepared,
-    /// How it was let through.
-    allowance: Allowance,
-}
 
 /// What became of the images a call returned.
 enum Kept {
@@ -422,12 +412,8 @@ impl Run<'_, '_> {
                 }
             },
         };
-        let admitted = Admitted {
-            toolbox,
-            prepared,
-            allowance,
-        };
-        self.execute(assistant, call, admitted, cancel, repeats)
+        let admitted = Admitted::by(prepared, allowance);
+        self.execute(assistant, call, &toolbox, admitted, cancel, repeats)
             .await
     }
 
@@ -480,16 +466,12 @@ impl Run<'_, '_> {
         &mut self,
         assistant: EntryId,
         call: &Call,
+        toolbox: &Toolbox,
         admitted: Admitted,
         cancel: &CancellationToken,
         repeats: &mut Repeats,
     ) -> Result<Answered, RunError> {
-        let Admitted {
-            toolbox,
-            prepared,
-            allowance,
-        } = admitted;
-        if let Allowance::Always(key) = &allowance {
+        if let Allowance::Always(key) = admitted.allowance() {
             for part in key.parts() {
                 self.append_side(EntryBody::Policy(PolicyEntry {
                     event: PolicyEvent::Always {
@@ -500,7 +482,7 @@ impl Run<'_, '_> {
                 .await?;
             }
         }
-        let effectful = prepared
+        let effectful = admitted
             .plan()
             .effects()
             .iter()
@@ -516,7 +498,7 @@ impl Run<'_, '_> {
         self.ctx.events.send(Event::CallStarted {
             call: call.id.clone(),
             tool: call.name.clone(),
-            allowance,
+            allowance: admitted.allowance().clone(),
         });
         self.ctx.events.send(Event::Waiting {
             wait: Wait::Tool {
@@ -529,7 +511,7 @@ impl Run<'_, '_> {
             self.ctx.seats.clock.now(),
             call.name.as_str(),
         );
-        let ran = toolbox.run_at(prepared, site, cancel).await;
+        let ran = toolbox.run_at(admitted, site, cancel).await;
         self.made.answered(call.name.as_str());
         let took = Millis::new(self.ctx.seats.clock.now().get().saturating_sub(since.get()));
         match ran {

@@ -61,7 +61,10 @@ async fn admit(
     let prepared = toolbox
         .prepare(tool, &args.to_string())
         .expect("the call plans");
-    toolbox.admit(&prepared, &CancellationToken::new()).await
+    toolbox
+        .admit(prepared, &CancellationToken::new())
+        .await
+        .map(|admitted| admitted.allowance().clone())
 }
 
 #[tokio::test]
@@ -138,7 +141,7 @@ async fn the_request_carries_the_arguments_as_sent_and_one_line_per_effect() {
     let args = r#"{ "from" : "a.txt",   "to": "b.txt" }"#;
     let prepared = toolbox.prepare("move", args).expect("plans");
     toolbox
-        .admit(&prepared, &CancellationToken::new())
+        .admit(prepared, &CancellationToken::new())
         .await
         .expect("allowed");
     let asked = approver.asked();
@@ -374,7 +377,7 @@ async fn a_rejection_gives_the_models_text_and_runs_nothing() {
         .prepare("write", r#"{"path":"new.txt","content":"x"}"#)
         .expect("plans");
     let error = toolbox
-        .admit(&prepared, &CancellationToken::new())
+        .admit(prepared, &CancellationToken::new())
         .await
         .expect_err("rejected");
     assert_eq!(
@@ -468,12 +471,13 @@ async fn cancel_while_the_host_is_deciding_withdraws_the_request_and_records_no_
     let prepared = toolbox
         .prepare("shell", r#"{"command":"echo hi"}"#)
         .expect("plans");
+    let plan = prepared.plan().clone();
     let cancel = CancellationToken::new();
     let canceller = cancel.clone();
     let (result, ()) = tokio::join!(
         tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            toolbox.admit(&prepared, &cancel)
+            toolbox.admit(prepared, &cancel)
         ),
         async move {
             tokio::task::yield_now().await;
@@ -493,7 +497,7 @@ async fn cancel_while_the_host_is_deciding_withdraws_the_request_and_records_no_
         "the approver's future was dropped: the request is withdrawn"
     );
     let fresh = CancellationToken::new();
-    let again = toolbox.gate().admit(prepared.plan(), &fresh);
+    let again = toolbox.gate().admit(&plan, &fresh);
     let asked_again = tokio::time::timeout(std::time::Duration::from_millis(50), again).await;
     assert!(
         asked_again.is_err(),

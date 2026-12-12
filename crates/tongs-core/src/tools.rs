@@ -68,4 +68,4 @@ pub use shell::{
 };
 pub use spec::ToolSpec;
 pub use tell::TellTool;
-pub use toolbox::{Executed, Prepared, Toolbox};
+pub use toolbox::{Admitted, Executed, Prepared, Toolbox};

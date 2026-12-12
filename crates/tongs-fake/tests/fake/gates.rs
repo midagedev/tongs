@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
-use tongs_fake::{Caps, CountsMode, Declares, FakeServer, Profile, PropsRoute, Reply};
+use tongs_fake::{Caps, CountsMode, Declares, FakeServer, Profile, PropsRoute, Reply, StatusCode};
 
 use crate::support::{IO_LIMIT, Res, call, chat};
 
@@ -207,5 +207,88 @@ async fn a_prompt_rate_puts_a_time_in_timings_that_matches_it() -> Res<()> {
         (millis - read).abs() < 1e-6,
         "{read} tokens at 1000 a second take {read} ms: {timings}"
     );
+    Ok(())
+}
+
+/// The prompt rate each request of a script reports, `None` for a request that was answered with an error, with a
+/// `displace()` before request `displaced` (counting from 0) when given.
+async fn rates_reported(script: Vec<Reply>, displaced: Option<usize>) -> Res<Vec<Option<f64>>> {
+    let asked = script.len();
+    let server = FakeServer::builder(Profile::Slot)
+        .counts(CountsMode::UsageAndTimings)
+        .start_up_rate(78)
+        .prompt_rate(2_613)
+        .replies(script)
+        .start()
+        .await?;
+    let mut reported = Vec::new();
+    for index in 0..asked {
+        if displaced == Some(index) {
+            server.displace();
+        }
+        let body = json!({
+            "model": "tongs-fake",
+            "stream": true,
+            "stream_options": {"include_usage": true},
+            "messages": [{"role": "user", "content": format!("{index} {}", "x".repeat(400))}],
+        });
+        let answer = chat(server.addr(), &body).await?;
+        reported.push(if answer.status == 200 {
+            let timings = answer
+                .chunks()?
+                .into_iter()
+                .find_map(|chunk| chunk.get("timings").cloned())
+                .ok_or("no timings in the stream")?;
+            Some(
+                timings["prompt_per_second"]
+                    .as_f64()
+                    .ok_or("no prompt_per_second")?,
+            )
+        } else {
+            None
+        });
+    }
+    server.shutdown().await?;
+    Ok(reported)
+}
+
+/// A case of the start-up table: what the row says, the script, where the slot is displaced and the rate each request
+/// reports.
+type Row = (&'static str, Vec<Reply>, Option<usize>, Vec<Option<f64>>);
+
+#[tokio::test]
+async fn the_start_up_rate_is_the_first_prompt_the_server_reads_whatever_came_before_it() -> Res<()>
+{
+    let busy = || Reply::error(StatusCode::SERVICE_UNAVAILABLE, "busy");
+    // (what the row says, the script, where the slot is displaced, the rate each request reports)
+    let rows: Vec<Row> = vec![
+        (
+            "the first request reads the first prompt",
+            vec![Reply::text("a"), Reply::text("b")],
+            None,
+            vec![Some(78.0), Some(2_613.0)],
+        ),
+        (
+            "an error answers before any prompt is read: the next request is the first read",
+            vec![busy(), Reply::text("a"), Reply::text("b")],
+            None,
+            vec![None, Some(78.0), Some(2_613.0)],
+        ),
+        (
+            "two errors, then the first read",
+            vec![busy(), busy(), Reply::text("a"), Reply::text("b")],
+            None,
+            vec![None, None, Some(78.0), Some(2_613.0)],
+        ),
+        (
+            "a slot another client took is not a server that has just started",
+            vec![Reply::text("a"), Reply::text("b"), Reply::text("c")],
+            Some(1),
+            vec![Some(78.0), Some(2_613.0), Some(2_613.0)],
+        ),
+    ];
+    for (row, script, displaced, expected) in rows {
+        assert_eq!(rates_reported(script, displaced).await?, expected, "{row}");
+    }
     Ok(())
 }

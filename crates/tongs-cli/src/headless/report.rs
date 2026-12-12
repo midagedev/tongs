@@ -22,7 +22,7 @@ use tongs_core::tools::{SandboxState, Unavailable};
 use tongs_core::units::Millis;
 use tongs_tui::Show;
 
-use super::tally::{Refusal, Sum, Tally};
+use super::tally::{Sum, Tally};
 use crate::exit::Exit;
 use crate::player::Incomplete;
 use crate::speed;
@@ -239,9 +239,10 @@ impl Report<'_> {
     /// The `result` object `--json` ends with: one line, keys sorted.
     pub(crate) fn result_json(&self) -> String {
         let tally = self.tally;
-        let kinds: serde_json::Map<String, Value> = Refusal::ALL
-            .iter()
-            .map(|kind| (kind.name().to_owned(), json!(tally.refused(*kind))))
+        let kinds: serde_json::Map<String, Value> = tally
+            .refusals_by_kind()
+            .into_iter()
+            .map(|(kind, count)| (kind.name().to_owned(), json!(count)))
             .chain([("total".to_owned(), json!(tally.refusals()))])
             .collect();
         let cache: serde_json::Map<String, Value> = tally
@@ -332,10 +333,11 @@ impl Report<'_> {
         parts.push(if tally.refusals() == 0 {
             "refusals 0".to_owned()
         } else {
-            let kinds: Vec<String> = Refusal::ALL
-                .iter()
-                .filter(|kind| tally.refused(**kind) > 0)
-                .map(|kind| format!("{} {}", kind.name(), tally.refused(*kind)))
+            let kinds: Vec<String> = tally
+                .refusals_by_kind()
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(kind, count)| format!("{} {count}", kind.name()))
                 .collect();
             format!("refusals {} ({})", tally.refusals(), kinds.join(", "))
         });

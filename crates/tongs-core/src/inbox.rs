@@ -20,7 +20,7 @@ use crate::BoxFuture;
 use crate::entry::InboxPath;
 
 pub use file::{FileInbox, SendError, WINDOW, send};
-pub use ledger::{Standing, position, standing};
+pub use ledger::{Attach, Ledger, Reading, Standing, position, standing};
 pub use letter::{
     Cause, Fault, LINE_MAX, Letter, Mail, Offset, PER_TURN, SENDER_MAX, Sender, framed, text_of,
 };

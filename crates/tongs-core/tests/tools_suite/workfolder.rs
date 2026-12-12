@@ -211,9 +211,14 @@ async fn the_tools_recheck_at_run_so_a_swap_after_approval_does_not_write_outsid
     let prepared = toolbox
         .prepare("write", r#"{"path":"notes.txt","content":"new"}"#)
         .expect("a new file inside is planned");
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let admitted = toolbox
+        .admit(prepared, &cancel)
+        .await
+        .expect("the test's toolbox allows everything");
     dir.link("proj/notes.txt", dir.join("outside/stolen.txt"));
     let error = toolbox
-        .run(prepared, &tokio_util::sync::CancellationToken::new())
+        .run(admitted, &cancel)
         .await
         .expect_err("the link appeared after the plan");
     assert!(
@@ -273,6 +278,11 @@ async fn every_path_tool_resolves_its_paths_again_at_the_run() {
         let prepared = toolbox
             .prepare(tool, &args.to_string())
             .unwrap_or_else(|error| panic!("{tool} plans: {error}"));
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let admitted = toolbox
+            .admit(prepared, &cancel)
+            .await
+            .unwrap_or_else(|error| panic!("{tool} is allowed: {error}"));
         let place = dir.join(&format!("proj/{swapped}"));
         if is_dir {
             fs::remove_dir_all(&place).expect("remove the folder");
@@ -282,7 +292,7 @@ async fn every_path_tool_resolves_its_paths_again_at_the_run() {
             dir.link(&format!("proj/{swapped}"), dir.join("outside/real.txt"));
         }
         let error = toolbox
-            .run(prepared, &tokio_util::sync::CancellationToken::new())
+            .run(admitted, &cancel)
             .await
             .expect_err("the planned path now leads out");
         assert_eq!(

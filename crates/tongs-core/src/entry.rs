@@ -1081,7 +1081,8 @@ pub struct InboxEntry {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InboxEvent {
     /// The session reads this file from here on, beginning at `offset`. Written when the host attaches an inbox that
-    /// the journal does not already record as the one in use.
+    /// the journal does not already record as the one in use: at the start or the end for a file the session never
+    /// read, and where the journal left it for a file it read before.
     Attached {
         /// The file.
         path: InboxPath,

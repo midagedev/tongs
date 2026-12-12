@@ -9,7 +9,7 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tools::Millis;
 use tongs_core::units::{Tokens, UnixMillis};
 
-use super::{Refusal, Tally};
+use super::{Counts, Refusal, Tally};
 
 fn finished(outcome: CallOutcome) -> Event {
     Event::CallFinished {
@@ -86,8 +86,29 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
     );
     assert_eq!(tally.calls(), 7, "every finished call is a call");
     assert_eq!(tally.refusals(), 4);
-    for kind in Refusal::ALL {
-        assert_eq!(tally.refused(kind), 1, "{}", kind.name());
+    for (kind, count) in tally.refusals_by_kind() {
+        assert_eq!(count, 1, "{}", kind.name());
+    }
+}
+
+#[test]
+fn a_refusal_of_each_kind_is_counted_for_that_kind_alone_and_in_the_total() {
+    let kinds = Counts::default().each().map(|(kind, _)| kind);
+    for (index, kind) in kinds.into_iter().enumerate() {
+        assert!(
+            !kinds[..index].contains(&kind),
+            "{}: a kind is listed once",
+            kind.name()
+        );
+        let mut counts = Counts::default();
+        counts.bump(kind);
+        counts.bump(kind);
+        let counted: Vec<(Refusal, u32)> = counts
+            .each()
+            .into_iter()
+            .filter(|(_, count)| *count > 0)
+            .collect();
+        assert_eq!(counted, [(kind, 2)], "{}", kind.name());
     }
 }
 
