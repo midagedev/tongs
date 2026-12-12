@@ -10,11 +10,13 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, sleep_until, timeout, timeout_at};
 
 use super::PageError;
@@ -44,6 +46,14 @@ const STDERR_HEAD: usize = 2048;
 // PIN(2026-12-13): design value: the bytes are in the pipe already; a helper process the browser started may keep the
 // pipe open, so its end is not waited for.
 const AFTER_EXIT: Duration = Duration::from_millis(100);
+
+/// How long the reader of the browser's standard error is given after the browser's group was killed, to read what is
+/// in the pipe; what it kept by then is the browser's words.
+// PIN(2026-12-13): design value: the bytes are in the pipe already and read in microseconds; a process that left the
+// group (a crash handler, a helper that started its own) may keep the pipe open, so its end is not waited for. 1 s, not
+// the 100 ms of `AFTER_EXIT`: [d] a process held to a share of a core runs in slices of a period (100 ms by default,
+// 1 s in the round's slow-machine runs), so a reader can wait most of one period for its turn.
+const AFTER_KILL: Duration = Duration::from_secs(1);
 
 /// A message from the browser: the answer to a command (it has an `id`), or an event.
 #[derive(Debug, Deserialize)]
@@ -82,7 +92,7 @@ pub(super) struct Wire {
     output: ChildStdout,
     buffer: Vec<u8>,
     next: u64,
-    stderr: tokio::task::JoinHandle<Vec<u8>>,
+    stderr: Stderr,
     /// How the browser's process ended, once it has, and whether the pipe was read after it.
     exited: Option<(ExitStatus, bool)>,
 }
@@ -134,33 +144,7 @@ impl Wire {
         };
         let input = child.stdin.take().ok_or_else(missing)?;
         let output = child.stdout.take().ok_or_else(missing)?;
-        let mut error = child.stderr.take().ok_or_else(missing)?;
-        // The browser's own messages are read as they come, so a full pipe never stops it; the first and the last of
-        // them are kept for the error of a browser that did not answer.
-        let stderr = tokio::spawn(async move {
-            let mut head: Vec<u8> = Vec::new();
-            let mut tail: Vec<u8> = Vec::new();
-            let mut chunk = vec![0_u8; 4096];
-            while let Ok(read) = error.read(&mut chunk).await {
-                let Some(mut read) = chunk.get(..read).filter(|bytes| !bytes.is_empty()) else {
-                    break;
-                };
-                let room = STDERR_HEAD.saturating_sub(head.len()).min(read.len());
-                if let Some((first, rest)) = read.split_at_checked(room) {
-                    head.extend_from_slice(first);
-                    read = rest;
-                }
-                tail.extend_from_slice(read);
-                if tail.len() > STDERR_KEPT {
-                    tail.drain(..tail.len() - STDERR_KEPT);
-                }
-            }
-            if !tail.is_empty() {
-                head.extend_from_slice(b"\n[...]\n");
-                head.extend_from_slice(&tail);
-            }
-            head
-        });
+        let stderr = Stderr::read(child.stderr.take().ok_or_else(missing)?);
         Ok(Self {
             child,
             group,
@@ -280,7 +264,7 @@ impl Wire {
     }
 
     /// Ends the browser: asks it to close, waits for it until `deadline`, then kills its whole group whatever it did,
-    /// and returns the last of what it wrote to its standard error.
+    /// and returns what it wrote to its standard error.
     pub(super) async fn end(mut self, deadline: Instant) -> Vec<u8> {
         // A browser that is already gone cannot be asked; the kill below ends what is left either way.
         if self.send("Browser.close", json!({}), None).await.is_ok() {
@@ -290,16 +274,85 @@ impl Wire {
         self.group.kill();
         // The child is reaped here; the kill above ended it.
         self.child.wait().await.ok();
-        // R4 reason: a reader that failed kept nothing worth more than an empty tail.
-        self.stderr.await.unwrap_or_default()
+        self.stderr.written(AFTER_KILL).await
     }
 
-    /// Kills the whole group now and returns what the browser wrote to its standard error: for a browser that did not
-    /// answer.
+    /// Kills the whole group now and returns what the browser had written to its standard error by then: for a browser
+    /// that did not answer, or ended.
     pub(super) async fn kill(mut self) -> Vec<u8> {
         self.group.kill();
         self.child.wait().await.ok();
-        self.stderr.await.unwrap_or_default()
+        self.stderr.written(AFTER_KILL).await
+    }
+}
+
+/// The browser's standard error, read as it comes so a full pipe never stops the browser: what was read is kept where
+/// it can be taken at any moment, not only at the pipe's end, which a process outside the group may hold off.
+struct Stderr {
+    kept: Arc<Mutex<Written>>,
+    reader: JoinHandle<()>,
+}
+
+impl Stderr {
+    /// Starts reading `error`.
+    fn read(mut error: ChildStderr) -> Self {
+        let kept = Arc::new(Mutex::new(Written::default()));
+        let into = Arc::clone(&kept);
+        let reader = tokio::spawn(async move {
+            let mut chunk = vec![0_u8; 4096];
+            while let Ok(read) = error.read(&mut chunk).await {
+                let Some(read) = chunk.get(..read).filter(|bytes| !bytes.is_empty()) else {
+                    break;
+                };
+                // A lock whose holder panicked still holds whole bytes: `add` leaves no half-made state.
+                into.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .add(read);
+            }
+        });
+        Self { kept, reader }
+    }
+
+    /// What was written, once the reader had `grace` to read what is in the pipe; the reader is stopped after it.
+    async fn written(mut self, grace: Duration) -> Vec<u8> {
+        // R4 reason: a pipe still held open has no end to wait for; what was read by then is the answer either way.
+        timeout(grace, &mut self.reader).await.ok();
+        self.reader.abort();
+        self.kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .text()
+    }
+}
+
+/// The first bytes the browser wrote and the last: where a browser that ends at start says why (its fatal line comes
+/// before the crash dump that fills the end).
+#[derive(Default)]
+struct Written {
+    head: Vec<u8>,
+    tail: Vec<u8>,
+}
+
+impl Written {
+    fn add(&mut self, mut read: &[u8]) {
+        let room = STDERR_HEAD.saturating_sub(self.head.len()).min(read.len());
+        if let Some((first, rest)) = read.split_at_checked(room) {
+            self.head.extend_from_slice(first);
+            read = rest;
+        }
+        self.tail.extend_from_slice(read);
+        if self.tail.len() > STDERR_KEPT {
+            self.tail.drain(..self.tail.len() - STDERR_KEPT);
+        }
+    }
+
+    fn text(&self) -> Vec<u8> {
+        let mut text = self.head.clone();
+        if !self.tail.is_empty() {
+            text.extend_from_slice(b"\n[...]\n");
+            text.extend_from_slice(&self.tail);
+        }
+        text
     }
 }
 

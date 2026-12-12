@@ -77,7 +77,8 @@ can write, and nothing more. Read this before you point it at a folder or a mode
     refusal.
   - **The network is open.** A page's scripts may load from and send to any address, a CDN and your local network
     included.
-  - **Bounds.** A look ends after 20 s, and at once when the browser's process ends; the browser runs in its own process
+  - **Bounds.** The browser has 30 s to answer and a look then ends 20 s after that answer, and at once when the
+    browser's process ends (with what it wrote to its standard error); the browser runs in its own process
     group, which is killed at the end. Run as root, tongs starts the browser with `--no-sandbox`, since Chrome's sandbox
     refuses root, and the result says so.
   - **The browser's own sandbox stays on.** Chrome keeps a page's scripts in renderer processes that cannot read your

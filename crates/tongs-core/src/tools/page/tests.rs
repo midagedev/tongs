@@ -26,6 +26,14 @@ use crate::workfolder::WorkFolder;
 const SCENARIO_VAR: &str = tongs_fake::browser::SCENE_VAR;
 /// A path the fake tries to write as it starts.
 const TOUCH_VAR: &str = "TONGS_FAKE_BROWSER_TOUCH";
+/// Where [`fake_holder`] writes the pid of the process it leaves behind.
+const HELD_VAR: &str = "TONGS_FAKE_HELD";
+/// How long that process lives: far longer than a look that does not wait for it takes.
+// PIN(2026-12-13): test value: a look that does not wait for it ends in about 1 s (`AFTER_KILL`).
+const HELD: Duration = Duration::from_secs(60);
+
+/// One real browser at a time: two cold starts at once on a small machine lengthen the start each of them waits for.
+static REAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// The fake browser: does nothing unless a driver test started it with a scene.
 #[test]
@@ -102,6 +110,29 @@ fn fake_browser() {
     if let Some(scene) = scene.as_deref().and_then(tongs_fake::browser::Scene::word) {
         tongs_fake::browser::serve(scene).expect("started with the pipe");
     }
+}
+
+/// A helper a browser started that left its process group (a crash handler can): a `sleep` in a group of its own
+/// that keeps every pipe it was given, its pid written where `TONGS_FAKE_HELD` says. Does nothing unless a driver test
+/// started it.
+#[test]
+#[ignore = "the helper a driver test's browser starts as a process; run by the harness it does nothing"]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the test names the pid's file through the helper's environment"
+)]
+fn fake_holder() {
+    use std::os::unix::process::CommandExt as _;
+    let Some(path) = std::env::var_os(HELD_VAR) else {
+        return;
+    };
+    let pid = std::process::Command::new("sleep")
+        .arg(HELD.as_secs().to_string())
+        .process_group(0)
+        .spawn()
+        .expect("a sleep")
+        .id();
+    fs::write(path, pid.to_string()).expect("its pid written");
 }
 
 /// A work folder with a page in it, a folder for profiles, and the program that starts the fake. The profiles' folder
@@ -207,6 +238,37 @@ async fn look_through(
     scenario: &str,
     cancel: &CancellationToken,
 ) -> Result<Looked, PageError> {
+    look_with(
+        scratch,
+        program_path,
+        scenario,
+        (Duration::from_secs(30), waits()),
+        cancel,
+    )
+    .await
+}
+
+/// Bounds no stall of a loaded machine reaches: a test that ends far under them was not ended by them.
+// PIN(2026-12-13): test value: four times the product's start bound of 30 s.
+const LONG: Waits = Waits {
+    start: Duration::from_secs(120),
+    load: Duration::from_secs(5),
+    frames: Duration::from_millis(600),
+    shot: Duration::from_secs(5),
+    helper: Duration::from_secs(5),
+    said: Duration::from_secs(2),
+    close: Duration::from_secs(2),
+    step: Duration::from_secs(5),
+};
+
+/// [`look_through`] with the look's bound and its steps' as `(total, waits)`.
+async fn look_with(
+    scratch: &Scratch,
+    program_path: &Path,
+    scenario: &str,
+    (total, waits): (Duration, Waits),
+    cancel: &CancellationToken,
+) -> Result<Looked, PageError> {
     let program = program_path.to_path_buf();
     let profiles = scratch.profiles();
     let target = Target::of("index.html", &scratch.work).expect("the page is in the work folder");
@@ -216,8 +278,8 @@ async fn look_through(
         confine: &Confine::Unconfined,
         profiles: &profiles,
         env: vec![(SCENARIO_VAR.to_owned(), scenario.to_owned())],
-        total: Duration::from_secs(30),
-        waits: waits(),
+        total,
+        waits,
         as_root: false,
     };
     look(&how, &target, cancel).await
@@ -282,19 +344,32 @@ async fn an_uncaught_error_is_reported_with_its_place_and_a_file_outside_the_fol
 #[tokio::test]
 async fn frames_drawn_after_load_are_counted_and_software_rendering_is_named() {
     let scratch = Scratch::new("draws");
-    let looked = look_at(&scratch, "draws", &CancellationToken::new())
-        .await
-        .expect("the fake answers");
+    // The window is wall time, as the tool's is: a driver stalled past its end counts the frames it reads after it no
+    // more. In a 600 ms window it missed some once in three runs held to 0.5 % of a core in 1 s periods [m], so this
+    // test's window is longer than such a stall.
+    let waits = Waits {
+        frames: Duration::from_secs(3),
+        ..waits()
+    };
+    let looked = look_with(
+        &scratch,
+        &scratch.fake(),
+        "draws",
+        (Duration::from_secs(30), waits),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("the fake answers");
     let report = &looked.report;
     let Frames::Drawn { frames, window, .. } = report.frames else {
         panic!("frames were asked for: {:?}", report.frames);
     };
-    // RE-PIN(2026-12-13): was `>= 5`. The fake draws by the wall clock, and a loaded macOS runner delivered 4 of the 30 a
-    // quiet machine gives. What the line holds is that frames after the load are counted at all and more than once
-    // (a count stuck at 0 or 1 is the defect), so the floor is 2; the exact rate is the machine's, not the tool's.
-    assert!(
-        frames >= 2,
-        "a frame every 20 ms over 600 ms: {frames} in {window:?}"
+    // RE-PIN(2026-12-13): was `>= 2` (and `>= 5` before it) while the fake drew by the wall clock and a loaded CI
+    // runner delivered 4 of 30. The fake now draws a count right after the load, so every frame it drew is counted.
+    assert_eq!(
+        frames,
+        tongs_fake::browser::FRAMES,
+        "every frame drawn after the load, in {window:?}"
     );
     assert!(
         matches!(report.rendering, Rendering::Software(_)),
@@ -394,16 +469,11 @@ async fn the_token_ends_the_look_and_removes_the_profile() {
         tokio::time::sleep(Duration::from_millis(300)).await;
         later.cancel();
     });
-    let started = std::time::Instant::now();
     let error = look_at(&scratch, "silent", &cancel)
         .await
         .expect_err("the token ends it");
+    // The silent fake never answers: the start's limit would end the look as `NoAnswer`, so `Cancelled` is the token's.
     assert!(matches!(error, PageError::Cancelled), "{error:?}");
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
-        started.elapsed()
-    );
     assert_eq!(scratch.profiles_left(), 0);
 }
 
@@ -526,18 +596,13 @@ async fn a_browser_that_ends_at_start_while_a_helper_holds_its_pipe_is_named_at_
  {
     let scratch = Scratch::new("ends");
     let program = scratch.holding("echo 'fake: something broke' >&2\nexit 3\n");
-    let started = std::time::Instant::now();
     let error = look_through(&scratch, &program, "silent", &CancellationToken::new())
         .await
         .expect_err("it ended");
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "at once, not at the start's 10 s: {:?}",
-        started.elapsed()
-    );
     let PageError::NoAnswer { why, stderr } = &error else {
         panic!("not a missing answer: {error:?}");
     };
+    // At once, not at the limit: a look ended by the start's limit says "it did not answer in time".
     assert_eq!(why, "it ended before it answered (exit status: 3)");
     assert!(stderr.contains("fake: something broke"), "{stderr}");
     assert_eq!(scratch.profiles_left(), 0);
@@ -551,12 +616,21 @@ async fn a_browser_whose_own_sandbox_cannot_start_is_named_with_the_cause_and_th
         "echo '[1:1:1213/032516.949027:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:145] No usable sandbox!' >&2\nkill -ABRT $$\n",
     );
     let started = std::time::Instant::now();
-    let error = look_through(&scratch, &program, "silent", &CancellationToken::new())
-        .await
-        .expect_err("it ended");
+    let error = look_with(
+        &scratch,
+        &program,
+        "silent",
+        (Duration::from_secs(30), LONG),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect_err("it ended");
+    // The start's limit names the sandbox too (the test below), so the time tells the end from the limit: half of a
+    // limit no stall reaches.
     assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "{:?}",
+        started.elapsed() < LONG.start / 2,
+        "at once, not at the start's {:?}: {:?}",
+        LONG.start,
         started.elapsed()
     );
     let PageError::NoSandbox { stderr } = &error else {
@@ -588,15 +662,10 @@ async fn a_browser_that_dies_during_the_look_ends_it_at_once_with_what_it_wrote(
         "exec '{}' tools::page::tests::fake_browser --exact --ignored --nocapture --test-threads=1 -q\n",
         exe.display()
     ));
-    let started = std::time::Instant::now();
     let error = look_through(&scratch, &program, "dies", &CancellationToken::new())
         .await
         .expect_err("it died");
-    assert!(
-        started.elapsed() < Duration::from_secs(5),
-        "at once, not at the steps' limits: {:?}",
-        started.elapsed()
-    );
+    // At once, not at the steps' limits: a look that ran on to them is a report, not this error.
     let PageError::NoAnswer { why, stderr } = &error else {
         panic!("not a missing answer: {error:?}");
     };
@@ -605,6 +674,99 @@ async fn a_browser_that_dies_during_the_look_ends_it_at_once_with_what_it_wrote(
         "{why}"
     );
     assert!(stderr.contains("fake browser: Dies"), "{stderr}");
+    assert_eq!(scratch.profiles_left(), 0);
+}
+
+#[tokio::test]
+async fn a_sandbox_failure_the_start_limit_meets_is_named_too() {
+    let scratch = Scratch::new("nosandbox-late");
+    // The fatal line is written and the browser has not ended when the start's limit comes (its crash handler is slow).
+    let program = scratch.holding(
+        "echo '[1:1:1213/032516.949027:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:145] No usable sandbox!' >&2\nexec sleep 30\n",
+    );
+    let waits = Waits {
+        start: Duration::from_secs(2),
+        ..waits()
+    };
+    let error = look_with(
+        &scratch,
+        &program,
+        "silent",
+        (Duration::from_secs(30), waits),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect_err("no answer");
+    let PageError::NoSandbox { stderr } = &error else {
+        panic!("not the sandbox: {error:?}");
+    };
+    assert!(stderr.contains("No usable sandbox!"), "{stderr}");
+    assert_eq!(scratch.profiles_left(), 0);
+}
+
+#[tokio::test]
+async fn a_helper_that_left_the_group_holding_the_error_pipe_does_not_hold_the_result() {
+    let scratch = Scratch::new("held");
+    let held = scratch.root.join("held.pid");
+    let exe = std::env::current_exe().expect("the test binary");
+    let program = scratch.holding(&format!(
+        "{HELD_VAR}='{}' '{}' tools::page::tests::fake_holder --exact --ignored -q\n\
+         echo 'fake: written before the end' >&2\nexit 3\n",
+        held.display(),
+        exe.display()
+    ));
+    let started = std::time::Instant::now();
+    let error = look_through(&scratch, &program, "silent", &CancellationToken::new())
+        .await
+        .expect_err("it ended");
+    let took = started.elapsed();
+    // The helper is this test's: it is ended by the pid it wrote, before any assertion can fail.
+    let pid: i32 = fs::read_to_string(&held)
+        .expect("the helper's pid")
+        .trim()
+        .parse()
+        .expect("a pid");
+    nix::sys::signal::kill(
+        nix::unistd::Pid::from_raw(pid),
+        nix::sys::signal::Signal::SIGKILL,
+    )
+    .expect("the helper ended");
+    assert!(
+        took < HELD / 2,
+        "the result came after {took:?}, as if the helper's {HELD:?} were waited for"
+    );
+    let PageError::NoAnswer { why, stderr } = &error else {
+        panic!("not a missing answer: {error:?}");
+    };
+    assert_eq!(why, "it ended before it answered (exit status: 3)");
+    assert!(stderr.contains("fake: written before the end"), "{stderr}");
+    assert_eq!(scratch.profiles_left(), 0);
+}
+
+#[tokio::test]
+async fn a_slow_start_is_waited_for_and_leaves_the_look_its_whole_bound() {
+    let scratch = Scratch::new("slow");
+    let exe = std::env::current_exe().expect("the test binary");
+    // The browser answers 4 s after it was started, more than the look's whole bound of 3 s.
+    let program = scratch.holding(&format!(
+        "sleep 4\nexec '{}' tools::page::tests::fake_browser --exact --ignored --nocapture --test-threads=1 -q\n",
+        exe.display()
+    ));
+    let looked = look_with(
+        &scratch,
+        &program,
+        "blank",
+        (Duration::from_secs(3), waits()),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("the browser's answer is waited for");
+    assert!(
+        matches!(looked.report.load, Load::At(_)),
+        "{:?}",
+        looked.report.load
+    );
+    assert!(!looked.report.cut, "the look's bound runs from the answer");
     assert_eq!(scratch.profiles_left(), 0);
 }
 
@@ -698,6 +860,7 @@ async fn a_real_browser_is_refused_a_file_outside_the_work_folder_when_one_is_fo
             return;
         }
     };
+    let _one_at_a_time = REAL.lock().await;
     let scratch = Scratch::new("reach");
     let outside = scratch.root.join("outside");
     fs::create_dir_all(&outside).expect("a folder outside the work");
@@ -763,6 +926,7 @@ async fn a_real_browser_sees_an_error_a_blank_page_and_frames_when_one_is_found(
             return;
         }
     };
+    let _one_at_a_time = REAL.lock().await;
     let scratch = Scratch::new("real");
     let pages = [
         (

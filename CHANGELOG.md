@@ -236,11 +236,12 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 - A model can look at the page it made: the `page` tool opens a work-folder file or a `localhost` address in a Chrome,
   Chromium, Edge or Brave found on the machine (`browser` in the config file or `$TONGS_BROWSER` names one), headless
-  and bounded to 20 s, and reports uncaught errors and console errors with `file:line:column`, failed requests, a blank
-  screen, WebGL drawn in software, the frames drawn in the 4 s after load, the title and the length of the visible text,
-  and the screenshot as an image when the engine takes images. With no browser it says where it looked. The browser gets a fresh profile each time; on Linux it
-  runs under the session's sandbox narrowed to that profile, and a page's `file://` requests outside the work folder
-  are refused (`SECURITY.md`).
+  and bounded (30 s for the browser to answer, 20 s for the look after it), and reports uncaught errors and console
+  errors with `file:line:column`, failed requests, a blank screen, WebGL drawn in software, the frames drawn in the 4 s
+  after load, the title and the length of the visible text, and the screenshot as an image when the engine takes images.
+  With no browser it says where it looked. The browser gets a fresh profile each time; on Linux it runs under the
+  session's sandbox narrowed to that profile, and a page's `file://` requests outside the work folder are refused
+  (`SECURITY.md`).
 - tongs checks a page itself before a turn ends: a page the session wrote or edited since the last look is opened
   before the end is accepted. A clean page gives a `checked:` line; findings go back to the model at most twice in your
   turn, then the turn ends with `failing:` lines; with no browser, the check off (`page_check`, `--no-page-check`) or a
@@ -250,7 +251,9 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - A browser's profile is made where its socket fits: in your temp folder, or in `/tmp` where that is too deep (a macOS
   temp folder is), as a fresh folder of mode 0700 with a random name. A browser that ends at start or during a look ends
   the look at once with what it wrote, and one whose own sandbox cannot start on the machine (AppArmor's user namespace
-  rule on Ubuntu 23.10 and later) is named, `browser_no_sandbox`, with the fix; tongs does not turn that sandbox off.
+  rule on Ubuntu 23.10 and later) is named, `browser_no_sandbox`, with the fix, whether it ended or was still ending
+  when its time ran out; tongs does not turn that sandbox off. A slow start does not shorten the look, and a process the
+  browser left behind holding its error pipe does not hold the result.
 - The system text says that only running the real thing is a check (a stand-in or a syntax check never reports "no
   errors"), that what cannot run is said not checked, and that a note starting "Context from tongs" is tongs reporting.
   It also says how to read the `note: check` block after a write or edit: the program adds it, the place it names is

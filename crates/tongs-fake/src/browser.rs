@@ -10,9 +10,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -26,15 +24,18 @@ const BINDING: &str = "__tongs_page";
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
-/// A frame every this many milliseconds, while frames are drawn.
-const FRAME_MS: u64 = 20;
+/// The frames [`Scene::Draws`] draws, all right after the load: a count, not a rate, so a driver on a loaded machine
+/// sees every one.
+// PIN(2026-12-13): design value: the number a page drawing at 50 frames a second gives in the tests' 600 ms window;
+// was a frame every 20 ms, and a loaded CI runner delivered 4 of those 30.
+pub const FRAMES: u32 = 30;
 
 /// What the fake plays once the page is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
     /// An error nothing caught, at line 3 column 9 of the page, and a request for a file outside every work folder.
     Throws,
-    /// A frame every 20 ms from the load until the picture is taken; text and many colours.
+    /// [`FRAMES`] frames right after the load event; text and many colours.
     Draws,
     /// One colour and no text.
     Blank,
@@ -106,7 +107,6 @@ pub fn serve(scene: Scene) -> io::Result<()> {
     let mut reader = BufReader::new(input);
     let mut attached = 0_u32;
     let mut playing = scene;
-    let stop = Arc::new(AtomicBool::new(false));
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
@@ -150,10 +150,7 @@ pub fn serve(scene: Scene) -> io::Result<()> {
             "Page.navigate" if playing == Scene::Refuses => {
                 json!({"frameId": "frame", "errorText": "net::ERR_FILE_NOT_FOUND"})
             }
-            "Page.captureScreenshot" => {
-                stop.store(true, Ordering::SeqCst);
-                json!({"data": PNG})
-            }
+            "Page.captureScreenshot" => json!({"data": PNG}),
             _ => json!({}),
         };
         say(&out, &json!({"id": message.get("id"), "result": result}));
@@ -163,7 +160,7 @@ pub fn serve(scene: Scene) -> io::Result<()> {
                     .get("url")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                after_navigate(playing, address, &out, &stop);
+                after_navigate(playing, address, &out);
             }
             "Browser.close" => return Ok(()),
             _ => {}
@@ -230,7 +227,7 @@ fn said(scene: Scene) -> Value {
 }
 
 /// The events of `scene` once the page at `address` is asked for.
-fn after_navigate(scene: Scene, address: &str, out: &Out, stop: &Arc<AtomicBool>) {
+fn after_navigate(scene: Scene, address: &str, out: &Out) {
     match scene {
         Scene::Throws => {
             event(
@@ -250,19 +247,15 @@ fn after_navigate(scene: Scene, address: &str, out: &Out, stop: &Arc<AtomicBool>
                 }}),
             );
         }
-        Scene::Draws => {
-            bound(out, "a");
-            let out = Arc::clone(out);
-            let stop = Arc::clone(stop);
-            std::thread::spawn(move || {
-                while !stop.load(Ordering::SeqCst) {
-                    bound(&out, "f");
-                    std::thread::sleep(Duration::from_millis(FRAME_MS));
-                }
-            });
-        }
+        Scene::Draws => bound(out, "a"),
         Scene::Blank | Scene::Refuses | Scene::Silent | Scene::Dies | Scene::FromPage => {}
     }
     event(out, "Page.loadEventFired", &json!({"timestamp": 1.0}));
     bound(out, &format!("l{}", said(scene)));
+    if scene == Scene::Draws {
+        // After the load, which the driver's window opens at: frames before it are not the page's after load.
+        for _ in 0..FRAMES {
+            bound(out, "f");
+        }
+    }
 }

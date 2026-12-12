@@ -1183,14 +1183,15 @@ draws nothing reads the same as one that draws. tongs opens the page in a real b
   the DevTools protocol on a pipe (`--remote-debugging-pipe`: no port is opened), in a fresh profile removed afterwards, with extensions off and the system keychain left alone
   (`--use-mock-keychain`, `--password-store=basic`).
   None found is a result, `no browser found: looked for …`, never a guess.
-- **What it reports.** The steps have their own bounds (`Waits`) and the whole look 20 s; a page slower than that is
-  reported as seen by then. Findings come first: uncaught errors and console errors with `file:line:column` (five, then
-  a count), failed requests (a network error, a status of 400 or more, and a file outside the work folder, which tongs
-  refuses to the page through request interception), a blank screen (one colour over all but under one thousandth of
-  the pixels and no visible text) and WebGL drawn in software (the renderer read in a page of its own). Then the frames
-  drawn in the 4 s after load, counted by a wrapper of `requestAnimationFrame` put in before the page's own scripts,
-  with the longest gap; the title; the length of the visible text; and a 1280×800 screenshot, sent as an image when the
-  engine takes images (§4.2) and otherwise named as not sent.
+- **What it reports.** The steps have their own bounds (`Waits`): the browser 30 s to answer (a cold start on a hosted
+  CI runner took 7 s in one run and more than 10 s in another), and the look 20 s from that answer; a page slower than
+  that is reported as seen by then. Findings come first: uncaught errors and console errors with `file:line:column`
+  (five, then a count), failed requests (a network error, a status of 400 or more, and a file outside the work folder,
+  which tongs refuses to the page through request interception), a blank screen (one colour over all but under one
+  thousandth of the pixels and no visible text) and WebGL drawn in software (the renderer read in a page of its own).
+  Then the frames drawn in the 4 s after load, counted by a wrapper of `requestAnimationFrame` put in before the page's
+  own scripts, with the longest gap; the title; the length of the visible text; and a 1280×800 screenshot, sent as an
+  image when the engine takes images (§4.2) and otherwise named as not sent.
 - **Where it runs.** On Linux, under a session that confines its commands, the browser runs under the same Landlock
   rules narrowed to its profile folder (`WorkConfinement::only`): it writes there and to `/dev/null`, not in the work
   folder. Elsewhere the browser is not confined. The profile is a folder the look makes with mode 0700 and a name of

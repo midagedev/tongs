@@ -47,7 +47,7 @@ const DESCRIPTION: &str = "Open a web page in a headless browser and report what
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"An .html file in the work folder, or an http://localhost:PORT/ address."}},"required":["path"],"additionalProperties":false}"#;
 
-/// The whole look's bound when the host names none.
+/// The look's bound when the host names none, from the browser's first answer (its start has [`Waits::start`]).
 // PIN(2026-12-12): design value: the steps' own bounds ([`Waits`]) fit a page that loads, draws and is pictured in 20 s
 // [m: the round's probe: 3.5 to 6.0 s for pages that answered, 9.7 s for one that drew a frame in 11 s]; a page that
 // takes longer is reported as what was seen by then.
@@ -127,7 +127,7 @@ impl PageSeat {
         self.check
     }
 
-    /// This seat with `total` as the whole look's bound.
+    /// This seat with `total` as the look's bound, from the browser's first answer.
     #[must_use]
     pub const fn with_total(mut self, total: Duration) -> Self {
         self.total = total;
@@ -154,7 +154,7 @@ impl PageSeat {
         &self.browsers
     }
 
-    /// The whole look's bound.
+    /// The look's bound, from the browser's first answer.
     #[must_use]
     pub const fn total(&self) -> Duration {
         self.total

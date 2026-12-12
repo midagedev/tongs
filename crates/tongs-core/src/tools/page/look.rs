@@ -1,11 +1,11 @@
 //! One look at a page: the browser started with a fresh profile, the page opened, watched for a bounded time, pictured,
 //! and the browser ended with its whole process group.
 //!
-//! Every step has its own deadline and the whole look one more ([`super::PageSeat::total`]); a step that misses its
-//! deadline is reported as what was seen by then, never waited for past the bound. The page's own main thread is never
-//! waited on for a fact the harness needs: frames and the load come out through a binding as they happen, and the
-//! renderer string and the reading of the picture are asked of a second, blank page in a context of its own, whose
-//! renderer a busy page cannot hold up.
+//! Every step has its own deadline and the look one more ([`super::PageSeat::total`], from the browser's first answer;
+//! the start has its own, [`Waits::start`]); a step that misses its deadline is reported as what was seen by then,
+//! never waited for past the bound. The page's own main thread is never waited on for a fact the harness needs: frames
+//! and the load come out through a binding as they happen, and the renderer string and the reading of the picture are
+//! asked of a second, blank page in a context of its own, whose renderer a busy page cannot hold up.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -34,10 +34,11 @@ pub(super) const BINDING: &str = "__tongs_page";
 // (`crate::image::MAX_SIDE`), so the picture is sent as taken.
 pub(super) const VIEWPORT: (u32, u32) = (1280, 800);
 
-/// How long each step of a look may take, inside the whole look's bound ([`super::PageSeat::total`]).
+/// How long each step of a look may take, inside the look's bound ([`super::PageSeat::total`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Waits {
-    /// How long the browser has to answer its first command.
+    /// How long the browser has to answer its first command, from its start. The look's own bound
+    /// ([`super::PageSeat::total`]) runs from that answer, so a slow start does not shorten the page's time.
     pub start: Duration,
     /// How long the load event is waited for.
     pub load: Duration,
@@ -59,9 +60,14 @@ impl Default for Waits {
     // PIN(2026-12-12): design values. [m: the round's probe of three saved pages on a 20-core aarch64 machine drawing
     // WebGL in software] the browser answered in 0.1 s, the pages loaded in 0.3 to 0.6 s, a working heavy page drew its
     // second frame 3.2 s after load and its picture came in 2.4 to 3.3 s, and the slowest page drew one frame in 11 s.
+    // PIN(2026-12-13): `start` 30 s, was 10 s. [d: a hosted Linux CI runner, its log's timestamps] a Chrome run as a
+    // user wrote its first line (the sandbox's fatal one) about 7.4 s after it was started in one run, and had written
+    // nothing when the 10 s ran out in the next; [m: the build machine, a 20-core aarch64 with NVMe] Chromium answered
+    // 0.45 s after a start with its files out of the page cache and 0.06 to 0.08 s warm. 30 s is 4 times the slow start
+    // that ended and 3 times the 10 s the other had not ended in; a browser that never answers costs it once per look.
     fn default() -> Self {
         Self {
-            start: Duration::from_secs(10),
+            start: Duration::from_secs(30),
             load: Duration::from_secs(8),
             frames: Duration::from_secs(4),
             shot: Duration::from_secs(8),
@@ -130,7 +136,7 @@ pub(super) struct How<'a> {
     pub(super) profiles: &'a Path,
     /// The environment it gets.
     pub(super) env: Vec<(String, String)>,
-    /// The whole look's bound.
+    /// The look's bound, from the browser's first answer.
     pub(super) total: Duration,
     /// Each step's.
     pub(super) waits: Waits,
@@ -356,7 +362,8 @@ async fn watch(
         page: None,
         base: url::directory(&address),
         seen: Seen::default(),
-        end: started + how.total,
+        // The start has its own bound; the look's runs from the browser's answer.
+        end: started + how.waits.start,
         waits: how.waits,
     };
     let browser = match session
@@ -368,18 +375,9 @@ async fn watch(
             .and_then(Value::as_str)
             .unwrap_or("a Chromium browser")
             .to_owned(),
-        Err(step) => {
-            let stderr = session.wire.kill().await;
-            let stderr = String::from_utf8_lossy(&stderr).trim().to_owned();
-            if stderr.contains(NO_SANDBOX) {
-                return Err(PageError::NoSandbox { stderr });
-            }
-            return Err(PageError::NoAnswer {
-                why: step.words(),
-                stderr,
-            });
-        }
+        Err(step) => return Err(stopped(step.words(), &session.wire.kill().await)),
     };
+    session.end = Instant::now() + how.total;
     let mut report = PageReport {
         target: target.shown().to_owned(),
         browser,
@@ -406,11 +404,10 @@ async fn watch(
     let png = session.steps(&address, &mut report).await;
     if let Some(status) = session.wire.exited() {
         // The browser died during the look (a crash, a kill): what it saw is not a page's report.
-        let stderr = session.wire.kill().await;
-        return Err(PageError::NoAnswer {
-            why: format!("ended during the look ({status})"),
-            stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
-        });
+        return Err(stopped(
+            format!("ended during the look ({status})"),
+            &session.wire.kill().await,
+        ));
     }
     report.cut = session.past_end();
     let Seen {
@@ -426,6 +423,17 @@ async fn watch(
     session.wire.end(Instant::now() + how.waits.close).await;
     report.took = elapsed(started);
     Ok(Looked { report, png })
+}
+
+/// The error of a browser that stopped answering (it ended, or its bound ran out) for `why`, with what it had written
+/// to its standard error: a browser whose own sandbox cannot start is named as that, whichever way it stopped.
+fn stopped(why: String, stderr: &[u8]) -> PageError {
+    let stderr = String::from_utf8_lossy(stderr).trim().to_owned();
+    if stderr.contains(NO_SANDBOX) {
+        PageError::NoSandbox { stderr }
+    } else {
+        PageError::NoAnswer { why, stderr }
+    }
 }
 
 /// Why a command got no answer.
