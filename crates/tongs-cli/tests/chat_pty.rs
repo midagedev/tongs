@@ -1255,6 +1255,7 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
                     parallel: false,
                 }),
                 thinking_off: None,
+                reasoning_budget: None,
             })
             .prompt_rate(909)
             .replies([
@@ -6024,6 +6025,249 @@ fn a_new_session_after_a_move_runs_on_the_engine_the_chat_moved_to_and_is_found_
     );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
+/// The `reasoning_budget` of each chat request of `server`, `None` where the body has none, and whether the body holds
+/// thinking off in its `chat_template_kwargs`.
+fn budgets_asked(server: &FakeServer) -> Vec<(Option<i64>, bool)> {
+    chat_requests(server)
+        .iter()
+        .map(|request| {
+            let body: serde_json::Value = serde_json::from_str(&request.body).unwrap_or_default();
+            (
+                body.get("reasoning_budget")
+                    .and_then(serde_json::Value::as_i64),
+                body.get("chat_template_kwargs")
+                    .and_then(|kwargs| kwargs.get("enable_thinking"))
+                    == Some(&serde_json::Value::Bool(false)),
+            )
+        })
+        .collect()
+}
+
+/// What a chat on an engine that takes a thinking budget says of the default, written as a pair of such engines.
+const DEFAULT_ROW: &str = "thinking capped at 4096 tokens (effort medium); --effort max lifts it";
+
+/// A pair whose two engines both declare `effort_field` `reasoning_budget`.
+fn budget_pair(name: &str, one: Vec<Reply>, two: Vec<Reply>) -> Res<Pair> {
+    let pair = Pair::new(name, one, two)?;
+    fs::write(
+        pair.config_path(),
+        format!(
+            r#"{{"default": "first", "engines": {{"first": {{"endpoint": "{}", "model": "m-one", "effort_field": "reasoning_budget"}}, "second": {{"endpoint": "{}", "model": "m-two", "effort_field": "reasoning_budget"}}}}}}"#,
+            pair.one.url(),
+            pair.two.url()
+        ),
+    )?;
+    Ok(pair)
+}
+
+#[test]
+fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at_a_move_and_a_set_effort_says_none()
+-> Res<()> {
+    let pair = budget_pair(
+        "budget-default",
+        vec![Reply::text("One says.")],
+        vec![Reply::text("Two says.")],
+    )?;
+    let mut chat = pair.chat(&[])?;
+    assert!(
+        one_line(&chat.text()).contains(DEFAULT_ROW),
+        "the first screen says what the engine is asked for:\n{}",
+        chat.text()
+    );
+    chat.keys(b"hello\r")?;
+    chat.expect("One says.")?;
+    // The move onto an engine that takes a budget says it as the start does, with the engine's name before it.
+    chat.keys(b"/model second\r")?;
+    chat.until("the move drawn with the default said", |text| {
+        one_line(text).contains(&format!("second: {DEFAULT_ROW}"))
+    })?;
+    chat.keys(b"and you?\r")?;
+    chat.expect("Two says.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        (budgets_asked(&pair.one), budgets_asked(&pair.two)),
+        (vec![(Some(4096), false)], vec![(Some(4096), false)]),
+        "both engines were asked for medium"
+    );
+    drop(chat);
+
+    // An effort that was set, even the one the default would be, is the person's: nothing is said of a default.
+    let again = budget_pair(
+        "budget-set",
+        vec![Reply::text("One says.")],
+        vec![Reply::text("Two says.")],
+    )?;
+    let mut chat = again.chat(&["--effort", "medium"])?;
+    chat.keys(b"hello\r")?;
+    chat.expect("One says.")?;
+    assert!(
+        !one_line(&chat.text()).contains("thinking capped"),
+        "a set effort says no default:\n{}",
+        chat.text()
+    );
+    assert_eq!(budgets_asked(&again.one), [(Some(4096), false)]);
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
+#[test]
+fn a_move_onto_a_budget_engine_from_a_session_started_with_thinking_off_asks_for_no_budget_and_says_no_default()
+-> Res<()> {
+    let pair = budget_pair(
+        "budget-header-off",
+        vec![Reply::text("One says.")],
+        vec![Reply::text("Two says.")],
+    )?;
+    let mut chat = pair.chat(&["--effort", "off"])?;
+    chat.keys(b"hello\r")?;
+    chat.expect("One says.")?;
+    chat.keys(b"/model second\r")?;
+    chat.until("the move drawn", |text| {
+        one_line(text).contains("now on second · m-two")
+    })?;
+    chat.keys(b"and you?\r")?;
+    chat.expect("Two says.")?;
+    assert!(
+        !one_line(&chat.text()).contains("thinking capped"),
+        "a session whose header holds thinking off is not told its thinking is capped:\n{}",
+        chat.text()
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        (budgets_asked(&pair.one), budgets_asked(&pair.two)),
+        (vec![(None, true)], vec![(None, true)]),
+        "the header's switch goes with every request, and no budget goes with it"
+    );
+    Ok(())
+}
+
+#[test]
+fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doctor_kept_at_a_start_and_at_a_move()
+-> Res<()> {
+    // The second server declares a budget per request, and `tongs doctor --save` keeps that as its fact; the second's entry
+    // says no `effort_field`, the first's says `reasoning_budget`.
+    let dir = Tmp::new("budget-kept")?;
+    let (first_runtime, one) = serving("m-one", vec![Reply::text("One says.")])?;
+    let tool = Reply::tool_call(ToolCallReply::new(
+        "c1",
+        "get_weather",
+        r#"{"city":"Paris"}"#,
+    ));
+    let (second_runtime, two) = gated(|server| {
+        server
+            .models(["m-two"])
+            .props(PropsRoute::Sees)
+            .declares(Declares {
+                window: Some(16_384),
+                build: Some("b1".to_owned()),
+                slots: Some(1),
+                caps: Some(Caps {
+                    tools: true,
+                    parallel: false,
+                }),
+                thinking_off: None,
+                reasoning_budget: Some("request".to_owned()),
+            })
+            .prompt_rate(909)
+            .replies([
+                Reply::text("A keeper tends a lighthouse."),
+                Reply::text("A keeper tends a lighthouse."),
+                Reply::text("Keeper, lighthouse."),
+                tool,
+                Reply::text("Two says."),
+                Reply::text("Two again."),
+            ])
+    })?;
+    let pair = Pair {
+        dir,
+        one,
+        two,
+        _runtimes: (first_runtime, second_runtime),
+    };
+    fs::write(
+        pair.config_path(),
+        format!(
+            r#"{{"default": "first", "engines": {{"first": {{"endpoint": "{}", "model": "m-one", "effort_field": "reasoning_budget"}}, "second": {{"endpoint": "{}", "model": "m-two"}}}}}}"#,
+            pair.one.url(),
+            pair.two.url()
+        ),
+    )?;
+    let saved = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        .env_clear()
+        .args([
+            "doctor",
+            "--endpoint",
+            &pair.two.url(),
+            "--save",
+            "--state-dir",
+        ])
+        .arg(pair.dir.0.join("state"))
+        .output()?;
+    assert_eq!(
+        saved.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&saved.stderr)
+    );
+    let probes = budgets_asked(&pair.two).len();
+
+    let mut chat = pair.chat(&[])?;
+    chat.keys(b"hello\r")?;
+    chat.expect("One says.")?;
+    chat.keys(b"/model second\r")?;
+    chat.until("the move drawn with where the default comes from", |text| {
+        one_line(text).contains(
+            "second: thinking capped at 4096 tokens (effort medium, as this engine's saved facts say it takes a budget); --effort max lifts it",
+        )
+    })?;
+    chat.keys(b"and you?\r")?;
+    chat.expect("Two says.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        budgets_asked(&pair.one),
+        [(Some(4096), false)],
+        "the first engine's entry declares the field"
+    );
+    assert_eq!(
+        budgets_asked(&pair.two).split_at(probes).1,
+        [(Some(4096), false)],
+        "the move's turn asked the second engine for medium: its kept fact says it takes a budget"
+    );
+    assert!(
+        budgets_asked(&pair.two)
+            .split_at(probes)
+            .0
+            .iter()
+            .all(|asked| asked.0.is_none()),
+        "and the doctor's own questions asked for none"
+    );
+    drop(chat);
+
+    // A chat that starts on the second engine reads the same fact and says the same default, without any move.
+    let mut chat = pair.chat(&["--engine", "second"])?;
+    assert!(
+        one_line(&chat.text()).contains(
+            "thinking capped at 4096 tokens (effort medium, as this engine's saved facts say it takes a budget); --effort max lifts it"
+        ),
+        "the first screen says what the engine is asked for, and why:\n{}",
+        chat.text()
+    );
+    chat.keys(b"again\r")?;
+    chat.expect("Two again.")?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        budgets_asked(&pair.two).split_at(probes).1,
+        [(Some(4096), false), (Some(4096), false)],
+        "the start's turn asked for medium too"
+    );
     Ok(())
 }
 

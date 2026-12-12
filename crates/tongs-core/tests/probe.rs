@@ -7,7 +7,7 @@ use std::sync::Arc;
 use tongs_core::clock::{Clock, FixedClock, SystemClock};
 use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
 use tongs_core::entry::FactSource;
-use tongs_core::facts::{EngineFacts, Fact, PrefillRate, ReuseModel};
+use tongs_core::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use tongs_core::probe::{
     BOUND, CachedSeen, Check, CountSource, Failure, Findings, Measured, Parallel, RATE_FLOOR,
     Seats, Skipped, run,
@@ -54,6 +54,7 @@ fn llama_declares(parallel: bool) -> Declares {
             parallel,
         }),
         thinking_off: None,
+        reasoning_budget: None,
     }
 }
 
@@ -412,6 +413,36 @@ fn rate(tokens: u64, build: &str) -> Res<Fact<PrefillRate>> {
 }
 
 #[test]
+fn a_declared_thinking_budget_is_a_fact_to_keep_that_goes_over_the_stored_one_and_leaves_the_others()
+-> Res<()> {
+    let stored = EngineFacts {
+        prefill: Some(rate(500, "b1")?),
+        ..EngineFacts::default()
+    };
+    let declared = Fact::declared(ThinkingBudget::PerRequest, "/props");
+    let measured = Measured {
+        reuse: None,
+        prefill: None,
+        budget: Some(declared.clone()),
+    };
+    assert!(
+        !measured.is_empty(),
+        "a run that measured nothing but read a declaration has a fact to keep"
+    );
+    let merged = measured.over(stored.clone());
+    assert_eq!(merged.budget, Some(declared), "the declaration is kept");
+    assert_eq!(merged.prefill, stored.prefill, "and the stored rate stays");
+    // A run of a server that declares none leaves the stored declaration as it was.
+    let silent = Measured {
+        reuse: None,
+        prefill: None,
+        budget: None,
+    };
+    assert_eq!(silent.over(merged.clone()).budget, merged.budget);
+    Ok(())
+}
+
+#[test]
 fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_other_as_it_was()
 -> Res<()> {
     let stored = EngineFacts {
@@ -424,6 +455,7 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
     let measured = Measured {
         reuse: None,
         prefill: Some(rate(909, "b2")?),
+        budget: None,
     };
     let merged = measured.over(stored.clone());
     assert_eq!(
@@ -448,6 +480,7 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
             "b2",
         )),
         prefill: None,
+        budget: None,
     };
     let merged = measured.over(stored.clone());
     assert_eq!(
@@ -464,6 +497,7 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
     let none = Measured {
         reuse: None,
         prefill: None,
+        budget: None,
     };
     assert!(none.is_empty(), "no fact measured");
     assert_eq!(

@@ -1179,6 +1179,8 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // RE-PIN(2026-12-12): and the lines `shell_env`, `effort`, `effort_source`, `effort_field`, `effort_levels` and
 // `add_dirs`, after the `show.*` lines: the keys they show are new, none moved. Pre-edited with them, no red run of the old
 // golden.
+// RE-PIN(2026-12-12): and one line, `effort_budgets`, after `effort_levels`: `-` for an engine that takes no budget (the key
+// is new, no line moved). FAIL-first: this test read `effort_levels -\nadd_dirs -` where the report now has the line between.
 fn example_report(config: &str, project: &str) -> String {
     let turns = tongs_core::run::Limits::default().turns;
     format!(
@@ -1240,6 +1242,7 @@ effort -
 effort_source -
 effort_field -
 effort_levels -
+effort_budgets -
 add_dirs -
 allow_rules 0
 deny_rules 0

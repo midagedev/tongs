@@ -111,6 +111,7 @@ fn ended_empty(reask: Reask, stop: Stop) -> RunEnd {
                         parallel_tool_calls: None,
                         reasoning_effort: None,
                         thinking: None,
+                        reasoning_budget: None,
                     },
                 },
                 usage: Usage {

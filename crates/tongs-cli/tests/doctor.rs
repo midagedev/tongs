@@ -58,6 +58,7 @@ fn declares(parallel: bool) -> Declares {
             parallel,
         }),
         thinking_off: None,
+        reasoning_budget: None,
     }
 }
 
@@ -117,6 +118,11 @@ fn counted(server: &FakeServer) -> Vec<(usize, usize)> {
         .collect()
 }
 
+// RE-PIN(2026-12-12): every transcript of this file, the README's and the guide's gains one row after the five checks, `budget`.
+// For an engine whose `/props` declares no budget (the fakes here declare none, as no captured document of `tests/shapes` does)
+// it says `not declared` and the entry line to write; the row asks no request. No line that was there changed or moved.
+// FAIL-first: the four goldens here fail with the row left out of the report (`doctor::report::text` without the chained
+// row), as the mutant run records.
 /// What `tongs doctor` printed for the engine that does everything (`full`, two calls in one turn), with the numbers the
 /// fake counted: the first prompt 256 tokens, 252 of them kept by the exact repeat, 271 of 289 by the extension.
 const FULL: &str = "server build b13129-79fb30779 · model tongs-fake · 1 slot · window 16384
@@ -127,6 +133,7 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
+– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -195,6 +202,7 @@ declares tools yes · parallel calls no · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✗ tools   call_as_text: the call came back as text, not as a tool call
+– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
 
 tongs will:
   - show what the model writes as its answer, a call written out as text
@@ -598,6 +606,7 @@ const BARE: &str = "server not named · model tongs-fake · slots not declared �
           nothing
 ✓ tools   a native call with arguments that parse · parallel calls not declared,
           one was asked for
+– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -645,6 +654,7 @@ declares nothing of its template or its sight
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · parallel calls not declared,
           one was asked for
+– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -677,6 +687,7 @@ async fn timings_only(replies: Vec<Reply>) -> Res<FakeServer> {
             slots: Some(4),
             caps: None,
             thinking_off: None,
+            reasoning_budget: None,
         })
         .prompt_rate(120)
         .replies(replies)
@@ -897,6 +908,315 @@ async fn after_save_a_request_is_limited_by_the_rate_the_run_measured_and_not_by
     let server = full(vec![Reply::text("Hi.")]).await?;
     let limit = first_token_limit(&unsaved, &server.url()).await?;
     assert_eq!(limit, Value::Null, "no rate recorded, no derived limit");
+    server.shutdown().await?;
+    Ok(())
+}
+
+// ---- reasoning_budget: the read, the fact `--save` keeps, and the run that reads it ----------------------------------------
+
+/// A server like [`full`] whose `/props` says `word` as its `reasoning_budget` (no such key for `None`).
+async fn budgeted(word: Option<&str>, replies: Vec<Reply>) -> Res<FakeServer> {
+    Ok(FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .declares(Declares {
+            reasoning_budget: word.map(str::to_owned),
+            ..declares(true)
+        })
+        .prompt_rate(909)
+        .replies(replies)
+        .start()
+        .await?)
+}
+
+/// `tongs run hello` against `url` in `state`, with `more` flags.
+async fn run_in(url: &str, state: &Tmp, more: &[&str]) -> Res<Ran> {
+    let state = state.path().join("state");
+    let mut args: Vec<&OsStr> = vec![
+        OsStr::new("run"),
+        OsStr::new("--endpoint"),
+        OsStr::new(url),
+        OsStr::new("--state-dir"),
+        state.as_os_str(),
+    ];
+    args.extend(more.iter().map(OsStr::new));
+    args.push(OsStr::new("hello"));
+    tongs(DEADLINE, &args, &[]).await
+}
+
+/// The bodies of the chat requests `server` saw.
+fn bodies(server: &FakeServer) -> Res<Vec<Value>> {
+    server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .map(|request| serde_json::from_str(&request.body).map_err(Into::into))
+        .collect()
+}
+
+/// `text`'s words with single spaces: a row wrapped at 80 columns, as one line.
+fn joined(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[tokio::test]
+async fn a_server_that_declares_a_budget_per_request_is_shown_as_taking_one_and_save_keeps_it_as_a_declared_fact()
+-> Res<()> {
+    let server = budgeted(Some("request"), then(two_calls())).await?;
+    let state = Tmp::new()?;
+    let ran = doctor_in(&server.url(), &state, &[], &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    fits(&ran.stdout);
+    assert!(
+        ran.stdout
+            .lines()
+            .any(|line| line
+                == "✓ budget  declared: a thinking budget in each request, -1 for no cap"),
+        "the row passes and says what the server takes: {}",
+        ran.stdout
+    );
+    assert!(
+        !ran.stdout.contains("set \"effort_field\""),
+        "no entry line to write for a server that declares it: {}",
+        ran.stdout
+    );
+    let flat = joined(&ran.stdout);
+    assert!(
+        flat.contains("with --save, ask for a thinking budget of tokens by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1) with --effort, and for medium (4096 tokens) when no effort is set"),
+        "what tongs will do, with the table and the default: {}",
+        ran.stdout
+    );
+    assert!(
+        flat.contains("and the thinking budget taken in each request as this engine's facts"),
+        "the closing line names the fact it would keep: {}",
+        ran.stdout
+    );
+    assert!(
+        !state.path().join("state").exists(),
+        "nothing is written without --save"
+    );
+    server.shutdown().await?;
+
+    let server = budgeted(Some("request"), then(two_calls())).await?;
+    let ran = doctor_in(&server.url(), &state, &["--save", "--json"], &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let object: Value = serde_json::from_str(ran.stdout.trim())?;
+    assert_eq!(object["declared"]["reasoning_budget"], "request");
+    assert_eq!(object["kept"]["state"], "saved");
+    assert_eq!(object["kept"]["thinking_budget"], "request");
+    let dir = state.path().join("state").join("sessions").join("facts");
+    let files: Vec<_> = std::fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
+    let [file] = files.as_slice() else {
+        return Err(format!("one fact file, not {files:?}").into());
+    };
+    let kept: Value = serde_json::from_str(std::fs::read_to_string(file.path())?.trim())?;
+    assert_eq!(
+        kept["budget"],
+        serde_json::json!({"value": "request", "source": {"declared": {"route": "/props"}}}),
+        "the budget is kept as a fact the server declared, at /props, not as one a probe measured: {kept}"
+    );
+    server.shutdown().await?;
+
+    let server = budgeted(Some("request"), then(two_calls())).await?;
+    let ran = doctor_in(&server.url(), &state, &["--save"], &[]).await?;
+    assert!(
+        joined(&ran.stdout).contains("source probed: the reuse rule live-append:4 and the prompt rate 909 tokens a second; source declared: the thinking budget taken in each request, in"),
+        "the closing line gives each fact its source: {}",
+        ran.stdout
+    );
+    assert!(
+        !joined(&ran.stdout).contains("with --save, ask for a thinking budget"),
+        "once kept, the line waits for nothing: {}",
+        ran.stdout
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_budget_declared_in_another_word_or_not_at_all_is_not_declared_and_nothing_of_it_is_kept()
+-> Res<()> {
+    for (word, row) in [
+        (
+            Some("server"),
+            "– budget not declared: /props says reasoning_budget \"server\", which is not a word tongs reads",
+        ),
+        (
+            None,
+            "– budget not declared: set \"effort_field\": \"reasoning_budget\" in the entry",
+        ),
+    ] {
+        let server = budgeted(word, then(two_calls())).await?;
+        let state = Tmp::new()?;
+        let ran = doctor_in(&server.url(), &state, &["--save"], &[]).await?;
+        assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+        fits(&ran.stdout);
+        assert!(
+            joined(&ran.stdout).contains(row),
+            "{word:?}: {}",
+            ran.stdout
+        );
+        assert!(
+            !joined(&ran.stdout).contains("thinking budget"),
+            "{word:?}: no line says tongs sends a budget: {}",
+            ran.stdout
+        );
+        let dir = state.path().join("state").join("sessions").join("facts");
+        let files: Vec<_> = std::fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
+        let [file] = files.as_slice() else {
+            return Err(format!("one fact file, not {files:?}").into());
+        };
+        let text = std::fs::read_to_string(file.path())?;
+        assert!(
+            !text.contains("budget"),
+            "{word:?}: the file keeps no budget: {text}"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn after_save_a_run_on_an_entry_that_declares_nothing_takes_its_effort_as_a_budget_and_by_default_medium()
+-> Res<()> {
+    let state = Tmp::new()?;
+    let server = budgeted(Some("request"), then(two_calls())).await?;
+    let ran = doctor_in(&server.url(), &state, &["--save"], &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    server.shutdown().await?;
+
+    // The same engine, a new server, the same state directory: no `effort_field` anywhere, and the kept fact says it.
+    let server = budgeted(Some("request"), (0..3).map(|_| Reply::text("ok")).collect()).await?;
+    let high = run_in(&server.url(), &state, &["--effort", "high"]).await?;
+    assert_eq!(high.code, Some(0), "stderr: {}", high.stderr);
+    let by_default = run_in(&server.url(), &state, &[]).await?;
+    assert_eq!(by_default.code, Some(0), "stderr: {}", by_default.stderr);
+    let off = run_in(&server.url(), &state, &["--effort", "off"]).await?;
+    assert_eq!(off.code, Some(0), "stderr: {}", off.stderr);
+    let sent = bodies(&server)?;
+    let budgets: Vec<Option<i64>> = sent
+        .iter()
+        .map(|body| body["reasoning_budget"].as_i64())
+        .collect();
+    assert_eq!(
+        budgets,
+        [Some(16_384), Some(4_096), None],
+        "a level is its tokens, no effort is the default medium, and off is no budget"
+    );
+    assert_eq!(
+        sent[2]["chat_template_kwargs"],
+        serde_json::json!({"enable_thinking": false}),
+        "off is the first header's switch, as the entry's reasoning_budget takes it"
+    );
+    assert!(
+        !high.stderr.contains("thinking capped"),
+        "an effort that was asked for is not the default: {}",
+        high.stderr
+    );
+    assert!(
+        by_default.stderr.contains(
+            "thinking capped at 4096 tokens (effort medium, as this engine's saved facts say it takes a budget); --effort max lifts it"
+        ),
+        "the default says where it comes from, as an entry's does not need to: {}",
+        by_default.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn without_the_save_an_effort_of_an_entry_that_declares_nothing_is_refused_after_the_connect_and_before_any_request()
+-> Res<()> {
+    let server = budgeted(Some("request"), vec![Reply::text("ok")]).await?;
+    let state = Tmp::new()?;
+    let ran = run_in(&server.url(), &state, &["--effort", "high"]).await?;
+    assert_eq!(ran.code, Some(64), "stderr: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("declares no `effort_field`"),
+        "refused by name: {}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains("tongs doctor --save"),
+        "and the refusal names the other way to declare it: {}",
+        ran.stderr
+    );
+    assert!(
+        bodies(&server)?.is_empty(),
+        "the server declares a budget, and only a kept fact or the entry makes tongs send one: no chat request"
+    );
+    // With no effort set, nothing is sent either.
+    let plain = run_in(&server.url(), &state, &[]).await?;
+    assert_eq!(plain.code, Some(0), "stderr: {}", plain.stderr);
+    assert!(
+        bodies(&server)?[0].get("reasoning_budget").is_none(),
+        "the live declaration alone is not the fact: {}",
+        bodies(&server)?[0]
+    );
+    assert!(
+        !plain.stderr.contains("thinking capped"),
+        "{}",
+        plain.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entry_that_declares_a_field_keeps_it_whatever_the_kept_fact_says() -> Res<()> {
+    let state = Tmp::new()?;
+    let server = budgeted(Some("request"), then(two_calls())).await?;
+    let ran = doctor_in(&server.url(), &state, &["--save"], &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    server.shutdown().await?;
+
+    let server = budgeted(Some("request"), (0..2).map(|_| Reply::text("ok")).collect()).await?;
+    let config = state.path().join("c.json");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"engines":{{"e":{{"endpoint":"{}","effort_field":"thinking"}}}},"default":"e"}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let level = run_in(
+        &server.url(),
+        &state,
+        &["--config", &config, "--engine", "e", "--effort", "high"],
+    )
+    .await?;
+    assert_eq!(level.code, Some(64), "stderr: {}", level.stderr);
+    assert!(
+        level.stderr.contains("takes off only"),
+        "the entry says a switch that takes off only, and a fact does not turn it into a budget: {}",
+        level.stderr
+    );
+    assert!(bodies(&server)?.is_empty(), "no request was sent");
+    let off = run_in(
+        &server.url(),
+        &state,
+        &["--config", &config, "--engine", "e", "--effort", "off"],
+    )
+    .await?;
+    assert_eq!(off.code, Some(0), "stderr: {}", off.stderr);
+    let sent = bodies(&server)?;
+    assert_eq!(
+        sent[0]["thinking"],
+        serde_json::json!({"type": "disabled"}),
+        "off is the entry's own field"
+    );
+    assert!(sent[0].get("reasoning_budget").is_none(), "{}", sent[0]);
+    let plain = run_in(
+        &server.url(),
+        &state,
+        &["--config", &config, "--engine", "e"],
+    )
+    .await?;
+    assert!(
+        !plain.stderr.contains("thinking capped"),
+        "the entry's field takes no default budget: {}",
+        plain.stderr
+    );
     server.shutdown().await?;
     Ok(())
 }

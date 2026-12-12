@@ -6,7 +6,7 @@ use std::path::Path;
 use serde_json::Value;
 use tongs_core::engine::openai::{Declaration, Millis, OpenAiError, ServerError};
 use tongs_core::engine::{EngineId, ModelName};
-use tongs_core::facts::ReuseModel;
+use tongs_core::facts::{ReuseModel, ThinkingBudget};
 use tongs_core::probe::PromptCounts;
 
 use super::*;
@@ -88,6 +88,7 @@ fn refused(status: u16) -> OpenAiError {
 const NOT_ASKED: Kept<'static> = Kept::NotAsked {
     reuse: None,
     rate: None,
+    budget: None,
 };
 
 #[test]
@@ -122,6 +123,31 @@ fn no_line_is_wider_than_the_width_whatever_the_server_wrote_and_nothing_in_it_m
     assert!(
         text.contains("\\u{1b}[31mred"),
         "the server's escape is written out, not dropped: {text}"
+    );
+}
+
+#[test]
+fn a_budget_word_of_any_length_is_wrapped_to_the_width_and_its_escapes_are_written_out() {
+    let declared = Declaration {
+        reasoning_budget: Some("a long word of the server's own \u{1b}[31m".repeat(6)),
+        ..Declaration::default()
+    };
+    let engine = id();
+    let found = passing();
+    let text = text(&seen(&engine, Some(&declared), &found), &NOT_ASKED);
+    assert!(
+        text.lines().all(|line| line.chars().count() <= WIDTH),
+        "no line is over the {WIDTH} columns: {text}"
+    );
+    assert!(
+        !text.contains('\u{1b}'),
+        "a control character of the server's reached the terminal: {text:?}"
+    );
+    assert!(
+        joined(&text).contains(
+            r#"/props says reasoning_budget "a long word of the server's own \\u{1b}[31m"#
+        ),
+        "an unread budget word is shown as the server wrote it, wrapped, its escape written out with the backslash doubled: {text}"
     );
 }
 
@@ -245,6 +271,7 @@ fn the_json_object_has_the_facts_of_the_rows_on_one_line() {
     let kept = Kept::NotAsked {
         reuse: Some(model("live-append:4")),
         rate: Some(tokens(909)),
+        budget: None,
     };
     let text = json(&seen(&engine, Some(&declared), &found), &kept);
     assert_eq!(text.lines().count(), 1, "one object on one line: {text}");
@@ -294,6 +321,186 @@ fn the_json_names_a_failed_check_a_check_not_made_and_one_the_server_declares_no
     assert_eq!(object["kept"]["state"], "nothing_measured");
 }
 
+// 2026-12-12: the `budget` row asks nothing and says `not declared` for a server whose `/props` names no budget, whatever the
+// checks found.
+#[test]
+fn the_budget_row_says_not_declared_whatever_was_found_and_is_no_check() {
+    let row = "– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry";
+    let engine = id();
+    let found = passing();
+    let text = text(&seen(&engine, None, &found), &Kept::Nothing);
+    assert!(
+        text.lines().any(|line| line == row),
+        "the row of a passing engine: {text}"
+    );
+    let rows: Vec<&str> = text
+        .lines()
+        .filter(|line| line.starts_with(['✓', '✗', '–']))
+        .collect();
+    assert_eq!(
+        rows.last().copied(),
+        Some(row),
+        "it is the row after the five checks: {rows:?}"
+    );
+    let failed = Findings {
+        requests: 1,
+        usage: Check::Failed(Failure::NoUsage),
+        cached: Check::NotChecked(Skipped::PlainRequestFailed),
+        speed: Check::NotChecked(Skipped::PlainRequestFailed),
+        reuse: Check::NotChecked(Skipped::PlainRequestFailed),
+        tools: Check::NotChecked(Skipped::PlainRequestFailed),
+    };
+    let text = text_of(&engine, &failed);
+    assert!(
+        text.lines().any(|line| line == row),
+        "and of an engine whose first request failed: {text}"
+    );
+    // It asks nothing: the object's count of requests and its checks are the findings', the row adds neither.
+    let object = parsed(&json(&seen(&engine, None, &found), &Kept::Nothing));
+    assert_eq!(object["requests"], 4);
+    assert_eq!(
+        object["checks"].as_object().map(serde_json::Map::len),
+        Some(5),
+        "five checks, and no sixth for the budget"
+    );
+}
+
+// 2026-12-12: `reasoning_budget: "request"` is the one declaration read: the row passes and says what the server takes, the
+// `will` lines say what tongs sends and when, `--json` carries the word, and the closing line names the fact to keep.
+#[test]
+fn a_server_that_declares_a_budget_per_request_has_a_passing_row_and_a_line_of_what_tongs_will_send()
+ {
+    let engine = id();
+    let found = passing();
+    let declared = Declaration {
+        reasoning_budget: Some("request".to_owned()),
+        ..Declaration::default()
+    };
+    let asked = seen(&engine, Some(&declared), &found);
+    let printed = text(&asked, &NOT_ASKED);
+    assert!(
+        printed
+            .lines()
+            .any(|line| line
+                == "✓ budget  declared: a thinking budget in each request, -1 for no cap"),
+        "the row passes: {printed}"
+    );
+    assert!(
+        !printed.contains("set \"effort_field\""),
+        "no entry line to write: {printed}"
+    );
+    let will = will(&asked, &NOT_ASKED).join("\n");
+    assert!(
+        will.contains("with --save, ask for a thinking budget of tokens by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1)")
+            && will.contains("medium (4096 tokens) when no effort is set"),
+        "before --save the line says what it waits for, with the table and the default: {will}"
+    );
+    let kept = Kept::Written {
+        reuse: None,
+        rate: None,
+        budget: Some(ThinkingBudget::PerRequest),
+        state: Path::new("state"),
+    };
+    assert!(
+        !super::will(&asked, &kept)
+            .join("\n")
+            .contains("with --save, ask for a thinking budget"),
+        "once kept, it waits for nothing"
+    );
+    let object = parsed(&json(&asked, &kept));
+    assert_eq!(object["declared"]["reasoning_budget"], "request");
+    assert_eq!(object["kept"]["thinking_budget"], "request");
+    assert_eq!(object["kept"]["state"], "saved");
+    // A server that says nothing: null, and no `will` line about a budget.
+    let silent = parsed(&json(&seen(&engine, None, &found), &NOT_ASKED));
+    assert!(silent["declared"]["reasoning_budget"].is_null());
+    assert!(silent["kept"]["thinking_budget"].is_null());
+    assert!(
+        !silent["will"].to_string().contains("thinking budget"),
+        "nothing to say of a budget the server never declared: {silent}"
+    );
+}
+
+#[test]
+fn a_budget_in_another_word_is_shown_as_the_server_wrote_it_and_declared_to_nothing() {
+    let engine = id();
+    let found = passing();
+    let declared = Declaration {
+        reasoning_budget: Some("server\u{1b}[31m side".to_owned()),
+        ..Declaration::default()
+    };
+    let asked = seen(&engine, Some(&declared), &found);
+    let printed = text(&asked, &NOT_ASKED);
+    assert!(
+        printed.contains("– budget  not declared: /props says reasoning_budget"),
+        "the row is open: {printed}"
+    );
+    assert!(
+        printed.contains("server") && !printed.contains('\u{1b}'),
+        "the word is shown, with what moves a terminal made inert: {printed}"
+    );
+    assert!(
+        !will(&asked, &NOT_ASKED)
+            .join("\n")
+            .contains("thinking budget"),
+        "no line says tongs sends a budget"
+    );
+    let object = parsed(&json(&asked, &NOT_ASKED));
+    assert_eq!(
+        object["declared"]["reasoning_budget"], "server\u{1b}[31m side",
+        "the JSON carries the word as it came"
+    );
+    assert!(object["kept"]["thinking_budget"].is_null());
+}
+
+#[test]
+fn the_closing_line_names_a_declared_budget_beside_the_measured_facts_with_its_source() {
+    let budget = Some(ThinkingBudget::PerRequest);
+    assert_eq!(
+        closing(&Kept::NotAsked {
+            reuse: None,
+            rate: None,
+            budget
+        }),
+        "nothing saved: add --save to keep the thinking budget taken in each request as this engine's facts"
+    );
+    assert_eq!(
+        closing(&Kept::NotAsked {
+            reuse: Some(model("live-append:4")),
+            rate: Some(tokens(909)),
+            budget
+        }),
+        "nothing saved: add --save to keep the reuse rule live-append:4 and the prompt rate 909 tokens a second and the thinking budget taken in each request as this engine's facts"
+    );
+    assert_eq!(
+        closing(&Kept::Written {
+            reuse: None,
+            rate: None,
+            budget,
+            state: Path::new("state")
+        }),
+        "saved as this engine's facts, source declared: the thinking budget taken in each request, in state"
+    );
+    assert_eq!(
+        closing(&Kept::Written {
+            reuse: Some(model("live-append:4")),
+            rate: None,
+            budget,
+            state: Path::new("state")
+        }),
+        "saved as this engine's facts, source probed: the reuse rule live-append:4; source declared: the thinking budget taken in each request, in state"
+    );
+}
+
+/// `text`'s words with single spaces: lines wrapped at the width, as one.
+fn joined(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn text_of(engine: &EngineId, found: &Findings) -> String {
+    text(&seen(engine, None, found), &Kept::Nothing)
+}
+
 #[test]
 fn the_closing_line_says_what_was_kept_or_how_to_keep_it() {
     let both = (Some(model("live-append:4")), Some(tokens(909)));
@@ -304,14 +511,16 @@ fn the_closing_line_says_what_was_kept_or_how_to_keep_it() {
     assert_eq!(
         closing(&Kept::NotAsked {
             reuse: both.0,
-            rate: both.1
+            rate: both.1,
+            budget: None
         }),
         "nothing saved: add --save to keep the reuse rule live-append:4 and the prompt rate 909 tokens a second as this engine's facts"
     );
     assert_eq!(
         closing(&Kept::NotAsked {
             reuse: None,
-            rate: both.1
+            rate: both.1,
+            budget: None
         }),
         "nothing saved: add --save to keep the prompt rate 909 tokens a second as this engine's facts"
     );
@@ -319,6 +528,7 @@ fn the_closing_line_says_what_was_kept_or_how_to_keep_it() {
         closing(&Kept::Written {
             reuse: both.0,
             rate: None,
+            budget: None,
             state: Path::new("state")
         }),
         "saved as this engine's facts, source probed: the reuse rule live-append:4, in state"
@@ -339,6 +549,7 @@ fn what_tongs_will_do_is_said_with_a_condition_until_save_has_kept_it() {
     let kept = Kept::Written {
         reuse: Some(model("live-append:4")),
         rate: Some(tokens(909)),
+        budget: None,
         state: Path::new("state"),
     };
     let after = will(&asked, &kept).join("\n");

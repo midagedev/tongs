@@ -20,7 +20,7 @@ use serde_json::json;
 use tongs_core::clock::{Clock, SystemClock};
 use tongs_core::engine::Engine;
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig, ServerState, Timeouts};
-use tongs_core::facts::EngineFacts;
+use tongs_core::facts::{EngineFacts, Fact, ThinkingBudget};
 use tongs_core::probe::{self, Seats};
 use tongs_core::run::TokioTimer;
 use tongs_core::store::{DirStore, FactStore, Holder};
@@ -36,6 +36,9 @@ use crate::state_dir;
 /// The build `--save` records a fact against when the server declares none: a fact says which build it was measured on, and
 /// "unknown" is the word the engine's id uses for what a server does not say.
 const UNKNOWN_BUILD: &str = "unknown";
+
+/// The route a server declares itself at, which a kept declaration names as its source.
+const PROPS: &str = "/props";
 
 /// Runs `tongs doctor`: the report goes to `out`.
 ///
@@ -88,22 +91,38 @@ pub(crate) fn run(
             timer: &TokioTimer,
         };
         let found = probe::run(&engine, &seats, began, settings.reasoning).await;
-        let measured = found.facts(
+        let mut measured = found.facts(
             engine
                 .declared()
                 .and_then(|declared| declared.build.as_deref())
                 .unwrap_or(UNKNOWN_BUILD),
         );
-        let (reuse, rate) = (
+        // How a server takes a thinking budget is declared, not measured: it is kept when the server says it in the one word
+        // read, so that a run on an entry that says nothing of it can read what this saved.
+        measured.budget = engine
+            .declared()
+            .filter(|declared| declared.budget_per_request())
+            .map(|_| Fact::declared(ThinkingBudget::PerRequest, PROPS));
+        let (reuse, rate, budget) = (
             measured.reuse.as_ref().map(|fact| fact.value),
             measured.prefill.as_ref().map(|fact| fact.value.get()),
+            measured.budget.as_ref().map(|fact| fact.value),
         );
         let kept = match (&state, measured.is_empty()) {
             (_, true) => Kept::Nothing,
-            (None, false) => Kept::NotAsked { reuse, rate },
+            (None, false) => Kept::NotAsked {
+                reuse,
+                rate,
+                budget,
+            },
             (Some(state), false) => {
                 keep(&engine, measured, state, holder).await?;
-                Kept::Written { reuse, rate, state }
+                Kept::Written {
+                    reuse,
+                    rate,
+                    budget,
+                    state,
+                }
             }
         };
         let seen = Seen {

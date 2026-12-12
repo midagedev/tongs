@@ -48,6 +48,7 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
+– budget  not declared: set "effort_field": "reasoning_budget" in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -89,6 +90,10 @@ which cannot be judged). Nothing is guessed: a key the server does not declare i
   does), and a long prompt reads slower per token, so the card's seconds are an estimate (`~`), and the first-token limit
   is 30 s plus four times the read of the request at that rate: an engine that reads a long prompt three times slower
   than the probe saw is not cut off while it is still reading.
+  A server whose `/props` declares `"reasoning_budget": "request"` (it takes an integer `reasoning_budget` in each request,
+  `-1` for no cap) is kept too, as the thinking budget the engine takes, source `declared`: the `budget` row passes, and a
+  chat or run on that engine whose entry declares no `effort_field` sends `--effort` as a budget and, with no effort set, asks
+  for `medium`. Any other word is shown as written and read as nothing declared.
 
 A server that is still loading its model, is busy or refuses the key is named, with the next step, by `tongs doctor`, by
 `tongs run` and by `tongs chat`: see "Attaching to a server".
@@ -619,7 +624,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--outbox FILE` | give the model of a new session a `tell` tool that appends one JSON line to this file |
 | `--sandbox NAME` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder; default the file's `sandbox`, else `work-folder` where this machine can enforce it |
 | `--shell-env NAME` | repeatable: also give the variable NAME of tongs's own environment to the commands the model runs and to the MCP servers (only the name is recorded; one that is not set is skipped and said once) |
-| `--effort WORD` | how much the model is asked to reason: `off`, `low`, `medium`, `high`, `xhigh` or `max`, sent the way the engine's `effort_field` in the config file says (`reasoning_effort` for a level, `thinking` or `template_kwargs` for `off`); a value the entry does not declare is refused by name |
+| `--effort WORD` | how much the model is asked to reason: `off`, `low`, `medium`, `high`, `xhigh` or `max`, sent the way the engine's `effort_field` in the config file says (`reasoning_effort` for a level, `thinking` or `template_kwargs` for `off`, `reasoning_budget` for a number of tokens of thinking: low 1024, medium 4096, high 16384, xhigh 32768, max -1, where -1 is no cap, and `off` there is `{"enable_thinking":false}` in the first header); a value the entry does not declare is refused by name. An engine whose `effort_field` is `reasoning_budget` (or whose kept facts say it takes a budget, see `tongs doctor --save`) is asked for `medium` when no effort is set anywhere, and tongs says so once |
 | `--add-dir PATH` | repeatable: also let the file tools read, list and search the folder PATH, and write and edit in it; `PATH:ro` for reading only; recorded in the session |
 | `--model NAME` | the model to ask for; default the one the server serves |
 | `--reuse SPEC` | the server's reuse rule, which backs each request's floor and verdict |
@@ -718,7 +723,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--key-env NAME` | the environment variable that holds the bearer key |
 | `--state-dir DIR` | where `--save` keeps what it measured |
 | `--json` | print one JSON object with the same facts instead of the rows |
-| `--save` | keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed; without it nothing is written |
+| `--save` | keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed, and the thinking budget the server declares at `/props`, source declared; without it nothing is written |
 | `-h, --help` | the help text |
 
 ## Make it yours
@@ -846,7 +851,8 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 | `reasoning` | `send` (the default) or `drop`: whether the model's reasoning text goes back to the server, for sessions started on this engine |
 | `effort_levels` | a list of `low`, `medium`, `high`, `xhigh` and `max`: the `reasoning_effort` values this server is known to take (only you can say); with none listed `--effort` is refused by name |
 | `effort` | `off` or one of those levels: what this engine's requests ask for when `--effort` says none; wins over the file's `effort`, and must be a value the engine declares it takes |
-| `effort_field` | `reasoning_effort`, `thinking` or `template_kwargs`: how this server takes an effort, declared and never guessed from the address; `reasoning_effort` sends that request field for each level in `effort_levels`, `thinking` sends `"thinking":{"type":"disabled"}` for `off`, and `template_kwargs` writes `{"enable_thinking":false}` as the session's render settings for `off`, in its first header, so only a session's start can ask for it; with none declared `--effort` is refused by name |
+| `effort_field` | `reasoning_effort`, `thinking`, `template_kwargs` or `reasoning_budget`: how this server takes an effort, declared and never guessed from the address; `reasoning_effort` sends that request field for each level in `effort_levels`, `thinking` sends `"thinking":{"type":"disabled"}` for `off`, `template_kwargs` writes `{"enable_thinking":false}` as the session's render settings for `off`, in its first header, so only a session's start can ask for it, and `reasoning_budget` sends `"reasoning_budget":N`, a cap on the thinking in tokens, for every level (`effort_levels` is not read: the number is the level's) and writes the same render settings for `off`; with none declared `--effort` is refused by name, unless the kept facts of the connected engine say it takes a budget (`tongs doctor --save` of a server whose `/props` declares `reasoning_budget` as `request`), which then reads as `reasoning_budget`; an entry that declares a field keeps it |
+| `effort_budgets` | for `effort_field` `reasoning_budget` only: an object that gives a level its own tokens, a whole number from 0 up or `-1` for no cap (`low`, `medium`, `high`, `xhigh`, `max`; the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1); the whole table must rise with the level, and `-1` is allowed only on the last |
 | `vision` | `true` or `false`: whether the engine takes images; `false` is final, `true` is believed unless the server declares it takes none (`/props` `modalities.vision`), and with none written the server's declaration decides |
 
 ### Keys of an MCP server

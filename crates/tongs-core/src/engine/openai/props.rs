@@ -15,6 +15,7 @@
 //! | the slots | `total_slots` | `total_slots` |
 //! | what the template supports | `chat_template_caps` (`supports_tools`, `supports_parallel_tool_calls`) | `chat_template_caps` (the same, and `supports_preserve_reasoning`, `reasoning_effort_levels`) |
 //! | how thinking is switched off | `thinking_off` | not declared |
+//! | how a thinking budget is taken | `reasoning_budget` (`request`: an integer field of each request) | not declared |
 //!
 //! `modalities.vision` is not part of the identity: it says whether this run has an image encoder, which a restart of
 //! the same model may change. It is read as a declaration ([`Props::vision`]) and never fingerprinted.
@@ -81,6 +82,21 @@ pub struct Declaration {
     pub reasoning_effort_levels: Option<Vec<String>>,
     /// `thinking_off`: how the server turns the model's thinking off, as it words it.
     pub thinking_off: Option<String>,
+    /// `reasoning_budget`: how the server takes a cap on the model's thinking, as it words it. The one word read is
+    /// [`Declaration::BUDGET_PER_REQUEST`]; any other is kept as written and read as nothing declared.
+    pub reasoning_budget: Option<String>,
+}
+
+impl Declaration {
+    /// The word of `reasoning_budget` that says the server takes an integer `reasoning_budget` in each request, `-1`
+    /// for no cap.
+    pub const BUDGET_PER_REQUEST: &'static str = "request";
+
+    /// Whether the server declares that it takes a thinking budget in each request, in the one word tongs reads.
+    #[must_use]
+    pub fn budget_per_request(&self) -> bool {
+        self.reasoning_budget.as_deref() == Some(Self::BUDGET_PER_REQUEST)
+    }
 }
 
 /// A `/props` body that is not a document this reads.
@@ -169,6 +185,7 @@ impl Props {
                         .collect::<Option<Vec<String>>>()
                 }),
             thinking_off: text(top.get("thinking_off")),
+            reasoning_budget: text(top.get("reasoning_budget")),
         };
         Ok(Self {
             software,

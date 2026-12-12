@@ -169,14 +169,77 @@ pub enum Thinking {
     Disabled,
 }
 
-/// What a host asks of a model's reasoning through request fields: a level, the switch, both or neither. None is the
-/// request every earlier build wrote.
+/// How many tokens of thinking a request allows before the server closes the thought and answers: the request field
+/// `reasoning_budget`, for a server a host knows takes it (design §3.4). A request field like [`ReasoningEffort`]: in no
+/// digest, recorded by the `assistant` entry of each request that carried it, so a session opened again goes on with
+/// the budget its last request was sent with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ReasoningBudget {
+    /// `-1`: no cap. It is written out and never left out, so a cap that was lifted and a cap that was never set are not
+    /// the same request.
+    Unbounded,
+    /// At most this many tokens of thinking; the server closes the thought when they are spent.
+    Tokens(u32),
+}
+
+impl ReasoningBudget {
+    /// The budget an integer of the request names: `-1`, or a count from 0 that fits in 32 bits.
+    #[must_use]
+    pub fn from_wire(value: i64) -> Option<Self> {
+        if value == -1 {
+            return Some(Self::Unbounded);
+        }
+        u32::try_from(value).ok().map(Self::Tokens)
+    }
+
+    /// The integer the request carries.
+    #[must_use]
+    pub fn wire(self) -> i64 {
+        match self {
+            Self::Unbounded => -1,
+            Self::Tokens(tokens) => i64::from(tokens),
+        }
+    }
+}
+
+impl fmt::Display for ReasoningBudget {
+    /// `unbounded`, or the count of tokens.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unbounded => f.write_str("unbounded"),
+            Self::Tokens(tokens) => write!(f, "{tokens}"),
+        }
+    }
+}
+
+impl Serialize for ReasoningBudget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_i64(self.wire())
+    }
+}
+
+impl<'de> Deserialize<'de> for ReasoningBudget {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = i64::deserialize(deserializer)?;
+        Self::from_wire(value).ok_or_else(|| {
+            D::Error::custom(format!(
+                "a reasoning budget is -1 (unbounded) or a count of tokens from 0 to {}, and this is {value}",
+                u32::MAX
+            ))
+        })
+    }
+}
+
+/// What a host asks of a model's reasoning through request fields: a level, the switch, a budget, any of them or none.
+/// None is the request every earlier build wrote.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Reasoning {
     /// `reasoning_effort`.
     pub effort: Option<ReasoningEffort>,
     /// `thinking`.
     pub thinking: Option<Thinking>,
+    /// `reasoning_budget`.
+    pub budget: Option<ReasoningBudget>,
 }
 
 /// The wire version and reasoning rule a header fixes for its series.
@@ -686,6 +749,9 @@ pub struct RequestFields {
     /// `thinking`, when a host asked for it, after `reasoning_effort`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<Thinking>,
+    /// `reasoning_budget`, when a host asked for one, after `thinking`: `-1` or a count of tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_budget: Option<ReasoningBudget>,
 }
 
 impl RequestFields {
@@ -700,6 +766,7 @@ impl RequestFields {
             parallel_tool_calls: None,
             reasoning_effort: None,
             thinking: None,
+            reasoning_budget: None,
         }
     }
 
@@ -709,6 +776,7 @@ impl RequestFields {
         Self {
             reasoning_effort: reasoning.effort,
             thinking: reasoning.thinking,
+            reasoning_budget: reasoning.budget,
             ..self
         }
     }
@@ -719,6 +787,7 @@ impl RequestFields {
         Reasoning {
             effort: self.reasoning_effort,
             thinking: self.thinking,
+            budget: self.reasoning_budget,
         }
     }
 
@@ -759,6 +828,10 @@ impl RequestFields {
         }
         if let Some(Thinking::Disabled) = self.thinking {
             out.extend_from_slice(b",\"thinking\":{\"type\":\"disabled\"}");
+        }
+        if let Some(budget) = self.reasoning_budget {
+            out.extend_from_slice(b",\"reasoning_budget\":");
+            out.extend_from_slice(budget.wire().to_string().as_bytes());
         }
     }
 }
@@ -1057,6 +1130,133 @@ mod tests {
         );
     }
 
+    /// The body of a request that asks for `budget`, and for nothing else of reasoning: the whole bytes, as the engine reads
+    /// them.
+    fn budget_body(budget: Option<ReasoningBudget>) -> String {
+        let fields = RequestFields {
+            model: ModelName::new("m"),
+            max_tokens: Some(Tokens::new(64)),
+            temperature: Some(Temperature::new(0.7).unwrap()),
+            tool_choice: Some(ToolChoice::Required),
+            parallel_tool_calls: Some(false),
+            reasoning_effort: None,
+            thinking: None,
+            reasoning_budget: budget,
+        };
+        let request = ChatRequest::new(
+            WireVersion::V1,
+            WireHeader::new(
+                Some(&ToolSpecs::from_json("[]").unwrap()),
+                Some(&RenderSettings::from_json("{}").unwrap()),
+            ),
+            vec![
+                WireMessage::system("s"),
+                WireMessage::user(&[UserPart::Text("u")]),
+            ],
+            fields,
+        );
+        String::from_utf8(request.body()).unwrap()
+    }
+
+    // 2026-12-12: `reasoning_budget` is a request field a host may set, as `reasoning_effort` is: unset, the body is the one
+    // every earlier build wrote (`one_whole_body_has_its_exact_bytes` pins those bytes); set, it follows the other fields and
+    // precedes `stream`, and `-1` is written out, never left out.
+    #[test]
+    fn a_reasoning_budget_has_its_exact_bytes_and_is_sent_only_when_set() {
+        assert_eq!(
+            budget_body(Some(ReasoningBudget::Tokens(4096))),
+            r#"{"model":"m","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false,"reasoning_budget":4096,"stream":true,"stream_options":{"include_usage":true},"tools":[],"chat_template_kwargs":{},"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}]}"#,
+            "a budget of 4096 is one integer after the fields it follows"
+        );
+        assert_eq!(
+            budget_body(Some(ReasoningBudget::Unbounded)),
+            budget_body(Some(ReasoningBudget::Tokens(4096))).replacen(
+                r#""reasoning_budget":4096"#,
+                r#""reasoning_budget":-1"#,
+                1
+            ),
+            "no cap is written as -1"
+        );
+        let plain = budget_body(None);
+        assert!(
+            !plain.contains("reasoning_budget"),
+            "no budget asked, none sent: {plain}"
+        );
+        assert_eq!(
+            plain.replacen(
+                r#""parallel_tool_calls":false,"#,
+                r#""parallel_tool_calls":false,"reasoning_budget":0,"#,
+                1
+            ),
+            budget_body(Some(ReasoningBudget::Tokens(0))),
+            "a budget of 0 is a budget, and is written"
+        );
+        // Beside the other reasoning fields it comes last of them, whatever else is asked.
+        let fields = RequestFields {
+            reasoning_effort: Some(ReasoningEffort::High),
+            thinking: Some(Thinking::Disabled),
+            reasoning_budget: Some(ReasoningBudget::Tokens(7)),
+            ..RequestFields::model(ModelName::new("m"))
+        };
+        let mut out = Vec::new();
+        fields.write(&mut out);
+        assert!(
+            String::from_utf8(out).unwrap().ends_with(
+                r#","reasoning_effort":"high","thinking":{"type":"disabled"},"reasoning_budget":7"#
+            ),
+            "the budget follows `thinking`"
+        );
+    }
+
+    #[test]
+    fn a_budget_is_minus_one_or_a_count_and_reads_back_from_its_integer() {
+        for (value, budget) in [
+            (-1, ReasoningBudget::Unbounded),
+            (0, ReasoningBudget::Tokens(0)),
+            (4096, ReasoningBudget::Tokens(4096)),
+            (i64::from(u32::MAX), ReasoningBudget::Tokens(u32::MAX)),
+        ] {
+            assert_eq!(ReasoningBudget::from_wire(value), Some(budget));
+            assert_eq!(budget.wire(), value);
+            assert_eq!(
+                serde_json::from_str::<ReasoningBudget>(&value.to_string()).unwrap(),
+                budget
+            );
+            assert_eq!(serde_json::to_string(&budget).unwrap(), value.to_string());
+        }
+        for value in [-2, i64::MIN, i64::from(u32::MAX) + 1] {
+            assert_eq!(ReasoningBudget::from_wire(value), None, "{value}");
+            assert!(
+                serde_json::from_str::<ReasoningBudget>(&value.to_string()).is_err(),
+                "{value} is no budget"
+            );
+        }
+        assert_eq!(ReasoningBudget::Unbounded.to_string(), "unbounded");
+        assert_eq!(ReasoningBudget::Tokens(1024).to_string(), "1024");
+    }
+
+    #[test]
+    fn the_budget_is_in_the_request_fields_of_the_journal_only_when_set() {
+        let plain = RequestFields::model(ModelName::new("m"));
+        assert_eq!(
+            serde_json::to_string(&plain).unwrap(),
+            r#"{"model":"m"}"#,
+            "a request with none is the line every earlier build wrote"
+        );
+        let asked = plain.reasoning(Reasoning {
+            budget: Some(ReasoningBudget::Tokens(4096)),
+            ..Reasoning::default()
+        });
+        let line = serde_json::to_string(&asked).unwrap();
+        assert_eq!(line, r#"{"model":"m","reasoning_budget":4096}"#);
+        let back: RequestFields = serde_json::from_str(&line).unwrap();
+        assert_eq!(back, asked);
+        assert_eq!(
+            back.reasoning_of().budget,
+            Some(ReasoningBudget::Tokens(4096))
+        );
+    }
+
     #[test]
     fn one_whole_body_has_its_exact_bytes() {
         let fields = RequestFields {
@@ -1067,6 +1267,7 @@ mod tests {
             parallel_tool_calls: Some(false),
             reasoning_effort: None,
             thinking: None,
+            reasoning_budget: None,
         };
         let request = ChatRequest::new(
             WireVersion::V1,

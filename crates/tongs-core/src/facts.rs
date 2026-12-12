@@ -347,6 +347,31 @@ impl fmt::Display for ReuseModel {
     }
 }
 
+/// How an engine takes a cap on the model's thinking.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ThinkingBudget {
+    /// An integer `reasoning_budget` in each request, `-1` for no cap: what a server declares as `request`.
+    PerRequest,
+}
+
+impl ThinkingBudget {
+    /// The word the fact file and `/props` write it with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::PerRequest => "request",
+        }
+    }
+
+    /// The budget a word names, when it names one.
+    #[must_use]
+    pub fn named(word: &str) -> Option<Self> {
+        [Self::PerRequest]
+            .into_iter()
+            .find(|budget| budget.word() == word)
+    }
+}
+
 /// How an answer sent back renders, against the sequence the engine generated (design §4.3).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Echo {
@@ -393,6 +418,17 @@ impl<T> Fact<T> {
         Self {
             value,
             source: FactSource::Configured,
+        }
+    }
+
+    /// A value the server declared at `route` (`/props`).
+    #[must_use]
+    pub fn declared(value: T, route: &str) -> Self {
+        Self {
+            value,
+            source: FactSource::Declared {
+                route: route.to_owned(),
+            },
         }
     }
 
@@ -474,6 +510,9 @@ pub struct EngineFacts {
     /// (`run::turn::PROBED_READ_MARGIN`) so that it never cuts off a long prompt the engine is still reading. A writer
     /// that sees a slower read replaces it.
     pub prefill: Option<Fact<PrefillRate>>,
+    /// How the engine takes a cap on the model's thinking, when its `/props` declared one and `tongs doctor --save` kept
+    /// it (source [`FactSource::Declared`]); `None` when nothing was kept, which is not a statement that it takes none.
+    pub budget: Option<Fact<ThinkingBudget>>,
 }
 
 impl Default for EngineFacts {
@@ -485,6 +524,7 @@ impl Default for EngineFacts {
             echo: Fact::default_value(Echo::default()),
             tenancy: Fact::default_value(Tenancy::default()),
             prefill: None,
+            budget: None,
         }
     }
 }

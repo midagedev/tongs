@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use super::{ENGINE, Engine, File, MCP_SERVER, McpServer, Name, PERMISSIONS, TOP};
+use super::{EFFORT_BUDGETS, ENGINE, Engine, File, MCP_SERVER, McpServer, Name, PERMISSIONS, TOP};
 use crate::config::Error;
 use crate::config::resolve::Pick;
 
@@ -999,12 +999,15 @@ fn effort_and_the_levels_an_engine_takes_are_words_and_a_bad_one_is_named_by_its
         };
         assert_eq!(why, words, "{text}");
     }
+    // RE-PIN(2026-12-12): `effort_field` takes a fourth word, `reasoning_budget`, so the refusal names four and not three.
+    // FAIL-first: this assertion, `a field that is not one of the three is named by its place`, was red on the first run
+    // with the fourth word added, its `why` reading `is not reasoning_effort, thinking, template_kwargs or reasoning_budget`.
     assert!(
         matches!(
             refused(r#"{"engines": {"a": {"endpoint": "http://h", "effort_field": "guess"}}}"#),
-            Error::BadValue { why, .. } if why == "is not reasoning_effort, thinking or template_kwargs"
+            Error::BadValue { why, .. } if why == "is not reasoning_effort, thinking, template_kwargs or reasoning_budget"
         ),
-        "a field that is not one of the three is named by its place"
+        "a field that is not one of the four is named by its place"
     );
     assert!(
         matches!(
@@ -1012,6 +1015,167 @@ fn effort_and_the_levels_an_engine_takes_are_words_and_a_bad_one_is_named_by_its
             Error::WrongType { .. }
         ),
         "a word is not a list of levels"
+    );
+}
+
+#[test]
+fn an_engine_that_takes_a_thinking_budget_may_give_its_levels_their_own_tokens() {
+    use crate::effort::{Budgets, EffortField};
+    use tongs_core::wire::{ReasoningBudget, ReasoningEffort};
+
+    let engine = |budgets: &str| {
+        format!(
+            r#"{{"engines": {{"a": {{"endpoint": "http://h", "effort_field": "reasoning_budget"{budgets}}}}}}}"#
+        )
+    };
+    let file = parse(&engine(
+        r#", "effort_budgets": {"low": 2048, "max": 65536}"#,
+    ))
+    .expect("two levels given");
+    let a = file.engines.values().next().expect("one engine");
+    assert_eq!(a.effort_field, Some(EffortField::ReasoningBudget));
+    let table = a.effort_budgets.expect("the merged table");
+    assert_eq!(
+        (
+            table.of(ReasoningEffort::Low),
+            table.of(ReasoningEffort::Medium),
+            table.of(ReasoningEffort::Max)
+        ),
+        (
+            ReasoningBudget::Tokens(2048),
+            ReasoningBudget::Tokens(4096),
+            ReasoningBudget::Tokens(65_536)
+        ),
+        "a level left out keeps its default"
+    );
+    let unbounded = parse(&engine(r#", "effort_budgets": {"max": -1, "low": 0}"#))
+        .expect("-1 and 0 are budgets");
+    let table = unbounded
+        .engines
+        .values()
+        .next()
+        .and_then(|a| a.effort_budgets)
+        .expect("a table");
+    assert_eq!(
+        (
+            table.of(ReasoningEffort::Low),
+            table.of(ReasoningEffort::Max)
+        ),
+        (ReasoningBudget::Tokens(0), ReasoningBudget::Unbounded)
+    );
+    let none = parse(&engine("")).expect("no table");
+    assert!(
+        none.engines
+            .values()
+            .next()
+            .is_some_and(|a| a.effort_budgets.is_none()),
+        "an entry that gives none has none, and the defaults are the table's own: {:?}",
+        Budgets::standard()
+    );
+}
+
+#[test]
+fn a_bad_table_of_budgets_is_refused_by_name_and_by_its_place() {
+    let engine = |budgets: &str| {
+        format!(
+            r#"{{"engines": {{"a": {{"endpoint": "http://h", "effort_field": "reasoning_budget", "effort_budgets": {budgets}}}}}}}"#
+        )
+    };
+    // A number that is no budget, and a key that is no level, are named by their place.
+    for (budgets, key) in [
+        (r#"{"low": -2}"#, "engines.a.effort_budgets.low"),
+        (r#"{"high": 4294967296}"#, "engines.a.effort_budgets.high"),
+        (r#"{"medium": 1.5}"#, "engines.a.effort_budgets.medium"),
+    ] {
+        let Error::BadValue { key: at, why, .. } = refused(&engine(budgets)) else {
+            panic!("{budgets}: not a bad value");
+        };
+        assert_eq!(at.as_str(), key, "{budgets}");
+        assert_eq!(
+            why,
+            "is not a whole number of tokens from 0 to 4294967295, or -1 for no cap"
+        );
+    }
+    assert!(
+        matches!(
+            refused(&engine(r#"{"low": "1024"}"#)),
+            Error::WrongType { key, .. } if key == "engines.a.effort_budgets.low"
+        ),
+        "a string is not a number"
+    );
+    assert!(
+        matches!(
+            refused(&engine(r#"{"off": 0}"#)),
+            Error::UnknownKey { key, .. } if key == "engines.a.effort_budgets.off"
+        ),
+        "off is the header's switch and has no budget"
+    );
+    assert!(
+        matches!(refused(&engine("[1024]")), Error::WrongType { .. }),
+        "the table is an object"
+    );
+    // The merged table is checked as a whole: a level given alone against the defaults around it.
+    for budgets in [
+        r#"{"low": 8192}"#,
+        r#"{"medium": 1024}"#,
+        r#"{"high": -1}"#,
+        r#"{"xhigh": -1}"#,
+        r#"{"max": 100}"#,
+    ] {
+        let Error::BadBudgets { key, error, .. } = refused(&engine(budgets)) else {
+            panic!("{budgets}: not refused as a table");
+        };
+        assert_eq!(key.as_str(), "engines.a.effort_budgets", "{budgets}");
+        assert!(
+            error.to_string().starts_with("gives `"),
+            "the refusal names the two levels: {error}"
+        );
+    }
+    // A table for an engine that does not take the field would be read by nothing, and is refused.
+    for field in [
+        r#""effort_field": "reasoning_effort", "#,
+        r#""effort_field": "thinking", "#,
+        r#""effort_field": "template_kwargs", "#,
+        "",
+    ] {
+        let text = format!(
+            r#"{{"engines": {{"a": {{"endpoint": "http://h", {field}"effort_budgets": {{"low": 100}}}}}}}}"#
+        );
+        let Error::BadValue { key, why, .. } = refused(&text) else {
+            panic!("{text}: not refused");
+        };
+        assert_eq!(key.as_str(), "engines.a.effort_budgets", "{text}");
+        assert!(why.contains("reasoning_budget"), "{why}");
+    }
+    assert!(
+        matches!(
+            refused(
+                r#"{"engines": {"a": {"endpoint": "http://h", "effort_field": "reasoning_budget", "effort_budgets": {"low": 1, "low": 2}}}}"#
+            ),
+            Error::Json { .. }
+        ),
+        "a key twice is the file's own refusal"
+    );
+}
+
+#[test]
+fn the_engine_key_that_holds_the_table_lists_the_defaults_the_table_holds() {
+    use crate::effort::Budgets;
+
+    let about = ENGINE
+        .keys
+        .iter()
+        .find(|(key, _)| *key == "effort_budgets")
+        .map(|(_, about)| *about)
+        .expect("the key is in the engine's shape");
+    assert!(
+        about.contains(&Budgets::standard().words()),
+        "the help's words are the table's: {about}"
+    );
+    assert_eq!(
+        EFFORT_BUDGETS.names(),
+        ["low", "medium", "high", "xhigh", "max"],
+        "one key a level"
     );
 }
 

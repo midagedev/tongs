@@ -124,6 +124,7 @@ async fn a_props_document_declares_what_a_test_says_beyond_the_sight() -> Res<()
             parallel: false,
         }),
         thinking_off: Some("switch".to_owned()),
+        reasoning_budget: Some("request".to_owned()),
     };
     let server = FakeServer::builder(Profile::Slot)
         .props(PropsRoute::Sees)
@@ -142,6 +143,7 @@ async fn a_props_document_declares_what_a_test_says_beyond_the_sight() -> Res<()
             json!(false),
         ),
         ("/thinking_off", json!("switch")),
+        ("/reasoning_budget", json!("request")),
     ] {
         assert_eq!(
             document.pointer(pointer),
@@ -166,6 +168,10 @@ async fn a_document_without_caps_has_no_chat_template_caps_key_at_all() -> Res<(
     server.shutdown().await?;
     assert!(document.get("chat_template_caps").is_none(), "{document}");
     assert!(document.get("build_info").is_none(), "{document}");
+    assert!(
+        document.get("reasoning_budget").is_none(),
+        "a document that declares no budget has no key for one: {document}"
+    );
     assert_eq!(
         document.pointer("/default_generation_settings/n_ctx"),
         Some(&json!(8_192))

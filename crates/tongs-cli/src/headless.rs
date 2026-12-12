@@ -51,6 +51,7 @@ use tongs_core::run::{Harness, Limits, RunEnd, RunError, Session, Stop, TokioTim
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
+use tongs_core::wire::ReasoningRule;
 use tongs_tui::{ToolOutcome, UiEvent};
 
 pub(crate) use self::report::RESULT;
@@ -65,7 +66,7 @@ use crate::chat::{
     Unworked, Window, unlisted_row,
 };
 use crate::config::{self, Resolved};
-use crate::effort;
+use crate::effort::{self, Settled};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::loading;
@@ -785,10 +786,20 @@ impl Afloat<'_> {
             notes.extend(servers.rule_rows(&self.basis.settings.rules, &names));
         }
         let placed = Placed::started(self.basis, engine_id.clone());
+        // The effort is settled with the facts kept for the engine, read by the id the connect made known: an ask that no
+        // entry field takes is refused here, before the first request, unless a kept fact says the engine takes a budget.
+        let effort = self
+            .basis
+            .effort_with(&harness.facts(&engine_id).await.map_err(Failure::Open)?)?;
+        let asks = Asks {
+            reasoning: self.basis.settings.reasoning,
+            effort,
+        };
         let session = open_session(
-            &harness, &engine_id, names, self.basis, self.start, servers, &mut notes,
+            &harness, &engine_id, names, asks, self.start, servers, &mut notes,
         )
         .await?;
+        notes.extend(effort::default_row(&session, effort).map_err(Failure::Open)?);
         self.mail.begin(&session).await?;
         let id = session.id();
         let mut driver = Driver {
@@ -892,8 +903,17 @@ impl Afloat<'_> {
     }
 }
 
-/// The session the run goes on in: a new one, with the tools' names the harness listed and its requests written under the
-/// reasoning rule of `basis` and asking for its effort, or the saved one `-c` or `--session` named, reopened with the folder it was admitted for; what the servers
+/// What a run's requests are written under: the engine's reasoning rule and the effort settled for it.
+#[derive(Clone, Copy)]
+struct Asks {
+    /// Whether a new session sends reasoning back.
+    reasoning: ReasoningRule,
+    /// What its requests ask of the effort.
+    effort: Settled,
+}
+
+/// The session the run goes on in: a new one, with the tools' names the harness listed and its requests written under
+/// `asks`, or the saved one `-c` or `--session` named, reopened with the folder it was admitted for; what the servers
 /// say of a reopened session's tools goes to `notes`.
 ///
 /// # Errors
@@ -903,7 +923,7 @@ async fn open_session(
     harness: &Harness,
     engine_id: &EngineId,
     names: Vec<String>,
-    basis: &Basis,
+    asks: Asks,
     start: Start,
     servers: &Servers,
     notes: &mut Vec<String>,
@@ -911,8 +931,16 @@ async fn open_session(
     match start {
         Start::New(parts, work) => {
             notes.extend(parts.project_notice());
-            let (reasoning, effort) = (basis.settings.reasoning, basis.effort);
-            chat::new_session(harness, engine_id, names, reasoning, effort, &parts, work).await
+            chat::new_session(
+                harness,
+                engine_id,
+                names,
+                asks.reasoning,
+                asks.effort,
+                &parts,
+                work,
+            )
+            .await
         }
         Start::Reopen(admitted) => {
             let session = harness
@@ -926,7 +954,7 @@ async fn open_session(
             );
             notes.extend(servers.session_rows(&tools));
             // A saved session goes on with the effort of its last request, unless this run asked for one.
-            effort::apply(&session, basis.effort)?;
+            effort::apply(&session, asks.effort)?;
             Ok(session)
         }
     }

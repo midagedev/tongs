@@ -53,6 +53,7 @@ async fn a_session_with_no_effort_sends_none_and_one_with_it_sends_it_and_a_reop
         .new_session(SessionSpec::new().reasoning(Reasoning {
             effort: Some(ReasoningEffort::High),
             thinking: None,
+            budget: None,
         }))
         .await
         .unwrap();
@@ -61,6 +62,7 @@ async fn a_session_with_no_effort_sends_none_and_one_with_it_sends_it_and_a_reop
         .set_reasoning(Reasoning {
             effort: Some(ReasoningEffort::Low),
             thinking: None,
+            budget: None,
         })
         .unwrap();
     ask(&session, "two").await;
@@ -72,6 +74,7 @@ async fn a_session_with_no_effort_sends_none_and_one_with_it_sends_it_and_a_reop
         .set_reasoning(Reasoning {
             effort: None,
             thinking: Some(Thinking::Disabled),
+            budget: None,
         })
         .unwrap();
     ask(&session, "four").await;

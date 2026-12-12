@@ -395,3 +395,60 @@ fn a_part_that_is_absent_or_of_another_type_is_not_declared_and_never_guessed() 
     assert_eq!(off.tools, Some(false), "a declared false is a declaration");
     Ok(())
 }
+
+// 2026-12-12: a harness reads a reasoning budget from `/props` only where a server declares one, and neither captured server
+// does: bloomery-serve declares how thinking goes off and llama-server the levels of `reasoning_effort`, and neither names a
+// token budget. `tongs doctor` therefore says `not declared` and invents no key. A re-captured document that names a budget
+// turns this red: that is the day a key can be read, with the document in hand to name it.
+#[test]
+fn no_captured_props_names_a_reasoning_budget_so_the_doctor_has_none_to_read() -> Res<()> {
+    for set in ["bloomery", "bloomery-inkling2", "llama"] {
+        let text = String::from_utf8(read(set, "03-props.body")?)?.to_lowercase();
+        assert!(
+            !text.contains("budget"),
+            "{set}'s /props names a budget: read it in the doctor and write its row"
+        );
+    }
+    Ok(())
+}
+
+// 2026-12-12: `reasoning_budget` is read as the server words it, and `request` is the one word that says each request takes an
+// integer budget; any other word, and a value that is no text, declares nothing tongs reads.
+#[test]
+fn a_reasoning_budget_declared_as_request_is_the_one_word_read_and_any_other_is_kept_as_written()
+-> Res<()> {
+    let declared =
+        |document: Value| -> Res<_> { Ok(Props::parse(&bytes(&document))?.declaration()) };
+    let request = declared(json!({"reasoning_budget": "request", "thinking_off": "switch"}))?;
+    assert_eq!(request.reasoning_budget.as_deref(), Some("request"));
+    assert!(request.budget_per_request());
+    assert_eq!(
+        request.thinking_off.as_deref(),
+        Some("switch"),
+        "the key sits beside `thinking_off`, in the top object"
+    );
+    let other = declared(json!({"reasoning_budget": "server"}))?;
+    assert_eq!(
+        other.reasoning_budget.as_deref(),
+        Some("server"),
+        "another word is kept as the server wrote it"
+    );
+    assert!(!other.budget_per_request(), "and is not read as a budget");
+    for odd in [
+        json!(4096),
+        json!(true),
+        json!(null),
+        json!({"a": "request"}),
+    ] {
+        let none = declared(json!({ "reasoning_budget": odd }))?;
+        assert_eq!(none.reasoning_budget, None, "{odd}: not text, not declared");
+        assert!(!none.budget_per_request());
+    }
+    let nested = declared(json!({"chat_template_caps": {"reasoning_budget": "request"}}))?;
+    assert!(
+        !nested.budget_per_request(),
+        "only the top object's key is read"
+    );
+    assert!(!declared(json!({"model_alias": "m"}))?.budget_per_request());
+    Ok(())
+}

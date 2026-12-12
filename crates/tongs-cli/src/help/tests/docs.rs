@@ -695,3 +695,65 @@ fn the_readme_s_make_it_yours_example_is_one_the_parser_takes() {
         "the section points to the whole list of keys"
     );
 }
+
+// 2026-12-12: the budgets and the default the documents give are the table's and the code's own words, so a level moved in
+// the table is a red line here until every document says it.
+#[test]
+fn the_documents_say_the_budget_table_and_the_default_the_code_holds() {
+    use crate::config::Resolved;
+    use crate::effort::{Budgets, EffortField, settle};
+
+    const GUIDE: &str = include_str!("../../../../../docs/guide.md");
+    const DESIGN: &str = include_str!("../../../../../docs/design.md");
+
+    let words = Budgets::standard().words();
+    let said = settle(&Resolved {
+        effort_field: Some(EffortField::ReasoningBudget),
+        ..Resolved::default()
+    })
+    .ok()
+    .and_then(crate::effort::Settled::default_line)
+    .unwrap_or_else(|| panic!("a budget engine with no effort has a default line"));
+    for (name, text) in [
+        ("README.md", README),
+        ("CHANGELOG.md", CHANGELOG),
+        ("docs/commands.md", COMMANDS),
+        ("docs/config.md", CONFIG_DOC),
+        ("docs/features.md", FEATURES),
+        ("docs/guide.md", GUIDE),
+        ("docs/design.md", DESIGN),
+    ] {
+        assert!(
+            text.replace('\n', " ").contains(&words),
+            "{name} gives the table `{words}`"
+        );
+    }
+    for (name, text) in [
+        ("CHANGELOG.md", CHANGELOG),
+        ("docs/commands.md", COMMANDS),
+        ("docs/config.md", CONFIG_DOC),
+        ("docs/guide.md", GUIDE),
+    ] {
+        assert!(
+            text.replace('\n', " ").replace("  ", " ").contains(&said),
+            "{name} gives the line a run says for the default: `{said}`"
+        );
+    }
+    for (verb, gives_table) in [(Verb::Run, false), (Verb::Chat, true)] {
+        let flag = flags_of(verb)
+            .iter()
+            .find(|flag| flag.name == "--effort")
+            .unwrap_or_else(|| panic!("{verb:?} has --effort"));
+        assert!(
+            flag.about.contains("reasoning_budget"),
+            "`tongs {verb:?} --help` names the way: {}",
+            flag.about
+        );
+        // `tongs run --effort` says it is `tongs chat --effort`, which gives the table.
+        assert!(
+            !gives_table || flag.about.contains(&words),
+            "`tongs {verb:?} --help` gives the table `{words}`: {}",
+            flag.about
+        );
+    }
+}

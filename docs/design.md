@@ -343,7 +343,7 @@ pub struct WireMessage(Arc<[u8]>);  // one message (§3.4)
 pub struct ChatRequest {
     pub header: WireHeader,
     pub messages: Vec<WireMessage>, // the system message, then the projection
-    pub fields: RequestFields,      // `model`; `max_tokens`, `temperature`, `tool_choice`, `parallel_tool_calls`, `reasoning_effort` if set
+    pub fields: RequestFields,      // `model`; `max_tokens`, `temperature`, `tool_choice`, `parallel_tool_calls`, `reasoning_effort`, `thinking` or `reasoning_budget` if set
     pub digest: PrefixDigest,       // §3.2, over `header` and `messages` exactly as `body` writes them
 }
 impl ChatRequest {
@@ -395,10 +395,13 @@ pub trait Clock: Send + Sync { fn now(&self) -> UnixMillis; }
 pub trait Ids: Send + Sync { fn entry(&self) -> EntryId; fn session(&self) -> SessionId; }
 ```
 
-**The reasoning effort** is asked of a model in one of three ways, and which one a server takes is a fact the engine's entry
+**The reasoning effort** is asked of a model in one of four ways, and which one a server takes is a fact the engine's entry
 declares (`effort_field`), never a guess from its address: the request field `reasoning_effort` (`low`, `medium`, `high`,
 `xhigh` or `max`, for the levels the entry's `effort_levels` lists), the request field `thinking` (`{"type":"disabled"}`
-for `off`), or the render settings `{"enable_thinking":false}` (`template_kwargs`, for `off`). The two request fields are
+for `off`), the render settings `{"enable_thinking":false}` (`template_kwargs`, for `off`), or the request field
+`reasoning_budget`, a count of tokens that caps the thinking (`-1` for no cap), one value for each level from a table the
+entry may override (`effort_budgets`; the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1), with `off` as the render settings and not a budget of 0,
+which was never measured as off. The three request fields are
 written after `parallel_tool_calls` when a session sets one and not at all otherwise, so a session that sets none sends the
 bytes every earlier build sent, and no `PREFIX_MOVES` entry is needed (a field is in no digest). Each `assistant` entry
 records the request's fields, so the journal says what each request asked for; a reopened session goes on with its last
@@ -408,7 +411,14 @@ in the digest, only a session's start can ask for them, and a reopen or a `/mode
 name. A server may refuse a field or take and ignore it, which no wire says, so tongs sends only what the entry declares:
 a value it does not declare is refused by name before the first request, and the file's top-level `effort` applies to an
 engine that declares it and to no other. A `/model` move leaves the old engine's ask behind and asks the new engine's own
-(its `effort`, else the file's).
+(its `effort`, else the file's). An engine's entry is the first declaration; where it declares no field, the engine's kept
+facts may: a server whose `/props` declares `reasoning_budget` as `request` (the one word read; any other is shown as written
+and read as not declared) is kept by `tongs doctor --save` as the fact `budget`, source declared at `/props`, and an ask of
+an entry with no field then takes `reasoning_budget`, the entry's own field always winning. A fact is read by the engine's id,
+which the connect makes known, so an ask no entry field takes is refused after the connect and before the first request.
+One engine is asked for something unasked: a `reasoning_budget` engine with no effort set
+anywhere is sent `medium`, as a state of its own that is not an asked effort, so a reopened session that carries a budget keeps
+it and the line that says the default is derived from what the session sends.
 
 M0 ships the `OpenAi` adapter (§4.2), `DirStore` (§3.5; the lock is `std::fs::File::try_lock` [u: stable since Rust
 1.89]) and `MemStore`, `SystemClock` and `RandomIds`, and the test seats `FixedClock` and `SeqIds`. Timeouts run on
@@ -470,7 +480,9 @@ bytes, files) and `chat_template` (`crates/serve/src/api.rs:2909-2932`, `:3037-3
 `chat_template` [u]. A fact is `Fact<T> { value, source }`, `source` one of `Declared(route)`, `Probed { requests,
 server_version }`, `Configured`, `Default`. The facts built are configured ones (`HarnessConfig::facts`, the CLI's
 `--reuse` and `--exclusive`). The store can keep a fact file per EngineId, shared by every session, and a session reads
-it; `tongs doctor --save` writes the reuse rule and the prompt rate it measured (source `Probed`), and no other command writes one. A session journals a
+it; `tongs doctor --save` writes the reuse rule and the prompt rate it measured (source `Probed`) and, when `/props` declares
+`reasoning_budget` as `request`, the thinking budget the engine takes (source `Declared("/props")`, a key `budget` of the file
+that older files lack, as `prefill` was added), and no other command writes one. A session journals a
 `fact` copy of each fact it uses, and a fact probed under another server version is to be probed again. The fact files
 are `<root>/facts/<SHA-256 of the id>.json`, each written under a temporary name of its own (the writer's pid and token,
 and a counter the file system settles with `create_new`, so two overlapping writes of one engine never share one),

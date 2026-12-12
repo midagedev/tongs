@@ -95,6 +95,9 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // every key. No line that was there changed or moved. FAIL-first: this test against the tree before the lines.
 // RE-PIN(2026-12-12): and one line, `effort_field`, after `effort_source`, beside `effort`, `effort_levels` and `add_dirs`: the
 // keys they show are new, none moved. Pre-edited with the keys, no red run of the old goldens.
+// RE-PIN(2026-12-12): and one line, `effort_budgets`, after `effort_levels`: `-` where the engine takes no budget. No line moved.
+// FAIL-first: `every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help` read `the engine key
+// `effort_budgets` has no line in `tongs config`` before the line was written.
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
     let turns = tongs_core::run::Limits::default().turns;
@@ -161,6 +164,7 @@ effort -
 effort_source -
 effort_field -
 effort_levels -
+effort_budgets -
 add_dirs -
 allow_rules 1
 allow.0 read
@@ -405,6 +409,7 @@ effort -
 effort_source -
 effort_field -
 effort_levels -
+effort_budgets -
 add_dirs -
 allow_rules 0
 deny_rules 0
@@ -1474,6 +1479,48 @@ fn the_effort_lines_show_the_level_in_force_its_source_and_the_engines_levels() 
         text.lines()
             .any(|line| line == "effort_field reasoning_effort"),
         "{text}"
+    );
+}
+
+// 2026-12-12: an engine that takes a thinking budget shows the table its requests use, the entry's own over the defaults.
+#[test]
+fn the_budgets_line_shows_the_table_in_force_for_an_engine_that_takes_a_budget_and_a_dash_for_another()
+ {
+    use crate::effort::Budgets;
+
+    let with = EXAMPLE.replace(
+        "\"local\": {",
+        "\"local\": { \"effort_field\": \"reasoning_budget\", \"effort_budgets\": { \"low\": 2048 },",
+    );
+    let text = shown(&with, &Flags::default(), &[]);
+    assert!(
+        text.lines().any(|line| line
+            == "effort_budgets low=2048,medium=4096,high=16384,xhigh=32768,max=-1"),
+        "{text}"
+    );
+    let plain = shown(EXAMPLE, &Flags::default(), &[]);
+    assert!(
+        plain.lines().any(|line| line == "effort_budgets -"),
+        "an engine that takes no budget has none: {plain}"
+    );
+    let defaults = shown(
+        &EXAMPLE.replace(
+            "\"local\": {",
+            "\"local\": { \"effort_field\": \"reasoning_budget\",",
+        ),
+        &Flags::default(),
+        &[],
+    );
+    assert!(
+        defaults.lines().any(|line| line
+            == format!(
+                "effort_budgets {}",
+                Budgets::standard()
+                    .words()
+                    .replace(", ", ",")
+                    .replace(' ', "=")
+            )),
+        "with no table of its own the defaults are shown: {defaults}"
     );
 }
 

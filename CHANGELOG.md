@@ -27,12 +27,20 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   `session_other_folders` refuses a start that gives others. `--sandbox off` holds no `:ro` folder against a command. With a
   folder added the model, the `changed` list, the events and an approval show work-folder paths in full, as they always did
   for more than one folder.
-- `--effort off|low|medium|high|xhigh|max` and the config keys `effort`, `effort_field` and `effort_levels` ask the model to
-  reason less or not at all, the way the engine's entry declares it takes the ask: `reasoning_effort` for a level,
-  `thinking` (`{"type":"disabled"}`) or `template_kwargs` (`{"enable_thinking":false}` in the first header's render
-  settings) for `off`. A value the entry does not declare is refused by name before the first request. Unset, the request is
-  byte for byte the same, so no `PREFIX_MOVES` entry: the request fields are in no digest. The assistant entry's request
-  fields grow the optional `reasoning_effort` and `thinking`.
+- `--effort off|low|medium|high|xhigh|max` and the config keys `effort`, `effort_field`, `effort_levels` and `effort_budgets`
+  ask the model to reason less or not at all, the way the engine's entry declares it takes the ask: `reasoning_effort` for a
+  level, `thinking` (`{"type":"disabled"}`) or `template_kwargs` (`{"enable_thinking":false}` in the first header's render
+  settings) for `off`, or `reasoning_budget`, a cap on the thinking in tokens for each level (low 1024, medium 4096, high 16384, xhigh 32768, max -1, -1 is no cap;
+  `effort_budgets` changes any of them, and `off` is the render settings, never a budget of 0). A value the entry does not
+  declare is refused by name before the first request. Unset, the request is byte for byte the same, so no `PREFIX_MOVES`
+  entry: the request fields are in no digest. The assistant entry's request fields grow the optional `reasoning_effort`,
+  `thinking` and `reasoning_budget`. An engine whose entry says `reasoning_budget` is asked for `medium` (4096 tokens) when no
+  effort is set anywhere, and tongs says so once (`thinking capped at 4096 tokens (effort medium); --effort max lifts it`); the other three ways
+  send nothing unasked. `tongs doctor` has a `budget` row: it passes when `/props` declares `reasoning_budget` as `request` (the
+  server takes an integer `reasoning_budget` in each request) and `--save` keeps that as a declared fact, so that an entry that
+  declares no `effort_field` takes `reasoning_budget` (the entry's own field wins); with no such declaration the row says not
+  declared and names the entry line to write, and any other word is shown as written and read as nothing declared. The
+  fact file's optional `budget` is a new key of fact file version 1, as `prefill` was.
 - The model a response names is on each `turn_ended` event and the journal's `assistant` entry (optional fields), and one
   `model_served_differs` line a session says when it is not the model asked for.
 - `--json-deltas off` writes one event a finished text or reasoning block.

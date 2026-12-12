@@ -1300,6 +1300,7 @@ mod tests {
             parallel_tool_calls: None,
             reasoning_effort: None,
             thinking: None,
+            reasoning_budget: None,
         }
     }
 

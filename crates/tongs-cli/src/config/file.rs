@@ -34,11 +34,11 @@ use serde_json::{Map, Value};
 
 use tongs_core::entry::EnvName;
 use tongs_core::tools::{BUILTIN, Rules, Sandbox};
-use tongs_core::wire::{ReasoningEffort, ReasoningRule};
+use tongs_core::wire::{ReasoningBudget, ReasoningEffort, ReasoningRule};
 use tongs_tui::{Form, Notify, Show, ShowKey};
 
 use crate::adddir::{AddDir, Empty};
-use crate::effort::{Effort, EffortField};
+use crate::effort::{Budgets, Effort, EffortField};
 
 use super::error::Error;
 use super::history::History;
@@ -203,11 +203,30 @@ pub(crate) const ENGINE: Shape = Shape {
         ),
         (
             "effort_field",
-            "reasoning_effort, thinking or template_kwargs: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; with none declared `--effort` is refused by name",
+            "reasoning_effort, thinking, template_kwargs or reasoning_budget: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; reasoning_budget sends the request field of that name, a count of tokens of thinking for each level (`effort_budgets`, and `-1` for no cap), and takes `off` as template_kwargs does; with none declared `--effort` is refused by name, unless the engine's kept facts say it takes a budget (`tongs doctor --save` of a server whose /props declares reasoning_budget as request), which reads as reasoning_budget where the entry declares no field; and an engine that takes reasoning_budget and has no effort set is asked for `medium`",
+        ),
+        (
+            "effort_budgets",
+            "an object of the levels low, medium, high, xhigh and max, each a whole number of tokens of thinking from 0, or -1 for no cap: the `reasoning_budget` each level asks for, over the defaults (low 1024, medium 4096, high 16384, xhigh 32768, max -1); the merged table must rise with the level, -1 counting above every number and only for the last; read when `effort_field` is reasoning_budget, and refused by name where it is not",
         ),
         (
             "vision",
             "true when the server takes images, false when it does not (then no image is sent to it); a server that declares it (llama-server and bloomery do, at /props) is believed over true, and false here wins over its declaration; with none, no image is sent and the read tool says how to set this",
+        ),
+    ],
+};
+
+/// The `effort_budgets` object of an engine: one key for each level, in the order of the levels.
+pub(crate) const EFFORT_BUDGETS: Shape = Shape {
+    of: "effort_budgets",
+    keys: &[
+        ("low", "the tokens of thinking `low` asks for"),
+        ("medium", "the tokens of thinking `medium` asks for"),
+        ("high", "the tokens of thinking `high` asks for"),
+        ("xhigh", "the tokens of thinking `xhigh` asks for"),
+        (
+            "max",
+            "the tokens of thinking `max` asks for; -1 for no cap",
         ),
     ],
 };
@@ -326,6 +345,9 @@ pub(crate) struct Engine {
     /// The levels of `reasoning_effort` the engine is declared to take, in the order the file lists them; none when it
     /// lists none.
     pub(crate) effort_levels: Vec<ReasoningEffort>,
+    /// The tokens each level asks for when the engine's `effort_field` is `reasoning_budget`: the file's `effort_budgets`
+    /// merged over the defaults and checked as a whole; `None` when the entry gives none.
+    pub(crate) effort_budgets: Option<Budgets>,
 }
 
 /// The largest context window the file may name, in tokens: a typo's guard (a count with an extra digit), not a claim
@@ -816,6 +838,10 @@ impl Reader<'_> {
             .get("compact_at")
             .map(|value| self.compact_at(value, &key.child("compact_at")))
             .transpose()?;
+        let effort_field = map
+            .get("effort_field")
+            .map(|value| self.effort_field(value, &key.child("effort_field")))
+            .transpose()?;
         // A share of a window nobody named is a setting that does nothing: refused by name, never quietly ignored.
         if let (Some(CompactAt::Percent(_)), None) = (compact_at, context) {
             return Err(self.bad(
@@ -851,9 +877,10 @@ impl Reader<'_> {
                 Some(value) => self.effort_levels(value, &key.child("effort_levels"))?,
                 None => Vec::new(),
             },
-            effort_field: map
-                .get("effort_field")
-                .map(|value| self.effort_field(value, &key.child("effort_field")))
+            effort_field,
+            effort_budgets: map
+                .get("effort_budgets")
+                .map(|value| self.effort_budgets(value, &key.child("effort_budgets"), effort_field))
                 .transpose()?,
         })
     }
@@ -872,11 +899,61 @@ impl Reader<'_> {
             .ok_or_else(|| self.bad(key, "is not low, medium, high, xhigh or max"))
     }
 
-    /// How an engine takes an effort: one of the words `reasoning_effort`, `thinking` and `template_kwargs`.
+    /// How an engine takes an effort: one of the words `reasoning_effort`, `thinking`, `template_kwargs` and
+    /// `reasoning_budget`.
     fn effort_field(&self, value: &Value, key: &Key) -> Result<EffortField, Error> {
         let word = self.text(value, key)?;
-        EffortField::from_word(&word)
-            .ok_or_else(|| self.bad(key, "is not reasoning_effort, thinking or template_kwargs"))
+        EffortField::from_word(&word).ok_or_else(|| {
+            self.bad(
+                key,
+                "is not reasoning_effort, thinking, template_kwargs or reasoning_budget",
+            )
+        })
+    }
+
+    /// The tokens each level asks for, as an engine whose `effort_field` is `field` is given them: the levels written, over
+    /// the defaults, and the whole table checked. A setting that does nothing is refused by name: a table for an engine
+    /// that does not take `reasoning_budget` is never read.
+    fn effort_budgets(
+        &self,
+        value: &Value,
+        key: &Key,
+        field: Option<EffortField>,
+    ) -> Result<Budgets, Error> {
+        if field != Some(EffortField::ReasoningBudget) {
+            return Err(self.bad(
+                key,
+                "is read when this engine's `effort_field` is reasoning_budget, and it is not: set that, or take this out",
+            ));
+        }
+        let map = self.object(value, key, &EFFORT_BUDGETS)?;
+        let mut given = Vec::new();
+        for level in ReasoningEffort::ALL {
+            if let Some(value) = map.get(level.word()) {
+                given.push((level, self.budget(value, &key.child(level.word()))?));
+            }
+        }
+        Budgets::with(&given).map_err(|error| Error::BadBudgets {
+            path: self.path.to_path_buf(),
+            key: key.0.clone(),
+            error,
+        })
+    }
+
+    /// A budget of thinking: a whole number of tokens from 0 to 4294967295, or -1 for no cap.
+    fn budget(&self, value: &Value, key: &Key) -> Result<ReasoningBudget, Error> {
+        let Value::Number(number) = value else {
+            return Err(self.wrong(key, "a whole number", value));
+        };
+        number
+            .as_i64()
+            .and_then(ReasoningBudget::from_wire)
+            .ok_or_else(|| {
+                self.bad(
+                    key,
+                    "is not a whole number of tokens from 0 to 4294967295, or -1 for no cap",
+                )
+            })
     }
 
     /// An array of levels, each named by its place when it is not one.

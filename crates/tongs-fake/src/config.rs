@@ -141,6 +141,9 @@ pub struct Declares {
     pub caps: Option<Caps>,
     /// `thinking_off`.
     pub thinking_off: Option<String>,
+    /// `reasoning_budget`, beside `thinking_off` in the top object: `request` says each request takes an integer
+    /// `reasoning_budget`, `-1` for no cap.
+    pub reasoning_budget: Option<String>,
 }
 
 /// What `chat_template_caps` says of tool calls.

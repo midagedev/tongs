@@ -191,10 +191,11 @@ fn an_unknown_key_lists_the_keys_of_its_place() {
         shape: &ENGINE,
     }
     .to_string();
-    // RE-PIN(2026-12-12): the engine's keys grew `effort_field`, after `effort_levels` in the key table's order.
+    // RE-PIN(2026-12-12): the engine's keys grew `effort_field` and `effort_budgets`, after `effort_levels` in the key table's
+    // order. FAIL-first: the first read `left: "... effort_levels, effort_field, effort_budgets, vision; ..."`.
     assert_eq!(
         engine,
-        "config_unknown_key: /c/config.json: `engines.a.apikey` is not a key of an engine — its keys are endpoint, model, reuse, exclusive, key_env, context, compact_at, reasoning, effort, effort_levels, effort_field, vision; remove it or fix its spelling"
+        "config_unknown_key: /c/config.json: `engines.a.apikey` is not a key of an engine — its keys are endpoint, model, reuse, exclusive, key_env, context, compact_at, reasoning, effort, effort_levels, effort_field, effort_budgets, vision; remove it or fix its spelling"
     );
     let top = Error::UnknownKey {
         path: path(),

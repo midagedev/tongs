@@ -12,6 +12,7 @@ use tongs_core::engine::{EngineId, ModelName};
 use tongs_core::entry::FactSource;
 use tongs_core::facts::{
     Echo, EngineFacts, FACT_FILE_VERSION, Fact, FactFileError, PastReasoning, PrefillRate, Tenancy,
+    ThinkingBudget,
 };
 use tongs_core::ids::SessionId;
 use tongs_core::store::{DirStore, FactStore, Holder, MemStore, Store, StoreError};
@@ -42,6 +43,7 @@ fn probed() -> EngineFacts {
             value: PrefillRate::per_second(Tokens::new(460)).unwrap(),
             source: probe,
         }),
+        budget: Some(Fact::declared(ThinkingBudget::PerRequest, "/props")),
     }
 }
 
@@ -101,6 +103,11 @@ fn a_fact_file_reads_back_as_written_and_a_wrong_one_is_refused_by_name() {
             .into_bytes(),
             "unreadable",
         ),
+        (
+            text.replace("\"value\":\"request\"", "\"value\":\"param\"")
+                .into_bytes(),
+            "budget",
+        ),
     ];
     for (bytes, name) in cases {
         let error = EngineFacts::from_file(&bytes, &engine()).unwrap_err();
@@ -109,6 +116,7 @@ fn a_fact_file_reads_back_as_written_and_a_wrong_one_is_refused_by_name() {
             FactFileError::Version { found: 2 } => "version",
             FactFileError::ZeroRate => "zero",
             FactFileError::Reuse { .. } => "reuse",
+            FactFileError::Budget { .. } => "budget",
             FactFileError::Version { .. } | FactFileError::OtherEngine { .. } => "other",
         };
         assert_eq!(matched, name, "refused as {name}: {error}");
@@ -142,6 +150,10 @@ fn configured_facts_win_over_stored_ones_and_stored_ones_fill_the_rest() {
     assert_eq!(
         merged.prefill, stored.prefill,
         "as is one the host has none of"
+    );
+    assert_eq!(
+        merged.budget, stored.budget,
+        "the declared thinking budget is the store's: no flag sets it"
     );
     assert_eq!(
         EngineFacts::default().over(&stored),

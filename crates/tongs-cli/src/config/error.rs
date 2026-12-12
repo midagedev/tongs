@@ -13,6 +13,7 @@ use super::file::{Name, Shape};
 use super::keys::{self, Kind};
 use super::path::{Named, NoPlace, VARIABLE};
 use super::resolve::{ENDPOINT_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR};
+use crate::effort::NotIncreasing;
 use crate::exit::Exit;
 
 /// Why the config file, or the settings made from it, cannot be used.
@@ -53,6 +54,12 @@ pub(crate) enum Error {
         path: PathBuf,
         key: String,
         why: &'static str,
+    },
+    /// An engine's `effort_budgets`, merged with the defaults, whose levels do not each take more than the one below.
+    BadBudgets {
+        path: PathBuf,
+        key: String,
+        error: NotIncreasing,
     },
     /// A rule of `permissions` that does not parse: `key` is its place (`permissions.allow[2]`), the error holds the rule
     /// as written and the column of the fault.
@@ -121,6 +128,7 @@ impl Error {
             | Self::MissingKey { .. }
             | Self::WrongType { .. }
             | Self::BadValue { .. }
+            | Self::BadBudgets { .. }
             | Self::BadRule { .. }
             | Self::UnknownEngine { .. }
             | Self::NoFile { .. }
@@ -210,6 +218,12 @@ impl fmt::Display for Error {
             Self::BadValue { path, key, why } => write!(
                 f,
                 "config_bad_value: {}: {} {why} — change it",
+                path.display(),
+                at(key)
+            ),
+            Self::BadBudgets { path, key, error } => write!(
+                f,
+                "config_bad_budgets: {}: {} {error} — change it",
                 path.display(),
                 at(key)
             ),

@@ -90,6 +90,7 @@ async fn a_template_that_drops_past_reasoning_backs_the_floor_from_before_it() {
                 }),
                 tenancy: Fact::configured(Tenancy::Exclusive),
                 prefill: None,
+                budget: None,
             };
             let rig = rig().facts(facts).build(vec![
                 Step::reply(&[])

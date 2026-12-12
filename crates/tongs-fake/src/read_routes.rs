@@ -121,6 +121,9 @@ fn declare(document: &mut serde_json::Map<String, Value>, declares: &Declares) {
     if let Some(thinking_off) = &declares.thinking_off {
         document.insert("thinking_off".to_owned(), json!(thinking_off));
     }
+    if let Some(budget) = &declares.reasoning_budget {
+        document.insert("reasoning_budget".to_owned(), json!(budget));
+    }
 }
 
 /// The body of `GET /v1/models`: the models the server lists. The numbers that describe a real model (its vocabulary,

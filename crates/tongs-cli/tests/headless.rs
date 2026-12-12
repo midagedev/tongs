@@ -973,6 +973,402 @@ async fn a_saved_session_asks_what_the_entry_of_the_engine_it_runs_on_declares_n
     Ok(())
 }
 
+// ---- reasoning_budget ----------------------------------------------------------------------------------------------------
+
+/// The line a run says once on stderr when an engine that takes a thinking budget is asked for its default.
+const DEFAULT_SAID: &str = "thinking capped at 4096 tokens (effort medium); --effort max lifts it";
+
+/// The config file `c.json` of a rig with the engine `e` declaring `effort_field` `reasoning_budget`, saying `extra` (a comma
+/// and members, or nothing) of itself and `top` (the same) beside the engines; its path.
+fn budget_config(rig: &Rig, url: &str, extra: &str, top: &str) -> Res<String> {
+    let path = rig.tmp.path().join("c.json");
+    fs::write(
+        &path,
+        format!(
+            r#"{{"engines":{{"e":{{"endpoint":"{url}","effort_field":"reasoning_budget"{extra}}}}},"default":"e"{top}}}"#
+        ),
+    )?;
+    Ok(path.display().to_string())
+}
+
+/// What the request at `at` asked of reasoning: its `reasoning_budget`, and whether it carried any other reasoning field.
+fn budget_sent(server: &FakeServer, at: usize) -> Res<(Option<i64>, bool)> {
+    let body: Value = serde_json::from_str(&chats(server).get(at).ok_or("no such request")?.body)?;
+    let others = ["reasoning_effort", "thinking", "chat_template_kwargs"]
+        .iter()
+        .any(|key| body.get(key).is_some());
+    Ok((body.get("reasoning_budget").and_then(Value::as_i64), others))
+}
+
+#[tokio::test]
+async fn a_budget_engine_sends_each_levels_tokens_and_max_as_minus_one_and_nothing_else_of_reasoning()
+-> Res<()> {
+    let server = fake((0..5).map(|_| Reply::text("ok")).collect()).await?;
+    // The table is the code's own, written out here once so that a level moved by one place is a red line.
+    let table = [
+        ("low", 1024),
+        ("medium", 4096),
+        ("high", 16_384),
+        ("xhigh", 32_768),
+        ("max", -1),
+    ];
+    for (at, (level, tokens)) in table.into_iter().enumerate() {
+        let rig = Rig::new()?;
+        let config = budget_config(&rig, &server.url(), "", "")?;
+        let ran = rig
+            .run(
+                &server.url(),
+                &["--config", &config, "--engine", "e", "--effort", level],
+                "hi",
+            )
+            .await?;
+        assert_eq!(ran.code, Some(OK), "{level}: {}", ran.stderr);
+        assert_eq!(
+            budget_sent(&server, at)?,
+            (Some(tokens), false),
+            "{level} asks for {tokens} tokens and no other reasoning field"
+        );
+        assert!(
+            !ran.stderr.contains("thinking capped"),
+            "an effort that was asked for is not the default, and says nothing: {}",
+            ran.stderr
+        );
+        let entries = journal_entries(&rig)?;
+        assert!(
+            entries
+                .iter()
+                .filter(|entry| entry["kind"] == "assistant")
+                .all(|entry| entry["request"]["fields"]["reasoning_budget"] == tokens),
+            "each assistant entry records the budget it was sent with: {entries:?}"
+        );
+    }
+    // 2026-12-12: the bytes of one level, in a whole request: the field is one integer after the fields before it and before
+    // `stream` (the unit test of the wire pins a whole body; this pins the place in the one a run sends).
+    let medium = &chats(&server)[1].body;
+    assert!(
+        medium.contains(
+            r#","reasoning_budget":4096,"stream":true,"stream_options":{"include_usage":true}"#
+        ),
+        "{medium}"
+    );
+    assert!(
+        chats(&server)[4]
+            .body
+            .contains(r#","reasoning_budget":-1,"stream":true,"#),
+        "no cap is written out as -1"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn off_of_a_budget_engine_is_the_first_headers_settings_and_no_budget_at_all() -> Res<()> {
+    let server = fake(vec![Reply::text("ok")]).await?;
+    let rig = Rig::new()?;
+    let config = budget_config(&rig, &server.url(), "", "")?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--config", &config, "--engine", "e", "--effort", "off"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    let body: Value = serde_json::from_str(&first_body(&server)?)?;
+    assert_eq!(
+        body["chat_template_kwargs"],
+        json!({"enable_thinking": false}),
+        "off is the template's own switch, the measured way to take the thought away"
+    );
+    assert!(
+        body.get("reasoning_budget").is_none(),
+        "and never a budget of 0, which was not measured: {body}"
+    );
+    assert!(!ran.stderr.contains("thinking capped"), "{}", ran.stderr);
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_quiet_or_for_the_other_three_fields()
+-> Res<()> {
+    let server = fake((0..6).map(|_| Reply::text("ok")).collect()).await?;
+    let rig = Rig::new()?;
+    let config = budget_config(&rig, &server.url(), "", "")?;
+    let ran = rig
+        .run(&server.url(), &["--config", &config, "--engine", "e"], "hi")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    assert_eq!(
+        budget_sent(&server, 0)?,
+        (Some(4096), false),
+        "medium by default"
+    );
+    assert_eq!(
+        ran.stderr.matches(DEFAULT_SAID).count(),
+        1,
+        "said once, on stderr, with what lifts it: {}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stdout.contains("thinking capped"),
+        "standard output stays the answer's: {}",
+        ran.stdout
+    );
+    let entries = journal_entries(&rig)?;
+    assert!(
+        entries
+            .iter()
+            .filter(|entry| entry["kind"] == "assistant")
+            .all(|entry| entry["request"]["fields"]["reasoning_budget"] == 4096),
+        "the journal records what was sent: {entries:?}"
+    );
+    // `--quiet` leaves the line out, as it leaves out every line of that channel; the request is the same.
+    let quiet = Rig::new()?;
+    let config = budget_config(&quiet, &server.url(), "", "")?;
+    let ran = quiet
+        .run(
+            &server.url(),
+            &["--config", &config, "--engine", "e", "--quiet"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    assert_eq!(budget_sent(&server, 1)?, (Some(4096), false));
+    assert!(!ran.stderr.contains("thinking capped"), "{}", ran.stderr);
+    // The other three ways of taking an effort send nothing when none is set, and say nothing.
+    for (at, field) in ["reasoning_effort", "thinking", "template_kwargs"]
+        .into_iter()
+        .enumerate()
+    {
+        let other = Rig::new()?;
+        let config = declared_config(&other, &server.url(), field)?;
+        let ran = other
+            .run(&server.url(), &["--config", &config, "--engine", "e"], "hi")
+            .await?;
+        assert_eq!(ran.code, Some(OK), "{field}: {}", ran.stderr);
+        assert_eq!(
+            budget_sent(&server, 2 + at)?,
+            (None, false),
+            "{field}: no effort set, nothing sent"
+        );
+        assert!(
+            !ran.stderr.contains("thinking capped"),
+            "{field}: {}",
+            ran.stderr
+        );
+    }
+    Ok(())
+}
+
+/// One run of an engine that takes a budget, with `extra` in its entry, `top` beside the engines and `flags`: the tokens the
+/// request asked for, which are held to be the ask that was set and not the default, with nothing said of a default.
+async fn wins_over_the_default(extra: &str, top: &str, flags: &[&str], tokens: i64) -> Res<()> {
+    let server = fake(vec![Reply::text("ok")]).await?;
+    let rig = Rig::new()?;
+    let config = budget_config(&rig, &server.url(), extra, top)?;
+    let mut all = vec!["--config", config.as_str(), "--engine", "e"];
+    all.extend_from_slice(flags);
+    let ran = rig.run(&server.url(), &all, "hi").await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    assert_eq!(
+        budget_sent(&server, 0)?,
+        (Some(tokens), false),
+        "the ask that was set, not the default"
+    );
+    assert!(
+        !ran.stderr.contains("thinking capped"),
+        "nothing is said of a default that was not used: {}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_flag_wins_over_the_engines_entry_the_file_and_the_default() -> Res<()> {
+    wins_over_the_default(
+        r#","effort":"high""#,
+        r#","effort":"max""#,
+        &["--effort", "low"],
+        1024,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn the_engines_entry_wins_over_the_file_and_the_default() -> Res<()> {
+    wins_over_the_default(r#","effort":"high""#, r#","effort":"max""#, &[], 16_384).await
+}
+
+#[tokio::test]
+async fn the_files_key_wins_over_the_default() -> Res<()> {
+    wins_over_the_default("", r#","effort":"max""#, &[], -1).await
+}
+
+#[tokio::test]
+async fn an_engines_own_table_is_what_a_level_and_the_default_ask_for_and_a_bad_table_is_refused_before_any_request()
+-> Res<()> {
+    let server = fake(vec![Reply::text("ok"), Reply::text("ok")]).await?;
+    let table = r#","effort_budgets":{"medium":6000,"max":65536}"#;
+    let rig = Rig::new()?;
+    let config = budget_config(&rig, &server.url(), table, "")?;
+    let default = rig
+        .run(&server.url(), &["--config", &config, "--engine", "e"], "hi")
+        .await?;
+    assert_eq!(default.code, Some(OK), "{}", default.stderr);
+    assert_eq!(budget_sent(&server, 0)?, (Some(6000), false));
+    assert!(
+        default
+            .stderr
+            .contains("thinking capped at 6000 tokens (effort medium); --effort max raises it"),
+        "the line says the entry's number, and that max here raises the cap: {}",
+        default.stderr
+    );
+    let max = Rig::new()?;
+    let config = budget_config(&max, &server.url(), table, "")?;
+    let ran = max
+        .run(
+            &server.url(),
+            &["--config", &config, "--engine", "e", "--effort", "max"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    assert_eq!(budget_sent(&server, 1)?, (Some(65_536), false));
+    let bad = Rig::new()?;
+    let config = budget_config(&bad, &server.url(), r#","effort_budgets":{"low":9000}"#, "")?;
+    let refused = bad
+        .run(&server.url(), &["--config", &config, "--engine", "e"], "hi")
+        .await?;
+    assert_ne!(refused.code, Some(OK), "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("config_bad_budgets")
+            && refused.stderr.contains("engines.e.effort_budgets"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(chats(&server).len(), 2, "the refused start sent no request");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_reopened_budget_session_sends_the_bytes_it_sent_and_a_level_of_its_own_is_not_moved_to_the_default()
+-> Res<()> {
+    let server = fake((0..5).map(|_| Reply::text("ok")).collect()).await?;
+    let rig = Rig::new()?;
+    let config = budget_config(&rig, &server.url(), "", "")?;
+    let base = ["--config", config.as_str(), "--engine", "e"];
+    let first = rig
+        .run(&server.url(), &[&["--json"][..], &base[..]].concat(), "hi")
+        .await?;
+    assert_eq!(first.code, Some(OK), "{}", first.stderr);
+    let id = objects(&first.stdout)?[0]["session"]
+        .as_str()
+        .ok_or("no session")?
+        .to_owned();
+    // The default again, from the journal: nothing set, the session carries 4096, and the line is said of what is sent.
+    let again = rig
+        .run(
+            &server.url(),
+            &[&base[..], &["--session", &id][..]].concat(),
+            "again",
+        )
+        .await?;
+    assert_eq!(again.code, Some(OK), "{}", again.stderr);
+    assert_eq!(budget_sent(&server, 1)?, (Some(4096), false));
+    let before = |at: usize| -> Res<String> {
+        let all = chats(&server);
+        let body = &all.get(at).ok_or("no such request")?.body;
+        Ok(body
+            .split(r#""messages":"#)
+            .next()
+            .ok_or("no messages")?
+            .to_owned())
+    };
+    assert_eq!(
+        before(0)?,
+        before(1)?,
+        "a reopened session writes the bytes before its messages that it wrote"
+    );
+    // A level the person asked for is the session's own from then on: a reopen with nothing set keeps it, and says nothing.
+    let lifted = rig
+        .run(
+            &server.url(),
+            &[&base[..], &["--session", &id, "--effort", "max"][..]].concat(),
+            "third",
+        )
+        .await?;
+    assert_eq!(lifted.code, Some(OK), "{}", lifted.stderr);
+    assert_eq!(budget_sent(&server, 2)?, (Some(-1), false));
+    let kept = rig
+        .run(
+            &server.url(),
+            &[&base[..], &["--session", &id][..]].concat(),
+            "fourth",
+        )
+        .await?;
+    assert_eq!(kept.code, Some(OK), "{}", kept.stderr);
+    assert_eq!(
+        budget_sent(&server, 3)?,
+        (Some(-1), false),
+        "the lifted cap stays lifted: the default is under a session's own level"
+    );
+    assert!(
+        !kept.stderr.contains("thinking capped"),
+        "and the default is not said of a budget that is not the default: {}",
+        kept.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_started_with_thinking_off_goes_on_without_a_budget_and_refuses_a_level_by_name()
+-> Res<()> {
+    let server = fake((0..3).map(|_| Reply::text("ok")).collect()).await?;
+    let rig = Rig::new()?;
+    let config = budget_config(&rig, &server.url(), "", "")?;
+    let base = ["--config", config.as_str(), "--engine", "e"];
+    let off = rig
+        .run(
+            &server.url(),
+            &[&["--json", "--effort", "off"][..], &base[..]].concat(),
+            "hi",
+        )
+        .await?;
+    assert_eq!(off.code, Some(OK), "{}", off.stderr);
+    let id = objects(&off.stdout)?[0]["session"]
+        .as_str()
+        .ok_or("no session")?
+        .to_owned();
+    let kept = rig
+        .run(
+            &server.url(),
+            &[&base[..], &["--session", &id][..]].concat(),
+            "again",
+        )
+        .await?;
+    assert_eq!(kept.code, Some(OK), "{}", kept.stderr);
+    assert_eq!(
+        budget_sent(&server, 1)?,
+        (None, true),
+        "the header holds the switch: no budget is sent under it, and no default"
+    );
+    assert!(!kept.stderr.contains("thinking capped"), "{}", kept.stderr);
+    let refused = rig
+        .run(
+            &server.url(),
+            &[&base[..], &["--session", &id, "--effort", "high"][..]].concat(),
+            "level",
+        )
+        .await?;
+    assert_eq!(refused.code, Some(64), "{}", refused.stderr);
+    assert!(
+        refused.stderr.contains("session_effort_in_header"),
+        "{}",
+        refused.stderr
+    );
+    assert_eq!(chats(&server).len(), 2, "the refused start sent no request");
+    Ok(())
+}
+
 // ---- --add-dir -----------------------------------------------------------------------------------------------------------
 
 /// The canonical text of `path`: the roots a session records are the places they lead to.

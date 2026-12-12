@@ -95,6 +95,47 @@ fn a_session_last_on_another_engine_of_the_file_resolves_the_settings_again_on_i
     );
 }
 
+// 2026-12-12: an effort asked of an entry that declares no `effort_field` is not refused before the connect, since the facts
+// kept for the connected engine may say it takes a thinking budget; `effort_with` settles it with them, or refuses it.
+#[test]
+fn an_effort_of_an_entry_with_no_field_waits_for_the_connect_and_is_taken_by_a_kept_budget_or_refused()
+ {
+    use tongs_core::facts::{Fact, ThinkingBudget};
+    use tongs_core::wire::{ReasoningBudget, ReasoningEffort};
+
+    let dir = TempDir::new("engines-effort-waits");
+    let file = config_of(&dir, &[("first", "http://one.test")]);
+    let args = chat_args(&format!("chat --effort high --config {}", file.display()));
+    let settings = config::settings(Os::Unix, args.config.as_deref(), &args.flags(), &no_env)
+        .expect("the settings of the line");
+    let mut basis = Basis::of_owing(settings, &args.flags(), &no_env)
+        .expect("the basis: the effort is not refused yet");
+    assert!(
+        basis.pay().is_ok(),
+        "nothing is owed before the connect: a kept fact may take it"
+    );
+    let kept = EngineFacts {
+        budget: Some(Fact::declared(ThinkingBudget::PerRequest, "/props")),
+        ..EngineFacts::default()
+    };
+    let settled = basis
+        .effort_with(&kept)
+        .expect("a kept budget takes a level");
+    assert_eq!(
+        settled.reasoning.budget,
+        Some(ReasoningBudget::Tokens(16_384)),
+        "{:?}: high is its tokens",
+        ReasoningEffort::High
+    );
+    let refused = basis
+        .effort_with(&EngineFacts::default())
+        .expect_err("with no fact the same ask is refused by name");
+    assert!(
+        refused.to_string().contains("declares no `effort_field`"),
+        "{refused}"
+    );
+}
+
 #[test]
 fn the_engine_the_chat_is_on_already_and_a_session_that_never_moved_change_nothing() {
     let dir = TempDir::new("engines-same");

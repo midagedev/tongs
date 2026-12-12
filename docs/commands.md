@@ -754,14 +754,24 @@ and each is a flag, a config key and a line that says what happened.
   model to think less or more. How a server takes the ask is a fact only the engine's entry in the config file can declare
   (`effort_field`, never guessed from the address): `reasoning_effort` sends that request field for each level in the entry's
   `effort_levels`; `thinking` sends `"thinking":{"type":"disabled"}` for `off`; `template_kwargs` writes
-  `{"enable_thinking":false}` as the session's render settings for `off`. A value the entry does not declare, and any value
-  for an entry that declares nothing, is refused before the first request and names the key to set; with no flag and no key
+  `{"enable_thinking":false}` as the session's render settings for `off`; `reasoning_budget` sends `"reasoning_budget":N`, a
+  cap on the thinking in tokens, for a level (low 1024, medium 4096, high 16384, xhigh 32768, max -1, where -1 is no cap; the entry's `effort_budgets` changes any
+  of them) and the same render settings for `off`, never a budget of 0. A value the entry does not declare, and any value
+  for an entry that declares nothing and whose engine has no kept budget fact, is refused before the first request (after
+  the connect, which is what reads the fact) and names the key to set; with no flag and no key
   the request is byte for byte what it was. The first two are fields of each request, written in the `assistant` entry, so a
   reopened session is asked of the engine it last ran on, not the file's default, and goes on with its last request's (when
   that engine is declared to take it, else `session_effort_not_taken`
   and a flag for one it does) and a new `--effort` changes it from the next request. `template_kwargs` is in the session's
   first header, which is never made again: a session started without it is refused `session_effort_in_header`, and a
-  `/model` move does not apply it (a row says so).
+  `/model` move does not apply it (a row says so). The same holds for `off` on a `reasoning_budget` engine.
+  An engine whose `effort_field` is `reasoning_budget`, or that declares none and whose kept facts say it takes a thinking
+  budget (`tongs doctor --save` of a server whose `/props` declares `reasoning_budget` as `request`; the entry's own
+  `effort_field` always wins over the fact), is the one engine that is asked for something when no effort is set
+  anywhere (no flag, no engine `effort`, no file `effort`): `medium`, 4096 tokens, said once on standard error for `tongs run`
+  (and not with `--quiet`) and as a row at the start of a chat: `thinking capped at 4096 tokens (effort medium); --effort max lifts it`. A reopened session that
+  already carries a budget of its own keeps it, one that carries none is given the default, and one started with the
+  `off` header is given none, and a `/model` move onto such an engine asks for the same, with its own row.
 - **The model the server says answered.** A response that names a model other than the one asked for (a router, a swapped
   model) is written once per session as `model_served_differs`, and the name is on each `turn_ended` event as `model` and
   on the journal's `assistant` entry.
@@ -774,7 +784,7 @@ and each is a flag, a config key and a line that says what happened.
   the rules.
 
 `tongs config` shows what a start settled for each of these (`shell_env`, `add_dirs`, `effort`, `effort_source`,
-`effort_field`, `effort_levels`).
+`effort_field`, `effort_levels`, `effort_budgets`).
 
 One limit of the effort is stated plainly: `template_kwargs` writes into the first header, which every request of the
 session sends whichever engine it runs on, so a session started with it keeps sending it after a reopen or a `/model` move

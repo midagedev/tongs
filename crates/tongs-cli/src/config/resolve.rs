@@ -27,7 +27,7 @@ use super::load::Loaded;
 use super::memory::Memory;
 use crate::adddir::{self, AddDir};
 use crate::app::Env;
-use crate::effort::{Effort, EffortField};
+use crate::effort::{Budgets, Effort, EffortField};
 use crate::failure::Failure;
 use crate::system;
 
@@ -369,6 +369,9 @@ pub(crate) struct Resolved {
     /// The levels of `reasoning_effort` the chosen engine is declared to take; none for an engine that lists none and
     /// for an address given alone.
     pub(crate) effort_levels: Vec<ReasoningEffort>,
+    /// The tokens each level asks for under `effort_field` `reasoning_budget`: the chosen engine's `effort_budgets` over the
+    /// defaults, which are the table when the entry says nothing.
+    pub(crate) effort_budgets: Budgets,
     /// The folders granted beside the work folder: the file's `add_dirs`, then the flags' `--add-dir`, none twice.
     pub(crate) add_dirs: Vec<AddDir>,
     /// Whether the chat keeps the prompts sent: the file's `history`, else on. No flag or variable sets it.
@@ -694,6 +697,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut effort = flags.effort.map(|level| (level, Origin::Flag));
     let mut effort_levels = Vec::new();
     let mut effort_field = None;
+    let mut effort_budgets = Budgets::standard();
     let mut history = History::default();
     let mut memory = Memory::default();
     let mut show = Show::default();
@@ -716,6 +720,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             origins.of_engine(&picked.name, listed, &place.path);
             effort_levels.clone_from(&listed.effort_levels);
             effort_field = listed.effort_field;
+            effort_budgets = listed.effort_budgets.unwrap_or(effort_budgets);
             if effort.is_none() {
                 effort = engine_effort(&picked, listed, &place.path);
             }
@@ -769,6 +774,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         effort,
         effort_field,
         effort_levels,
+        effort_budgets,
         add_dirs,
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },

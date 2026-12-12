@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tongs_core::engine::EngineId;
 use tongs_core::engine::openai::Declaration;
 use tongs_core::facts::ReuseModel;
+use tongs_core::facts::ThinkingBudget;
 use tongs_core::probe::{
     CachedSeen, Check, CountSource, Failure, Findings, Parallel, ReuseSeen, Skipped, SpeedSeen,
     ToolsSeen, UsageSeen,
@@ -18,6 +19,7 @@ use tongs_core::probe::{
 use tongs_core::run::PROBED_READ_MARGIN;
 use tongs_core::units::Tokens;
 
+use crate::effort::{Budgets, DEFAULT_LEVEL};
 use crate::exit::Exit;
 use crate::failure::of_probe;
 use crate::printed::inert;
@@ -52,6 +54,8 @@ pub(crate) enum Kept<'a> {
         reuse: Option<ReuseModel>,
         /// The prompt rate measured, in tokens a second.
         rate: Option<Tokens>,
+        /// How the server declared it takes a thinking budget.
+        budget: Option<ThinkingBudget>,
     },
     /// `--save` wrote these facts, as the engine's, in the state directory `state`.
     Written {
@@ -59,6 +63,8 @@ pub(crate) enum Kept<'a> {
         reuse: Option<ReuseModel>,
         /// The prompt rate written, in tokens a second.
         rate: Option<Tokens>,
+        /// How the server declared it takes a thinking budget, as written.
+        budget: Option<ThinkingBudget>,
         /// The state directory.
         state: &'a Path,
     },
@@ -189,6 +195,37 @@ fn rows(found: &Findings) -> [Row; 5] {
         row("reuse", &found.reuse, reuse_text, "no rule can be read"),
         row("tools", &found.tools, tools_text, "no call was asked for"),
     ]
+}
+
+/// The row of the thinking budget: what the server declares of one at `/props`, in the one word read
+/// ([`Declaration::BUDGET_PER_REQUEST`]). Any other word, and no word, is said as not declared, the other word as the server
+/// wrote it, and nothing is guessed. It is a row of its own and not a check: it asks nothing.
+fn budget_row(declared: Option<&Declaration>) -> Row {
+    let (mark, text) = match declared {
+        Some(declared) if declared.budget_per_request() => (
+            Mark::Passed,
+            "declared: a thinking budget in each request, -1 for no cap".to_owned(),
+        ),
+        Some(Declaration {
+            reasoning_budget: Some(word),
+            ..
+        }) => (
+            Mark::Open,
+            format!(
+                "not declared: /props says reasoning_budget \"{}\", which is not a word tongs reads",
+                inert(word)
+            ),
+        ),
+        Some(_) | None => (
+            Mark::Open,
+            "not declared: set \"effort_field\": \"reasoning_budget\" in the entry".to_owned(),
+        ),
+    };
+    Row {
+        mark,
+        label: "budget",
+        text,
+    }
 }
 
 /// One piece of a line that is not split across two lines: the glue that joins it to the piece before it, and its text.
@@ -446,6 +483,23 @@ fn about_window(declared: Option<&Declaration>) -> Vec<String> {
     lines
 }
 
+/// What tongs does with a thinking budget the server declared: ask for one by level, and by default, where the entry says
+/// nothing of how.
+fn about_budget(declared: Option<&Declaration>, kept: &Kept<'_>) -> Option<String> {
+    if !declared.is_some_and(Declaration::budget_per_request) {
+        return None;
+    }
+    Some(later(
+        kept,
+        &format!(
+            "ask for a thinking budget of tokens by level ({}) with --effort, and for {} ({} tokens) when no effort is set, with no `effort_field` in the engine's entry",
+            Budgets::standard().words(),
+            DEFAULT_LEVEL.word(),
+            Budgets::standard().of(DEFAULT_LEVEL).wire()
+        ),
+    ))
+}
+
 /// The lines after `tongs will:`, one a fact or gap.
 fn will(seen: &Seen<'_>, kept: &Kept<'_>) -> Vec<String> {
     let found = seen.found;
@@ -459,10 +513,11 @@ fn will(seen: &Seen<'_>, kept: &Kept<'_>) -> Vec<String> {
     lines.extend(about_speed(found, kept));
     lines.extend(about_reuse(found, kept));
     lines.extend(about_window(seen.declared));
+    lines.extend(about_budget(seen.declared, kept));
     lines
 }
 
-/// What the facts are called in a line that says what was or would be kept.
+/// What the measured facts are called in a line that says what was or would be kept.
 fn facts_words(reuse: Option<ReuseModel>, rate: Option<Tokens>) -> String {
     let mut parts = Vec::new();
     if let Some(reuse) = reuse {
@@ -474,17 +529,64 @@ fn facts_words(reuse: Option<ReuseModel>, rate: Option<Tokens>) -> String {
     parts.join(" and ")
 }
 
+/// The declared thinking budget as a line that says what was or would be kept calls it.
+fn budget_words(budget: ThinkingBudget) -> String {
+    match budget {
+        ThinkingBudget::PerRequest => "the thinking budget taken in each request".to_owned(),
+    }
+}
+
+/// Every fact a line says would be kept, the declared one after the measured.
+fn kept_words(
+    reuse: Option<ReuseModel>,
+    rate: Option<Tokens>,
+    budget: Option<ThinkingBudget>,
+) -> String {
+    let measured = facts_words(reuse, rate);
+    match budget {
+        Some(budget) if measured.is_empty() => budget_words(budget),
+        Some(budget) => format!("{measured} and {}", budget_words(budget)),
+        None => measured,
+    }
+}
+
+/// The sources of what was written: the measured facts are probed, the declared one is declared.
+fn saved_words(
+    reuse: Option<ReuseModel>,
+    rate: Option<Tokens>,
+    budget: Option<ThinkingBudget>,
+) -> String {
+    let measured = facts_words(reuse, rate);
+    match budget {
+        Some(budget) if measured.is_empty() => format!("source declared: {}", budget_words(budget)),
+        Some(budget) => format!(
+            "source probed: {measured}; source declared: {}",
+            budget_words(budget)
+        ),
+        None => format!("source probed: {measured}"),
+    }
+}
+
 /// The last line: what was kept, or how to keep it.
 fn closing(kept: &Kept<'_>) -> String {
     match kept {
         Kept::Nothing => "nothing saved: no check measured a fact to keep".to_owned(),
-        Kept::NotAsked { reuse, rate } => format!(
+        Kept::NotAsked {
+            reuse,
+            rate,
+            budget,
+        } => format!(
             "nothing saved: add --save to keep {} as this engine's facts",
-            facts_words(*reuse, *rate)
+            kept_words(*reuse, *rate, *budget)
         ),
-        Kept::Written { reuse, rate, state } => format!(
-            "saved as this engine's facts, source probed: {}, in {}",
-            facts_words(*reuse, *rate),
+        Kept::Written {
+            reuse,
+            rate,
+            budget,
+            state,
+        } => format!(
+            "saved as this engine's facts, {}, in {}",
+            saved_words(*reuse, *rate, *budget),
             state.display()
         ),
     }
@@ -495,7 +597,8 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     let mut out = String::new();
     header(&mut out, seen);
     out.push('\n');
-    for row in rows(seen.found) {
+    let budget = budget_row(seen.declared);
+    for row in rows(seen.found).into_iter().chain([budget]) {
         let first = format!(
             "{} {:<width$}",
             row.mark.glyph(),
@@ -568,20 +671,31 @@ fn declared_json(seen: &Seen<'_>) -> Value {
         "preserve_reasoning": declared.preserve_reasoning,
         "reasoning_effort_levels": declared.reasoning_effort_levels,
         "thinking_off": declared.thinking_off,
+        "reasoning_budget": declared.reasoning_budget,
     })
 }
 
 /// The facts that were or would be kept, as a JSON object.
 fn kept_json(kept: &Kept<'_>) -> Value {
-    let (state, reuse, rate) = match kept {
-        Kept::Nothing => ("nothing_measured", None, None),
-        Kept::NotAsked { reuse, rate } => ("not_saved", *reuse, *rate),
-        Kept::Written { reuse, rate, .. } => ("saved", *reuse, *rate),
+    let (state, reuse, rate, budget) = match kept {
+        Kept::Nothing => ("nothing_measured", None, None, None),
+        Kept::NotAsked {
+            reuse,
+            rate,
+            budget,
+        } => ("not_saved", *reuse, *rate, *budget),
+        Kept::Written {
+            reuse,
+            rate,
+            budget,
+            ..
+        } => ("saved", *reuse, *rate, *budget),
     };
     json!({
         "state": state,
         "reuse": reuse.map(|reuse| reuse.to_string()),
         "prompt_rate": rate.map(Tokens::get),
+        "thinking_budget": budget.map(ThinkingBudget::word),
     })
 }
 

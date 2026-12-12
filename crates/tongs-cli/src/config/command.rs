@@ -32,12 +32,13 @@ use crate::app::project::{Presence, Project};
 use crate::app::{Env, Here};
 use crate::args::{ConfigArgs, ConfigEdit, ProjectFile};
 use crate::chat;
-use crate::effort::EffortField;
+use crate::effort::{Budgets, EffortField};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::inert;
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Listing, Parts};
+use tongs_core::wire::ReasoningEffort;
 
 /// The lines of `tongs config` before those of `show`, in order, with what each says; `mcp.NAME.…` repeats for each
 /// server. [`lines`] is the whole table.
@@ -192,16 +193,20 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
     ),
     (
         "effort",
-        "the reasoning effort the requests ask for: off, low, medium, high, xhigh or max, from --effort, the engine's `effort` or the file's `effort` (the file's only when the engine lists it in `effort_levels`); - when none is asked for, and then the request has no `reasoning_effort` field",
+        "the reasoning effort the requests ask for: off, low, medium, high, xhigh or max, from --effort, the engine's `effort` or the file's `effort` (the file's only when the engine lists it in `effort_levels`); - when none is asked for, and then the request has no `reasoning_effort` field (an engine whose effort_field is reasoning_budget is asked for medium when none is set, which is not an `effort` and says so on the first screen)",
     ),
     ("effort_source", "where `effort` came from; - when none"),
     (
         "effort_field",
-        "how the engine's entry declares it takes an effort: reasoning_effort, thinking or template_kwargs; - when it declares none, and then --effort is refused by name",
+        "how the engine's entry declares it takes an effort: reasoning_effort, thinking, template_kwargs or reasoning_budget; - when it declares none, and then --effort is refused by name",
     ),
     (
         "effort_levels",
         "the levels the engine's `effort_levels` lists, comma-separated; - when it lists none, and then a level is refused by name",
+    ),
+    (
+        "effort_budgets",
+        "the tokens each level asks for where the engine's effort_field is reasoning_budget, as level=tokens comma-separated (-1 is no cap), the table's own with the engine's `effort_budgets` over it; - when the engine takes no budget",
     ),
     (
         "add_dirs",
@@ -811,6 +816,13 @@ fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
         "effort_levels",
         (!levels.is_empty()).then_some(levels.as_str()),
     );
+    optional(
+        out,
+        "effort_budgets",
+        (resolved.effort_field == Some(EffortField::ReasoningBudget))
+            .then(|| budgets_text(resolved.effort_budgets))
+            .as_deref(),
+    );
     let dirs = resolved
         .add_dirs
         .iter()
@@ -818,6 +830,15 @@ fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
         .collect::<Vec<_>>()
         .join(",");
     optional(out, "add_dirs", (!dirs.is_empty()).then_some(dirs.as_str()));
+}
+
+/// `budgets` as the `effort_budgets` line says it: `level=tokens`, comma-separated, the lowest level first.
+fn budgets_text(budgets: Budgets) -> String {
+    ReasoningEffort::ALL
+        .iter()
+        .map(|level| format!("{}={}", level.word(), budgets.of(*level).wire()))
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// The three lines of each MCP server the file names: its command, how many arguments it has, and the names (never the

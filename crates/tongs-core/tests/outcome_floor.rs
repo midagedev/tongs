@@ -56,6 +56,7 @@ fn facts(reuse: Option<ReuseModel>, tenancy: Tenancy, echo: Echo) -> EngineFacts
         echo: Fact::configured(echo),
         tenancy: Fact::configured(tenancy),
         prefill: None,
+        budget: None,
     }
 }
 

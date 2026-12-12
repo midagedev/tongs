@@ -52,7 +52,8 @@ request), and **structured** when it holds several values and is edited in the f
 | `engines.NAME.vision` | `true` or `false`: whether the engine takes images | session |
 | `engines.NAME.effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: what this engine's requests ask for when `--effort` says none | session |
 | `engines.NAME.effort_levels` | a list of `low`, `medium`, `high`, `xhigh` and `max`: the `reasoning_effort` values this server takes | session |
-| `engines.NAME.effort_field` | `reasoning_effort`, `thinking` or `template_kwargs`: how this server takes an effort, declared and never guessed | session |
+| `engines.NAME.effort_field` | `reasoning_effort`, `thinking`, `template_kwargs` or `reasoning_budget`: how this server takes an effort, declared and never guessed; with none, an engine whose kept facts say it takes a thinking budget (`tongs doctor --save` of a server whose `/props` declares `reasoning_budget` as `request`) is read as `reasoning_budget`, and a field written here always wins over the fact | session |
+| `engines.NAME.effort_budgets` | with `reasoning_budget`: the tokens each level asks for, an object of `low`, `medium`, `high`, `xhigh` and `max` (a whole number or `-1` for no cap); the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1 | session |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session | session |
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
 | `sandbox` | `work-folder` or `off`: what holds a command the model runs | session |
@@ -81,7 +82,9 @@ What a session sends is recorded with the session already (its header holds the 
 reopened later is read as it was made. `max_turns` and `timeout` change no byte of any request: they bound the run, and
 the run's result reports them. No `show` key changes a byte of a request either: they decide what is drawn, not what is
 sent. `effort` changes a request only when it is set (the engine's entry declares how it is sent; with none set the
-request is the one it always was). `shell_env` and `add_dirs` change what the shell is handed and which folders the file
+request is the one it always was), with one exception: an engine whose `effort_field` is `reasoning_budget` is asked for
+`medium` when no flag, engine key or file key sets an effort, and tongs says so once (`thinking capped at 4096 tokens (effort medium); --effort max lifts it`; for an engine that takes a budget by its kept facts and not its entry the line says so: `(effort medium, as this engine's saved facts say it takes a budget)`). The tokens
+are the table `low 1024, medium 4096, high 16384, xhigh 32768, max -1` (-1 is no cap), which `engines.NAME.effort_budgets` changes level by level. `shell_env` and `add_dirs` change what the shell is handed and which folders the file
 tools reach: a session records the names and the folders, never a value.
 
 ## What is shown

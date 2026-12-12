@@ -332,7 +332,7 @@ pub(crate) const RUN_FLAGS: [Flag; 33] = [
         name: "--effort",
         short: None,
         value: Some("WORD"),
-        about: "with a PROMPT: how much the model is asked to reason, as `tongs chat --effort`: off, low, medium, high, xhigh or max, sent the way the engine's `effort_field` in the config file says; a value the engine's entry does not declare it takes is refused before the first request (exit 64), never dropped; with none, the file's `effort`, else nothing is sent",
+        about: "with a PROMPT: how much the model is asked to reason, as `tongs chat --effort`: off, low, medium, high, xhigh or max, sent the way the engine's `effort_field` in the config file says; a value the engine's entry does not declare it takes is refused before the first request (exit 64), never dropped; with none, the file's `effort`, else nothing is sent, except for an engine whose `effort_field` is reasoning_budget (or whose kept facts say it takes a budget: `tongs doctor --save`), which is asked for medium (4096 tokens of thinking)",
     },
     Flag {
         name: "--add-dir",
@@ -468,7 +468,7 @@ pub(crate) const CHAT_FLAGS: [Flag; 27] = [
         name: "--effort",
         short: None,
         value: Some("WORD"),
-        about: "how much the model is asked to reason: off, low, medium, high, xhigh or max, sent the way the engine's `effort_field` in the config file says (`reasoning_effort` for a level; `thinking` or `template_kwargs` for off); a value the engine's entry does not declare it takes is refused before the chat starts, never dropped; with none, the engine's `effort` in the file, else the file's `effort`, else nothing is sent; a `/model` switch applies the other engine's own `effort`, never this flag",
+        about: "how much the model is asked to reason: off, low, medium, high, xhigh or max, sent the way the engine's `effort_field` in the config file says (`reasoning_effort` for a level; `thinking` or `template_kwargs` for off; `reasoning_budget` for a level as a count of tokens of thinking, low 1024, medium 4096, high 16384, xhigh 32768, max -1 for no cap, and for off as `template_kwargs` does); a value the engine's entry does not declare it takes is refused before the chat starts, never dropped; with none, the engine's `effort` in the file, else the file's `effort`, else nothing is sent, except for an engine whose `effort_field` is reasoning_budget (or whose kept facts say it takes a budget: `tongs doctor --save`), which is asked for medium (4096) and says so once; a `/model` switch applies the other engine's own `effort`, never this flag",
     },
     Flag {
         name: "--add-dir",

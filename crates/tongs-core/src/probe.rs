@@ -34,7 +34,7 @@ use std::time::Duration;
 use crate::clock::Clock;
 use crate::engine::Engine;
 use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused, convert};
-use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel};
+use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use crate::run::Timer;
 use crate::units::{Millis, Tokens, UnixMillis};
 use crate::wire::{ChatRequest, ReasoningRule, WireError};
@@ -444,7 +444,11 @@ impl Findings {
             }
             Check::Failed(_) | Check::NotDeclared | Check::NotChecked(_) => None,
         };
-        Measured { reuse, prefill }
+        Measured {
+            reuse,
+            prefill,
+            budget: None,
+        }
     }
 }
 
@@ -455,13 +459,16 @@ pub struct Measured {
     pub reuse: Option<Fact<ReuseModel>>,
     /// The prompt rate, source `Probed` with its one request.
     pub prefill: Option<Fact<PrefillRate>>,
+    /// How the server takes a thinking budget, as its `/props` declared it: not measured by a check, and set by the host that
+    /// read the declaration (source `Declared`).
+    pub budget: Option<Fact<ThinkingBudget>>,
 }
 
 impl Measured {
     /// Whether the run measured no fact to keep.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
-        self.reuse.is_none() && self.prefill.is_none()
+        self.reuse.is_none() && self.prefill.is_none() && self.budget.is_none()
     }
 
     /// `stored`, an engine's facts as its store keeps them, with each fact this run measured written over its own: a fact
@@ -471,6 +478,7 @@ impl Measured {
         EngineFacts {
             reuse: self.reuse.or(stored.reuse),
             prefill: self.prefill.or(stored.prefill),
+            budget: self.budget.or(stored.budget),
             ..stored
         }
     }

@@ -1262,6 +1262,69 @@ fn the_effort_is_the_flags_then_the_engines_then_the_files_when_the_engine_lists
 }
 
 #[test]
+fn an_engine_that_takes_a_budget_takes_every_level_of_the_files_effort_and_carries_its_own_table() {
+    use crate::effort::Effort::Level;
+    use crate::effort::{Budgets, settle};
+    use tongs_core::wire::ReasoningBudget::Tokens;
+    use tongs_core::wire::ReasoningEffort::{High, Low, Max};
+
+    let file = |top: &str, own: &str| {
+        loaded(&format!(
+            r#"{{{top} "engines": {{"a": {{"endpoint": "http://h", "effort_field": "reasoning_budget" {own}}}, "b": {{"endpoint": "http://h2"}}}}, "default": "a"}}"#
+        ))
+    };
+    let of = |loaded: &Loaded, flag, engine: Option<&str>| {
+        let flags = Flags {
+            effort: flag,
+            engine,
+            ..Flags::default()
+        };
+        resolve(loaded, &flags, &env(&[])).unwrap_or_else(|error| panic!("{error}"))
+    };
+    // No `effort_levels` is listed, and every level is taken: the budget is a number, not a word the server must know.
+    let top = file(
+        r#""effort": "high","#,
+        r#", "effort_budgets": {"low": 2048}"#,
+    );
+    let got = of(&top, None, None);
+    let Some((Level(High), Origin::File(ref at))) = got.effort else {
+        panic!(
+            "the file's effort applies to an engine that takes a budget: {:?}",
+            got.effort
+        );
+    };
+    assert_eq!(at.key, "effort");
+    assert_eq!(
+        (got.effort_budgets.of(Low), got.effort_budgets.of(High)),
+        (Tokens(2048), Tokens(16_384)),
+        "the entry's table is over the defaults"
+    );
+    let settled =
+        settle(&got).unwrap_or_else(|_| panic!("a level of an engine that takes a budget"));
+    assert_eq!(settled.reasoning.budget, Some(Tokens(16_384)));
+    let own = file(r#""effort": "high","#, r#", "effort": "low""#);
+    assert!(
+        matches!(
+            of(&own, None, None).effort,
+            Some((Level(Low), Origin::File(_)))
+        ),
+        "the engine's own wins"
+    );
+    assert!(
+        matches!(
+            of(&own, Some(Level(Max)), None).effort,
+            Some((Level(Max), Origin::Flag))
+        ),
+        "the flag wins over both"
+    );
+    let other = of(&top, None, Some("b"));
+    assert!(
+        other.effort.is_none() && other.effort_budgets == Budgets::standard(),
+        "an engine that declares nothing takes none of it, and has the table's defaults"
+    );
+}
+
+#[test]
 fn an_effort_the_engine_declares_is_asked_for_and_one_it_does_not_is_refused_by_name_whatever_its_source()
  {
     use crate::args::ArgError;

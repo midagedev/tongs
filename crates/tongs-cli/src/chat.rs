@@ -861,6 +861,12 @@ impl Afloat<'_> {
             self.tools,
             servers,
         )?;
+        // The effort is settled with the facts kept for the engine, read by the id the connect made known: an ask that no
+        // entry field takes is refused here, before the first request, unless a kept fact says the engine takes a budget.
+        let effort = self
+            .engaged
+            .basis
+            .effort_with(&harness.facts(&engine_id).await.map_err(Failure::Open)?)?;
         let (session, replay, began) = self
             .start
             .begin(
@@ -869,10 +875,12 @@ impl Afloat<'_> {
                 &engine_id,
                 names.clone(),
                 self.engaged.basis.settings.reasoning,
-                self.engaged.basis.effort,
+                effort,
             )
             .await?;
         self.mail.begin(&session).await?;
+        // What an engine that takes a thinking budget is asked for when nothing set an effort is said once, with what lifts it.
+        info.extend(crate::effort::default_row(&session, effort).map_err(Failure::Open)?);
         let first = session.id();
         let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
             .into_iter()
@@ -917,7 +925,7 @@ impl Afloat<'_> {
                         shell_names: self.shell_names.passed,
                         folders,
                     },
-                    effort: self.engaged.basis.effort,
+                    effort,
                     mail: self.mail,
                     ..runtime::Fixed::of(
                         self.args,

@@ -8,12 +8,16 @@
 //!  "tenancy":{"value":"shared","source":"default"},"prefill":{"value":460,"source":"configured"}}
 //! ```
 //!
-//! `reuse` is written in `--reuse`'s grammar and `prefill` in tokens a second; either is absent when unknown. A file
-//! that does not read, is of another version or is about another engine is refused by name, never read as defaults.
+//! `reuse` is written in `--reuse`'s grammar and `prefill` in tokens a second; either is absent when unknown. `budget` is
+//! how the server takes a cap on thinking (`"request"`), written only when its `/props` declared one and `tongs doctor
+//! --save` kept it. A file that does not read, is of another version or is about another engine is refused by name, never
+//! read as defaults.
 
 use serde::{Deserialize, Serialize};
 
-use super::{Echo, EngineFacts, Fact, FactError, PastReasoning, PrefillRate, Tenancy};
+use super::{
+    Echo, EngineFacts, Fact, FactError, PastReasoning, PrefillRate, Tenancy, ThinkingBudget,
+};
 use crate::engine::EngineId;
 use crate::entry::FactSource;
 use crate::units::Tokens;
@@ -59,6 +63,14 @@ pub enum FactFileError {
     /// The prefill rate is 0 tokens a second.
     #[error("zero_rate: the stored prefill rate is 0 tokens a second — probe the engine again")]
     ZeroRate,
+    /// The thinking budget is a word this build does not read.
+    #[error(
+        "fact_budget: the stored thinking budget `{found}` is not one this build reads (request) — probe the engine again"
+    )]
+    Budget {
+        /// The word written.
+        found: String,
+    },
 }
 
 /// The file as written.
@@ -73,6 +85,8 @@ struct File {
     tenancy: Stored<StoredTenancy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prefill: Option<Stored<u64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    budget: Option<Stored<String>>,
 }
 
 /// One fact as written: its value and its source.
@@ -143,6 +157,10 @@ impl EngineFacts {
                 .prefill
                 .as_ref()
                 .map(|fact| Stored::of(fact, |rate| rate.get().get())),
+            budget: self
+                .budget
+                .as_ref()
+                .map(|fact| Stored::of(fact, |budget| budget.word().to_owned())),
         };
         // A struct of strings, numbers and enums always serializes; an empty file would read back as `unreadable`.
         let mut bytes = serde_json::to_vec(&file).unwrap_or_default();
@@ -185,6 +203,15 @@ impl EngineFacts {
                 source: stored.source,
             }),
         };
+        let budget = match file.budget {
+            None => None,
+            Some(stored) => Some(Fact {
+                value: ThinkingBudget::named(&stored.value).ok_or(FactFileError::Budget {
+                    found: stored.value,
+                })?,
+                source: stored.source,
+            }),
+        };
         Ok(Self {
             reuse,
             echo: Fact {
@@ -205,6 +232,7 @@ impl EngineFacts {
                 source: file.tenancy.source,
             },
             prefill,
+            budget,
         })
     }
 
@@ -217,6 +245,7 @@ impl EngineFacts {
             echo: pick(&self.echo, &stored.echo),
             tenancy: pick(&self.tenancy, &stored.tenancy),
             prefill: self.prefill.clone().or_else(|| stored.prefill.clone()),
+            budget: self.budget.clone().or_else(|| stored.budget.clone()),
         }
     }
 }

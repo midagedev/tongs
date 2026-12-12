@@ -59,6 +59,7 @@ fn sent() -> Sent {
             parallel_tool_calls: Some(false),
             reasoning_effort: None,
             thinking: None,
+            reasoning_budget: None,
         },
     }
 }

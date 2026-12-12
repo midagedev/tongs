@@ -22,6 +22,7 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
+– budget  not declared: set "effort_field": "reasoning_budget" in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -42,7 +43,11 @@ nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
 
 `tongs doctor` asks the server's model list and `/props` first, then at most four small questions, one after the other,
 and prints a row for each thing it found: `✓` held, `✗` failed (with the reason's name), `–` the server says nothing of
-it. The lines after `tongs will:` say what tongs does about each fact or gap: with no `usage` in the stream the verdicts
+it. The last row, `budget`, asks nothing: it passes when `/props` declares `reasoning_budget` as `request` (the server takes
+a budget in each request) and says `not declared`, with the entry line to write, when it declares none; any other word is shown as
+the server wrote it and read as not declared. Tongs sends a budget only where the engine's entry sets `effort_field` or a fact
+kept by `--save` says the server takes one (section 4). The lines after
+`tongs will:` say what tongs does about each fact or gap: with no `usage` in the stream the verdicts
 are `not_reported`, with no window it asks you to write `context`, and a model that writes its call out as text is
 shown as writing text, with `--no-tools` as the way out. It exits 0 when the engine can run a tool session.
 `tongs doctor --save` keeps the reuse rule and the prompt rate it measured, so a reopened session can say how long its
@@ -172,6 +177,25 @@ an empty string is one of those parts.
 
 `Esc` stops a run. The text that had arrived stays, and your next message carries it. `Ctrl-D` on an empty composer ends
 the chat.
+
+**How long the model thinks.** `--effort off|low|medium|high|xhigh|max` asks for less or more thinking, in the way the
+engine's entry in the config file says it takes one (`effort_field`, README "Keys of an engine"). `tongs doctor` cannot read
+that from the server, so tongs sends nothing until the entry says it, or until `tongs doctor --save` has kept a server's own
+declaration of it (`reasoning_budget` as `request` in `/props`), which an entry that declares no field is then read as. One way, `"effort_field": "reasoning_budget"`, sends a
+cap on the thinking in tokens: low 1024, medium 4096, high 16384, xhigh 32768, max -1 (no cap), and
+`engines.NAME.effort_budgets` changes any of them (the table must rise with the level). `--effort off` there is the
+template's own switch, `enable_thinking: false` in the session's first header, as `template_kwargs` is, so a session that
+started without it is refused `session_effort_in_header`, and a new session gets it.
+
+For such an engine, with no effort set by a flag, the engine's entry or the file, tongs asks for `medium` and says so once,
+as a row at the start of a chat and a line on standard error for `tongs run`: `thinking capped at 4096 tokens (effort
+medium); --effort max lifts it`, and, for an engine that takes a budget by its kept facts and not its entry, `(effort medium,
+as this engine's saved facts say it takes a budget)`. A session you reopen keeps the budget it had, and any effort you set,
+even `medium`, is yours and the line is not said. The 4096 comes from one saved agent request replayed 8 times for each setting on a 35B model that bloomery-serve ran
+[r: a replay of one request, run record not in this repository]: with the thinking uncapped the first answer was
+anomalous (an empty stop, a short or cut write, or a script that did not parse) in 6 of 8 runs and the request took a
+median of 203 s; capped at 4096 tokens it was 1 of 8 and 157 s; at 1024, 2 of 8 and 122 s; with the thinking off, 0 of 8
+and 89 s. It is one request and one model, so the number is a start and the table is yours to change.
 
 ## 5. Approve an edit
 

@@ -26,7 +26,7 @@ use tongs_core::facts::EngineFacts;
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
 use tongs_core::mcp::ListedText;
-use tongs_core::run::{Harness, RunError, Session, SwitchError, Unrecorded};
+use tongs_core::run::{Harness, RunError, Session, SessionError, SwitchError, Unrecorded};
 use tongs_core::sight::Sight;
 use tongs_core::store::Store;
 use tongs_core::wire::ReasoningRule;
@@ -37,7 +37,7 @@ use super::served_by;
 use crate::app::{Env, engine_config};
 use crate::args::ChatArgs;
 use crate::config::{self, CompactAt, Flags, Resolved};
-use crate::effort::{self, Settled};
+use crate::effort::{self, Ask, Settled};
 use crate::failure::Failure;
 use crate::reach;
 use crate::state_dir::Os;
@@ -52,11 +52,10 @@ pub(crate) struct Basis {
     pub(crate) facts: EngineFacts,
     /// Where and how to connect.
     pub(crate) config: OpenAiConfig,
-    /// The reasoning effort the engine's requests ask for, held to what the engine is declared to take ([`effort::settle`]).
-    pub(crate) effort: Settled,
-    /// The refusal of that effort by this engine's entry, owed until the start has placed the session's engine
-    /// ([`Basis::of_owing`], [`Basis::pay`]): a saved session goes on where it last ran, whose entry may take what the
-    /// start's own refuses.
+    /// The refusal of the effort asked, by this engine's entry alone ([`effort::settle`]), owed until the start has placed
+    /// the session's engine ([`Basis::of_owing`], [`Basis::pay`]): a saved session goes on where it last ran, whose entry
+    /// may take what the start's own refuses. An ask of an entry that declares no `effort_field` is not owed: the facts kept
+    /// for the connected engine may take it ([`Basis::effort_with`]).
     owed: Option<Failure>,
     /// Whether the command line named what serves, by the engine, an address or the model ([`names_server`]): the sessions
     /// the start sends requests in are then recorded as on it ([`Placed::started`]), whatever they held before. Settled
@@ -96,16 +95,16 @@ impl Basis {
             .map(|setting| setting.value.clone())
             .ok_or(Failure::NoEndpoint)?;
         let (facts, config) = engine_config(&settings, env)?;
-        let (effort, owed) = match effort::settle(&settings) {
-            Ok(settled) => (settled, None),
-            Err(refusal) => (Settled::default(), Some(refusal)),
+        let owed = match effort::settle(&settings) {
+            Ok(_) => None,
+            Err(_) if Ask::of(&settings).waits_for_facts() => None,
+            Err(refusal) => Some(refusal),
         };
         Ok(Self {
             settings,
             endpoint,
             facts,
             config,
-            effort,
             owed,
             asked: names_server(flags),
         })
@@ -118,6 +117,17 @@ impl Basis {
     /// [`Failure::Args`] for a flag's effort the engine does not declare, [`Failure::ConfigFile`] for the file's.
     pub(crate) fn pay(&mut self) -> Result<(), Failure> {
         self.owed.take().map_or(Ok(()), Err)
+    }
+
+    /// The effort the engine's requests ask for, settled once it is connected and the `facts` kept for it are read: the
+    /// entry's declaration, else the thinking budget the facts say it takes. An ask no entry field and no fact takes is refused here,
+    /// before the first request, as [`Basis::pay`] refuses one the entry alone refuses.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Args`] for a flag's effort the engine does not declare, [`Failure::ConfigFile`] for the file's.
+    pub(crate) fn effort_with(&self, facts: &EngineFacts) -> Result<Settled, Failure> {
+        Ask::of(&self.settings).settle(facts.budget.as_ref().map(|fact| fact.value))
     }
 
     /// The basis `flags` give against the config file `file` and the environment, or the refusal's text.
@@ -563,9 +573,9 @@ struct Prepared {
     compact_at: CompactAt,
     /// Whether a new session on the engine sends reasoning back.
     reasoning: ReasoningRule,
-    /// The reasoning effort the engine's requests ask for: its own entry's, else the file's, never the start's flag when
-    /// it is another engine.
-    effort: Settled,
+    /// What the engine's requests ask for of the reasoning effort: its own entry's, else the file's, never the start's flag
+    /// when it is another engine; settled when the move connects, with the facts kept for the engine.
+    ask: Ask,
     /// What the file says of the engine's taking images: the session that moves onto it takes its sight from this and
     /// from what the server declares, as a session that started on it does.
     vision: Option<bool>,
@@ -596,7 +606,7 @@ impl Prepared {
             window: basis.settings.context,
             compact_at: basis.settings.compact_at,
             reasoning: basis.settings.reasoning,
-            effort: basis.effort,
+            ask: Ask::of(&basis.settings),
             vision: basis.settings.vision,
         }
     }
@@ -678,6 +688,8 @@ enum Why {
     Unusable { name: String, text: String },
     /// No engine of the file has this name: a name the UI had listed is gone from what the host holds.
     NotHeld { name: String },
+    /// The facts kept for the engine could not be read.
+    Facts { name: String, error: SessionError },
     /// The connection failed.
     Connect {
         name: String,
@@ -705,6 +717,9 @@ impl Why {
             }
             Why::Connect { name, error } => format!(
                 "connect_failed: {name}: {error} — {stays}; check the engine's address and that it is running, then run /model {name} again"
+            ),
+            Why::Facts { name, error } => format!(
+                "switch_failed: {name} connected, but the facts kept for it were not read: {error} — {stays}"
             ),
             Why::Session { name, error } => {
                 format!(
@@ -762,6 +777,38 @@ pub(crate) async fn switch(
         }
     };
     let id = engine.id().clone();
+    // What the engine's requests ask of the effort is settled with the facts kept for it, which are read by the engine's id,
+    // known now; an ask no entry field and no fact takes is a refusal of the move, as it is of a start.
+    let kept = match harness.facts(&id).await {
+        Ok(facts) => facts.budget.map(|fact| fact.value),
+        Err(error) => {
+            return failed(Why::Facts {
+                name: name.to_owned(),
+                error,
+            });
+        }
+    };
+    let effort = match prepared.ask.settle(kept) {
+        Ok(effort) => effort,
+        Err(refusal) => {
+            return failed(Why::Unusable {
+                name: name.to_owned(),
+                text: refusal.to_string(),
+            });
+        }
+    };
+    // The default of an engine is not asked of a session that started with thinking off, as at a reopen.
+    let effort = match crate::effort::for_move(session, effort) {
+        Ok(effort) => effort,
+        Err(_busy) => {
+            return failed(Why::Session {
+                name: name.to_owned(),
+                error: SwitchError::Busy {
+                    session: session.id(),
+                },
+            });
+        }
+    };
     let window = Window::settle(prepared.window, engine.context_window());
     let mut info = info_rows(
         window,
@@ -769,12 +816,14 @@ pub(crate) async fn switch(
         engine.unlisted().map(|why| (&id.served_model, why)),
         Sight::decide(prepared.vision, engine.declared_vision()),
     );
-    info.extend(prepared.effort.asked.then(|| {
+    info.extend(effort.asked.then(|| {
         format!(
             "the requests to {name} ask for {}, as its entry in the config file says; the effort the chat started with is left behind",
-            prepared.effort.says()
+            effort.says()
         )
     }));
+    // An engine's own default is what the move asks for when nothing was set: said as the start says it.
+    info.extend(effort.default_line().map(|line| format!("{name}: {line}")));
     let held: Arc<dyn Engine> = Arc::new(engine);
     harness.adopt(held, prepared.facts.clone(), prepared.vision);
     let on = EngineEntry {
@@ -787,7 +836,7 @@ pub(crate) async fn switch(
         // The levels are each engine's own: the new engine's entry says what it is asked for, or nothing. Busy is the
         // setter's only refusal, and the move just held the session.
         session
-            .set_reasoning(prepared.effort.reasoning)
+            .set_reasoning(effort.reasoning)
             .map_err(|_busy| SwitchError::Busy {
                 session: session.id(),
             })
@@ -801,7 +850,7 @@ pub(crate) async fn switch(
             info,
             reach: reach::text(prepared.config.endpoint()),
             reasoning: prepared.reasoning,
-            effort: prepared.effort,
+            effort,
             engine: id,
         }),
         Err(error) => failed(Why::Session {

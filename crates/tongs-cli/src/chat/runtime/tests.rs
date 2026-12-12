@@ -515,10 +515,29 @@ async fn opened_asking_high(
     tag: &str,
     header_off: bool,
 ) -> (Box<dyn std::any::Any>, tongs_core::run::Session) {
+    use tongs_core::wire::{Reasoning, ReasoningEffort};
+
+    opened_asking(
+        tag,
+        Reasoning {
+            effort: Some(ReasoningEffort::High),
+            ..Reasoning::default()
+        },
+        header_off,
+    )
+    .await
+}
+
+/// [`opened_asking_high`] for a session whose first request asked for `asked`, whatever it is.
+async fn opened_asking(
+    tag: &str,
+    asked: tongs_core::wire::Reasoning,
+    header_off: bool,
+) -> (Box<dyn std::any::Any>, tongs_core::run::Session) {
     use tongs_core::engine::CancellationToken;
     use tongs_core::run::{SessionSpec, UserInput};
     use tongs_core::store::Store as _;
-    use tongs_core::wire::{Reasoning, ReasoningEffort, RenderSettings};
+    use tongs_core::wire::RenderSettings;
     use tongs_fake::{FakeServer, Profile, Reply};
 
     use crate::chat::tests::journals::{Dir, harness, stored};
@@ -531,10 +550,7 @@ async fn opened_asking_high(
     let written = Dir::new(&format!("{tag}-written"));
     let (author, author_store, _engine) = harness(&written.0, &fake, None).await;
     let work = WorkFolder::new([written.0.join("work")]).unwrap();
-    let mut spec = SessionSpec::new().work(work.clone()).reasoning(Reasoning {
-        effort: Some(ReasoningEffort::High),
-        thinking: None,
-    });
+    let mut spec = SessionSpec::new().work(work.clone()).reasoning(asked);
     if header_off {
         spec = spec.settings(RenderSettings::from_json(r#"{"enable_thinking":false}"#).unwrap());
     }
@@ -563,6 +579,7 @@ async fn a_session_opened_in_a_chat_keeps_its_effort_where_the_engine_declares_i
     let high = Reasoning {
         effort: Some(ReasoningEffort::High),
         thinking: None,
+        budget: None,
     };
     assert_eq!(
         opened.reasoning().unwrap(),
@@ -605,4 +622,141 @@ async fn a_session_opened_in_a_chat_is_told_when_its_first_header_lacks_the_effo
         .unwrap()
         .expect("a row says the header lacks it");
     assert!(row.starts_with("session_effort_in_header: "), "{row}");
+}
+
+/// The settled ask of an engine declared as `reasoning_budget` when nothing is set: the default.
+fn budget_default() -> crate::effort::Settled {
+    use crate::config::Resolved;
+    use crate::effort::{EffortField, settle};
+
+    settle(&Resolved {
+        effort_field: Some(EffortField::ReasoningBudget),
+        ..Resolved::default()
+    })
+    .unwrap()
+}
+
+/// The settled ask of an engine declared as `reasoning_budget` when a flag asked for `effort`.
+fn budget_asked(effort: crate::effort::Effort) -> crate::effort::Settled {
+    use crate::config::{Origin, Resolved};
+    use crate::effort::{EffortField, settle};
+
+    settle(&Resolved {
+        effort_field: Some(EffortField::ReasoningBudget),
+        effort: Some((effort, Origin::Flag)),
+        ..Resolved::default()
+    })
+    .unwrap()
+}
+
+fn capped(tokens: u32) -> tongs_core::wire::Reasoning {
+    tongs_core::wire::Reasoning {
+        budget: Some(tongs_core::wire::ReasoningBudget::Tokens(tokens)),
+        ..tongs_core::wire::Reasoning::default()
+    }
+}
+
+// 2026-12-12: the engine's default is under a session's own: a session that carried a budget keeps it when nothing is set,
+// and one that carried nothing is given the default, in a chat and in a run, and the line that says the default says only
+// what the session carries.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_budget_keeps_it() {
+    use crate::effort::{apply, carry, default_row};
+    use tongs_core::wire::Reasoning;
+
+    let default = budget_default();
+    let line = "thinking capped at 4096 tokens (effort medium); --effort max lifts it";
+
+    let (_alive, bare) = opened_asking("default-bare", Reasoning::default(), false).await;
+    assert_eq!(carry(&bare, default).unwrap(), None);
+    assert_eq!(bare.reasoning().unwrap(), capped(4096));
+    assert_eq!(default_row(&bare, default).unwrap().as_deref(), Some(line));
+
+    let (_alive, held) = opened_asking("default-held", capped(16_384), false).await;
+    assert_eq!(carry(&held, default).unwrap(), None);
+    assert_eq!(
+        held.reasoning().unwrap(),
+        capped(16_384),
+        "a reopened session's own level is not moved to the default"
+    );
+    assert_eq!(
+        default_row(&held, default).unwrap(),
+        None,
+        "and the default is not said of a budget the session brought"
+    );
+
+    let (_alive, run_bare) = opened_asking("default-run-bare", Reasoning::default(), false).await;
+    apply(&run_bare, default).unwrap();
+    assert_eq!(run_bare.reasoning().unwrap(), capped(4096));
+    let (_alive, run_held) = opened_asking("default-run-held", capped(16_384), false).await;
+    apply(&run_held, default).unwrap();
+    assert_eq!(run_held.reasoning().unwrap(), capped(16_384));
+
+    // A person's ask wins over what the session carried, as every ask does.
+    let (_alive, asked) = opened_asking("default-asked", capped(16_384), false).await;
+    let low = budget_asked(crate::effort::Effort::Level(
+        tongs_core::wire::ReasoningEffort::Low,
+    ));
+    assert_eq!(carry(&asked, low).unwrap(), None);
+    assert_eq!(asked.reasoning().unwrap(), capped(1024));
+    assert_eq!(default_row(&asked, low).unwrap(), None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_started_with_thinking_off_is_given_no_default_and_no_budget() {
+    use crate::effort::{Effort, apply, carry, default_row};
+    use tongs_core::wire::{Reasoning, ReasoningEffort};
+
+    let default = budget_default();
+    let (_alive, off) = opened_asking("header-off-default", Reasoning::default(), true).await;
+    assert_eq!(carry(&off, default).unwrap(), None);
+    assert_eq!(
+        off.reasoning().unwrap(),
+        Reasoning::default(),
+        "the server ignores a budget on a prompt with no thought, so none is sent"
+    );
+    assert_eq!(default_row(&off, default).unwrap(), None);
+    apply(&off, default).unwrap();
+    assert_eq!(off.reasoning().unwrap(), Reasoning::default());
+
+    let high = budget_asked(Effort::Level(ReasoningEffort::High));
+    let row = carry(&off, high)
+        .unwrap()
+        .expect("a row says the header holds thinking off");
+    assert!(row.starts_with("session_effort_in_header: "), "{row}");
+    assert_eq!(off.reasoning().unwrap(), Reasoning::default());
+    let refused = apply(&off, high).expect_err("a level is refused by name");
+    assert!(
+        refused.to_string().contains("session_effort_in_header"),
+        "{refused}"
+    );
+
+    // The same session takes off again, and a session without that header is refused the off, as `template_kwargs` is.
+    let again = budget_asked(Effort::Off);
+    assert_eq!(carry(&off, again).unwrap(), None);
+    let (_alive, plain) = opened_asking("header-lacks-off", Reasoning::default(), false).await;
+    let row = carry(&plain, again).unwrap().expect("the header lacks it");
+    assert!(row.starts_with("session_effort_in_header: "), "{row}");
+    assert!(
+        apply(&plain, again)
+            .expect_err("refused")
+            .to_string()
+            .contains("session_effort_in_header")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_carried_budget_is_held_to_the_engine_that_takes_it() {
+    use crate::effort::{EffortField, Settled, apply};
+    use tongs_core::wire::ReasoningEffort;
+
+    let (_alive, held) = opened_asking("budget-not-taken", capped(4096), false).await;
+    let other = Settled::declaring(Some(EffortField::ReasoningEffort), &[ReasoningEffort::High]);
+    let refused =
+        apply(&held, other).expect_err("an engine that does not take it refuses it by name");
+    assert!(
+        refused.to_string().contains("session_effort_not_taken")
+            && refused.to_string().contains("`reasoning_budget` 4096"),
+        "{refused}"
+    );
 }
