@@ -4,7 +4,8 @@
 //!
 //! One policy decides what must not reach a terminal as itself: [`tongs_tui::is_terminal_hazard`], the predicate the
 //! UI's own text cleaning uses. The model's own text, which a run writes on standard output, follows it too where a
-//! person's terminal reads it ([`Stdout`]).
+//! person's terminal reads it ([`Stdout`]); a JSON line on standard error follows it on every stream
+//! ([`stderr_json_line`]).
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
@@ -70,20 +71,40 @@ impl Stdout {
     /// that JSON may hold raw (DEL, the C1 controls and the bidirectional overrides: `serde_json` escapes the C0 range and
     /// no more) written as its `\uXXXX` escape, which a parser reads back as the same string; anywhere else, as it is.
     pub(crate) fn json_line(self, line: &str) -> Cow<'_, str> {
-        if self == Self::Elsewhere || !line.chars().any(is_terminal_hazard) {
-            return Cow::Borrowed(line);
+        match self {
+            Self::Terminal => json_written_out(line),
+            Self::Elsewhere => Cow::Borrowed(line),
         }
-        let mut out = String::with_capacity(line.len() + 8);
-        for c in line.chars() {
-            if is_terminal_hazard(c) {
-                // Every such character is in the Basic Multilingual Plane: one four-digit escape.
-                write!(out, "\\u{:04x}", u32::from(c)).ok();
-            } else {
-                out.push(c);
-            }
-        }
-        Cow::Owned(out)
     }
+}
+
+/// One line of JSON as it is written on standard error: every character that must not reach a terminal raw that JSON may
+/// hold raw written as its `\uXXXX` escape, on every stream, which is what [`Stdout::json_line`] does on a terminal.
+///
+/// Standard output is left as it is off a terminal because a script reads the answer there as the model wrote it. Standard
+/// error is a run's own stream: its rows and the paths in its refusals are written out without asking whether a terminal
+/// is there, and what was captured from it is shown to a person as a matter of course. A reader of these lines loses
+/// nothing: a parser reads the escape as the same character, and the C0 controls never were on a line as themselves.
+pub(crate) fn stderr_json_line(line: &str) -> Cow<'_, str> {
+    json_written_out(line)
+}
+
+/// One line of JSON with every character that must not reach a terminal raw that JSON may hold raw written as its
+/// `\uXXXX` escape. A line with none is returned as it is.
+fn json_written_out(line: &str) -> Cow<'_, str> {
+    if !line.chars().any(is_terminal_hazard) {
+        return Cow::Borrowed(line);
+    }
+    let mut out = String::with_capacity(line.len() + 8);
+    for c in line.chars() {
+        if is_terminal_hazard(c) {
+            // Every such character is in the Basic Multilingual Plane: one four-digit escape.
+            write!(out, "\\u{:04x}", u32::from(c)).ok();
+        } else {
+            out.push(c);
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// `text` as an answer is printed on a terminal: [`as_written`], except that a line feed and a tab, which an answer is

@@ -2,6 +2,10 @@
 //! session sent them. `tongs run PROMPT --json` writes the same lines on standard output, then a `result` object (its keys
 //! are `headless::RESULT`). Keys are sorted, so a line is the same bytes each time; a line is never longer than the event.
 //!
+//! JSON escapes the C0 controls and no more, so a character that must not reach a terminal raw and that a line may hold
+//! raw (DEL, the C1 controls and the bidirectional overrides) is written on standard error as its `\uXXXX` escape, on every
+//! stream ([`crate::printed::stderr_json_line`]): the line still reads back as the event.
+//!
 //! Every line has `event`, the kind. [`EVENTS`] is the schema, one row a kind: the same table `tongs run --help`
 //! prints, so the documentation and the code that names the kinds cannot part.
 

@@ -269,6 +269,10 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   as `\u{1b}` and does not act; a pipe or a file gets the bytes as the model wrote them. The lines of `tongs run --json` on
   a terminal write out DEL, the C1 controls and the bidirectional overrides as `\u` escapes, which still parse as the same
   strings. The file an approval card previews is opened through the granted folder like the file tools' own.
+- The lines of `tongs run --events` on standard error (`tongs run -p`, `tongs run --script`) write out DEL, the C1 controls
+  and the bidirectional overrides as `\u` escapes on every stream, not only on a terminal: a log of them captured to a file
+  and shown in a terminal no longer acts on what the model, a tool or the server wrote in an event, and a script that
+  parses the lines reads the same text as before.
 - The tools `read`, `list`, `grep`, `write`, `edit`, `move` and `shell`, limited to the work folder by a path check. A
   `write` or an `edit` puts the new file in place by renaming a temporary file over the old one and then syncs the
   folder that holds it (and, for a folder the write made, the folder above it), so a power loss does not leave the old

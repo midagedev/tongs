@@ -29,7 +29,7 @@ use tongs_core::events::{Event, EventStream};
 use tongs_core::run::{RunEnd, RunError, Session, UserInput};
 
 pub(crate) use self::whole::Incomplete;
-use crate::printed::Stdout;
+use crate::printed::{self, Stdout};
 use crate::script::{Input, Place, Run, Script, ScriptLine};
 use crate::{eventlog, lines};
 
@@ -91,7 +91,8 @@ pub(crate) enum Lines {
 pub(crate) struct Printer<'a> {
     /// Standard output: the text with `show`, and the outcome lines when `lines` is [`Lines::Stdout`].
     pub(crate) out: &'a mut dyn Write,
-    /// Standard error: the event log, with `events`, and the outcome lines when `lines` is [`Lines::Stderr`].
+    /// Standard error: the event log, with `events`, and the outcome lines when `lines` is [`Lines::Stderr`]. Each line of
+    /// the log is written out for a terminal, on every stream ([`printed::stderr_json_line`]).
     pub(crate) err: &'a mut dyn Write,
     /// Whether the answer's text is written to `out` as it streams.
     pub(crate) show: bool,
@@ -132,7 +133,7 @@ impl<'a> Printer<'a> {
     /// Writes `line` and a line end to the event log, when it is on.
     pub(crate) fn log(&mut self, line: &str) -> Result<(), PlayError> {
         if self.events {
-            writeln!(self.err, "{line}").map_err(PlayError::Output)?;
+            writeln!(self.err, "{}", printed::stderr_json_line(line)).map_err(PlayError::Output)?;
         }
         Ok(())
     }
@@ -144,7 +145,12 @@ impl<'a> Printer<'a> {
         cancel: &CancellationToken,
     ) -> Result<(), PlayError> {
         if self.events {
-            writeln!(self.err, "{}", eventlog::line(event)).map_err(PlayError::Output)?;
+            writeln!(
+                self.err,
+                "{}",
+                printed::stderr_json_line(&eventlog::line(event))
+            )
+            .map_err(PlayError::Output)?;
         }
         match event {
             Event::TextDelta { text } => {

@@ -73,7 +73,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--state-dir DIR` | where the journal is kept |
 | `--key-env NAME` | the environment variable that holds the bearer key |
 | `--show` | also print the answer's text to stdout (with `-p` it is always on); not with a PROMPT |
-| `--events` | also print every event as a JSON line to stderr; not with a PROMPT |
+| `--events` | also print every event as a JSON line to stderr; not with a PROMPT. A character a terminal acts on that JSON leaves raw (DEL, a C1 control, a bidirectional override) is written as its `\uXXXX` escape on every stream, so the line still parses as the same text |
 | `--no-project-file` | with `-p` or a PROMPT: do not read `AGENTS.md` or `CLAUDE.md` |
 | `--system SETTING` | with `-p` or a PROMPT: `default`, `none` or the path of a text file for the system text; not with `--script` |
 | `--mode MODE` | with a PROMPT: `ask` (the default), `edits`, `plan` or `all`; a call that would ask is refused by name |

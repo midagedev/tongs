@@ -1384,8 +1384,11 @@ no global state, reads no environment variable and takes every path from the hos
   same way when standard output is a terminal (the line feed and the tab stay) and exactly as it is when it is a pipe or
   a file, where a script reads it (`printed::Stdout`, read once in `main`). `--json` writes JSON, whose strings escape the
   C0 controls and not DEL, the C1 range or the bidirectional overrides; on a terminal each of those is written as its
-  `\uXXXX` escape (`Stdout::json_line`), which a parser reads back as the same string. The `--events` lines of `tongs run
-  -p`, which go to standard error, are not written out this way [u: not tested on a terminal].
+  `\uXXXX` escape (`Stdout::json_line`), which a parser reads back as the same string. The `--events` lines, which
+  `tongs run -p` and `tongs run --script` write to standard error, are written out the same way on every stream
+  (`printed::stderr_json_line`): standard error is a run's own stream, read at a terminal or from a captured log as
+  often as through a pipe, so its lines are written out without asking whether a terminal is there
+  [m: `tests/events_escape.rs`, a pipe and a pseudo-terminal, 2026-12-12].
 - **`tongs chat`** (M1): `--endpoint` or `TONGS_ENDPOINT`; the v0 tools over `--work DIR`, asked in the terminal.
   Ctrl-O lists the other saved sessions, priced against the chat's engine; Enter opens one in the chat's place.
   A `write` or `edit` approval shows the file as it is against what the call would leave, as a unified diff.

@@ -13,6 +13,9 @@ use tongs_core::units::Tokens;
 use super::{Lines, PlayError, Printer, Tally};
 use crate::printed::Stdout;
 
+// What the printer writes on standard error for an event of every kind, with the text a terminal must not get as it came.
+mod events_escape;
+
 fn text(piece: &str) -> Event {
     Event::TextDelta {
         text: Arc::from(piece),

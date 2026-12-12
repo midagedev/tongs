@@ -353,3 +353,29 @@ fn a_json_line_on_a_terminal_writes_out_what_json_leaves_raw_and_a_parser_reads_
         "a line with nothing to write out is not copied"
     );
 }
+
+#[test]
+fn a_json_line_on_standard_error_is_written_out_on_every_stream_and_reads_back_the_same() {
+    let value =
+        serde_json::json!({"text": "a\u{9b}31m\u{7f}\u{202e}b\u{1b}[2J\nc\u{2066}", "n": 1});
+    let line = value.to_string();
+    let written = stderr_json_line(&line);
+    assert!(
+        !written.chars().any(is_terminal_hazard),
+        "no character a terminal acts on is left: {written:?}"
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&written).expect("still JSON"),
+        value,
+        "the same value comes back"
+    );
+    assert_eq!(
+        written,
+        Stdout::Terminal.json_line(&line),
+        "what a terminal gets on standard output, a pipe gets on standard error"
+    );
+    assert!(
+        matches!(stderr_json_line("{}"), Cow::Borrowed(_)),
+        "a line with nothing to write out is not copied"
+    );
+}

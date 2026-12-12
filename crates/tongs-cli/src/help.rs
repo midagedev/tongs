@@ -375,6 +375,10 @@ pub(crate) fn run(version: &str) -> String {
         .collect();
     columns(&mut out, "  ", &rows);
 
+    out.push_str("\nA character a terminal acts on that JSON leaves raw (DEL, the C1 controls and the bidirectional overrides) is\n");
+    out.push_str("written in these lines as its `\\uXXXX` escape, whatever stream they go to: a terminal never acts on what the\n");
+    out.push_str("model, a tool or the server wrote, and a parser reads back the same text.\n");
+
     out.push_str("\nstate directory: --state-dir DIR, else $XDG_DATA_HOME/tongs or $HOME/.local/share/tongs on Linux and\n");
     out.push_str("the BSDs, $HOME/Library/Application Support/tongs on macOS, %LOCALAPPDATA%\\tongs on Windows; a variable\n");
     out.push_str("that is unset, empty or not an absolute path is skipped. The journal of a run is DIR/sessions/<session id>.\n\n");
