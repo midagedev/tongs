@@ -130,8 +130,7 @@ fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// What the command reads of its parent: the pid, its parent's pid, and the environment as the system shows it (Linux:
-/// `/proc/PID/environ`; macOS: `ps eww`), the owner of its `environ` file, its name and the descriptors it has
-/// open beyond the standard streams.
+/// `/proc/PID/environ`; macOS: `ps eww`), the owner of its `environ` file and its name.
 const PROBE: &str = r#"echo "ppid=$PPID"
 if [ -r /proc/$PPID/status ]; then
   echo "grandparent=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$PPID/status)"
@@ -144,10 +143,81 @@ else
   echo "grandparent=$(ps -o ppid= -p $PPID | tr -d ' ')"
   echo "--environ"
   ps eww -p $PPID 2>&1
+fi"#;
+
+/// Every descriptor above the standard streams that a shell has open, a line each with its kind and where it points.
+const FDS: &str = r#"echo "--fds"
+n=3
+while [ "$n" -le 63 ]; do
+  if [ -e "/dev/fd/$n" ]; then
+    if [ -S "/dev/fd/$n" ]; then kind=socket
+    elif [ -p "/dev/fd/$n" ]; then kind=pipe
+    elif [ -d "/dev/fd/$n" ]; then kind=directory
+    elif [ -c "/dev/fd/$n" ]; then kind=device
+    elif [ -f "/dev/fd/$n" ]; then kind=file
+    else kind=other; fi
+    echo "open-fd=$n kind=$kind target=$(readlink "/dev/fd/$n" 2>/dev/null)"
+  fi
+  n=$((n + 1))
+done"#;
+
+/// The descriptor the environment came on, found by what names it and not by where it sits: on Linux a memory file whose
+/// name is `tongs` (no other descriptor of a command points to one), on macOS the number the second start's marker
+/// `TONGS_LAUNCH` holds, which `ps eww` shows. A line `handover-fd=` means it is open in the command.
+const HANDOVER: &str = r#"echo "--handover"
+if [ -d /proc/self/fd ]; then
+  for f in /proc/self/fd/*; do
+    case "$(readlink "$f" 2>/dev/null)" in
+      "/memfd:tongs"*) echo "handover-fd=${f##*/}" ;;
+    esac
+  done
+else
+  n=$(ps eww -p $PPID 2>/dev/null | tr ' ' '\n' | sed -n 's/^TONGS_LAUNCH=//p' | head -n 1)
+  echo "handover-marker=$n"
+  if [ -n "$n" ] && [ -e "/dev/fd/$n" ]; then echo "handover-fd=$n"; fi
 fi
-echo "--fds"
-for n in 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19; do [ -e /dev/fd/$n ] && echo "open-fd=$n"; done
 echo "--end""#;
+
+/// The text between the line `from` and the line `to` of `text`, or none.
+fn section<'a>(text: &'a str, from: &str, to: &str) -> Option<&'a str> {
+    text.split_once(from)?
+        .1
+        .split_once(to)
+        .map(|(inside, _)| inside)
+}
+
+/// The descriptor a line of `FDS` is about and what it is (`open-fd=12 kind=socket`): where it points is left out, a
+/// socket or a pipe of the runner and one of the program have different names.
+fn descriptor_key(line: &str) -> String {
+    line.split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The descriptor lines of `FDS` in `text`.
+fn descriptors(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.starts_with("open-fd="))
+        .collect()
+}
+
+/// What a plain `sh` started the way this test starts the binary has open above the standard streams: the descriptors the
+/// runner and this process hand every child they start, which no program of ours can be asked to close.
+async fn handed_to_every_child() -> Res<String> {
+    let child = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(FDS)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()?;
+    let out = timeout(DEADLINE, child.wait_with_output())
+        .await
+        .map_err(|_| "the control shell ran past its deadline: it was killed")??;
+    Ok(String::from_utf8(out.stdout)?)
+}
 
 #[tokio::test]
 async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_started_with()
@@ -158,7 +228,8 @@ async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_st
         format!("canary-probe-value-{}", std::process::id()),
     );
     // The server refuses a request without the key, so a run that ends well is the proof that the key still works.
-    let server = fake(PROBE, Some(&key)).await?;
+    let probe = format!("{PROBE}\n{FDS}\n{HANDOVER}");
+    let server = fake(&probe, Some(&key)).await?;
     let ran = rig
         .run(
             &server.url(),
@@ -237,10 +308,33 @@ async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_st
         Some(std::process::id().to_string().as_str()),
         "and that process's parent is the one that started it: {seen}"
     );
-    let fds = seen.split_once("--fds").map_or("", |(_, rest)| rest);
+    let handover = section(&seen, "--handover", "--end").ok_or("the probe's hand-over section")?;
+    if cfg!(target_os = "macos") {
+        assert!(
+            field(handover, "handover-marker").is_some_and(|number| number.parse::<u32>().is_ok()),
+            "the second start's marker names the descriptor the environment came on, so it can be looked for: {seen}"
+        );
+    }
     assert!(
-        !fds.contains("open-fd="),
-        "the descriptor the environment came on is closed before a command is started: {fds}"
+        !handover.contains("handover-fd="),
+        "the descriptor the environment came on is closed before a command is started: {seen}"
+    );
+    // Nothing else of the program's is handed to a command either: what the command has beyond the standard streams is
+    // what a shell started by this test has too (what the runner passes down), or the run names it here.
+    let control = handed_to_every_child().await?;
+    let known: Vec<String> = descriptors(&control)
+        .into_iter()
+        .map(descriptor_key)
+        .collect();
+    let extra: Vec<&str> = section(&seen, "--fds", "--handover")
+        .map(descriptors)
+        .ok_or("the probe's descriptor section")?
+        .into_iter()
+        .filter(|line| !known.contains(&descriptor_key(line)))
+        .collect();
+    assert!(
+        extra.is_empty(),
+        "a command is started with no descriptor of the program's own: {extra:?} (a plain shell of this test has {known:?})"
     );
     Ok(())
 }

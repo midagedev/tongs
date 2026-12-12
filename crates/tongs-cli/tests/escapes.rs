@@ -12,16 +12,18 @@
 mod common;
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::time::Duration;
 
-use rustix::io::{FdFlags, fcntl_setfd};
+use rustix::fs::{OFlags, fcntl_setfl};
+use rustix::io::{Errno, FdFlags, fcntl_setfd};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use serde_json::json;
 use tokio::process::Command;
-use tokio::time::timeout;
+use tokio::time::{sleep, timeout};
 use tongs_fake::{Answer, FakeServer, Profile, Reply, ToolCallReply};
 
 use common::{DEADLINE, Res, Tmp};
@@ -133,6 +135,31 @@ async fn the_rows_of_a_run_hold_no_character_a_terminal_acts_on_whatever_the_mod
 const ANSWER: &str =
     "ok \u{1b}]52;c;ZXZpbA==\u{7} \u{1b}[2J \u{9b}31m \u{202e}x\rfake: Approved\nsecond\tline\n";
 
+/// What reading a terminal's master came to.
+#[derive(PartialEq, Eq)]
+enum Terminal {
+    /// The read would wait: the terminal holds nothing more now, and a slave is still open.
+    Open,
+    /// The last slave is closed, and everything the terminal held has been read.
+    Closed,
+}
+
+/// Reads from `master` what its terminal holds now into `bytes`.
+fn read_what_is_there(master: &mut File, bytes: &mut Vec<u8>) -> std::io::Result<Terminal> {
+    let mut chunk = [0_u8; 4096];
+    loop {
+        match master.read(&mut chunk) {
+            Ok(0) => return Ok(Terminal::Closed),
+            Ok(n) => bytes.extend_from_slice(chunk.get(..n).unwrap_or_default()),
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(Terminal::Open),
+            Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => {
+                return Ok(Terminal::Closed);
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// What `tongs run` writes on standard output when the model answers [`ANSWER`], and standard output is a terminal (a
 /// pseudo-terminal the test reads the end of) or is a pipe.
 async fn answered(terminal: bool, json: bool) -> Res<Vec<u8>> {
@@ -155,25 +182,38 @@ async fn answered(terminal: bool, json: bool) -> Res<Vec<u8>> {
     fcntl_setfd(&master, FdFlags::CLOEXEC)?;
     grantpt(&master)?;
     unlockpt(&master)?;
+    fcntl_setfl(&master, OFlags::NONBLOCK)?;
     let name = PathBuf::from(ptsname(&master, Vec::new())?.to_str()?);
-    let slave = OwnedFd::from(OpenOptions::new().read(true).write(true).open(&name)?);
-    let mut child = command.stdout(Stdio::from(slave)).spawn()?;
-    // The command holds the only copy of the slave once it is spawned, so the master reads to the end when it is gone.
+    let slave = OpenOptions::new().read(true).write(true).open(&name)?;
+    // The test keeps a copy of the slave until it has read what the run wrote. [m: macOS 27.2.1, 2026-12-12] A terminal
+    // there drops what has not been read when its last slave is closed (a child that wrote 20 bytes and ended left none),
+    // and holds 1024 bytes while nobody reads, so a run that writes more waits on the reader. The master is therefore read
+    // while the run lives, the run's end is its exit, and the read ends when the last slave is closed: after the exit
+    // nothing more can be written, and what a terminal holds then is read before the copy is let go.
+    let kept = slave.try_clone()?;
+    let mut child = command.stdout(Stdio::from(OwnedFd::from(slave))).spawn()?;
     drop(command);
-    let status = timeout(DEADLINE, child.wait())
-        .await
-        .map_err(|_| "tongs ran past its deadline: it was killed")??;
-    assert!(status.success(), "the run ended well: {status:?}");
     let mut master = File::from(master);
     let mut bytes = Vec::new();
-    let mut chunk = [0_u8; 4096];
-    // The end of what the terminal holds is the end of the read: Linux says EIO once the slave is closed, macOS 0.
-    loop {
-        match master.read(&mut chunk) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => bytes.extend_from_slice(chunk.get(..n).unwrap_or_default()),
+    let status = timeout(DEADLINE, async {
+        let status = loop {
+            read_what_is_there(&mut master, &mut bytes)?;
+            tokio::select! {
+                status = child.wait() => break status?,
+                () = sleep(Duration::from_millis(5)) => {}
+            }
+        };
+        read_what_is_there(&mut master, &mut bytes)?;
+        drop(kept);
+        // The end of the read is the terminal saying it is closed: EIO on Linux (after the bytes it still holds), 0 on macOS.
+        while read_what_is_there(&mut master, &mut bytes)? == Terminal::Open {
+            sleep(Duration::from_millis(5)).await;
         }
-    }
+        Ok::<_, std::io::Error>(status)
+    })
+    .await
+    .map_err(|_| "tongs ran past its deadline: it was killed")??;
+    assert!(status.success(), "the run ended well: {status:?}");
     Ok(bytes)
 }
 
