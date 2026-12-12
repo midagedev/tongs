@@ -82,20 +82,77 @@ struct Call {
     detail: Option<String>,
 }
 
+/// What a built-in tool's row shows beside its name, as the effect its plan makes says it for the live row: a command is
+/// a `Process`'s, a path is the one a `Read`, `Write` or `Move` names as the call wrote it (a move shows its source), a
+/// note is a `Memory`'s line. The replay has the recorded arguments and no plan, so this table says which argument each
+/// tool's row takes. It is a second owner beside the live row's (`Mapper::plan` reads the effects the plan made), held
+/// equal by `a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers`, which plans every tool the
+/// chat registers apart from the servers' and compares both rows: a tool added or changed without a row here fails it.
+enum Shows {
+    /// A call whose plan makes no effect: its row shows nothing beside the name (`tell`).
+    Nothing,
+    /// `command`.
+    Command,
+    /// `path`; a listing or a search with none (or a blank one) works from the folder, and says `.` as its plan does.
+    Path {
+        /// What a call that names no path says.
+        none: Option<&'static str>,
+    },
+    /// `from`: a move's source.
+    Source,
+    /// `text`: the note's line.
+    Note,
+}
+
+impl Shows {
+    /// What `tool`'s row shows; `None` for a tool this table does not know (a host's own).
+    fn of(tool: &str) -> Option<Self> {
+        match tool {
+            "shell" => Some(Self::Command),
+            "read" | "write" | "edit" => Some(Self::Path { none: None }),
+            "list" | "grep" => Some(Self::Path { none: Some(".") }),
+            "move" => Some(Self::Source),
+            "remember" | "forget" => Some(Self::Note),
+            "tell" => Some(Self::Nothing),
+            _ => None,
+        }
+    }
+
+    /// The row's text from the call's `arguments`. A blank value is none, as the plan refuses it and a call whose plan was
+    /// refused has no row text live.
+    fn view(&self, arguments: &Value) -> Option<String> {
+        let field = |name: &str| {
+            arguments
+                .get(name)
+                .and_then(Value::as_str)
+                .filter(|value| !value.trim().is_empty())
+                .map(str::to_owned)
+        };
+        match self {
+            Self::Nothing => None,
+            Self::Command => field("command"),
+            Self::Path { none } => field("path").or_else(|| none.map(str::to_owned)),
+            Self::Source => field("from"),
+            Self::Note => field("text"),
+        }
+    }
+}
+
 /// What a call's argument string says its row shows: for an MCP tool the arguments as the live row and the approval card
-/// show them ([`ShownArguments`], bounded, with the count of what it leaves out); else the command of a `shell` call, or
-/// the path it names (`path`, or a move's `from`); `None` when it shows nothing. A view only; the arguments themselves
-/// are never rewritten (R24).
+/// show them ([`ShownArguments`], bounded, with the count of what it leaves out); for a built-in tool what its row takes
+/// ([`Shows`]); for a tool of the host's own the argument named `path` or `from`, which approximates the effect its plan
+/// makes live; `None` when it shows nothing. A view only; the arguments themselves are never rewritten (R24).
 pub(crate) fn call_view(tool: &str, arguments: &str) -> Option<String> {
     if is_mcp_tool(tool) {
         return Some(ShownArguments::new(arguments).to_string()).filter(|shown| !shown.is_empty());
     }
     let parsed: Value = serde_json::from_str(arguments).ok()?;
-    let field = |name: &str| parsed.get(name).and_then(Value::as_str).map(str::to_owned);
-    if tool == "shell" {
-        return field("command");
+    match Shows::of(tool) {
+        Some(shows) => shows.view(&parsed),
+        None => ["path", "from"]
+            .into_iter()
+            .find_map(|name| parsed.get(name).and_then(Value::as_str).map(str::to_owned)),
     }
-    field("path").or_else(|| field("from"))
 }
 
 /// A move whose first request is not written yet, as the journal shows it.

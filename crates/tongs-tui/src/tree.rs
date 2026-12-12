@@ -16,7 +16,7 @@
 //! The path from the root to where the conversation is runs hot (ember); the rest of the tree is cold iron.
 
 use crate::buffer::Buffer;
-use crate::event::{NodeId, Price, Tokens, TreeNode, TreeSnapshot};
+use crate::event::{Cost, NodeId, Price, Tail, Tokens, TreeNode, TreeSnapshot};
 use crate::meter::{at_most, format_tokens};
 use crate::sessions::{hints, overlay_title};
 use crate::style::{Palette, Role, Style};
@@ -498,25 +498,32 @@ impl TreeModel {
             });
             return first_fitting(forms, width);
         }
-        let (long, short, role) = if let Some(reread) = node.price.reread.filter(|t| t.0 > 0) {
-            let tokens = at_most(reread);
-            let secs = node
-                .price
-                .seconds
-                .map_or(String::new(), |s| format!(" ~ {s} s"));
-            (
-                format!("re-reads {tokens} tokens{secs}"),
-                format!("re-reads {tokens}"),
-                Role::Cold,
-            )
-        } else if node.price.reread.is_some() {
-            (
+        let (long, short, role) = match node.price.cost() {
+            Cost::Cold(reread) => {
+                let tokens = at_most(reread.tokens);
+                let secs = reread
+                    .seconds
+                    .map_or(String::new(), |s| format!(" ~ {s} s"));
+                (
+                    format!("re-reads {tokens} tokens{secs}"),
+                    format!("re-reads {tokens}"),
+                    Role::Cold,
+                )
+            }
+            Cost::Warm(Tail::Nothing) => (
                 "re-reads nothing: the engine still holds it".to_owned(),
                 "warm".to_owned(),
                 Role::Accent,
-            )
-        } else {
-            ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim)
+            ),
+            Cost::Warm(Tail::Reads(reread)) => {
+                let tokens = at_most(reread.tokens);
+                (
+                    format!("the engine keeps it and re-reads {tokens} tokens"),
+                    format!("warm, re-reads {tokens}"),
+                    Role::Accent,
+                )
+            }
+            Cost::Unknown => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
         };
         let label = clean(&node.label);
         let form = |head: &str, label: Option<&str>, price: &str| {
@@ -549,19 +556,30 @@ fn tokens_text(tokens: Option<Tokens>) -> String {
     tokens.map_or_else(|| "?".to_owned(), format_tokens)
 }
 
-/// The price column's words and role: `here`, `warm`, `re-read up to 6.2k`, `re-read up to 6.2k ~ 3 s`, or `re-read ?` when the
-/// core has no reuse fact for the node (it stays in the tree, reachable; the footer says "price unknown").
+/// The price column's words and role: `here`, `warm`, `warm, re-read up to 1.0k`, `re-read up to 6.2k`,
+/// `re-read up to 6.2k ~ 3 s`, or `re-read ?` when the core has no reuse fact for the node (it stays in the tree,
+/// reachable; the footer says "price unknown"). The cold colour is for a price the engine reads again more than it
+/// keeps, as the session list says it ([`Price::cost`]).
 fn price_text(price: Price, active: bool) -> (String, Role) {
     if active {
         return ("here".to_owned(), Role::Hot);
     }
-    match price.reread {
-        Some(Tokens(0)) => ("warm".to_owned(), Role::Accent),
-        Some(reread) => {
-            let secs = price.seconds.map_or(String::new(), |s| format!(" ~ {s} s"));
-            (format!("re-read {}{secs}", at_most(reread)), Role::Cold)
+    match price.cost() {
+        Cost::Warm(Tail::Nothing) => ("warm".to_owned(), Role::Accent),
+        Cost::Warm(Tail::Reads(reread)) => (
+            format!("warm, re-read {}", at_most(reread.tokens)),
+            Role::Accent,
+        ),
+        Cost::Cold(reread) => {
+            let secs = reread
+                .seconds
+                .map_or(String::new(), |s| format!(" ~ {s} s"));
+            (
+                format!("re-read {}{secs}", at_most(reread.tokens)),
+                Role::Cold,
+            )
         }
-        None => ("re-read ?".to_owned(), Role::Dim),
+        Cost::Unknown => ("re-read ?".to_owned(), Role::Dim),
     }
 }
 
@@ -750,5 +768,54 @@ mod tests {
             "a narrow footer drops the label and the price's words, never cuts a number"
         );
         assert_eq!(footer(30), "⏎ turn 3 · re-reads up to 6.2k");
+    }
+    /// The prices the engine can report for a node: every reread count against every kept count, and the sentinel zero.
+    fn price_grid() -> Vec<Price> {
+        let mut grid = Vec::new();
+        for reread in [None, Some(0), Some(1_000), Some(5_000)] {
+            for kept in [None, Some(0), Some(1_000), Some(5_000), Some(9_000)] {
+                grid.push(Price {
+                    reread: reread.map(Tokens),
+                    kept: kept.map(Tokens),
+                    seconds: Some(3),
+                });
+            }
+        }
+        grid
+    }
+
+    #[test]
+    fn the_tree_says_warm_where_the_session_list_does_for_every_price() {
+        use crate::event::Held;
+        let model = sample();
+        for price in price_grid() {
+            let (column, role) = price_text(price, false);
+            let warm = price.held() == Held::Warm;
+            assert_eq!(
+                column.starts_with("warm"),
+                warm,
+                "{price:?}: the column says `{column}`, the price is {:?}",
+                price.held()
+            );
+            assert_eq!(
+                role == Role::Cold,
+                price.held() == Held::Cold,
+                "{price:?}: the cold colour is for what has to be read again, not for a warm engine"
+            );
+            let mut moved = node(9, Some(1), "elsewhere", 9, 0);
+            moved.price = price;
+            let footer = model.detail(&moved, 120, palette()).plain();
+            // The words of a warm engine, as the session list's footer has them: it holds the session, or keeps it and
+            // reads a tail; a cold one says only what it reads again.
+            let said_warm = ["warm", "holds it", "keeps it"]
+                .iter()
+                .any(|word| footer.contains(word));
+            assert_eq!(
+                said_warm,
+                warm,
+                "{price:?}: the footer says `{footer}`, the price is {:?}",
+                price.held()
+            );
+        }
     }
 }

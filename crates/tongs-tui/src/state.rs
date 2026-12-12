@@ -54,7 +54,7 @@ pub(crate) use mode::{
     Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, Reasoning, Run, RunningTool,
     Stage, Work,
 };
-use mode::{Asked, Ending, Finished, Keyed, Opened, Rule, Sent, Wanted};
+use mode::{Asked, EditFate, Ending, Finished, Keyed, Opened, Rule, Sent, Wanted};
 
 /// What the UI needs to know before the first message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -533,6 +533,22 @@ impl State {
         self.mode = transition(mem::take(&mut self.mode), self.now);
     }
 
+    /// Moves the mode by one transition that can end the edit of an earlier message, as the transition says
+    /// ([`EditFate`]): an edit it ended leaves its text in the composer as a draft ([`State::edit_text_becomes_a_draft`]).
+    fn step_over_edit(&mut self, transition: impl FnOnce(Mode, Mono) -> (Mode, EditFate)) {
+        let (mode, fate) = transition(mem::take(&mut self.mode), self.now);
+        self.mode = mode;
+        self.edit_fate(fate);
+    }
+
+    /// What the composer's text is after a transition said what became of the edit.
+    fn edit_fate(&mut self, fate: EditFate) {
+        match fate {
+            EditFate::Untouched => {}
+            EditFate::Ended => self.edit_text_becomes_a_draft(),
+        }
+    }
+
     /// The running turn's thought, ended: it collapses into one row in the transcript.
     fn flush_reasoning(&mut self) {
         let reasoning = match &mut self.mode {
@@ -720,7 +736,7 @@ impl State {
             command,
             since: self.now,
         };
-        self.step(|mode, now| mode.tool_started(tool, now));
+        self.step_over_edit(|mode, now| mode.tool_started(tool, now));
     }
 
     fn tool_finished(
@@ -1125,7 +1141,7 @@ impl State {
         self.context = None;
         self.uncounted_images = 0;
         self.title = None;
-        self.step(|mode, _| mode.resumed());
+        self.step_over_edit(|mode, _| mode.resumed());
         self.crumb = Crumb::Cool;
     }
 
@@ -1227,7 +1243,7 @@ impl State {
 
     /// More of the answer: the thought before it ends, and the text streams into the tail.
     fn text(&mut self, text: &str) {
-        self.step(|mode, now| mode.text(text, now));
+        self.step_over_edit(|mode, now| mode.text(text, now));
         self.flush_reasoning();
         if self.last == Last::Card {
             self.push_lines([Line::new()]);
@@ -1244,8 +1260,8 @@ impl State {
     /// stage moves, and no row opens.
     fn reasoned(&mut self, text: &str) {
         match self.show.row(ShowKey::Thinking) {
-            Row::Shown => self.step(|mode, now| mode.thought(text, now)),
-            Row::Hidden => self.step(Mode::thought_unseen),
+            Row::Shown => self.step_over_edit(|mode, now| mode.thought(text, now)),
+            Row::Hidden => self.step_over_edit(Mode::thought_unseen),
         }
     }
 
@@ -1278,7 +1294,7 @@ impl State {
                     SessionsModel::new(sessions).left_out(left_out),
                 ));
             }
-            UiEvent::TurnStarted => self.step(Mode::begin),
+            UiEvent::TurnStarted => self.step_over_edit(Mode::begin),
             UiEvent::TurnRestored => self.step(Mode::restore),
             UiEvent::TextDelta { text } => self.text(&text),
             UiEvent::ReasoningDelta { text } => self.reasoned(&text),
@@ -1302,17 +1318,11 @@ impl State {
                 guard,
             } => {
                 let card = Approval::new(id, tool, ask, always, self.now).guarded(guard);
-                let (mode, asked) = mem::take(&mut self.mode).ask(card, self.now);
-                self.mode = mode;
-                match asked {
-                    Asked::Shown => {
-                        self.card_follows();
-                        return self.notice(Notice::ApprovalNeeded).into_iter().collect();
-                    }
-                    Asked::Dropped => {}
-                }
+                return self.approval_asked(card);
             }
-            UiEvent::Wait { kind, since } => self.step(|mode, now| mode.wait(kind, since, now)),
+            UiEvent::Wait { kind, since } => {
+                self.step_over_edit(|mode, now| mode.wait(kind, since, now));
+            }
             UiEvent::WaitEnded => self.step(|mode, _| mode.wait_ended()),
             UiEvent::Refusal { reason, next_step } => return self.refused(&reason, &next_step),
             UiEvent::Edited { edited } => self.edited(edited),
@@ -1371,6 +1381,22 @@ impl State {
             UiEvent::Noted { text } => self.noted(&text),
         }
         Vec::new()
+    }
+
+    /// Puts `card` to the person as the mode allows: shown (and the person told, where they are away), or dropped when
+    /// the mode holds no turn for it. An edit of an earlier message the card finds in the mode ends, and its text is a
+    /// draft.
+    fn approval_asked(&mut self, card: Approval) -> Vec<Effect> {
+        let (mode, asked, fate) = mem::take(&mut self.mode).ask(card, self.now);
+        self.mode = mode;
+        self.edit_fate(fate);
+        match asked {
+            Asked::Shown => {
+                self.card_follows();
+                self.notice(Notice::ApprovalNeeded).into_iter().collect()
+            }
+            Asked::Dropped => Vec::new(),
+        }
     }
 
     /// Sends `text` as the mode says: queued behind a running turn, in view under the composer; or, with no turn
@@ -1694,7 +1720,6 @@ impl State {
     /// Applies `msg`, read at `at`: only a key reads it (the approval card's arming compares with the instant the key
     /// was typed); everything else is as of the clock.
     fn update(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
-        let was_editing = self.is_editing();
         // Only these can change the composer's text, its caret or who has the keys; a tick, a resize or a focus report
         // cannot, so they cost the mention nothing.
         let may_move_mention = matches!(msg, Msg::Key(_) | Msg::Paste { .. } | Msg::Event(_));
@@ -1737,9 +1762,6 @@ impl State {
                 Vec::new()
             }
         };
-        if was_editing && !self.is_editing() {
-            self.edit_text_becomes_a_draft();
-        }
         if may_move_mention {
             effects.extend(self.follow_mention());
         }
@@ -1758,10 +1780,11 @@ impl State {
         )
     }
 
-    /// An edit ended by something other than the person (a turn began, another session opened) leaves its text in the
-    /// composer, where it is a plain draft now: a command line when typed is a command line, so the text is written as
-    /// the message it was ([`State::put_message_back`]), or its next Enter would run a message. Sending and leaving the
-    /// edit empty the composer first, so they pass through here with nothing to write.
+    /// An edit ended by something other than the person (a transition said [`EditFate::Ended`]: a turn began, another
+    /// session opened) leaves its text in the composer, where it is a plain draft now: a command line when typed is a
+    /// command line, so the text is written as the message it was ([`State::put_message_back`]), or its next Enter would
+    /// run a message. A restored turn that holds the edit has not ended it ([`EditFate::Untouched`]). Sending and
+    /// leaving the edit are the person's and empty the composer, so they never come here.
     fn edit_text_becomes_a_draft(&mut self) {
         let message = self.composer.text().to_owned();
         let written = slash::escaped(&message);
@@ -4879,6 +4902,135 @@ mod tests {
         assert!(
             matches!(effects.as_slice(), [Effect::Edit { text, .. }] if text == "add test please"),
             "and Enter sends the edit as its branch: {effects:?}"
+        );
+    }
+
+    /// The state after the person began editing the active turn's message, which was sent as `//new topic` and is
+    /// stored as `/new topic`: a text that is a command line when it is typed as a message.
+    fn editing_a_command_shaped_message() -> State {
+        let mut s = state(60, 12);
+        let mut tree = tree_with_prompts();
+        tree.nodes[2].prompt = Some("/new topic".to_owned());
+        event(&mut s, UiEvent::TreeChanged { tree });
+        reduce(&mut s, Msg::Key(Key::ctrl('t')));
+        reduce(&mut s, Msg::Key(Key::char('e')));
+        assert!(editing(&s).is_some(), "editing the active turn");
+        s
+    }
+
+    /// The restored turn a switch plays over an edit: its message, its answer and its end.
+    fn play_a_restored_turn(s: &mut State) {
+        event(
+            s,
+            UiEvent::UserMessage {
+                text: "other".to_owned(),
+            },
+        );
+        event(s, UiEvent::TurnRestored);
+        event(s, delta("An old answer."));
+        event(s, UiEvent::TurnEnded { stop: Stop::Done });
+    }
+
+    #[test]
+    fn an_edit_s_status_rule_says_warm_where_the_session_list_does_for_every_price() {
+        for reread in [None, Some(0), Some(1_000), Some(5_000)] {
+            for kept in [None, Some(0), Some(1_000), Some(5_000), Some(9_000)] {
+                let price = Price {
+                    reread: reread.map(Tokens),
+                    kept: kept.map(Tokens),
+                    seconds: Some(3),
+                };
+                let mut s = state(80, 12);
+                let mut tree = tree_with_prompts();
+                // The branch point of an edit of the active turn's message is its parent: node 2.
+                tree.nodes[1].price = price;
+                event(&mut s, UiEvent::TreeChanged { tree });
+                reduce(&mut s, Msg::Key(Key::ctrl('t')));
+                reduce(&mut s, Msg::Key(Key::char('e')));
+                let (rows, _) = screen(&s);
+                let rule = rows
+                    .iter()
+                    .find(|r| r.starts_with("editing turn"))
+                    .cloned()
+                    .unwrap_or_default();
+                assert_eq!(
+                    rule.contains("warm"),
+                    price.held() == crate::event::Held::Warm,
+                    "{price:?}: the rule says `{rule}`, the price is {:?}",
+                    price.held()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_restored_turn_over_a_command_shaped_edit_keeps_its_text() {
+        let mut s = editing_a_command_shaped_message();
+        play_a_restored_turn(&mut s);
+        assert!(editing(&s).is_some(), "the edit came back");
+        assert_eq!(
+            s.composer.text(),
+            "/new topic",
+            "the restored turn held the edit; it did not end it, so its text is not rewritten as a draft"
+        );
+        let effects = enter(&mut s);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Edit { text, .. }] if text == "/new topic"),
+            "and Enter sends the edit's text as it is: {effects:?}"
+        );
+    }
+
+    #[test]
+    fn a_session_opened_while_a_restored_turn_holds_an_edit_ends_it_and_its_text_is_a_draft() {
+        let mut s = editing_a_command_shaped_message();
+        event(
+            &mut s,
+            UiEvent::UserMessage {
+                text: "other".to_owned(),
+            },
+        );
+        event(&mut s, UiEvent::TurnRestored);
+        event(
+            &mut s,
+            UiEvent::Resumed {
+                turns: 1,
+                warm: Some(Tokens(0)),
+                will_reread: Some(Tokens(0)),
+                seconds: None,
+            },
+        );
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        assert!(
+            editing(&s).is_none(),
+            "another session's open ended the edit"
+        );
+        assert_eq!(
+            s.composer.text(),
+            "//new topic",
+            "its text is a draft now, written so that Enter sends it as the message it was"
+        );
+        let effects = enter(&mut s);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Submit { text }] if text == "/new topic"),
+            "{effects:?}"
+        );
+    }
+
+    #[test]
+    fn a_turn_the_core_starts_over_a_command_shaped_edit_leaves_it_as_a_draft_that_sends_as_itself()
+    {
+        let mut s = editing_a_command_shaped_message();
+        event(&mut s, UiEvent::TurnStarted);
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        assert!(
+            editing(&s).is_none(),
+            "the edit ended with the turn that began over it"
+        );
+        assert_eq!(s.composer.text(), "//new topic");
+        let effects = enter(&mut s);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Submit { text }] if text == "/new topic"),
+            "{effects:?}"
         );
     }
 

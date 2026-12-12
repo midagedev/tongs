@@ -12,7 +12,7 @@
 //! ```
 
 use crate::buffer::Buffer;
-use crate::event::{Held, LeftOut, SessionCard, SessionId, Tokens};
+use crate::event::{Cost, LeftOut, SessionCard, SessionId, Tail};
 use crate::meter::{at_most, format_tokens};
 use crate::style::{Palette, Role, Style};
 use crate::text::{Line, first_fitting};
@@ -143,34 +143,35 @@ impl SessionsModel {
     }
 
     fn price(card: &SessionCard, palette: Palette) -> Line {
-        let Some(reread) = card.price.reread else {
-            let mut line = Line::styled("? ", palette.style(Role::Dim));
-            line.push_text("price unknown", palette.style(Role::Dim));
-            return line;
-        };
-        if card.price.held() == Held::Warm {
-            let mut line = Line::styled("● ", palette.style(Role::Accent));
-            line.push_text("warm", palette.style(Role::Accent).bold());
-            // Nothing to re-read resumes at once; an engine that keeps the session and re-reads a tail says what it reads.
-            let rest = if reread.0 == 0 {
-                " · resumes at once".to_owned()
-            } else {
-                format!(" · re-reads {}", at_most(reread))
-            };
-            line.push_text(&rest, palette.style(Role::Dim));
-            line
-        } else {
-            let secs = card
-                .price
-                .seconds
-                .map_or(String::new(), |s| format!(" ~ {s} s"));
-            let mut line = Line::styled("○ ", palette.style(Role::Cold));
-            line.push_text("cold", palette.style(Role::Cold).bold());
-            line.push_text(
-                &format!(" · re-reads {}{secs}", at_most(reread)),
-                palette.style(Role::Cold),
-            );
-            line
+        match card.price.cost() {
+            Cost::Unknown => {
+                let mut line = Line::styled("? ", palette.style(Role::Dim));
+                line.push_text("price unknown", palette.style(Role::Dim));
+                line
+            }
+            Cost::Warm(tail) => {
+                let mut line = Line::styled("● ", palette.style(Role::Accent));
+                line.push_text("warm", palette.style(Role::Accent).bold());
+                // Nothing to re-read resumes at once; an engine that keeps the session and re-reads a tail says what it reads.
+                let rest = match tail {
+                    Tail::Nothing => " · resumes at once".to_owned(),
+                    Tail::Reads(reread) => format!(" · re-reads {}", at_most(reread.tokens)),
+                };
+                line.push_text(&rest, palette.style(Role::Dim));
+                line
+            }
+            Cost::Cold(reread) => {
+                let secs = reread
+                    .seconds
+                    .map_or(String::new(), |s| format!(" ~ {s} s"));
+                let mut line = Line::styled("○ ", palette.style(Role::Cold));
+                line.push_text("cold", palette.style(Role::Cold).bold());
+                line.push_text(
+                    &format!(" · re-reads {}{secs}", at_most(reread.tokens)),
+                    palette.style(Role::Cold),
+                );
+                line
+            }
         }
     }
 
@@ -269,29 +270,29 @@ impl SessionsModel {
         if footer > 0
             && let Some(card) = self.sessions.get(self.selected)
         {
-            let (long, short, role) = match (card.price.reread, card.price.held()) {
-                (Some(Tokens(0)), _) => (
+            let (long, short, role) = match card.price.cost() {
+                Cost::Warm(Tail::Nothing) => (
                     "the engine still holds it".to_owned(),
                     "warm".to_owned(),
                     Role::Accent,
                 ),
-                (Some(reread), Held::Warm) => {
-                    let tokens = at_most(reread);
+                Cost::Warm(Tail::Reads(reread)) => {
+                    let tokens = at_most(reread.tokens);
                     (
                         format!("the engine keeps it and re-reads {tokens} tokens"),
                         format!("warm, re-reads {tokens}"),
                         Role::Accent,
                     )
                 }
-                (Some(reread), Held::Cold | Held::Empty | Held::Unknown) => {
-                    let tokens = at_most(reread);
+                Cost::Cold(reread) => {
+                    let tokens = at_most(reread.tokens);
                     (
                         format!("the engine re-reads {tokens} tokens first"),
                         format!("re-reads {tokens}"),
                         Role::Cold,
                     )
                 }
-                (None, _) => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
+                Cost::Unknown => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
             };
             let title = clean(&card.title);
             let form = |title: Option<&str>, price: &str| {
@@ -321,7 +322,7 @@ impl SessionsModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{Price, Tokens};
+    use crate::event::{Held, Price, Tokens};
     use crate::style::{Depth, Theme};
 
     fn palette() -> Palette {
@@ -572,7 +573,6 @@ mod tests {
 
     #[test]
     fn the_opening_picture_reads_a_price_as_the_list_does() {
-        use crate::event::Held;
         for (price, held, said) in [
             (
                 Price {

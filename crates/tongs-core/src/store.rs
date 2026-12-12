@@ -245,6 +245,18 @@ pub enum StoreError {
     },
 }
 
+/// Whether some process holds a session's lock at the instant a store is asked ([`DirStore::holding`]): the one fact a
+/// reader that takes no lock has of the session being open elsewhere.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holding {
+    /// No process holds it: no client has the session open.
+    Free,
+    /// A process holds it: a client has the session open.
+    Held,
+    /// The lock could not be asked (its file cannot be opened or locked by this reader): neither is said.
+    Unreadable,
+}
+
 /// Where journals live (design §4.1). Every method is keyed by the session id; a host's own store implements this.
 ///
 /// # Cancel safety

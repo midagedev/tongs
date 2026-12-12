@@ -9,7 +9,9 @@ use tongs_core::clock::FixedClock;
 use tongs_core::entry::{Entry, EntryBody, HeaderEntry, Origin, UserEntry, Why};
 use tongs_core::ids::{Ids as _, SeqIds};
 use tongs_core::journal::Journal;
-use tongs_core::store::{DirStore, Durability, Holder, MemStore, Store, StoreError, StoreLock};
+use tongs_core::store::{
+    DirStore, Durability, Holder, Holding, MemStore, Store, StoreError, StoreLock,
+};
 use tongs_core::tree::{Listed, SessionCard};
 use tongs_core::units::{Bytes, UnixMillis};
 use tongs_core::wire::WireProfile;
@@ -67,7 +69,7 @@ fn started_in(folder: Folder, n: u8, at: u64, turns: u32) -> Listed {
             turns,
             last_verdict: None,
             last_engine: None,
-            left_started: false,
+            unanswered: false,
             pending: Bytes::default(),
             folder,
         }),
@@ -309,6 +311,7 @@ fn the_list_line_names_the_folder_marks_this_one_and_writes_a_dash_where_none_is
     let at = |listed: &Listed, home: Option<&str>| {
         line(
             listed,
+            Holding::Free,
             &Viewpoint {
                 work: Some(&work),
                 home,
@@ -341,6 +344,7 @@ fn the_list_line_names_the_folder_marks_this_one_and_writes_a_dash_where_none_is
 fn a_list_run_where_the_current_folder_cannot_be_read_names_the_folders_and_marks_none() {
     let line = line(
         &used(1, 1_000, 1),
+        Holding::Free,
         &Viewpoint {
             work: None,
             home: None,
@@ -453,6 +457,7 @@ fn the_list_line_is_one_inert_line_whatever_the_folder_and_the_title_hold() {
     let work = here();
     let text = line(
         &listed,
+        Holding::Free,
         &Viewpoint {
             work: Some(&work),
             home: None,
@@ -727,4 +732,33 @@ async fn a_session_whose_first_line_is_past_the_bound_is_refused_with_the_way_ou
         "what the refusal promises: the open `--here` makes reads the whole journal and takes it: {:?}",
         opened.map(|_| ())
     );
+}
+
+#[test]
+fn a_call_with_no_result_is_worded_by_what_the_lock_says_and_a_settled_one_by_nothing() {
+    let work = here();
+    let viewpoint = Viewpoint {
+        work: Some(&work),
+        home: None,
+    };
+    let mut open = used(1, 1_000, 1);
+    if let Ok(card) = &mut open.card {
+        card.unanswered = true;
+    }
+    for (lock, words) in [
+        (Holding::Free, "(a call was running when its run ended)"),
+        (Holding::Held, "(a call is running)"),
+        (Holding::Unreadable, "(a call has no result yet)"),
+    ] {
+        let text = line(&open, lock, &viewpoint);
+        assert!(text.ends_with(words), "{lock:?}: {text}");
+    }
+    let settled = used(2, 1_000, 1);
+    for lock in [Holding::Free, Holding::Held, Holding::Unreadable] {
+        let text = line(&settled, lock, &viewpoint);
+        assert!(
+            !text.contains("(a call"),
+            "every call answered, whatever the lock says ({lock:?}): {text}"
+        );
+    }
 }

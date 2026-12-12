@@ -554,6 +554,49 @@ async fn a_call_a_dead_run_left_started_shows_as_interrupted() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_whose_run_is_alive_is_not_listed_as_left_behind() {
+    use tongs_core::store::Holding;
+    use tongs_core::tree::Listed;
+
+    use crate::sessions::{Viewpoint, line, read_held};
+
+    let dir = Dir::new("alive");
+    let (id, written_store, fake) = written(&dir.0).await;
+    let journal = written_store.read(&id).await.unwrap();
+    let text = std::str::from_utf8(&journal).unwrap();
+    let cut = text.find(r#""kind":"started""#).unwrap();
+    let end = cut + text[cut..].find('\n').unwrap() + 1;
+    let (own, _harness, store) = stored("alive-stored", &fake, None, id, &journal[..end]).await;
+    let root = own.0.join("sessions");
+    let work = WorkFolder::new([dir.0.join("work")]).unwrap();
+    let viewpoint = Viewpoint {
+        work: Some(&work),
+        home: None,
+    };
+    let text_of = |listed: &[(Listed, Holding)]| {
+        let [(only, lock)] = listed else {
+            panic!("one session: {listed:?}")
+        };
+        line(only, *lock, &viewpoint)
+    };
+    // The run that wrote the call is alive: it holds the session's lock, and its call has no result yet because it is
+    // running, which is how every effectful call looks for as long as it runs.
+    let alive = store.lock(&id).await.unwrap();
+    let running = text_of(&read_held(&root, Holder::fixed(2)).await.unwrap());
+    assert!(
+        !running.contains("when its run ended") && running.ends_with("(a call is running)"),
+        "a live session's running call is not one a run left behind: {running}"
+    );
+    drop(alive);
+    // The run is dead: nobody holds the lock, and the call began and has no result, as a repair at the next open says.
+    let dead = text_of(&read_held(&root, Holder::fixed(2)).await.unwrap());
+    assert!(
+        dead.ends_with("(a call was running when its run ended)"),
+        "a call left by a run that is over is said: {dead}"
+    );
+}
+
 #[test]
 fn a_calls_row_shows_a_shell_command_or_the_path_it_names() {
     assert_eq!(
@@ -640,6 +683,129 @@ fn an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed() {
         None,
         "a call with no arguments shows none, as live"
     );
+}
+
+/// The text a call's row shows when the mapper is told the call was planned with `effects` and started: `None` for a
+/// row with no detail.
+fn live_row(tool_name: &str, effects: Vec<tongs_core::tools::Effect>) -> Option<String> {
+    use tongs_core::tools::Allowance;
+
+    use crate::chat::tests::fixtures::tool;
+
+    let mut mapper = crate::chat::map::Mapper::new(None);
+    let now = Now {
+        mono: Mono(10_000),
+        unix: 1_000_000,
+    };
+    let mut live = Vec::new();
+    for event in [
+        Event::CallPlanned {
+            call: CallId::new("c1"),
+            tool: tool(tool_name),
+            effects,
+        },
+        Event::CallStarted {
+            call: CallId::new("c1"),
+            tool: tool(tool_name),
+            allowance: Allowance::Once,
+        },
+    ] {
+        mapper.map(&event, Running::Turns, now, &mut live);
+    }
+    let [UiEvent::ToolStarted { command, .. }] = live.as_slice() else {
+        panic!("{tool_name}: one started row: {live:?}");
+    };
+    command.clone()
+}
+
+/// A reopened session's row for a call is the live row's. Every tool the chat registers apart from the servers' (the
+/// built-in ones with the chat's check table, the two memory ones and `tell`) is planned by the core's registry in a real
+/// work folder, the mapper draws the live row from the effects that plan made, and `call_view` draws the replayed row from
+/// the arguments alone. The calls are the shapes a model sends: a path, no path, a blank path, a note, a move.
+#[test]
+fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers() {
+    use tongs_core::memory::{Day, Notebook, Places};
+    use tongs_core::outbox::Outbox;
+    use tongs_core::store::HistoryKey;
+    use tongs_core::tools::{
+        CheckTable, ForgetTool, LocalExecutor, RememberTool, SchemaSubset, TellTool, ToolCx,
+        Toolbox,
+    };
+
+    let dir = Dir::new("rows");
+    let work = dir.0.join("work");
+    std::fs::write(work.join("a.txt"), "one\ntwo\n").unwrap();
+    std::fs::create_dir_all(work.join("sub")).unwrap();
+    let book = Arc::new(Notebook::new(
+        Places::of(&dir.0.join("memory"), &HistoryKey::of_folder("/work/app")),
+        Arc::new(|| Day::new(2026, 12, 13)),
+    ));
+    let mut registry =
+        Toolbox::builtin_registry_with(SchemaSubset::BLOOMERY, &CheckTable::builtin()).unwrap();
+    registry
+        .register(Arc::new(RememberTool::new(Arc::clone(&book)).unwrap()))
+        .unwrap();
+    registry
+        .register(Arc::new(ForgetTool::new(book).unwrap()))
+        .unwrap();
+    let outbox = Outbox::new(&dir.0.join("out.jsonl"), crate::civil::utc_stamp).unwrap();
+    registry
+        .register(Arc::new(TellTool::new(Arc::new(outbox)).unwrap()))
+        .unwrap();
+    let cx = ToolCx::new(
+        WorkFolder::new([work]).unwrap(),
+        Arc::new(LocalExecutor::default()),
+    );
+    let calls = [
+        ("read", r#"{"path":"a.txt"}"#),
+        ("read", r#"{"path":"a.txt","start_line":1,"end_line":2}"#),
+        ("list", r#"{"path":"sub"}"#),
+        ("list", "{}"),
+        ("list", r#"{"depth":2}"#),
+        ("list", r#"{"path":"  "}"#),
+        ("grep", r#"{"pattern":"one","path":"a.txt"}"#),
+        ("grep", r#"{"pattern":"one"}"#),
+        ("grep", r#"{"pattern":"one","glob":"*.txt"}"#),
+        ("write", r#"{"path":"b.txt","content":"x"}"#),
+        (
+            "edit",
+            r#"{"path":"a.txt","old_text":"one","new_text":"1"}"#,
+        ),
+        ("move", r#"{"from":"a.txt","to":"c.txt"}"#),
+        ("shell", r#"{"command":"cargo test"}"#),
+        ("shell", r#"{"command":"ls","cwd":"sub"}"#),
+        (
+            "remember",
+            r#"{"text":"tests run with just test","scope":"folder"}"#,
+        ),
+        (
+            "remember",
+            r#"{"text":"prefers short answers","scope":"user"}"#,
+        ),
+        ("forget", r#"{"text":"tests run with just test"}"#),
+        ("tell", r#"{"text":"the build is green"}"#),
+    ];
+    let mut covered = Vec::new();
+    for (name, arguments) in calls {
+        let (_, plan) = registry
+            .plan(name, arguments, &cx)
+            .unwrap_or_else(|refused| panic!("{name} {arguments}: planned: {refused}"));
+        let live = live_row(name, plan.effects().to_vec());
+        assert_eq!(
+            call_view(name, arguments),
+            live,
+            "{name} {arguments}: a reopened session's row is the live row's text"
+        );
+        covered.push(name);
+    }
+    // A tool the registry holds and no call above plans is a tool whose row this test does not compare.
+    for spec in registry.specs() {
+        assert!(
+            covered.contains(&spec.name().as_str()),
+            "{}: the registry holds a tool no call here compares with its live row",
+            spec.name()
+        );
+    }
 }
 
 /// The answer text of each request entry `firsts` names, with the move's word, in journal order.

@@ -21,7 +21,7 @@ use std::borrow::Cow;
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView};
-use crate::event::Mono;
+use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
 use crate::mention::forms as mention_forms;
 use crate::meter::{at_most, format_tokens, percent_warm};
@@ -326,13 +326,17 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
     );
     let branch = line.clone();
     line.push_text(" · ", palette.style(Role::Faint));
-    match editing.price.reread {
-        Some(crate::event::Tokens(0)) => line.push_text("warm", palette.style(Role::Accent)),
-        Some(reread) => line.push_text(
-            &format!("re-reads {}", at_most(reread)),
+    match editing.price.cost() {
+        Cost::Warm(Tail::Nothing) => line.push_text("warm", palette.style(Role::Accent)),
+        Cost::Warm(Tail::Reads(reread)) => line.push_text(
+            &format!("warm, re-reads {}", at_most(reread.tokens)),
+            palette.style(Role::Accent),
+        ),
+        Cost::Cold(reread) => line.push_text(
+            &format!("re-reads {}", at_most(reread.tokens)),
             palette.style(Role::Cold),
         ),
-        None => line.push_text("price unknown", palette.style(Role::Dim)),
+        Cost::Unknown => line.push_text("price unknown", palette.style(Role::Dim)),
     }
     // Whole pieces go from the end as the row narrows: the price, then where the branch starts.
     first_fitting([line, branch, turn], width)

@@ -5,7 +5,7 @@
 //! exit code, the turn number).
 
 use crate::art::Art;
-use crate::event::{Held, KeptTurn, MoveKind, Price, Tokens, ToolOutcome, UiImage};
+use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage};
 use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
@@ -476,22 +476,32 @@ pub(crate) fn switched_line(
     palette: Palette,
 ) -> Line {
     let label = clean(label);
-    let (price_long, price_short, price_role) = match price.reread {
-        Some(Tokens(0)) => (
+    let (price_long, price_short, price_role) = match price.cost() {
+        Cost::Warm(Tail::Nothing) => (
             "warm: nothing to re-read".to_owned(),
             "warm".to_owned(),
             Role::Accent,
         ),
-        Some(reread) => {
-            let tokens = at_most(reread);
-            let secs = price.seconds.map_or(String::new(), |s| format!(" ~ {s} s"));
+        Cost::Warm(Tail::Reads(reread)) => {
+            let tokens = at_most(reread.tokens);
+            (
+                format!("warm: next turn re-reads {tokens}"),
+                format!("warm, re-reads {tokens}"),
+                Role::Accent,
+            )
+        }
+        Cost::Cold(reread) => {
+            let tokens = at_most(reread.tokens);
+            let secs = reread
+                .seconds
+                .map_or(String::new(), |s| format!(" ~ {s} s"));
             (
                 format!("next turn re-reads {tokens}{secs}"),
                 format!("re-reads {tokens}"),
                 Role::Cold,
             )
         }
-        None => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
+        Cost::Unknown => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
     };
     let head = format!("switched to turn {turn}");
     let forms: [(&str, Option<&str>, Option<&str>); 4] = [
@@ -603,22 +613,25 @@ pub(crate) fn resume_card(
         ),
         palette.style(Role::Text),
     );
-    let (Some(kept), Some(will_reread)) = (warm, will_reread) else {
+    let unknown = |head: Line| {
         // No reuse fact: say so, and no number.
         let mut line = Line::styled("  ", palette.style(Role::Text));
         line.push_text("engine state unknown", palette.style(Role::Dim));
-        return vec![head.truncated(width), line.truncated(width)];
+        vec![head.truncated(width), line.truncated(width)]
+    };
+    let (Some(kept), Some(will_reread)) = (warm, will_reread) else {
+        return unknown(head);
     };
     let price = Price {
         reread: Some(will_reread),
         kept: Some(kept),
         seconds,
     };
-    let (state, role, short) = match price.held() {
-        Held::Warm => ("engine warm", Role::Accent, "warm"),
-        // The re-read count is known here, so the price is never unknown, and a session with turns is never empty: the
-        // other word is cold.
-        Held::Cold | Held::Empty | Held::Unknown => ("engine cold", Role::Cold, "cold"),
+    let (state, role, short) = match price.cost() {
+        Cost::Warm(_) => ("engine warm", Role::Accent, "warm"),
+        Cost::Cold(_) => ("engine cold", Role::Cold, "cold"),
+        // The re-read count was just made known above: a price the rule cannot read says what a missing fact says.
+        Cost::Unknown => return unknown(head),
     };
     let kept = format_tokens(kept);
     let reread = at_most(will_reread);
@@ -1553,6 +1566,26 @@ mod tests {
             "↪ switched to turn 2 · plan · price unknown",
             "no reuse fact: no number, and no claim it is free"
         );
+    }
+
+    #[test]
+    fn a_switch_says_warm_where_the_session_list_does_for_every_price() {
+        for reread in [None, Some(0), Some(1_000), Some(5_000)] {
+            for kept in [None, Some(0), Some(1_000), Some(5_000), Some(9_000)] {
+                let price = Price {
+                    reread: reread.map(Tokens),
+                    kept: kept.map(Tokens),
+                    seconds: Some(3),
+                };
+                let said = switched_line(2, "plan", price, 120, palette()).plain();
+                assert_eq!(
+                    said.contains("warm"),
+                    price.held() == Held::Warm,
+                    "{price:?}: the line says `{said}`, the price is {:?}",
+                    price.held()
+                );
+            }
+        }
     }
 
     #[test]

@@ -28,8 +28,8 @@ use tokio::sync::Mutex as Gate;
 use ring::digest::{SHA256, digest};
 
 use super::{
-    BlobStore, Durability, FIRST_LINE_MAX, FactStore, Holder, Put, Store, StoreError, StoreLock,
-    StoreOp, first_line_within_bound,
+    BlobStore, Durability, FIRST_LINE_MAX, FactStore, Holder, Holding, Put, Store, StoreError,
+    StoreLock, StoreOp, first_line_within_bound,
 };
 use crate::BoxFuture;
 use crate::engine::EngineId;
@@ -83,6 +83,44 @@ impl DirStore {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Whether some process holds session `id`'s lock now, asked without taking it and without writing: a viewer's one
+    /// way to tell a session that is open in another client from one nobody has. The answer is of the instant it was
+    /// asked: ask before reading the journal, so a call the journal shows started and not answered is read against a
+    /// lock that was held (or free) no later than the read. The probe takes the lock's shared side for the instant it
+    /// takes to ask, so a client that opens the session in that instant may be refused as locked, as it would be by any
+    /// other holder.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NoRuntime`] outside a tokio runtime; [`StoreError::ShutDown`] when the runtime is shutting down. A
+    /// lock that cannot be asked is no error: it is [`Holding::Unreadable`].
+    ///
+    /// # Cancel safety
+    ///
+    /// It writes nothing; dropped, nothing happened.
+    pub async fn holding(&self, id: &SessionId) -> Result<Holding, StoreError> {
+        let path = self.session_dir(id).join(LOCK);
+        self.blocking(Some(*id), StoreOp::Lock, move || {
+            // R4 reason: a lock file that cannot be opened or asked names nobody; the reason is the variant, and the cause
+            // would change nothing a viewer can do.
+            let Ok(file) = OpenOptions::new().read(true).open(&path) else {
+                return Ok(Holding::Unreadable);
+            };
+            Ok(match file.try_lock_shared() {
+                Ok(()) => {
+                    // Let go by name, as a session's lock is: a copy of the descriptor in a child keeps the lock otherwise.
+                    // R4 reason: the lock was free when asked, whatever the release says; a release that fails leaves the
+                    // shared side held until `file` closes at the end of this closure.
+                    file.unlock().ok();
+                    Holding::Free
+                }
+                Err(TryLockError::WouldBlock) => Holding::Held,
+                Err(TryLockError::Error(_unaskable)) => Holding::Unreadable,
+            })
+        })
+        .await
     }
 
     /// Session `id`'s directory.

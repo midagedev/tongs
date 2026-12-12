@@ -603,7 +603,7 @@ async fn a_viewer_reads_an_open_session_without_its_lock_and_counts_a_line_in_fl
         Some(Verdict::NoFloor),
         "no reuse fact: no floor"
     );
-    assert!(!card.left_started, "no call was left started");
+    assert!(!card.unanswered, "no call is unanswered");
     let labels: Vec<(&str, u32, Option<Tokens>)> = view
         .nodes()
         .iter()

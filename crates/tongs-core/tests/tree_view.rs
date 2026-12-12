@@ -18,8 +18,8 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::journal::Journal;
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::{Cached, Price, price, prices};
-use tongs_core::store::{Durability, MemStore, Store};
-use tongs_core::tree::{Node, SessionCard, Tree, TreeView};
+use tongs_core::store::{Durability, Holding, MemStore, Store};
+use tongs_core::tree::{Calls, Node, SessionCard, Tree, TreeView};
 use tongs_core::units::{Bytes, Millis, Tokens};
 
 fn session() -> SessionId {
@@ -184,7 +184,7 @@ async fn the_resume_card_reads_the_title_activity_heads_turns_verdict_and_open_m
     assert_eq!(card.last_verdict, Some(Verdict::NoFloor));
     assert_eq!(card.last_engine, Some(engine()));
     assert!(
-        !card.left_started,
+        !card.unanswered,
         "both started calls have their tool entries, the second answered after the first"
     );
     assert_eq!(card.pending, Bytes::new(5));
@@ -201,10 +201,26 @@ async fn the_resume_card_reads_the_title_activity_heads_turns_verdict_and_open_m
     let out_a = p.path(tool("a", "A"));
     let mark_b = p.entry(p.tip, started(calls.id, "b"));
     let tree = tree_of(vec![h, q, calls, mark, out_a, mark_b]).await;
+    let open = SessionCard::read(session(), &tree, Bytes::new(0));
     assert!(
-        SessionCard::read(session(), &tree, Bytes::new(0)).left_started,
+        open.unanswered,
         "a call marked started without its tool entry is on the card"
     );
+    // The card is read without the lock: what the unanswered call is, is said by the lock, asked before the read.
+    for (lock, calls) in [
+        (Holding::Free, Calls::Left),
+        (Holding::Held, Calls::InFlight),
+        (Holding::Unreadable, Calls::Unknown),
+    ] {
+        assert_eq!(Calls::of(&open, lock), calls, "{lock:?}");
+    }
+    for lock in [Holding::Free, Holding::Held, Holding::Unreadable] {
+        assert_eq!(
+            Calls::of(&card, lock),
+            Calls::Settled,
+            "a card with every call answered has nothing to say of the lock ({lock:?})"
+        );
+    }
 }
 
 #[tokio::test]

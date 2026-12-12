@@ -198,6 +198,19 @@ impl Beneath {
     }
 }
 
+/// What a transition did to the edit of an earlier message, when one was in progress: said by the transition that did
+/// it, never read off the mode before and after (a restored turn takes the edit out of [`Mode::Idle`] and gives it
+/// back, which a comparison cannot tell from an end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub(crate) enum EditFate {
+    /// No edit was in progress, or it stands: held by a restored turn, it comes back when that turn ends.
+    Untouched,
+    /// The edit ended without the person's say (a turn began over it, another session opened): its text is left in the
+    /// composer, where it is a plain draft now.
+    Ended,
+}
+
 /// The person is editing the message that opened an earlier turn; sending it makes a branch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Editing {
@@ -897,15 +910,25 @@ impl Source {
         }
     }
 
-    /// Another session opened: a fork rule drawn for this one is owed no echo, and an edit of this one's turn ends.
-    const fn resumed(self) -> Source {
+    /// Another session opened: a fork rule drawn for this one is owed no echo, and an edit of this one's turn that the
+    /// turn holds ends.
+    const fn resumed(self) -> (Source, EditFate) {
         match self {
-            Source::Live { echo: _ } => Source::Live {
-                echo: Echo::Settled,
-            },
-            Source::Restored { beneath: _ } => Source::Restored {
-                beneath: Beneath::Message,
-            },
+            Source::Live { echo: _ } => (
+                Source::Live {
+                    echo: Echo::Settled,
+                },
+                EditFate::Untouched,
+            ),
+            Source::Restored { beneath } => (
+                Source::Restored {
+                    beneath: Beneath::Message,
+                },
+                match beneath {
+                    Beneath::Branch(_) => EditFate::Ended,
+                    Beneath::Message => EditFate::Untouched,
+                },
+            ),
         }
     }
 
@@ -997,26 +1020,32 @@ impl Mode {
     }
 
     /// The running turn, one begun at `now` when none runs (the core said a turn started, or sent what only a turn
-    /// has). An edit in progress ends, its text left in the composer as a plain draft; an open overlay stays open.
-    fn into_run(self, now: Mono) -> Box<Run> {
+    /// has), and what that did to an edit: one in progress ends, its text left in the composer as a plain draft
+    /// ([`EditFate::Ended`]); an open overlay stays open.
+    fn into_run(self, now: Mono) -> (Box<Run>, EditFate) {
         match self {
-            Mode::Running(run) => run,
-            Mode::Idle {
-                compose: Compose::Message { .. } | Compose::Branch(_),
-                overlay,
-            } => Box::new(Run::new(
-                now,
-                overlay,
-                Source::Live {
-                    echo: Echo::Settled,
-                },
-            )),
+            Mode::Running(run) => (run, EditFate::Untouched),
+            Mode::Idle { compose, overlay } => {
+                let fate = match compose {
+                    Compose::Message { .. } => EditFate::Untouched,
+                    Compose::Branch(_) => EditFate::Ended,
+                };
+                let run = Run::new(
+                    now,
+                    overlay,
+                    Source::Live {
+                        echo: Echo::Settled,
+                    },
+                );
+                (Box::new(run), fate)
+            }
         }
     }
 
     /// A turn begins, or goes on: see [`Mode::into_run`].
-    pub(crate) fn begin(self, now: Mono) -> Mode {
-        Mode::Running(self.into_run(now))
+    pub(crate) fn begin(self, now: Mono) -> (Mode, EditFate) {
+        let (run, fate) = self.into_run(now);
+        (Mode::Running(run), fate)
     }
 
     /// A past turn is drawn again from the journal at `now`. Nothing starts: an edit in progress is held by the
@@ -1112,37 +1141,37 @@ impl Mode {
     }
 
     /// More of the answer's text: output, so a wait for it ends.
-    pub(crate) fn text(self, text: &str, now: Mono) -> Mode {
-        let mut run = self.into_run(now);
+    pub(crate) fn text(self, text: &str, now: Mono) -> (Mode, EditFate) {
+        let (mut run, fate) = self.into_run(now);
         run.activity = mem::take(&mut run.activity).stage(Stage::output);
         run.answer.push_str(text);
-        Mode::Running(run)
+        (Mode::Running(run), fate)
     }
 
     /// More reasoning: output too; the thinking row opens if it was not.
-    pub(crate) fn thought(self, text: &str, now: Mono) -> Mode {
-        let mut run = self.into_run(now);
+    pub(crate) fn thought(self, text: &str, now: Mono) -> (Mode, EditFate) {
+        let (mut run, fate) = self.into_run(now);
         run.activity = mem::take(&mut run.activity).stage(Stage::output);
         run.reasoning
             .get_or_insert_with(|| Reasoning::new(now))
             .push(text);
-        Mode::Running(run)
+        (Mode::Running(run), fate)
     }
 
     /// Reasoning the person chose not to see: output all the same, so the turn's stage moves as it does for a thought that is
     /// shown, and no thinking row opens.
-    pub(crate) fn thought_unseen(self, now: Mono) -> Mode {
-        let mut run = self.into_run(now);
+    pub(crate) fn thought_unseen(self, now: Mono) -> (Mode, EditFate) {
+        let (mut run, fate) = self.into_run(now);
         run.activity = mem::take(&mut run.activity).stage(Stage::output);
-        Mode::Running(run)
+        (Mode::Running(run), fate)
     }
 
     /// A tool call starts: output too; its row runs.
-    pub(crate) fn tool_started(self, tool: RunningTool, now: Mono) -> Mode {
-        let mut run = self.into_run(now);
+    pub(crate) fn tool_started(self, tool: RunningTool, now: Mono) -> (Mode, EditFate) {
+        let (mut run, fate) = self.into_run(now);
         run.activity = mem::take(&mut run.activity).stage(Stage::output);
         run.tools.push(tool);
-        Mode::Running(run)
+        (Mode::Running(run), fate)
     }
 
     /// A tool call ended: its row, when it had one running, and the turn waits no more.
@@ -1163,10 +1192,10 @@ impl Mode {
 
     /// The core says the turn waits for `kind` since `since`: a turn begins if none runs, as for anything else only a
     /// turn has.
-    pub(crate) fn wait(self, kind: WaitKind, since: Mono, now: Mono) -> Mode {
-        let mut run = self.into_run(now);
+    pub(crate) fn wait(self, kind: WaitKind, since: Mono, now: Mono) -> (Mode, EditFate) {
+        let (mut run, fate) = self.into_run(now);
         run.activity = mem::take(&mut run.activity).stage(|stage| stage.wait(kind, since));
-        Mode::Running(run)
+        (Mode::Running(run), fate)
     }
 
     /// The core says the wait is over; outside a turn there is none.
@@ -1188,11 +1217,11 @@ impl Mode {
     }
 
     /// A tool call asks for the person's decision: see [`Activity::ask`].
-    pub(crate) fn ask(self, card: Approval, now: Mono) -> (Mode, Asked) {
-        let mut run = self.into_run(now);
+    pub(crate) fn ask(self, card: Approval, now: Mono) -> (Mode, Asked, EditFate) {
+        let (mut run, fate) = self.into_run(now);
         let (activity, asked) = mem::take(&mut run.activity).ask(card);
         run.activity = activity;
-        (Mode::Running(run), asked)
+        (Mode::Running(run), asked, fate)
     }
 
     /// The core forked from `from_turn`: whether its rule is still to draw. Outside a turn every fork is drawn.
@@ -1234,13 +1263,22 @@ impl Mode {
         }
     }
 
-    /// Another session opened: an edit of this one's turn ends, and a fork rule drawn for this one is owed no echo.
-    pub(crate) fn resumed(self) -> Mode {
+    /// Another session opened: an edit of this one's turn ends, whether it is in progress or held by a restored turn, and
+    /// a fork rule drawn for this one is owed no echo.
+    pub(crate) fn resumed(self) -> (Mode, EditFate) {
         match self {
-            idle @ Mode::Idle { .. } => idle.without_edit(),
+            Mode::Idle {
+                compose: Compose::Message { .. },
+                overlay,
+            } => (Mode::idle(overlay), EditFate::Untouched),
+            Mode::Idle {
+                compose: Compose::Branch(_),
+                overlay,
+            } => (Mode::idle(overlay), EditFate::Ended),
             Mode::Running(mut run) => {
-                run.source = run.source.resumed();
-                Mode::Running(run)
+                let (source, fate) = run.source.resumed();
+                run.source = source;
+                (Mode::Running(run), fate)
             }
         }
     }
@@ -1418,7 +1456,7 @@ mod tests {
     }
 
     fn running() -> Mode {
-        Mode::default().begin(Mono(0))
+        Mode::default().begin(Mono(0)).0
     }
 
     /// A key routed by the mode, on an 80 by 24 screen with an empty tree.
@@ -1459,11 +1497,12 @@ mod tests {
 
     #[test]
     fn a_turn_that_begins_ends_an_edit_and_keeps_an_open_overlay() {
-        let mode = Mode::Idle {
+        let (mode, fate) = Mode::Idle {
             compose: Compose::Branch(editing()),
             overlay: Overlay::Tree,
         }
         .begin(Mono(5));
+        assert_eq!(fate, EditFate::Ended, "the transition says the edit ended");
         assert!(
             matches!(
                 activity(&mode),
@@ -1492,12 +1531,17 @@ mod tests {
 
     #[test]
     fn a_restored_turn_holds_an_edit_until_it_is_drawn_and_a_turn_that_begins_over_it_ends_it() {
-        let restored = Mode::Idle {
+        let (restored, fate) = Mode::Idle {
             compose: Compose::Branch(editing()),
             overlay: Overlay::Closed,
         }
         .restore(Mono(5))
         .text("an old answer", Mono(6));
+        assert_eq!(
+            fate,
+            EditFate::Untouched,
+            "a restored turn holds the edit, which is not an end"
+        );
         assert!(
             matches!(
                 &restored,
@@ -1511,13 +1555,17 @@ mod tests {
             Some(Compose::Branch(editing())),
             "once it is drawn Enter sends the edit's branch again"
         );
-        let (idle, _) = idle.restore(Mono(7)).begin(Mono(8)).end();
+        let (restored, fate) = idle.restore(Mono(7)).begin(Mono(8));
+        assert_eq!(fate, EditFate::Untouched, "the edit is still held");
+        let (idle, _) = restored.end();
         assert_eq!(
             compose(&idle),
             Some(Compose::Branch(editing())),
             "a turn the core starts over a restored one goes on as that one (it never runs over a person's edit)"
         );
-        let (idle, _) = idle.begin(Mono(9)).end();
+        let (begun, fate) = idle.begin(Mono(9));
+        assert_eq!(fate, EditFate::Ended, "the edit ended");
+        let (idle, _) = begun.end();
         assert_eq!(
             compose(&idle),
             Some(Compose::message()),
@@ -1533,7 +1581,13 @@ mod tests {
             Rule::Draw,
             "no fork rule was drawn for a restored turn, so every fork is drawn"
         );
-        let (idle, _) = restored().resumed().end();
+        let (resumed, fate) = restored().resumed();
+        assert_eq!(
+            fate,
+            EditFate::Ended,
+            "the edit a restored turn holds ends with the session it was of"
+        );
+        let (idle, _) = resumed.end();
         assert_eq!(
             compose(&idle),
             Some(Compose::message()),
@@ -1557,7 +1611,7 @@ mod tests {
             run.interrupt();
         }
         assert_eq!(wanted(stopped), Wanted::Stop, "they asked it to stop");
-        let (deciding, _) = running().ask(card(1), Mono(0));
+        let (deciding, _, _) = running().ask(card(1), Mono(0));
         assert_eq!(
             wanted(deciding),
             Wanted::Answer,
@@ -1633,11 +1687,12 @@ mod tests {
 
     #[test]
     fn a_card_closes_an_open_overlay_and_a_stop_drops_a_card() {
-        let (mode, asked) = Mode::Idle {
+        let (mode, asked, _) = Mode::Idle {
             compose: Compose::message(),
             overlay: Overlay::Tree,
         }
         .begin(Mono(0))
+        .0
         .ask(card(1), Mono(0));
         assert_eq!(asked, Asked::Shown, "a card shows");
         assert!(
@@ -1664,7 +1719,7 @@ mod tests {
             ),
             "Ctrl-C on a card asks the stop and takes the card: {run:?}"
         );
-        let (mode, asked) = Mode::Running(run).ask(card(2), Mono(10));
+        let (mode, asked, _) = Mode::Running(run).ask(card(2), Mono(10));
         assert_eq!(
             asked,
             Asked::Dropped,
@@ -1684,10 +1739,12 @@ mod tests {
 
     #[test]
     fn a_card_stays_through_the_core_s_waits_and_the_model_s_output() {
-        let (mode, _) = running().ask(card(1), Mono(0));
+        let (mode, _, _) = running().ask(card(1), Mono(0));
         let mode = mode
             .wait(WaitKind::FirstToken, Mono(1), Mono(1))
-            .text("x", Mono(2));
+            .0
+            .text("x", Mono(2))
+            .0;
         let (mode, tool) = mode.wait_ended().tool_finished(4);
         assert!(tool.is_none(), "no tool 4 was running");
         assert!(
@@ -1714,14 +1771,14 @@ mod tests {
 
     #[test]
     fn a_second_card_takes_the_first_one_s_place_shown_inline() {
-        let (mode, _) = running().ask(card(1), Mono(0));
+        let (mode, _, _) = running().ask(card(1), Mono(0));
         let Mode::Running(mut run) = mode else {
             panic!("a turn runs");
         };
         if let Activity::Deciding { view, .. } = &mut run.activity {
             *view = CardView::Whole { top: 3 };
         }
-        let (mode, asked) = Mode::Running(run).ask(card(2), Mono(5));
+        let (mode, asked, _) = Mode::Running(run).ask(card(2), Mono(5));
         assert_eq!(asked, Asked::Shown, "the newer card shows");
         assert!(
             matches!(
@@ -1734,7 +1791,7 @@ mod tests {
 
     #[test]
     fn output_ends_the_waits_it_answers_and_a_finished_tool_ends_any() {
-        let waiting = |kind: WaitKind| running().wait(kind, Mono(1), Mono(1));
+        let waiting = |kind: WaitKind| running().wait(kind, Mono(1), Mono(1)).0;
         for kind in [
             WaitKind::FirstToken,
             WaitKind::Engine { reread: Tokens(9) },
@@ -1745,7 +1802,7 @@ mod tests {
                 why: RetryWhy::RateLimited,
             },
         ] {
-            let mode = waiting(kind.clone()).thought("hm", Mono(2));
+            let mode = waiting(kind.clone()).thought("hm", Mono(2)).0;
             assert!(
                 matches!(
                     activity(&mode),
@@ -1760,7 +1817,7 @@ mod tests {
         let tool = || WaitKind::Tool {
             name: "shell".to_owned(),
         };
-        let mode = waiting(tool()).text("x", Mono(2));
+        let mode = waiting(tool()).text("x", Mono(2)).0;
         assert!(
             matches!(
                 activity(&mode),
@@ -1786,7 +1843,8 @@ mod tests {
 
     #[test]
     fn a_wait_outside_a_turn_begins_one() {
-        let mode = Mode::default().wait(WaitKind::FirstToken, Mono(3), Mono(4));
+        let (mode, fate) = Mode::default().wait(WaitKind::FirstToken, Mono(3), Mono(4));
+        assert_eq!(fate, EditFate::Untouched, "no edit was in progress");
         assert!(
             matches!(
                 &mode,
@@ -1803,7 +1861,7 @@ mod tests {
 
     #[test]
     fn a_card_s_whole_view_ends_with_the_turn_and_no_overlay_opens_over_a_card() {
-        let (mode, _) = running().ask(card(1), Mono(0));
+        let (mode, _, _) = running().ask(card(1), Mono(0));
         let (mode, opened) = mode.open(Overlay::Tree);
         assert_eq!(opened, Opened::Refused, "no overlay opens over a card");
         let Mode::Running(mut run) = mode else {
@@ -1844,7 +1902,8 @@ mod tests {
 
     #[test]
     fn another_session_ends_an_edit_and_owes_no_echo() {
-        let mode = Mode::branch(editing()).resumed();
+        let (mode, fate) = Mode::branch(editing()).resumed();
+        assert_eq!(fate, EditFate::Ended, "the transition says the edit ended");
         assert!(
             matches!(
                 mode,
@@ -1858,7 +1917,7 @@ mod tests {
             "the edit was this session's: {mode:?}"
         );
         assert_eq!(
-            owed().resumed().fork(1).1,
+            owed().resumed().0.fork(1).1,
             Rule::Draw,
             "a fork in the other session is its own, drawn"
         );
@@ -1985,9 +2044,9 @@ mod tests {
     fn what_ends_what_the_rule_said_of_the_last_turn() {
         let said = || Mode::default().done(5_000, Figures::NONE, Mono(5_000), Motion::Reduced);
         for (what, mode) in [
-            ("a new turn", said().begin(Mono(6_000))),
+            ("a new turn", said().begin(Mono(6_000)).0),
             ("an edit's end", said().without_edit()),
-            ("another session", said().resumed()),
+            ("another session", said().resumed().0),
         ] {
             assert_ne!(
                 after_of(&mode),
@@ -2003,7 +2062,7 @@ mod tests {
     }
 
     fn finished_of(source: Source) -> Finished {
-        let Mode::Running(mut run) = Mode::default().begin(Mono(1_000)) else {
+        let Mode::Running(mut run) = Mode::default().begin(Mono(1_000)).0 else {
             panic!("a turn begins running");
         };
         run.source = source;
@@ -2067,7 +2126,7 @@ mod tests {
                 palette,
             )
         };
-        let (deciding, _) = running().ask(card(1), Mono(0));
+        let (deciding, _, _) = running().ask(card(1), Mono(0));
         assert_eq!(
             run_of(&deciding).pulse(),
             Pulse::Held,
@@ -2129,6 +2188,17 @@ mod tests {
         tail
     }
 
+    /// A free turn running the tool `name`.
+    fn running_tool(name: &str) -> Mode {
+        let tool = RunningTool {
+            id: 1,
+            name: name.to_owned(),
+            command: None,
+            since: Mono(0),
+        };
+        running().tool_started(tool, Mono(0)).0
+    }
+
     /// A wait for a retry: the second of five, in two seconds, after a rate limit.
     fn retry_wait() -> WaitKind {
         WaitKind::Retry {
@@ -2174,7 +2244,7 @@ mod tests {
             retry_wait(),
             WaitKind::Summary,
         ] {
-            let waiting = running().wait(kind.clone(), Mono(0), Mono(0));
+            let waiting = running().wait(kind.clone(), Mono(0), Mono(0)).0;
             for (what, tail) in [
                 ("nothing else alive", &empty),
                 ("the tail on screen", &tail),
@@ -2185,17 +2255,7 @@ mod tests {
                     "a free turn waiting on the core ({kind:?}) with {what}"
                 );
             }
-            let waiting = running()
-                .tool_started(
-                    RunningTool {
-                        id: 1,
-                        name: "shell".to_owned(),
-                        command: None,
-                        since: Mono(0),
-                    },
-                    Mono(0),
-                )
-                .wait(kind, Mono(0), Mono(0));
+            let waiting = running_tool("shell").wait(kind, Mono(0), Mono(0)).0;
             assert_eq!(
                 eyes(&waiting, &empty),
                 Eyes::Working,
@@ -2214,17 +2274,17 @@ mod tests {
             "the tail carries the ember: the eyes are open and still"
         );
         assert_eq!(
-            eyes(&running().thought("Look at the test.", Mono(0)), &empty),
+            eyes(&running().thought("Look at the test.", Mono(0)).0, &empty),
             Eyes::Idle,
             "a thought carries it"
         );
         assert_eq!(
-            eyes(&running().tool_started(tool, Mono(0)), &empty),
+            eyes(&running().tool_started(tool, Mono(0)).0, &empty),
             Eyes::Idle,
             "a running tool carries it"
         );
         // A card waits for the person, whatever else is alive and whatever the core waits on.
-        let (deciding, asked) = running().ask(card(1), Mono(0));
+        let (deciding, asked, _) = running().ask(card(1), Mono(0));
         assert_eq!(asked, Asked::Shown, "the card is up");
         for (what, tail) in [
             ("nothing else alive", &empty),
@@ -2250,18 +2310,7 @@ mod tests {
             "a stop on its way: the eyes are shut, still"
         );
         assert_eq!(
-            eyes(
-                &stopped(running().tool_started(
-                    RunningTool {
-                        id: 1,
-                        name: "read".to_owned(),
-                        command: None,
-                        since: Mono(0)
-                    },
-                    Mono(0)
-                )),
-                &empty
-            ),
+            eyes(&stopped(running_tool("read")), &empty),
             Eyes::Failed,
             "with a tool still running"
         );

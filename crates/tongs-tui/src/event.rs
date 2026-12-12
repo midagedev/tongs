@@ -138,14 +138,60 @@ impl Price {
     /// not read again when nearly all of it is kept.
     #[must_use]
     pub fn held(self) -> Held {
-        match (self.reread, self.kept) {
-            (None, _) => Held::Unknown,
-            // Nothing to read again is warm whatever the kept count says (and none says less).
-            (Some(Tokens(0)), _) => Held::Warm,
-            (Some(reread), Some(kept)) if kept >= reread => Held::Warm,
-            (Some(_), _) => Held::Cold,
+        match self.cost() {
+            Cost::Unknown => Held::Unknown,
+            Cost::Warm(_) => Held::Warm,
+            Cost::Cold(_) => Held::Cold,
         }
     }
+
+    /// What moving to the node costs: the one rule every screen that words a price reads (the tree's column and footer,
+    /// the move's mark, an edit's status rule, the session list's card and footer, the resume card), so none of them tells
+    /// the same price another way. Only the words are each screen's own.
+    pub(crate) fn cost(self) -> Cost {
+        let Some(tokens) = self.reread else {
+            return Cost::Unknown;
+        };
+        let reread = Reread {
+            tokens,
+            seconds: self.seconds,
+        };
+        match (tokens, self.kept) {
+            // Nothing to read again is warm whatever the kept count says (and none says less).
+            (Tokens(0), _) => Cost::Warm(Tail::Nothing),
+            (_, Some(kept)) if kept >= tokens => Cost::Warm(Tail::Reads(reread)),
+            (_, _) => Cost::Cold(reread),
+        }
+    }
+}
+
+/// What the engine may read again to take a turn, and how long that takes once its rate is known.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Reread {
+    /// At most this many tokens, more than none.
+    pub(crate) tokens: Tokens,
+    /// The same in seconds; `None` until the engine's rate is known.
+    pub(crate) seconds: Option<u32>,
+}
+
+/// What a warm engine still reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tail {
+    /// The engine holds the whole session: nothing is read again.
+    Nothing,
+    /// The engine keeps at least as many tokens as it may read again, and reads this tail.
+    Reads(Reread),
+}
+
+/// What moving to a node costs, as [`Price::cost`] reads a price.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Cost {
+    /// The core has no reuse fact: no number, and no claim that the move is cheap or dear.
+    Unknown,
+    /// The engine holds the session ([`Held::Warm`]).
+    Warm(Tail),
+    /// The engine may read again more than it keeps ([`Held::Cold`]).
+    Cold(Reread),
 }
 
 /// What the opening picture says of the engine's state: the one fact about it that the picture states, once, before
@@ -909,4 +955,61 @@ pub enum UiEvent {
         /// row cuts it to the screen's width.
         text: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A price with the given counts, 3 s to read again.
+    fn price(reread: Option<u64>, kept: Option<u64>) -> Price {
+        Price {
+            reread: reread.map(Tokens),
+            kept: kept.map(Tokens),
+            seconds: Some(3),
+        }
+    }
+
+    #[test]
+    fn a_price_costs_one_thing_for_every_reread_and_kept_count_and_held_is_its_word() {
+        let tail = |tokens| {
+            Tail::Reads(Reread {
+                tokens: Tokens(tokens),
+                seconds: Some(3),
+            })
+        };
+        let cold = |tokens| {
+            Cost::Cold(Reread {
+                tokens: Tokens(tokens),
+                seconds: Some(3),
+            })
+        };
+        for (reread, kept, cost) in [
+            (None, None, Cost::Unknown),
+            (None, Some(9_000), Cost::Unknown),
+            // Nothing to read again is warm whatever is kept, and a count that says less changes nothing.
+            (Some(0), None, Cost::Warm(Tail::Nothing)),
+            (Some(0), Some(0), Cost::Warm(Tail::Nothing)),
+            (Some(0), Some(9_000), Cost::Warm(Tail::Nothing)),
+            // A tail to read with nothing kept, or less kept than read, is cold.
+            (Some(5_000), None, cold(5_000)),
+            (Some(5_000), Some(0), cold(5_000)),
+            (Some(5_000), Some(4_999), cold(5_000)),
+            // As much kept as may be read again is warm, and the tail is still said.
+            (Some(5_000), Some(5_000), Cost::Warm(tail(5_000))),
+            (Some(1_000), Some(9_000), Cost::Warm(tail(1_000))),
+        ] {
+            let price = price(reread, kept);
+            assert_eq!(price.cost(), cost, "{price:?}");
+            assert_eq!(
+                price.held(),
+                match cost {
+                    Cost::Unknown => Held::Unknown,
+                    Cost::Warm(_) => Held::Warm,
+                    Cost::Cold(_) => Held::Cold,
+                },
+                "{price:?}: the word is the cost's"
+            );
+        }
+    }
 }

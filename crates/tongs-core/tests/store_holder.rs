@@ -20,7 +20,7 @@ use std::path::PathBuf;
 
 use disk::{TempDir, lines};
 use tongs_core::ids::SessionId;
-use tongs_core::store::{DirStore, Holder, HolderToken, Store, StoreError, StoreLock};
+use tongs_core::store::{DirStore, Holder, HolderToken, Holding, Store, StoreError, StoreLock};
 
 /// The record a lock file holds for `holder`, as the design writes it: the pid, a space, the token, a newline.
 fn record(holder: Holder) -> String {
@@ -253,5 +253,52 @@ async fn a_refused_take_writes_nothing_to_the_lock_file() {
         fs::read(rig.lock_file()).unwrap(),
         before,
         "a refused take writes nothing: the file still names the holder that has the lock"
+    );
+}
+
+#[tokio::test]
+async fn a_viewer_asks_whether_a_session_is_held_and_takes_nothing_and_writes_nothing() {
+    let rig = Rig::new().await;
+    let viewer = rig.store(holder(2, 2));
+    assert_eq!(
+        viewer.holding(&id()).await.unwrap(),
+        Holding::Free,
+        "nobody holds it"
+    );
+    let owner = holder(3, 3);
+    let (_store, lock) = rig.taken_by(owner).await;
+    assert_eq!(
+        viewer.holding(&id()).await.unwrap(),
+        Holding::Held,
+        "another client holds it"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.lock_file()).unwrap(),
+        record(owner),
+        "the question wrote nothing: the file still names the holder that took the lock"
+    );
+    drop(lock);
+    assert_eq!(
+        viewer.holding(&id()).await.unwrap(),
+        Holding::Free,
+        "the lock goes with its handle"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.lock_file()).unwrap(),
+        record(owner),
+        "and the file keeps naming the last holder, as it does without a question"
+    );
+    let after = rig.store(holder(4, 4)).lock(&id()).await;
+    assert!(
+        after.is_ok(),
+        "the question let go: the session is lockable at once: {after:?}"
+    );
+    assert_eq!(
+        viewer
+            .holding(&SessionId::from_bytes([9; 16]))
+            .await
+            .unwrap(),
+        Holding::Unreadable,
+        "a session with no lock file to ask names neither"
     );
 }

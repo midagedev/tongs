@@ -16,8 +16,8 @@ use tongs_core::entry::{Added, Folder, Standing};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::{Journal, JournalError};
 use tongs_core::run::SessionError;
-use tongs_core::store::{DirStore, Holder, Store, StoreError};
-use tongs_core::tree::{Listed, SessionCard};
+use tongs_core::store::{DirStore, Holder, Holding, Store, StoreError};
+use tongs_core::tree::{Calls, Listed, SessionCard};
 use tongs_core::workfolder::{Access, WorkFolder};
 
 pub(crate) use self::admitted::{Admitted, Refused};
@@ -70,9 +70,9 @@ pub(crate) fn list(
         .enable_all()
         .build()
         .map_err(Failure::Runtime)?;
-    let listed = runtime.block_on(read(&state.join(SESSIONS), holder))?;
-    for session in listed.iter().filter(|listed| is_listed(listed)) {
-        writeln!(out, "{}", line(session, &viewpoint)).map_err(Failure::Output)?;
+    let listed = runtime.block_on(read_held(&state.join(SESSIONS), holder))?;
+    for (session, lock) in listed.iter().filter(|(listed, _)| is_listed(listed)) {
+        writeln!(out, "{}", line(session, *lock, &viewpoint)).map_err(Failure::Output)?;
     }
     Ok(Exit::Ok)
 }
@@ -199,19 +199,42 @@ pub(crate) async fn read(root: &Path, holder: Holder) -> Result<Vec<Listed>, Fai
     let ids = store.list().await.map_err(Failure::List)?;
     let mut listed = Vec::with_capacity(ids.len());
     for session in ids {
-        let card = Journal::peek(&store, session)
-            .await
-            .map(|(tree, pending)| SessionCard::read(session, &tree, pending));
-        listed.push(Listed { session, card });
+        listed.push(card_of(&store, session).await);
     }
     Ok(listed)
 }
 
+/// [`read`], each session with whether a client held its lock when asked: the one fact the list's words for a call with
+/// no result need ([`Calls::of`]). The lock is asked before the journal is read, so a run that ends in between is read as
+/// running, never as over before it was.
+pub(crate) async fn read_held(
+    root: &Path,
+    holder: Holder,
+) -> Result<Vec<(Listed, Holding)>, Failure> {
+    let store = DirStore::new(root, holder);
+    let ids = store.list().await.map_err(Failure::List)?;
+    let mut listed = Vec::with_capacity(ids.len());
+    for session in ids {
+        let lock = store.holding(&session).await.map_err(Failure::List)?;
+        listed.push((card_of(&store, session).await, lock));
+    }
+    Ok(listed)
+}
+
+/// Session `session`'s card, read without its lock, or why its journal could not be.
+async fn card_of(store: &DirStore, session: SessionId) -> Listed {
+    let card = Journal::peek(store, session)
+        .await
+        .map(|(tree, pending)| SessionCard::read(session, &tree, pending));
+    Listed { session, card }
+}
+
 /// One session's line: `ID  LAST-ACTIVITY  TURNS  HEADS (ACTIVE)  LAST-VERDICT  FOLDER  TITLE`, or its id and why its
-/// journal could not be read. FOLDER is the folder the session was started in, as the chat's header writes a folder
+/// journal could not be read. A call with no result yet is worded by `lock`, whether a client held the session's lock
+/// when it was asked ([`Calls::of`]): left by a run that is over, or running now. FOLDER is the folder the session was started in, as the chat's header writes a folder
 /// (`~` for the home folder), and `(here)` after it when that is the folder `viewpoint` is; `-` when the journal records
 /// none.
-pub(crate) fn line(listed: &Listed, viewpoint: &Viewpoint<'_>) -> String {
+pub(crate) fn line(listed: &Listed, lock: Holding, viewpoint: &Viewpoint<'_>) -> String {
     match &listed.card {
         Ok(card) => {
             let verdict = card
@@ -224,10 +247,11 @@ pub(crate) fn line(listed: &Listed, viewpoint: &Viewpoint<'_>) -> String {
             } else {
                 inert(&card.title)
             };
-            let left = if card.left_started {
-                "  (a call was running when its run ended)"
-            } else {
-                ""
+            let left = match Calls::of(card, lock) {
+                Calls::Settled => "",
+                Calls::Left => "  (a call was running when its run ended)",
+                Calls::InFlight => "  (a call is running)",
+                Calls::Unknown => "  (a call has no result yet)",
             };
             format!(
                 "{}  {}  {} {}  {} {} ({})  {verdict}  {}  {title}{left}",

@@ -14,6 +14,7 @@ use crate::entry::{Class, Entry, EntryBody, Folder, HeadName, Kind, Origin, Tool
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
 use crate::outcome::{Reused, Verdict};
+use crate::store::Holding;
 use crate::units::{Bytes, Tokens, UnixMillis};
 
 /// PIN(2026-12-09): 120 characters — design value: a label is one line of an overlay or a list; a terminal of 80 to 200
@@ -97,12 +98,65 @@ pub struct SessionCard {
     pub last_verdict: Option<Verdict>,
     /// The engine of its last request, in journal order.
     pub last_engine: Option<EngineId>,
-    /// Whether a call with an effect was marked `started` and has no `tool` entry: it began, and what it did is not
-    /// known until a repair calls it `interrupted` (design §6.2). A session open in another client may be running it.
-    pub left_started: bool,
+    /// Whether a call with an effect was marked `started` and has no `tool` entry. Every such call is in this state
+    /// while it runs (the mark is written ahead of the call), and a run that died leaves one so until a repair calls it
+    /// `interrupted` at the next open (design §6.2). The card is read without the session's lock, so it cannot say which:
+    /// [`Calls::of`] says it from the lock.
+    pub unanswered: bool,
     /// The bytes after the journal's last whole line, left out of the view: a write in flight in another client, or a
     /// torn line the next open cuts.
     pub pending: Bytes,
+}
+
+/// What a session's calls with an effect are, as a reader that takes no lock can say: the journal's marks set against
+/// whether a client holds the session's lock when asked ([`DirStore::holding`](crate::store::DirStore::holding)).
+///
+/// A card alone does not word its unanswered call, so [`Calls::of`] takes the lock's answer with it and has no form
+/// without:
+///
+/// ```
+/// use tongs_core::store::Holding;
+/// use tongs_core::tree::{Calls, SessionCard};
+///
+/// fn worded(card: &SessionCard, lock: Holding) -> Calls {
+///     Calls::of(card, lock)
+/// }
+/// ```
+///
+/// ```compile_fail,E0061
+/// use tongs_core::tree::{Calls, SessionCard};
+///
+/// fn worded(card: &SessionCard) -> Calls {
+///     Calls::of(card)
+/// }
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Calls {
+    /// Every call marked `started` has its `tool` entry.
+    Settled,
+    /// A call marked `started` has no `tool` entry and no client holds the lock: the run that made it is over, and what
+    /// the call did is not known until a repair calls it `interrupted` at the next open.
+    Left,
+    /// A call marked `started` has no `tool` entry and a client holds the lock: the call is running, as every effectful
+    /// call is between its mark and its result.
+    InFlight,
+    /// A call marked `started` has no `tool` entry and the lock could not be asked: neither is said.
+    Unknown,
+}
+
+impl Calls {
+    /// What `card`'s journal says of its calls, read against `lock`. The lock is asked before the journal is read, so
+    /// that a run that ends between the two is read as running (its call settles in the next read), and never as
+    /// over before it was.
+    #[must_use]
+    pub const fn of(card: &SessionCard, lock: Holding) -> Self {
+        match (card.unanswered, lock) {
+            (false, Holding::Free | Holding::Held | Holding::Unreadable) => Self::Settled,
+            (true, Holding::Free) => Self::Left,
+            (true, Holding::Held) => Self::InFlight,
+            (true, Holding::Unreadable) => Self::Unknown,
+        }
+    }
 }
 
 /// One session of a store's listing: its card, or why its journal could not be read.
@@ -275,7 +329,7 @@ impl SessionCard {
             turns,
             last_verdict: pass.verdict,
             last_engine: pass.engine,
-            left_started: pass
+            unanswered: pass
                 .started
                 .iter()
                 .any(|mark| !pass.answered.contains(mark)),

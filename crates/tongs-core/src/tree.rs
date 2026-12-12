@@ -33,7 +33,7 @@ use crate::projection::OpenCalls;
 use crate::units::Bytes;
 
 pub(crate) use view::opens_turn;
-pub use view::{HeadView, Listed, Node, SessionCard, TreeView};
+pub use view::{Calls, HeadView, Listed, Node, SessionCard, TreeView};
 
 /// An entry that breaks a rule of the tree. `line` counts entries from 1, which is the journal's line number.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
