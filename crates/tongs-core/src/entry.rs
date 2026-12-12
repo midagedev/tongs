@@ -520,11 +520,15 @@ pub enum NoteKind {
     Message,
     /// The model's last answer held neither text nor a tool call, and it is asked again once.
     Empty,
+    /// The harness checked the turn's work before accepting its end (design §6.2, the stop check): what it opened and
+    /// what that showed. Written when a check ran, whether it found something or not, so the journal says which pages
+    /// were checked and when.
+    Check,
 }
 
 impl NoteKind {
     /// Every kind, in the order a run writes them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Place,
         Self::Memory,
         Self::Unattended,
@@ -532,6 +536,7 @@ impl NoteKind {
         Self::Limit,
         Self::Message,
         Self::Empty,
+        Self::Check,
     ];
 
     /// The name the entry's `note` field and an event's carry.
@@ -545,18 +550,20 @@ impl NoteKind {
             Self::Limit => "limit",
             Self::Message => "message",
             Self::Empty => "empty",
+            Self::Check => "check",
         }
     }
 }
 
 impl NoteKind {
     /// Whether the note is written before a prompt and belongs to the turn that prompt opens (`place`, `memory`,
-    /// `unattended`, `attended`), as against one written in the middle of a turn (`limit`, `empty`).
+    /// `unattended`, `attended`), as against one written in the middle of a turn (`limit`, `empty`) or at its end
+    /// (`check`).
     #[must_use]
     pub const fn precedes_prompt(self) -> bool {
         match self {
             Self::Place | Self::Memory | Self::Unattended | Self::Attended => true,
-            Self::Limit | Self::Message | Self::Empty => false,
+            Self::Limit | Self::Message | Self::Empty | Self::Check => false,
         }
     }
 }

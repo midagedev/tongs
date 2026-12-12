@@ -137,6 +137,28 @@ fn a_confined_state_hands_out_the_roots_and_the_session_temp() {
 }
 
 #[test]
+fn a_confinement_narrowed_to_one_folder_writes_there_alone_under_the_same_engine() {
+    let state = SandboxState::resolve(
+        SandboxChoice::Default,
+        &landlock(),
+        Some(session_temp()),
+        &[],
+    );
+    let Ok(Confine::Work(work)) = state.confine(&["/work".to_owned()]) else {
+        panic!("a confined state confines");
+    };
+    let only = work.only(PathBuf::from("/session/tmp/tongs-0"));
+    assert!(
+        only.roots().is_empty(),
+        "no work folder: {:?}",
+        only.roots()
+    );
+    assert_eq!(only.temp(), Some(Path::new("/session/tmp/tongs-0")));
+    assert!(only.kept().is_empty());
+    assert_eq!(only.engine(), work.engine());
+}
+
+#[test]
 fn the_unavailable_state_names_the_reason_on_the_start_row() {
     let state = SandboxState::resolve(SandboxChoice::Default, &too_old(), None, &[]);
     let row = state.start_row().unwrap_or_default();

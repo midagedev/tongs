@@ -56,7 +56,7 @@ const DOCS: [(&str, &str, bool); 18] = [
 ];
 
 /// The flags the documents name that no tongs command has, each with whose it is.
-const FOREIGN: [(&str, &str); 11] = [
+const FOREIGN: [(&str, &str); 16] = [
     (
         "--no-reasoning-preserve",
         "llama-server's, in `docs/servers.md`'s section on attaching to it",
@@ -80,6 +80,23 @@ const FOREIGN: [(&str, &str); 11] = [
     (
         "--output",
         "git diff's, in the example of an open allow rule",
+    ),
+    (
+        "--no-sandbox",
+        "Chrome's, which the `page` tool passes when tongs runs as root",
+    ),
+    (
+        "--disable-extensions",
+        "Chrome's, which the `page` tool passes, in `SECURITY.md`",
+    ),
+    ("--disable-sync", "Chrome's, which the `page` tool passes"),
+    (
+        "--disable-default-apps",
+        "Chrome's, which the `page` tool passes",
+    ),
+    (
+        "--allow-file-access-from-files",
+        "Chrome's, which the `page` tool does not pass, in `SECURITY.md`",
     ),
 ];
 
@@ -476,6 +493,7 @@ const FLAGS: &[(&str, Link)] = &[
     ("--reduced-motion", Link::Key("reduced_motion")),
     ("--sandbox", Link::Key("sandbox")),
     ("--no-memory", Link::Key("memory")),
+    ("--no-page-check", Link::Key("page_check")),
     ("--max-turns", Link::Key("max_turns")),
     ("--timeout", Link::Key("timeout")),
     ("--shell-env", Link::Key("shell_env")),

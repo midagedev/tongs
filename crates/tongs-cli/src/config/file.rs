@@ -17,6 +17,8 @@
 //!   "notify": "bell",
 //!   "history": "on",
 //!   "memory": "on",
+//!   "page_check": "on",
+//!   "browser": "/usr/bin/chromium",
 //!   "sandbox": "work-folder",
 //!   "max_turns": 40,
 //!   "timeout": 600,
@@ -45,6 +47,7 @@ use super::error::Error;
 use super::history::History;
 use super::json;
 use super::memory::Memory;
+use super::page_check::PageCheck;
 use super::percent::Percent;
 use super::resolve::Pick;
 use crate::system;
@@ -111,6 +114,14 @@ pub(crate) const TOP: Shape = Shape {
         (
             "memory",
             "on (the default) or off, for tongs chat and tongs run PROMPT: on tells a new session the notes earlier sessions saved (plain text files you can read and edit, `tongs memory` lists them) and lists the remember and forget tools; off writes no note into the session, lists no tool, and reads and writes no notes file; --no-memory turns it off for one command",
+        ),
+        (
+            "page_check",
+            "on (the default) or off, for tongs chat and tongs run PROMPT: on opens each page (.html or .htm) the session wrote or edited in a headless browser before a turn ends, and hands what it shows back to the model at most twice in your turn; off opens none; --no-page-check turns it off for one command; the model's own page tool works either way",
+        ),
+        (
+            "browser",
+            "the program the page tool and the page check open pages in: a Chrome, Chromium, Edge or Brave program, by its path; $TONGS_BROWSER wins; without either tongs looks on PATH for chromium, google-chrome, microsoft-edge, brave-browser and the like, and on macOS in Applications",
         ),
         (
             "sandbox",
@@ -433,6 +444,10 @@ pub(crate) struct File {
     pub(crate) history: Option<History>,
     /// Whether sessions read and save notes; `None` when the file says nothing, which is on.
     pub(crate) memory: Option<Memory>,
+    /// Whether the harness opens changed pages before a turn ends; `None` when the file says nothing, which is on.
+    pub(crate) page_check: Option<PageCheck>,
+    /// The browser program pages open in, as the file wrote it; `None` when it says nothing, and tongs looks for one.
+    pub(crate) browser: Option<String>,
     /// How far the model's shell commands are confined; `None` when the file says nothing, which is on where the machine
     /// can enforce it.
     pub(crate) sandbox: Option<Sandbox>,
@@ -667,6 +682,7 @@ impl Reader<'_> {
                     .ok_or_else(|| self.bad(&root_key.child("memory"), "is not on or off"))
             })
             .transpose()?;
+        let (page_check, browser) = self.page(map, &root_key)?;
         let sandbox = self.optional_text(map, "sandbox", &root_key)?;
         let sandbox = sandbox
             .map(|word| {
@@ -718,6 +734,8 @@ impl Reader<'_> {
             notify,
             history,
             memory,
+            page_check,
+            browser,
             sandbox,
             max_turns,
             timeout,
@@ -727,6 +745,26 @@ impl Reader<'_> {
             add_dirs,
             checks,
         })
+    }
+
+    /// The keys of the page tool and the page check: `page_check` (on or off) and `browser` (a path, not empty).
+    fn page(
+        &self,
+        map: &Map<String, Value>,
+        root_key: &Key,
+    ) -> Result<(Option<PageCheck>, Option<String>), Error> {
+        let page_check = self.optional_text(map, "page_check", root_key)?;
+        let page_check = page_check
+            .map(|word| {
+                PageCheck::word(&word)
+                    .ok_or_else(|| self.bad(&root_key.child("page_check"), "is not on or off"))
+            })
+            .transpose()?;
+        let browser = self.optional_text(map, "browser", root_key)?;
+        if browser.as_deref().is_some_and(str::is_empty) {
+            return Err(self.bad(&root_key.child("browser"), "is empty"));
+        }
+        Ok((page_check, browser))
     }
 
     /// A whole number of at least 1, made into `T` by `make` (which refuses 0), or the refusal that names the key.

@@ -177,6 +177,7 @@
 mod answer;
 mod api_error;
 mod body;
+pub mod browser;
 mod config;
 mod dead_port;
 mod delivery;

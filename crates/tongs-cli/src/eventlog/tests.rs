@@ -16,7 +16,7 @@ use tongs_core::image::{BlobHash, ImageMedia, ImageRef, Unavailability};
 use tongs_core::inbox::{Offset, Sender};
 use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::{Reused, Usage, Verdict};
-use tongs_core::run::{Price, Stop};
+use tongs_core::run::{Price, Stop, StopCheck};
 use tongs_core::tools::{
     AllowAll, Allowance, ApprovalGate, ApprovalMode, ApprovalPolicy, ApprovalRequest, Effect,
     Judgment, Millis, Plan,
@@ -144,6 +144,13 @@ fn one_of_each() -> Vec<Event> {
             entry: EntryId::from_bytes([2; 16]),
             note: NoteKind::Unattended,
             text: Arc::from("Context from tongs, not from the user: x"),
+        },
+        Event::Checked {
+            entry: Some(EntryId::from_bytes([3; 16])),
+            check: Arc::new(StopCheck::Returned {
+                nth: 1,
+                lines: vec!["world.html opened in Chrome 160 headless: 1 error".to_owned()],
+            }),
         },
         received(),
         refused(),
@@ -353,9 +360,10 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 27] = [
+    let expect: [(&str, &[&str]); 28] = [
         ("run_started", &["engine", "event", "how"]),
         ("noted", &["entry", "event", "note", "text"]),
+        ("checked", &["check", "entry", "event"]),
         ("turn_started", &["event", "turn"]),
         ("waiting", &["event", "since", "wait"]),
         ("first_token", &["event", "waited_ms"]),

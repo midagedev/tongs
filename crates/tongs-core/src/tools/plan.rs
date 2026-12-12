@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 
+use super::error::ToolError;
 use super::name::ToolName;
 use crate::mcp::{McpToolName, ServerName};
 use crate::memory::Scope;
@@ -17,6 +18,9 @@ pub enum MemoryAct {
     /// Removes one line (`forget`).
     Forget,
 }
+
+/// The class an "always" for opening pages is kept under (`host:page:browser`).
+const BROWSER_CLASS: &str = "browser";
 
 /// One thing a call will do. Paths are [`WorkPath`]s, so each was resolved under a granted root before the plan existed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,6 +47,11 @@ pub enum Effect {
         command: String,
         /// The directory it starts in.
         cwd: WorkPath,
+    },
+    /// Opens a page in a headless browser: the page's scripts run there, and may reach the network.
+    Browser {
+        /// The page: a path of the work folder as shown, or a local web address.
+        page: String,
     },
     /// Something only the host can judge (a desktop or app action), named by its class.
     Host {
@@ -82,6 +91,9 @@ impl Effect {
             Self::Move { from, to } => format!("move {} to {}", from.shown(), to.shown()),
             Self::Network { host } => format!("network access to {host}"),
             Self::Process { command, cwd } => format!("run {command:?} in {}", cwd.shown()),
+            Self::Browser { page } => {
+                format!("open {page} in a headless browser, running its scripts")
+            }
             Self::Host { class } => format!("host action {class}"),
             Self::Mcp { server, tool } => format!("call {tool} on MCP server {server}"),
             Self::Memory {
@@ -109,6 +121,7 @@ impl Effect {
             | Self::Move { .. }
             | Self::Network { .. }
             | Self::Process { .. }
+            | Self::Browser { .. }
             | Self::Host { .. }
             | Self::Mcp { .. }
             | Self::Memory { .. } => true,
@@ -142,6 +155,11 @@ impl Effect {
             }],
             Self::Process { command, .. } => vec![KeyPart::Process {
                 command: command.clone(),
+            }],
+            // One part for every page: an "always" lets the tool open pages, as the person read it in the prompt.
+            Self::Browser { .. } => vec![KeyPart::Host {
+                tool: tool.clone(),
+                class: BROWSER_CLASS.to_owned(),
             }],
             Self::Host { class } => vec![KeyPart::Host {
                 tool: tool.clone(),
@@ -299,6 +317,14 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// The error for this plan in a tool that did not make it: its effects are not the shape that tool plans.
+    pub(crate) fn foreign(&self) -> ToolError {
+        ToolError::BadArguments {
+            tool: self.tool().to_string(),
+            detail: "the plan was not made by this tool".to_owned(),
+        }
+    }
+
     /// A plan of `tool`'s call with `arguments`, as received, and its `effects`.
     #[must_use]
     pub fn new(tool: ToolName, arguments: &str, effects: Vec<Effect>) -> Self {

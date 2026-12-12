@@ -6,6 +6,7 @@
 //! - [`mod@file`]: the value walked into typed settings; every refusal names its key (pure).
 //! - [`history`]: the `history` setting, on or off.
 //! - [`memory`]: the `memory` setting, on or off.
+//! - [`page_check`]: the `page_check` setting, on or off.
 //! - [`load`]: the file read from disk, and `--init`'s starter written.
 //! - [`percent`]: the share of the context window at which the chat compacts, checked in one place (pure).
 //! - [`resolve`]: the one rule that combines flags, environment and the chosen engine (pure).
@@ -21,6 +22,7 @@ mod json;
 mod keys;
 mod load;
 mod memory;
+mod page_check;
 mod path;
 mod percent;
 mod resolve;
@@ -40,6 +42,7 @@ pub(crate) use history::History;
 pub(crate) use keys::every_key;
 pub(crate) use keys::{Listed, chat_text, listed, settable};
 pub(crate) use memory::Memory;
+pub(crate) use page_check::PageCheck;
 pub(crate) use percent::Percent;
 pub(crate) use resolve::{
     Address, ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Pick, Resolved, Setting, show_key,

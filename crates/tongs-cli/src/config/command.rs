@@ -152,6 +152,22 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
+        "page_check",
+        "on or off, for tongs chat and tongs run PROMPT: whether the pages a session wrote or edited are opened in a headless browser before a turn ends (--no-page-check, else the file's page_check; on when neither says)",
+    ),
+    (
+        "page_check_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
+        "browser",
+        "the browser program pages open in, as $TONGS_BROWSER or the file's browser names it; - when neither does, and tongs looks for one on PATH (and in Applications on macOS)",
+    ),
+    (
+        "browser_source",
+        "$TONGS_BROWSER, or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "sandbox",
         "work-folder or off, as --sandbox or the file's `sandbox` wrote it, for tongs chat and tongs run PROMPT; - when neither did, which is work-folder where this machine can enforce it",
     ),
@@ -672,6 +688,29 @@ fn sandbox_lines(out: &mut String, resolved: &Resolved, probe: &Probe, kept: &Ke
     line(out, "sandbox_machine", &machine);
 }
 
+/// The lines of the look: `theme` and its source, `reduced_motion` and its source.
+fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
+    optional(
+        out,
+        "theme",
+        resolved
+            .theme
+            .as_ref()
+            .map(|setting| setting.value.as_str()),
+    );
+    source_line(out, rows, "theme");
+    line(out, "reduced_motion", &resolved.reduced_motion.to_string());
+    optional(
+        out,
+        "reduced_motion_source",
+        resolved
+            .reduced_motion_origin
+            .as_ref()
+            .map(source)
+            .as_deref(),
+    );
+}
+
 /// The `tongs config` text for what was `loaded` and `resolved`; `env` tells whether the key's variable is set, `probe`
 /// what this machine can enforce, and `kept` what the work folder of a chat here holds of tongs's own.
 fn report(
@@ -747,35 +786,16 @@ fn report(
     key_lines(&mut out, resolved, env);
     window_lines(&mut out, resolved, &rows);
     system_lines(&mut out, resolved);
-    optional(
-        &mut out,
-        "theme",
-        resolved
-            .theme
-            .as_ref()
-            .map(|setting| setting.value.as_str()),
-    );
-    source_line(&mut out, &rows, "theme");
-    line(
-        &mut out,
-        "reduced_motion",
-        &resolved.reduced_motion.to_string(),
-    );
-    optional(
-        &mut out,
-        "reduced_motion_source",
-        resolved
-            .reduced_motion_origin
-            .as_ref()
-            .map(source)
-            .as_deref(),
-    );
+    look_lines(&mut out, resolved, &rows);
     line(&mut out, "notify", resolved.notify.name());
     source_line(&mut out, &rows, "notify");
     line(&mut out, "history", resolved.history.name());
     source_line(&mut out, &rows, "history");
     line(&mut out, "memory", resolved.memory.name());
     source_line(&mut out, &rows, "memory");
+    for key in ["page_check", "browser"] {
+        pair_lines(&mut out, &rows, key);
+    }
     sandbox_lines(&mut out, resolved, probe, kept);
     for key in ["max_turns", "timeout"] {
         pair_lines(&mut out, &rows, key);

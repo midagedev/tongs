@@ -69,6 +69,7 @@ fn rule_for(request: &ApprovalRequest) -> Option<String> {
             | Effect::Write(_)
             | Effect::Move { .. }
             | Effect::Network { .. }
+            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. } => None,

@@ -65,14 +65,6 @@ fn plan_of(
     ))
 }
 
-/// The error for a plan that another tool made: its effects are not the shape this tool plans.
-fn foreign_plan(plan: &Plan) -> ToolError {
-    ToolError::BadArguments {
-        tool: plan.tool().to_string(),
-        detail: "the plan was not made by this tool".to_owned(),
-    }
-}
-
 /// The `remember` tool: adds one note to a notes file.
 pub struct RememberTool {
     spec: ToolSpec,
@@ -125,7 +117,7 @@ impl Tool for RememberTool {
                 },
             ] = plan.effects()
             else {
-                return Err(foreign_plan(&plan));
+                return Err(plan.foreign());
             };
             let text = NoteText::new(&args.text)?;
             let book = Arc::clone(&self.book);
@@ -196,7 +188,7 @@ impl Tool for ForgetTool {
                 },
             ] = plan.effects()
             else {
-                return Err(foreign_plan(&plan));
+                return Err(plan.foreign());
             };
             let text = NoteText::new(&args.text)?;
             let book = Arc::clone(&self.book);

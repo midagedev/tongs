@@ -1220,6 +1220,10 @@ history on
 history_source -
 memory on
 memory_source -
+page_check on
+page_check_source -
+browser -
+browser_source -
 sandbox -
 sandbox_source -
 max_turns {turns}

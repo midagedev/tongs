@@ -11,8 +11,8 @@ use tongs_core::tools::ApprovalMode;
 
 use super::{
     Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination, JsonDeltas,
-    McpUse, MemoryArgs, MemoryUse, Opening, Output, Placing, ProjectFile, RUN_FLAGS, RunArgs,
-    RunSource, Said, SendArgs, SendWords, Tooling, Topic, Verb, commands_in_words,
+    McpUse, MemoryArgs, MemoryUse, Opening, Output, PageCheckUse, Placing, ProjectFile, RUN_FLAGS,
+    RunArgs, RunSource, Said, SendArgs, SendWords, Tooling, Topic, Verb, commands_in_words,
     missing_endpoint, parse,
 };
 
@@ -141,6 +141,7 @@ fn the_flag_table_and_the_parser_agree() {
             "--no-mcp",
             // 2026-12-12: the memory switch of `tongs run PROMPT`, beside the other switch of what is listed.
             "--no-memory",
+            "--no-page-check",
             // 2026-12-12: the inbox and the outbox of `tongs run PROMPT`, in the order `--help` lists them.
             "--inbox",
             "--outbox",
@@ -173,7 +174,9 @@ fn the_flag_table_and_the_parser_agree() {
             "--continue",
             "--no-tools",
             "--no-mcp",
-            "--no-memory"
+            "--no-memory",
+            // 2026-12-12: the page check before a turn ends, off for this run.
+            "--no-page-check"
         ]
     );
 }
@@ -543,6 +546,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             no_tools: false,
             mcp: McpUse::Listed,
             memory: MemoryUse::Config,
+            page_check: PageCheckUse::Config,
             all: AllPermit::Withheld,
             theme: None,
             reduced_motion: false,
@@ -565,7 +569,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 #[test]
 fn every_chat_flag_is_read() {
     let args = chat(
-        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --no-memory --allow-all --theme light \
+        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --no-memory --no-page-check --allow-all --theme light \
          --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file --system ./sys.md",
     )
     .unwrap_or_else(|error| panic!("{error}"));
@@ -585,6 +589,7 @@ fn every_chat_flag_is_read() {
             no_tools: true,
             mcp: McpUse::Off,
             memory: MemoryUse::Off,
+            page_check: PageCheckUse::Off,
             all: AllPermit::Granted,
             theme: Some("light".to_owned()),
             reduced_motion: true,
@@ -618,6 +623,7 @@ fn every_chat_flag_is_read() {
             "--no-mcp",
             // 2026-12-12: the memory switch, beside the other switch of what is listed.
             "--no-memory",
+            "--no-page-check",
             "--allow-all",
             "--no-project-file",
             "--system",
@@ -1325,6 +1331,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             work: None,
             tooling: Tooling::Listed,
             memory: MemoryUse::Config,
+            page_check: PageCheckUse::Config,
             sandbox: None,
             shell_env: Vec::new(),
             project: ProjectFile::Read,
@@ -1339,7 +1346,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
 fn every_flag_of_a_prompt_run_is_read() {
     let args = agent(
         "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --json --work /w \
-         --session 0a --here --no-mcp --no-memory --sandbox work-folder --no-project-file --system none",
+         --session 0a --here --no-mcp --no-memory --no-page-check --sandbox work-folder --no-project-file --system none",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -1368,6 +1375,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             work: Some(PathBuf::from("/w")),
             tooling: Tooling::Builtin,
             memory: MemoryUse::Off,
+            page_check: PageCheckUse::Off,
             sandbox: Some("work-folder".to_owned()),
             shell_env: Vec::new(),
             project: ProjectFile::Skip,

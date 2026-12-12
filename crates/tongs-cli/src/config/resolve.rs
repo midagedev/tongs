@@ -2,9 +2,10 @@
 //! combined by one rule that [`crate::help`] prints and `tongs config` shows the result of.
 //!
 //! For each setting the command line wins over the chosen engine's field (and a field of the file's top level wins over its
-//! default); two settings have an environment variable,
-//! which comes between the command line and the file: the server's address (`$TONGS_ENDPOINT`) and reduced motion
-//! (`$TONGS_REDUCED_MOTION`: on, off or not given by [`Wish`]'s words, and any other value refused by name). Which
+//! default); three settings have an environment variable,
+//! which comes between the command line and the file: the server's address (`$TONGS_ENDPOINT`), reduced motion
+//! (`$TONGS_REDUCED_MOTION`: on, off or not given by [`Wish`]'s words, and any other value refused by name) and the
+//! browser pages open in (`$TONGS_BROWSER`, a path; empty is unset). Which
 //! engine is chosen: `--engine NAME`; else the file's `default`, unless
 //! a server is given by hand (`--endpoint` or `$TONGS_ENDPOINT`), which is a server of its own: no engine's model or
 //! key rides along to an address it never named. With `--engine NAME` given, `$TONGS_ENDPOINT` is not applied at all,
@@ -25,6 +26,7 @@ use super::file::{CompactAt, Engine, File, McpServer, Name};
 use super::history::History;
 use super::load::Loaded;
 use super::memory::Memory;
+use super::page_check::PageCheck;
 use crate::adddir::{self, AddDir};
 use crate::app::Env;
 use crate::effort::{Budgets, Effort, EffortField};
@@ -33,6 +35,9 @@ use crate::system;
 
 /// The variable that names the server's address when `--endpoint` is not given.
 pub(crate) const ENDPOINT_VAR: &str = "TONGS_ENDPOINT";
+
+/// The variable that names the browser program pages open in; it wins over the file's `browser`, and empty is unset.
+pub(crate) const BROWSER_VAR: &str = "TONGS_BROWSER";
 
 /// The variable that turns reduced motion on or off by [`Wish`]'s words when `--reduced-motion` is not given; empty is
 /// as if unset.
@@ -85,6 +90,8 @@ pub(crate) enum Var {
     Endpoint,
     /// `$TONGS_REDUCED_MOTION`.
     ReducedMotion,
+    /// `$TONGS_BROWSER`.
+    Browser,
 }
 
 impl Var {
@@ -93,6 +100,7 @@ impl Var {
         match self {
             Self::Endpoint => ENDPOINT_VAR,
             Self::ReducedMotion => REDUCED_MOTION_VAR,
+            Self::Browser => BROWSER_VAR,
         }
     }
 }
@@ -125,6 +133,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) shell_env: &'a [String],
     /// `--no-memory`; a switch can only turn the setting off.
     pub(crate) no_memory: bool,
+    /// `--no-page-check` as `Some(PageCheck::Off)`; a switch can only turn the setting off.
+    pub(crate) page_check: Option<PageCheck>,
     /// `--max-turns`.
     pub(crate) max_turns: Option<NonZeroU32>,
     /// `--timeout`, in seconds.
@@ -210,6 +220,7 @@ impl Origins {
             ("model", flags.model.is_some()),
             ("exclusive", flags.exclusive),
             ("memory", flags.no_memory),
+            ("page_check", flags.page_check.is_some()),
             ("max_turns", flags.max_turns.is_some()),
             ("timeout", flags.timeout.is_some()),
         ] {
@@ -226,6 +237,7 @@ impl Origins {
             ("notify", file.notify.is_some()),
             ("history", file.history.is_some()),
             ("memory", file.memory.is_some()),
+            ("page_check", file.page_check.is_some()),
             ("max_turns", file.max_turns.is_some()),
             ("timeout", file.timeout.is_some()),
         ] {
@@ -381,6 +393,12 @@ pub(crate) struct Resolved {
     pub(crate) history: History,
     /// Whether sessions read and save notes (design §7.7): off for `--no-memory`, else the file's `memory`, else on.
     pub(crate) memory: Memory,
+    /// Whether the harness opens changed pages before a turn ends: off for `--no-page-check`, else the file's
+    /// `page_check`, else on.
+    pub(crate) page_check: PageCheck,
+    /// The browser program pages open in: `$TONGS_BROWSER`, else the file's `browser`; `None` when neither names one,
+    /// and tongs looks for one.
+    pub(crate) browser: Option<Given<PathBuf>>,
     /// What the chat and the run's summary show: the file's `show`, else everything. No flag or variable sets it.
     pub(crate) show: Show,
     /// The most model turns of `tongs run PROMPT`: `--max-turns`, else the file's `max_turns`; `None` is the harness's own
@@ -677,6 +695,29 @@ fn listed(loaded: &Loaded, flags: &Flags<'_>) -> (Vec<String>, Vec<AddDir>, Chec
     )
 }
 
+/// Whether the page check is on: off for `--no-page-check`, else the file's `page_check`, else on.
+fn page_check_of(loaded: &Loaded, flags: &Flags<'_>) -> PageCheck {
+    flags
+        .page_check
+        .or_else(|| loaded.found().and_then(|(_, file)| file.page_check))
+        .unwrap_or_default()
+}
+
+/// The browser pages open in: `$TONGS_BROWSER` when it is set and not empty, else the file's `browser`.
+fn browser_of(loaded: &Loaded, env: Env<'_>) -> Option<Given<PathBuf>> {
+    let exported = env(BROWSER_VAR).filter(|value| !value.is_empty());
+    if let Some(value) = exported {
+        return Some(Given {
+            value: PathBuf::from(value),
+            origin: Origin::Env(Var::Browser),
+        });
+    }
+    let (place, file) = loaded.found()?;
+    Given::of(file.browser.as_ref().map(PathBuf::from), || {
+        Origin::file(&place.path, "browser".to_owned())
+    })
+}
+
 /// The settings for `flags`, the environment and the file `loaded` holds.
 ///
 /// # Errors
@@ -795,6 +836,8 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         add_dirs,
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },
+        page_check: page_check_of(loaded, flags),
+        browser: browser_of(loaded, env),
         show,
         max_turns,
         timeout,

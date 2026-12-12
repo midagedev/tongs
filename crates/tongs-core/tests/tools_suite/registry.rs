@@ -59,10 +59,12 @@ fn the_built_in_tools_register_in_their_fixed_order() {
     let names: Vec<&str> = registry.specs().map(|spec| spec.name().as_str()).collect();
     assert_eq!(
         names,
-        ["read", "list", "grep", "write", "edit", "move", "shell"],
+        [
+            "read", "list", "grep", "write", "edit", "move", "shell", "page"
+        ],
         "the header's tool list is in this order every time"
     );
-    assert_eq!(registry.len(), 7, "seven tools");
+    assert_eq!(registry.len(), 8, "eight tools");
     assert!(!registry.is_empty(), "not empty");
 }
 
@@ -262,7 +264,7 @@ fn an_unknown_tool_lists_the_tools_that_exist_and_bad_arguments_are_named_with_o
     let unknown = toolbox.prepare("rm", "{}").err().expect("no such tool");
     assert_eq!(
         unknown.for_model(),
-        r#"unknown_tool: there is no tool named "rm". The tools are: read, list, grep, write, edit, move, shell. If the task needs something none of these does, say so in your answer instead of looking for another way."#,
+        r#"unknown_tool: there is no tool named "rm". The tools are: read, list, grep, write, edit, move, shell, page. If the task needs something none of these does, say so in your answer instead of looking for another way."#,
         "the name asked, the tools that exist in the session's order, and the way out: say so in the answer"
     );
     for (tool, args, want) in [

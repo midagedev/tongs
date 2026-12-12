@@ -190,6 +190,7 @@ impl ApprovalPolicy {
             | Effect::Move { .. }
             | Effect::Network { .. }
             | Effect::Process { .. }
+            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. } => true,

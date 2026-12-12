@@ -62,8 +62,9 @@ use tongs_core::run::{
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
-    AllPermit, Approver, CheckTable, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PersonEnv,
-    Protected, RememberTool, Rules, SchemaSubset, ShellConfig, ShellEnv, TellTool, Toolbox,
+    AllPermit, Approver, CheckTable, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PageCheck,
+    PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset, Search, ShellConfig,
+    ShellEnv, TellTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -1048,6 +1049,8 @@ pub(crate) struct Tools {
     shell: ShellConfig,
     /// The parsers `write` and `edit` run on a file they changed: the built-in rows under the config file's `checks`.
     checks: CheckTable,
+    /// The browser `page` and the page check open pages in, and whether the check is on.
+    page: PageSeat,
     all: AllPermit,
     rules: Rules,
     protected: Protected,
@@ -1111,6 +1114,7 @@ pub(crate) fn tools_of(
     let tools = Tools {
         shell,
         checks: CheckTable::builtin().overridden_by(&settings.checks),
+        page: page_seat(settings, env),
         all,
         rules: settings.rules.clone(),
         protected,
@@ -1123,6 +1127,41 @@ pub(crate) fn tools_of(
         sandbox,
         names,
     ))
+}
+
+/// The browser pages open in, as this machine and the settings name it, and whether the page check is on: the program
+/// `$TONGS_BROWSER` or the file's `browser` names, else the first Chromium-family program on `PATH`, else (macOS) one in
+/// `Applications`. Found once, when the tools are made.
+fn page_seat(settings: &Resolved, env: Env<'_>) -> PageSeat {
+    let search = Search {
+        named: settings.browser.as_ref().map(|given| given.value.clone()),
+        path: env("PATH"),
+        home: env("HOME").map(PathBuf::from),
+        bundles: cfg!(target_os = "macos"),
+    };
+    let check = match settings.page_check {
+        crate::config::PageCheck::On => PageCheck::BeforeEnd,
+        crate::config::PageCheck::Off => PageCheck::Off,
+    };
+    PageSeat::new(search.find(), sandbox::base_of(env))
+        .with_check(check)
+        .running_as(runs_as())
+}
+
+/// Whether this process runs as root, where a Chromium browser starts only without its own sandbox.
+#[cfg(unix)]
+fn runs_as() -> RunsAs {
+    if rustix::process::geteuid().is_root() {
+        RunsAs::Root
+    } else {
+        RunsAs::User
+    }
+}
+
+/// Whether this process runs as root: never asked off Unix.
+#[cfg(not(unix))]
+const fn runs_as() -> RunsAs {
+    RunsAs::User
 }
 
 /// What [`harness_of`] makes: the harness, the store its journals are in, the names of the tools every session of the chat
@@ -1211,6 +1250,7 @@ pub(crate) fn with_tools(
     let Tools {
         shell,
         checks,
+        page,
         all,
         rules,
         protected,
@@ -1250,6 +1290,7 @@ pub(crate) fn with_tools(
     let seat = Arc::new(ModeSeat::new(all));
     let toolset = Toolset::new(registry, approver, Arc::new(LocalExecutor::default()))
         .shell(shell)
+        .page(page)
         .mode(Arc::clone(&seat))
         .rules(rules)
         .protected(protected);

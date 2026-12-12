@@ -1,0 +1,1030 @@
+//! One look at a page: the browser started with a fresh profile, the page opened, watched for a bounded time, pictured,
+//! and the browser ended with its whole process group.
+//!
+//! Every step has its own deadline and the whole look one more ([`super::PageSeat::total`]); a step that misses its
+//! deadline is reported as what was seen by then, never waited for past the bound. The page's own main thread is never
+//! waited on for a fact the harness needs: frames and the load come out through a binding as they happen, and the
+//! renderer string and the reading of the picture are asked of a second, blank page in a context of its own, whose
+//! renderer a busy page cannot hold up.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use super::report::{
+    ErrorKind, FailedRequest, Frames, LINE_CHARS, Listed, Load, OwnSandbox, PageFault, PageReport,
+    Place, Rendering, Screen, Shot, cut,
+};
+use super::wire::{Answers, Incoming, Quiet, Start, Wire};
+use super::{PageError, Target, script, url};
+use crate::tools::Confine;
+use crate::units::Millis;
+use crate::workfolder::WorkFolder;
+
+/// The binding the page's injected script reports through.
+pub(super) const BINDING: &str = "__tongs_page";
+
+/// The viewport, in CSS pixels at one device pixel each: the picture's size.
+// PIN(2026-12-12): design value: a laptop's common window; 1280 and 800 are under the 2048 a side an image may have
+// (`crate::image::MAX_SIDE`), so the picture is sent as taken.
+pub(super) const VIEWPORT: (u32, u32) = (1280, 800);
+
+/// How long each step of a look may take, inside the whole look's bound ([`super::PageSeat::total`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Waits {
+    /// How long the browser has to answer its first command.
+    pub start: Duration,
+    /// How long the load event is waited for.
+    pub load: Duration,
+    /// How long frames are counted, from the load event.
+    pub frames: Duration,
+    /// How long the picture is waited for: it needs the page to paint a frame.
+    pub shot: Duration,
+    /// How long the helper page has to read the picture, or to name the renderer.
+    pub helper: Duration,
+    /// How long the page has to say its title and text at the end.
+    pub said: Duration,
+    /// How long the browser has to close before its group is killed.
+    pub close: Duration,
+    /// Any other command's bound.
+    pub step: Duration,
+}
+
+impl Default for Waits {
+    // PIN(2026-12-12): design values. [m: the round's probe of three saved pages on a 20-core aarch64 machine drawing
+    // WebGL in software] the browser answered in 0.1 s, the pages loaded in 0.3 to 0.6 s, a working heavy page drew its
+    // second frame 3.2 s after load and its picture came in 2.4 to 3.3 s, and the slowest page drew one frame in 11 s.
+    fn default() -> Self {
+        Self {
+            start: Duration::from_secs(10),
+            load: Duration::from_secs(8),
+            frames: Duration::from_secs(4),
+            shot: Duration::from_secs(8),
+            helper: Duration::from_secs(3),
+            said: Duration::from_secs(1),
+            close: Duration::from_secs(2),
+            step: Duration::from_secs(5),
+        }
+    }
+}
+
+/// The longest path of a Unix socket, without its ending NUL: `sun_path` is 108 bytes on Linux, 104 on macOS.
+// PIN(2026-12-12): the systems' own sizes (Linux `sys/un.h`, macOS `sys/un.h`). The browser's first act is a socket at
+// `$TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket`, and a path over this ends it at start [m: the built binary on
+// a Linux machine, profile `/tmp/tongs-sandbox-<pid>-<20 digits>-0/tongs-page-<pid>-0`: "Socket path too long", signal 6].
+#[cfg(target_os = "linux")]
+pub(super) const SOCKET_PATH_MAX: usize = 107;
+/// The longest path of a Unix socket, without its ending NUL: `sun_path` is 108 bytes on Linux, 104 on macOS.
+#[cfg(not(target_os = "linux"))]
+pub(super) const SOCKET_PATH_MAX: usize = 103;
+
+/// What the browser puts below its temp folder for its socket: a folder of a fixed-length random name and the socket.
+const SOCKET_BELOW: &str = "/org.chromium.Chromium.XXXXXX/SingletonSocket";
+
+/// The variables that point the browser's own files at the profile folder.
+pub(super) const PROFILE_VARS: [&str; 4] = ["HOME", "TMPDIR", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"];
+
+/// The most request addresses remembered, to name a request that failed.
+const REQUESTS_KEPT: usize = 4096;
+/// The most frames remembered.
+const FRAMES_KEPT: usize = 10_000;
+
+/// What a look needs from the session.
+pub(super) struct How<'a> {
+    /// The browser's program.
+    pub(super) program: &'a Path,
+    /// The work folder: the files a page of it may load.
+    pub(super) work: &'a WorkFolder,
+    /// What the browser runs under.
+    pub(super) confine: &'a Confine,
+    /// The folder its profile is made in.
+    pub(super) profiles: &'a Path,
+    /// The environment it gets.
+    pub(super) env: Vec<(String, String)>,
+    /// The whole look's bound.
+    pub(super) total: Duration,
+    /// Each step's.
+    pub(super) waits: Waits,
+    /// Whether tongs runs as root, where Chromium starts only without its own sandbox.
+    pub(super) as_root: bool,
+}
+
+/// A look's result: the report, and the picture when one was taken.
+#[derive(Debug)]
+pub(crate) struct Looked {
+    /// What was seen.
+    pub(crate) report: PageReport,
+    /// The picture, png bytes.
+    pub(crate) png: Option<Vec<u8>>,
+}
+
+/// Opens `target` in the browser of `how` and watches it.
+///
+/// # Errors
+///
+/// [`PageError`] when the profile cannot be made, the browser cannot be started or does not answer, the pipe breaks,
+/// or `cancel` fires.
+///
+/// # Cancel safety
+///
+/// On the token the browser's group is killed and its profile removed before this returns. Dropped, the group is
+/// killed (the child and the group guard die with the future); the profile is then left in the session's temp folder.
+pub(super) async fn look(
+    how: &How<'_>,
+    target: &Target,
+    cancel: &CancellationToken,
+) -> Result<Looked, PageError> {
+    let profile = make_profile(how.profiles).await?;
+    if let Err(error) = fits(&profile) {
+        remove_profile(profile).await;
+        return Err(error);
+    }
+    let started = Instant::now();
+    let result = tokio::select! {
+        biased;
+        () = cancel.cancelled() => Err(PageError::Cancelled),
+        looked = watch(how, target, &profile, started) => looked,
+    };
+    remove_profile(profile).await;
+    result
+}
+
+/// Whether the socket the browser makes below `profile`, its temp folder, fits a socket's path: a profile too deep is
+/// said by name, with its length, rather than met as a browser that ends at start.
+pub(super) fn fits(profile: &Path) -> Result<(), PageError> {
+    let socket = profile.as_os_str().len().saturating_add(SOCKET_BELOW.len());
+    if socket <= SOCKET_PATH_MAX {
+        return Ok(());
+    }
+    Err(PageError::Profile {
+        detail: format!(
+            "{} is too deep for the browser's socket below it ({socket} bytes, at most {SOCKET_PATH_MAX}): set TMPDIR \
+             to a shorter folder",
+            profile.display()
+        ),
+    })
+}
+
+/// Six hex digits from the process, the clock and the try `n`: a profile's name, unlikely to be taken and different at
+/// each try.
+fn short_name(n: u32) -> u32 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.subsec_nanos());
+    (std::process::id().wrapping_mul(0x9E37_79B9) ^ nanos ^ n.wrapping_mul(0x85EB_CA6B))
+        & 0x00FF_FFFF
+}
+
+/// Makes a fresh profile folder below `parent`.
+async fn make_profile(parent: &Path) -> Result<PathBuf, PageError> {
+    let parent = parent.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut last = None;
+        for n in 0_u32..100 {
+            // Short, as the browser's socket below it must fit (`fits`); unique in its folder by `create_dir`, and new
+            // at each try, so profiles a dropped look left in a shared folder never use up the tries.
+            let path = parent.join(format!("t{:06x}", short_name(n)));
+            match std::fs::create_dir(&path) {
+                Ok(()) => return Ok(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last = Some(error);
+                }
+                Err(error) => {
+                    return Err(PageError::Profile {
+                        detail: format!("{}: {error}", path.display()),
+                    });
+                }
+            }
+        }
+        Err(PageError::Profile {
+            detail: format!(
+                "{}: {}",
+                parent.display(),
+                last.map_or_else(|| "no free name".to_owned(), |error| error.to_string())
+            ),
+        })
+    })
+    .await
+    .map_err(|error| PageError::Profile {
+        detail: error.to_string(),
+    })?
+}
+
+/// Removes a profile folder; one that cannot be removed is left in the temp folder it was made in.
+async fn remove_profile(profile: PathBuf) {
+    // R4 reason: the folder is in a temp folder the host removes with the session; a failure leaves bytes, not state.
+    tokio::task::spawn_blocking(move || std::fs::remove_dir_all(profile).ok())
+        .await
+        .ok();
+}
+
+/// The browser's arguments.
+fn arguments(profile: &Path, as_root: bool) -> Vec<String> {
+    let mut arguments: Vec<String> = [
+        "--headless=new",
+        "--remote-debugging-pipe",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-dev-shm-usage",
+        "--disable-background-networking",
+        "--disable-component-update",
+        "--disable-default-apps",
+        "--disable-extensions",
+        "--disable-sync",
+        // The person's keychain (macOS) and keyring (Linux) are not asked: the profile keeps its own keys.
+        "--use-mock-keychain",
+        "--password-store=basic",
+        "--disable-crash-reporter",
+        "--disable-breakpad",
+        "--mute-audio",
+        "--hide-scrollbars",
+        "--enable-unsafe-swiftshader",
+    ]
+    .iter()
+    .map(|flag| (*flag).to_owned())
+    .collect();
+    arguments.push(format!("--user-data-dir={}", profile.display()));
+    arguments.push(format!("--window-size={},{}", VIEWPORT.0, VIEWPORT.1));
+    if as_root {
+        arguments.push("--no-sandbox".to_owned());
+    }
+    arguments.push("about:blank".to_owned());
+    arguments
+}
+
+/// The browser's confinement: under a session that confines its commands, the same rules with the profile as the one
+/// place the browser may write (it has no business writing the work folder); none where the session has none.
+pub(super) fn narrowed(confine: &Confine, profile: &Path) -> Confine {
+    match confine {
+        Confine::Work(work) => Confine::Work(Arc::new(work.only(profile.to_owned()))),
+        Confine::Unconfined => Confine::Unconfined,
+    }
+}
+
+/// The look itself, from the start of the browser to its end.
+async fn watch(
+    how: &How<'_>,
+    target: &Target,
+    profile: &Path,
+    started: Instant,
+) -> Result<Looked, PageError> {
+    let mut env = how.env.clone();
+    // The browser's own files (its caches, its key store, its temporary files) go to the profile, removed after the look.
+    env.extend(
+        PROFILE_VARS
+            .iter()
+            .map(|name| ((*name).to_owned(), profile.display().to_string())),
+    );
+    let confine = narrowed(how.confine, profile);
+    let wire = Wire::start(Start {
+        program: how.program,
+        arguments: arguments(profile, how.as_root),
+        env,
+        confine: &confine,
+        cwd: profile.to_owned(),
+    })
+    .await?;
+    let address = target.address();
+    let mut session = Session {
+        wire,
+        answers: Answers::default(),
+        work: how.work,
+        page: None,
+        base: url::directory(&address),
+        seen: Seen::default(),
+        end: started + how.total,
+        waits: how.waits,
+    };
+    let browser = match session
+        .call("Browser.getVersion", json!({}), None, how.waits.start)
+        .await
+    {
+        Ok(version) => version
+            .get("product")
+            .and_then(Value::as_str)
+            .unwrap_or("a Chromium browser")
+            .to_owned(),
+        Err(step) => {
+            let stderr = session.wire.kill().await;
+            return Err(PageError::NoAnswer {
+                why: step.words(),
+                stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+            });
+        }
+    };
+    let mut report = PageReport {
+        target: target.shown().to_owned(),
+        browser,
+        own_sandbox: if how.as_root {
+            OwnSandbox::OffAsRoot
+        } else {
+            OwnSandbox::On
+        },
+        load: Load::NotIn(Millis::new(0)),
+        refused: None,
+        errors: Listed::default(),
+        failed: Listed::default(),
+        frames: Frames::NotAsked,
+        screen: Screen::NotPainted {
+            waited: Millis::new(0),
+        },
+        rendering: Rendering::Unknown,
+        title: None,
+        text_chars: None,
+        crashed: false,
+        cut: false,
+        took: Millis::new(0),
+    };
+    let png = session.steps(&address, &mut report).await;
+    report.cut = session.past_end();
+    let Seen {
+        errors,
+        failed,
+        crashed,
+        ..
+    } = std::mem::take(&mut session.seen);
+    report.errors = errors;
+    report.failed = failed;
+    report.crashed = crashed;
+    // R4 reason: what the browser wrote is kept only for a browser that did not start.
+    session.wire.end(Instant::now() + how.waits.close).await;
+    report.took = elapsed(started);
+    Ok(Looked { report, png })
+}
+
+/// Why a command got no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Step {
+    /// Its deadline, or the look's, came first.
+    Late,
+    /// The browser closed its end.
+    Closed,
+    /// The browser refused it, with its words.
+    Refused(String),
+    /// The pipe failed.
+    Broken(PageError),
+}
+
+impl Step {
+    fn words(&self) -> String {
+        match self {
+            Self::Late => "it did not answer in time".to_owned(),
+            Self::Closed => "it closed the pipe".to_owned(),
+            Self::Refused(why) => format!("it refused ({why})"),
+            Self::Broken(error) => error.to_string(),
+        }
+    }
+}
+
+/// What the page did, collected from the events as they came.
+#[derive(Default)]
+struct Seen {
+    errors: Listed<PageFault>,
+    failed: Listed<FailedRequest>,
+    requests: BTreeMap<String, String>,
+    /// The addresses tongs refused, whose failure the browser reports again in its own words.
+    refused: BTreeSet<String>,
+    asked: bool,
+    frames: Vec<Instant>,
+    loaded: Option<Instant>,
+    said: Option<(String, u64)>,
+    crashed: bool,
+}
+
+/// The browser, the answers that came early, and what was seen.
+struct Session<'a> {
+    wire: Wire,
+    answers: Answers,
+    work: &'a WorkFolder,
+    page: Option<String>,
+    base: String,
+    seen: Seen,
+    end: Instant,
+    waits: Waits,
+}
+
+impl Session<'_> {
+    /// Whether the look's bound has passed.
+    fn past_end(&self) -> bool {
+        Instant::now() >= self.end
+    }
+
+    /// The earlier of `now + wait` and the look's end.
+    fn by(&self, wait: Duration) -> Instant {
+        (Instant::now() + wait).min(self.end)
+    }
+
+    /// Sends a command and waits for its answer, handling every event that comes meanwhile.
+    async fn call(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+        wait: Duration,
+    ) -> Result<Value, Step> {
+        let deadline = self.by(wait);
+        let id = self
+            .wire
+            .send(method, params, session)
+            .await
+            .map_err(Step::Broken)?;
+        loop {
+            if let Some(answer) = self.answers.take(id) {
+                return answer.map_err(Step::Refused);
+            }
+            self.pump(deadline).await?;
+        }
+    }
+
+    /// Takes one message and handles it.
+    async fn pump(&mut self, deadline: Instant) -> Result<(), Step> {
+        match self.wire.next(deadline).await.map_err(Step::Broken)? {
+            Ok(incoming) => {
+                self.handle(incoming).await;
+                Ok(())
+            }
+            Err(Quiet::Deadline) => Err(Step::Late),
+            Err(Quiet::Closed) => Err(Step::Closed),
+        }
+    }
+
+    /// Handles every message until `deadline` or until `done` says so.
+    async fn until(&mut self, deadline: Instant, done: impl Fn(&Seen) -> bool) {
+        while !done(&self.seen) {
+            if self.pump(deadline).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// The steps after the browser answered; returns the picture. What a step that failed did not see stays as the
+    /// report's start says (not loaded, no picture, nothing known).
+    async fn steps(&mut self, address: &str, report: &mut PageReport) -> Option<Vec<u8>> {
+        // R4 reason: a browser that will not deny downloads still runs the page; the profile folder is where a download
+        // would go, and it is removed after the look.
+        self.call(
+            "Browser.setDownloadBehavior",
+            json!({"behavior": "deny"}),
+            None,
+            self.waits.step,
+        )
+        .await
+        .ok();
+        let helper = self.target().await.ok()?;
+        report.rendering = match self
+            .call(
+                "Runtime.evaluate",
+                json!({"expression": script::RENDERER, "returnByValue": true}),
+                Some(&helper),
+                self.waits.helper,
+            )
+            .await
+        {
+            Ok(answer) => Rendering::of(answer.pointer("/result/value").and_then(Value::as_str)),
+            Err(_) => Rendering::Unknown,
+        };
+        let page = self.target().await.ok()?;
+        self.page = Some(page.clone());
+        for (method, params) in [
+            ("Page.enable", json!({})),
+            ("Runtime.enable", json!({})),
+            ("Log.enable", json!({})),
+            ("Network.enable", json!({})),
+            (
+                "Fetch.enable",
+                json!({"patterns": [{"urlPattern": "file://*"}]}),
+            ),
+            (
+                "Emulation.setDeviceMetricsOverride",
+                json!({"width": VIEWPORT.0, "height": VIEWPORT.1, "deviceScaleFactor": 1, "mobile": false}),
+            ),
+            ("Runtime.addBinding", json!({"name": BINDING})),
+            (
+                "Page.addScriptToEvaluateOnNewDocument",
+                json!({"source": script::INJECTED}),
+            ),
+        ] {
+            self.call(method, params, Some(&page), self.waits.step)
+                .await
+                .ok()?;
+        }
+        let opened = Instant::now();
+        match self
+            .call(
+                "Page.navigate",
+                json!({"url": address}),
+                Some(&page),
+                self.waits.step,
+            )
+            .await
+        {
+            Ok(answer) => {
+                if let Some(error) = answer.get("errorText").and_then(Value::as_str) {
+                    report.refused = Some(cut(error, LINE_CHARS));
+                    report.load = Load::Refused;
+                    return None;
+                }
+            }
+            Err(Step::Refused(why)) => {
+                report.refused = Some(cut(&why, LINE_CHARS));
+                report.load = Load::Refused;
+                return None;
+            }
+            Err(_) => return None,
+        }
+        let load_by = self.by(self.waits.load);
+        self.until(load_by, |seen| seen.loaded.is_some()).await;
+        report.load = match self.seen.loaded {
+            Some(at) => Load::At(millis(at.saturating_duration_since(opened))),
+            None => Load::NotIn(elapsed(opened)),
+        };
+        let window_start = Instant::now();
+        let window_end = self.by(self.waits.frames);
+        self.until(window_end, |_| false).await;
+        report.frames = self.frames(window_start, Instant::now().min(window_end));
+        let png = match self.picture(&page, report).await {
+            Some(base64) => {
+                let png = super::base64::decode(&base64);
+                let size = png
+                    .as_ref()
+                    .and_then(|bytes| {
+                        crate::image::CheckedImage::check(
+                            bytes.clone(),
+                            &crate::image::ImageLimits::none(),
+                        )
+                        .ok()
+                    })
+                    .map_or(VIEWPORT, |image| (image.width(), image.height()));
+                report.screen = self.read_picture(&helper, &base64, size).await;
+                png
+            }
+            None => None,
+        };
+        let said = match self
+            .call(
+                "Runtime.evaluate",
+                json!({"expression": script::SAID, "returnByValue": true}),
+                Some(&page),
+                self.waits.said,
+            )
+            .await
+        {
+            Ok(answer) => said_of(answer.pointer("/result/value")),
+            Err(_) => None,
+        };
+        if let Some((title, text)) = said.or_else(|| self.seen.said.clone()) {
+            report.title = Some(cut(&title, LINE_CHARS));
+            report.text_chars = Some(text);
+        }
+        png
+    }
+
+    /// A blank page in a browser context of its own, attached: its session id.
+    async fn target(&mut self) -> Result<String, Step> {
+        let context = self
+            .call(
+                "Target.createBrowserContext",
+                json!({}),
+                None,
+                self.waits.step,
+            )
+            .await?;
+        let context = context
+            .get("browserContextId")
+            .and_then(Value::as_str)
+            .ok_or(Step::Late)?
+            .to_owned();
+        let target = self
+            .call(
+                "Target.createTarget",
+                json!({"url": "about:blank", "browserContextId": context}),
+                None,
+                self.waits.step,
+            )
+            .await?;
+        let target = target
+            .get("targetId")
+            .and_then(Value::as_str)
+            .ok_or(Step::Late)?
+            .to_owned();
+        let attached = self
+            .call(
+                "Target.attachToTarget",
+                json!({"targetId": target, "flatten": true}),
+                None,
+                self.waits.step,
+            )
+            .await?;
+        attached
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or(Step::Late)
+    }
+
+    /// The frames drawn between `start` and `end`.
+    fn frames(&self, start: Instant, end: Instant) -> Frames {
+        if !self.seen.asked {
+            return Frames::NotAsked;
+        }
+        let inside: Vec<Instant> = self
+            .seen
+            .frames
+            .iter()
+            .copied()
+            .filter(|at| *at >= start && *at < end)
+            .collect();
+        let mut longest = Duration::ZERO;
+        let mut last = start;
+        for at in inside.iter().copied().chain(std::iter::once(end)) {
+            longest = longest.max(at.saturating_duration_since(last));
+            last = at;
+        }
+        Frames::Drawn {
+            frames: u32::try_from(inside.len()).unwrap_or(u32::MAX),
+            window: millis(end.saturating_duration_since(start)),
+            longest_gap: millis(longest),
+        }
+    }
+
+    /// Takes the picture, as the protocol sends it (png in base64); sets the report's screen to the wait when none came.
+    async fn picture(&mut self, page: &str, report: &mut PageReport) -> Option<String> {
+        let asked = Instant::now();
+        let taken = self
+            .call(
+                "Page.captureScreenshot",
+                json!({"format": "png"}),
+                Some(page),
+                self.waits.shot,
+            )
+            .await
+            .ok()
+            .and_then(|answer| {
+                answer
+                    .get("data")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        if taken.is_none() {
+            report.screen = Screen::NotPainted {
+                waited: elapsed(asked),
+            };
+        }
+        taken
+    }
+
+    /// What the picture holds, read by the helper page.
+    async fn read_picture(&mut self, helper: &str, base64: &str, size: (u32, u32)) -> Screen {
+        match self
+            .call(
+                "Runtime.evaluate",
+                json!({"expression": script::pixels(base64), "returnByValue": true, "awaitPromise": true}),
+                Some(helper),
+                self.waits.helper,
+            )
+            .await
+        {
+            Ok(answer) => answer
+                .pointer("/result/value")
+                .and_then(shot_of)
+                .map_or(Screen::Unread { size }, Screen::Shot),
+            Err(_) => Screen::Unread { size },
+        }
+    }
+
+    /// Handles one message: an answer is kept, an event is read into what was seen.
+    async fn handle(&mut self, incoming: Incoming) {
+        if let Some(id) = incoming.id {
+            self.answers.keep(id, incoming);
+            return;
+        }
+        let Some(method) = incoming.method.as_deref() else {
+            return;
+        };
+        let on_page = incoming.session.is_some() && incoming.session == self.page;
+        let params = incoming.params.unwrap_or(Value::Null);
+        match method {
+            "Fetch.requestPaused" => self.decide(&params, incoming.session.as_deref()).await,
+            "Inspector.targetCrashed" | "Target.targetCrashed"
+                if on_page || method == "Target.targetCrashed" =>
+            {
+                self.seen.crashed = true;
+            }
+            _ if !on_page => {}
+            "Page.loadEventFired" => {
+                if self.seen.loaded.is_none() {
+                    self.seen.loaded = Some(Instant::now());
+                }
+            }
+            "Runtime.bindingCalled" => self.bound(&params),
+            "Runtime.exceptionThrown" => self.thrown(&params),
+            "Runtime.consoleAPICalled" => self.console(&params),
+            "Log.entryAdded" => self.logged(&params),
+            "Network.requestWillBeSent" => {
+                if let (Some(id), Some(address)) = (
+                    params.get("requestId").and_then(Value::as_str),
+                    params.pointer("/request/url").and_then(Value::as_str),
+                ) && self.seen.requests.len() < REQUESTS_KEPT
+                {
+                    self.seen.requests.insert(id.to_owned(), address.to_owned());
+                }
+            }
+            "Network.loadingFailed" => {
+                if params.get("canceled").and_then(Value::as_bool) == Some(true) {
+                    return;
+                }
+                let address = params
+                    .get("requestId")
+                    .and_then(Value::as_str)
+                    .and_then(|id| self.seen.requests.get(id))
+                    .cloned()
+                    .unwrap_or_default();
+                if self.seen.refused.contains(&address) {
+                    return;
+                }
+                let why = params
+                    .get("errorText")
+                    .and_then(Value::as_str)
+                    .unwrap_or("failed");
+                self.failed(&address, why);
+            }
+            "Network.responseReceived" => {
+                let status = params
+                    .pointer("/response/status")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                if status >= 400 {
+                    let address = params
+                        .pointer("/response/url")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned();
+                    self.failed(&address, &format!("HTTP {status}"));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records a failed request, but not the icon a browser asks for by itself.
+    fn failed(&mut self, address: &str, why: &str) {
+        let path = address.split(['?', '#']).next().unwrap_or(address);
+        if path.ends_with("/favicon.ico") {
+            return;
+        }
+        self.seen.failed.push(FailedRequest {
+            url: cut(address, LINE_CHARS),
+            why: cut(why, LINE_CHARS),
+        });
+    }
+
+    /// Lets a request for a file through when the file is in the work folder, and fails it when it is not, so a page
+    /// cannot put a file from outside the work folder on its screen.
+    async fn decide(&mut self, params: &Value, session: Option<&str>) {
+        let Some(request) = params.get("requestId").and_then(Value::as_str) else {
+            return;
+        };
+        let address = params
+            .pointer("/request/url")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        // The lookup reads the disk (each link on the way is followed), so it runs off the async threads (R19).
+        let inside = match url::file_path(address) {
+            Some(path) => {
+                let work = self.work.clone();
+                tokio::task::spawn_blocking(move || {
+                    work.resolve(&path.display().to_string()).is_ok()
+                })
+                .await
+                .unwrap_or(false)
+            }
+            None => false,
+        };
+        let (method, answer) = if inside {
+            ("Fetch.continueRequest", json!({"requestId": request}))
+        } else {
+            self.failed(address, "outside the work folder: tongs refused it");
+            if self.seen.refused.len() < REQUESTS_KEPT {
+                self.seen.refused.insert(address.to_owned());
+            }
+            (
+                "Fetch.failRequest",
+                json!({"requestId": request, "errorReason": "AccessDenied"}),
+            )
+        };
+        // R4 reason: the answer to this command is not waited for; a browser that is gone ends the look at the next read.
+        self.wire.send(method, answer, session).await.ok();
+    }
+
+    /// A message of the injected script: a first request for a frame, a frame, or the title and text at load.
+    fn bound(&mut self, params: &Value) {
+        if params.get("name").and_then(Value::as_str) != Some(BINDING) {
+            return;
+        }
+        let payload = params
+            .get("payload")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        match payload.split_at_checked(1) {
+            Some(("a", _)) => self.seen.asked = true,
+            Some(("f", _)) => {
+                self.seen.asked = true;
+                if self.seen.frames.len() < FRAMES_KEPT {
+                    self.seen.frames.push(Instant::now());
+                }
+            }
+            Some(("l", said)) => {
+                self.seen.said = serde_json::from_str::<Value>(said)
+                    .ok()
+                    .as_ref()
+                    .and_then(|value| said_of(Some(value)));
+            }
+            Some(_) | None => {}
+        }
+    }
+
+    /// An exception nothing caught.
+    fn thrown(&mut self, params: &Value) {
+        let Some(details) = params.get("exceptionDetails") else {
+            return;
+        };
+        let text = details
+            .pointer("/exception/description")
+            .and_then(Value::as_str)
+            .or_else(|| details.get("text").and_then(Value::as_str))
+            .unwrap_or("an exception");
+        let at = place(
+            details.get("url").and_then(Value::as_str),
+            details.get("lineNumber"),
+            details.get("columnNumber"),
+        );
+        let from = self.own_frame(details.pointer("/stackTrace/callFrames"), at.as_ref());
+        self.seen.errors.push(PageFault {
+            kind: ErrorKind::Uncaught,
+            text: cut(text, LINE_CHARS),
+            at,
+            from,
+        });
+    }
+
+    /// A `console.error`, or a `console.assert` that failed.
+    fn console(&mut self, params: &Value) {
+        let kind = params.get("type").and_then(Value::as_str);
+        if kind != Some("error") && kind != Some("assert") {
+            return;
+        }
+        let words: Vec<String> = params
+            .get("args")
+            .and_then(Value::as_array)
+            .map(|args| {
+                args.iter()
+                    .map(|arg| {
+                        arg.get("value")
+                            .map(|value| {
+                                value
+                                    .as_str()
+                                    .map_or_else(|| value.to_string(), str::to_owned)
+                            })
+                            .or_else(|| {
+                                arg.get("description")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
+                            })
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let frames = params.pointer("/stackTrace/callFrames");
+        let top = frames
+            .and_then(Value::as_array)
+            .and_then(|frames| frames.first());
+        let at = top.and_then(|frame| {
+            place(
+                frame.get("url").and_then(Value::as_str),
+                frame.get("lineNumber"),
+                frame.get("columnNumber"),
+            )
+        });
+        let from = self.own_frame(frames, at.as_ref());
+        self.seen.errors.push(PageFault {
+            kind: ErrorKind::Console,
+            text: cut(&words.join(" "), LINE_CHARS),
+            at,
+            from,
+        });
+    }
+
+    /// An error the browser logged: not one of the network's, which the failed requests already name.
+    fn logged(&mut self, params: &Value) {
+        let Some(entry) = params.get("entry") else {
+            return;
+        };
+        if entry.get("level").and_then(Value::as_str) != Some("error")
+            || entry.get("source").and_then(Value::as_str) == Some("network")
+        {
+            return;
+        }
+        let at = place(
+            entry.get("url").and_then(Value::as_str),
+            entry.get("lineNumber"),
+            None,
+        );
+        self.seen.errors.push(PageFault {
+            kind: ErrorKind::Browser,
+            text: cut(
+                entry
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+                LINE_CHARS,
+            ),
+            at,
+            from: None,
+        });
+    }
+
+    /// The first frame of `frames` in the page's own files, when it is not `top`.
+    fn own_frame(&self, frames: Option<&Value>, top: Option<&Place>) -> Option<Place> {
+        frames?
+            .as_array()?
+            .iter()
+            .filter(|frame| {
+                frame
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|address| !self.base.is_empty() && address.starts_with(&self.base))
+            })
+            .find_map(|frame| {
+                place(
+                    frame.get("url").and_then(Value::as_str),
+                    frame.get("lineNumber"),
+                    frame.get("columnNumber"),
+                )
+            })
+            .filter(|own| Some(own) != top)
+    }
+}
+
+/// A place from an address and a 0-based line and column, as the protocol counts them; the report counts from 1.
+fn place(address: Option<&str>, line: Option<&Value>, column: Option<&Value>) -> Option<Place> {
+    let address = address.filter(|address| !address.is_empty())?;
+    let file = address
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(address)
+        .rsplit('/')
+        .next()
+        .unwrap_or(address);
+    let count = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .map_or(0, |n| n.saturating_add(1))
+    };
+    Some(Place {
+        file: cut(file, LINE_CHARS),
+        line: count(line),
+        column: count(column),
+    })
+}
+
+/// The title and text length the page said, from `{title, text}`.
+fn said_of(value: Option<&Value>) -> Option<(String, u64)> {
+    let value = value?;
+    let title = value.get("title").and_then(Value::as_str)?.to_owned();
+    let text = value.get("text").and_then(Value::as_u64)?;
+    Some((title, text))
+}
+
+/// The reading of a picture, from the helper's `{w, h, colours, main, other}`.
+fn shot_of(value: &Value) -> Option<Shot> {
+    let number = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+    };
+    Some(Shot {
+        width: number("w")?,
+        height: number("h")?,
+        main: value.get("main").and_then(Value::as_str)?.to_owned(),
+        other_per_mille: number("other")?,
+        colours: number("colours")?,
+    })
+}
+
+/// A duration as the report's unit.
+fn millis(duration: Duration) -> Millis {
+    Millis::new(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// How long since `start`.
+fn elapsed(start: Instant) -> Millis {
+    millis(start.elapsed())
+}

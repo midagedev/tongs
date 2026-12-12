@@ -400,6 +400,19 @@ impl WorkConfinement {
     pub fn kept(&self) -> &[Kept] {
         &self.kept
     }
+
+    /// The same engine holding a program to `folder` as the one place it may write: not the work folder, not the rest
+    /// of the session's temp folder. For a program that has no business writing the work (the `page` tool's browser,
+    /// which writes only its profile).
+    #[must_use]
+    pub(crate) fn only(&self, folder: PathBuf) -> Self {
+        Self {
+            engine: self.engine.clone(),
+            roots: Vec::new(),
+            temp: Some(folder),
+            kept: Vec::new(),
+        }
+    }
 }
 
 impl Confine {

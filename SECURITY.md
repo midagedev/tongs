@@ -55,6 +55,33 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   hard link, a bind mount, a swap of a folder above the work folder by someone who can write there, and the folder a
   `shell` command starts in. `--work` defaults to the current folder: started from your home folder, the model can read
   everything under it.
+- **A page tongs opens runs its scripts in a real browser.** The `page` tool and the check before a turn ends open a
+  work-folder file, or a `localhost`, `127.0.0.1` or `[::1]` address, in a Chrome-family browser found on your machine,
+  headless. What holds it:
+  - **Its own profile, thrown away.** Each look gets a fresh profile folder, removed afterwards, with extensions, sync
+    and default apps off (`--disable-extensions`, `--disable-sync`, `--disable-default-apps`); `HOME`, `TMPDIR`,
+    `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` point at that folder, so your own browser's profile, cookies and saved
+    passwords are not opened, and the system's keychain or keyring is not asked for keys. Downloads are refused.
+  - **What it can write.** On Linux, with the sandbox on, the browser runs under the rules a `shell` command runs
+    under, narrowed to its profile folder: it can write there and to `/dev/null`, and not in the work folder or anywhere
+    else. On macOS, or with the sandbox off, tongs does not confine it: its own files go to the profile, and nothing
+    stops it writing elsewhere.
+  - **What it can read.** The browser itself can read every file you can: the sandbox holds writes, not reads, as it
+    does for `shell`. What a page can load from disk is held by tongs: every `file://` request outside the work folder
+    is refused (through the browser's request interception) and listed in the result as refused; a `localhost` page
+    cannot load `file://` at all (Chrome's own rule). Chrome has no switch that holds `file://` to a folder; it has one
+    that widens it (`--allow-file-access-from-files`), which tongs does not pass. A test in the real browser checks the
+    refusal.
+  - **The network is open.** A page's scripts may load from and send to any address, a CDN and your local network
+    included.
+  - **Bounds.** A look ends after 20 s; the browser runs in its own process group, which is killed at the end. Run as
+    root, tongs starts the browser with `--no-sandbox`, since Chrome's sandbox refuses root, and the result says so.
+  - **When it asks.** A `page` call asks in the modes `ask` and `edits`, and runs without asking in `all` or under an
+    allow rule `page`. The check before a turn ends opens a page only where a `page` call would run without asking;
+    elsewhere it says `not checked` and how to allow it, and puts no question to you. It asks in `edits` because of the
+    network: a page the model wrote can send what the model has read (in `edits`, any file of the work folder, read
+    without asking) to any address, which no edit can do. `--no-page-check` or `page_check` `off` turns the check off.
+  - **Where it was tested.** The confinement above was tested on Linux; on macOS nothing here was run.
 - **`read`, `list` and `grep` inside the work folder do not ask.** A file such as `.env` is not excluded. With a hosted
   engine, whatever the model reads is sent to that engine.
 - **The whole request goes to the engine you configured**, `AGENTS.md` and every file the model read included. With a

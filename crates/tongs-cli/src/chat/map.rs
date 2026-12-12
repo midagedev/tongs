@@ -317,6 +317,12 @@ impl Mapper {
                 }
             }
             Event::Received { from, text, .. } => out.push(message_row(from, text)),
+            // The check's own lines, one a page, in place of its note's words, which are the model's.
+            Event::Checked { check, .. } => {
+                for line in check.lines() {
+                    out.push(UiEvent::Noted { text: line });
+                }
+            }
             Event::InboxRefused { refusal, .. } => {
                 out.push(note_of(refusal, "write each line as one JSON object, or use `tongs send`"));
             }
@@ -361,6 +367,7 @@ impl Mapper {
             | Effect::Write(_)
             | Effect::Move { .. }
             | Effect::Network { .. }
+            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. } => None,
@@ -373,6 +380,7 @@ impl Mapper {
             | Effect::Move { .. }
             | Effect::Network { .. }
             | Effect::Process { .. }
+            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. } => None,
         });
@@ -380,6 +388,7 @@ impl Mapper {
             Effect::Read(path) | Effect::Write(path) | Effect::Move { from: path, .. } => {
                 Some(path.requested().to_owned())
             }
+            Effect::Browser { page } => Some(page.clone()),
             Effect::Process { .. }
             | Effect::Network { .. }
             | Effect::Host { .. }
@@ -538,6 +547,7 @@ fn approval(
         | Effect::Write(_)
         | Effect::Move { .. }
         | Effect::Network { .. }
+        | Effect::Browser { .. }
         | Effect::Host { .. }
         | Effect::Memory { .. } => None,
     });

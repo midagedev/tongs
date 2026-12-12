@@ -34,6 +34,8 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("notify", Kind::Start),
     ("history", Kind::Start),
     ("memory", Kind::Session),
+    ("page_check", Kind::Session),
+    ("browser", Kind::Start),
     ("sandbox", Kind::Session),
     ("max_turns", Kind::Session),
     ("timeout", Kind::Session),
@@ -127,6 +129,23 @@ pub(crate) fn source_of(origin: &Origin) -> String {
     }
 }
 
+/// The `page_check` and `browser` rows: whether the stop check is on, and the browser named for pages, with sources.
+fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 2] {
+    let browser = resolved.browser.as_ref();
+    [
+        (
+            "page_check",
+            resolved.page_check.name().to_owned(),
+            resolved.origins.of("page_check").map(source_of),
+        ),
+        (
+            "browser",
+            browser.map_or_else(|| "-".to_owned(), |given| given.value.display().to_string()),
+            browser.map(|given| source_of(&given.origin)),
+        ),
+    ]
+}
+
 /// The settings a person changes, in the order `/config` lists them, as `resolved` holds them.
 pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
     let mut rows = Vec::new();
@@ -207,6 +226,9 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
         set("history"),
     );
     add("memory", resolved.memory.name().to_owned(), set("memory"));
+    for (key, value, source) in page_rows(resolved) {
+        add(key, value, source);
+    }
     add(
         "sandbox",
         resolved

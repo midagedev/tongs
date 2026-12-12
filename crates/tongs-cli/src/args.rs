@@ -9,11 +9,11 @@
 //! tongs run (PROMPT | -) [--mode MODE] [--max-turns N] [--timeout SECONDS] [--json | --quiet] [--work DIR]
 //!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--sandbox NAME] [--endpoint URL] [--engine NAME]
 //!           [--config FILE] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
-//!           [--no-project-file] [--system SETTING] [--no-memory]
+//!           [--no-project-file] [--system SETTING] [--no-memory] [--no-page-check]
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME] [--reuse SPEC]
 //!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--system SETTING] [--no-mcp]
-//!            [--allow-all] [--no-memory]
+//!            [--allow-all] [--no-memory] [--no-page-check]
 //! tongs memory [--edit [--user]] [--work DIR] [--state-dir DIR]
 //! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
 //! tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME] [--state-dir DIR]
@@ -36,7 +36,7 @@ use tongs_core::tools::{AllPermit, ApprovalMode};
 
 use crate::adddir::{AddDir, Empty};
 
-use crate::config::Flags;
+use crate::config::{Flags, PageCheck};
 use crate::effort::Effort;
 use crate::system;
 
@@ -141,7 +141,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 33] = [
+pub(crate) const RUN_FLAGS: [Flag; 34] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -305,6 +305,12 @@ pub(crate) const RUN_FLAGS: [Flag; 33] = [
         about: "with a PROMPT: do not tell the session the notes earlier sessions saved, list no remember or forget tool, and read and write no notes file (the config file's `memory` is `off` for the one command)",
     },
     Flag {
+        name: "--no-page-check",
+        short: None,
+        value: None,
+        about: "with a PROMPT: do not open the pages the session wrote or edited in a headless browser before the run ends (the config file's `page_check` is `off` for the one command); the page tool stays",
+    },
+    Flag {
         name: "--inbox",
         short: None,
         value: Some("FILE"),
@@ -343,7 +349,7 @@ pub(crate) const RUN_FLAGS: [Flag; 33] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 27] = [
+pub(crate) const CHAT_FLAGS: [Flag; 28] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -409,6 +415,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 27] = [
         short: None,
         value: None,
         about: "do not tell a new session the notes earlier sessions saved, list no remember or forget tool, and read and write no notes file (the config file's `memory` is `off` for this chat)",
+    },
+    Flag {
+        name: "--no-page-check",
+        short: None,
+        value: None,
+        about: "do not open the pages a session wrote or edited in a headless browser before a turn ends (the config file's `page_check` is `off` for this chat); the page tool stays",
     },
     Flag {
         name: "--allow-all",
@@ -806,6 +818,31 @@ impl MemoryUse {
     }
 }
 
+/// Whether `tongs chat` and `tongs run PROMPT` leave the page check to the config file or turn it off for this command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageCheckUse {
+    /// The config file's `page_check` decides, and it is on when the file says nothing (the default).
+    Config,
+    /// `--no-page-check`: no page is opened before a turn ends, whatever the file says.
+    Off,
+}
+
+impl PageCheckUse {
+    /// What the switch `--no-page-check` says: given, the check is off for this command.
+    fn of(given: &Given) -> Self {
+        if given.has("--no-page-check") {
+            Self::Off
+        } else {
+            Self::Config
+        }
+    }
+
+    /// Whether the command line turned the check off: the one fact the settings' resolution reads of it.
+    pub(crate) const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
 /// What `tongs run` runs: exactly one of the two ways to say it, and what each says of the project file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RunSource {
@@ -907,6 +944,8 @@ pub(crate) struct Agent {
     pub(crate) tooling: Tooling,
     /// `--no-memory`: no notes in, no memory tools, no notes file read or written.
     pub(crate) memory: MemoryUse,
+    /// `--no-page-check`: no page opened before a turn ends.
+    pub(crate) page_check: PageCheckUse,
     /// `--sandbox`, as written; its word is checked where it is used.
     pub(crate) sandbox: Option<String>,
     /// Every `--shell-env`, in the order given: names of variables of tongs's own environment, each already a variable name.
@@ -974,6 +1013,7 @@ impl Agent {
             shell_env: &self.shell_env,
             system: self.system.as_ref(),
             no_memory: self.memory.is_off(),
+            page_check: self.page_check.is_off().then_some(PageCheck::Off),
             max_turns: self.max_turns,
             timeout: self.timeout,
             effort: self.effort,
@@ -1019,6 +1059,8 @@ pub(crate) struct ChatArgs {
     pub(crate) mcp: McpUse,
     /// `--no-memory`: no notes in, no memory tools, no notes file read or written.
     pub(crate) memory: MemoryUse,
+    /// `--no-page-check`: no page opened before a turn ends.
+    pub(crate) page_check: PageCheckUse,
     /// `--allow-all`: whether `/mode all` can be chosen in this chat.
     pub(crate) all: AllPermit,
     pub(crate) theme: Option<String>,
@@ -1061,6 +1103,7 @@ impl ChatArgs {
             sandbox: self.sandbox.as_deref(),
             shell_env: &self.shell_env,
             no_memory: self.memory.is_off(),
+            page_check: self.page_check.is_off().then_some(PageCheck::Off),
             effort: self.effort,
             add_dirs: &self.add_dirs,
             ..Flags::default()
@@ -1556,7 +1599,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 19] = [
+const AGENT_ONLY: [&str; 20] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1570,6 +1613,7 @@ const AGENT_ONLY: [&str; 19] = [
     "--no-tools",
     "--no-mcp",
     "--no-memory",
+    "--no-page-check",
     "--sandbox",
     "--shell-env",
     "--effort",
@@ -1727,6 +1771,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         work: given.value("--work").map(PathBuf::from),
         tooling,
         memory: MemoryUse::of(given),
+        page_check: PageCheckUse::of(given),
         sandbox: given.text("--sandbox")?,
         shell_env: shell_env_of(given)?,
         effort: effort_of(given)?,
@@ -1874,6 +1919,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         no_tools: given.has("--no-tools"),
         mcp: McpUse::of(&given),
         memory: MemoryUse::of(&given),
+        page_check: PageCheckUse::of(&given),
         all: if given.has("--allow-all") {
             AllPermit::Granted
         } else {

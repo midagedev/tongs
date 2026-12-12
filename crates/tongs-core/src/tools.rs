@@ -3,7 +3,7 @@
 //! A tool is planned, approved and run. [`Tool::plan`] reads the arguments the server sent and lists the call's
 //! [`Effect`]s without a side effect; the [`ApprovalGate`] asks the host about every effect the policy says asks; and
 //! [`Tool::run`] does the work, resolving each path again first. The built-in tools are `read`, `list`, `grep`, `write`,
-//! `edit`, `move` and `shell`, all under the [work-folder limit](crate::workfolder).
+//! `edit`, `move`, `shell` and `page`, all under the [work-folder limit](crate::workfolder).
 //!
 //! The outputs that enter the model's context are deterministic: the same input gives the same bytes, and every refusal
 //! is a [`ToolError`] with a name, a text for the model and a text for a person.
@@ -18,6 +18,7 @@ mod memory;
 mod mode;
 mod name;
 mod output;
+mod page;
 mod plan;
 mod registry;
 mod rules;
@@ -48,6 +49,12 @@ pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;
 pub use output::ToolOutput;
+pub use page::{
+    Browser, Browsers, ErrorKind, FailedRequest, Finding, Frames, Listed, Load, Missing,
+    OwnSandbox, PageCheck, PageError, PageFault, PageReport, PageSeat, PageTool, Place, Rendering,
+    RunsAs, Screen, Search, Seconds, Shot, Waits,
+};
+pub(crate) use page::{Opened, Target, open as open_page};
 pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan};
 pub use registry::{Registry, Tool};
 pub use rules::{BUILTIN, BadRule, RULE_MAX_CHARS, Rule, RuleError, Rules, Sense, Subject};

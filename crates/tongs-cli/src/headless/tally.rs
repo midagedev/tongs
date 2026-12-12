@@ -4,9 +4,11 @@
 //! and the journal cannot disagree.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use tongs_core::events::{CallOutcome, Event, Wait};
 use tongs_core::outcome::{Reused, Usage};
+use tongs_core::run::StopCheck;
 use tongs_core::speed::Totals;
 use tongs_core::tools::Bar;
 use tongs_core::units::{Millis, Tokens};
@@ -106,6 +108,8 @@ pub(crate) struct Tally {
     retry_wait: Millis,
     /// The speed of the run's requests added up.
     speed: Totals,
+    /// What the run's last stop check came to; `None` when none ran or was due.
+    check: Option<Arc<StopCheck>>,
 }
 
 impl Tally {
@@ -135,6 +139,7 @@ impl Tally {
                 *count = count.saturating_add(1);
             }
             Event::Compacted { usage, .. } => self.usage(usage),
+            Event::Checked { check, .. } => self.check = Some(Arc::clone(check)),
             Event::CallFinished { .. } => self.calls = self.calls.saturating_add(1),
             Event::Waiting {
                 wait: Wait::Retry { after, .. },
@@ -246,6 +251,11 @@ impl Tally {
     }
 
     /// What the run changed in the work folder so far ([`Changed`]).
+    /// What the run's last stop check came to, when one was due.
+    pub(crate) fn check(&self) -> Option<&StopCheck> {
+        self.check.as_deref()
+    }
+
     pub(crate) fn changed(&self) -> Changed {
         self.calls_changed.changed()
     }
