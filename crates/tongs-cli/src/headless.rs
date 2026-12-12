@@ -41,14 +41,15 @@ use std::time::Duration;
 
 use tokio::select;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, sleep_until};
-use tongs_core::clock::SystemClock;
+use tokio::time::sleep;
+use tongs_core::clock::{Clock, SystemClock};
+use tongs_core::compaction::Upkeep;
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
 use tongs_core::events::{Event, EventStream, Wait};
 use tongs_core::run::{
-    Harness, Limits, RunEnd, RunError, STREAM_IDLE, Session, Stop, TokioTimer, UserInput,
+    Deadline, Harness, Limits, RunEnd, RunError, STREAM_IDLE, Session, Stop, TokioTimer, UserInput,
 };
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
@@ -100,10 +101,13 @@ fn prompt_of(said: &Said, input: Input<'_>) -> Result<Prompt, Failure> {
     .map_err(Failure::Prompt)
 }
 
-/// When the whole run must end, and the seconds it was given: `--timeout` or the file's `timeout`, counted from now.
-fn deadline_of(settings: &Resolved) -> Option<(Instant, NonZeroU64)> {
+/// When the whole run must end, and the seconds it was given: `--timeout` or the file's `timeout`, counted from now by the
+/// clock the harness runs on ([`SystemClock`], the seat the CLI never replaces). The core's [`Deadline`] is the one owner of
+/// the instant: the session is told it ([`Session::set_deadline`]) for the model's notes, and the driver stops the run at it.
+fn deadline_of(settings: &Resolved) -> Option<(Deadline, NonZeroU64)> {
     let seconds = settings.timeout.as_ref()?.value;
-    Some((Instant::now() + Duration::from_secs(seconds.get()), seconds))
+    let total = Millis::new(seconds.get().saturating_mul(1000));
+    Some((Deadline::counted_from(SystemClock.now(), total), seconds))
 }
 
 /// The window as the chat settles it (the file's `context`, else what the server declares at `/props`) and the file's
@@ -655,8 +659,24 @@ struct Driver<'a> {
     signals: &'a mut Signals,
     cancel: CancellationToken,
     /// `--timeout`: when the whole run must end, and the seconds it was given.
-    deadline: Option<(Instant, NonZeroU64)>,
+    deadline: Option<(Deadline, NonZeroU64)>,
     cause: Option<Cause>,
+}
+
+/// What the session is told before its prompt of how the run is bounded: whether it compacts its own tool loop and, when
+/// `--timeout` is set, the limit, which is the instant the run is stopped at (the model's notes and the stop come from one).
+fn bound(
+    session: &Session,
+    upkeep: Upkeep,
+    timed: Option<(Deadline, NonZeroU64)>,
+) -> Result<(), RunError> {
+    session.set_upkeep(upkeep)?;
+    session.set_deadline(timed.map(|(deadline, _)| deadline))
+}
+
+/// How long until `deadline`, on the clock it was counted on; nothing once it has passed.
+fn left(deadline: Deadline) -> Duration {
+    Duration::from_millis(deadline.left(SystemClock.now()).get())
 }
 
 impl Driver<'_> {
@@ -685,7 +705,7 @@ impl Driver<'_> {
                     self.cause = Some(Cause::Signal(exit));
                     self.cancel.cancel();
                 }
-                () = sleep_until(armed.map_or_else(Instant::now, |(at, _)| at)), if armed.is_some() => {
+                () = sleep(armed.map_or(Duration::ZERO, |(deadline, _)| left(deadline))), if armed.is_some() => {
                     self.cause = armed.map(|(_, seconds)| Cause::Timeout(seconds));
                     self.cancel.cancel();
                 }
@@ -874,12 +894,12 @@ impl Afloat<'_> {
         }
         let prompt = {
             let (session, cancel) = (session.clone(), driver.cancel.clone());
-            let (prompt, place) = (self.prompt, self.place);
+            let (prompt, place, timed) = (self.prompt, self.place, driver.deadline);
             // The journal is made to name the engine the request goes to first, as the chat's is; one that cannot be
             // written sends nothing and ends the run as any run's journal failure does.
             async move {
                 placed.keep(&session).await?;
-                session.set_upkeep(context.upkeep())?;
+                bound(&session, context.upkeep(), timed)?;
                 // Nobody is there to answer: the notes the path is owed (the place of a new session, and that this run is
                 // unattended) go before the prompt.
                 let notes = situation::notes(&session, &place, Attention::Unattended).await?;

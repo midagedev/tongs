@@ -523,6 +523,10 @@ pub enum NoteKind {
     /// The model's last answer was cut at the server's length limit, and it is asked to go on from where it stopped
     /// (design §6.3): at most [`crate::run::Limits::cuts`] times in a row.
     Length,
+    /// The run has a time limit (`tongs run --timeout`) and the model is told of it (design §7.6): once as the run starts,
+    /// with the limit, and once when a quarter of the time is left, with what is left. Written by the core, from the
+    /// [`crate::run::Deadline`] the host gave the session; never more than those two for one limit.
+    Deadline,
     /// The harness checked the turn's work before accepting its end (design §6.2, the stop check): what it opened and
     /// what that showed. Written when a check ran, whether it found something or not, so the journal says which pages
     /// were checked and when.
@@ -531,7 +535,7 @@ pub enum NoteKind {
 
 impl NoteKind {
     /// Every kind, in the order a run writes them.
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::Place,
         Self::Memory,
         Self::Unattended,
@@ -540,6 +544,7 @@ impl NoteKind {
         Self::Message,
         Self::Empty,
         Self::Length,
+        Self::Deadline,
         Self::Check,
     ];
 
@@ -555,6 +560,7 @@ impl NoteKind {
             Self::Message => "message",
             Self::Empty => "empty",
             Self::Length => "length",
+            Self::Deadline => "deadline",
             Self::Check => "check",
         }
     }
@@ -563,12 +569,18 @@ impl NoteKind {
 impl NoteKind {
     /// Whether the note is written before a prompt and belongs to the turn that prompt opens (`place`, `memory`,
     /// `unattended`, `attended`), as against one written in the middle of a turn (`limit`, `empty`, `length`) or at its end
-    /// (`check`).
+    /// (`check`). The `deadline` note is the second kind, though its start is written before a prompt: the run writes it
+    /// before every other note of its input, so the notes that do precede the prompt stay one run with it.
     #[must_use]
     pub const fn precedes_prompt(self) -> bool {
         match self {
             Self::Place | Self::Memory | Self::Unattended | Self::Attended => true,
-            Self::Limit | Self::Message | Self::Empty | Self::Length | Self::Check => false,
+            Self::Limit
+            | Self::Message
+            | Self::Empty
+            | Self::Length
+            | Self::Deadline
+            | Self::Check => false,
         }
     }
 }

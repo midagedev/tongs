@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use super::compact;
+use super::deadline::{Deadline, Timing};
 use super::error::{RunError, SessionError};
 use super::harness::{Limits, ToolSeat};
 use super::input::{RunEnd, UserInput};
@@ -105,6 +106,9 @@ pub(crate) struct State {
     pub(crate) inbox: Wiring,
     /// Whether a run compacts its own tool loop, as the host last said ([`Session::set_upkeep`]); not journaled.
     pub(crate) upkeep: Upkeep,
+    /// The runs' time limit and what the model has been told of it, as the host last said ([`Session::set_deadline`]); not
+    /// journaled.
+    pub(crate) timing: Timing,
 }
 
 impl State {
@@ -132,6 +136,7 @@ impl State {
             recorded,
             inbox: Wiring::Off,
             upkeep: Upkeep::Off,
+            timing: Timing::Open,
         })
     }
 
@@ -784,6 +789,27 @@ impl Session {
             .hold()
             .map_err(|Busy| RunError::Busy { session })?;
         state.upkeep = upkeep;
+        Ok(())
+    }
+
+    /// Puts the session's runs under a time limit, from the next run on: `Some(deadline)` tells the model the limit in the
+    /// run's first note and, once, that a quarter of it is left, by `deadline` notes (design §7.6); `None`, what a session
+    /// starts with, tells it nothing. The model has been told nothing of a limit set here, so it is told of each one: set
+    /// the same deadline again and its start is told again. What the model was told is kept for the life of the handle and
+    /// not journaled, so a session another process opens again is told by its own limit. The host stops the run at the
+    /// same [`Deadline`]; the core never cancels one.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Busy`] while a call of the session is running: what a run started then would answer.
+    pub fn set_deadline(&self, deadline: Option<Deadline>) -> Result<(), RunError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| RunError::Busy { session })?;
+        state.timing = Timing::of(deadline);
         Ok(())
     }
 

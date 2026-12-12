@@ -270,6 +270,10 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - `grep` says how many files it could not open or read (`N files that could not be read`) in its footer; they used to
   leave the result without a word.
 - An inbox file attached again is read on from where the session left it; its lines were delivered a second time.
+- A run with a time limit tells the model: `tongs run PROMPT --timeout N` says the limit in the run's first note and,
+  once, when a quarter of it is left (a `deadline` note). A run without a limit says nothing.
+- The `shell` tool's description states its limits (120 s when no `timeout_s` is given, never more than 600 s), and a
+  call the timeout ended says which limit it was and to split the job.
 - A model can look at the page it made (experimental in 0.1.0: its default may change): the `page` tool opens a work-folder file or a `localhost` address in a Chrome,
   Chromium, Edge or Brave found on the machine (`browser` in the config file or `$TONGS_BROWSER` names one), headless
   and bounded (30 s for the browser to answer, 20 s for the look after it), and reports uncaught errors and console

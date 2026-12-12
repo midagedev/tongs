@@ -317,10 +317,14 @@ async fn a_timeout_asks_the_seat_to_end_the_group_once_and_still_reads_what_came
         1,
         "end was asked for exactly once"
     );
-    assert!(
-        report.render().ends_with("before\nduring-end\n"),
-        "bytes written while the group ended are in the result: {:?}",
-        report.render()
+    // Re-pinned 2026-12-13: the result of a call the timeout ended ends with the note that says which limit it was
+    // (the default, here 1 ms, since the call named none) and what to do next, after the output. Red before the change:
+    // `ends_with("before\nduring-end\n")` failed on that line. The whole text is pinned, so the bytes written while the
+    // group ended are still shown to be in it, in their place, which the old tail check did only by their being last.
+    assert_eq!(
+        report.render(),
+        "exit_code: none (timed_out after 1 ms; the command and the processes it started were ended)\nbefore\nduring-end\nnote: no timeout_s was given, so the default of 1 ms ended it. A command that needs longer takes timeout_s, up to 600 s; a job that needs more than that must be split into steps that each finish in time.\n",
+        "bytes written while the group ended are in the result"
     );
 }
 

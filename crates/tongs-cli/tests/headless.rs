@@ -2381,12 +2381,23 @@ async fn a_choice_of_show_and_the_bounds_of_the_run_change_no_request_byte() -> 
     };
     let plain = body_under("").await?;
     let chosen = body_under(
-        r#", "max_turns": 7, "timeout": 600, "show": {"speed": "off", "meter": false, "thinking": false, "notes": false, "splash": false}"#,
+        r#", "max_turns": 7, "show": {"speed": "off", "meter": false, "thinking": false, "notes": false, "splash": false}"#,
     )
     .await?;
     assert_eq!(
         chosen, plain,
-        "no key of show, and no bound of the run, is in a request"
+        "no key of show, and no turn bound of the run, is in a request"
+    );
+    // 2026-12-13: `timeout` left the first assertion. A run with a time limit tells the model the limit in its
+    // first note (design §6.2, "The time limit"), so its request is no longer the plain one; red line before the change:
+    // `"timeout": 600` in the set above and the bodies differed by the note. What it adds is pinned to the byte instead of
+    // left unchecked: the plain request with the start note ahead of the first message's text, and nothing else.
+    let timed = body_under(r#", "timeout": 600"#).await?;
+    let opening = r#""role":"user","content":""#;
+    assert_eq!(
+        timed,
+        plain.replacen(opening, &format!("{opening}{START_600}\\n\\n"), 1),
+        "a timeout adds the start note ahead of the first message and changes no other byte of the request"
     );
     Ok(())
 }
@@ -3848,6 +3859,81 @@ async fn a_second_run_on_the_session_writes_no_second_note_and_the_first_request
         ["place", "unattended"],
         "each once in the journal"
     );
+    Ok(())
+}
+
+/// The start note of a limit of 600 s, as the core words it (design §7.6, the `deadline` row).
+const START_600: &str = "Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then.";
+
+#[tokio::test]
+async fn a_run_with_a_timeout_starts_with_the_limit_as_its_first_note_and_a_run_without_one_is_told_nothing_of_time()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![Reply::text("done.")]).await?;
+    let ran = rig
+        .run(&server.url(), &["--timeout", "600"], "look around")
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let sent = messages_in(&server, 0)?;
+    assert_eq!(
+        sent.len(),
+        2,
+        "the system text and one user message: {sent:?}"
+    );
+    let place = "Context from tongs, not from the user: the work folder is ";
+    assert!(
+        sent[1].1.starts_with(&format!("{START_600}\n\n{place}"))
+            && sent[1]
+                .1
+                .ends_with(&format!("{}\n\nlook around", notes::UNATTENDED)),
+        "the limit is the first note, before the place note, the unattended note and the prompt: {:?}",
+        sent[1].1
+    );
+    let kinds: Vec<String> = journal_entries(&rig)?
+        .iter()
+        .filter(|entry| entry["kind"] == "note")
+        .map(|entry| entry["note"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(kinds, ["deadline", "place", "unattended"]);
+
+    // The same session goes on with a limit of its own: the new run is told it, and what the first told stays as it was.
+    let again = fake(vec![Reply::text("Two.")]).await?;
+    let second = rig
+        .run(&again.url(), &["-c", "--timeout", "300"], "two")
+        .await?;
+    assert_eq!(second.code, Some(OK), "stderr: {}", second.stderr);
+    let (one, two) = (messages_in(&server, 0)?, messages_in(&again, 0)?);
+    assert_eq!(
+        two.get(..one.len()),
+        Some(one.as_slice()),
+        "the first run's messages are the start of the second's, byte for byte"
+    );
+    assert_eq!(
+        two[one.len()..],
+        [
+            ("assistant".to_owned(), "done.".to_owned()),
+            (
+                "user".to_owned(),
+                "Context from tongs, not from the user: this run has 5 minutes. When time is short you will be told once; have a usable result in place before then.\n\ntwo".to_owned()
+            )
+        ],
+        "a resumed session is told its new limit: it is that run's own clock, and the earlier note spoke of another"
+    );
+
+    let plain = Rig::new()?;
+    let quiet = fake(vec![Reply::text("done.")]).await?;
+    let ran = plain.run(&quiet.url(), &[], "look around").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert!(
+        !messages_in(&quiet, 0)?[1].1.contains("this run has"),
+        "no timeout, no word of time"
+    );
+    let kinds: Vec<String> = journal_entries(&plain)?
+        .iter()
+        .filter(|entry| entry["kind"] == "note")
+        .map(|entry| entry["note"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(kinds, ["place", "unattended"]);
     Ok(())
 }
 

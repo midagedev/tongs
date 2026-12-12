@@ -103,9 +103,11 @@ pub struct ShellConfig {
     pub env: ShellEnv,
     /// The environment the person's own lines get; the default is this process's, whole.
     pub person_env: PersonEnv,
-    /// The timeout when the call names none.
+    /// The timeout when the call names none. The `shell` tool's description names the built-in value
+    /// (`DEFAULT_SHELL_TIMEOUT`, one constant for both), and a result that ended on the limit names this one.
     pub default_timeout: Millis,
-    /// The longest timeout a call may have; a model that asks for more gets this, and the result says so.
+    /// The longest timeout a call may have; a model that asks for more gets this, and the result says so. The tool's
+    /// description names the built-in value (`MAX_SHELL_TIMEOUT`, one constant for both).
     pub max_timeout: Millis,
     /// The most output bytes a result keeps (head and tail); the rest is named as dropped.
     pub output_cap: Bytes,
@@ -141,8 +143,8 @@ impl ShellConfig {
 // PIN(2026-12-09): design values, design §7.5 ("the host's default; a default pinned in code"): a build or a test run
 // fits in two minutes, a model that needs more asks for it and is told the limit; 30 KB of output is about 8k tokens
 // at 4 bytes a token [d].
-const DEFAULT_SHELL_TIMEOUT: Millis = Millis::new(120_000);
-const MAX_SHELL_TIMEOUT: Millis = Millis::new(600_000);
+pub(super) const DEFAULT_SHELL_TIMEOUT: Millis = Millis::new(120_000);
+pub(super) const MAX_SHELL_TIMEOUT: Millis = Millis::new(600_000);
 const DEFAULT_SHELL_OUTPUT: Bytes = Bytes::new(30_000);
 
 /// How many matches `grep` counts once its list is full.

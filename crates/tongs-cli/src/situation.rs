@@ -303,12 +303,14 @@ pub(crate) async fn notes(
             }
             NoteKind::Unattended => UNATTENDED.to_owned(),
             NoteKind::Attended => ATTENDED.to_owned(),
-            // The limit, message, empty, length and check notes are the run's own, written by the harness in the middle
-            // of a run, at a turn boundary or at a turn's end.
+            // The limit, message, empty, length, deadline and check notes are the run's own, written by the harness in
+            // the middle of a run, at a turn boundary or at a turn's end (the deadline's start, as the run's input is
+            // written: the core owns the text and the clock, so the host gives the session its deadline and no note).
             NoteKind::Limit
             | NoteKind::Message
             | NoteKind::Empty
             | NoteKind::Length
+            | NoteKind::Deadline
             | NoteKind::Check => continue,
         };
         notes.push(NoteEntry::of(kind, text));

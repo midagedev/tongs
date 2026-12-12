@@ -38,7 +38,7 @@ pub(crate) const EVENTS: [(&str, &str); 30] = [
     ),
     (
         "noted",
-        "entry (the note entry), note (place, memory, unattended, attended, limit, empty or length; a check note comes as checked), text (the note, as stored and sent)",
+        "entry (the note entry), note (place, memory, unattended, attended, limit, empty, length or deadline; a check note comes as checked), text (the note, as stored and sent)",
     ),
     (
         "checked",

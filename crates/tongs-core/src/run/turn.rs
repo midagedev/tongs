@@ -546,6 +546,7 @@ impl<'s, 'c> Run<'s, 'c> {
             // the next run.
             if ask == Ask::Fresh {
                 last = self.receive(last).await?.0;
+                last = self.tell_time(last).await?;
             }
             if last_turn {
                 let note = NoteEntry::of(NoteKind::Limit, limit_note(limits.turns));
@@ -813,6 +814,8 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Arc<Entry>, JournalError> {
         self.carry_cut().await?;
         let (notes, parts) = input.into_entries();
+        // The run's time limit, when it has one, is the run's first note.
+        last = self.tell_time(last).await?;
         for note in notes {
             last = self.append_note(note).await?;
         }
@@ -894,7 +897,10 @@ impl<'s, 'c> Run<'s, 'c> {
     }
 
     /// Appends a `note` entry at the tip, as a path entry, and says so ([`Event::Noted`]).
-    async fn append_note(&mut self, note: NoteEntry) -> Result<Arc<Entry>, JournalError> {
+    pub(super) async fn append_note(
+        &mut self,
+        note: NoteEntry,
+    ) -> Result<Arc<Entry>, JournalError> {
         let (kind, text) = (note.note, Arc::<str>::from(note.text.as_str()));
         let entry = self.append_path(EntryBody::Note(note)).await?;
         self.ctx.events.send(Event::Noted {

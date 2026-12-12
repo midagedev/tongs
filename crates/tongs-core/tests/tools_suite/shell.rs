@@ -12,7 +12,7 @@ use nix::unistd::Pid;
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
-    Bytes, Confine, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport,
+    Bytes, Confine, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, Limit,
     LocalExecutor, Millis, OutputEnd, Plan, RunningCommand, ShellConfig, ShellEnv, ShellReport,
     ShellTool, Tool, ToolCx, ToolError,
 };
@@ -325,9 +325,12 @@ async fn the_timeout_is_never_above_the_hosts_limit() {
         Some(Millis::new(3_600_000)),
         "and the report remembers what was asked"
     );
+    // Re-pinned 2026-12-13: a result that ended on the timeout ends with the line that names which limit it was
+    // and what to do next, so a model that ran into the longest limit is told to split the job. Red before the change:
+    // nothing followed "before\n". Every line it had is still there, in its place.
     assert_eq!(
         report.render(),
-        "exit_code: none (timed_out after 1 s; the command and the processes it started were ended)\nnote: timeout_s 3600 s is above the limit; 1 s was used\nbefore\n",
+        "exit_code: none (timed_out after 1 s; the command and the processes it started were ended)\nnote: timeout_s 3600 s is above the limit; 1 s was used\nbefore\nnote: 1 s is the longest a command may run. Split the job into steps that each finish in time.\n",
         "the result says so, in bytes that do not change"
     );
     let default = rig.run(json!({"command": "true"})).await;
@@ -359,10 +362,105 @@ async fn a_timeout_ends_the_command_and_keeps_its_output_so_far() {
         .run(json!({"command": "echo started; echo oops >&2; sleep 300"}))
         .await;
     assert_eq!(report.ended, Ended::TimedOut, "timed_out is named");
+    // Re-pinned 2026-12-13, as above: the result ends with which limit it was (here the default, since the
+    // call named none) and what to do next. Red before the change: the result ended at "oops\n".
     assert_eq!(
         report.render(),
-        "exit_code: none (timed_out after 400 ms; the command and the processes it started were ended)\nstarted\noops\n",
-        "no exit code, the reason in its place, and what was written before the end"
+        "exit_code: none (timed_out after 400 ms; the command and the processes it started were ended)\nstarted\noops\nnote: no timeout_s was given, so the default of 400 ms ended it. A command that needs longer takes timeout_s, up to 600 s; a job that needs more than that must be split into steps that each finish in time.\n",
+        "no exit code, the reason in its place, what was written before the end, and which limit it was"
+    );
+}
+
+#[tokio::test]
+async fn a_timeout_the_call_asked_for_is_named_as_the_calls_own_with_the_longest_it_may_ask() {
+    let rig = Rig::new("timeout_asked");
+    let report = rig
+        .run(json!({"command": "echo one; sleep 300", "timeout_s": 1}))
+        .await;
+    assert_eq!(
+        report.limit,
+        Limit::Asked {
+            ceiling: Millis::new(600_000)
+        },
+        "below the host's longest, so a longer timeout_s is possible"
+    );
+    assert_eq!(
+        report.render(),
+        "exit_code: none (timed_out after 1 s; the command and the processes it started were ended)\none\nnote: the timeout_s of 1 s ended it. A command that needs longer takes a larger timeout_s, up to 600 s; a job that needs more than that must be split into steps that each finish in time.\n",
+        "the limit that ended it, the output so far, the longest a call may ask, and the way past it"
+    );
+}
+
+#[tokio::test]
+async fn a_default_that_is_the_longest_allowed_is_named_as_the_longest_and_a_silent_command_still_ends_its_line()
+ {
+    let config = ShellConfig {
+        default_timeout: Millis::new(700),
+        max_timeout: Millis::new(700),
+        ..shell_config(&[])
+    };
+    let rig = Rig::with("timeout_default_is_longest", config);
+    let report = rig.run(json!({"command": "sleep 300"})).await;
+    assert_eq!(report.limit, Limit::Ceiling, "the default is the longest");
+    assert_eq!(
+        report.render(),
+        "exit_code: none (timed_out after 700 ms; the command and the processes it started were ended)\n(no output)\nnote: 700 ms is the longest a command may run. Split the job into steps that each finish in time.\n",
+        "no output reads as (no output), and the note is a line of its own"
+    );
+    let above = rig
+        .run(json!({"command": "sleep 300", "timeout_s": 1}))
+        .await;
+    assert_eq!(
+        (above.timeout, above.limit, above.clamped_from),
+        (Millis::new(700), Limit::Ceiling, Some(Millis::new(1_000))),
+        "a timeout_s above the longest is cut to it, and the report remembers what was asked"
+    );
+}
+
+#[tokio::test]
+async fn a_command_that_ended_on_its_own_is_told_nothing_of_limits() {
+    let rig = Rig::new("timeout_not_reached");
+    assert_eq!(
+        rig.text("echo done").await,
+        "exit_code: 0\ndone\n",
+        "no timeout, no note"
+    );
+    let failed = rig.run(json!({"command": "echo no; exit 3"})).await;
+    assert_eq!(
+        failed.render(),
+        "exit_code: 3\nno\n",
+        "a failing exit is not a timeout, so no note"
+    );
+    let ended = rig
+        .run(json!({"command": "echo a; sleep 300", "timeout_s": 1}))
+        .await;
+    assert_eq!(
+        ended.output_text(),
+        "a\n",
+        "the output a person's line keeps (the command's note) is the command's own bytes, no advice"
+    );
+}
+
+#[test]
+fn the_tools_description_names_the_limits_a_call_gets_by_default() {
+    // The numbers are the constants `ShellConfig` starts from; a description that said others would be a second list.
+    let config = shell_config(&[]);
+    let tool = ShellTool::for_model().expect("the built-in spec is valid");
+    let description = tool.spec().description();
+    let (default, longest) = (config.default_timeout.words(), config.max_timeout.words());
+    assert!(
+        description.contains(&format!(
+            "A command with no timeout_s is ended after {default} and none runs longer than {longest}, "
+        )),
+        "the default and the longest, in one sentence: {description}"
+    );
+    assert!(
+        description.contains("split a longer job into steps that each finish in time"),
+        "and what to do past it: {description}"
+    );
+    assert!(
+        !description.contains("poll"),
+        "a process a command leaves running is ended with it, so the tool never tells a model to leave one to poll: {description}"
     );
 }
 

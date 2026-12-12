@@ -95,6 +95,7 @@ mod attempts;
 mod calls;
 mod check;
 mod compact;
+mod deadline;
 mod error;
 mod harness;
 mod idle;
@@ -113,6 +114,7 @@ mod tools;
 mod turn;
 
 pub use check::{NotChecked, PAGES, RETURNS, StopCheck};
+pub use deadline::Deadline;
 pub use error::{CommandError, ConfigError, RunError, SessionError, SwitchError};
 pub use harness::{
     EventCapacity, Harness, HarnessConfig, Limits, STREAM_IDLE, SessionSpec, Toolset,

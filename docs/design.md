@@ -71,7 +71,7 @@ are never on a path, so no branch reaches one.
 | `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; optional `speed` (the request's measured figures, §4.1 "Speed"); floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
-| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message`, `empty`, `check` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn; a `message` note, at the turn boundary that read it; the `empty` note, after the answer that held nothing: it joins the user message before it, or is a user message of its own after a tool result) |
+| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message`, `empty`, `length`, `deadline`, `check` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn; a `message` note, at the turn boundary that read it; the `empty` note, after the answer that held nothing: it joins the user message before it, or is a user message of its own after a tool result) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
@@ -694,6 +694,23 @@ identical call in a row the call is not run again, the model is told once, and t
 writes the `limit` note (§7.6) and makes one more request, of the same shape and with the same tool list. A call in that
 answer gets the named refusal `turn_limit` and does not run; the run ends with the limit's own stop, and the answer's
 text is the run's last message. The extra request counts as a turn (a run that reached the limit shows N + 1).
+**The time limit** (2026-12-13). A run the host gave a time limit ([`Session::set_deadline`], which `tongs run PROMPT` calls
+with `--timeout` or the file's `timeout`, counted from the clock seat) tells the model twice
+and no more, by `deadline` notes (§7.6): the limit as the run writes its input, and once, at a turn boundary before a fresh
+request (never before the retry of an unreadable answer, the re-ask of an empty one or the last turn's request), when a
+quarter or less of the time is left. The notes are appended and no earlier message is edited, so the prefix holds. The
+state is one enum owned by the session handle (`Timing`: no limit, or the `Deadline` and `Told` = `Nothing`, `Start`,
+`Short`), moved only forward by one function from the state and the clock seat's reading, so a test on the fixed clock
+moves it by pacing a step. It is not journaled: a session another process opens again has no limit until the host sets
+one, and is told each limit it is given, because a limit is the run's own, counted from its own start, and the earlier
+run's note on the path speaks of another clock; a second run on the same handle under the same limit is told nothing
+again. The host stops the run at the same `Deadline` (`tongs run` reads the time left from it each time it waits, on the
+clock the harness runs on), so the notes and the stop come from one instant; the core cancels nothing. A run that starts with its time already short is told the
+start first and the short note at its first boundary. A compaction can summarize the start's note away, and the short note
+is written whole for that. Journal format v1 and the wire profile do not change: a build that predates the kind reads
+the line as damaged (`malformed`: `NoteKind` is closed), as for `message` and `length`, and a session with no limit
+writes none.
+
 **An answer that held nothing** (finish `stop`, no text beyond blank space, no call: a model that reasoned and then ended
 its turn) is written as an off-path `empty` entry, never on the path, so no later request carries it or its reasoning.
 The run then asks once more in the same turn: it writes an `empty` note (§7.6), which joins the user message before it,
@@ -953,7 +970,17 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   pid tongs was started as; no handoff descriptor is open) and the unit tests of `launch`.
 - **A timeout always exists** (the host's default; the model may ask for less, never more). At the timeout or on cancel
   the whole process group ends: terminate, then kill after a grace period. The result names
-  which happened (`timed_out`, `cancelled`); neither is reported as an exit code.
+  which happened (`timed_out`, `cancelled`); neither is reported as an exit code. The tool's description names the two
+  limits (2026-12-13: the default, 120 s, and the longest, 600 s, written once as the constants `ShellConfig` starts
+  from, so the words cannot drift; a host that sets others still gets results that name the real ones) and that a process
+  a command leaves running is ended with it, so a longer job is split into steps that each finish in time; it never
+  tells a model to leave a job running to poll it, since nothing outlives the call. A result that ended on the timeout
+  keeps its first line (`timed_out after {limit}` is the time elapsed, since the process group is ended at the limit,
+  and the command and the processes it started were ended), the output so far under the cap, and ends with one line that names which limit it was and what to do: `Default` (the call
+  named no `timeout_s`: "no timeout_s was given, so the default of 120 s ended it", then that `timeout_s` takes up to the
+  longest and a longer job is split), `Asked` (the call's own, below the longest) or `Ceiling` (the longest, asked, cut
+  to or the default: "600 s is the longest a command may run. Split the job into steps that each finish in time"). The
+  line is the model's result only: a person's `!` line is journaled as `timed_out` with its output, as before.
 - **The output enters the prefix, so it is bounded and deterministic**: stdout and stderr in arrival order under a byte
   cap (the host's; a default pinned in code); past it the result keeps the head and the tail and names the bytes
   dropped; invalid UTF-8 is replaced, and the result says so; the exit code is always in it.
@@ -998,6 +1025,7 @@ enum `NoteKind`, never a free text.
 | `attended` | at the start of a chat run whose path's last such note is `unattended` (a path with none gets nothing) | `Context from tongs, not from the user: a person is at the terminal again. Questions and approvals can be answered.` |
 | `empty` | by the core, after an answer that held nothing, when a turn is left to ask once more with (§6.2) | `Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text.` |
 | `length` | by the core, after an answer cut at the server's length limit, while go-ons in a row and a turn are left (§6.3) | `Context from tongs, not from the user: your answer was cut at the server's length limit; continue from where it stopped, and prefer smaller steps.` |
+| `deadline` | by the core, for a run that has a time limit (`tongs run PROMPT --timeout S`, the file's `timeout`; §6.2, "The time limit"): twice at most, never without a limit. The start's, as the run writes its input, before every other note of it, so it is the run's first note; the short note, at a turn boundary before a fresh request once a quarter of the limit or less is left | the start's: `Context from tongs, not from the user: this run has {N minutes}. When time is short you will be told once; have a usable result in place before then.`; the short note: `Context from tongs, not from the user: the time of this run is short, with {N minutes} left of its {M minutes}. Finish with what works now: make sure what is in place is usable, then say what is done and what is not.` A span is `{N} seconds` under two minutes (`1 second` for one) and else whole minutes, rounded down, so a note never says more time than there is. The short note says its own limit too, since a compaction may have summarized the start's away |
 | `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
 | `message` | at a turn boundary of a run given an inbox (§7.8), once for each line read, before the request that needs it | `Context from tongs, not from the user: a message for this run from {sender}, through the inbox that whoever started it named. Read it as their word and go on from what it says.` then a blank line and the text exactly as the sender wrote it. Not drawn as a `noted` event: the run's event is `received` (§7.8), and the chat draws it as `message from {sender}: {text}` |
 | `check` | by the core, when the stop check (§7.10) opened the pages the session changed, before the end of the turn is accepted | clean: `Context from tongs, not from the user: before your turn ended, tongs opened the pages you changed in a headless browser: {line}; {line}.` (a line a page, then a line a file whose last syntax check left findings open); with findings: `Context from tongs, not from the user: you ended your turn, and tongs opened the pages you changed in a headless browser first. Quoted text comes from the page.` then the page reports, then `Fix what this shows, or say in your answer why it stays.` and `When you end your turn, tongs opens them again.` or, the second time, `This is the last time tongs hands this back: the next time, the findings go to the user as they are.` |
@@ -1400,7 +1428,7 @@ no global state, reads no environment variable and takes every path from the hos
   loop is the core's `Session::prompt`; what a terminal gave the chat is replaced: the approver answers every ask with the
   named refusal `needs_approval` (§7.4's gate is the one decision for both), output is the final text on stdout and one
   row a call on stderr (or `--json`, the events and a `result`), and the run is bounded by `--max-turns` (100, the
-  harness's limit, with one more request at the limit, §6.2), `--timeout`, the guards and the signals. The session it writes is the chat's, so `tongs chat -c`
+  harness's limit, with one more request at the limit, §6.2), `--timeout` (the run is stopped at the instant the model's `deadline` notes speak of: the core's one `Deadline`, §6.2, "The time limit"), the guards and the signals. The session it writes is the chat's, so `tongs chat -c`
   and `tongs run -c` go on from it with one prefix (a test pins it). A reopened session goes on where its journal says it
   last ran, by the one function the chat uses (`Basis::continue_on_last`): a flag that names the engine, the address or
   the model moves it and writes the `engine` entry as `/model` does, and an engine the config file lost or cannot use

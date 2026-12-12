@@ -34,7 +34,7 @@ pub use sandbox::{
 pub(crate) use self::capture::Capture;
 #[cfg(target_os = "linux")]
 pub(crate) use self::sandbox::restrict_this_thread;
-use super::cx::{PersonEnv, ShellConfig, ToolCx};
+use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
 use super::name::ToolName;
 use super::output::ToolOutput;
@@ -46,7 +46,17 @@ use super::support::{blocking, parse_args, push_fmt};
 use crate::entry::CommandEnd;
 use crate::workfolder::WorkPath;
 
-const DESCRIPTION: &str = "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.";
+/// What the model reads of the tool. The two limits in it are the constants `ShellConfig` starts from, written once, so
+/// the words cannot drift from what a call gets. A process a command leaves running is ended with the command (the
+/// group is ended at its exit), so the way past the longest limit is steps that each finish in time, never a job left
+/// running to be polled.
+fn description() -> String {
+    format!(
+        "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. A command with no timeout_s is ended after {} and none runs longer than {}, and a process it leaves running is ended with it, so split a longer job into steps that each finish in time. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.",
+        DEFAULT_SHELL_TIMEOUT.words(),
+        MAX_SHELL_TIMEOUT.words()
+    )
+}
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"command":{"type":"string","description":"The command line, run with sh -c."},"cwd":{"type":"string","description":"The folder to run in. Default: the work folder."},"timeout_s":{"type":"integer","description":"Seconds before the command is ended. There is a default and a limit."}},"required":["command"],"additionalProperties":false}"#;
 
@@ -91,6 +101,64 @@ impl From<ExitReport> for Ended {
 const OUTPUT_HELD_OPEN: &str =
     "[output may be incomplete: a process the command left behind still holds its output]";
 
+/// Where the timeout a call ran under came from, against the longest the host allows: what a result that ended on the
+/// timeout says of it, and what the model can do next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Limit {
+    /// The call named none and the host's default applied, which is below the longest a call may have.
+    Default {
+        /// The longest timeout a call may have.
+        ceiling: Millis,
+    },
+    /// The call's own `timeout_s` applied, below the longest a call may have.
+    Asked {
+        /// The longest timeout a call may have.
+        ceiling: Millis,
+    },
+    /// The longest the host allows applied: the default or the call's own was that, or (the report's `clamped_from`) more.
+    Ceiling,
+}
+
+impl Limit {
+    /// The limit for a call that asked for `asked` (`None`: no `timeout_s`) under `config`, with the timeout that applies
+    /// and what the call asked for when that was more than the host allows. The one place the default and the longest
+    /// timeout are applied.
+    fn settle(asked: Option<Millis>, config: &ShellConfig) -> (Millis, Option<Millis>, Self) {
+        let ceiling = config.max_timeout;
+        match asked {
+            None if config.default_timeout < ceiling => {
+                (config.default_timeout, None, Self::Default { ceiling })
+            }
+            None => (ceiling, None, Self::Ceiling),
+            Some(asked) if asked > ceiling => (ceiling, Some(asked), Self::Ceiling),
+            Some(asked) if asked == ceiling => (asked, None, Self::Ceiling),
+            Some(asked) => (asked, None, Self::Asked { ceiling }),
+        }
+    }
+
+    /// The line a result that ended on `timeout` ends with: which limit it was and what to do about it. Only the model's
+    /// result carries it ([`ShellReport::render`]); a command's journal line says how it ended and no more
+    /// ([`CommandEnd::status`]).
+    fn advice(self, timeout: Millis) -> String {
+        match self {
+            Self::Default { ceiling } => format!(
+                "note: no timeout_s was given, so the default of {} ended it. A command that needs longer takes timeout_s, up to {}; a job that needs more than that must be split into steps that each finish in time.",
+                timeout.words(),
+                ceiling.words()
+            ),
+            Self::Asked { ceiling } => format!(
+                "note: the timeout_s of {} ended it. A command that needs longer takes a larger timeout_s, up to {}; a job that needs more than that must be split into steps that each finish in time.",
+                timeout.words(),
+                ceiling.words()
+            ),
+            Self::Ceiling => format!(
+                "note: {} is the longest a command may run. Split the job into steps that each finish in time.",
+                timeout.words()
+            ),
+        }
+    }
+}
+
 /// What a command did: everything the result text is made of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellReport {
@@ -105,6 +173,8 @@ pub struct ShellReport {
     pub timeout: Millis,
     /// The timeout the call asked for when it was more than the host allows.
     pub clamped_from: Option<Millis>,
+    /// Where the timeout that applied came from.
+    pub limit: Limit,
     /// The sandbox whose hint the result ends with: set when the command ran confined, exited with a non-zero code,
     /// and its output holds a phrase that may be the sandbox's refusal (`Sandbox::may_be_denial`). Never set for a
     /// command that ran unconfined.
@@ -129,6 +199,7 @@ impl ShellReport {
         self.push_output(&mut out);
         self.push_held_open(&mut out);
         self.push_denial_hint(&mut out);
+        self.push_timeout_advice(&mut out);
         out
     }
 
@@ -169,6 +240,19 @@ impl ShellReport {
                 out.push_str(OUTPUT_HELD_OPEN);
             }
         }
+    }
+
+    /// For a command the timeout ended, the line that says which limit it was and what to do about it, on a line of its
+    /// own after everything the command's output is made of.
+    fn push_timeout_advice(&self, out: &mut String) {
+        let Ended::TimedOut = self.ended else {
+            return;
+        };
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str(&self.limit.advice(self.timeout));
+        out.push('\n');
     }
 
     /// The sandbox's hint, on a line of its own after everything the command's output is made of.
@@ -430,7 +514,7 @@ impl ShellTool {
 
     fn made(whose: Whose) -> Result<Self, ToolError> {
         Ok(Self {
-            spec: ToolSpec::new(ToolName::new("shell")?.as_str(), DESCRIPTION, SCHEMA)?,
+            spec: ToolSpec::new(ToolName::new("shell")?.as_str(), &description(), SCHEMA)?,
             whose,
         })
     }
@@ -458,14 +542,11 @@ impl ShellTool {
             return Err(plan.foreign());
         };
         let config = cx.shell();
-        let (timeout, clamped_from) = match args
-            .timeout_s
-            .map(|seconds| Millis::new(seconds.saturating_mul(1000)))
-        {
-            None => (config.default_timeout.min(config.max_timeout), None),
-            Some(asked) if asked > config.max_timeout => (config.max_timeout, Some(asked)),
-            Some(asked) => (asked, None),
-        };
+        let (timeout, clamped_from, limit) = Limit::settle(
+            args.timeout_s
+                .map(|seconds| Millis::new(seconds.saturating_mul(1000))),
+            config,
+        );
         let confine = self.confinement(cx)?;
         let cwd = recheck_directory(cx, cwd, cancel).await?;
         let request = ExecRequest {
@@ -483,6 +564,7 @@ impl ShellTool {
             output_end: done.output_end,
             timeout,
             clamped_from,
+            limit,
             denial_hint,
         })
     }
@@ -1241,6 +1323,7 @@ mod tests {
             output_end,
             timeout: Millis::new(1000),
             clamped_from: None,
+            limit: Limit::Ceiling,
             denial_hint: None,
         }
     }

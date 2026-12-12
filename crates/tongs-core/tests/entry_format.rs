@@ -486,6 +486,19 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
             ),
             r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"note","note":"empty","text":"Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text."}"#,
         ),
+        (
+            // 2026-12-13: the time limit's note. A build older than this kind reads the line as damaged (`NoteKind` is closed,
+            // as the `weather` case below shows), and no journal without a limit holds one.
+            entry(
+                10,
+                Some(7),
+                EntryBody::Note(NoteEntry::of(
+                    NoteKind::Deadline,
+                    "Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then.",
+                )),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000a","parent":"00000000000000000000000000000007","at":1765000000000,"kind":"note","note":"deadline","text":"Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then."}"#,
+        ),
     ]
 }
 

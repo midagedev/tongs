@@ -21,6 +21,8 @@ mod command;
 mod compaction;
 #[path = "run_api/cuts.rs"]
 mod cuts;
+#[path = "run_api/deadline.rs"]
+mod deadline;
 #[path = "run_api/drop.rs"]
 mod dropped;
 #[path = "run_api/effort.rs"]

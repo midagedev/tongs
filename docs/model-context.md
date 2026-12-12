@@ -34,7 +34,11 @@ there is.
   you assumed. The `attended` note at the start of a chat run when the last one was `unattended`: a person is back. The
   `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
   `limit` note at the last turn. The `length` note after an answer the server's length limit cut: go on from where it
-  stopped, in smaller steps (at most two in a row). The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
+  stopped, in smaller steps (at most two in a row). The `deadline` note, only for a `tongs run PROMPT --timeout S` (or the
+  file's `timeout`): the run's first note says the limit ("this run has 10 minutes") and that the model will be told once
+  when time is short; once, when a quarter of the time or less is left and a request follows, a second says how much is
+  left and to finish with what works now. Never more than those two, and none without a limit; both are appended, so the
+  prefix holds. A session resumed with `-c` is told its new run's limit again. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
   with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
   event is `received`. The `check` note, after an answer that ended a turn in which the session changed a page: what
   tongs saw when it opened the page in a headless browser; with findings, the model is asked to fix them or say why

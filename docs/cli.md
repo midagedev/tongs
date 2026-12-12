@@ -78,7 +78,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--system SETTING` | with `-p` or a PROMPT: `default`, `none` or the path of a text file for the system text; not with `--script` |
 | `--mode MODE` | with a PROMPT: `ask` (the default), `edits`, `plan` or `all`; a call that would ask is refused by name |
 | `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 100 |
-| `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81); a server still loading its model after this many seconds ends the run before it starts (exit 81); default none |
+| `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81), and tell the model the limit in the run's first note and once more when a quarter of the time is left (`deadline` notes); a server still loading its model after this many seconds ends the run before it starts (exit 81); default none |
 | `--idle-timeout SECONDS` | with a PROMPT: how long a stream that began may say nothing between two pieces before the request is stopped and sent again under the retry rule (a `waiting` row; five retries, then exit 75); default 300; the wait before the first piece is not under it |
 | `--json` | with a PROMPT: every event as a JSON line on stdout and a last `result`; not with `--quiet` |
 | `--json-deltas WORD` | with `--json`, `on` (the default) or `off`: `on` writes a line for every streamed piece of text or reasoning; `off` writes one line a finished block, holding all of it |
