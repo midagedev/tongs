@@ -28,7 +28,7 @@ size
 
 
 
-▐▐working (0s) ─────────────────────────────────────────────────────────────────────────────────────
+▗▗ working (0s) ────────────────────────────────────────────────────────────────────────────────────
 ›
   esc stop  ^T tree
 --
@@ -42,7 +42,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [0..2) error+bold [2..6) bold [7..15) code [15..41) error+bold
  3: [0..8) error+bold [9..20) error+bold [21..29) error+bold [30..32) error+bold [33..34) error+bold [35..38) error+bold [39..45) error+bold [46..55) error+bold [56..58) error+bold [59..63) error+bold [64..68) error+bold [69..75) error+bold [76..81) error+bold [82..84) error+bold [85..91) error+bold [92..99) error+bold
  4: [0..6) error+bold [7..15) error+bold [16..18) error+bold [19..26) error+bold [27..28) ash
-27: [0..2) accent [10..14) ash [15..17) Rgb(232, 98, 44) [17..19) Rgb(194, 65, 42) [19..21) Rgb(160, 64, 42) [21..100) faint
+27: [0..2) accent [11..15) ash [16..18) Rgb(232, 98, 44) [18..20) Rgb(194, 65, 42) [20..22) Rgb(160, 64, 42) [22..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash
 
@@ -54,6 +54,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [0..2) error+bold [2..6) bold [7..15) code [15..41) error+bold
  3: [0..8) error+bold [9..20) error+bold [21..29) error+bold [30..32) error+bold [33..34) error+bold [35..38) error+bold [39..45) error+bold [46..55) error+bold [56..58) error+bold [59..63) error+bold [64..68) error+bold [69..75) error+bold [76..81) error+bold [82..84) error+bold [85..91) error+bold [92..99) error+bold
  4: [0..6) error+bold [7..15) error+bold [16..18) error+bold [19..26) error+bold [27..28) ash
-27: [0..2) accent [10..14) ash [15..17) Rgb(186, 82, 26) [17..19) Rgb(194, 94, 53) [19..21) Rgb(196, 122, 94) [21..100) faint
+27: [0..2) accent [11..15) ash [16..18) Rgb(186, 82, 26) [18..20) Rgb(194, 94, 53) [20..22) Rgb(196, 122, 94) [22..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash

@@ -22,7 +22,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-▐▐waiting: approval (2s) ───────────────────────────────────────────────────────
+▐▐ waiting: approval (2s) ──────────────────────────────────────────────────────
 ›
   ←→ choose  ⏎ confirm
 --

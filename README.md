@@ -163,18 +163,18 @@ says; tongs does not start or stop one.
   `TERM`; a `TERM` that is unset, empty or `dumb` is refused by name, with `tongs run -p` as the way there.
   Shift-Enter adds a line where the terminal speaks the kitty keyboard protocol (the chat asks it once at the start);
   Alt-Enter and Ctrl-J work everywhere.
-- **One sign for whose turn it is.** On a terminal 40 columns wide or more, the first two cells of the status line are
-  Gleed's eyes while a turn runs. They flicker, in the ember's colour, while the model works; they are narrowed and
-  still when the chat waits for you (an approval, a question); they are open and still while another row carries the
-  ember (a running tool, the thinking, the answer streaming); they are shut and still while a stop is on its way, and
-  for four ticks when a turn ends well, then the line says how long the turn took (`done in 9s`; a turn under a
-  second says it only when it measured a rate, see "Speed"). Below 40 columns the eyes are not drawn and the words
-  start at the line's first cell. The opening shows what
-  the server still holds of a reopened session in the pose of Gleed: eyes shut when the engine keeps at least as much
-  of it as it may read again (the session list and the resume card say `warm`; the card shows both numbers), eyes
-  narrowed when it may read again more than it keeps, no ember colour when it cannot be known (a new session has Gleed
-  idle, eyes open). `TONGS_REDUCED_MOTION=1` keeps every sign and drops the movement (the eyes hold one frame, and a
-  turn that ended well has its words at once); a counter on screen turns on the second.
+- **One sign for whose turn it is.** On a terminal 41 columns wide or more, the first three cells of the status line are
+  Gleed's eyes and a space while a turn runs. The eyes wink, in the ember's colour, while the model works: the open
+  eyes, the left one shut and open again, then the right one. They are narrowed and still when the chat waits for you
+  (an approval, a question); open and still while another row carries the ember (a running tool, the thinking, the
+  answer streaming); shut and still while a stop is on its way, and for four ticks when a turn ends well, then the line
+  says how long the turn took (`done in 9s`; a turn under a second says it only when it measured a rate, see
+  "Speed"). Up to 40 columns the eyes are not drawn and the words start at the line's first cell. The opening shows what
+  the server still holds of a reopened session in the pose of Gleed: eyes shut when the engine keeps at least as much of it as it may read again (the session list and the
+  resume card say `warm`; the card shows both numbers), eyes narrowed when it may read again more than it keeps, no
+  ember colour when it cannot be known (a new session has Gleed idle, eyes open). `TONGS_REDUCED_MOTION=1` keeps every
+  sign and drops the movement (the winking eyes hold one frame, the right one shut, and a turn that ended well has its
+  words at once); a counter on screen turns on the second.
 - **Keys typed too early do nothing.** An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed,
   judged by when each key was typed, so type-ahead never answers a card you had not seen. Keys typed while a
   session opens or a move is drawn wait and are played on it when it is there; an Enter that would run a command is

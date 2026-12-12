@@ -22,7 +22,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-▐▐waiting: approval (0s) ───────────────────────────────────────────────────────
+▐▐ waiting: approval (0s) ──────────────────────────────────────────────────────
 ›
   ←→ choose  ⏎ confirm
 --
@@ -39,7 +39,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  5: [0..3) accent [3..13) ok
  6: [0..3) accent [3..10) ok
  7: [0..3) accent [3..4) hot+bold [5..15) bold+underline [18..19) hot+bold [20..26) ash
-21: [0..2) ash [20..24) ash [25..27) Rgb(255, 196, 107) [27..29) accent [29..31) Rgb(232, 98, 44) [31..33) Rgb(194, 65, 42) [33..35) Rgb(160, 64, 42) [35..80) faint
+21: [0..2) ash [21..25) ash [26..28) Rgb(255, 196, 107) [28..30) accent [30..32) Rgb(232, 98, 44) [32..34) Rgb(194, 65, 42) [34..36) Rgb(160, 64, 42) [36..80) faint
 22: [0..2) faint
 23: [5..11) ash [15..22) ash
 
@@ -54,6 +54,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  5: [0..3) accent [3..13) ok
  6: [0..3) accent [3..10) ok
  7: [0..3) accent [3..4) hot+bold [5..15) bold+underline [18..19) hot+bold [20..26) ash
-21: [0..2) ash [20..24) ash [25..27) Rgb(156, 58, 0) [27..29) accent [29..31) Rgb(186, 82, 26) [31..33) Rgb(194, 94, 53) [33..35) Rgb(196, 122, 94) [35..80) faint
+21: [0..2) ash [21..25) ash [26..28) Rgb(156, 58, 0) [28..30) accent [30..32) Rgb(186, 82, 26) [32..34) Rgb(194, 94, 53) [34..36) Rgb(196, 122, 94) [36..80) faint
 22: [0..2) faint
 23: [5..11) ash [15..22) ash

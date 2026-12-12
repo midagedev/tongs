@@ -379,10 +379,12 @@ fn cells_of(line: &Line) -> Vec<(char, Style)> {
 }
 
 #[test]
-fn while_the_machine_works_the_eyes_flicker_four_frames_a_step_apart_in_one_cell() {
-    // The frames are written here before the run: the open eye and the slit of the opening, one eye narrowing
-    // and opening after the other.
-    let cycle = ["▗▗", "▐▗", "▐▐", "▗▐"];
+fn while_the_machine_works_the_eyes_wink_four_frames_a_step_apart_in_one_cell() {
+    // 2026-12-12: re-pinned. The frames were `▗▗ ▐▗ ▐▐ ▗▐`, a bar that grew to the full height of the row and shrank,
+    // read as a level meter, and its third frame was the waiting eyes. They are the idle eyes winking: the open eye
+    // `▗` and the shut eye `╺` of the opening, the left one shut and open again, then the right one. A step still
+    // changes one cell, the step back to the first frame included. FAIL-first: red against the old frames.
+    let cycle = ["▗▗", "╺▗", "▗▗", "▗╺"];
     let frame = |tick: u64| Eyes::Working.text(Mono(tick * TICK_MS), Motion::Full);
     for tick in 0..16u64 {
         assert_eq!(
@@ -404,10 +406,18 @@ fn while_the_machine_works_the_eyes_flicker_four_frames_a_step_apart_in_one_cell
             "step {step}, `{from}` to `{to}`: exactly one cell changes, the step back to the first frame included"
         );
     }
+    // The cost of the wink: the loop's first and third frames are the open eyes the idle state draws too, so a
+    // frozen frame in two cannot be told from idle; the other two are no still state's.
+    let idle = pose_eyes(Pose::Idle);
+    assert_eq!(
+        cycle.iter().filter(|frame| **frame == idle).count(),
+        2,
+        "two of the four frames are the idle eyes: {cycle:?}"
+    );
     assert_eq!(
         cycle.iter().collect::<BTreeSet<_>>().len(),
-        cycle.len(),
-        "and no two frames are alike: {cycle:?}"
+        3,
+        "and the other two frames are each their own: {cycle:?}"
     );
     // The frame is a function of the clock alone, read from the same tick as the ember.
     for now in [0, 319, 320, 640, 960, 1_279, 1_280, 60_000] {
@@ -453,13 +463,13 @@ fn every_still_state_is_the_eyes_of_the_pose_the_opening_gives_that_meaning() {
 }
 
 #[test]
-fn the_flicker_is_drawn_with_the_open_eye_and_the_slit_and_nothing_else() {
+fn the_wink_is_drawn_with_the_open_eye_and_the_shut_eye_and_nothing_else() {
     let idle = pose_eyes(Pose::Idle);
-    let waiting = pose_eyes(Pose::Waiting);
+    let done = pose_eyes(Pose::Done);
     let mut open = idle.chars();
-    let mut slit = waiting.chars();
-    let (open, slit) = (open.next().unwrap_or(' '), slit.next().unwrap_or(' '));
-    assert_ne!(open, slit, "an open eye and a slit are different cells");
+    let mut shut = done.chars();
+    let (open, shut) = (open.next().unwrap_or(' '), shut.next().unwrap_or(' '));
+    assert_ne!(open, shut, "an open eye and a shut eye are different cells");
     for tick in 0..16u64 {
         let frame = Eyes::Working.text(Mono(tick * TICK_MS), Motion::Full);
         assert_eq!(
@@ -469,9 +479,84 @@ fn the_flicker_is_drawn_with_the_open_eye_and_the_slit_and_nothing_else() {
         );
         for cell in frame.chars() {
             assert!(
-                cell == open || cell == slit,
-                "tick {tick}: `{cell}` is the eye the opening draws open or the one it draws narrowed, nothing else"
+                cell == open || cell == shut,
+                "tick {tick}: `{cell}` is the eye the opening draws open or the one it draws shut, nothing else"
             );
+        }
+        assert!(
+            frame.chars().any(|cell| cell == open),
+            "tick {tick}: a wink shuts one eye, never both: {frame:?}"
+        );
+    }
+}
+
+#[test]
+fn no_frame_of_the_working_loop_is_the_waiting_eyes_or_the_shut_ones() {
+    // With no colour the cells are all that tells a working turn from a waiting one: a frame of the loop that was the
+    // waiting eyes put `▐▐waiting: first token` and `▐▐waiting: approval` behind the same cells. The shut eyes are the
+    // failed and done states'. The idle eyes are not named here: two frames of the wink are them, by design.
+    let waiting = Eyes::Waiting.text(Mono(0), Motion::Full);
+    let shut = Eyes::Failed.text(Mono(0), Motion::Full);
+    assert_eq!(waiting, pose_eyes(Pose::Waiting), "the cells compared");
+    assert_ne!(waiting, shut, "the two are different cells");
+    for motion in [Motion::Full, Motion::Reduced] {
+        for tick in (0..64u64).chain([u64::MAX / TICK_MS]) {
+            let frame = Eyes::Working.text(Mono(tick * TICK_MS), motion);
+            assert_ne!(
+                frame, waiting,
+                "{motion:?} tick {tick}: a working frame is never the waiting eyes"
+            );
+            assert_ne!(
+                frame, shut,
+                "{motion:?} tick {tick}: a working frame is never both eyes shut"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_lead_is_the_eyes_and_one_space_three_cells() {
+    // Before words the eyes stand a cell apart from them: their glyphs fill the right half of their cell, so a letter
+    // right after would touch. FAIL-first: red against a lead of the eyes alone.
+    for eyes in every() {
+        for motion in [Motion::Full, Motion::Reduced] {
+            for tick in [0u64, 3, 4, 9, 12] {
+                let now = Mono(tick * TICK_MS);
+                let lead = eyes.lead(now, motion, palette());
+                let text = eyes.text(now, motion);
+                assert_eq!(
+                    lead.plain(),
+                    format!("{text} "),
+                    "{eyes:?} {motion:?} tick {tick}: the eyes' two cells and a space"
+                );
+                assert_eq!(
+                    (lead.width(), display_width(&lead.plain())),
+                    (3, 3),
+                    "{eyes:?} {motion:?} tick {tick}: three columns"
+                );
+                let cells = cells_of(&lead);
+                assert_eq!(
+                    cells
+                        .iter()
+                        .map(|(glyph, _)| *glyph)
+                        .take(2)
+                        .collect::<String>(),
+                    text,
+                    "{eyes:?}: the first two cells are the eyes"
+                );
+                assert!(
+                    cells
+                        .iter()
+                        .take(2)
+                        .all(|(_, style)| *style == eyes.style(palette())),
+                    "{eyes:?}: in the eyes' style"
+                );
+                assert_eq!(
+                    cells.get(2),
+                    Some(&(' ', palette().style(Role::Text))),
+                    "{eyes:?}: and the space in the text's"
+                );
+            }
         }
     }
 }
@@ -480,7 +565,7 @@ fn the_flicker_is_drawn_with_the_open_eye_and_the_slit_and_nothing_else() {
 fn with_reduced_motion_the_eyes_hold_the_last_frame_which_no_still_state_draws() {
     let last = Eyes::Working.text(Mono(12 * TICK_MS), Motion::Full);
     assert_eq!(
-        last, "▗▐",
+        last, "▗╺",
         "the loop's last frame is the animation's end state"
     );
     for tick in [0, 1, 4, 5, 9, 12, 100, u64::MAX / TICK_MS] {

@@ -16,11 +16,17 @@ use crate::status::{Motion, tick_of};
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
 use crate::text::Line;
 
-/// The narrowest terminal that draws Gleed, in the opening and in the status rule alike: under it no screen draws it,
-/// and the words take its cells (the opening's one-row header, the status rule's words from its first cell).
-// PIN(2026-12-12): design value: one width for the character wherever it stands. It was the opening's alone
-// (`cards::SPLASH_COLS`, since 2026-12-11).
+/// The narrowest terminal that draws Gleed in the opening: under it the opening is the one-row header, which draws no
+/// character (`cards::SPLASH_COLS`).
+// PIN(2026-12-12): design value, the opening's width since 2026-12-11.
 pub(crate) const GLEED_COLS: u16 = 40;
+
+/// The narrowest terminal whose status rule draws Gleed's eyes: under it the words start at the rule's first cell.
+// PIN(2026-12-12): one more than [`GLEED_COLS`], so that the eyes never cost the breadcrumb. At 40 columns the
+// three-cell lead (the eyes and their space) leaves the path 7 cells where it needs 8, and with a mode in force and a
+// tree on screen the rule would drop the path; at 41 it keeps 8. Derived from the rule's widths in
+// `view::draw_status`, held by `view::tests::a_narrow_row_drops_its_parts_in_order_by_its_width_alone`.
+pub(crate) const EYES_COLS: u16 = 41;
 
 /// Rows of the character's box.
 pub(crate) const ROWS: usize = 4;
@@ -66,8 +72,9 @@ impl Pose {
 }
 
 /// What Gleed's eyes show at the left end of the status rule: while a turn runs, and for the ticks after one ends well.
-/// Two cells, one row. Every state but one is still, and each still one is the eyes of the pose the opening gives that
-/// meaning (a test reads them off the poses): open, narrowed to slits, shut.
+/// Two cells, one row, and one space after them when words follow ([`Eyes::lead`]). Every state but one is still, and
+/// each still one is the eyes of the pose the opening gives that meaning (a test reads them off the poses): open,
+/// narrowed to slits, shut.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Eyes {
     /// The machine works and the rule's indicator is the one that moves: the eyes flicker, in the ember.
@@ -88,10 +95,15 @@ pub(crate) enum Eyes {
 // (the character's design sheet of 2026-12-11): the character never moves faster than that, the spinner's 80 ms aside.
 const FRAME_TICKS: u64 = 4;
 
-/// The flicker while the machine works: four frames, each the two cells of the eyes. One eye narrows to a slit, then
-/// the other; the first opens, then the second. A step changes one cell, the step from the last frame back to the first
-/// included.
-const FLICKER: [&str; 4] = ["▗▗", "▐▗", "▐▐", "▗▐"];
+/// The flicker while the machine works: four frames, each the two cells of the eyes. The idle pose's open eyes wink, the
+/// left one shut and open again, then the right one: both eyes keep their size, so it reads as a wink and not as a bar
+/// that grows. A step changes one cell, the step from the last frame back to the first included. Two of the four frames
+/// are the open eyes the idle state also draws; none is the waiting eyes (`▐▐`), so with no colour a working turn's
+/// words and a waiting turn's are never behind the same cells.
+// PIN(2026-12-12): the frames, the opening's open eye `▗` and shut eye `╺` as the idle and done poses draw them. A wink
+// of the same-sized eyes replaced a flicker that grew a bar to the full height of the row: that read as a level meter,
+// and its third frame was the waiting eyes.
+const FLICKER: [&str; 4] = ["▗▗", "╺▗", "▗▗", "▗╺"];
 
 /// The eyes narrowed to slits: the opening's `waiting`.
 const SLITS: &str = "▐▐";
@@ -133,9 +145,18 @@ impl Eyes {
         }
     }
 
-    /// The eyes as a row's first cells.
+    /// The eyes as a row's first cells: two, with nothing after them.
     pub(crate) fn line(self, now: Mono, motion: Motion, palette: Palette) -> Line {
         Line::styled(self.text(now, motion), self.style(palette))
+    }
+
+    /// The eyes and the space between them and the words that follow: three cells. A block of the eyes' glyphs stands in
+    /// the right half of its cell, so the next letter would touch it. A state whose rule has no words after the eyes
+    /// ([`Eyes::Done`], in the ticks before the turn's time is said) takes [`Eyes::line`]: the rule's own space follows.
+    pub(crate) fn lead(self, now: Mono, motion: Motion, palette: Palette) -> Line {
+        let mut line = self.line(now, motion, palette);
+        line.push_text(" ", palette.style(Role::Text));
+        line
     }
 }
 

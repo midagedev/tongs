@@ -22,7 +22,7 @@ then Enter runs it
 
 
 
-▐▗working (0s) ─────────────────────────────────────────────────────────────────
+╺▗ working (0s) ────────────────────────────────────────────────────────────────
 › /model zai
   ⏎ queue  esc stop                 qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
@@ -38,7 +38,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bold
  8: [0..8) error+bold [9..15) error+bold [16..21) error+bold [22..24) error+bold [25..29) error+bold [30..37) error+bold [38..39) ash
-21: [0..2) accent [10..14) ash [15..17) accent [17..19) Rgb(232, 98, 44) [19..21) Rgb(194, 65, 42) [21..23) Rgb(160, 64, 42) [23..80) faint
+21: [0..2) accent [11..15) ash [16..18) accent [18..20) Rgb(232, 98, 44) [20..22) Rgb(194, 65, 42) [22..24) Rgb(160, 64, 42) [24..80) faint
 22: [0..2) faint
 23: [4..9) ash [15..19) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
 
@@ -52,6 +52,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bold
  8: [0..8) error+bold [9..15) error+bold [16..21) error+bold [22..24) error+bold [25..29) error+bold [30..37) error+bold [38..39) ash
-21: [0..2) accent [10..14) ash [15..17) accent [17..19) Rgb(186, 82, 26) [19..21) Rgb(194, 94, 53) [21..23) Rgb(196, 122, 94) [23..80) faint
+21: [0..2) accent [11..15) ash [16..18) accent [18..20) Rgb(186, 82, 26) [20..22) Rgb(194, 94, 53) [22..24) Rgb(196, 122, 94) [24..80) faint
 22: [0..2) faint
 23: [4..9) ash [15..19) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash

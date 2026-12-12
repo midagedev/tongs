@@ -13,7 +13,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 › fix the lexer
 
-╺╺ ─────────────────────────────────────
+────────────────────────────────────────
 › fix the lexer
   search fix  1/2  esc back      44k ctx
 --
@@ -28,7 +28,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [0..2) accent+bold
  5: [0..2) accent+bold
  7: [0..2) accent+bold
- 9: [0..2) ash [3..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [2..8) ash [12..17) ash [23..27) ash [36..40) ash
 
@@ -41,6 +41,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [0..2) accent+bold
  5: [0..2) accent+bold
  7: [0..2) accent+bold
- 9: [0..2) ash [3..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [2..8) ash [12..17) ash [23..27) ash [36..40) ash

@@ -22,7 +22,7 @@ use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_w
 use crate::buffer::Buffer;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView};
 use crate::event::Mono;
-use crate::gleed::{Eyes, GLEED_COLS};
+use crate::gleed::{EYES_COLS, Eyes};
 use crate::mention::forms as mention_forms;
 use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
@@ -165,7 +165,7 @@ fn queued(state: &State) -> &[Queued] {
 /// widths too ([`crate::permission::mode_line`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Room {
-    /// From [`GLEED_COLS`] columns: Gleed's eyes at the left end, and room for the breadcrumb.
+    /// From [`EYES_COLS`] columns: Gleed's eyes and a space at the left end, and room for the breadcrumb.
     Whole,
     /// From [`CRUMB_COLS`] columns: no eyes, the words start at the rule's first cell, and room for the breadcrumb.
     Words,
@@ -181,7 +181,7 @@ pub(crate) const CRUMB_COLS: u16 = 30;
 impl Room {
     /// What a rule of `width` columns keeps by its width alone.
     pub(crate) const fn at(width: u16) -> Room {
-        if width >= GLEED_COLS {
+        if width >= EYES_COLS {
             Room::Whole
         } else if width >= CRUMB_COLS {
             Room::Words
@@ -196,11 +196,20 @@ impl Room {
     }
 }
 
-/// The cells that stand at the rule's left end before any words: Gleed's eyes, on a terminal that draws them; nothing
-/// on one too narrow for them, where the words start at the rule's first cell.
+/// The cells that stand at the rule's left end with nothing after them but the rule: Gleed's eyes, two cells, on a
+/// terminal that draws them; nothing on one too narrow for them. The rule's own space follows.
 fn eyes_line(state: &State, eyes: Eyes) -> Line {
     match Room::at(state.cols) {
         Room::Whole => eyes.line(state.now, state.motion, state.palette),
+        Room::Words | Room::State => Line::new(),
+    }
+}
+
+/// The cells that stand at the rule's left end before words: Gleed's eyes and a space, three cells, on a terminal that
+/// draws them; nothing on one too narrow for them, where the words start at the rule's first cell.
+fn lead_line(state: &State, eyes: Eyes) -> Line {
+    match Room::at(state.cols) {
+        Room::Whole => eyes.lead(state.now, state.motion, state.palette),
         Room::Words | Room::State => Line::new(),
     }
 }
@@ -221,7 +230,7 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
         } => return after_line(state, *after, width),
     };
     let eyes = run.eyes(&state.stream);
-    let mut lead = eyes_line(state, eyes);
+    let mut lead = lead_line(state, eyes);
     Some(match &run.activity {
         Activity::Free {
             stage: Stage::Stopping,
@@ -320,8 +329,9 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
 /// The status rule: what is happening at the left (Gleed's eyes, then the words), the permission mode at the right end,
 /// and between them the breadcrumb in what the row has left (at most half of it and 48 cells; none under 8).
 ///
-/// **A narrow row.** By width alone ([`Room`]): from [`GLEED_COLS`] columns the rule's first two cells are Gleed's
-/// eyes; below them the eyes go and the words take their cells; below [`CRUMB_COLS`] columns the breadcrumb goes too.
+/// **A narrow row.** By width alone ([`Room`]): from [`EYES_COLS`] columns the rule's first three cells are Gleed's
+/// eyes and a space; below them the eyes go and the words take their cells; below [`CRUMB_COLS`] columns the breadcrumb
+/// goes too.
 /// What is left by what fits has one priority, stated once: the mode word comes first (it is always there when the host
 /// named a mode and the row is wide enough for the word), then the left words, which are cut to fit beside it, then
 /// the breadcrumb. One exception: while a card's question is on this row (a terminal too short for the card), the

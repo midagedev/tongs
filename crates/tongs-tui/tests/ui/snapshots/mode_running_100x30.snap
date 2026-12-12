@@ -28,7 +28,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-▗▗2s ────────────────────────────────────────────────────────────────────────────────── mode edits ─
+▗▗ 2s ───────────────────────────────────────────────────────────────────────────────── mode edits ─
 ›
   esc stop  ^T tree                                                                   qwen3.8-27b q4
 --
@@ -44,7 +44,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bold
  8: [0..1) Rgb(232, 98, 44) [2..4) accent [4..5) Rgb(255, 196, 107) [5..6) Rgb(255, 235, 200) [6..7) Rgb(255, 196, 107) [7..10) accent [10..15) ash [15..18) faint [18..50) ash+italic
-27: [0..4) ash [5..7) Rgb(232, 98, 44) [7..9) Rgb(194, 65, 42) [9..11) Rgb(160, 64, 42) [11..87) faint [88..93) ash [93..98) accent+bold [98..100) faint
+27: [0..2) ash [3..5) ash [6..8) Rgb(232, 98, 44) [8..10) Rgb(194, 65, 42) [10..12) Rgb(160, 64, 42) [12..87) faint [88..93) ash [93..98) accent+bold [98..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash [86..100) ash
 
@@ -58,6 +58,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bold
  8: [0..1) Rgb(186, 82, 26) [2..4) accent [4..5) Rgb(156, 58, 0) [5..6) hot [6..7) Rgb(156, 58, 0) [7..10) accent [10..15) ash [15..18) faint [18..50) ash+italic
-27: [0..4) ash [5..7) Rgb(186, 82, 26) [7..9) Rgb(194, 94, 53) [9..11) Rgb(196, 122, 94) [11..87) faint [88..93) ash [93..98) accent+bold [98..100) faint
+27: [0..2) ash [3..5) ash [6..8) Rgb(186, 82, 26) [8..10) Rgb(194, 94, 53) [10..12) Rgb(196, 122, 94) [12..87) faint [88..93) ash [93..98) accent+bold [98..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash [86..100) ash

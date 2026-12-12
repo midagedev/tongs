@@ -4,8 +4,8 @@
 //! name any instant. The spinner is the *ember*: a point that warms, glows and cools like metal held in tongs, its
 //! colour climbing the heat scale and falling back; with reduced motion it is a steady ember and the elapsed counter
 //! alone says time is passing. It is drawn on the rows of the tools that run, on the thinking row and at the output's
-//! cursor. At the rule's own left end stands Gleed, two cells wide ([`crate::gleed::Eyes`]): it flickers while the
-//! machine works and the rule is the row that moves, and is still otherwise.
+//! cursor. At the rule's own left end stand Gleed's eyes, two cells wide ([`crate::gleed::Eyes`]): they wink while the
+//! machine works and the rule is the row that moves, and are still otherwise.
 
 use crate::event::{Mono, RetryWhy, WaitKind};
 use crate::meter::format_tokens;
@@ -221,8 +221,8 @@ const fn wait_short(awaited: Awaited<'_>) -> &'static str {
 }
 
 /// The whole status line of a wait: `<lead>waiting: <what> (<elapsed>)`. `lead` is what stands at the rule's left end
-/// before the words: Gleed's eyes, two cells ([`crate::gleed::Eyes`]), or nothing on a terminal too narrow for them,
-/// where the words start at the rule's first cell. The elapsed counter is never the part that is cut: a row too
+/// before the words: Gleed's eyes and a space, three cells ([`crate::gleed::Eyes::lead`]), or nothing on a terminal too
+/// narrow for them, where the words start at the rule's first cell. The elapsed counter is never the part that is cut: a row too
 /// narrow for the whole says `waiting: <word> (<elapsed>)`, then `<word> (<elapsed>)`.
 pub(crate) fn wait_line(
     lead: &Line,
@@ -423,9 +423,10 @@ mod tests {
     use crate::gleed::Eyes;
     use crate::style::{Depth, Theme};
 
-    /// The rule's lead on a terminal that draws Gleed: the eyes of `eyes` at the clock's first instant, in full motion.
+    /// The rule's lead on a terminal that draws Gleed: the eyes of `eyes` at the clock's first instant, in full motion,
+    /// and the space after them.
     fn lead(eyes: Eyes) -> Line {
-        eyes.line(Mono(0), Motion::Full, palette())
+        eyes.lead(Mono(0), Motion::Full, palette())
     }
 
     /// The rule's lead on a terminal too narrow for Gleed: nothing, and the words start at the first cell.
@@ -472,9 +473,9 @@ mod tests {
         let engine = WaitKind::Engine {
             reread: Tokens(14_000),
         };
-        // 2026-12-12: re-pinned. The rule's lead was the ember's glyph and a space; it is Gleed's eyes, two
-        // cells, so every word after it stands where it did. FAIL-first: red against a tree whose eyes are the old lead
-        // in every state (`● waiting: engine re-reading 14k tokens (6s)`, `● waiting: approval (shell cargo test) (0s)`).
+        // 2026-12-12: re-pinned. The rule's lead was the ember's glyph and a space, two cells; it is Gleed's eyes and a
+        // space, three, so every word after it stands one cell further right. FAIL-first: red against a lead of the
+        // eyes alone (`▗▗waiting: engine re-reading 14k tokens (6s)`) and against the old one (`● waiting: …`).
         let wait = wait_line(
             &lead(Eyes::Working),
             Awaited::Core(&engine),
@@ -484,7 +485,7 @@ mod tests {
         );
         assert_eq!(
             wait.plain(),
-            "▗▗waiting: engine re-reading 14k tokens (6s)",
+            "▗▗ waiting: engine re-reading 14k tokens (6s)",
             "waiting: <what> (<elapsed>)"
         );
         let wait = wait_line(
@@ -496,7 +497,7 @@ mod tests {
         );
         assert_eq!(
             wait.plain(),
-            "▐▐waiting: approval (shell cargo test) (0s)",
+            "▐▐ waiting: approval (shell cargo test) (0s)",
             "an approval names what is approved"
         );
         let text: String = refusal_pieces("context_full", "compact, or branch earlier", palette())
@@ -528,21 +529,21 @@ mod tests {
             )
             .plain()
         };
-        // 2026-12-12: re-pinned. The rule's lead was the ember's glyph and a space; it is Gleed's eyes, two cells, so
-        // every word after it stands where it did. FAIL-first: red against the old lead (`∙ waiting: rate limited ·
-        // retry 2 of 5 in 4s (2s)`).
+        // 2026-12-12: re-pinned. The rule's lead was the ember's glyph and a space, two cells; it is Gleed's eyes and a
+        // space, three, so every word after it stands one cell further right. FAIL-first: red against the old lead
+        // (`∙ waiting: rate limited · retry 2 of 5 in 4s (2s)`).
         assert_eq!(
             retry(RetryWhy::RateLimited, 2, 4_000),
-            "▗▗waiting: rate limited · retry 2 of 5 in 4s (2s)",
+            "▗▗ waiting: rate limited · retry 2 of 5 in 4s (2s)",
             "waiting: <why> · retry <n> of <of> in <wait> (<elapsed>)"
         );
         assert_eq!(
             retry(RetryWhy::Unavailable, 1, 1_000),
-            "▗▗waiting: server unavailable · retry 1 of 5 in 1s (2s)"
+            "▗▗ waiting: server unavailable · retry 1 of 5 in 1s (2s)"
         );
         assert_eq!(
             retry(RetryWhy::NoAnswer, 5, 16_000),
-            "▗▗waiting: no answer · retry 5 of 5 in 16s (2s)"
+            "▗▗ waiting: no answer · retry 5 of 5 in 16s (2s)"
         );
         let narrow = |width| {
             let kind = WaitKind::Retry {
@@ -562,7 +563,7 @@ mod tests {
         };
         assert_eq!(
             narrow(26),
-            "▗▗waiting: retry (2s)",
+            "▗▗ waiting: retry (2s)",
             "a row too narrow for the whole says the word"
         );
     }
@@ -645,10 +646,10 @@ mod tests {
 
     #[test]
     fn a_narrow_wait_keeps_its_elapsed_counter() {
-        // 2026-12-12: re-pinned. The lead is Gleed's eyes, two cells, where it was the ember's glyph and a
-        // space, also two: every form fits from the width it did (`∙ …` became `▗▗…`). A terminal too narrow for the
-        // eyes has no lead, and every form fits two columns sooner. Derived before the run: the whole wait is 38 cells
-        // of words and 4 of time, the kind in one word 16 and 4, the word alone 7 and 4.
+        // 2026-12-12: re-pinned. The lead is Gleed's eyes and a space, three cells, where it was the ember's glyph and
+        // a space, two: every form fits one column later (`∙ …` became `▗▗ …`). A terminal too narrow for the eyes has
+        // no lead, and every form fits three columns sooner than with it. Derived before the run: the whole wait is 38
+        // cells of words and 4 of time, the kind in one word 16 and 4, the word alone 7 and 4.
         let engine = WaitKind::Engine {
             reread: Tokens(14_000),
         };
@@ -664,12 +665,12 @@ mod tests {
         };
         let without =
             |width| wait_line(&no_lead(), Awaited::Core(&engine), 6_400, width, palette()).plain();
-        // The eyes are two cells; without them each form is the same text from its third cell.
-        let whole = "▗▗waiting: engine re-reading 14k tokens (6s)";
-        let short = "▗▗waiting: engine (6s)";
-        let least = "▗▗engine (6s)";
-        let bare = |with_eyes: &str| with_eyes.chars().skip(2).collect::<String>();
-        assert_eq!(with(44), whole, "with the eyes: whole when it fits");
+        // The eyes and their space are three cells; without them each form is the same text from its fourth cell.
+        let whole = "▗▗ waiting: engine re-reading 14k tokens (6s)";
+        let short = "▗▗ waiting: engine (6s)";
+        let least = "▗▗ engine (6s)";
+        let bare = |with_eyes: &str| with_eyes.chars().skip(3).collect::<String>();
+        assert_eq!(with(45), whole, "with the eyes: whole when it fits");
         assert_eq!(with(26), short, "with the eyes: then the kind in one word");
         assert_eq!(
             with(14),
@@ -679,7 +680,7 @@ mod tests {
         assert_eq!(
             without(42),
             bare(whole),
-            "without the eyes: whole two columns sooner"
+            "without the eyes: whole three columns sooner"
         );
         assert_eq!(
             without(20),
@@ -691,9 +692,9 @@ mod tests {
             bare(least),
             "without the eyes: without the word waiting"
         );
-        // Each form has its first width with the eyes (2 + 38 + 4, 2 + 16 + 4 and 2 + 7 + 4), and two columns sooner
+        // Each form has its first width with the eyes (3 + 38 + 4, 3 + 16 + 4 and 3 + 7 + 4), and three columns sooner
         // without them.
-        for (text, from) in [(whole, 44), (short, 22), (least, 13)] {
+        for (text, from) in [(whole, 45), (short, 23), (least, 14)] {
             assert_eq!(
                 with(from),
                 text,
@@ -705,14 +706,14 @@ mod tests {
                 "one column less does not hold `{text}` with the eyes"
             );
             assert_eq!(
-                without(from - 2),
+                without(from - 3),
                 bare(text),
                 "without the eyes `{}` fits from {}",
                 bare(text),
-                from - 2
+                from - 3
             );
             assert_ne!(
-                without(from - 3),
+                without(from - 4),
                 bare(text),
                 "one column less does not hold `{}` without the eyes",
                 bare(text)
@@ -761,10 +762,10 @@ mod tests {
         assert_eq!(
             machine.iter().map(|(eyes, _)| *eyes).collect::<Vec<_>>(),
             [
-                "▗▗", "▗▗", "▗▗", "▗▗", "▐▗", "▐▗", "▐▗", "▐▗", "▐▐", "▐▐", "▐▐", "▐▐", "▗▐", "▗▐",
-                "▗▐", "▗▐"
+                "▗▗", "▗▗", "▗▗", "▗▗", "╺▗", "╺▗", "╺▗", "╺▗", "▗▗", "▗▗", "▗▗", "▗▗", "▗╺", "▗╺",
+                "▗╺", "▗╺"
             ],
-            "the machine's turn: the eyes flicker, one frame every four ticks"
+            "the machine's turn: the eyes wink, one frame every four ticks"
         );
         assert!(
             machine.iter().any(|(_, glow)| *glow != machine[0].1),
@@ -777,8 +778,8 @@ mod tests {
         );
         assert_eq!(
             ticks(Eyes::Working, Pulse::Breathing, Motion::Reduced, 16)[0],
-            ("▗▐", 3),
-            "reduced motion holds the flicker's last frame, and the glow stands at one heat"
+            ("▗╺", 3),
+            "reduced motion holds the wink's last frame, and the glow stands at one heat"
         );
     }
 

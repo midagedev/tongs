@@ -482,7 +482,7 @@ impl Run {
 
     /// What Gleed's eyes show at the left end of the status rule while the turn runs
     /// ([`crate::gleed::Eyes`]): shut while the person's stop is on its way, narrowed while a card waits for their
-    /// decision, flickering while the machine works, and open and still while the turn works and another row carries
+    /// decision, winking while the machine works, and open and still while the turn works and another row carries
     /// the ember ([`Run::ember`]). Every state of the turn is named here, and nothing else says it.
     pub(crate) fn eyes(&self, tail: &Stream) -> Eyes {
         match &self.activity {
@@ -2037,8 +2037,8 @@ mod tests {
     }
     #[test]
     fn the_run_says_whose_turn_it_is_and_the_wait_line_holds_its_eyes_still_on_the_persons() {
-        // Replaces `status::a_wait_line_holds_the_ember_the_run_says_is_the_persons` (2026-12-10, tongs71 item 9),
-        // which passed the pulse in as an argument, so no change to who says it could fail it. Here the run is asked:
+        // Replaces `status::a_wait_line_holds_the_ember_the_run_says_is_the_persons` (2026-12-10), which passed the
+        // pulse in as an argument, so no change to who says it could fail it. Here the run is asked:
         // its pulse is the person's exactly while a card waits, and the line built from what its eyes say stands
         // still at every tick where the machine's move. 2026-12-12: re-pinned from the held ember (`◉` at
         // heat 5) to Gleed's eyes, narrowed to slits in ash.
@@ -2052,7 +2052,7 @@ mod tests {
         let palette = Palette::new(Theme::Dark, Depth::Ansi16);
         let line = |eyes: Eyes, tick: u64| {
             wait_line(
-                &eyes.line(Mono(tick * TICK_MS), Motion::Full, palette),
+                &eyes.lead(Mono(tick * TICK_MS), Motion::Full, palette),
                 Awaited::Decision(Shown::OnCard),
                 0,
                 80,
@@ -2095,15 +2095,11 @@ mod tests {
         );
         assert_eq!(
             held[0].plain(),
-            "▐▐waiting: approval (0s)",
+            "▐▐ waiting: approval (0s)",
             "the eyes narrowed to slits, in ash"
         );
         let working = run_of(&running()).eyes(&Stream::default());
-        assert_eq!(
-            working,
-            Eyes::Working,
-            "the machine's turn: the eyes flicker"
-        );
+        assert_eq!(working, Eyes::Working, "the machine's turn: the eyes wink");
         let breathing: Vec<_> = (0..16).map(|tick| line(working, tick)).collect();
         assert!(
             breathing.iter().any(|line| line != &breathing[0]),

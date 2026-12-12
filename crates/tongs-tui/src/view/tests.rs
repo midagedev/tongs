@@ -7,9 +7,10 @@ use crate::buffer::Cell;
 use crate::cards::{Opening, SPLASH_COLS, header, opening_form};
 use crate::esc::Keys;
 use crate::event::{
-    Ask, Held, Mono, NodeId, Price, Stop, Tokens, TreeNode, TreeSnapshot, UiEvent, WaitKind,
+    Ask, DecodeRate, Figures, Held, Mono, NodeId, Price, RateSource, Stop, Tokens, TreeNode,
+    TreeSnapshot, UiEvent, WaitKind,
 };
-use crate::gleed::{Eyes, GLEED_COLS};
+use crate::gleed::{EYES_COLS, Eyes, GLEED_COLS};
 use crate::msg::{Key, KeyCode, Msg};
 use crate::permission::{ApprovalMode, SandboxShown};
 use crate::slash::{Name, Offer};
@@ -178,7 +179,7 @@ fn a_decision_counts_its_time_while_the_eyes_stand_still() {
         let rule = rule(&s);
         assert!(
             rule.text
-                .starts_with(&format!("▐▐waiting: approval {counter} ─")),
+                .starts_with(&format!("▐▐ waiting: approval {counter} ─")),
             "the elapsed counter is text and still counts at {ms} ms: {:?}",
             rule.text
         );
@@ -216,8 +217,8 @@ fn with_reduced_motion_the_eyes_are_the_same_still_cells_at_every_instant() {
         at(&mut waiting, tick * TICK_MS);
         assert_eq!(
             eyes_of(&waiting),
-            ("▗▐".to_owned(), palette().heat(EMBER_HEAT)),
-            "reduced motion: the flicker's last frame at every instant while the machine works (tick {tick})"
+            ("▗╺".to_owned(), palette().heat(EMBER_HEAT)),
+            "reduced motion: the wink's last frame at every instant while the machine works (tick {tick})"
         );
     }
 }
@@ -328,16 +329,17 @@ fn the_words_and_the_counter_never_disagree() {
     let mut s = state(COLS, Motion::Full);
     send(&mut s);
     at(&mut s, 14_000);
-    // 14 s is the clock's 175th tick, the 43rd frame of the flicker: its fourth, since 175 / 4 leaves 3.
+    // 14 s is the clock's 175th tick, the 43rd frame of the wink: its fourth, since 175 / 4 leaves 43 and 43 leaves 3
+    // of 4.
     assert_eq!(
         eyes_of(&s).0,
-        "▗▐",
-        "the frame of the flicker the derivation names"
+        "▗╺",
+        "the frame of the wink the derivation names"
     );
     assert!(
         rule(&s)
             .text
-            .starts_with(&format!("{}working (14s) ─", eyes_of(&s).0)),
+            .starts_with(&format!("{} working (14s) ─", eyes_of(&s).0)),
         "the counter before the end: {:?}",
         rule(&s).text
     );
@@ -363,7 +365,7 @@ fn the_ember_cools_at_the_rules_left_end_when_it_was_at_the_answers_cursor() {
     at(&mut s, 5_000);
     assert_eq!(
         rule(&s).text,
-        ruled("▗▗5s", COLS),
+        ruled("▗▗ 5s", COLS),
         "the cursor has the ember; the rule has Gleed's eyes, open and still, and the clock: {:?}",
         rule(&s).text
     );
@@ -498,11 +500,12 @@ fn a_turn_drawn_again_from_the_journal_says_nothing_of_how_long_it_took() {
     }
 }
 
-/// What a turn that began at `began` says on its rule at `now`: Gleed's eyes as they flicker then, and the counter.
+/// What a turn that began at `began` says on its rule at `now`: Gleed's eyes as they wink then, a space, and the
+/// counter.
 fn working(began: u64, now: u64) -> String {
     ruled(
         &format!(
-            "{}working ({}s)",
+            "{} working ({}s)",
             Eyes::Working.text(Mono(now), Motion::Full),
             (now - began) / 1000
         ),
@@ -1132,21 +1135,22 @@ fn row_of(head: &str, dashes: usize, tail: &str) -> String {
 }
 
 #[test]
-fn while_the_machine_works_or_waits_on_something_named_the_eyes_flicker_and_the_words_after_them_stay()
- {
+fn while_the_machine_works_or_waits_on_something_named_the_eyes_wink_and_the_words_follow_a_space()
+{
     let ember = palette().heat(EMBER_HEAT);
     let ash = palette().style(Role::Dim);
     let open = "▗▗".to_owned();
 
-    // The machine works and the rule's indicator is the one that moves: the eyes flicker, a frame every four
-    // ticks, in the opening's flame colour, and every word after them is where it was.
+    // The machine works and the rule's indicator is the one that moves: the eyes wink, a frame every four ticks, in
+    // the opening's flame colour, and the words follow them after a space. Derived before the run from the frames
+    // `▗▗ ╺▗ ▗▗ ▗╺` and the frame being the tick over four, modulo four.
     for (tick, cells) in [
         (0, "▗▗"),
         (3, "▗▗"),
-        (4, "▐▗"),
-        (7, "▐▗"),
-        (8, "▐▐"),
-        (12, "▗▐"),
+        (4, "╺▗"),
+        (7, "╺▗"),
+        (8, "▗▗"),
+        (12, "▗╺"),
         (16, "▗▗"),
     ] {
         let s = working_at(tick * TICK_MS, Motion::Full);
@@ -1158,10 +1162,10 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_flicker_and_the_
         assert_eq!(
             rule(&s).text,
             ruled(
-                &format!("{cells}working ({}s)", tick * TICK_MS / 1000),
+                &format!("{cells} working ({}s)", tick * TICK_MS / 1000),
                 COLS
             ),
-            "tick {tick}: the eyes, two cells, then the words as they were"
+            "tick {tick}: the eyes, a space, then the words"
         );
     }
     // The turn works and another row carries the ember: the eyes are open and still, in ash, and the word is gone.
@@ -1196,12 +1200,12 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_flicker_and_the_
         );
         assert_eq!(
             rule(&s).text,
-            ruled("▗▗0s", COLS),
+            ruled("▗▗ 0s", COLS),
             "{what}: a quiet clock in its column, no word and no second ember: {:?}",
             rule(&s).text
         );
     }
-    // The machine waits on something the core named: the eyes flicker as while it works.
+    // The machine waits on something the core named: the eyes wink as while it works.
     let mut waiting = working_at(0, Motion::Full);
     event(
         &mut waiting,
@@ -1213,19 +1217,19 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_flicker_and_the_
     assert_eq!(
         eyes_of(&waiting),
         (open, ember),
-        "a machine wait: the eyes flicker, in the flame colour"
+        "a machine wait: the eyes wink, in the flame colour"
     );
     assert!(
         rule(&waiting)
             .text
-            .starts_with("▗▗waiting: first token (0s) ─"),
-        "the wait's words as they were: {:?}",
+            .starts_with("▗▗ waiting: first token (0s) ─"),
+        "the wait's words after the eyes and a space: {:?}",
         rule(&waiting).text
     );
     at(&mut waiting, 4 * TICK_MS);
     assert_eq!(
         eyes_of(&waiting).0,
-        "▐▗",
+        "╺▗",
         "a machine wait: the next frame four ticks on"
     );
 }
@@ -1247,8 +1251,8 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
     assert!(
         rule(&deciding)
             .text
-            .starts_with("▐▐waiting: approval (0s) ─"),
-        "the decision's words as they were: {:?}",
+            .starts_with("▐▐ waiting: approval (0s) ─"),
+        "the decision's words after the eyes and a space: {:?}",
         rule(&deciding).text
     );
     // The person asked the turn to stop: the eyes are shut and still, in ash.
@@ -1261,8 +1265,8 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
     );
     assert_eq!(
         rule(&stopping).text,
-        ruled("╺╺stopping…", COLS),
-        "the stop's word as it was: {:?}",
+        ruled("╺╺ stopping…", COLS),
+        "the stop's word after the eyes and a space: {:?}",
         rule(&stopping).text
     );
     // The turn ended well: the eyes are shut for the ticks before its words, and the words take the cells.
@@ -1299,27 +1303,27 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
 }
 
 #[test]
-fn from_forty_columns_the_rule_has_the_eyes_and_below_it_the_words_take_their_cells() {
-    // The width alone decides, for every thing a turn does. At 39 columns the row is the row at 40 without its
-    // first two cells: the eyes go whole, never cut, and the words move into their place.
+fn from_forty_one_columns_the_rule_has_the_eyes_and_below_it_the_words_take_their_cells() {
+    // The width alone decides, for every thing a turn does. At 40 columns the row is the row at 41 without its
+    // first three cells: the eyes and their space go whole, never cut, and the words move into their place.
     fn pair(build: impl Fn(&mut State)) -> (String, String) {
-        let mut wide = state(GLEED_COLS, Motion::Full);
+        let mut wide = state(EYES_COLS, Motion::Full);
         build(&mut wide);
-        let mut narrow = state(GLEED_COLS - 1, Motion::Full);
+        let mut narrow = state(EYES_COLS - 1, Motion::Full);
         build(&mut narrow);
         (status_row(&wide), status_row(&narrow))
     }
-    // The row at 39: the row at 40 without its first two cells, and one cell of rule where they were (the row is one
-    // cell narrower, and its words two cells nearer the left).
+    // The row at 40: the row at 41 without its first three cells, and two cells of rule where they were (the row is one
+    // cell narrower, and its words three cells nearer the left).
     let strip = |wide: &str| {
-        let mut row: String = wide.chars().skip(2).collect();
-        row.push('─');
+        let mut row: String = wide.chars().skip(3).collect();
+        row.push_str("──");
         row
     };
     let (wide, narrow) = pair(|s| {
         send(s);
     });
-    assert_eq!(wide, row_of("▗▗working (0s) ", 25, ""), "40 columns");
+    assert_eq!(wide, row_of("▗▗ working (0s) ", 25, ""), "41 columns");
     assert_eq!(
         narrow,
         strip(&wide),
@@ -1336,7 +1340,7 @@ fn from_forty_columns_the_rule_has_the_eyes_and_below_it_the_words_take_their_ce
         );
     });
     assert!(
-        wide.starts_with("▗▗waiting: first token (0s) ─"),
+        wide.starts_with("▗▗ waiting: first token (0s) ─"),
         "{wide:?}"
     );
     assert_eq!(narrow, strip(&wide), "a wait");
@@ -1344,13 +1348,13 @@ fn from_forty_columns_the_rule_has_the_eyes_and_below_it_the_words_take_their_ce
         send(s);
         event(s, approval());
     });
-    assert!(wide.starts_with("▐▐waiting: approval (0s) ─"), "{wide:?}");
+    assert!(wide.starts_with("▐▐ waiting: approval (0s) ─"), "{wide:?}");
     assert_eq!(narrow, strip(&wide), "a decision");
     let (wide, narrow) = pair(|s| {
         send(s);
         reduce(s, Msg::Key(Key::plain(KeyCode::Esc)));
     });
-    assert!(wide.starts_with("╺╺stopping… ─"), "{wide:?}");
+    assert!(wide.starts_with("╺╺ stopping… ─"), "{wide:?}");
     assert_eq!(narrow, strip(&wide), "a stop");
     let (wide, narrow) = pair(|s| {
         send(s);
@@ -1361,9 +1365,9 @@ fn from_forty_columns_the_rule_has_the_eyes_and_below_it_the_words_take_their_ce
             },
         );
     });
-    assert!(wide.starts_with("▗▗0s ─"), "{wide:?}");
+    assert!(wide.starts_with("▗▗ 0s ─"), "{wide:?}");
     assert_eq!(narrow, strip(&wide), "a quiet clock");
-    // The ticks before a finished turn's words: the eyes at 40 columns, a bare rule below.
+    // The ticks before a finished turn's words: the eyes at 41 columns, a bare rule below.
     let done = |cols: u16| {
         let mut s = state(cols, Motion::Full);
         send(&mut s);
@@ -1372,28 +1376,28 @@ fn from_forty_columns_the_rule_has_the_eyes_and_below_it_the_words_take_their_ce
         s
     };
     assert_eq!(
-        status_row(&done(GLEED_COLS)),
-        row_of("╺╺ ", 37, ""),
+        status_row(&done(EYES_COLS)),
+        row_of("╺╺ ", 38, ""),
         "the ticks before the words show the turn done"
     );
     assert_eq!(
-        status_row(&done(GLEED_COLS - 1)),
-        bare(GLEED_COLS - 1),
-        "and below 40 columns are a bare rule"
+        status_row(&done(EYES_COLS - 1)),
+        bare(EYES_COLS - 1),
+        "and below 41 columns are a bare rule"
     );
-    let mut wide = done(GLEED_COLS);
-    let mut narrow = done(GLEED_COLS - 1);
+    let mut wide = done(EYES_COLS);
+    let mut narrow = done(EYES_COLS - 1);
     at(&mut wide, 14_000 + 4 * TICK_MS);
     at(&mut narrow, 14_000 + 4 * TICK_MS);
     assert_eq!(
         (status_row(&wide), status_row(&narrow)),
         (
-            ruled("done in 14s", GLEED_COLS),
-            ruled("done in 14s", GLEED_COLS - 1)
+            ruled("done in 14s", EYES_COLS),
+            ruled("done in 14s", EYES_COLS - 1)
         ),
         "the eyes never moved the words: the same at both widths once they come"
     );
-    for width in 1..GLEED_COLS {
+    for width in 1..EYES_COLS {
         for (what, stopping) in [("working", false), ("stopping", true)] {
             let mut s = state(width, Motion::Full);
             send(&mut s);
@@ -1403,33 +1407,103 @@ fn from_forty_columns_the_rule_has_the_eyes_and_below_it_the_words_take_their_ce
             let row = status_row(&s);
             assert!(
                 !row.starts_with('▗') && !row.starts_with('▐') && !row.starts_with('╺'),
-                "width {width}, {what}: no eyes below 40 columns: {row:?}"
+                "width {width}, {what}: no eyes below 41 columns: {row:?}"
             );
         }
     }
 }
 
 #[test]
-fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
-    fn on_a_tree(cols: u16, mode: Option<ApprovalMode>) -> State {
-        let mut s = state(cols, Motion::Full);
-        if let Some(mode) = mode {
-            event(&mut s, UiEvent::ModeIs { mode });
-        }
-        event(
-            &mut s,
-            UiEvent::TreeChanged {
-                tree: tree_with_a_prompt(),
-            },
-        );
+fn a_turn_that_measured_its_speed_shows_the_eyes_for_the_cooling_and_then_the_words_the_rule_gives_it()
+ {
+    // The eyes of a turn that ended well are two cells and the rule's own space; the speed is said by the words that
+    // follow them, which take the cells. Derived before the run: the words are `done in 17s`, then with 60 columns
+    // `· ~142 tok/s · pp 2.1k tok/s` and from the width that holds it `· first token 0.4s` (the speed line's own rule:
+    // the parts leave from the right, and all of them under 60 columns). The eyes change none of it: the words and
+    // their width rules are the same whether the turn cooled first (full motion) or not (reduced motion).
+    let figures = Figures {
+        decode: Some(DecodeRate {
+            milli: 142_300,
+            source: RateSource::Clock,
+            sample: false,
+        }),
+        prompt_milli: Some(2_113_000),
+        prompt_sample: false,
+        first_token_ms: Some(412),
+    };
+    let turn = |cols: u16, motion: Motion| {
+        let mut s = state(cols, motion);
         send(&mut s);
+        event(&mut s, UiEvent::Speed { figures });
+        at(&mut s, 17_000);
+        ended(&mut s, Stop::Done);
         s
+    };
+    for cols in [EYES_COLS, 60, 80, 100] {
+        let mut cooling = turn(cols, Motion::Full);
+        at(&mut cooling, 17_000 + (COOL_TICKS - 1) * TICK_MS);
+        assert_eq!(
+            status_row(&cooling),
+            row_of("╺╺ ", usize::from(cols) - 3, ""),
+            "{cols} columns: the eyes, and the speed not yet said"
+        );
     }
+    let mut says = Vec::new();
+    for cols in [GLEED_COLS, EYES_COLS, 59, 60, 80, 100] {
+        let mut cooled = turn(cols, Motion::Full);
+        at(&mut cooled, 17_000 + COOL_TICKS * TICK_MS);
+        let row = status_row(&cooled);
+        assert_eq!(
+            row,
+            status_row(&turn(cols, Motion::Reduced)),
+            "{cols} columns: the words are the same once the cooling is over"
+        );
+        says.push((cols, row));
+    }
+    let full = "done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s";
+    for (cols, wanted) in [
+        (GLEED_COLS, "done in 17s"),
+        (EYES_COLS, "done in 17s"),
+        (59, "done in 17s"),
+        (60, "done in 17s · ~142 tok/s · pp 2.1k tok/s"),
+        (80, full),
+        (100, full),
+    ] {
+        let row = says
+            .iter()
+            .find(|(at, _)| *at == cols)
+            .map_or("", |(_, row)| row.as_str());
+        assert!(
+            row.starts_with(wanted) && row[wanted.len()..].chars().all(|c| c == ' ' || c == '─'),
+            "{cols} columns: {row:?}"
+        );
+    }
+}
+
+/// A turn that works on a conversation whose tree holds a prompt, with `mode` in force when there is one, `cols` wide.
+fn on_a_tree(cols: u16, mode: Option<ApprovalMode>) -> State {
+    let mut s = state(cols, Motion::Full);
+    if let Some(mode) = mode {
+        event(&mut s, UiEvent::ModeIs { mode });
+    }
+    event(
+        &mut s,
+        UiEvent::TreeChanged {
+            tree: tree_with_a_prompt(),
+        },
+    );
+    send(&mut s);
+    s
+}
+
+#[test]
+fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
     // The rule of a narrow row, derived before the run from the widths of its parts. A turn that works, nothing
-    // else alive, the clock at 0: its left words are fourteen cells with the eyes
-    // (two, where the ember's glyph and its space were two) and twelve without. With a mode
-    // in force the right end is `mode edits` from 40 columns (ten cells, and the rule reserves five more beside
-    // them) and `edits` below (five cells, and the same five): the left words are cut to what is left of the row.
+    // else alive, the clock at 0: its left words are fifteen cells with the eyes and their space (three, where the
+    // ember's glyph and its space were two) and twelve without. With a mode in force the right end is `mode edits`
+    // from 40 columns (ten cells, and the rule reserves five more beside them) and `edits` below (five cells, and the
+    // same five): the left words are cut to what is left of the row. The eyes come at 41, one column after the mode's
+    // full word, so that at 40 the words alone leave the breadcrumb its path.
     fn with_mode(cols: u16) -> State {
         let mut s = state(cols, Motion::Full);
         event(
@@ -1443,29 +1517,36 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
     }
     for (cols, room) in [
         (u16::MAX, Room::Whole),
-        (40, Room::Whole),
-        (39, Room::Words),
+        (41, Room::Whole),
+        (40, Room::Words),
         (30, Room::Words),
         (29, Room::State),
         (0, Room::State),
     ] {
         assert_eq!(Room::at(cols), room, "{cols} columns");
     }
-    assert!(Room::Whole.crumb(), "room for the breadcrumb from 40");
+    assert!(Room::Whole.crumb(), "room for the breadcrumb from 41");
     assert!(Room::Words.crumb(), "and to 30");
     assert!(!Room::State.crumb(), "and none below 30");
-    // 1. From 40 columns: the eyes, the words whole, and the mode's full word.
+    // 1. From 41 columns: the eyes and their space, the words whole, and the mode's full word. 2026-12-12: the dashes
+    // are one fewer than before the space (the head is 16 cells where it was 15; 16 + 12 + 13 is 41).
     assert_eq!(
-        status_row(&with_mode(40)),
-        row_of("▗▗working (0s) ", 12, " mode edits ─"),
-        "40 columns"
+        status_row(&with_mode(41)),
+        row_of("▗▗ working (0s) ", 12, " mode edits ─"),
+        "41 columns"
     );
     assert_eq!(
         status_row(&with_mode(80)),
-        row_of("▗▗working (0s) ", 52, " mode edits ─"),
+        row_of("▗▗ working (0s) ", 51, " mode edits ─"),
         "80 columns"
     );
-    // 2. Below 40: the eyes go and the words take their cells, and the mode loses its word `mode` at the same width.
+    // 2. At 40 the eyes go and the words take their cells (13 + 14 + 13 is 40), the mode's full word still there; below
+    // 40 the mode loses its word `mode`.
+    assert_eq!(
+        status_row(&with_mode(40)),
+        row_of("working (0s) ", 14, " mode edits ─"),
+        "40 columns"
+    );
     assert_eq!(
         status_row(&with_mode(39)),
         row_of("working (0s) ", 18, " edits ─"),
@@ -1496,13 +1577,22 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
     assert_eq!(status_row(&with_mode(9)), "─ edits ─", "9 columns");
     assert_eq!(status_row(&with_mode(8)), bare(8), "8 columns");
     assert_eq!(status_row(&with_mode(1)), bare(1), "one column");
+}
+
+#[test]
+fn the_breadcrumb_comes_and_goes_by_width_beside_the_eyes_and_the_modes_word() {
     // The breadcrumb comes and goes by width too: from 30 columns, in what the rest of the row leaves (at most
     // half the row). No mode in force, and a tree whose path is `start › fix parser` (eighteen cells; the active
     // turn's label is ten, and `… › ` before a cut path is four).
     assert_eq!(
+        status_row(&on_a_tree(41, None)),
+        "▗▗ working (0s) ──── start › fix parser ─",
+        "41 columns, no mode: the eyes, and the whole path in the 20 cells the rule leaves (at most half the row)"
+    );
+    assert_eq!(
         status_row(&on_a_tree(40, None)),
-        "▗▗working (0s) ──── start › fix parser ─",
-        "40 columns, no mode: the eyes, and the whole path in the 21 cells the rule leaves (at most half the row)"
+        "working (0s) ────── start › fix parser ─",
+        "40 columns, no mode"
     );
     assert_eq!(
         status_row(&on_a_tree(39, None)),
@@ -1523,13 +1613,24 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
     // to what is left of it.
     assert_eq!(
         status_row(&on_a_tree(80, Some(ApprovalMode::Edits))),
-        row_of("▗▗working (0s) ", 31, " start › fix parser · mode edits ─",),
+        row_of("▗▗ working (0s) ", 30, " start › fix parser · mode edits ─",),
         "80 columns: everything"
+    );
+    // 2026-12-12: the eyes come from 41 columns, not 40, for this row. With the eyes and their space at 40 the path
+    // has seven cells (the row less the left words, the mode's word and the cells around them), and a path under eight
+    // cells is not drawn: the eyes would cost the breadcrumb, and the rule would show the mode's word alone
+    // (`▗▗ working (0s) ─────────── mode edits ─`). At 41 the path has the eight it needs, which hold the active turn cut,
+    // `fix par…`; at 40 the words alone leave it ten, which hold it whole. FAIL-first: the eyes from 40 columns made
+    // this row at 40 the mode's word alone, the breadcrumb gone.
+    assert_eq!(
+        status_row(&on_a_tree(41, Some(ApprovalMode::Edits))),
+        "▗▗ working (0s) ─ fix par… · mode edits ─",
+        "41 columns: the eyes, and eight cells for the path"
     );
     assert_eq!(
         status_row(&on_a_tree(40, Some(ApprovalMode::Edits))),
-        "▗▗working (0s) ─ fix par… · mode edits ─",
-        "40 columns: eight cells are left for the path, which hold the active turn cut, and the eyes stay"
+        "working (0s) ─ fix parser · mode edits ─",
+        "40 columns: no eyes, and ten cells for the path"
     );
     assert_eq!(
         status_row(&on_a_tree(39, Some(ApprovalMode::Edits))),
@@ -1546,8 +1647,8 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
 #[test]
 fn on_a_row_that_draws_the_eyes_they_are_whole_at_every_width() {
     // The most the rule reserves for its right end is 33 cells: ten for the longest mode word, eighteen for the
-    // sandbox's shortest words with their separator, five beside them. From 40 columns the left words so keep
-    // at least seven, more than the eyes' two: the eyes are never what a cut row loses.
+    // sandbox's shortest words with their separator, five beside them. From 41 columns the left words so keep
+    // at least eight, more than the eyes' two and their space: the eyes are never what a cut row loses.
     let sandboxes = [
         None,
         Some(SandboxShown::Unconfined {
@@ -1558,7 +1659,7 @@ fn on_a_row_that_draws_the_eyes_they_are_whole_at_every_width() {
         }),
     ];
     let mut checked = 0;
-    for cols in GLEED_COLS..=100 {
+    for cols in EYES_COLS..=100 {
         for mode in ApprovalMode::MODES {
             for sandbox in &sandboxes {
                 for waiting in [false, true] {
@@ -1592,8 +1693,8 @@ fn on_a_row_that_draws_the_eyes_they_are_whole_at_every_width() {
                     }
                     let row = status_row(&s);
                     assert!(
-                        row.starts_with("▗▗"),
-                        "{cols} columns, {mode:?}, sandbox {}, waiting {waiting}: the eyes are whole at the rule's left: {row:?}",
+                        row.starts_with("▗▗ "),
+                        "{cols} columns, {mode:?}, sandbox {}, waiting {waiting}: the eyes and their space are whole at the rule's left: {row:?}",
                         sandbox.is_some()
                     );
                     assert!(
@@ -1607,7 +1708,7 @@ fn on_a_row_that_draws_the_eyes_they_are_whole_at_every_width() {
     }
     assert_eq!(
         checked,
-        61 * 4 * 3 * 2,
+        60 * 4 * 3 * 2,
         "every width, mode, sandbox state and wait was read"
     );
 }
@@ -1615,7 +1716,7 @@ fn on_a_row_that_draws_the_eyes_they_are_whole_at_every_width() {
 #[test]
 fn the_opening_s_rule_by_width_is_one_for_gleed_and_the_served_pieces_go_from_the_right() {
     // `State::open` decides by one function, `opening_form`: the drawing from 40 columns and the one-row header
-    // below, the width the status rule loses its eyes at. Derived before the run from the widths of the pieces
+    // below. Derived before the run from the widths of the pieces
     // (a model of 14 cells, an engine of 8, a folder of 12, three between them): the header's text starts at
     // column 7 and the drawing's at column 10.
     for (cols, form) in [
@@ -1627,9 +1728,9 @@ fn the_opening_s_rule_by_width_is_one_for_gleed_and_the_served_pieces_go_from_th
         assert_eq!(opening_form(cols), form, "{cols} columns");
     }
     assert_eq!(
-        (GLEED_COLS, SPLASH_COLS),
-        (40, 40),
-        "one width for the character: the status rule's eyes and the opening's drawing go together"
+        (GLEED_COLS, SPLASH_COLS, EYES_COLS),
+        (40, 40, 41),
+        "the opening's drawing from 40 columns, the status rule's eyes from 41: at 40 their three cells would leave the breadcrumb's path seven"
     );
     // What the opening says of what serves the session: ten cells into the drawing's last row, seven into the header.
     let served = |held: Held, cols: u16| -> String {

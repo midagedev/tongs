@@ -622,20 +622,25 @@ pub(crate) fn cancel() -> Vec<Msg> {
     s.msgs
 }
 
-// RE-PIN 2026-12-12: the status rule's lead is Gleed's eyes, two cells, where it was the ember's glyph and a
-// space or the quiet clock's two blanks. 121 existing snapshots changed and 25 were added (the five `gleed_*` scenes
-// below at the four sizes, and their `nocolor_gleed_*` forms). The suite wrote them again
-// (`INSTA_UPDATE=new INSTA_FORCE_PASS=1`; the `assertion_line` line a new file carries was taken out, as no other file
-// has one) after each new file was compared cell by cell with the one it replaced. The text plane differs in the
-// rule's row alone, the row over the composer's, and the style planes in that row alone (in none under `NO_COLOR`,
-// where the eyes have no style): 91 files from forty columns up, 30 at each of the three sizes save 31 at 80x24
-// (`nocolor_approval_80x24` with them), and 30 below forty. From forty up, 73 rows are the old row with its two lead
-// cells made the eyes and every cell after them the same, in text and in style, in both palettes; the other 18 are the
-// ticks after a turn, where the row was a lead and a rule alone, and the eyes take the lead's cell, the space after it
-// stays and the rule gives up its last cell. Below forty the row has no lead: the words stand two cells further left
-// and the rule is two cells longer; in `waiting_engine_20x3` alone the room goes to a word (`engine (6s)` became
-// `waiting: engine (6s)`, nineteen cells). FAIL-first: the tests that read the lead (`status.rs`'s
-// `wait_and_refusal_grammar`, `view.rs`'s rule tests, `state.rs`'s and `ui.rs`'s rows) were red against the old lead.
+// RE-PIN 2026-12-12: the status rule's lead is Gleed's eyes and a space, three cells, from 41 columns up, where it was
+// the ember's glyph and a space or the quiet clock's two blanks, two; below 41 the rule has no lead. 121 existing
+// snapshots changed and 25 were added (the five `gleed_*` scenes below at the four sizes, and their `nocolor_gleed_*`
+// forms). The suite wrote them again (`INSTA_UPDATE=new INSTA_FORCE_PASS=1`; the `assertion_line` line a new file
+// carries was taken out, as no other file has one) after each new file was compared cell by cell with the one it
+// replaced. The text plane differs in the rule's row alone, the row over the composer's, and the style planes in that
+// row alone (in none under `NO_COLOR`, where the eyes have no style): 61 files from 41 columns up, 30 at 100x30 and 31
+// at 80x24 (`nocolor_approval_80x24` with them), and 60 below, 30 at each of 40x12 and 20x3. From 41 up, in all 61 the
+// row's first two cells become the eyes and a space, every cell after them stands one cell further right, in text and
+// in style, in both palettes, and the rule gives up one cell (the ticks after a turn, where the row was a lead and a
+// rule alone, are the same: the eyes take the lead's cell and the cell after it, and the rule gives up its last).
+// At 40 and below the row has no lead: the words stand two cells further left and the rule is two cells longer. The
+// eyes start at 41 and not at 40, the opening's width, since at 40 their three cells leave the breadcrumb's path seven
+// cells where it needs eight. In `waiting_engine_20x3` alone the room goes to a word (`engine (6s)` became
+// `waiting: engine (6s)`, nineteen cells).
+// The working scenes show the eyes at the frame their clock reads, the wink's second frame. FAIL-first: the tests
+// that read the lead (`status.rs`'s `wait_and_refusal_grammar`, `view.rs`'s rule tests, `state.rs`'s and `ui.rs`'s
+// rows) were red against the old lead, and against a lead of the eyes with no space; the row tests at 40 and 41
+// columns were red against the eyes from 40.
 // RE-PIN 2026-12-12, the other cards' ambiguous glyphs: two became narrow ones of the same meaning, one cell
 // for one. The price's "about" mark `≈` is `~` (`re-read up to 14k ~ 6 s`), and the whole view's range reads
 // `22-42 of 45`. 14 existing snapshots changed: `approval_whole_100x30`, `approval_whole_80x24`, `resume_fork_100x30`,
@@ -647,8 +652,8 @@ pub(crate) fn cancel() -> Vec<Msg> {
 // the old glyphs were still drawn.
 
 /// Gleed's eyes while the machine works and nothing else is alive: a turn begun, nothing back yet. The clock's fifth
-/// tick (400 ms) is the flicker's second frame, one eye narrowed: the first frame is the open gaze the still eyes
-/// have, and a still of it would not tell the flicker from them.
+/// tick (400 ms) is the wink's second frame, the left eye shut: the first frame is the open gaze the still eyes
+/// have, and a still of it would not tell the wink from them.
 pub(crate) fn gleed_working() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(400);

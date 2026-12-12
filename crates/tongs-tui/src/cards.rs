@@ -69,7 +69,7 @@ fn push_served(
 }
 
 /// The narrowest terminal that gets the opening's drawing; a narrower one gets the one-row [`header`], which draws no
-/// Gleed. One width decides it for the character wherever it stands ([`GLEED_COLS`]). The rule is by width alone, and
+/// Gleed ([`GLEED_COLS`]; the status rule's eyes have their own width, one more). The rule is by width alone, and
 /// the opening's row of text starts at column 10 where the header's starts at column 7: for a piece of text that fits
 /// the header at a width and the opening three columns short of it, the opening drops that piece at the three widths in
 /// between (a 40-cell served text, for one: 47 to 49 columns). A test states the whole rule by width, this band

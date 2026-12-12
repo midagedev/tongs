@@ -2284,12 +2284,12 @@ mod tests {
             },
         );
         let (rows, _) = screen(&s);
-        // 2026-12-12: re-pinned. The row starts with Gleed's eyes, two cells and no space after them, where it started
-        // with the ember's glyph and a space; 2 400 ms is the clock's 30th tick, the flicker's fourth frame. FAIL-first:
-        // red against the old lead (`∙ waiting: rate limited · retry 2 of 5 in 4s (2s) ───`).
+        // 2026-12-12: re-pinned. The row starts with Gleed's eyes and a space, where it started with the ember's glyph
+        // and a space; 2 400 ms is the clock's 30th tick, the wink's fourth frame (30 / 4 leaves 7, and 7 leaves 3 of
+        // 4). FAIL-first: red against the old lead (`∙ waiting: rate limited · retry 2 of 5 in 4s (2s) ───`).
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("▗▐waiting: rate limited · retry 2 of 5 in 4s (2s) ───")),
+                .any(|r| r.starts_with("▗╺ waiting: rate limited · retry 2 of 5 in 4s (2s) ───")),
             "the row the person reads while the run waits, behind Gleed's eyes: {rows:?}"
         );
     }
@@ -2312,8 +2312,8 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("▗▗waiting: engine re-reading 14k tokens (6s) ───")),
-            "wait line, inset in the status rule behind Gleed's eyes (6 400 ms is the clock's 80th tick, the flicker's first frame): {rows:?}"
+                .any(|r| r.starts_with("▗▗ waiting: engine re-reading 14k tokens (6s) ───")),
+            "wait line, inset in the status rule behind Gleed's eyes and a space (6 400 ms is the clock's 80th tick, the wink's first frame): {rows:?}"
         );
         event(
             &mut s,
@@ -2407,8 +2407,8 @@ mod tests {
         );
         assert!(
             rows.iter()
-                .any(|r| r.starts_with("▐▐waiting: approval (0s) ───")),
-            "and the status line says a decision is awaited (the card above says what), behind the eyes narrowed to slits: {rows:?}"
+                .any(|r| r.starts_with("▐▐ waiting: approval (0s) ───")),
+            "and the status line says a decision is awaited (the card above says what), behind the eyes narrowed to slits and a space: {rows:?}"
         );
         assert_eq!(
             frame.cursor, None,
@@ -2739,8 +2739,8 @@ mod tests {
             "tool: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("▗▗1m05s ───")),
-            "turn: the clock alone, no second ember or word while the tool row has one, and Gleed's eyes open and still (65 s is the clock's 812th tick, the flicker's first frame): {rows:?}"
+            rows.iter().any(|r| r.starts_with("▗▗ 1m05s ───")),
+            "turn: the clock alone, no second ember or word while the tool row has one, behind Gleed's eyes open and still, and a space: {rows:?}"
         );
         at(&mut s, 1_000);
         let (again, _) = screen(&s);
@@ -2911,8 +2911,8 @@ mod tests {
             "the word gives way to the output: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("▗▗0s ")),
-            "a quiet clock stays in its column, after Gleed's eyes, open and still: {rows:?}"
+            rows.iter().any(|r| r.starts_with("▗▗ 0s ")),
+            "a quiet clock stays in its column, after Gleed's eyes, open and still, and a space: {rows:?}"
         );
         event(
             &mut s,
@@ -2967,8 +2967,8 @@ mod tests {
         );
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r.starts_with("▗▗working (0s) ─")),
-            "the rule's indicator is lit again: the eyes flicker and the word is back (the clock has read no tick since the turn began, so they are on their first frame): {rows:?}"
+            rows.iter().any(|r| r.starts_with("▗▗ working (0s) ─")),
+            "the rule's indicator is lit again: the eyes wink and the word is back (the clock has read no tick since the turn began, so they are on their first frame): {rows:?}"
         );
     }
 
@@ -3666,7 +3666,7 @@ mod tests {
         );
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r.starts_with("╺╺stopping…")),
+            rows.iter().any(|r| r.starts_with("╺╺ stopping…")),
             "the status line says the stop is on its way, its eyes shut: {rows:?}"
         );
         assert!(
@@ -4596,7 +4596,7 @@ mod tests {
             "the card goes: the core cancels the call it asked about: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("╺╺stopping…")),
+            rows.iter().any(|r| r.starts_with("╺╺ stopping…")),
             "the status rule says the stop: {rows:?}"
         );
         assert!(
@@ -4632,7 +4632,7 @@ mod tests {
             "a call the stop cancels asks nothing of the person: {rows:?}"
         );
         assert!(
-            rows.iter().any(|r| r.starts_with("╺╺stopping…")),
+            rows.iter().any(|r| r.starts_with("╺╺ stopping…")),
             "the stop is what the status rule says: {rows:?}"
         );
         assert!(!s.holds_keys(), "no card holds the keys");
@@ -4796,7 +4796,7 @@ mod tests {
             event(&mut s, sent);
             let (rows, _) = screen(&s);
             assert!(
-                rows.iter().any(|r| r.starts_with("╺╺stopping…")),
+                rows.iter().any(|r| r.starts_with("╺╺ stopping…")),
                 "after {what} the status rule still says the stop: {rows:?}"
             );
         }

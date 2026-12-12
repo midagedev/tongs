@@ -13,7 +13,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 │  $ rm -rf target
 │    in ~/src/parser
 ╰─ y allow once   n reject
-▐▐waiting: approval (2s) ──── mode ask ─
+waiting: approval (2s) ────── mode ask ─
 ›
   ←→ choose  ⏎ confirm    qwen3.8-27b q4
 --
@@ -30,7 +30,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [0..3) accent [3..5) faint [5..18) code
  7: [0..3) accent [3..20) ash
  8: [0..3) accent [3..4) hot+bold [5..15) bold+underline [18..19) hot+bold [20..26) ash
- 9: [0..2) ash [20..24) ash [25..27) Rgb(255, 196, 107) [27..29) accent [30..38) ash [38..40) faint
+ 9: [18..22) ash [23..25) Rgb(255, 196, 107) [25..27) accent [27..29) Rgb(232, 98, 44) [30..38) ash [38..40) faint
 10: [0..2) faint
 11: [5..11) ash [15..22) ash [26..40) ash
 
@@ -45,6 +45,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [0..3) accent [3..5) faint [5..18) code
  7: [0..3) accent [3..20) ash
  8: [0..3) accent [3..4) hot+bold [5..15) bold+underline [18..19) hot+bold [20..26) ash
- 9: [0..2) ash [20..24) ash [25..27) Rgb(156, 58, 0) [27..29) accent [30..38) ash [38..40) faint
+ 9: [18..22) ash [23..25) Rgb(156, 58, 0) [25..27) accent [27..29) Rgb(186, 82, 26) [30..38) ash [38..40) faint
 10: [0..2) faint
 11: [5..11) ash [15..22) ash [26..40) ash

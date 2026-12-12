@@ -10,7 +10,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-▐▗working (0s) ─────────────────────────
+working (0s) ───────────────────────────
 ›
   esc stop  ^T tree
 --
@@ -21,7 +21,7 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bold
- 9: [0..2) accent [10..14) ash [15..17) accent [17..19) Rgb(232, 98, 44) [19..21) Rgb(194, 65, 42) [21..23) Rgb(160, 64, 42) [23..40) faint
+ 9: [8..12) ash [13..15) accent [15..17) Rgb(232, 98, 44) [17..19) Rgb(194, 65, 42) [19..21) Rgb(160, 64, 42) [21..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash
 
@@ -30,6 +30,6 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bold
- 9: [0..2) accent [10..14) ash [15..17) accent [17..19) Rgb(186, 82, 26) [19..21) Rgb(194, 94, 53) [21..23) Rgb(196, 122, 94) [23..40) faint
+ 9: [8..12) ash [13..15) accent [15..17) Rgb(186, 82, 26) [17..19) Rgb(194, 94, 53) [19..21) Rgb(196, 122, 94) [21..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash

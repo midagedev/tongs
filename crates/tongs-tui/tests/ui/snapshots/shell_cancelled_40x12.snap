@@ -11,7 +11,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ◌ cancelled  1s
 
 
-╺╺ ─────────────────────────────────────
+────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline      qwen3.8-27b q4
 --
@@ -27,7 +27,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
  5: [0..2) accent+bold [2..10) code
  6: [0..15) ash
- 9: [0..2) ash [3..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [26..40) ash
 
@@ -41,6 +41,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
  5: [0..2) accent+bold [2..10) code
  6: [0..15) ash
- 9: [0..2) ash [3..40) faint
+ 9: [0..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [26..40) ash
