@@ -18,6 +18,11 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Long unattended runs
 
+- Four places where a state was worked out from other values now say it themselves. A restored turn whose edited
+  message looks like a command (`/new topic`) keeps its text instead of gaining a second slash. The tree, the switch
+  card, the edit's status line and the session list say the same thing (warm or cold) about the same price. `tongs
+  sessions` says `(a call is running)` for a session that is open, not that its run ended. A reopened session's rows for
+  `remember`, `forget` and a `list` or `grep` with no path show what the live rows showed.
 - A `write` or an `edit` that succeeded now reads the file once and tells the model what it is sure is broken: a bracket,
   string or comment left open (a built-in scan with rules for JavaScript, TypeScript, JSON, CSS, C, C++, Java, Go, Rust,
   Python, shell and HTML), and the verdict of a real parser when it is on the machine (`node --check`, a Python `compile`,
