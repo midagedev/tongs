@@ -17,7 +17,7 @@ use std::num::NonZeroU64;
 
 use serde_json::{Value, json};
 use tongs_core::ids::SessionId;
-use tongs_core::run::Stop;
+use tongs_core::run::{Stop, StopCheck};
 use tongs_core::tools::{SandboxState, Unavailable};
 use tongs_core::units::Millis;
 use tongs_tui::Show;
@@ -72,7 +72,7 @@ pub(crate) fn exit_of(cause: Option<Cause>, whole: &Result<(), Incomplete>, refu
 
 /// The keys of the `result` object `--json` ends with and what each holds: `tongs run --help` prints them, and a test holds
 /// the table to the object [`Report::result_json`] writes, so the help cannot say what the object does not.
-pub(crate) const RESULT: [(&str, &str); 20] = [
+pub(crate) const RESULT: [(&str, &str); 21] = [
     ("event", "always `result`"),
     (
         "stop",
@@ -124,6 +124,10 @@ pub(crate) const RESULT: [(&str, &str); 20] = [
     (
         "changed",
         "what the run changed in the work folder, from its own tool calls: written, edited, moved (from, to), interrupted (cut off while running, so maybe changed) and unlisted (the number of shell and MCP calls, whose changes cannot be listed)",
+    ),
+    (
+        "check",
+        "null when no page was due, or what the stop check of the run's last turn came to: {kind: clean, lines} (each page opened without a finding), {kind: returned, nth, lines}, {kind: failing, lines} (the findings stayed when the run ended) or {kind: not_checked, pages, why}, as in the `checked` event",
     ),
     (
         "sandbox",
@@ -278,6 +282,7 @@ impl Report<'_> {
             "compaction": compaction,
             "error": self.error,
             "changed": tally.changed().json(),
+            "check": tally.check().map_or(Value::Null, crate::eventlog::check_json),
             "sandbox": self.sandbox.json(),
         })
         .to_string()
@@ -303,6 +308,12 @@ impl Report<'_> {
             "partial_result: as far as it got, the run {} — {next}",
             self.tally.changed().words()
         ))
+    }
+
+    /// The lines of the run's last stop check, each a line on stderr before the summary: `checked: …`, `failing: …` or `not
+    /// checked: …`; none when no page was due.
+    pub(crate) fn check_lines(&self) -> Vec<String> {
+        self.tally.check().map(StopCheck::lines).unwrap_or_default()
     }
 
     /// The summary line of the default output, the last line on stderr: what the run did and what it cost, in words a

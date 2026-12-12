@@ -11,7 +11,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::tree::{Flow, Found, Kind, Walker};
-use super::{builtin_name, foreign_plan, plural, prefix_within};
+use super::{builtin_name, plural, prefix_within};
 use crate::tools::cx::{FileLimits, ToolCx};
 use crate::tools::error::ToolError;
 use crate::tools::output::ToolOutput;
@@ -140,7 +140,7 @@ impl Tool for GrepTool {
         Box::pin(async move {
             let args: Args = parse_args(plan.tool(), plan.arguments())?;
             let [Effect::Read(planned)] = plan.effects() else {
-                return Err(foreign_plan(&plan));
+                return Err(plan.foreign());
             };
             let work = cx.work().clone();
             let planned = planned.clone();

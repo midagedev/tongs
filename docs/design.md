@@ -71,7 +71,7 @@ are never on a path, so no branch reaches one.
 | `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; optional `speed` (the request's measured figures, §4.1 "Speed"); floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
-| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message`, `empty` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn; a `message` note, at the turn boundary that read it; the `empty` note, after the answer that held nothing: it joins the user message before it, or is a user message of its own after a tool result) |
+| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message`, `empty`, `check` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn; a `message` note, at the turn boundary that read it; the `empty` note, after the answer that held nothing: it joins the user message before it, or is a user message of its own after a tool result) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
@@ -756,7 +756,7 @@ rule [d]. Rewinding is a user action: a branch from before the call.
 ### 7.1 The v0 set and the host interface
 
 Built in, all under the work-folder limit: `read` (a file or a range of its lines), `list`, `grep`, `write`, `edit` (an
-exact replacement; 0 or 2+ matches is an error by name), `move` and `shell` (§7.5). The CLI registers no host tool (a
+exact replacement; 0 or 2+ matches is an error by name), `move`, `shell` (§7.5) and `page` (§7.10). The CLI registers no host tool (a
 `fetch` tool was planned and is not built); web, desktop and app tools stay in the host (§13). Plan, then approve, then
 run. A `Tool` has `spec(&self) ->
 &ToolSpec` (name, description, JSON schema; bytes fixed within a session), `plan(&self, args: &str, cx: &ToolCx) ->
@@ -764,7 +764,7 @@ Result<Plan, ToolError>` (reads the server's string; no side effect) and `run(&s
 Result<ToolOutput, ToolError>>`. **Cancel safety** of `run`: on `cancel` the tool stops at its next safe point and
 returns `ToolError::Cancelled`; dropped, nothing it started outlives the drop (a child process group dies with its
 guard). A plan's effects are `Effect::{ Read(WorkPath), Write(WorkPath), Move { from, to }, Network { host }, Process {
-command, cwd }, Host { class }}`.
+command, cwd }, Browser { page }, Host { class }}`.
 
 After a `write` or an `edit` succeeds, the tool reads the file once more (`tools/check`) and appends what it is sure of to its
 result after a line that starts `note: check ` (`docs/config.md`, "Checks after a write"). The first line of the result is
@@ -994,6 +994,7 @@ enum `NoteKind`, never a free text.
 | `empty` | by the core, after an answer that held nothing, when a turn is left to ask once more with (§6.2) | `Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text.` |
 | `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
 | `message` | at a turn boundary of a run given an inbox (§7.8), once for each line read, before the request that needs it | `Context from tongs, not from the user: a message for this run from {sender}, through the inbox that whoever started it named. Read it as their word and go on from what it says.` then a blank line and the text exactly as the sender wrote it. Not drawn as a `noted` event: the run's event is `received` (§7.8), and the chat draws it as `message from {sender}: {text}` |
+| `check` | by the core, when the stop check (§7.10) opened the pages the session changed, before the end of the turn is accepted | clean: `Context from tongs, not from the user: before your turn ended, tongs opened the pages you changed in a headless browser: {line}; {line}.` (a line a page, then a line a file whose last syntax check left findings open); with findings: `Context from tongs, not from the user: you ended your turn, and tongs opened the pages you changed in a headless browser first. Quoted text comes from the page.` then the page reports, then `Fix what this shows, or say in your answer why it stays.` and `When you end your turn, tongs opens them again.` or, the second time, `This is the last time tongs hands this back: the next time, the findings go to the user as they are.` |
 
 A note a compaction summarised is written again when it is due (the `place` and `memory` notes are not: a session that
 has a summary has a user message, so a summary stands for the memory note and a session is never told the files twice). `tongs run -p` and `--script` write no notes: a script is the measuring tool, and its bytes do not
@@ -1167,6 +1168,57 @@ line to a file the launcher reads.
 - **Events.** `posted` (the call, the turn, the text) after the line is written; `--json` carries it beside `received`,
   and the human output of a run prints `told: …` on stderr. The final answer is still the run's standard output; `tell`
   is not a second channel for it.
+
+### 7.10 The `page` tool and the stop check
+
+A model that builds a page cannot see it: a syntax check passes a script that throws on its first line, and a page that
+draws nothing reads the same as one that draws. tongs opens the page in a real browser, for the model when it asks
+(`page`) and by itself before a turn that changed a page ends (the stop check).
+
+- **The tool.** `page {"path"}`: a work-folder file, resolved as the file tools resolve a path, or an `http://` or
+  `https://` address of `localhost`, `127.0.0.1` or `[::1]` (a server the model started). Any other address is refused
+  by name. Its effect is `Browser { page }`, more than a read: it asks in `ask` and `edits`, and an allow rule `page`
+  lets it run. The browser is a Chrome, Chromium, Edge or Brave program the host finds once (`$TONGS_BROWSER`, then
+  `browser` in the config file, then the names on `PATH`, then on macOS the `Applications` bundles), driven headless over
+  the DevTools protocol on a pipe (`--remote-debugging-pipe`: no port is opened), in a fresh profile removed afterwards, with extensions off and the system keychain left alone
+  (`--use-mock-keychain`, `--password-store=basic`).
+  None found is a result, `no browser found: looked for …`, never a guess.
+- **What it reports.** The steps have their own bounds (`Waits`) and the whole look 20 s; a page slower than that is
+  reported as seen by then. Findings come first: uncaught errors and console errors with `file:line:column` (five, then
+  a count), failed requests (a network error, a status of 400 or more, and a file outside the work folder, which tongs
+  refuses to the page through request interception), a blank screen (one colour over all but under one thousandth of
+  the pixels and no visible text) and WebGL drawn in software (the renderer read in a page of its own). Then the frames
+  drawn in the 4 s after load, counted by a wrapper of `requestAnimationFrame` put in before the page's own scripts,
+  with the longest gap; the title; the length of the visible text; and a 1280×800 screenshot, sent as an image when the
+  engine takes images (§4.2) and otherwise named as not sent.
+- **Where it runs.** On Linux, under a session that confines its commands, the browser runs under the same Landlock
+  rules narrowed to its profile folder (`WorkConfinement::only`): it writes there and to `/dev/null`, not in the work
+  folder. The profile is a short-named folder (`t` and six hex digits, new at each try) in the session's temp folder, the one place the session's
+  rules let it be; a sandbox with no temp folder, or a folder too deep for the socket the browser makes below it (a
+  Unix socket's path is at most 107 bytes on Linux, 103 on macOS), is the named error `page_profile`. Elsewhere the
+  browser is not confined and its profile goes in the host's temp folder. Reads are not held, as for `shell`; a page's
+  `file://` requests outside the work folder are refused by tongs through the browser's request interception (Chrome has
+  no switch that holds `file://` to a folder). tongs running as root starts the browser with `--no-sandbox`, since
+  Chrome's own sandbox refuses root, and the result says so. The network is open; downloads are refused. A `page` call
+  asks in `ask` and `edits`: a page can send what the model read to any address, which no edit can do (`SECURITY.md`).
+- **The stop check.** When the model ends its turn with an answer and no call, the core looks before it accepts the
+  end (`run::check`). A page is due when it ends in `.html` or `.htm`, a `write`, `edit` or `move` of this session
+  changed it, and nothing looked at it since: a look is the model's own `page` call on it, or a `check` note written
+  before the person's last message (a return in this turn is not a look, so a page handed back is opened again). At most
+  three (`PAGES`) are opened, the most recently changed first. The check opens nothing, writes nothing and says `not
+  checked` (a `checked` event, no note) when `page_check` is `off` or `--no-page-check` was given, when no browser was
+  found, when the session's gate would ask or refuse a `page` call on the page (the mode or a rule; a check never puts a
+  question to the person), or when the browser fails. Otherwise it writes a `check` note (§7.6) and sends `checked`. A
+  clean page accepts the end (`checked:` lines). Findings with a return left go back to the model, and the run goes on
+  from the note: at most two returns (`RETURNS`) in one turn of the person. After the second, at the run's last turn or
+  with no turn left, the end is accepted with the findings shown (`failing:` lines). A cancelled check accepts the end.
+  A check that opens pages also names, after them, each file whose last syntax check (the `check` record of a `write`
+  or `edit` on the path) left findings open: `app.js: 1 finding open at its last syntax check (balance scan)`. That
+  line says what the record says, opens nothing and hands nothing back.
+- **Where it shows.** The chat draws each line as a note row; `tongs run` prints them on stderr before its summary;
+  `--json` and `--events` carry `checked { entry, check }`, `check` being `{"kind": "clean" | "returned" | "failing",
+  "lines", "nth"}` or `{"kind": "not_checked", "pages", "why": {"kind": "off" | "no_browser" | "not_permitted" |
+  "failed", "detail"}}`, and the `result` of `--json` has the last one in its `check` key.
 
 ## 8. Compaction (M2b)
 
@@ -1433,7 +1485,8 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   cannot be had for a request: `missing` (the store looked and found none), `damaged`, `not_loaded` (this process has not
   read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
-  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `received { entry, from, offset, text }`, `inbox_refused { offset, bytes, cause, name }` and
+  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `call_planned`, `slip`, `repeat_blocked`; `checked
+  { entry, check }` (§7.10); `received { entry, from, offset, text }`, `inbox_refused { offset, bytes, cause, name }` and
   `posted { call, turn, text }` (§7.8, §7.9); `fast_path_refused
   { action, name, fallback }`; `pinned`, `pin_refused`, `evicted`, `spilled`, `restored`, `budget`; `job_progress`,
   `item_done`; `journal_repaired { bytes, blobs_removed }`, `lagged { dropped }`; a `call_finished` that returned images

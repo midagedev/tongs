@@ -56,6 +56,8 @@ request), and **structured** when it holds several values and is edited in the f
 | `engines.NAME.effort_budgets` | with `reasoning_budget`: the tokens each level asks for, an object of `low`, `medium`, `high`, `xhigh` and `max` (a whole number or `-1` for no cap); the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1 | session |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session | session |
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
+| `page_check` | `on` or `off`: whether the pages a session changed are opened in a headless browser before a turn ends | session |
+| `browser` | the path of the Chrome, Chromium, Edge or Brave program pages open in | read at start |
 | `sandbox` | `work-folder` or `off`: what holds a command the model runs | session |
 | `max_turns` | the most model turns of `tongs run PROMPT` (the chat has no such bound) | session |
 | `timeout` | the seconds `tongs run PROMPT` may take, counted from its first request | session |
@@ -171,6 +173,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--reduced-motion` | `reduced_motion` |
 | `--sandbox` | `sandbox` |
 | `--no-memory` | `memory` |
+| `--no-page-check` | `page_check` |
 | `--max-turns` | `max_turns` |
 | `--timeout` | `timeout` |
 | `--shell-env` | `shell_env` |
@@ -243,10 +246,11 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   the default engine's model and key never ride along to an address it did not name. With `--engine NAME`,
   `$TONGS_ENDPOINT` is not read at all: the engine's key goes to the engine's own address, or to one you typed as
   `--endpoint`, never to one that was only exported. `tongs config` prints `tongs_endpoint ignored (an engine is
-  named)` when that happens. The one other variable is `$TONGS_REDUCED_MOTION`: `1`, `true`, `on` or `yes` turns
+  named)` when that happens. Another variable is `$TONGS_REDUCED_MOTION`: `1`, `true`, `on` or `yes` turns
   reduced motion on, `0`, `false`, `off` or `no` turns it off (any case), empty is as unset, and any other value is
   refused by name (exit code 78). The flag wins over it and it wins over the file, whichever engine is named;
-  `tongs config` shows what set it as `reduced_motion_source`.
+  `tongs config` shows what set it as `reduced_motion_source`. `$TONGS_BROWSER`, the path of a browser program, wins
+  over the file's `browser`; empty is as unset, and `tongs config` shows it as `browser_source`.
 - **The keys are checked strictly.** An unknown key, a wrong type, a repeated key or invalid JSON is refused by its key
   path (or line and column) with exit code 78, before the server is asked. The file's shape is checked then, and its
   values when a command uses them.
@@ -270,6 +274,8 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 | `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
+| `page_check` | `on` (the default) or `off`: whether each page (`.html`, `.htm`) a session wrote or edited is opened in a headless browser before a turn ends, its findings handed back to the model at most twice in your turn (`tongs chat` and `tongs run PROMPT`; `--no-page-check` wins). It runs where opening a page runs without asking: mode `all`, or an allow rule `page` |
+| `browser` | the path of the Chrome, Chromium, Edge or Brave program the `page` tool and the page check open pages in (`$TONGS_BROWSER` wins); without either, tongs looks on `PATH` for `chromium`, `google-chrome`, `microsoft-edge`, `brave-browser` and the like, and on macOS in `Applications` |
 | `max_turns` | a whole number of 1 or more: the most model turns of `tongs run PROMPT` (`--max-turns` wins); the chat has no such bound |
 | `timeout` | a whole number of seconds, 1 or more: how long `tongs run PROMPT` may take from its first request (`--timeout` wins) |
 | `show` | what the chat and the summary of `tongs run PROMPT` show, with the keys below; every key is optional |

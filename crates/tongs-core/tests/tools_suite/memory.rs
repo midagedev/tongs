@@ -83,12 +83,12 @@ fn the_two_tools_follow_the_built_in_ones_with_the_descriptions_the_model_reads(
     assert_eq!(
         names,
         [
-            "read", "list", "grep", "write", "edit", "move", "shell", "remember", "forget"
+            "read", "list", "grep", "write", "edit", "move", "shell", "page", "remember", "forget"
         ]
     );
-    assert_eq!(specs[7].1, REMEMBER);
-    assert_eq!(specs[8].1, FORGET);
-    for spec in toolbox.registry().specs().skip(7) {
+    assert_eq!(specs[8].1, REMEMBER);
+    assert_eq!(specs[9].1, FORGET);
+    for spec in toolbox.registry().specs().skip(8) {
         let schema: serde_json::Value =
             serde_json::from_str(spec.schema().text()).expect("a schema is JSON");
         assert_eq!(schema["required"], json!(["text"]), "{}", spec.name());

@@ -14,7 +14,7 @@ use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::inbox::{Offset, Sender};
 use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::{Usage, Verdict};
-use tongs_core::run::Price;
+use tongs_core::run::{NotChecked, Price, StopCheck};
 use tongs_core::speed::Speed;
 use tongs_core::tools::{Allowance, ApprovalRequest, Effect, Guard, MemoryAct, Millis};
 use tongs_core::units::{Bytes, Tokens};
@@ -23,7 +23,7 @@ use crate::lines;
 use crate::speed;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 28] = [
+pub(crate) const EVENTS: [(&str, &str); 29] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -34,7 +34,11 @@ pub(crate) const EVENTS: [(&str, &str); 28] = [
     ),
     (
         "noted",
-        "entry (the note entry), note (place, memory, unattended, attended, limit or empty), text (the note, as stored and sent)",
+        "entry (the note entry), note (place, memory, unattended, attended, limit or empty; a check note comes as checked), text (the note, as stored and sent)",
+    ),
+    (
+        "checked",
+        "entry (the check note, null when none was written), check: {kind: clean, lines} or {kind: returned, nth, lines} or {kind: failing, lines} or {kind: not_checked, pages, why: {kind: off} or {kind: no_browser, detail} or {kind: not_permitted, detail} or {kind: failed, detail}}; the stop check of a turn that ended by itself: the pages the session changed, opened in a headless browser before the turn was accepted (`lines`: one a page)",
     ),
     (
         "received",
@@ -65,7 +69,7 @@ pub(crate) const EVENTS: [(&str, &str); 28] = [
     ),
     (
         "call_planned",
-        "call, tool, effects: [{kind: read, path} or {kind: write, path} or {kind: move, from, to} or {kind: network, host} or {kind: process, command, cwd} or {kind: host, class}]",
+        "call, tool, effects: [{kind: read, path} or {kind: write, path} or {kind: move, from, to} or {kind: network, host} or {kind: process, command, cwd} or {kind: browser, page} or {kind: host, class}]",
     ),
     (
         "approval_requested",
@@ -110,6 +114,7 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
     match event {
         Event::RunStarted { .. } => "run_started",
         Event::Noted { .. } => "noted",
+        Event::Checked { .. } => "checked",
         Event::Received { .. } => "received",
         Event::InboxRefused { .. } => "inbox_refused",
         Event::TurnStarted { .. } => "turn_started",
@@ -135,6 +140,33 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::Branched { .. } => "branched",
         Event::HeadSwitched { .. } => "head_switched",
         Event::Lagged { .. } => "lagged",
+    }
+}
+
+/// A `checked` line: the note, when one was written, and what the check came to.
+fn checked_json(name: &str, entry: Option<&EntryId>, check: &StopCheck) -> Value {
+    json!({"event": name, "entry": entry.map(ToString::to_string), "check": check_json(check)})
+}
+
+/// What a stop check came to, as the `checked` line and the run's `result` say it.
+pub(crate) fn check_json(check: &StopCheck) -> Value {
+    match check {
+        StopCheck::Clean { lines } => json!({"kind": "clean", "lines": lines}),
+        StopCheck::Returned { nth, lines } => {
+            json!({"kind": "returned", "nth": nth, "lines": lines})
+        }
+        StopCheck::Failing { lines } => json!({"kind": "failing", "lines": lines}),
+        StopCheck::NotChecked { pages, why } => {
+            let why = match why {
+                NotChecked::Off => json!({"kind": "off"}),
+                NotChecked::NoBrowser(detail) => json!({"kind": "no_browser", "detail": detail}),
+                NotChecked::NotPermitted(detail) => {
+                    json!({"kind": "not_permitted", "detail": detail})
+                }
+                NotChecked::Failed(detail) => json!({"kind": "failed", "detail": detail}),
+            };
+            json!({"kind": "not_checked", "pages": pages, "why": why})
+        }
     }
 }
 
@@ -185,6 +217,7 @@ fn effect_json(effect: &Effect) -> Value {
         Effect::Process { command, cwd } => {
             json!({"kind": "process", "command": command, "cwd": cwd.shown()})
         }
+        Effect::Browser { page } => json!({"kind": "browser", "page": page}),
         Effect::Host { class } => json!({"kind": "host", "class": class}),
         Effect::Mcp { server, tool } => {
             json!({"kind": "mcp", "server": server.as_str(), "tool": tool.as_str()})
@@ -418,6 +451,7 @@ fn fields(event: &Event) -> Value {
             json!({"event": name, "how": how_word(*how), "engine": value_of(engine)})
         }
         Event::Noted { entry, note, text } => noted_json(name, entry, *note, text),
+        Event::Checked { entry, check } => checked_json(name, entry.as_ref(), check),
         Event::Received {
             entry,
             from,

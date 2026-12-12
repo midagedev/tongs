@@ -118,6 +118,7 @@ pub struct RunEnd {
     pub turns: u32,
     /// The last entry it wrote (an `assistant`, `tool`, `partial`, `empty` or `user` entry, or a compaction's `header`),
     /// or the path's last entry when it wrote none. A host reads the final answer here: a run that ends on an answer that
-    /// held nothing ends on its `empty` entry, which is off the path.
+    /// held nothing ends on its `empty` entry, which is off the path, and the `check` note written after an answer the
+    /// run ended on (design §7.10) is not this entry: the answer is.
     pub last: Arc<Entry>,
 }

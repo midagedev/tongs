@@ -39,6 +39,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-tools` | no tools: the model only talks, and no MCP server starts |
 | `--no-mcp` | start none of the config file's MCP servers |
 | `--no-memory` | tell a new session none of the notes earlier sessions saved, give the model no `remember` or `forget`, and read and write no notes file |
+| `--no-page-check` | do not open the pages a session wrote or edited in a headless browser before a turn ends; the `page` tool stays |
 | `--allow-all` | let `/mode all` be chosen in this chat |
 | `--no-project-file` | do not read `AGENTS.md` or `CLAUDE.md` into a new session |
 | `--system SETTING` | the system text of a new session: `default`, `none` or the path of a text file that replaces the default text |
@@ -88,6 +89,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-tools` | with a PROMPT: no tools, so the model only talks and no MCP server starts; not with `--mode` |
 | `--no-mcp` | with a PROMPT: start none of the config file's MCP servers |
 | `--no-memory` | with a PROMPT: as `tongs chat --no-memory` |
+| `--no-page-check` | with a PROMPT: as `tongs chat --no-page-check` |
 | `--inbox FILE` | with a PROMPT: a file whoever started the run appends messages to, one JSON line each; the run reads them between requests, and goes on instead of ending when one is waiting |
 | `--outbox FILE` | with a PROMPT: give the model of a new session a `tell` tool that appends one JSON line to this file, for whoever started the run; not with `--no-tools` |
 | `--sandbox NAME` | with a PROMPT: `work-folder` or `off`, as `tongs chat --sandbox`; `work-folder` asked for by name where this machine cannot enforce it ends the run before its first request (exit 78) |

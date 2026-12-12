@@ -4,7 +4,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::atomic::{Written, atomic_write};
-use super::{builtin_name, foreign_plan};
+use super::builtin_name;
 use crate::tools::check::{CheckTable, Wrote, checked, scan_file};
 use crate::tools::cx::ToolCx;
 use crate::tools::error::ToolError;
@@ -97,7 +97,7 @@ impl Tool for WriteTool {
         Box::pin(async move {
             let args: Args = parse_args(plan.tool(), plan.arguments())?;
             let [Effect::Write(planned)] = plan.effects() else {
-                return Err(foreign_plan(&plan));
+                return Err(plan.foreign());
             };
             let work = cx.work().clone();
             let planned = planned.clone();

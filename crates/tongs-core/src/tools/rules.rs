@@ -32,7 +32,9 @@ use crate::mcp::{PREFIX as MCP_PREFIX, ServerName, hidden, is_mcp_tool};
 
 /// The built-in tools' names, in the order the toolbox registers them: the words a bare rule may use, with the names of
 /// the host's own tools.
-pub const BUILTIN: [&str; 7] = ["read", "list", "grep", "write", "edit", "move", "shell"];
+pub const BUILTIN: [&str; 8] = [
+    "read", "list", "grep", "write", "edit", "move", "shell", "page",
+];
 
 /// The most characters a rule's text has.
 // PIN(2026-12-11): a rule is a name or a short command pattern; 200 holds any sensible one and bounds what the config
@@ -485,6 +487,7 @@ impl Rule {
                 | Effect::Write(_)
                 | Effect::Move { .. }
                 | Effect::Network { .. }
+                | Effect::Browser { .. }
                 | Effect::Host { .. }
                 | Effect::Mcp { .. }
                 | Effect::Memory { .. } => None,

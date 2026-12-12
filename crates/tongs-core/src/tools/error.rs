@@ -10,6 +10,7 @@ use thiserror::Error;
 
 use super::approval::{ApprovalError, Bar};
 use super::output::ToolOutput;
+use super::page::PageError;
 use super::seam::Bytes;
 use super::shell::ExecError;
 use crate::image::{ImageError, ImageMedia, ImagesFull, SizeText};
@@ -137,6 +138,9 @@ pub enum ToolError {
     /// The outbox refused the `tell` call, or cannot be written (design §7.9).
     #[error(transparent)]
     Outbox(#[from] OutboxError),
+    /// `page` could not open the page in a browser.
+    #[error(transparent)]
+    Page(#[from] PageError),
     /// The host or the user refused the call.
     #[error(
         "rejected: the call to {tool} was not allowed ({why}) — do not repeat it; ask the user or choose another way"
@@ -344,6 +348,7 @@ impl ToolError {
             Self::Mcp(error) => error.name(),
             Self::Memory(error) => error.name(),
             Self::Outbox(error) => error.name(),
+            Self::Page(error) => error.name(),
             Self::Rejected { .. } => "rejected",
             Self::Barred(bar) => bar.name(),
             Self::NotFound { .. } => "not_found",
@@ -400,6 +405,7 @@ impl ToolError {
             Self::Mcp(error) => error.for_model(),
             Self::Memory(error) => error.for_model(),
             Self::Outbox(error) => error.for_model(),
+            Self::Page(error) => error.for_model(),
             Self::Rejected { tool, why } => format!(
                 "{name}: the user did not allow this call to {tool} ({why}); do not repeat it, ask the user or choose another way."
             ),

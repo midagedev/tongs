@@ -31,7 +31,10 @@ there is.
   `memory` note, after the place note and before the unattended one, when a notes file holds a line (see "Memory"). The
   `limit` note at the last turn. The chat shows each as one dim row, and `--json` and `--events` carry a `noted` event
   with the kind, the entry and the text. A message read from an `--inbox` is a note of its own kind, `message`, and its
-  event is `received`. A session opened again keeps its header and gets no place note it did not have.
+  event is `received`. The `check` note, after an answer that ended a turn in which the session changed a page: what
+  tongs saw when it opened the page in a headless browser; with findings, the model is asked to fix them or say why
+  they stay (`docs/design.md`, §7.10), and its event is `checked`. A session opened again keeps its header and gets no
+  place note it did not have.
   A `tongs` older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name,
   asking for an upgrade.
 

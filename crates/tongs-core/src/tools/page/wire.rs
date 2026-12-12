@@ -1,0 +1,359 @@
+//! The pipe to a Chromium-family browser: `--remote-debugging-pipe` reads the protocol's commands from descriptor 3 and
+//! writes its answers and events to descriptor 4, each message one JSON object ended by a NUL byte.
+//!
+//! std cannot hand a child descriptors other than 0, 1 and 2 without `unsafe` (R1), so the browser is started by `sh`,
+//! which moves them before it becomes the browser: `exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>&2`. The command's standard
+//! input is the pipe the commands go down, its standard output the one the answers come up, and the browser starts with
+//! both moved to 3 and 4 and its own standard input and output on `/dev/null` and the error pipe. `exec` keeps the
+//! process: the child tongs started, its process group and the browser are one.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::time::{Instant, timeout_at};
+
+use super::PageError;
+use crate::tools::Confine;
+
+/// The line `sh` runs: the browser, with the two pipes moved to the descriptors the protocol uses.
+pub(super) const REMAP: &str = r#"exec "$0" "$@" 3<&0 4>&1 0</dev/null 1>&2"#;
+
+/// The most bytes one message may hold: a screenshot of the largest viewport is far under it.
+// PIN(2026-12-12): design value: a 1280×800 png screenshot is about 0.3 MB [m: the round's probe], 0.4 MB in base64; 32 MiB
+// holds a hundred times that, and a browser that sends more is not answering the protocol.
+const MESSAGE_MAX: usize = 32 << 20;
+
+/// One read from the pipe.
+const READ_CHUNK: usize = 64 * 1024;
+
+/// The most bytes of the browser's standard error kept, for the error of a browser that did not start.
+const STDERR_KEPT: usize = 2048;
+
+/// A message from the browser: the answer to a command (it has an `id`), or an event.
+#[derive(Debug, Deserialize)]
+pub(super) struct Incoming {
+    /// The command it answers.
+    pub(super) id: Option<u64>,
+    /// The event's name.
+    pub(super) method: Option<String>,
+    /// The session (target) it belongs to.
+    #[serde(rename = "sessionId")]
+    pub(super) session: Option<String>,
+    /// The answer.
+    pub(super) result: Option<Value>,
+    /// The refusal of a command.
+    pub(super) error: Option<Value>,
+    /// The event's parameters.
+    pub(super) params: Option<Value>,
+}
+
+/// How waiting for a message ended without one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Quiet {
+    /// The deadline came first.
+    Deadline,
+    /// The browser closed its end.
+    Closed,
+}
+
+/// The browser as a process: the child, its pipes, and the group it leads.
+pub(super) struct Wire {
+    child: Child,
+    group: Group,
+    input: ChildStdin,
+    output: ChildStdout,
+    buffer: Vec<u8>,
+    next: u64,
+    stderr: tokio::task::JoinHandle<Vec<u8>>,
+}
+
+/// What a browser is started with.
+pub(super) struct Start<'a> {
+    /// The program.
+    pub(super) program: &'a Path,
+    /// Its arguments.
+    pub(super) arguments: Vec<String>,
+    /// The environment it gets, the child's own cleared first.
+    pub(super) env: Vec<(String, String)>,
+    /// Where it may write: nothing held, or the session's sandbox (Linux only; see [`spawn`]).
+    pub(super) confine: &'a Confine,
+    /// The folder it starts in.
+    pub(super) cwd: PathBuf,
+}
+
+impl Wire {
+    /// Starts the browser of `start`.
+    ///
+    /// # Errors
+    ///
+    /// [`PageError::Start`] when it cannot be started.
+    pub(super) async fn start(start: Start<'_>) -> Result<Self, PageError> {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg("-c")
+            .arg(REMAP)
+            .arg(start.program)
+            .args(&start.arguments)
+            .current_dir(&start.cwd)
+            .env_clear()
+            .envs(
+                start
+                    .env
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str())),
+            )
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0)
+            .kill_on_drop(true);
+        let mut child = spawn(command, start.confine).await?;
+        let group = Group::of(&child)?;
+        let missing = || PageError::Start {
+            detail: "the browser's pipes were not made".to_owned(),
+        };
+        let input = child.stdin.take().ok_or_else(missing)?;
+        let output = child.stdout.take().ok_or_else(missing)?;
+        let mut error = child.stderr.take().ok_or_else(missing)?;
+        // The browser's own messages are read as they come, so a full pipe never stops it; the last of them are kept
+        // for the error of a browser that did not answer.
+        let stderr = tokio::spawn(async move {
+            let mut kept: Vec<u8> = Vec::new();
+            let mut chunk = vec![0_u8; 4096];
+            while let Ok(read) = error.read(&mut chunk).await {
+                let Some(read) = chunk.get(..read).filter(|bytes| !bytes.is_empty()) else {
+                    break;
+                };
+                kept.extend_from_slice(read);
+                if kept.len() > STDERR_KEPT {
+                    kept.drain(..kept.len() - STDERR_KEPT);
+                }
+            }
+            kept
+        });
+        Ok(Self {
+            child,
+            group,
+            input,
+            output,
+            buffer: Vec::new(),
+            next: 0,
+            stderr,
+        })
+    }
+
+    /// Sends a command and returns its id. `session` names the target it is for; `None` is the browser.
+    ///
+    /// # Errors
+    ///
+    /// [`PageError::Pipe`] when the browser's end is closed.
+    pub(super) async fn send(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+    ) -> Result<u64, PageError> {
+        self.next = self.next.saturating_add(1);
+        let id = self.next;
+        let mut message = json!({"id": id, "method": method, "params": params});
+        if let (Some(session), Some(object)) = (session, message.as_object_mut()) {
+            object.insert("sessionId".to_owned(), Value::String(session.to_owned()));
+        }
+        let mut bytes = serde_json::to_vec(&message).map_err(|error| PageError::Pipe {
+            detail: error.to_string(),
+        })?;
+        bytes.push(0);
+        self.input
+            .write_all(&bytes)
+            .await
+            .map_err(|error| PageError::Pipe {
+                detail: format!("write {method}: {error}"),
+            })?;
+        Ok(id)
+    }
+
+    /// The next message, or why none came before `deadline`.
+    ///
+    /// # Errors
+    ///
+    /// [`PageError::Pipe`] for a message that is not JSON or is larger than [`MESSAGE_MAX`], or a read that failed.
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropped, no byte is lost: what was read stays in the buffer for the next call.
+    pub(super) async fn next(
+        &mut self,
+        deadline: Instant,
+    ) -> Result<Result<Incoming, Quiet>, PageError> {
+        loop {
+            if let Some(end) = self.buffer.iter().position(|byte| *byte == 0) {
+                let message: Vec<u8> = self.buffer.drain(..=end).collect();
+                let body = message.get(..end).unwrap_or_default();
+                let incoming = serde_json::from_slice(body).map_err(|error| PageError::Pipe {
+                    detail: format!("a message that is not the protocol's: {error}"),
+                })?;
+                return Ok(Ok(incoming));
+            }
+            if self.buffer.len() > MESSAGE_MAX {
+                return Err(PageError::Pipe {
+                    detail: format!("a message over {MESSAGE_MAX} bytes"),
+                });
+            }
+            let mut chunk = vec![0_u8; READ_CHUNK];
+            match timeout_at(deadline, self.output.read(&mut chunk)).await {
+                Err(_) => return Ok(Err(Quiet::Deadline)),
+                Ok(Ok(0)) => return Ok(Err(Quiet::Closed)),
+                Ok(Ok(read)) => self
+                    .buffer
+                    .extend_from_slice(chunk.get(..read).unwrap_or_default()),
+                Ok(Err(error)) => {
+                    return Err(PageError::Pipe {
+                        detail: format!("read: {error}"),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Ends the browser: asks it to close, waits for it until `deadline`, then kills its whole group whatever it did,
+    /// and returns the last of what it wrote to its standard error.
+    pub(super) async fn end(mut self, deadline: Instant) -> Vec<u8> {
+        // A browser that is already gone cannot be asked; the kill below ends what is left either way.
+        if self.send("Browser.close", json!({}), None).await.is_ok() {
+            // R4 reason: the wait is bounded and the group is killed after it whatever it answered.
+            timeout_at(deadline, self.child.wait()).await.ok();
+        }
+        self.group.kill();
+        // The child is reaped here; the kill above ended it.
+        self.child.wait().await.ok();
+        // R4 reason: a reader that failed kept nothing worth more than an empty tail.
+        self.stderr.await.unwrap_or_default()
+    }
+
+    /// Kills the whole group now and returns what the browser wrote to its standard error: for a browser that did not
+    /// answer.
+    pub(super) async fn kill(mut self) -> Vec<u8> {
+        self.group.kill();
+        self.child.wait().await.ok();
+        self.stderr.await.unwrap_or_default()
+    }
+}
+
+/// Starts `command` as the session's sandbox says. On Linux a confined browser is started from a thread restricted by
+/// Landlock (writes only in the work folder and the session's temp folder, where its profile is); the thread is made for
+/// it and ends, so no thread the host keeps is restricted. On macOS the browser is not wrapped in the `sandbox-exec`
+/// profile of a command, whose deny-default rules a browser does not start under (SECURITY.md): its own sandbox holds
+/// the page.
+#[cfg(target_os = "linux")]
+async fn spawn(mut command: Command, confine: &Confine) -> Result<Child, PageError> {
+    let Confine::Work(work) = confine else {
+        return command.spawn().map_err(|error| PageError::Start {
+            detail: error.to_string(),
+        });
+    };
+    let work = std::sync::Arc::clone(work);
+    let runtime = tokio::runtime::Handle::try_current().map_err(|error| PageError::Start {
+        detail: error.to_string(),
+    })?;
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new()
+        .name("tongs-page".to_owned())
+        .spawn(move || {
+            let _inside = runtime.enter();
+            let started = crate::tools::shell::restrict_this_thread(&work)
+                .map_err(|error| PageError::Start {
+                    detail: error.to_string(),
+                })
+                .and_then(|()| {
+                    command.spawn().map_err(|error| PageError::Start {
+                        detail: error.to_string(),
+                    })
+                });
+            // R4 reason: a caller that was dropped is gone; the child comes back in the message and is dropped here,
+            // which kills it (`kill_on_drop`).
+            sender.send(started).ok();
+        })
+        .map_err(|error| PageError::Start {
+            detail: error.to_string(),
+        })?;
+    let started = receiver.await.map_err(|_| PageError::Start {
+        detail: "the starting thread ended without an answer".to_owned(),
+    })?;
+    if thread.join().is_err() {
+        return Err(PageError::Start {
+            detail: "the starting thread failed".to_owned(),
+        });
+    }
+    started
+}
+
+/// Starts `command` unconfined: see the Linux version for why.
+#[cfg(not(target_os = "linux"))]
+async fn spawn(mut command: Command, _confine: &Confine) -> Result<Child, PageError> {
+    command.spawn().map_err(|error| PageError::Start {
+        detail: error.to_string(),
+    })
+}
+
+/// The browser's process group, led by the child: killed when it is dropped, so no helper process of the browser
+/// outlives the call.
+struct Group {
+    pgid: Option<nix::unistd::Pid>,
+}
+
+impl Group {
+    /// The group `child` leads.
+    fn of(child: &Child) -> Result<Self, PageError> {
+        let pgid = child
+            .id()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .filter(|pid| *pid > 1)
+            .map(nix::unistd::Pid::from_raw)
+            .ok_or_else(|| PageError::Start {
+                detail: "the browser has no process id".to_owned(),
+            })?;
+        Ok(Self { pgid: Some(pgid) })
+    }
+
+    /// Kills every process of the group, once.
+    fn kill(&mut self) {
+        if let Some(pgid) = self.pgid.take() {
+            // A group that is already gone is not an error: nothing is left to end.
+            nix::sys::signal::killpg(pgid, nix::sys::signal::Signal::SIGKILL).ok();
+        }
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The answers that came while other things were waited for, by command id.
+#[derive(Default)]
+pub(super) struct Answers(BTreeMap<u64, Result<Value, String>>);
+
+impl Answers {
+    /// Keeps the answer `incoming` carries.
+    pub(super) fn keep(&mut self, id: u64, incoming: Incoming) {
+        let answer = match incoming.error {
+            Some(error) => Err(error
+                .get("message")
+                .and_then(Value::as_str)
+                .map_or_else(|| error.to_string(), str::to_owned)),
+            None => Ok(incoming.result.unwrap_or(Value::Null)),
+        };
+        self.0.insert(id, answer);
+    }
+
+    /// Takes the answer to `id`, if it came.
+    pub(super) fn take(&mut self, id: u64) -> Option<Result<Value, String>> {
+        self.0.remove(&id)
+    }
+}

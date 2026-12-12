@@ -1087,6 +1087,9 @@ fn finish(
                     .and_then(|()| sink.out.flush())
                     .map_err(PlayError::Output)?;
             }
+            for line in report.check_lines() {
+                sink.stderr_line(&line)?;
+            }
             sink.stderr_line(&report.summary())?;
         }
     }

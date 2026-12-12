@@ -437,24 +437,21 @@ impl<'s, 'c> Run<'s, 'c> {
             };
             last = Arc::clone(&decided.entry);
             let calls = match decided.then {
-                // The last turn's answer, whatever it is, ends the run at its limit, its text the run's last message.
-                Then::Stop(_) | Then::Empty(_) if last_turn => break Stop::TurnLimit,
-                // An answer that made no call ends the run, unless a message arrived while it was given and a turn is
-                // left: the inbox is read once here, nothing is waited for (design §7.8). The message is new input, so
-                // the request that carries it is a fresh one, whatever this answer was the answer to: a re-ask or a
-                // retry does not carry over to it, and an empty answer to it is asked again once as any is.
-                //
-                // An answer that held nothing takes none of the inbox's looks (design §7.8): the re-ask is not a turn
-                // boundary, so what arrives meanwhile is read at the next boundary or at the end of the re-ask's own
-                // answer, and a run that ends on its empty answers leaves the rest of the file for the next run.
-                Then::Stop(Stop::EndTurn) if turns < limits.turns => {
-                    if !self.goes_on(&mut last).await? {
-                        break Stop::EndTurn;
+                // An answer that ended its turn by itself: the inbox, then the stop check, decide (`Run::ended`).
+                Then::Stop(Stop::EndTurn) => {
+                    let left = turns < limits.turns;
+                    if let Some(stop) = self.ended(&mut last, last_turn, left, cancel).await? {
+                        break stop;
                     }
                     ask = ask.after_readable();
                     continue;
                 }
+                // The last turn's answer, whatever it is, ends the run at its limit, its text the run's last message.
+                Then::Stop(_) | Then::Empty(_) if last_turn => break Stop::TurnLimit,
                 Then::Stop(stop) => break stop,
+                // An answer that held nothing takes none of the inbox's looks (design §7.8): the re-ask is not a turn
+                // boundary, so what arrives meanwhile is read at the next boundary or at the end of the re-ask's own
+                // answer, and a run that ends on its empty answers leaves the rest of the file for the next run.
                 Then::Empty(reask) => {
                     let Some((next, note)) = self.reask(reask).await? else {
                         break Stop::EndTurn;

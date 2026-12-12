@@ -80,6 +80,7 @@ impl ApprovalMode {
                 Effect::Read(_)
                 | Effect::Network { .. }
                 | Effect::Process { .. }
+                | Effect::Browser { .. }
                 | Effect::Host { .. }
                 | Effect::Mcp { .. } => true,
             },

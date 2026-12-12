@@ -5,7 +5,7 @@ use std::io::Read as _;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::{Content, builtin_name, foreign_plan, prefix_within, read_content};
+use super::{Content, builtin_name, prefix_within, read_content};
 use crate::image::{
     CheckedImage, HEAD_BYTES, ImageError, ImageHead, ImageLimits, ImageMedia, LabeledImage,
     SizeText,
@@ -75,7 +75,7 @@ impl Tool for ReadTool {
         Box::pin(async move {
             let args: Args = parse_args(plan.tool(), plan.arguments())?;
             let [Effect::Read(planned)] = plan.effects() else {
-                return Err(foreign_plan(&plan));
+                return Err(plan.foreign());
             };
             let work = cx.work().clone();
             let planned = planned.clone();

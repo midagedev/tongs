@@ -69,7 +69,9 @@ impl Step {
             let step = match (tool, effect) {
                 // A read changes nothing, and a note is the person's own file outside the work folder: the run changed nothing
                 // in the folder.
-                (_, Effect::Read(_) | Effect::Memory { .. }) => continue,
+                // Opening a page writes nothing in the work folder either: the browser's own files are in its profile, in
+                // the session's temp folder, removed after the look.
+                (_, Effect::Read(_) | Effect::Memory { .. } | Effect::Browser { .. }) => continue,
                 (WRITE, Effect::Write(path)) => Self::Writes(path.shown().to_owned()),
                 (EDIT, Effect::Write(path)) => Self::Edits(path.shown().to_owned()),
                 (MOVE, Effect::Move { from, to }) => Self::Moves(Move {
@@ -251,6 +253,7 @@ impl Ledger {
             }
             Event::RunStarted { .. }
             | Event::Noted { .. }
+            | Event::Checked { .. }
             | Event::Received { .. }
             | Event::InboxRefused { .. }
             | Event::Posted { .. }

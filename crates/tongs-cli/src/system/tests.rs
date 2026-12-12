@@ -20,12 +20,28 @@ fn digest(text: &str) -> String {
 // SYNTHESIS.md §7). Derivation: 2292 + 83 = 2375 bytes (`wc -c` of the file as written), under the 2,600
 // ceiling. FAIL-first: the old pins read `left: 2375 right: 2292` and then, with the length moved, the digest
 // `left: "b942a0ca…" right: "066a50fa…"` against the new text; no_tools.md is unchanged (728, same digest).
+// RE-PIN(2026-12-12): "# Checking your work" and "# Finishing" rewritten for the checks tongs runs itself (the page
+// check before a turn ends, the syntax check after a write): a check counts only when it ran the real thing, a
+// stand-in or a syntax check never reports "no errors", what cannot run is said not checked; line 10 names the marker
+// of tongs's own notes ("Context from tongs"), the one the stop check's notes begin with. Derivation: 2375 + 219 = 2594
+// bytes (`wc -c` of the file as written), under the 2,600 ceiling. FAIL-first: against a first cut the old pins read
+// `left: 2615 right: 2375` and the ceiling `core.md is 2615 bytes; the ceiling is 2600`; the text was cut to fit, and
+// the digest then read `left: "0b7affd8…"` against a digest worked out by hand, not by `digest`.
+// RE-PIN(2026-12-13): two additions the maintainer asked for, after the night's runs. Under "# How to work", that
+// thinking may be cut off without warning (the default thinking budget stays 4,096 tokens), so the shared names come
+// before acting. For the `note: check` block that `write` and `edit` now add: line 10 names it with "Context from
+// tongs" as tongs's own report, and under "# Checking your work" its place is fixed first, `passed` is a parser's
+// verdict and not a run, and `same findings remain since N edits` is a defect the last edits missed. Derivation: 2594 +
+// 34 + 165 + 194 = 2987 bytes (`wc -c` of the file as written). FAIL-first: against a draft of 2,974 bytes the old pins
+// read `left: 2974 right: 2594` and the ceiling `core.md is 2974 bytes; the ceiling is 2600`. The digest was worked out
+// as `PrefixDigest::root` does it (SHA-256 of `tongs-wire`, version 1 as 4 bytes, the text), the same sum reproducing
+// the two pins before it, and this test then passed on it.
 #[test]
 fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
-    assert_eq!(CORE.len(), 2375, "core.md's bytes");
+    assert_eq!(CORE.len(), 2987, "core.md's bytes");
     assert_eq!(
         digest(CORE),
-        "b942a0ca668196dbd24276a6f0f5405d6d130e801eef9c2ae06d32ab94bd8f28",
+        "b5354c2b0c152d8e316be05fb6881ac5735402b59b05fbee786ad26795634834",
         "core.md's digest"
     );
     assert_eq!(NO_TOOLS.len(), 728, "no_tools.md's bytes");
@@ -40,7 +56,9 @@ fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
 fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
     // PIN(2026-12-12): design value. The text is in the header of every request of every session,
     // read once per session and kept warm in the prefix; 2,600 bytes is about 650 tokens at 4 bytes a token [u].
-    const CORE_CEILING: usize = 2_600;
+    // RE-PIN(2026-12-13): 3,000 bytes, about 750 tokens [d: 4 bytes a token], approved by the maintainer for the two
+    // measured additions of the same day's re-pin above (2,987 bytes); no older line was cut to make room for them.
+    const CORE_CEILING: usize = 3_000;
     assert!(
         CORE.len() < CORE_CEILING,
         "core.md is {} bytes; the ceiling is {CORE_CEILING}, and every session carries it in its prefix",
@@ -120,11 +138,14 @@ fn a_session_has_a_tool_when_it_lists_one_name() {
 }
 
 // PIN(2026-12-12): design value [d]: core.md and the outbox paragraph are one prefix, and it stays under 3,000 bytes.
-const TELLING_CEILING: usize = 3_000;
+// RE-PIN(2026-12-13): 3,400 bytes, the core ceiling (3,000 since the same day's re-pin) and the 400 bytes the two
+// ceilings were apart before it, left for the blank line and outbox.md. FAIL-first: with core.md at 2,974 (a draft of
+// the same lines) the old value read `core.md and outbox.md are 3299 bytes; the ceiling is 3000` (2,974 + 1 + 324).
+const TELLING_CEILING: usize = 3_400;
 
 // PIN(2026-12-12): outbox.md is the one paragraph a session with an outbox carries after core.md; written once, in the same
-// way as the two texts above. 324 bytes (`wc -c`), which with the 2,375 of core.md and the blank line is under the 3,000
-// ceiling below.
+// way as the two texts above. 324 bytes (`wc -c`), which with the 2,987 of core.md and the blank line is under the 3,400
+// ceiling above.
 #[test]
 fn the_outbox_text_is_the_one_pinned_by_length_and_digest_and_only_a_telling_session_carries_it() {
     assert_eq!(OUTBOX.len(), 324, "outbox.md's bytes");

@@ -710,6 +710,7 @@ impl ToolError {
             | Self::Mcp(_)
             | Self::Memory(_)
             | Self::Outbox(_)
+            | Self::Page(_)
             | Self::Rejected { .. }
             | Self::Barred(_)
             | Self::NotFound { .. }

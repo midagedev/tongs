@@ -18,8 +18,8 @@ use crate::journal::{Journal, JournalError};
 use crate::sight::Sight;
 use crate::store::{BlobStore, FactStore, Store};
 use crate::tools::{
-    AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, ModeSeat, Protected,
-    Registry, Rules, ShellConfig, ToolCx, Toolbox,
+    AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, ModeSeat, PageSeat,
+    Protected, Registry, Rules, ShellConfig, ToolCx, Toolbox,
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::Tokens;
@@ -157,6 +157,8 @@ pub struct Toolset {
     rules: Arc<Rules>,
     /// The places every session's gate asks about a write to, whatever the mode and the rules say.
     protected: Arc<Protected>,
+    /// The browser `page` and the stop check open pages in, and their bounds.
+    page: PageSeat,
 }
 
 impl Toolset {
@@ -178,6 +180,7 @@ impl Toolset {
             mode: Arc::new(ModeSeat::new(AllPermit::Withheld)),
             rules: Arc::new(Rules::none()),
             protected: Arc::new(Protected::git_only()),
+            page: PageSeat::default(),
         }
     }
 
@@ -225,6 +228,14 @@ impl Toolset {
         self
     }
 
+    /// Sets the browser `page` and the stop check open pages in ([`PageSeat`]); without it none was looked for, `page`
+    /// says so and the stop check says the pages were not checked.
+    #[must_use]
+    pub fn page(mut self, page: PageSeat) -> Self {
+        self.page = page;
+        self
+    }
+
     /// The registry the session's tools are taken from.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
@@ -237,6 +248,7 @@ impl Toolset {
         ToolCx::new(work, Arc::clone(&self.executor))
             .with_file_limits(self.files.clone())
             .with_shell(self.shell.clone())
+            .with_page(self.page.clone())
     }
 
     /// A toolbox of `registry` over `work`, with a fresh gate: no "always" answer yet, and the session's `sight` for the

@@ -88,6 +88,7 @@
 
 mod attempts;
 mod calls;
+mod check;
 mod compact;
 mod error;
 mod harness;
@@ -105,6 +106,7 @@ mod told;
 mod tools;
 mod turn;
 
+pub use check::{NotChecked, PAGES, RETURNS, StopCheck};
 pub use error::{CommandError, ConfigError, RunError, SessionError, SwitchError};
 pub use harness::{EventCapacity, Harness, HarnessConfig, Limits, SessionSpec, Toolset};
 pub use input::{RunEnd, Stop, UserInput};

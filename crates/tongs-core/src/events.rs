@@ -61,7 +61,7 @@ use crate::ids::EntryId;
 use crate::inbox::{Offset, Sender};
 use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
-use crate::run::{Price, Stop};
+use crate::run::{Price, Stop, StopCheck};
 use crate::speed::Speed;
 use crate::tools::{Allowance, ApprovalRequest, Effect};
 use crate::units::{Bytes, Millis, Tokens, UnixMillis};
@@ -104,6 +104,16 @@ pub enum Event {
         offset: Offset,
         /// What it says, without the words the note adds for the model.
         text: Arc<str>,
+    },
+    /// The harness checked the turn's work before accepting its end (design §6.2, the stop check). When it wrote a `check`
+    /// note this takes the place of [`Event::Noted`] for it, which a surface would otherwise draw twice; a check that did
+    /// not run ([`StopCheck::NotChecked`]) writes none. It comes after the answer that ended the turn and before the
+    /// next turn's request (a check that handed findings back) or the run's [`Event::RunEnded`].
+    Checked {
+        /// The `check` note, when one was written.
+        entry: Option<EntryId>,
+        /// What was checked, and what came of it.
+        check: Arc<StopCheck>,
     },
     /// A line of the inbox was refused by name and skipped (design §7.8): the position moved past it and an `inbox`
     /// entry says so. It comes where a [`Event::Received`] would.

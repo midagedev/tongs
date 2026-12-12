@@ -114,8 +114,9 @@ impl Held {
     }
 }
 
-/// The folder the session's temp folder is made in: `$TMPDIR` when it is an absolute path, else [`FALLBACK_BASE`].
-fn base_of(env: Env<'_>) -> PathBuf {
+/// The folder the session's temp folder is made in: `$TMPDIR` when it is an absolute path, else [`FALLBACK_BASE`]. A page's
+/// browser profile is made here too when the session has no temp folder of its own.
+pub(crate) fn base_of(env: Env<'_>) -> PathBuf {
     env("TMPDIR")
         .map(PathBuf::from)
         .filter(|base| base.is_absolute())

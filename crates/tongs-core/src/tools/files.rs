@@ -27,18 +27,9 @@ pub use write::WriteTool;
 
 use super::error::ToolError;
 use super::name::ToolName;
-use super::plan::Plan;
 use super::seam::Bytes;
 use super::support::{Stop, io_error};
 use crate::workfolder::WorkPath;
-
-/// The error for a plan that another tool made: its effects are not the shape this tool plans.
-fn foreign_plan(plan: &Plan) -> ToolError {
-    ToolError::BadArguments {
-        tool: plan.tool().to_string(),
-        detail: "the plan was not made by this tool".to_owned(),
-    }
-}
 
 /// The name of a built-in tool; a constant name always passes the rule, and a test proves it.
 fn builtin_name(name: &str) -> Result<ToolName, ToolError> {

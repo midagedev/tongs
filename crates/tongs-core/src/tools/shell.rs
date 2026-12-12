@@ -32,6 +32,8 @@ pub use sandbox::{
 };
 
 pub(crate) use self::capture::Capture;
+#[cfg(target_os = "linux")]
+pub(crate) use self::sandbox::restrict_this_thread;
 use super::cx::{PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
 use super::name::ToolName;
@@ -453,10 +455,7 @@ impl ShellTool {
     ) -> Result<ShellReport, ToolError> {
         let args: Args = parse_args(plan.tool(), plan.arguments())?;
         let [Effect::Process { command, cwd }] = plan.effects() else {
-            return Err(ToolError::BadArguments {
-                tool: plan.tool().to_string(),
-                detail: "the plan was not made by this tool".to_owned(),
-            });
+            return Err(plan.foreign());
         };
         let config = cx.shell();
         let (timeout, clamped_from) = match args

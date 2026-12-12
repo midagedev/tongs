@@ -284,8 +284,8 @@ Works today ([`docs/chat.md`](docs/chat.md) describes each part, [`docs/features
 Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, skills, hooks, plugins, background jobs, git
 awareness, web fetch and search, IDE integration, and any use of what a server offers beyond the OpenAI API (forked and
 saved cache states). Tool calls that change files are not undone when you switch branches: a branch is of the
-conversation, not of the folder. [`docs/features.md`](docs/features.md) surveys seven terminal agents and lists 81 features
-a developer expects; its count line reads 45 yes, 11 partial and 25 no. [`docs/ideas.md`](docs/ideas.md) holds what is
+conversation, not of the folder. [`docs/features.md`](docs/features.md) surveys seven terminal agents and lists 84 features
+a developer expects; its count line reads 48 yes, 11 partial, 0 in progress and 25 no. [`docs/ideas.md`](docs/ideas.md) holds what is
 planned and not built.
 
 ## Security

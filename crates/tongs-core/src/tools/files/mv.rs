@@ -5,7 +5,7 @@ use std::io;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::{builtin_name, foreign_plan};
+use super::builtin_name;
 use crate::tools::cx::ToolCx;
 use crate::tools::error::ToolError;
 use crate::tools::output::ToolOutput;
@@ -79,7 +79,7 @@ impl Tool for MoveTool {
     ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             let [Effect::Move { from, to }] = plan.effects() else {
-                return Err(foreign_plan(&plan));
+                return Err(plan.foreign());
             };
             let work = cx.work().clone();
             let (from, to) = (from.clone(), to.clone());

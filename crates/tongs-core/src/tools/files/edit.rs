@@ -4,7 +4,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::atomic::atomic_write;
-use super::{builtin_name, foreign_plan, read_text};
+use super::{builtin_name, read_text};
 use crate::tools::check::{CheckTable, Wrote, checked, scan_file};
 use crate::tools::cx::ToolCx;
 use crate::tools::error::{AMBIGUOUS_LINES_SHOWN, MISMATCH_SHOWN, Near, ToolError};
@@ -97,7 +97,7 @@ impl Tool for EditTool {
         Box::pin(async move {
             let args: Args = parse_args(plan.tool(), plan.arguments())?;
             let [Effect::Write(planned)] = plan.effects() else {
-                return Err(foreign_plan(&plan));
+                return Err(plan.foreign());
             };
             let work = cx.work().clone();
             let planned = planned.clone();

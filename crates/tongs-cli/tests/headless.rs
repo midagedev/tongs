@@ -760,8 +760,11 @@ async fn off_is_sent_as_the_engine_declares_it_a_request_field_or_the_first_head
     assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
     let seen = chats(&server);
     let plain = &seen.last().ok_or("no request")?.body;
+    // PIN(2026-12-13): the field's key, `"thinking"` with its quotes, as the template_kwargs arm above reads it, not the
+    // word: the built-in system text says the word ("Your thinking may be cut off"), and the bare word failed here on a
+    // request that sent neither field.
     assert!(
-        !plain.contains("thinking") && !plain.contains("chat_template_kwargs"),
+        !plain.contains(r#""thinking""#) && !plain.contains("chat_template_kwargs"),
         "{plain}"
     );
     Ok(())
@@ -4204,7 +4207,7 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     // built-in ones; `--no-memory` is the list as it was.
     assert_eq!(
         tool_result(&server, 1)?,
-        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, remember, forget. If the task needs something none of these does, say so in your answer instead of looking for another way."
+        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page, remember, forget. If the task needs something none of these does, say so in your answer instead of looking for another way."
     );
     let off = fake(vec![
         call("c1", "rm", &json!({"path": "a.txt"})),
@@ -4217,7 +4220,7 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     assert_eq!(
         tool_result(&off, 1)?,
-        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell. If the task needs something none of these does, say so in your answer instead of looking for another way."
+        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page. If the task needs something none of these does, say so in your answer instead of looking for another way."
     );
     Ok(())
 }
@@ -4502,7 +4505,8 @@ mod memory {
         assert_eq!(
             tool_names(&server)?,
             [
-                "read", "list", "grep", "write", "edit", "move", "shell", "remember", "forget"
+                "read", "list", "grep", "write", "edit", "move", "shell", "page", "remember",
+                "forget"
             ]
         );
         Ok(())
@@ -4536,7 +4540,9 @@ mod memory {
             assert_eq!(ran.code, Some(OK), "{how}: stderr: {}", ran.stderr);
             assert_eq!(
                 tool_names(&server)?,
-                ["read", "list", "grep", "write", "edit", "move", "shell"],
+                [
+                    "read", "list", "grep", "write", "edit", "move", "shell", "page"
+                ],
                 "{how}: no remember and no forget in the first request"
             );
             let sent = messages_in(&server, 0)?;

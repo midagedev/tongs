@@ -125,6 +125,7 @@ impl Protected {
             Effect::Read(_)
             | Effect::Network { .. }
             | Effect::Process { .. }
+            | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
             | Effect::Memory { .. } => None,

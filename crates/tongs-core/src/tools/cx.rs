@@ -7,6 +7,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use super::check::Session as Checks;
+use super::page::PageSeat;
 use super::seam::{Bytes, Millis};
 use super::shell::{Executor, SandboxState};
 use crate::ids::SessionId;
@@ -210,6 +211,7 @@ pub struct ToolCx {
     executor: Arc<dyn Executor>,
     files: FileLimits,
     shell: ShellConfig,
+    page: PageSeat,
     sight: Sight,
     site: Option<CallSite>,
     /// What the session's checks of written files remember; shared by every clone, so by every call of the session.
@@ -225,6 +227,7 @@ impl ToolCx {
             executor,
             files: FileLimits::default(),
             shell: ShellConfig::default(),
+            page: PageSeat::default(),
             sight: Sight::Unknown,
             site: None,
             checks: Arc::new(Checks::default()),
@@ -266,6 +269,20 @@ impl ToolCx {
     pub fn with_shell(mut self, shell: ShellConfig) -> Self {
         self.shell = shell;
         self
+    }
+
+    /// This context with `page` as the browser `page` opens pages in and its bounds. Without it no browser was looked
+    /// for, and `page` says so.
+    #[must_use]
+    pub fn with_page(mut self, page: PageSeat) -> Self {
+        self.page = page;
+        self
+    }
+
+    /// The browser `page` opens pages in, and its bounds.
+    #[must_use]
+    pub const fn page(&self) -> &PageSeat {
+        &self.page
     }
 
     /// The folder the tools may touch.

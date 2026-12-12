@@ -21,7 +21,7 @@ tool's commands run in a sandbox that limits where they can write ("The sandbox"
 | `all` | everything | nothing asks |
 
 "More than a read" is the tool's own declared effect (`Effect`), never a list of tool names: a write, a move, a
-network call, a process, a host effect and an MCP call are each more than a read. A path outside the work folder is
+network call, a process, a page opened in a browser, a host effect and an MCP call are each more than a read. A path outside the work folder is
 refused as `outside_work_folder` in every mode, before any of this.
 
 In `plan` mode the call gets a named refusal as its result, `plan_mode`, which tells the model to describe what it
@@ -145,6 +145,7 @@ A rule is one string, at most 200 characters:
 |---|---|
 | `read`, `list`, `grep`, `write`, `edit`, `move` | every call of that tool |
 | `shell` | every `shell` call (a deny rule only: as an allow rule it is refused, since it would allow every command) |
+| `page` | every `page` call: opening a work-folder page or a `localhost` address in a headless browser; the check before a turn ends opens pages only where this call would run without asking |
 | `shell(PROGRAM ARG ARG)` | a command that is exactly those words |
 | `shell(PROGRAM ARG *)` | a command that starts with those words, anything after them |
 | `shell(*)` | any command, as long as it has no operator (below) |
