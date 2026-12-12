@@ -289,8 +289,11 @@ async fn frames_drawn_after_load_are_counted_and_software_rendering_is_named() {
     let Frames::Drawn { frames, window, .. } = report.frames else {
         panic!("frames were asked for: {:?}", report.frames);
     };
+    // RE-PIN(2026-12-13): was `>= 5`. The fake draws by the wall clock, and a loaded macOS runner delivered 4 of the 30 a
+    // quiet machine gives. What the line holds is that frames after the load are counted at all and more than once
+    // (a count stuck at 0 or 1 is the defect), so the floor is 2; the exact rate is the machine's, not the tool's.
     assert!(
-        frames >= 5,
+        frames >= 2,
         "a frame every 20 ms over 600 ms: {frames} in {window:?}"
     );
     assert!(
