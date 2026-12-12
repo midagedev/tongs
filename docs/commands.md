@@ -811,6 +811,10 @@ What is not built, and what no test covers. Each is a fact about today's program
 - **`compaction_not_started` has no test.** The refusal when `/compact` reaches the chat while a move or an opening is
   out cannot be reached by a key: the terminal's keys are held back while either is out, so only a draft the UI held
   reaches it.
+- **A long tool loop is not compacted while its turn runs.** Compaction by itself runs between turns (`compact_at`), so
+  one turn that goes on through many tool calls is compacted only after it ends.
+- **A `shell` call cannot leave a job running in the background.** There are no background jobs
+  (`docs/features.md`, "Background commands").
 - **A `!` line keeps the chat's controlling terminal, and no test covers it.** The command runs in its own process
   group, not its own session, so a program that opens `/dev/tty` itself can read the terminal while the chat holds it.
   A session leader (`CommandExt::setsid`) would prevent it, but that call is unstable on the pinned toolchain (1.93.1,

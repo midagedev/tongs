@@ -103,7 +103,8 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 ### Chat
 
 - Slash commands from one table: `/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`,
-  `/stats` and `/quit`. A line that is not a command is never run; `//` sends a line that starts with one slash.
+  `/memory`, `/stats`, `/config`, `/set` and `/quit`. A line that is not a command is never run; `//` sends a line that
+  starts with one slash.
 - `!cmd` runs a shell line in the work folder with no approval and no model turn, in every permission mode; the model
   reads what it printed with your next message.
 - `/model NAME` moves the session to another engine of the config file between turns. The journal records the engine, and
@@ -159,6 +160,9 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   run ends `rate_limited` or `engine_unavailable` (exit 75) with the server's own message; a `Retry-After` over 60
   seconds is not waited for, and the run says how long the server asked.
 - Where the server declares it (`/props`), the context window is read from it.
+- A server that has no model list (a hosted API with no `/v1/models`) is used for the model you name with
+  `--model NAME`; with no model named it is refused (`http_404` or `not_openai`) with `--model NAME` as the next step.
+  A server that did not answer is refused either way.
 - A model that reasons and then ends its turn with `stop`, no text and no tool call is asked once more in the same turn,
   where the run used to end at once (`incomplete_answer`, exit 79, after a long wait for nothing). The empty answer is
   kept in the journal off the path (an `empty` entry that holds what arrived, what it cost and whether the run asked
@@ -234,7 +238,7 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Tools, approval and the sandbox
 
-- A model can look at the page it made: the `page` tool opens a work-folder file or a `localhost` address in a Chrome,
+- A model can look at the page it made (experimental in 0.1.0: its default may change): the `page` tool opens a work-folder file or a `localhost` address in a Chrome,
   Chromium, Edge or Brave found on the machine (`browser` in the config file or `$TONGS_BROWSER` names one), headless
   and bounded (30 s for the browser to answer, 20 s for the look after it), and reports uncaught errors and console
   errors with `file:line:column`, failed requests, a blank screen, WebGL drawn in software, the frames drawn in the 4 s
@@ -242,7 +246,7 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   With no browser it says where it looked. The browser gets a fresh profile each time; on Linux it runs under the
   session's sandbox narrowed to that profile, and a page's `file://` requests outside the work folder are refused
   (`SECURITY.md`).
-- tongs checks a page itself before a turn ends: a page the session wrote or edited since the last look is opened
+- tongs checks a page itself before a turn ends (experimental in 0.1.0: its default may change): a page the session wrote or edited since the last look is opened
   before the end is accepted. A clean page gives a `checked:` line; findings go back to the model at most twice in your
   turn, then the turn ends with `failing:` lines; with no browser, the check off (`page_check`, `--no-page-check`) or a
   mode that would ask, it says `not checked:` and why. `--json` and `--events` carry a `checked` event, and the `result`
@@ -281,7 +285,8 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   and the bidirectional overrides as `\u` escapes on every stream, not only on a terminal: a log of them captured to a file
   and shown in a terminal no longer acts on what the model, a tool or the server wrote in an event, and a script that
   parses the lines reads the same text as before.
-- The tools `read`, `list`, `grep`, `write`, `edit`, `move` and `shell`, limited to the work folder by a path check. A
+- The tools `read`, `list`, `grep`, `write`, `edit`, `move` and `shell`, limited to the work folder by a path check.
+  `list` and `grep` leave out what a `.gitignore` hides and say how many names they hid. A
   `write` or an `edit` puts the new file in place by renaming a temporary file over the old one and then syncs the
   folder that holds it (and, for a folder the write made, the folder above it), so a power loss does not leave the old
   file or no file where the call said it was done; a folder that cannot be synced is an error naming the step, and the
@@ -301,7 +306,8 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   unavailable by name and the rule above applies (`docs/permissions.md`).
 - MCP servers over stdio, listed under `mcpServers` in the config file and started with the chat or the run, each call
   approved unless a mode or a rule decides it first. Streamable HTTP, OAuth, resources, prompts and sampling are not
-  supported (`docs/mcp.md`).
+  supported (`docs/mcp.md`). A server that does not leave when its input is closed is given two seconds, then its
+  process group is ended, and every wait of a shutdown is bounded.
 - `remember` and `forget`, when memory is on: the model saves one line a later session will need, or removes one by its
   exact text. Both ask as a file edit does (`edits` and `all` let them through, `plan` refuses them), with no "always".
 
@@ -335,6 +341,8 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   are the state directory and its `sessions/` directory when tongs makes them. A directory or file that already exists
   keeps its mode: sessions made by a build before this one stay as they were, and `chmod -R go-rwx` on the state
   directory closes them.
-  name and renamed over the file, readable by their owner alone, and changed by the model's tools, your editor and
-  nothing else (a command the model runs cannot write them).
-
+- The notes files (`memory/user.md` and `memory/projects/KEY.md` under the state directory) are written under a
+  temporary name in the same folder, synced and renamed over the file, so a reader sees the file before or after a save.
+  They are readable by their owner alone (directories 0700, files 0600) and are changed by the model's tools and your
+  editor (`tongs memory --edit`); a command the model runs cannot write them while the sandbox holds it to the work
+  folder and a temp folder.

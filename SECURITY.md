@@ -84,10 +84,12 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   - **The browser's own sandbox stays on.** Chrome keeps a page's scripts in renderer processes that cannot read your
     files or start programs. Where that sandbox cannot start (on Ubuntu 23.10 and later, AppArmor keeps a program it has
     no profile for from making user namespaces, and a downloaded Chromium has no setuid helper), the browser ends at
-    start; tongs names it (`browser_no_sandbox`, with the cause and the fix) and does not start it again with
-    `--no-sandbox`. tongs's own confinement does not replace it: on Linux it holds the browser's writes, not its reads
-    or the network, so a page that broke out of a renderer could read your files and send them. To use `page` there,
-    give the browser an AppArmor profile that allows user namespaces or install its setuid sandbox helper.
+    start; tongs names it (`browser_no_sandbox`, with the cause and the fix, when the browser's error line reaches
+    it; with nothing on the browser's standard error the look can end as `did not answer in time`, a known gap in
+    0.1.0) and does not start it again with `--no-sandbox`. tongs's own confinement does not replace it: on Linux it
+    holds the browser's writes, not its reads or the network, so a page that broke out of a renderer could read your
+    files and send them. To use `page` there, give the browser an AppArmor profile that allows user namespaces or
+    install its setuid sandbox helper.
   - **When it asks.** A `page` call asks in the modes `ask` and `edits`, and runs without asking in `all` or under an
     allow rule `page`. The check before a turn ends opens a page only where a `page` call would run without asking;
     elsewhere it says `not checked` and how to allow it, and puts no question to you. It asks in `edits` because of the

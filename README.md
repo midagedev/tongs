@@ -10,10 +10,12 @@ turn it is and, when you reopen a session, whether the server still holds it.
 
 What is different, and where to check it:
 
-- **One binary, no runtime to install.** 7.4 to 7.5 MB on aarch64 Linux (7,410,680 and 7,476,216 bytes at two commits on
-  2026-12-11, release profile); it links only libc, libgcc_s and the loader. In the same comparison, pi and gemini need
-  node and aider needs python ([`docs/size.md`](docs/size.md),
-  [Measured](#size-start-up-and-idle-cost-beside-other-programs)).
+- **One binary, no runtime to install.** The `tongs` file of the 0.1.0 archives is 8.7 to 10.7 MB by target: 9,377,728
+  bytes on aarch64 Linux and 10,724,056 on x86_64 Linux, 8,732,560 and 9,651,396 on the two macOS targets before signing
+  (commit `b32c9e1`, 2026-12-13). On Linux it is a dynamic executable that needs glibc 2.28 or newer and links
+  `libgcc_s`, `libpthread`, `libdl`, `libc` and the loader; on macOS, `Security`, `CoreFoundation`, `libiconv` and
+  `libSystem`. In the comparison below, pi and gemini need node and aider needs python
+  ([`docs/size.md`](docs/size.md), [Measured](#size-start-up-and-idle-cost-beside-other-programs)).
 - **No implicit state machine.** Where behaviour depends on a phase, the code rules require one enum whose variants own
   that phase's data ([`docs/rust-quality.md`](docs/rust-quality.md) R40). What cancelling or dropping a run does in each
   state is a table with a test for each row ([`docs/design.md`](docs/design.md) section 6.2).
@@ -168,10 +170,11 @@ Every key, the order of precedence and `tongs config get`, `set` and `unset` are
 
 ## Measured
 
-### An agent task on a local model
+### Terminal-Bench 2.1, three harnesses on one local model
 
-<!-- worldbench -->
-This table is being measured again and will be filled in here.
+<!-- terminal-bench -->
+Being measured; the table lands here before the tag.
+<!-- /terminal-bench -->
 
 ### Servers and models it was run against
 
@@ -229,14 +232,18 @@ any program does a task.
 
 Linux, 2026-12-11: tongs commit `46991c0`, a GB10 (10 X925 and 10 A725 cores, 121 GiB), Linux 7.0 aarch64. Commands ran
 pinned to the X925 cores, in a network namespace with only loopback, with a warm page cache and no account. tongs is the
-default cargo release profile of that commit (before the repository had a release profile; with it the same target is
-7,410,680 to 7,476,216 bytes, [`docs/size.md`](docs/size.md)), so its version column says 0.0.0. Idle is a 120x40
-pseudo-terminal: tongs sits in its chat composer attached to a local fake server, and the others sit on a login or
-provider screen. The machine was shared. The file has two more rows: a stripped tongs and opencode from npm.
+default cargo release profile of that commit (before the repository had a release profile; with it the same target was
+7,410,680 to 7,476,216 bytes on 2026-12-11, and is 9,377,728 bytes in the 0.1.0 build of 2026-12-13,
+[`docs/size.md`](docs/size.md)), so its version column says 0.0.0. Idle is a 120x40 pseudo-terminal: tongs sits in its
+chat composer attached to a local fake server, and the others sit on a login or provider screen. The machine was
+shared. The file has two more rows: a stripped tongs and opencode from npm. The second tongs row is the 0.1.0 build,
+added on 2026-12-13: its size is the `tongs` file of the release archive of commit `b32c9e1`, not an install measured
+with `du -sb`, and nothing else was measured for it (`n/m`).
 
 | tool | version | install bytes | `--version` ms (mean ± sd) | idle RSS MiB | first byte ms |
 |---|---|---|---|---|---|
 | tongs | tongs 0.0.0 | 12474408 | 0.59 ± 0.05 | 9.2 | 25.6 |
+| tongs, 0.1.0 at `b32c9e1`, 2026-12-13 | tongs 0.1.0 | 9377728 | n/m | n/m | n/m |
 | claude | 2.1.341 (Claude Code) | 322117665 | 8.27 ± 0.74 | n/m (idle screen not reached) | 50.0 |
 | codex | codex-cli 0.177.0 | 296758304 | 2.19 ± 0.14 | 110.4 | 258.4 |
 | opencode | opencode v2.5.1 | 267832312 | 69.0 ± 15.0 | 436.8 | 53.0 |
@@ -248,11 +255,14 @@ provider screen. The machine was shared. The file has two more rows: a stripped 
 
 Apple, 2026-12-10: tongs commit `89e81c0` (also a 0.0.0 build), an Apple M4 Pro, Darwin 27.2.0. `--version` is the median of
 20 warm runs (max in brackets). Idle is a 100x30 pseudo-terminal with a scratch HOME, 20 s idle, median of 3: tongs is
-pointed at a local server that answers only the model list, and the others show a sign-in or first-run screen.
+pointed at a local server that answers only the model list, and the others show a sign-in or first-run screen. The
+second tongs row is the 0.1.0 build for `aarch64-apple-darwin`, added on 2026-12-13: the `tongs` file of the release
+archive of commit `b32c9e1` before signing, 8,732,560 bytes, and nothing else measured for it (`n/m`).
 
 | harness | version | installed | `--version` wall | idle memory | first screen drawn |
 |---|---|---|---|---|---|
 | tongs | tongs 0.0.0 | 9.2 MB | 3.5 ms [4] | 11.4 MB | 40 ms |
+| tongs, 0.1.0 at `b32c9e1`, 2026-12-13 | tongs 0.1.0 | 8.7 MB, before signing | n/m | n/m | n/m |
 | codex | codex-cli 0.166.0 | 426.7 MB | 9.5 ms [11] | 76.9 MB | 316 ms |
 | grok | grok 1.0.94 (49fbe53cca3a) | 191.8 MB | 9.6 ms [11] | 93.8 MB | 593 ms |
 | claude | 2.1.341 (Claude Code) | 313.7 MB | 10.3 ms [11] | 148.2 MB | 298 ms |
@@ -268,6 +278,14 @@ Works today ([`docs/chat.md`](docs/chat.md) describes each part, [`docs/features
 
 - **Tools in a folder you choose:** `read`, `list`, `grep`, `edit`, `write`, `move`, `shell`, and the tools of the MCP
   servers your config file lists. A `png` or `jpeg` that `read` opens is shown to an engine that takes images.
+  `remember` and `forget` (notes that outlive a session) and `tell` (`--outbox`) are there when that feature is on.
+- **A check of the file after `write` and `edit`:** a built-in scan for unclosed brackets, strings and comments, and the
+  machine's own parser where there is one; at most five findings go back to the model in the tool's result.
+- **A look at the page it made (experimental in 0.1.0: its default may change):** the `page` tool opens a work-folder
+  page or a `localhost` address in a headless Chrome, Chromium, Edge or Brave that is already on the machine and
+  reports errors, failed requests and a blank screen. Before a turn ends, tongs opens the pages the turn wrote, where a
+  `page` call would run without asking (`--mode all`, or an allow rule `page`); elsewhere the turn says `not checked:`
+  (`--no-page-check` turns the check off). It needs one of those browsers, and says so when there is none.
 - **Approval before effect:** a write shows its diff and a command shows itself. Four modes (`ask`, `edits`, `plan`,
   `all`), allow and deny rules in the config file ([`docs/permissions.md`](docs/permissions.md)).
 - **The conversation is a tree** in an append-only journal on disk. Edit an earlier message to branch, reopen a session
@@ -282,11 +300,12 @@ Works today ([`docs/chat.md`](docs/chat.md) describes each part, [`docs/features
   `AGENTS.md` (else `CLAUDE.md`) read into a new session ([`docs/model-context.md`](docs/model-context.md)).
 
 Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, skills, hooks, plugins, background jobs, git
-awareness, web fetch and search, IDE integration, and any use of what a server offers beyond the OpenAI API (forked and
-saved cache states). Tool calls that change files are not undone when you switch branches: a branch is of the
-conversation, not of the folder. [`docs/features.md`](docs/features.md) surveys seven terminal agents and lists 84 features
-a developer expects; its count line reads 48 yes, 11 partial, 0 in progress and 25 no. [`docs/ideas.md`](docs/ideas.md) holds what is
-planned and not built.
+awareness beyond `.gitignore` and one line saying whether the folder is a repository, web fetch and search, IDE
+integration, and any use of what a server offers beyond the OpenAI API (forked and saved cache states). Tool calls that
+change files are not undone when you switch branches: a branch is of the conversation, not of the folder.
+[`docs/features.md`](docs/features.md) surveys seven terminal agents and lists 84 features a developer expects; its
+count line reads 48 yes, 12 partial, 0 in progress and 24 no. [`docs/ideas.md`](docs/ideas.md) holds what is planned and
+not built.
 
 ## Security
 

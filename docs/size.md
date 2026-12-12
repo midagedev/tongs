@@ -1,7 +1,62 @@
 # The size of the binary
 
-What the release binary is made of, what each way of making it smaller would cost, and what was decided. Every number
-here was measured on 2026-12-11 unless it is marked `[derived]`.
+What the release binary is made of, what each way of making it smaller would cost, and what was decided.
+
+**The size of 0.1.0 is in the next section: the `tongs` file is 8.7 to 10.7 MB by target (9,377,728 bytes on aarch64
+Linux), measured on the release workflow's archives of commit `b32c9e1` on 2026-12-13.** The sections after it are the
+measurements of 2026-12-11 on `aarch64-unknown-linux-gnu` at earlier commits, where the binary was 7.4 to 7.5 MB; they
+stay as the record of what was cut and what each cut cost, and their sizes are not 0.1.0's. Every number below the next
+section was measured on 2026-12-11 unless it is marked `[derived]`.
+
+## The release build, 2026-12-13
+
+Conditions:
+
+- Tree: commit `b32c9e1`, the build the 0.1.0 benchmark ran on. The archives are the release workflow's: the release
+  profile of `Cargo.toml` (fat LTO, one codegen unit, stripped symbols, overflow checks, panic unwinds, the fourteen cold
+  dependencies at `opt-level = "s"`), built as `tools/release/package.sh` builds it, the Linux targets in the glibc 2.28
+  container of `tools/release/in-container.sh`. The 2026-12-11 measurements below were native builds on one machine, so
+  the two environments differ; what that difference is worth was not measured.
+- The archive is the `.tar.gz` of `tongs`, `LICENSE`, `README.md` and `THIRD-PARTY-LICENSES`, measured as bytes of the
+  file. The bytes of the shipped archive differ from the ones below: it carries the `README.md` of the tag, and a
+  macOS `tongs` is signed and notarized after this measurement (the two macOS figures are of the binary before signing,
+  and a signature adds bytes that were not measured). The `tongs` bytes of the two Linux targets are those of the build
+  of `b32c9e1`, which `tongs --version` names (`tongs 0.1.0 (b32c9e1d0 <target>)`).
+- What the binary links was read with `objdump -p` on the Linux files (`NEEDED` and `Version References`) and `otool -L`
+  and `otool -l` (`LC_BUILD_VERSION`) on the macOS files. The section sizes are `objdump -h`.
+
+| Target | Archive, bytes | `tongs`, bytes | Links | Needs |
+|---|---|---|---|---|
+| `x86_64-unknown-linux-gnu` | 4,769,749 | 10,724,056 | `libgcc_s.so.1`, `libpthread.so.0`, `libdl.so.2`, `libc.so.6` and the loader | glibc symbols up to `GLIBC_2.28` |
+| `aarch64-unknown-linux-gnu` | 4,484,860 | 9,377,728 | the same four and the loader | glibc symbols up to `GLIBC_2.28` |
+| `aarch64-apple-darwin` | 4,243,287 | 8,732,560, before signing | `Security`, `CoreFoundation`, `libiconv`, `libSystem` | macOS 11.0 or newer |
+| `x86_64-apple-darwin` | 4,548,541 | 9,651,396, before signing | the same four | macOS 11.0 or newer |
+
+The Linux binaries are dynamic, position-independent executables, not static ones: `file` says `dynamically linked`, and
+they need the loader and the four libraries above. Since glibc 2.34 `libpthread` and `libdl` are stubs of `libc` (glibc's
+release notes for 2.34), which is why a machine newer than the 2.28 floor still has them. The binary carries no root
+certificates (it uses the platform's verifier). Each archive is 44.5 to 48.6 % of its binary `[derived]`. The x86_64 Linux
+binary is 1,346,328 bytes (14.4 %) larger than the aarch64 one `[derived]`: its `.text` is 7,791,049 bytes against
+6,385,528 and its `.rodata` 1,082,021 against 1,014,088, and its unwind tables are about the same size (1,024,536 and
+1,033,580).
+
+Where the growth since the 7.4 MB baseline of the sections below came from, as far as it was measured. On
+`aarch64-unknown-linux-gnu` the binary is 1,967,048 bytes larger than the baseline's 7,410,680 (+26.5 %, about 30 steps
+of 64 KiB) and 1,901,512 larger than the 7,476,216 bytes of the cold-dependency cut (+25.4 %) `[derived]`.
+
+- By section, from `objdump -h` of this binary against the 2026-12-11 section table below (whose figures are rounded to
+  0.01 M) `[derived]`: `.text` 6.39 M against 4.97 M (+1.42 M, 72 % of the growth), `.rodata` 1.01 M against 0.87 M
+  (+0.14 M), the unwind tables (`.eh_frame`, its header, the LSDA) 1.03 M against 0.80 M (+0.23 M), `.rela.dyn` 0.45 M
+  against 0.42 M (+0.03 M), `.data.rel.ro` 0.35 M against 0.32 M (+0.03 M).
+- Two parts were measured when they were added, on aarch64 Linux builds: the check of the file after `write` and `edit`
+  (commit `94ac9db`), +196,608 bytes (3 steps of 64 KiB), and the `page` tool (commit `9010f68`), +393,216 bytes (6
+  steps). Those two measurements are not recorded in this tree, so the figures cannot be checked from it.
+- The rest, about 1.38 million bytes `[derived]` (1,967,048 less the two above), is not attributed. The changelog lists
+  what was built since the baseline (the sandbox, the notes memory, the inbox and outbox, `tongs doctor`, the speed
+  figures, the retries, the `show` keys, the empty-answer ask and more), and no one of them was measured alone. The only
+  crates `Cargo.lock` has gained since commit `dd810e6` are `landlock`, `seccompiler` and `enumflags2` (with its
+  derive), which the Linux sandbox uses (`crates/tongs-core/Cargo.toml` builds them for Linux only); their bytes were
+  not measured.
 
 ## Conditions
 
@@ -16,7 +71,8 @@ here was measured on 2026-12-11 unless it is marked `[derived]`.
 - Timing rows were taken with the variants interleaved on a machine other work was using (CPU pressure 50–70 %). The
   ruler is the same build measured against itself: ±5 % for the start time, ±1–3 % for the loop and tree budgets. A
   difference inside the ruler is written as ±0.
-- Other targets were not measured. An x86_64 or macOS binary has a different size.
+- Other targets were not measured that day. An x86_64 or macOS binary has a different size; the four release targets
+  are in "The release build, 2026-12-13".
 
 ## Where the bytes are
 
@@ -46,7 +102,8 @@ the table column is the share of a link map without LTO, scaled to the LTO total
 | serde, JSON | 222 K | 36 K | 24 K | 281 K | 3.8 % |
 
 No one function is large: the largest is 53 KB (the TUI's event reducer). The binary carries no root certificates (it
-uses the platform's verifier) and links only libc, libgcc_s and the loader. Crates that appear twice in `Cargo.lock`
+uses the platform's verifier) and, in this native build, links only libc, libgcc_s and the loader (the release
+archives' link lists are in "The release build, 2026-12-13"). Crates that appear twice in `Cargo.lock`
 add nothing: the second copies are used by proc macros only or contribute under 1 KB.
 
 The largest constant tables:
@@ -225,7 +282,7 @@ store is instantiated for 11 closures (an estimated 60–100 KB of duplicated ta
 
 The same day, on the same machine, the installed size of other agent CLIs was between 104 MB and 640 MB, and their
 `--version` start between 2 ms and 750 ms; tongs's was 0.59 ms, for an unstripped default-profile build of an earlier
-commit (12.5 MB, before the release profile; with the release profile the same target is 7,410,680 to 7,476,216 bytes, as
-measured above). Those rows, with each tool's version, how it was installed and what was counted, are in
-`tools/bench/results/`. The Linux result file's own sentence, "7.2–7.4 MB" for that target, is an older figure that this
-page does not support; the file is left as it was written.
+commit (12.5 MB, before the release profile; with the release profile the same target was 7,410,680 to 7,476,216 bytes on
+2026-12-11, as measured above, and is 9,377,728 bytes in the 0.1.0 build of 2026-12-13). Those rows, with each tool's
+version, how it was installed and what was counted, are in `tools/bench/results/`. The Linux result file's own sentence,
+"7.2–7.4 MB" for that target, is an older figure that this page does not support; the file is left as it was written.
