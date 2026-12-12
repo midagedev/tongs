@@ -55,6 +55,8 @@ mod rounds;
 mod sight;
 #[path = "run_api/speed.rs"]
 mod speed;
+#[path = "run_api/stop_check.rs"]
+mod stop_check;
 #[path = "run_api/support.rs"]
 mod support;
 #[path = "run_api/tools.rs"]

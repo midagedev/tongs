@@ -5331,3 +5331,208 @@ async fn a_new_session_is_shown_the_work_folders_top_level_once_and_the_key_turn
     );
     Ok(())
 }
+
+// ---- the stop check's command kind, from the config file to the run ----
+
+/// A config file with one row of `stop_checks`, named `gate` and due for `**/*.zz`: its path, as text.
+fn stop_checks_config(rig: &Rig, command: &str) -> Res<String> {
+    let config = rig.tmp.path().join("stop-checks.json");
+    fs::write(
+        &config,
+        json!({ "stop_checks": [ { "name": "gate", "command": command, "when": "**/*.zz" } ] })
+            .to_string(),
+    )?;
+    Ok(config.display().to_string())
+}
+
+/// The `checked` events of a `--json` run: each `check` object, in order.
+fn checked_events(lines: &[Value]) -> Vec<&Value> {
+    lines
+        .iter()
+        .filter(|line| line["event"] == "checked")
+        .map(|line| &line["check"])
+        .collect()
+}
+
+/// The first line of a `check` object, as text.
+fn first_line(check: &Value) -> &str {
+    check["lines"][0].as_str().unwrap_or_default()
+}
+
+#[tokio::test]
+async fn a_failing_stop_check_row_of_the_config_file_goes_back_to_the_model_and_ends_the_turn_failing()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let config = stop_checks_config(&rig, "false")?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "x.zz", "content": "one\n"})),
+        Reply::text("done."),
+        Reply::text("still done."),
+        Reply::text("really done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--config", &config, "--json"],
+            "write it",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let lines = objects(&ran.stdout)?;
+    let checks = checked_events(&lines);
+    let said: Vec<&str> = checks
+        .iter()
+        .map(|check| check["kind"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(said, ["returned", "returned", "failing"], "{checks:?}");
+    for check in &checks {
+        assert!(
+            first_line(check).starts_with("gate (false) exited 1 in "),
+            "the line names the row, its command and its exit: {check}"
+        );
+    }
+    assert!(checks[0]["nth"] == 1 && checks[1]["nth"] == 2, "{checks:?}");
+    // The note is the next request's last message: the model reads what the command said.
+    let requests = chats(&server);
+    assert_eq!(requests.len(), 4, "two returns, then the end is accepted");
+    let body = &requests[2].body;
+    assert!(
+        body.contains("stop check gate (false) exited 1 in ")
+            && body.contains(
+                "you ended your turn, and before tongs accepts the end tongs ran the stop check gate your config names"
+            ),
+        "the third request carries the check note naming the row: {body}"
+    );
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["event"], "result");
+    assert_eq!(result["stop"], "end_turn", "the run ends on the bound");
+    assert_eq!(result["check"]["kind"], "failing", "{}", result["check"]);
+    assert!(first_line(&result["check"]).starts_with("gate (false) exited 1 in "));
+    assert_eq!(result["text"], "really done.");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_clean_stop_check_row_of_the_config_file_ends_the_run_with_a_checked_event_and_a_clean_result()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let config = stop_checks_config(&rig, "true")?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "x.zz", "content": "one\n"})),
+        Reply::text("done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "all", "--config", &config, "--json"],
+            "write it",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let lines = objects(&ran.stdout)?;
+    let checks = checked_events(&lines);
+    assert_eq!(
+        checks.len(),
+        1,
+        "one event for the one kind that was due: {checks:?}"
+    );
+    assert_eq!(checks[0]["kind"], "clean", "{}", checks[0]);
+    assert!(
+        first_line(checks[0]).starts_with("gate (true) exited 0 in "),
+        "{}",
+        checks[0]
+    );
+    let event = lines
+        .iter()
+        .find(|line| line["event"] == "checked")
+        .ok_or("no checked event")?;
+    assert!(event["entry"].is_string(), "the note was written");
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["stop"], "end_turn", "a clean check accepts the end");
+    assert_eq!(result["check"]["kind"], "clean", "{}", result["check"]);
+    assert_eq!(
+        chats(&server).len(),
+        2,
+        "no request after the end was accepted"
+    );
+    let entries = journal_entries(&rig)?;
+    let notes: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| entry["kind"] == "note" && entry["note"] == "check")
+        .collect();
+    assert_eq!(notes.len(), 1, "the journal says the check ran");
+    assert!(
+        notes[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with(
+                "Context from tongs, not from the user: before your turn ended, tongs ran the stop check gate your \
+                 config names for what you changed: gate (true) exited 0 in "
+            ),
+        "{}",
+        notes[0]["text"]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_stop_check_row_no_rule_allows_is_not_run_in_edits_and_the_events_say_why() -> Res<()> {
+    let rig = Rig::new()?;
+    let marker = rig.tmp.path().join("the-command-ran");
+    let config = stop_checks_config(&rig, &format!("touch {}", marker.display()))?;
+    let server = fake(vec![
+        call("c1", "write", &json!({"path": "x.zz", "content": "one\n"})),
+        Reply::text("done."),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--mode", "edits", "--config", &config, "--json"],
+            "write it",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert!(
+        fs::read_to_string(rig.work().join("x.zz")).is_ok(),
+        "the write ran in edits"
+    );
+    assert!(
+        !marker.exists(),
+        "the command did not run: no rule allows it in edits"
+    );
+    let lines = objects(&ran.stdout)?;
+    let checks = checked_events(&lines);
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks[0]["kind"], "not_checked", "{}", checks[0]);
+    assert_eq!(checks[0]["checks"], json!(["gate"]), "the row is named");
+    assert_eq!(checks[0]["why"]["kind"], "not_permitted", "{}", checks[0]);
+    let why = checks[0]["why"]["detail"].as_str().unwrap_or_default();
+    assert!(
+        why.contains("mode edits") && why.contains("use mode all"),
+        "it says the mode and a way to allow it: {why}"
+    );
+    let event = lines
+        .iter()
+        .find(|line| line["event"] == "checked")
+        .ok_or("no checked event")?;
+    assert!(
+        event["entry"].is_null(),
+        "nothing is written for a held row"
+    );
+    let result = lines.last().ok_or("no lines")?;
+    assert_eq!(result["stop"], "end_turn", "the end is accepted");
+    assert_eq!(
+        result["check"]["kind"], "not_checked",
+        "{}",
+        result["check"]
+    );
+    assert_eq!(
+        chats(&server).len(),
+        2,
+        "no note, so no request after the answer"
+    );
+    Ok(())
+}

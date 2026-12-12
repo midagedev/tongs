@@ -17,7 +17,7 @@ use std::ffi::{OsStr, OsString};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
-use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice};
+use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, StopChecks};
 use tongs_core::wire::{ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
@@ -395,6 +395,9 @@ pub(crate) struct Resolved {
     /// The parsers the file adds to the built-in ones or takes away; none when it says nothing. The chat and the run lay
     /// them over the built-in rows where the tools are made.
     pub(crate) checks: CheckTable,
+    /// The checks the harness runs before it accepts the end of a turn (design §7.10): the file's `stop_checks`, none
+    /// when it says nothing. Nothing on the command line changes them.
+    pub(crate) stop_checks: StopChecks,
     /// Whether reduced motion is on: the command line's switch (on only), else `$TONGS_REDUCED_MOTION`, else the
     /// file's `reduced_motion`.
     pub(crate) reduced_motion: bool,
@@ -749,6 +752,13 @@ fn overview_of(loaded: &Loaded) -> Overview {
         .unwrap_or_default()
 }
 
+/// The stop checks the harness runs before a turn ends: the file's `stop_checks`; none when it says nothing.
+fn stop_checks_of(loaded: &Loaded) -> StopChecks {
+    loaded
+        .found()
+        .map_or_else(StopChecks::default, |(_, file)| file.stop_checks.clone())
+}
+
 /// Whether the page check is on: off for `--no-page-check`, else the file's `page_check`, else on.
 fn page_check_of(loaded: &Loaded, flags: &Flags<'_>) -> PageCheck {
     flags
@@ -884,6 +894,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         effort_levels,
         effort_budgets,
         add_dirs,
+        stop_checks: stop_checks_of(loaded),
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },
         overview: overview_of(loaded),

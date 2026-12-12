@@ -19,7 +19,7 @@ use crate::sight::Sight;
 use crate::store::{BlobStore, FactStore, Store};
 use crate::tools::{
     AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, ModeSeat, PageSeat,
-    Protected, Registry, Rules, ShellConfig, ToolCx, Toolbox,
+    Protected, Registry, Rules, ShellConfig, StopChecks, ToolCx, Toolbox,
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::{Millis, Tokens};
@@ -182,6 +182,8 @@ pub struct Toolset {
     protected: Arc<Protected>,
     /// The browser `page` and the stop check open pages in, and their bounds.
     page: PageSeat,
+    /// The stop checks the person configured: commands the stop check runs before a turn ends. None by default.
+    stop: StopChecks,
 }
 
 impl Toolset {
@@ -204,6 +206,7 @@ impl Toolset {
             rules: Arc::new(Rules::none()),
             protected: Arc::new(Protected::git_only()),
             page: PageSeat::default(),
+            stop: StopChecks::default(),
         }
     }
 
@@ -259,6 +262,14 @@ impl Toolset {
         self
     }
 
+    /// Sets the stop checks the harness runs before it accepts the end of a turn ([`StopChecks`]): each a command the
+    /// person named, run as a `shell` call when a file it names changed. Without them the stop check opens pages only.
+    #[must_use]
+    pub fn stop_checks(mut self, checks: StopChecks) -> Self {
+        self.stop = checks;
+        self
+    }
+
     /// The registry the session's tools are taken from.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
@@ -272,6 +283,7 @@ impl Toolset {
             .with_file_limits(self.files.clone())
             .with_shell(self.shell.clone())
             .with_page(self.page.clone())
+            .with_stop_checks(self.stop.clone())
     }
 
     /// A toolbox of `registry` over `work`, with a fresh gate: no "always" answer yet, and the session's `sight` for the

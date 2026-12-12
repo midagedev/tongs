@@ -1181,6 +1181,8 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // golden.
 // RE-PIN(2026-12-12): and one line, `effort_budgets`, after `effort_levels`: `-` for an engine that takes no budget (the key
 // is new, no line moved). FAIL-first: this test read `effort_levels -\nadd_dirs -` where the report now has the line between.
+// RE-PIN(2026-12-13): and two lines, `stop_checks -` and `stop_checks_source -`, after `checks`: the checks the file's `stop_checks`
+// names and where they came from (the key is new, no line moved). Pre-edited with the lines, no red run of the old golden.
 // RE-PIN(2026-12-12): and one line, `checks -`, between `shell_env` and `effort`: the key is new (the parsers the file adds to those run
 // after a write), none moved. FAIL-first, observed: this test was red with the line written and this golden not yet edited;
 // the unit tests of the report pin the same line.
@@ -1252,6 +1254,8 @@ show.endpoint true
 show.endpoint_source -
 shell_env -
 checks -
+stop_checks -
+stop_checks_source -
 effort -
 effort_source -
 effort_field -

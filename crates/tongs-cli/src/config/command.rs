@@ -231,6 +231,14 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
         "effort",
         "the reasoning effort the requests ask for: off, low, medium, high, xhigh or max, from --effort, the engine's `effort` or the file's `effort` (the file's only when the engine lists it in `effort_levels`); - when none is asked for, and then the request has no `reasoning_effort` field (an engine whose effort_field is reasoning_budget is asked for medium when none is set, which is not an `effort` and says so on the first screen)",
     ),
+    (
+        "stop_checks",
+        "the checks the file's `stop_checks` names, comma-separated, each NAME=COMMAND after WHEN; TIMEOUT s, which tongs runs with sh -c before it accepts the end of a model's turn when a file the glob names changed, for tongs chat and tongs run PROMPT; - when the file names none",
+    ),
+    (
+        "stop_checks_source",
+        "the key of the file the checks came from; - when nothing set it",
+    ),
     ("effort_source", "where `effort` came from; - when none"),
     (
         "effort_field",
@@ -828,6 +836,7 @@ fn report(
         (!shell_env.is_empty()).then_some(shell_env.as_str()),
     );
     checks_line(&mut out, resolved);
+    stop_checks_lines(&mut out, resolved);
     granted_lines(&mut out, &rows, resolved);
     rule_lines(&mut out, &resolved.rules);
     line(
@@ -853,6 +862,31 @@ fn checks_line(out: &mut String, resolved: &Resolved) {
         "checks",
         (!checks.is_empty()).then_some(checks.as_str()),
     );
+}
+
+/// The two `stop_checks` lines: each check the file names as `NAME=COMMAND after WHEN; TIMEOUT s`, comma-separated, and
+/// where they came from; `-` when the file names none.
+fn stop_checks_lines(out: &mut String, resolved: &Resolved) {
+    let checks: Vec<String> = resolved
+        .stop_checks
+        .rows()
+        .map(|row| {
+            format!(
+                "{}={} after {}; {} s",
+                row.name(),
+                row.command(),
+                row.glob(),
+                row.timeout().get() / 1000
+            )
+        })
+        .collect();
+    if checks.is_empty() {
+        optional(out, "stop_checks", None);
+        optional(out, "stop_checks_source", None);
+    } else {
+        line(out, "stop_checks", &checks.join(","));
+        line(out, "stop_checks_source", "stop_checks");
+    }
 }
 
 /// The `effort` lines and the `add_dirs` line: what the requests ask for and the folders the file tools reach beside the

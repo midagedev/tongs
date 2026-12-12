@@ -255,6 +255,16 @@ impl ShellReport {
         out.push('\n');
     }
 
+    /// The line that says the output may be incomplete, when a process the command left behind still held it.
+    #[must_use]
+    pub fn held_open(&self) -> Option<&'static str> {
+        if self.output_end == OutputEnd::HeldOpen {
+            Some(OUTPUT_HELD_OPEN)
+        } else {
+            None
+        }
+    }
+
     /// The sandbox's hint, on a line of its own after everything the command's output is made of.
     fn push_denial_hint(&self, out: &mut String) {
         if let Some(hint) = self.denial_hint.and_then(Sandbox::hint) {

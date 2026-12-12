@@ -10,6 +10,7 @@ use super::check::Session as Checks;
 use super::page::PageSeat;
 use super::seam::{Bytes, Millis};
 use super::shell::{Executor, SandboxState};
+use super::stop::{StopChecks, Unpaid};
 use crate::ids::SessionId;
 use crate::sight::Sight;
 use crate::units::UnixMillis;
@@ -125,6 +126,12 @@ impl Default for ShellConfig {
 }
 
 impl ShellConfig {
+    /// How long a command runs when nothing names a time.
+    pub const DEFAULT_TIMEOUT: Millis = DEFAULT_SHELL_TIMEOUT;
+
+    /// The longest any command may run: a model that asks for more gets this.
+    pub const MAX_TIMEOUT: Millis = MAX_SHELL_TIMEOUT;
+
     /// The default limits and an empty environment under `sandbox`: for a host that has settled the sandbox itself
     /// ([`SandboxState::resolve`]) and does not want the machine asked twice.
     #[must_use]
@@ -142,7 +149,7 @@ impl ShellConfig {
 
 // PIN(2026-12-09): design values, design §7.5 ("the host's default; a default pinned in code"): a build or a test run
 // fits in two minutes, a model that needs more asks for it and is told the limit; 30 KB of output is about 8k tokens
-// at 4 bytes a token [d].
+// at 4 bytes a token [d]. The two times also bound a stop check's command (design §7.10), which is a `shell` call's.
 pub(super) const DEFAULT_SHELL_TIMEOUT: Millis = Millis::new(120_000);
 pub(super) const MAX_SHELL_TIMEOUT: Millis = Millis::new(600_000);
 const DEFAULT_SHELL_OUTPUT: Bytes = Bytes::new(30_000);
@@ -216,6 +223,10 @@ pub struct ToolCx {
     page: PageSeat,
     sight: Sight,
     site: Option<CallSite>,
+    /// The stop checks the person configured for the session; none by default.
+    stop: StopChecks,
+    /// What the session remembers of the stop checks it could not pay.
+    unpaid: Arc<Unpaid>,
     /// What the session's checks of written files remember; shared by every clone, so by every call of the session.
     checks: Arc<Checks>,
 }
@@ -232,6 +243,8 @@ impl ToolCx {
             page: PageSeat::default(),
             sight: Sight::Unknown,
             site: None,
+            stop: StopChecks::default(),
+            unpaid: Arc::new(Unpaid::default()),
             checks: Arc::new(Checks::default()),
         }
     }
@@ -281,10 +294,29 @@ impl ToolCx {
         self
     }
 
+    /// This context with `checks` as the stop checks the harness runs before it accepts the end of a turn (design
+    /// §7.10, `run::check`); without them, and by default, it checks pages as it always did and nothing else.
+    #[must_use]
+    pub fn with_stop_checks(mut self, checks: StopChecks) -> Self {
+        self.stop = checks;
+        self
+    }
+
     /// The browser `page` opens pages in, and its bounds.
     #[must_use]
     pub const fn page(&self) -> &PageSeat {
         &self.page
+    }
+
+    /// The stop checks the person configured.
+    #[must_use]
+    pub const fn stop_checks(&self) -> &StopChecks {
+        &self.stop
+    }
+
+    /// What the session remembers of the stop checks it could not pay.
+    pub(crate) fn unpaid(&self) -> &Unpaid {
+        &self.unpaid
     }
 
     /// The folder the tools may touch.

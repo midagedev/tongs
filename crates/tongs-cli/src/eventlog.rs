@@ -42,7 +42,7 @@ pub(crate) const EVENTS: [(&str, &str); 30] = [
     ),
     (
         "checked",
-        "entry (the check note, null when none was written), check: {kind: clean, lines} or {kind: returned, nth, lines} or {kind: failing, lines} or {kind: not_checked, pages, why: {kind: off} or {kind: no_browser, detail} or {kind: not_permitted, detail} or {kind: failed, detail}}; the stop check of a turn that ended by itself: the pages the session changed, opened in a headless browser before the turn was accepted (`lines`: one a page)",
+        "entry (the check note, null when none was written), check: {kind: clean, lines} or {kind: returned, nth, lines} or {kind: failing, lines} or {kind: not_checked, pages, why: {kind: off} or {kind: no_browser, detail} or {kind: not_permitted, detail} or {kind: failed, detail}} or {kind: not_checked, checks, why} (commands the config's stop_checks names that were not run); the stop check of a turn that ended by itself, one event a kind: the pages the session changed, opened in a headless browser before the turn was accepted (`lines`: one a page), then the commands of `stop_checks` (`lines`: one a command, its exit and its time)",
     ),
     (
         "received",
@@ -166,16 +166,21 @@ pub(crate) fn check_json(check: &StopCheck) -> Value {
         }
         StopCheck::Failing { lines } => json!({"kind": "failing", "lines": lines}),
         StopCheck::NotChecked { pages, why } => {
-            let why = match why {
-                NotChecked::Off => json!({"kind": "off"}),
-                NotChecked::NoBrowser(detail) => json!({"kind": "no_browser", "detail": detail}),
-                NotChecked::NotPermitted(detail) => {
-                    json!({"kind": "not_permitted", "detail": detail})
-                }
-                NotChecked::Failed(detail) => json!({"kind": "failed", "detail": detail}),
-            };
-            json!({"kind": "not_checked", "pages": pages, "why": why})
+            json!({"kind": "not_checked", "pages": pages, "why": why_json(why)})
         }
+        StopCheck::Held { checks, why } => {
+            json!({"kind": "not_checked", "checks": checks, "why": why_json(why)})
+        }
+    }
+}
+
+/// Why nothing was checked, as the `not_checked` kinds say it.
+fn why_json(why: &NotChecked) -> Value {
+    match why {
+        NotChecked::Off => json!({"kind": "off"}),
+        NotChecked::NoBrowser(detail) => json!({"kind": "no_browser", "detail": detail}),
+        NotChecked::NotPermitted(detail) => json!({"kind": "not_permitted", "detail": detail}),
+        NotChecked::Failed(detail) => json!({"kind": "failed", "detail": detail}),
     }
 }
 

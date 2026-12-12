@@ -355,6 +355,7 @@ async fn findings_that_stay_after_two_returns_end_the_turn_shown_as_failing() {
             StopCheck::Returned { .. } => "returned",
             StopCheck::Failing { .. } => "failing",
             StopCheck::NotChecked { .. } => "not checked",
+            StopCheck::Held { .. } => "held",
         })
         .collect();
     assert_eq!(kinds, ["returned", "returned", "failing"]);

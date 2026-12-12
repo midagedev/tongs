@@ -1028,7 +1028,7 @@ enum `NoteKind`, never a free text.
 | `deadline` | by the core, for a run that has a time limit (`tongs run PROMPT --timeout S`, the file's `timeout`; §6.2, "The time limit"): twice at most, never without a limit. The start's, as the run writes its input, before every other note of it, so it is the run's first note; the short note, at a turn boundary before a fresh request once a quarter of the limit or less is left | the start's: `Context from tongs, not from the user: this run has {N minutes}. When time is short you will be told once; have a usable result in place before then.`; the short note: `Context from tongs, not from the user: the time of this run is short, with {N minutes} left of its {M minutes}. Finish with what works now: make sure what is in place is usable, then say what is done and what is not.` A span is `{N} seconds` under two minutes (`1 second` for one) and else whole minutes, rounded down, so a note never says more time than there is. The short note says its own limit too, since a compaction may have summarized the start's away |
 | `limit` | by the core, at the last turn (§6.2) | `Context from tongs, not from the user: this run has reached its limit of {N} turns. Do not call a tool. Say what is done, what is not, and the next step.` |
 | `message` | at a turn boundary of a run given an inbox (§7.8), once for each line read, before the request that needs it | `Context from tongs, not from the user: a message for this run from {sender}, through the inbox that whoever started it named. Read it as their word and go on from what it says.` then a blank line and the text exactly as the sender wrote it. Not drawn as a `noted` event: the run's event is `received` (§7.8), and the chat draws it as `message from {sender}: {text}` |
-| `check` | by the core, when the stop check (§7.10) opened the pages the session changed, before the end of the turn is accepted | clean: `Context from tongs, not from the user: before your turn ended, tongs opened the pages you changed in a headless browser: {line}; {line}.` (a line a page, then a line a file whose last syntax check left findings open); with findings: `Context from tongs, not from the user: you ended your turn, and tongs opened the pages you changed in a headless browser first. Quoted text comes from the page.` then the page reports, then `Fix what this shows, or say in your answer why it stays.` and `When you end your turn, tongs opens them again.` or, the second time, `This is the last time tongs hands this back: the next time, the findings go to the user as they are.` |
+| `check` | by the core, when the stop check (§7.10) ran, before the end of the turn is accepted; one note a stop | clean: `Context from tongs, not from the user: before your turn ended, tongs opened the pages you changed in a headless browser: {line}; {line}.` (a line a page, then a line a file whose last syntax check left findings open), or, for commands alone, `Context from tongs, not from the user: before your turn ended, tongs ran the stop check {name} your config names for what you changed: {line}.`; with findings: `Context from tongs, not from the user: you ended your turn, and tongs opened the pages you changed in a headless browser first. Quoted text comes from the page.` then the page reports, or, for commands, `Context from tongs, not from the user: you ended your turn, and before tongs accepts the end tongs ran the stop check {name} your config names for what you changed. Quoted text is the command's own output.` then a report a command (how it ended, the end of its output, at most 8 KiB, the cut said); with pages and commands, one lead names both; then `Fix what this shows, or say in your answer why it stays.` and `When you end your turn, tongs opens them again.` (or `runs it again.`), or, the second time, `This is the last time tongs hands this back: the next time, the findings go to the user as they are.` |
 
 A note a compaction summarised is written again when it is due (the `place` and `memory` notes are not: a session that
 has a summary has a user message, so a summary stands for the memory note and a session is never told the files twice). `tongs run -p` and `--script` write no notes: a script is the measuring tool, and its bytes do not
@@ -1245,23 +1245,49 @@ draws nothing reads the same as one that draws. tongs opens the page in a real b
   Chrome's own sandbox refuses root, and the result says so. The network is open; downloads are refused. A `page` call
   asks in `ask` and `edits`: a page can send what the model read to any address, which no edit can do (`SECURITY.md`).
 - **The stop check.** When the model ends its turn with an answer and no call, the core looks before it accepts the
-  end (`run::check`). A page is due when it ends in `.html` or `.htm`, a `write`, `edit` or `move` of this session
+  end (`run::check`). Two kinds of check exist; a third is a variant of `Due`, a rule in `Record` and an arm of
+  `Run::stop_check`. A **page** is due when it ends in `.html` or `.htm`, a `write`, `edit` or `move` of this session
   changed it, and nothing looked at it since: a look is the model's own `page` call on it, or a `check` note written
   before the person's last message (a return in this turn is not a look, so a page handed back is opened again). At most
-  three (`PAGES`) are opened, the most recently changed first. The check opens nothing, writes nothing and says `not
-  checked` (a `checked` event, no note) when `page_check` is `off` or `--no-page-check` was given, when no browser was
-  found, when the session's gate would ask or refuse a `page` call on the page (the mode or a rule; a check never puts a
-  question to the person), or when the browser fails. Otherwise it writes a `check` note (§7.6) and sends `checked`. A
-  clean page accepts the end (`checked:` lines). Findings with a return left go back to the model, and the run goes on
-  from the note: at most two returns (`RETURNS`) in one turn of the person. After the second, at the run's last turn or
-  with no turn left, the end is accepted with the findings shown (`failing:` lines). A cancelled check accepts the end.
-  A check that opens pages also names, after them, each file whose last syntax check (the `check` record of a `write`
-  or `edit` on the path) left findings open: `app.js: 1 finding open at its last syntax check (balance scan)`. That
-  line says what the record says, opens nothing and hands nothing back.
+  three (`PAGES`) are opened, the most recently changed first. A **command** is a row of the config key `stop_checks`
+  (`{name, command, when, timeout}`, `docs/config.md`, "Stop checks"): due since the last `check` note before the
+  person's last message when either (a) a file its `when` glob names (relative to the folder that holds it) was
+  written, edited or moved, or (b) a `shell` or MCP call ran (its result is an output: refused, cancelled and not-run
+  calls do not count), whatever its glob, since what such a call wrote is not known. The person named these commands,
+  so one run a working turn is what they asked for: a check that never fires for a model that changes files through
+  `shell` is a broken promise, and the cost is that after a `shell` call every named check runs. The row is then run
+  through the `shell` tool's own `plan` and `execute`: `sh -c` in the work folder, the model's environment, the
+  session's sandbox, the shell's output cap and the run's token, one at a time, in the file's order, for its `timeout`
+  (120 s by default and 600 s at most: `ShellConfig`'s two times, so a stop check never runs longer than a `shell` call
+  may). The gate is asked as it is for the model's call (`ApprovalGate::judge_under` on that plan): an allow rule, mode
+  `all` or an "always" answered for the exact command lets it run; `ask` and `edits` without a rule, plan mode and a deny
+  rule hold it, and nobody is asked. Exit 0 is clean; any other exit, a signal or the timeout is a finding, and the model
+  reads the end of the command's output (8 KiB, a cut said). The page kind keeps to the file tools' writes: a `shell`
+  call does not open a page (a look costs seconds). Later: a fingerprint of the files a row's `when` matches, taken at
+  the turn's start and compared at the stop, narrows (b).
+  The check opens nothing, writes nothing and says `not checked` (a `checked` event, no note) when `page_check` is
+  `off` or `--no-page-check` was given, when no browser was found, when the session's gate would ask or refuse a `page`
+  call on the page (the mode or a rule; a check never puts a question to the person), or when the browser fails. A row
+  the gate holds is judged again at every stop and said once for its reason in the session; a row the tool refuses before
+  it starts is said once as `could not be started` and not tried again (`tools::stop::Unpaid`). Otherwise a stop writes
+  one `check` note (§7.6) whatever ran and sends a `checked` event for each kind that had something due, and one
+  for each row it could not run (a reason names its own row). A clean check
+  accepts the end (`checked:` lines). Findings with a return left go back to the model, and the run goes on from the
+  note: at most two returns (`RETURNS`) in one turn of the person, one bound for every kind, since a note is written
+  once a stop and the returns are the notes after the person's last message. After the second, at the run's last turn or
+  with no turn left, the end is accepted with the findings shown (`failing:` lines). The most a person waits in one turn
+  is (RETURNS + 1) times the sum of the timeouts of the rows that were due [d]. A cancelled check accepts the end. A
+  check that opens pages also names, after them, each file whose last syntax check (the `check` record of a `write` or
+  `edit` on the path) left findings open: `app.js: 1 finding open at its last syntax check (balance scan)`. That line
+  says what the record says, opens nothing and hands nothing back. A known limit: a note counts as a check of
+  everything that was due, so a row held in a stop where the page kind wrote a note is not due again until a later
+  change.
 - **Where it shows.** The chat draws each line as a note row; `tongs run` prints them on stderr before its summary;
-  `--json` and `--events` carry `checked { entry, check }`, `check` being `{"kind": "clean" | "returned" | "failing",
-  "lines", "nth"}` or `{"kind": "not_checked", "pages", "why": {"kind": "off" | "no_browser" | "not_permitted" |
-  "failed", "detail"}}`, and the `result` of `--json` has the last one in its `check` key.
+  `--json` and `--events` carry `checked { entry, check }`, one event a kind that had something due, `check` being
+  `{"kind": "clean" | "returned" | "failing", "lines", "nth"}` (a line a page, or a line a command: its name, its command,
+  how it ended and how long it took), `{"kind": "not_checked", "pages", "why": {"kind": "off" | "no_browser" |
+  "not_permitted" | "failed", "detail"}}` for pages, or `{"kind": "not_checked", "checks", "why"}` for the commands not
+  run; the `result` of `--json` has the last one in its `check` key.
 
 ## 8. Compaction (M2b)
 

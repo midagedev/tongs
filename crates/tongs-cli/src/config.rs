@@ -38,6 +38,8 @@ pub(crate) use command::{lines, show};
 pub(crate) use error::Error;
 #[cfg(test)]
 pub(crate) use file::File;
+#[cfg(test)]
+pub(crate) use file::STOP_CHECK;
 pub(crate) use file::{CompactAt, ENGINE, MCP_SERVER, McpServer, PERMISSIONS, SHOW, Shape, TOP};
 pub(crate) use history::History;
 #[cfg(test)]
@@ -68,3 +70,6 @@ pub(crate) fn settings(
 ) -> Result<Resolved, Error> {
     resolve::resolve(&load::load(os, config, env)?, flags, env)
 }
+
+#[cfg(test)]
+mod tests;

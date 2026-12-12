@@ -24,7 +24,8 @@
 //!   "timeout": 600,
 //!   "idle_timeout": 300,
 //!   "show": { "speed": ["decode", "first_token"], "meter": false },
-//!   "checks": { "lua": ["luac", "-p"], "sh": [] }
+//!   "checks": { "lua": ["luac", "-p"], "sh": [] },
+//!   "stop_checks": [ { "name": "build", "command": "cargo check", "when": "**/*.rs" } ]
 //! }
 //! ```
 
@@ -37,7 +38,10 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use tongs_core::entry::EnvName;
-use tongs_core::tools::{BUILTIN, CheckTable, Rules, Sandbox, TableError};
+use tongs_core::tools::{
+    BUILTIN, CheckTable, Rules, Sandbox, ShellConfig, StopCheckError, StopChecks, TableError,
+};
+use tongs_core::units::Millis;
 use tongs_core::wire::{ReasoningBudget, ReasoningEffort, ReasoningRule};
 use tongs_tui::{Form, Notify, Show, ShowKey};
 
@@ -156,6 +160,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "checks",
             "an object of file extensions to the command that parses files of that kind, for tongs chat and tongs run PROMPT: after a write or an edit tongs reads the file with a built-in scan of brackets, strings and comments, and, when the command is on this machine, runs it on the file (the path is added after its last word) and puts what it says in the tool's result; a command runs for two seconds at most, with the environment and the sandbox of the model's shell commands, and is never installed. The built-in rows (node --check for .js, .mjs, .cjs and the scripts of .html, a Python compile for .py, sh -n for .sh, bash -n for .bash) are the default; a row written here replaces one, and an empty array takes a built-in row away, so the built-in scan alone reads that kind; the file is read as `path:LINE: message` lines",
+        ),
+        (
+            "stop_checks",
+            "an array of checks tongs runs before a model's turn ends, for tongs chat and tongs run PROMPT, each an object with the keys of a stop check below: when a file the row's `when` glob names is written, edited or moved, tongs runs the row's command with sh -c before it accepts the end of the model's turn, under the sandbox, the environment and the permission of a shell call (mode all, or an allow rule such as shell(cargo check); in ask and edits a row no rule allows is not run and is said as not checked), for `timeout` seconds (120 when absent, 600 at most), and hands a non-zero exit back to the model at most twice in your turn; a row is due when a file its glob names changed since the last check or any shell command or MCP call of the model's ran, so after a shell call every named check runs",
         ),
         (
             "effort",
@@ -409,6 +417,29 @@ impl CompactAt {
     }
 }
 
+/// A row of `stop_checks`, written as the table says.
+pub(crate) const STOP_CHECK: Shape = Shape {
+    of: "a stop check",
+    keys: &[
+        (
+            "name",
+            "what a line and a note call the check by: 1 to 32 of letters, digits, `_` and `-`, once in the file (required)",
+        ),
+        (
+            "command",
+            "the command tongs runs with sh -c in the work folder (required)",
+        ),
+        (
+            "when",
+            "a glob of the files whose change makes the check due, relative to the work folder, as grep takes its glob: src/**, **/*.rs, Cargo.toml (required)",
+        ),
+        (
+            "timeout",
+            "a whole number of seconds, 1 to 600, the command may run before it is ended; 120 when absent",
+        ),
+    ],
+};
+
 /// One entry of `mcpServers`, as `tongs-core`'s MCP client is handed it (`crate::mcp`).
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct McpServer {
@@ -482,6 +513,8 @@ pub(crate) struct File {
     pub(crate) add_dirs: Vec<AddDir>,
     /// The parsers the file adds to the built-in ones, or takes away; none when the file says nothing.
     pub(crate) checks: CheckTable,
+    /// The checks the harness runs before it accepts the end of a turn (design §7.10); none when the file says nothing.
+    pub(crate) stop_checks: StopChecks,
 }
 
 impl File {
@@ -776,6 +809,10 @@ impl Reader<'_> {
             effort,
             add_dirs,
             checks,
+            stop_checks: match map.get("stop_checks") {
+                Some(value) => self.stop_checks(value, &root_key.child("stop_checks"))?,
+                None => StopChecks::default(),
+            },
         })
     }
 
@@ -1170,6 +1207,45 @@ impl Reader<'_> {
         Ok(table)
     }
 
+    /// The `stop_checks` array: each row a check the stop check runs before a turn ends. The rules are the table's
+    /// (`StopChecks::with`); a refusal names the row's key.
+    fn stop_checks(&self, value: &Value, key: &Key) -> Result<StopChecks, Error> {
+        let Value::Array(items) = value else {
+            return Err(self.wrong(key, "an array", value));
+        };
+        let mut checks = StopChecks::none();
+        for (index, item) in items.iter().enumerate() {
+            let at = key.item(index);
+            let row = self.object(item, &at, &STOP_CHECK)?;
+            let text = |field: &str| match row.get(field) {
+                Some(value) => self.text(value, &at.child(field)),
+                None => Err(Error::MissingKey {
+                    path: self.path.to_path_buf(),
+                    key: at.child(field).0,
+                }),
+            };
+            let timeout = match row.get("timeout") {
+                Some(value) => Some(Millis::new(
+                    self.count(value, &at.child("timeout"), NonZeroU64::new)?
+                        .get()
+                        .saturating_mul(1000),
+                )),
+                None => None,
+            };
+            checks = checks
+                .with(
+                    &text("name")?,
+                    &text("command")?,
+                    &text("when")?,
+                    timeout.unwrap_or(ShellConfig::DEFAULT_TIMEOUT),
+                )
+                .map_err(|error| {
+                    self.bad(&at.child(stop_check_key(&error)), stop_check_why(&error))
+                })?;
+        }
+        Ok(checks)
+    }
+
     /// The names of an array of environment variables: every item a string that is a variable name, the first that is not
     /// named by its place (`shell_env[1]`).
     fn env_names(&self, value: &Value, key: &Key) -> Result<Vec<String>, Error> {
@@ -1216,6 +1292,38 @@ impl Reader<'_> {
                 Ok((name.clone(), self.argument(member, &at)?))
             })
             .collect()
+    }
+}
+
+/// The key of a stop check's row that a refusal of the row is about.
+fn stop_check_key(error: &StopCheckError) -> &'static str {
+    match error {
+        StopCheckError::Name { .. } | StopCheckError::Twice { .. } => "name",
+        StopCheckError::Command { .. } => "command",
+        StopCheckError::When { .. } | StopCheckError::Exclude { .. } => "when",
+        StopCheckError::Timeout { .. } => "timeout",
+    }
+}
+
+/// What is wrong with a row of stop checks, as its key's refusal says it.
+fn stop_check_why(error: &StopCheckError) -> &'static str {
+    match error {
+        StopCheckError::Name { .. } => {
+            "is not a name for a stop check: write 1 to 32 of letters, digits, `_` or `-`"
+        }
+        StopCheckError::Twice { .. } => {
+            "is a name the file gives twice: each stop check has a name of its own"
+        }
+        StopCheckError::Command { .. } => "is empty",
+        StopCheckError::When { .. } => {
+            "is not a glob grep takes: write it like src/**, **/*.rs or Cargo.toml"
+        }
+        StopCheckError::Exclude { .. } => {
+            "starts with `!`, which leaves files out: write the files the check is due for"
+        }
+        StopCheckError::Timeout { .. } => {
+            "is over what a shell call may take: write a whole number of seconds from 1 to 600"
+        }
     }
 }
 

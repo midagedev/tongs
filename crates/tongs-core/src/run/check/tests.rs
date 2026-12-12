@@ -52,7 +52,10 @@ fn due(scratch: &Scratch, record: &Record, gone: &[&str]) -> Vec<String> {
     record
         .due(&places, |page| !gone.contains(&page.shown()))
         .into_iter()
-        .map(|Due::Page(page)| page.shown().to_owned())
+        .map(|due| match due {
+            Due::Page(page) => page.shown().to_owned(),
+            Due::Command(_) => panic!("no stop check of the command kind is configured here"),
+        })
         .collect()
 }
 
@@ -68,6 +71,7 @@ fn record(changes: &[(usize, &str)], opened: &[(usize, &str)], checks: &[usize])
         checks: checks.to_vec(),
         person: usize::MAX,
         syntax: Vec::new(),
+        ran: Vec::new(),
     }
 }
 

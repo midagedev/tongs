@@ -50,13 +50,17 @@ with every exit but 0 of a run that began: here a call was refused, so the run s
   (`tongs: …`), and a last line of totals. `--json` makes stdout one JSON object a line, the events of the run and a
   last `result` object (`tongs run --help` lists its keys); `--quiet` prints the final text alone, and only the named
   line (and the `no sandbox` line above, when it applies) still reaches stderr. Both together are refused.
-- **The page check** (experimental in 0.1.0: its default may change). A run that wrote or edited a page (`.html`,
-  `.htm`) opens it in a headless browser before its turn ends (`docs/design.md`, §7.10). Its lines come on stderr before
-  the totals: `checked: …` for a clean page, `failing: …` for findings that stayed after two returns to the model, `not
-  checked: …` with the reason (no browser, the mode would ask, the check is off), then a line for each file whose last
-  syntax check after a write or edit left findings open. `--json` carries each as a `checked` event and the last in the
-  `check` key of `result`. It runs where a `page` call runs without asking (`--mode all`, or an allow rule `page`);
-  `--no-page-check` turns it off. The exit code does not change.
+- **The stop check** (experimental in 0.1.0: its default may change). A run that wrote or edited a page (`.html`, `.htm`) opens it in a headless browser before its
+  turn ends (`docs/design.md`, §7.10), and a check of the config file's `stop_checks` whose `when` glob names a file the
+  run wrote, edited or moved, or after any `shell` or MCP call of the model's ran, runs its command first
+  (`docs/config.md`, "Stop checks"): after a shell call every named check runs. The lines come on stderr before
+  the totals: `checked: …` for a clean page or a command that exited 0, `failing: …` for findings that stayed after two
+  returns to the model, `not checked: …` with the reason (no browser, the mode would ask, the check is off, a command no
+  rule allows), then a line for each file whose last syntax check after a write or edit left findings open. `--json`
+  carries each as a `checked` event and the last in the `check` key of `result`. The pages and the commands share the two
+  returns. They run where a `page` or a `shell` call runs without asking (`--mode all`, or an allow rule: `page` for
+  a page, one that names the command for a check); `--no-page-check` turns the page kind off. The exit code does not
+  change.
 - **A run cut short** (a bound, `--timeout`, a signal, a refused call) ends with a line before the totals that says what
   it changed in the work folder so far: `tongs: partial_result: as far as it got, the run wrote out.txt; edited a.txt;
   moved b.txt to c.txt — …`, read from its own tool calls and not from a scan of the folder (a shell command or an MCP

@@ -26,6 +26,7 @@ mod schema;
 mod seam;
 mod shell;
 mod spec;
+mod stop;
 mod support;
 mod tell;
 mod toolbox;
@@ -68,5 +69,8 @@ pub use shell::{
     WorkConfinement,
 };
 pub use spec::ToolSpec;
+pub(crate) use stop::Unpaid;
+pub use stop::{NAME_MAX, StopCheckError, StopCheckSpec, StopChecks};
+pub(crate) use support::push_fmt;
 pub use tell::TellTool;
 pub use toolbox::{Admitted, Executed, Prepared, Toolbox};

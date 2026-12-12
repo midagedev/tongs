@@ -98,6 +98,9 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // RE-PIN(2026-12-12): and one line, `effort_budgets`, after `effort_levels`: `-` where the engine takes no budget. No line moved.
 // FAIL-first: `every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help` read `the engine key
 // `effort_budgets` has no line in `tongs config`` before the line was written.
+// RE-PIN(2026-12-13): and two lines, `stop_checks` and `stop_checks_source`, after `checks`: the checks the file's `stop_checks`
+// names and where they came from, `-` when it names none (the key is new, no line moved). Pre-edited with the lines, no red
+// run of the old goldens.
 // RE-PIN(2026-12-12): and one line, `checks`, after `shell_env`: the rows the file adds to the parsers run after a write, `-` when it
 // adds none (the key is new, no line moved). FAIL-first, observed: with the line written and these goldens not yet edited,
 // `the_example_of_the_design_is_shown_line_by_line` and `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` were red
@@ -177,6 +180,8 @@ show.endpoint true
 show.endpoint_source -
 shell_env -
 checks -
+stop_checks -
+stop_checks_source -
 effort -
 effort_source -
 effort_field -
@@ -431,6 +436,8 @@ show.endpoint true
 show.endpoint_source -
 shell_env -
 checks -
+stop_checks -
+stop_checks_source -
 effort -
 effort_source -
 effort_field -

@@ -65,7 +65,7 @@ use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
     AllPermit, Approver, CheckTable, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PageCheck,
     PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset, Search, ShellConfig,
-    ShellEnv, TellTool, Toolbox,
+    ShellEnv, StopChecks, TellTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -1052,6 +1052,8 @@ pub(crate) struct Tools {
     checks: CheckTable,
     /// The browser `page` and the page check open pages in, and whether the check is on.
     page: PageSeat,
+    /// The checks the config file's `stop_checks` names, which the harness runs before it accepts the end of a turn.
+    stop_checks: StopChecks,
     all: AllPermit,
     rules: Rules,
     protected: Protected,
@@ -1116,6 +1118,7 @@ pub(crate) fn tools_of(
         shell,
         checks: CheckTable::builtin().overridden_by(&settings.checks),
         page: page_seat(settings, env),
+        stop_checks: settings.stop_checks.clone(),
         all,
         rules: settings.rules.clone(),
         protected,
@@ -1259,6 +1262,7 @@ pub(crate) fn with_tools(
         shell,
         checks,
         page,
+        stop_checks,
         all,
         rules,
         protected,
@@ -1299,6 +1303,7 @@ pub(crate) fn with_tools(
     let toolset = Toolset::new(registry, approver, Arc::new(LocalExecutor::default()))
         .shell(shell)
         .page(page)
+        .stop_checks(stop_checks)
         .mode(Arc::clone(&seat))
         .rules(rules)
         .protected(protected);

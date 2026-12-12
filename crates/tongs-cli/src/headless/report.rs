@@ -127,7 +127,7 @@ pub(crate) const RESULT: [(&str, &str); 21] = [
     ),
     (
         "check",
-        "null when no page was due, or what the stop check of the run's last turn came to: {kind: clean, lines} (each page opened without a finding), {kind: returned, nth, lines}, {kind: failing, lines} (the findings stayed when the run ended) or {kind: not_checked, pages, why}, as in the `checked` event",
+        "null when nothing was due, or the last stop check of the run's last turn, as the `checked` event says it: {kind: clean, lines} (each page opened, each command of stop_checks run, without a finding), {kind: returned, nth, lines}, {kind: failing, lines} (the findings stayed when the run ended), {kind: not_checked, pages, why} or {kind: not_checked, checks, why} (the commands not run)",
     ),
     (
         "sandbox",
@@ -312,7 +312,7 @@ impl Report<'_> {
     }
 
     /// The lines of the run's last stop check, each a line on stderr before the summary: `checked: …`, `failing: …` or `not
-    /// checked: …`; none when no page was due.
+    /// checked: …`; none when nothing was due.
     pub(crate) fn check_lines(&self) -> Vec<String> {
         self.tally.check().map(StopCheck::lines).unwrap_or_default()
     }

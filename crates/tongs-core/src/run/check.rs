@@ -1,20 +1,27 @@
 //! The stop check (design §7.10): before an answer that made no call is accepted as the end of the person's turn, the
 //! harness checks the work the session changed, with the same code the model's own tools use.
 //!
-//! One kind of check exists: pages. A page is an `.html` or `.htm` file the session wrote, edited or moved into place;
-//! it is due when a file at or below its folder changed after the page was last opened (by the model's `page` call or by
-//! an earlier check). The harness opens each due page in the browser `page` uses; a clean page ends the turn with one
-//! line of evidence, and findings go back to the model as a `check` note, at most [`RETURNS`] times in one person's
-//! turn, after which the turn ends with them shown. Whether a page is due and how many returns were made are read from
-//! the journal's path each time ([`Record::of`]), never kept beside it, so a resumed or reopened session counts the
-//! same. What a command run by `shell` wrote is not seen: only the file tools' writes make a page due.
+//! Two kinds of check exist, and a third is a variant of [`Due`], a rule in [`Record`] and an arm of [`Run::stop_check`].
+//! A **page** is an `.html` or `.htm` file the session wrote, edited or moved into place; it is due when a file at or
+//! below its folder changed after the page was last opened (by the model's `page` call or by an earlier check). A
+//! **command** is a row of [`StopChecks`], the config key `stop_checks`: a command the person named, due when a file its
+//! glob names was written, edited or moved after the last check, and run as a `shell` call of the model's is
+//! ([`command`]). It is due when a file tool changed a file its glob names, or when a `shell` or MCP call ran: what
+//! such a call wrote is not known, so then every row is due, whatever its glob (rule (b) of the design). The person
+//! named these commands, so one run a working turn is what they asked for; the page kind keeps to the file tools' writes.
+//!
+//! The harness runs what is due. A clean check ends the turn with one line of evidence, and findings go back to the
+//! model as a `check` note, at most [`RETURNS`] times in one person's turn, after which the turn ends with them shown.
+//! The bound is one for every kind: a stop writes one note, and the returns are the `check` notes after the person's last
+//! message. Whether something is due and how many returns were made are read from the journal's path each time
+//! ([`Record::of`]), never kept beside it, so a resumed or reopened session counts the same. A check the gate holds is
+//! said once for its reason in a session, and one that could not be started is not tried again ([`crate::tools::Unpaid`]).
 //!
 //! The syntax check `write` and `edit` run on a file (`tools/check`) keeps its record with the call in the journal. A
-//! check that opens pages also names each file whose last such record left findings open, as a line of evidence of
-//! its own: what that check said then, not a new look, and not a reason to hand back.
-//!
-//! The seam for the next kind is [`Due`]: a variant of its own, the rule that makes it due in [`Record`], and its arm
-//! where [`Run::stop_check`] opens what is due.
+//! check that ran also names each file whose last such record left findings open, as a line of evidence of its own: what
+//! that check said then, not a new look, and not a reason to hand back.
+
+mod command;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -30,8 +37,9 @@ use crate::entry::{Entry, EntryBody, NOTE_LEAD, NoteEntry, NoteKind, Origin, Too
 use crate::events::Event;
 use crate::store::Durability;
 use crate::tools::{
-    Admission, Browsers, CheckRecord, Effect, Judgment, Opened, PageCheck, PageReport, Plan,
-    Target, ToolError, ToolName, Toolbox, open_page,
+    Admission, Browsers, CheckRecord, Effect, Ended, Judgment, Opened, PageCheck, PageReport, Plan,
+    ShellTool, StopCheckSpec, StopChecks, Target, ToolError, ToolName, Toolbox, open_page,
+    push_fmt,
 };
 use crate::workfolder::{WorkFolder, WorkPath};
 
@@ -75,6 +83,13 @@ pub enum StopCheck {
         /// Why.
         why: NotChecked,
     },
+    /// A due command was not run. One report a row: its reason names the row and the rule that would allow it.
+    Held {
+        /// The check, by name.
+        checks: Vec<String>,
+        /// Why.
+        why: NotChecked,
+    },
 }
 
 /// Why due pages were not opened.
@@ -110,12 +125,15 @@ impl StopCheck {
                 .iter()
                 .map(|line| format!("failing: {line}"))
                 .collect(),
+            Self::Held { checks, why } => {
+                vec![format!(
+                    "not checked: {}: {}",
+                    checks.join(", "),
+                    reason_words(why)
+                )]
+            }
             Self::NotChecked { pages, why } => {
-                let why = match why {
-                    NotChecked::Off => "the page check is off".to_owned(),
-                    NotChecked::NoBrowser(missing) => missing.clone(),
-                    NotChecked::NotPermitted(why) | NotChecked::Failed(why) => why.clone(),
-                };
+                let why = reason_words(why);
                 if pages.is_empty() {
                     vec![format!("not checked: {why}")]
                 } else {
@@ -144,11 +162,14 @@ enum Checked {
     Returned,
 }
 
-/// What a check is due for. Pages are the one kind; the next is a variant here.
+/// What a check is due for. A kind is a variant; the next kind is one here, a rule in [`Record`] and an arm of
+/// [`Run::stop_check`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Due {
     /// A page to open.
-    Page(WorkPath),
+    Page(Box<WorkPath>),
+    /// A configured command to run.
+    Command(Arc<StopCheckSpec>),
 }
 
 /// What the active path says of the session's files, in path order.
@@ -164,6 +185,8 @@ pub(super) struct Record {
     person: usize,
     /// The records of the syntax checks `write` and `edit` ran, in path order.
     syntax: Vec<CheckRecord>,
+    /// The places of the calls that ran and may have changed files where the journal cannot see: `shell` and MCP calls.
+    ran: Vec<usize>,
 }
 
 impl Record {
@@ -192,6 +215,11 @@ impl Record {
                     let Some((name, arguments)) = calls.get(tool.call.as_str()) else {
                         continue;
                     };
+                    if may_change_files(name) {
+                        // It ran, and what it wrote is not known: recorded by its place alone.
+                        record.ran.push(at);
+                        continue;
+                    }
                     let field = match *name {
                         "write" | "edit" | "page" => "path",
                         "move" => "to",
@@ -272,6 +300,45 @@ impl Record {
             .collect()
     }
 
+    /// The last check before the person's last message. A check of this turn handed findings back: what it looked at is
+    /// not seen until a look comes out clean, so a model that ends again without a fix meets the same findings again,
+    /// and the last time they go to the person. One rule for every kind, and a note counts for everything that was due
+    /// when it was written.
+    fn last_check(&self) -> Option<usize> {
+        self.checks
+            .iter()
+            .copied()
+            .filter(|at| *at < self.person)
+            .max()
+    }
+
+    /// The configured checks due, in the order written, each for either of two reasons since the last check:
+    /// (a) a file its glob names (relative to the folder that holds it) was written, edited or moved, or (b) a `shell`
+    /// or MCP call ran, which may have changed any file, so the glob is not asked. `places` is where each requested
+    /// path leads now.
+    fn commands_due(&self, places: &BTreeMap<String, WorkPath>, checks: &StopChecks) -> Vec<Due> {
+        if checks.is_empty() {
+            return Vec::new();
+        }
+        let after = |at: usize, last_check: Option<usize>| last_check.is_none_or(|seen| at > seen);
+        let last_check = self.last_check();
+        // Rule (b): one call that ran after the last check makes every row due.
+        let call_ran = self.ran.iter().copied().any(|at| after(at, last_check));
+        checks
+            .rows()
+            .filter(|spec| {
+                call_ran
+                    || self
+                        .changes
+                        .iter()
+                        .filter_map(|(at, requested)| Some((*at, places.get(requested)?)))
+                        .filter(|(_, place)| spec.names(&relative(place)))
+                        .any(|(at, _)| after(at, last_check))
+            })
+            .map(|spec| Due::Command(Arc::clone(spec)))
+            .collect()
+    }
+
     /// The pages due, most recently changed first, at most [`PAGES`]: `places` is where each requested path leads now
     /// (a path that leads nowhere in the work folder is absent), `exists` whether a page is still there.
     fn due(
@@ -280,14 +347,7 @@ impl Record {
         exists: impl Fn(&WorkPath) -> bool,
     ) -> Vec<Due> {
         let place = |requested: &String| places.get(requested);
-        // A check of this turn handed findings back: its pages are not seen until a look comes out clean, so a model
-        // that ends again without a fix meets the same findings again, and the last time they go to the person.
-        let last_check = self
-            .checks
-            .iter()
-            .copied()
-            .filter(|at| *at < self.person)
-            .max();
+        let last_check = self.last_check();
         let mut pages: BTreeMap<&Path, (usize, &WorkPath)> = BTreeMap::new();
         for (at, requested) in &self.changes {
             if let Some(path) = place(requested).filter(|path| is_page(path.as_path())) {
@@ -322,7 +382,7 @@ impl Record {
         due.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.shown().cmp(b.1.shown())));
         due.into_iter()
             .take(PAGES)
-            .map(|(_, page)| Due::Page(page.clone()))
+            .map(|(_, page)| Due::Page(Box::new(page.clone())))
             .collect()
     }
 }
@@ -347,8 +407,27 @@ fn is_page(path: &Path) -> bool {
         })
 }
 
-/// Places each requested path in `work` and says which pages are due. Blocking: a few `lstat` calls a path.
-async fn due_now(work: WorkFolder, record: Record) -> Result<Vec<Due>, String> {
+/// Whether a call of the tool `name` may have changed files where the journal cannot see: a `shell` command, or a tool
+/// of an MCP server by its registered name. The file tools are seen (their path is on the path), and a read changes
+/// nothing.
+fn may_change_files(name: &str) -> bool {
+    name == "shell" || crate::mcp::is_mcp_tool(name)
+}
+
+/// A file's path as its row's glob reads it: relative to the granted folder that holds it (the work folder, or one added
+/// with `--add-dir`); as the model is shown it, where that cannot be had.
+fn relative(place: &WorkPath) -> String {
+    place
+        .as_path()
+        .strip_prefix(std::path::Path::new(place.root_path()))
+        .map_or_else(
+            |_| place.shown().to_owned(),
+            |path| path.to_string_lossy().into_owned(),
+        )
+}
+
+/// Places each requested path in `work` and says what is due, the pages first. Blocking: a few `lstat` calls a path.
+async fn due_now(work: WorkFolder, record: Record, checks: StopChecks) -> Result<Vec<Due>, String> {
     tokio::task::spawn_blocking(move || {
         let places: BTreeMap<String, WorkPath> = record
             .requested()
@@ -358,7 +437,11 @@ async fn due_now(work: WorkFolder, record: Record) -> Result<Vec<Due>, String> {
                 Some((requested, place))
             })
             .collect();
-        record.due(&places, |page| page.as_path().is_file())
+        record
+            .due(&places, |page| page.as_path().is_file())
+            .into_iter()
+            .chain(record.commands_due(&places, &checks))
+            .collect()
     })
     .await
     .map_err(|error| format!("the work folder could not be read ({error})"))
@@ -405,7 +488,12 @@ impl Run<'_, '_> {
     /// The stop check of an answer that made no call: [`Checked::Returned`] when findings went back to the model and
     /// the run goes on, else [`Checked::Accepted`]. `last` moves to the `check` note only when the run goes on from it:
     /// an accepted end leaves it on the answer, which a host reads as the run's final answer ([`super::RunEnd::last`]).
-    /// A session with no tools, or with no page due, checks nothing and says nothing.
+    /// A session with no tools, or with nothing due, checks nothing and says nothing.
+    ///
+    /// What is due runs a kind at a time, the pages then the commands. Each kind that had something due reports its own
+    /// `checked` event; each kind that ran says its own verdict in it, and the note, one a stop, is written once for
+    /// them both. A command the gate holds is judged at every stop and said once for its reason in the session; one that
+    /// could not be started is not tried again ([`crate::tools::Unpaid`]).
     ///
     /// # Errors
     ///
@@ -413,8 +501,8 @@ impl Run<'_, '_> {
     ///
     /// # Cancel safety
     ///
-    /// On the token the browser is ended, nothing is written, and the turn is accepted. Dropped, the browser's group is
-    /// killed with the future.
+    /// On the token the browser and a running command are ended, nothing is written, and the turn is accepted. Dropped,
+    /// the browser's group is killed with the future, and a command's with its guard.
     async fn stop_check(
         &mut self,
         last: &mut Arc<Entry>,
@@ -425,12 +513,13 @@ impl Run<'_, '_> {
             return Ok(Checked::Accepted);
         };
         let record = Record::of(self.state.projection.path());
-        if record.changes.is_empty() {
+        if record.changes.is_empty() && record.ran.is_empty() {
             return Ok(Checked::Accepted);
         }
         let returns = record.returns();
         let open = record.open_findings();
-        let due = match due_now(toolbox.cx().work().clone(), record).await {
+        let checks = toolbox.cx().stop_checks().clone();
+        let due = match due_now(toolbox.cx().work().clone(), record, checks).await {
             Ok(due) => due,
             Err(why) => {
                 self.not_checked(Vec::new(), NotChecked::Failed(why));
@@ -440,53 +529,88 @@ impl Run<'_, '_> {
         if due.is_empty() {
             return Ok(Checked::Accepted);
         }
-        let pages: Vec<WorkPath> = due
-            .into_iter()
-            .map(|due| match due {
-                Due::Page(page) => page,
-            })
-            .collect();
-        let shown: Vec<String> = pages.iter().map(|page| page.shown().to_owned()).collect();
-        if let Some(why) = held_back(&toolbox, &pages) {
-            self.not_checked(shown, why);
-            return Ok(Checked::Accepted);
+        let mut pages: Vec<WorkPath> = Vec::new();
+        let mut commands: Vec<Arc<StopCheckSpec>> = Vec::new();
+        for item in due {
+            match item {
+                Due::Page(page) => pages.push(*page),
+                Due::Command(spec) => commands.push(spec),
+            }
         }
+        let shown: Vec<String> = pages.iter().map(|page| page.shown().to_owned()).collect();
+        // The page kind, as it always was: held by the gate, it is said and nothing of it is opened.
+        if !pages.is_empty()
+            && let Some(why) = held_back(&toolbox, &pages)
+        {
+            self.not_checked(shown.clone(), why);
+            pages.clear();
+        }
+        // The command kind: each row is planned and judged before any runs. A row the gate holds is said once for its
+        // reason; a row the tool refuses before it starts is said once and not tried again in the session.
+        let shell = ShellTool::for_model();
+        // A report a row: a reason names its own row and the rule that would allow it, so one reason cannot stand
+        // for another row.
+        let planned = command::planned(&toolbox, &shell, &commands);
+        for (name, why) in &planned.said {
+            self.held(vec![name.clone()], why.clone());
+        }
+        // The pages are opened.
         let mut reports = Vec::with_capacity(pages.len());
-        for page in pages {
-            match open_page(&Target::File(page), toolbox.cx(), cancel).await {
+        for page in &pages {
+            match open_page(&Target::File(page.clone()), toolbox.cx(), cancel).await {
                 Ok(Opened::Looked { report, .. }) => reports.push(*report),
                 Ok(Opened::NoBrowser(missing)) => {
-                    self.not_checked(shown, NotChecked::NoBrowser(missing.to_string()));
-                    return Ok(Checked::Accepted);
+                    self.not_checked(shown.clone(), NotChecked::NoBrowser(missing.to_string()));
+                    pages.clear();
+                    reports.clear();
+                    break;
                 }
                 Err(ToolError::Cancelled { .. }) => return Ok(Checked::Accepted),
                 Err(error) => {
-                    self.not_checked(shown, NotChecked::Failed(error.to_string()));
-                    return Ok(Checked::Accepted);
+                    self.not_checked(shown.clone(), NotChecked::Failed(error.to_string()));
+                    pages.clear();
+                    reports.clear();
+                    break;
                 }
             }
         }
-        let failing = reports.iter().any(|report| !report.findings().is_empty());
-        let outcome = if !failing {
-            Outcome::Clean
-        } else if bounce == Bounce::May && returns < RETURNS {
-            Outcome::Returned(returns.saturating_add(1))
-        } else {
-            Outcome::Failing
+        // The commands run, one at a time, in the order written.
+        let ran = match self
+            .run_commands(&toolbox, &shell, planned.run, cancel)
+            .await
+        {
+            Commands::Ran(ran) => ran,
+            Commands::Cancelled => return Ok(Checked::Accepted),
         };
+        if reports.is_empty() && ran.is_empty() {
+            return Ok(Checked::Accepted);
+        }
+        let pages_failing = reports.iter().any(|report| !report.findings().is_empty());
+        let commands_failing = ran.iter().any(command::Ran::found);
+        let outcome = Outcome::of(pages_failing || commands_failing, bounce, returns);
         let entry = self
             .append_path_as(
                 EntryBody::Note(NoteEntry::of(
                     NoteKind::Check,
-                    outcome.note(&reports, &open),
+                    outcome.note(&reports, &ran, &open),
                 )),
                 Durability::Written,
             )
             .await?;
-        self.ctx.events.send(Event::Checked {
-            entry: Some(entry.id),
-            check: Arc::new(outcome.check(&reports, &open)),
-        });
+        if !reports.is_empty() {
+            self.ctx.events.send(Event::Checked {
+                entry: Some(entry.id),
+                check: Arc::new(Outcome::of(pages_failing, bounce, returns).check(&reports, &open)),
+            });
+        }
+        if !ran.is_empty() {
+            let lines = Outcome::of(commands_failing, bounce, returns)
+                .check_commands(&ran, if reports.is_empty() { &open } else { &[] });
+            self.ctx.events.send(Event::Checked {
+                entry: Some(entry.id),
+                check: Arc::new(lines),
+            });
+        }
         if matches!(outcome, Outcome::Returned(_)) {
             *last = entry;
         }
@@ -496,12 +620,75 @@ impl Run<'_, '_> {
         })
     }
 
+    /// Runs each planned command as a `shell` call runs, one at a time. A command that could not be started is said
+    /// once and remembered for the session.
+    async fn run_commands(
+        &mut self,
+        toolbox: &Toolbox,
+        shell: &Result<ShellTool, ToolError>,
+        plans: Vec<(Arc<StopCheckSpec>, command::Cleared)>,
+        cancel: &CancellationToken,
+    ) -> Commands {
+        let mut ran = Vec::with_capacity(plans.len());
+        let Ok(shell) = shell else {
+            return Commands::Ran(ran);
+        };
+        for (spec, plan) in &plans {
+            let started = self.ctx.seats.clock.now();
+            match shell.execute(plan.plan(), toolbox.cx(), cancel).await {
+                // The typed report says a cancel in its `ended`, where the tool's own result is the error.
+                Ok(report) if matches!(report.ended, Ended::Cancelled) => {
+                    return Commands::Cancelled;
+                }
+                Ok(report) => ran.push(command::Ran::new(
+                    Arc::clone(spec),
+                    report,
+                    started,
+                    self.ctx.seats.clock.now(),
+                )),
+                Err(ToolError::Cancelled { .. }) => return Commands::Cancelled,
+                Err(error) => {
+                    let why = NotChecked::Failed(format!("could not be started ({error})"));
+                    toolbox.cx().unpaid().not_started(spec.name());
+                    self.held(vec![spec.name().to_owned()], why);
+                }
+            }
+        }
+        Commands::Ran(ran)
+    }
+
     /// Says that due pages were not opened, and why; nothing is written.
     fn not_checked(&self, pages: Vec<String>, why: NotChecked) {
         self.ctx.events.send(Event::Checked {
             entry: None,
             check: Arc::new(StopCheck::NotChecked { pages, why }),
         });
+    }
+
+    /// Says that due commands were not run, and why; nothing is written. One call a row: each has its own reason.
+    fn held(&self, checks: Vec<String>, why: NotChecked) {
+        self.ctx.events.send(Event::Checked {
+            entry: None,
+            check: Arc::new(StopCheck::Held { checks, why }),
+        });
+    }
+}
+
+/// What running the planned commands came to.
+enum Commands {
+    /// Each ran and is reported, or could not be started and was said.
+    Ran(Vec<command::Ran>),
+    /// The token fired while one ran: nothing more runs and nothing is written.
+    Cancelled,
+}
+
+/// A reason in the words a line shows it.
+fn reason_words(why: &NotChecked) -> String {
+    match why {
+        NotChecked::Off => "the page check is off".to_owned(),
+        NotChecked::NoBrowser(detail)
+        | NotChecked::NotPermitted(detail)
+        | NotChecked::Failed(detail) => detail.clone(),
     }
 }
 
@@ -547,10 +734,10 @@ fn held_back(toolbox: &Toolbox, pages: &[WorkPath]) -> Option<NotChecked> {
     })
 }
 
-/// What a check that opened its pages came to.
+/// What a check that ran came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Outcome {
-    /// No page showed a finding.
+    /// Nothing it ran found anything.
     Clean,
     /// Findings, handed back: the `nth` return.
     Returned(u32),
@@ -559,13 +746,40 @@ enum Outcome {
 }
 
 impl Outcome {
-    /// The event's account of it: a line a page, then a line a file its last syntax check left with findings (`open`).
+    /// What a check comes to from whether it found something: handed back while a return is left, else shown.
+    fn of(failing: bool, bounce: Bounce, returns: u32) -> Self {
+        if !failing {
+            Self::Clean
+        } else if bounce == Bounce::May && returns < RETURNS {
+            Self::Returned(returns.saturating_add(1))
+        } else {
+            Self::Failing
+        }
+    }
+
+    /// The event's account of the pages: a line a page, then a line a file its last syntax check left with findings
+    /// (`open`).
     fn check(self, reports: &[PageReport], open: &[String]) -> StopCheck {
         let lines = reports
             .iter()
             .map(PageReport::line)
             .chain(open.iter().cloned())
             .collect();
+        self.account(lines)
+    }
+
+    /// The event's account of the commands: a line a command, then the open syntax findings (`open`) when no page
+    /// carries them.
+    fn check_commands(self, ran: &[command::Ran], open: &[String]) -> StopCheck {
+        let lines = ran
+            .iter()
+            .map(command::Ran::line)
+            .chain(open.iter().cloned())
+            .collect();
+        self.account(lines)
+    }
+
+    fn account(self, lines: Vec<String>) -> StopCheck {
         match self {
             Self::Clean => StopCheck::Clean { lines },
             Self::Returned(nth) => StopCheck::Returned { nth, lines },
@@ -573,9 +787,23 @@ impl Outcome {
         }
     }
 
-    /// The `check` note's text: what was opened and what it showed, in words the model acts on, then the files whose
-    /// last syntax check left findings open (`open`).
-    fn note(self, reports: &[PageReport], open: &[String]) -> String {
+    /// The `check` note's text. With no command it is the pages' text, as it always was; with commands, their reports
+    /// follow the pages'.
+    fn note(self, reports: &[PageReport], ran: &[command::Ran], open: &[String]) -> String {
+        if ran.is_empty() {
+            return self.page_note(reports, open);
+        }
+        let pages_found = reports.iter().any(|report| !report.findings().is_empty());
+        if reports.is_empty() {
+            self.command_note(ran, open)
+        } else {
+            self.both_note(reports, pages_found, ran, open)
+        }
+    }
+
+    /// The `check` note's text for pages alone: what was opened and what it showed, in words the model acts on, then
+    /// the files whose last syntax check left findings open (`open`).
+    fn page_note(self, reports: &[PageReport], open: &[String]) -> String {
         let full = || {
             reports
                 .iter()
@@ -613,7 +841,175 @@ impl Outcome {
             ),
         }
     }
+
+    /// The `check` note's text for commands alone.
+    fn command_note(self, ran: &[command::Ran], open: &[String]) -> String {
+        match self {
+            Self::Clean => format!(
+                "{NOTE_LEAD}before your turn ended, tongs ran {} your config names for what you changed: {}.",
+                phrase(&names(ran)),
+                ran.iter()
+                    .map(command::Ran::line)
+                    .chain(open.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            Self::Returned(_) | Self::Failing => {
+                let failing = ran.iter().filter(|one| one.found()).collect::<Vec<_>>();
+                let finding = names(failing.iter().copied());
+                let next = match self {
+                    Self::Returned(nth) if nth < RETURNS => plural(
+                        &finding,
+                        "When you end your turn, tongs runs it again.",
+                        "When you end your turn, tongs runs them again.",
+                    ),
+                    Self::Clean | Self::Returned(_) | Self::Failing => LAST_TIME.to_owned(),
+                };
+                let mut text = format!(
+                    "{NOTE_LEAD}you ended your turn, and before tongs accepts the end tongs ran {} your config names \
+                     for what you changed. Quoted text is the command's own output.\n",
+                    phrase(&finding)
+                );
+                findings(&mut text, &failing, ran, open, &next);
+                text
+            }
+        }
+    }
+
+    /// The `check` note's text when pages and commands both ran.
+    fn both_note(
+        self,
+        reports: &[PageReport],
+        pages_found: bool,
+        ran: &[command::Ran],
+        open: &[String],
+    ) -> String {
+        let page_lines = reports
+            .iter()
+            .map(PageReport::line)
+            .collect::<Vec<_>>()
+            .join("; ");
+        let page_reports = || {
+            reports
+                .iter()
+                .map(PageReport::text)
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        };
+        let failing = ran.iter().filter(|one| one.found()).collect::<Vec<_>>();
+        let named: Vec<&str> = if failing.is_empty() {
+            ran.iter().map(command::Ran::name).collect()
+        } else {
+            failing.iter().map(|one| one.name()).collect()
+        };
+        match self {
+            Self::Clean => format!(
+                "{NOTE_LEAD}before your turn ended, tongs opened the pages you changed in a headless browser and ran \
+                 {} your config names for what you changed: {page_lines}; {}.",
+                phrase(&named),
+                ran.iter()
+                    .map(command::Ran::line)
+                    .chain(open.iter().cloned())
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            ),
+            Self::Returned(_) | Self::Failing => {
+                let next = match self {
+                    Self::Returned(nth) if nth < RETURNS => {
+                        "When you end your turn, tongs opens them and runs them \
+                                                             again."
+                            .to_owned()
+                    }
+                    Self::Clean | Self::Returned(_) | Self::Failing => LAST_TIME.to_owned(),
+                };
+                let mut text = format!(
+                    "{NOTE_LEAD}you ended your turn, and before tongs accepts the end tongs opened the pages you \
+                     changed in a headless browser and ran {} your config names for what you changed. Quoted text \
+                     comes from the page or is the command's own output.\n",
+                    phrase(&named)
+                );
+                if pages_found {
+                    text.push_str(&page_reports());
+                } else {
+                    push_fmt(
+                        &mut text,
+                        format_args!("The pages showed nothing wrong: {page_lines}."),
+                    );
+                }
+                text.push_str("\n\n");
+                findings(&mut text, &failing, ran, open, &next);
+                text
+            }
+        }
+    }
 }
 
+/// The findings of a stop after its lead: a report a check that found something, a line a check that passed, a line a
+/// file whose last syntax check left findings open, then the sentence the model acts on.
+fn findings(
+    text: &mut String,
+    failing: &[&command::Ran],
+    ran: &[command::Ran],
+    open: &[String],
+    next: &str,
+) {
+    for one in failing {
+        text.push_str(&one.text());
+    }
+    for one in ran.iter().filter(|one| one.passed()) {
+        push_fmt(
+            text,
+            format_args!(
+                "The stop check {} ({}) passed.\n",
+                one.name(),
+                one.command()
+            ),
+        );
+    }
+    for line in open {
+        text.push_str(line);
+        text.push('\n');
+    }
+    push_fmt(
+        text,
+        format_args!("Fix what this shows, or say in your answer why it stays. {next}"),
+    );
+}
+
+/// The names of `of`, in its order.
+fn names<'a>(of: impl IntoIterator<Item = &'a command::Ran>) -> Vec<&'a str> {
+    of.into_iter().map(command::Ran::name).collect()
+}
+
+/// The sentence of the last return: after it the findings go to the person.
+const LAST_TIME: &str = "This is the last time tongs hands this back: the next time, the findings go to the user as they are.";
+
+/// `the stop check tests` or `the stop checks build, test and lint`.
+fn phrase(names: &[&str]) -> String {
+    format!(
+        "the stop check{} {}",
+        if names.len() == 1 { "" } else { "s" },
+        joined(names)
+    )
+}
+
+/// `tests`, `build and test`, `build, test and lint`.
+fn joined(names: &[&str]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, [one])) => format!("{one} and {last}"),
+        Some((last, head)) => format!("{} and {last}", head.join(", ")),
+    }
+}
+
+/// One of two sentences, by whether one check or several is meant.
+fn plural(names: &[&str], one: &'static str, many: &'static str) -> String {
+    if names.len() == 1 { one } else { many }.to_owned()
+}
+
+#[cfg(test)]
+#[path = "check/tests/due.rs"]
+mod due;
 #[cfg(test)]
 mod tests;

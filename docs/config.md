@@ -24,6 +24,8 @@ A file that changes how a run is bounded and what the chat shows:
   "max_turns": 40,
   "timeout": 900,
   "idle_timeout": 300,
+  // before a turn ends, run the project's own checks for the files they name
+  "stop_checks": [ { "name": "check", "command": "cargo check", "when": "**/*.rs" } ],
   "show": {
     // the end-of-turn line says how long the turn took and how fast the first token came, and no more
     "speed": ["first_token"],
@@ -72,6 +74,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones | structured |
 | `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder | structured |
 | `checks` | an object of file extensions to the command that parses files of that kind, which tongs runs on a file after a write or an edit (see below) | structured |
+| `stop_checks` | a list of checks, each a command tongs runs before a model's turn ends when a file its glob names changed or a `shell` or MCP call ran (see below) | structured |
 | `show.speed` | `all`, `off` or a list of `decode`, `prompt` and `first_token` | shown |
 | `show.meter` | `true` or `false`: the reuse meter row after a turn | shown |
 | `show.thinking` | `true` or `false`: the rows of the model's reasoning | shown |
@@ -109,6 +112,42 @@ a line that starts `note: check `. Two readers do it, and neither blocks or undo
   JSON reader for `.json`. A parser that ran replaces the scan's verdict for that file. The parser is only started, never
   installed: a program that is not found is skipped, once for the session, and the scan speaks. It runs in the shell's
   sandbox with the shell's environment, for two seconds at most, and its output is read, never pasted.
+
+## Stop checks
+
+Before tongs accepts the end of a model's turn it checks the work (the stop check, experimental in 0.1.0: its default may change; `docs/design.md`, §7.10). The pages the
+session changed are opened in a browser (`page_check` above). Each check of `stop_checks` whose `when` glob names a file
+the session wrote, edited or moved since the last check, and every check after a `shell` or MCP call ran since the last
+check (what such a call changed is not known), runs its command, once, before the turn ends:
+
+```json
+{ "stop_checks": [ { "name": "check", "command": "cargo check", "when": "**/*.rs" }, { "name": "test", "command": "cargo test", "when": "**/*.rs", "timeout": 300 } ] }
+```
+
+- **How it runs.** As a `shell` call of the model's does: `sh -c` in the work folder, in the sandbox, with the shell's
+  environment (never your whole one), for `timeout` seconds (120 unless written; 600 at most, the limit of a `shell`
+  call). It runs only where a `shell` call would run without asking: in mode `all`, under an allow rule such as
+  `shell(cargo check)`, or under an "always" you answered to a `shell` call with the very same command. In `ask` and
+  `edits` a row no rule allows is not run: the turn ends with `not checked: check: …` and the ways to allow it, said
+  once for that reason in the session, and you are asked nothing. A deny rule or plan mode holds it the same way.
+- **What it says.** Exit 0 ends the turn with `checked: check (cargo check) exited 0 in 12.3 s`. Any other exit, a signal
+  or the timeout is a finding: it goes back to the model as a note with the end of the command's output (the last 8 KiB;
+  a longer output is cut and the cut is said), at most twice in your turn, and then the turn ends with `failing: …`. The
+  pages and the checks share those two returns. `tongs config` lists each check as `stop_checks
+  NAME=COMMAND after WHEN; TIMEOUT s`.
+- **What it costs.** A check runs at the end of a turn in which a file it names changed, and again after each return,
+  so the most a turn waits is three times the sum of the timeouts of the checks that were due. `tongs run --timeout` and
+  a signal end a running check with the run. Keep the checks incremental.
+- **What makes it due.** A check is due when a file its `when` glob names was written, edited or moved since the last
+  check, or when a `shell` command or an MCP call of the model ran: what such a call wrote is not known, so then every
+  check is due, whatever its glob (a call that was refused, cancelled or not run does not count, and a turn of reads
+  alone runs nothing). The person named these commands, so one run a working turn is what they asked for; the known
+  cost is that after a shell call every named check runs. The page check keeps to what `write`, `edit` and `move`
+  changed. A check that was not run in a turn where the pages were checked is not due again until a later change or
+  call.
+- **It is your rule.** The command runs files the model wrote (tests, build scripts) each time the model edits a file
+  the glob names: name a check only with a command you would let the model run, and allow it by a rule that names that
+  command (`SECURITY.md`).
 
 The `checks` key adds a row or takes one away. A member is an extension (letters and digits, no dot) and the command that
 parses files of it; tongs adds the file's path after the command's last word and reads the output for a `path:LINE:
@@ -150,7 +189,7 @@ outcome of a tool call. Those are not choices.
   is made in the text of the file: a comment, the order and the spacing of the rest stay exactly as they were, a key a
   comment line only mentions is not a key, and a file that does not exist yet is made. The file is checked again as the
   typed parser reads it before anything is written, and replaced by a rename of a finished file, so a refusal leaves the
-  old file. A key that holds several values (`engines`, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `show` as a whole), a file whose top
+  old file. A key that holds several values (`engines`, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `show` as a whole), a file whose top
   level is not one object and a file that is a symbolic link are refused by name.
 - A VALUE is read as JSON when it is a boolean or a whole number and as text otherwise; `show.speed` takes words
   separated by commas (`decode,first_token`). `speed` is also `show.speed`, as the chat takes it.
@@ -275,6 +314,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones (`tongs chat` and `tongs run PROMPT`; `--shell-env` names add to it) |
 | `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder (`tongs chat` and `tongs run PROMPT`; `--add-dir` adds to it) |
 | `checks` | an object of file extensions to the command that parses files of that kind: `{"lua": ["luac", "-p"], "sh": []}`; a row replaces the built-in row of its extension and an empty array takes it away (`tongs chat` and `tongs run PROMPT`) |
+| `stop_checks` | (experimental in 0.1.0: its default may change) a list of the checks tongs runs before a model's turn ends, each with the keys of a stop check below: when a file the row's `when` glob names is written, edited or moved, or a `shell` or MCP call ran, the row's command runs with `sh -c` in the work folder, under the sandbox, the environment and the permission of a `shell` call (`tongs chat` and `tongs run PROMPT`) |
 | `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it (`effort_field`, `effort_levels`); an engine's own `effort` wins, `--effort` wins over both |
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
@@ -333,6 +373,15 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 |---|---|
 | `allow` | an array of rules: a call one of them matches runs without asking |
 | `deny` | an array of rules: a call one of them matches is refused |
+
+### Keys of a stop check
+
+| key | what it is |
+|---|---|
+| `name` | what a line and a note call the check by: 1 to 32 of letters, digits, `_` and `-`, once in the file (required) |
+| `command` | the command tongs runs with `sh -c` in the work folder (required) |
+| `when` | a glob of the files whose change makes the check due, relative to the work folder, as `grep` takes its glob: `src/**`, `**/*.rs`, `Cargo.toml` (required) |
+| `timeout` | a whole number of seconds, 1 to 600, the command may run before it is ended; 120 when absent |
 
 - **`history`** is `on` (the default) or `off`: whether `tongs chat` keeps the prompts you send, in plain text, in a
   history file of the folder under the state directory and reads them back in the next chat of the folder. Another word

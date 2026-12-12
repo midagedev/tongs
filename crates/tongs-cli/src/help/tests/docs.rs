@@ -7,7 +7,7 @@ use crate::args::{
     CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS,
     SESSIONS_FLAGS, Verb,
 };
-use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, SHOW, Shape, TOP};
+use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, SHOW, STOP_CHECK, Shape, TOP};
 use crate::exit::Exit;
 
 const README: &str = include_str!("../../../../../README.md");
@@ -421,7 +421,7 @@ fn the_cli_doc_has_a_row_for_every_flag_of_every_command_and_for_no_other() {
 
 #[test]
 fn the_config_doc_has_a_row_for_every_key_of_every_shape_of_the_file_and_for_no_other() {
-    for shape in [&TOP, &SHOW, &ENGINE, &MCP_SERVER, &PERMISSIONS] {
+    for shape in [&TOP, &SHOW, &ENGINE, &MCP_SERVER, &PERMISSIONS, &STOP_CHECK] {
         let Shape { of, .. } = shape;
         let heading = format!("### Keys of {of}");
         let rows = rows_under(CONFIG_DOC, &heading).unwrap_or_else(|| {

@@ -288,6 +288,15 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   mode that would ask, it says `not checked:` and why. `--json` and `--events` carry a `checked` event, and the `result`
   a `check` key. After the pages, the check names each file whose last syntax check after a write or edit left
   findings open.
+- The stop check is general (experimental in 0.1.0: its default may change): beside the pages, a check of the config file's new `stop_checks` runs the project's own
+  command (a build, a type check, a test) before a turn ends. A row is `{name, command, when, timeout}`: the command runs
+  with `sh -c` when a file its `when` glob names was written, edited or moved since the last check, in the sandbox and
+  under the permission of a `shell` call (mode `all` or an allow rule; a row no rule allows is not run in `ask` or `edits`
+  and is said as `not checked` once), for 120 s by default and 600 s at most. Any exit but 0, a signal or the timeout is a
+  finding and goes back to the model with the end of the output (8 KiB); the pages and the checks share the two returns of
+  a turn. `tongs config` lists the checks. A check is also due after any `shell` command or MCP call of the model's
+  ran, whatever its glob: the person named these commands, so one run a working turn is what they asked for, and after
+  a shell call every named check runs.
 - A browser's profile is made where its socket fits: in your temp folder, or in `/tmp` where that is too deep (a macOS
   temp folder is), as a fresh folder of mode 0700 with a random name. A browser that ends at start or during a look ends
   the look at once with what it wrote, and one whose own sandbox cannot start on the machine (AppArmor's user namespace

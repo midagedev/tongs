@@ -99,6 +99,22 @@ can write, and nothing more. Read this before you point it at a folder or a mode
     the browser's sandbox could not start and was named); on macOS nothing here was run.
 - **`read`, `list` and `grep` inside the work folder do not ask.** A file such as `.env` is not excluded. With a hosted
   engine, whatever the model reads is sent to that engine.
+- **A stop check runs a command you named, as a `shell` call of the model's.** With `stop_checks` in the config file
+  (`docs/config.md`, "Stop checks"), tongs runs each row's command before it accepts the end of a model's turn, once a
+  file the row's `when` glob names is written, edited or moved. It runs as the model's `shell` calls do: `sh -c` under
+  your user, in the work folder, with the sandbox where this machine can enforce it and the shell's environment (never
+  your whole one), for the row's `timeout` (120 s unless written, 600 s at most), and only where a `shell` call would run
+  without asking: in mode `all`, under an allow rule that names it (for example `shell(cargo test)`), or under an
+  "always" you answered to a `shell` call with the very same command. In `ask` and `edits` a row no rule allows never
+  runs: the turn ends with `not checked:` and the ways to allow it, and you are asked nothing; a deny rule or plan mode
+  holds it the same way. **The rule is your explicit grant, and it does more than it looks to:** it turns
+  `shell(cargo test)` into a run that the model's own edits trigger, and that command runs files the model wrote (tests,
+  build scripts), which can read and send whatever you can, as any `shell` command can. Name a check only with a command
+  you would let the model run, keep its glob to the files that command reads, and expect its output to reach the
+  engine: what a check hands back goes into the next request. What a check cannot do: run with your environment, run
+  outside the sandbox a `shell` call gets, outlive its time or the run (a signal or `--timeout` ends it with the run), or
+  know what a `shell` or MCP call wrote: a row is due after any such call ran, whatever its glob, so the allow rule
+  runs the row's command after the model's shell calls too, not only after its file edits.
 - **The whole request goes to the engine you configured**, `AGENTS.md` and every file the model read included. With a
   hosted API that is a third party. When the engine is not on this machine, tongs says so once at the start: in the
   chat's opening rows and on the standard error of `tongs run PROMPT` (never in its `--json` events or its answer), and
