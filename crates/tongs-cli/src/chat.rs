@@ -1071,10 +1071,10 @@ async fn sail(mcp: &Mcp, afloat: Afloat<'_>, out: &mut dyn Write) -> Result<Ran,
     // From here the servers run, and every way out of this block ends them gracefully: the part that can fail returns
     // its result, whatever it is, and the shutdown follows it. (A panic ends them as their handles are dropped.) A
     // terminal that cannot take the erasing of the start line is such a failure: the chat does not open on it.
-    let sat = async {
+    let sat = Box::pin(async {
         erased.map_err(Failure::Output)?;
         afloat.sit(engine, &servers, &mut signals).await
-    }
+    })
     .await;
     let Ending { shutdown, said } = ended(&servers, cols, &mut signals, out).await;
     Ok(Ran::Chatted(Chatted {
