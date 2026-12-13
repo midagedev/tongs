@@ -2,9 +2,13 @@
 
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use ignore::Match;
 use ignore::overrides::{Override, OverrideBuilder};
+use memchr::memmem;
 use regex::RegexBuilder;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
@@ -29,6 +33,22 @@ const SCHEMA: &str = r#"{"type":"object","properties":{"pattern":{"type":"string
 /// How much of a file's start is looked at for a NUL byte before the file is called binary.
 // PIN(2026-12-09): design value; the same look git takes for its binary test is 8000 bytes [u: git `buffer_is_binary`].
 const BINARY_PROBE_BYTES: usize = 8192;
+
+/// Files queued before a parallel scan batch flushes; bounds open directory handles held in memory.
+// PIN(2026-12-13): design value; 256 files balances work-stealing granularity against early-stop overhead on hit bounds.
+const BATCH_SIZE: usize = 256;
+
+/// Minimum files in a batch before spawning scoped worker threads; small searches run inline with zero spawn overhead.
+// PIN(2026-12-13): design value; avoids thread-spawn cost on single-directory searches.
+const PARALLEL_MIN: usize = 16;
+
+/// Upper bound on scoped worker threads per `grep` call.
+// PIN(2026-12-13): design value; caps descriptor and memory fan-out on high-core hosts.
+const MAX_WORKERS: usize = 8;
+
+/// Largest scratch buffer retained between files by a worker; larger files release their allocation afterwards.
+// PIN(2026-12-13): design value; covers typical source files without pinning 8 MiB per worker.
+const MAX_REUSED_BUF: usize = 256 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -120,13 +140,91 @@ enum Skip {
     Unreadable,
 }
 
-/// What became of one file the walk handed over: searched, or left out for a reason the footer names. A file the glob
-/// rules out is neither: it was never asked for.
-enum Visit {
-    /// The file was read and its lines matched; the walk goes on, or stops when the count reached its bound.
-    Searched(Flow),
-    /// The file was not searched.
+/// Whole-file fast rejection before scanning line by line; never produces a false negative.
+enum Prefilter {
+    /// Case-sensitive literal substring search via SIMD `memmem`.
+    Literal(Box<memmem::Finder<'static>>),
+    /// Multiline + CRLF regex that matches anywhere in the file if any single line matches.
+    WholeText(regex::Regex),
+    /// Pattern uses whole-text anchors or inline flags whose multiline equivalence is not assumed.
+    LineOnly,
+}
+
+/// Compiled pattern and its whole-file prefilter, shared read-only across workers.
+struct Matcher {
+    regex: regex::Regex,
+    prefilter: Prefilter,
+}
+
+impl Matcher {
+    fn compile(args: &Args) -> Result<Self, ToolError> {
+        let regex = compile(args)?;
+        let prefilter = if args.literal && !args.ignore_case && !args.pattern.is_empty() {
+            Prefilter::Literal(Box::new(
+                memmem::Finder::new(args.pattern.as_bytes()).into_owned(),
+            ))
+        } else if !args.pattern.is_empty()
+            && !args.pattern.contains("\\A")
+            && !args.pattern.contains("\\z")
+            && !args.pattern.contains("(?")
+        {
+            let pattern = if args.literal {
+                regex::escape(&args.pattern)
+            } else {
+                args.pattern.clone()
+            };
+            // R4 reason: falling back to `LineOnly` keeps exact semantics when the whole-text variant fails to build.
+            RegexBuilder::new(&pattern)
+                .case_insensitive(args.ignore_case)
+                .multi_line(true)
+                .crlf(true)
+                .build()
+                .map_or(Prefilter::LineOnly, Prefilter::WholeText)
+        } else {
+            Prefilter::LineOnly
+        };
+        Ok(Self { regex, prefilter })
+    }
+
+    /// Returns `false` only when no line of `text` can match `self.regex`.
+    fn may_match(&self, text: &str) -> bool {
+        match &self.prefilter {
+            Prefilter::Literal(finder) => finder.find(text.as_bytes()).is_some(),
+            Prefilter::WholeText(whole) => whole.is_match(text),
+            Prefilter::LineOnly => true,
+        }
+    }
+}
+
+/// One queued entry from the deterministic directory walk, ready to be scanned and folded in order.
+enum Pending {
+    /// A regular file to open below its already-held parent directory and scan.
+    File {
+        dir: Arc<Dir>,
+        name: String,
+        shown: String,
+    },
+    /// A non-file entry skipped before opening (preserved in order for exact early-stop counts).
     Skipped(Skip),
+}
+
+/// Result of scanning one file on a worker before deterministic folding into [`Search`].
+enum FileOutcome {
+    /// File was read, valid UTF-8, and had no matching lines.
+    Clean,
+    /// File had at least one matching line: formatted lines up to the batch's list cap, plus any extra match count.
+    Matched { hits: Vec<String>, extra: usize },
+    /// File was skipped for a reason reported in the footer.
+    Skipped(Skip),
+}
+
+/// Bounds handed to a worker for one batch so a single dense file stops promptly once the count bound is reached.
+#[derive(Clone, Copy)]
+struct BatchBounds {
+    file_bytes: u64,
+    line_bytes: usize,
+    list_cap: usize,
+    total_cap: usize,
 }
 
 /// How many files were skipped for each reason, for the footer.
@@ -186,7 +284,7 @@ impl Tool for GrepTool {
             let planned = planned.clone();
             let limits = cx.files().clone();
             blocking(cancel, move |stop| {
-                let regex = compile(&args)?;
+                let matcher = Matcher::compile(&args)?;
                 let start = work.recheck(&planned)?;
                 let opened = start
                     .open_file()
@@ -196,23 +294,23 @@ impl Tool for GrepTool {
                     .as_deref()
                     .map(|text| compile_glob(start.as_path(), text))
                     .transpose()?;
-                let mut search = Search::new(regex, glob, &start, &limits, stop);
-                let mut walker = Walker::new(&start, stop);
+                let mut search = Search::new(matcher, glob, &start, &limits, stop);
+                let mut walker = Walker::new(&start, stop).without_sizes();
                 match opened {
                     Opened::Dir => {
-                        // Every file is opened below this directory, held open, with no link followed.
+                        // Every file is opened below its held parent directory, with no link followed.
                         let held = start
                             .open_dir()
                             .map_err(|error| io_error("grep", &start, &error))?;
-                        walker.walk(&held, usize::MAX, &mut |found| search.visit(found, &held))?;
-                        if let Some(error) = search.failure.take() {
-                            return Err(error);
-                        }
+                        walker.walk_in(&Arc::new(held), usize::MAX, &mut |dir, name, found| {
+                            search.visit(dir, name, found)
+                        })?;
+                        search.finish_walk()?;
                     }
                     // The one file the path names, searched as it was opened.
                     Opened::File { .. } => {
                         let shown = start.shown().to_owned();
-                        search.file(Ok(opened), &shown)?;
+                        search.single_file(Ok(opened), &shown)?;
                     }
                     // A pipe, socket or device named outright is the whole question: refused by name, not skipped.
                     Opened::Special(what) => return Err(special_file(&start, what)),
@@ -231,7 +329,7 @@ impl Tool for GrepTool {
 
 /// One search in progress: the pattern, what it found and what it skipped.
 struct Search<'a> {
-    regex: regex::Regex,
+    matcher: Matcher,
     glob: Option<Override>,
     start: PathBuf,
     base: String,
@@ -241,20 +339,22 @@ struct Search<'a> {
     files_with_hits: usize,
     skipped: Skipped,
     count: Count,
+    pending: Vec<Pending>,
+    scratch: Vec<u8>,
     /// An error that ended the walk early; the walk's callback cannot return one.
     failure: Option<ToolError>,
 }
 
 impl<'a> Search<'a> {
     fn new(
-        regex: regex::Regex,
+        matcher: Matcher,
         glob: Option<Override>,
         start: &WorkPath,
         limits: &'a FileLimits,
         stop: &'a Stop,
     ) -> Self {
         Self {
-            regex,
+            matcher,
             glob,
             start: start.as_path().to_path_buf(),
             base: start.shown().to_owned(),
@@ -264,125 +364,324 @@ impl<'a> Search<'a> {
             files_with_hits: 0,
             skipped: Skipped::default(),
             count: Count::Listing,
+            pending: Vec::with_capacity(BATCH_SIZE),
+            scratch: Vec::new(),
             failure: None,
         }
     }
 
-    /// Called for each entry the walk finds, below `held`.
-    fn visit(&mut self, found: Found, held: &Dir) -> Flow {
-        match found.kind {
+    /// Called for each entry the walk finds, with its already-held parent directory and name.
+    fn visit(&mut self, dir: &Arc<Dir>, name: &str, found: Found) -> Flow {
+        let item = match found.kind {
             Kind::Dir => return Flow::Continue,
-            Kind::Link => {
-                self.skipped.add(Skip::Link);
-                return Flow::Continue;
-            }
+            Kind::Link => Pending::Skipped(Skip::Link),
             // Never opened: a named pipe with no writer would wait for one.
-            Kind::Special(_) => {
-                self.skipped.add(Skip::Special);
-                return Flow::Continue;
-            }
-            Kind::File(_) => {}
-        }
-        let path = self.start.join(&found.rel);
-        if let Some(rules) = &self.glob
-            && !matches!(rules.matched(&path, false), Match::Whitelist(_))
-        {
-            return Flow::Continue;
-        }
-        let opened = held.open(&found.rel.split('/').collect::<Vec<_>>());
-        let shown = if self.base == "." {
-            found.rel
-        } else {
-            format!("{}/{}", self.base, found.rel)
-        };
-        match self.file(opened, &shown) {
-            Ok(flow) => flow,
-            Err(error) => {
-                self.failure = Some(error);
-                Flow::Stop
-            }
-        }
-    }
-
-    /// Searches one file, opened by the caller below a held directory, and counts it when it is not searched: every file
-    /// the walk hands over is searched or skipped for a reason the footer names ([`Visit`]).
-    fn file(&mut self, opened: io::Result<Opened>, shown: &str) -> Result<Flow, ToolError> {
-        match self.read(opened, shown)? {
-            Visit::Searched(flow) => Ok(flow),
-            Visit::Skipped(skip) => {
-                self.skipped.add(skip);
-                Ok(Flow::Continue)
-            }
-        }
-    }
-
-    /// Matches the lines of one file, or says why it was not.
-    fn read(&mut self, opened: io::Result<Opened>, shown: &str) -> Result<Visit, ToolError> {
-        self.stop.check()?;
-        let (mut file, len) = match opened {
-            Ok(Opened::File { file, len }) => (file, len),
-            // Named a file when the walk listed it, a pipe, socket or device when it was opened: closed unread.
-            Ok(Opened::Special(_)) => return Ok(Visit::Skipped(Skip::Special)),
-            // A folder in the place of a file, or a name that could not be opened.
-            Ok(Opened::Dir) | Err(_) => return Ok(Visit::Skipped(Skip::Unreadable)),
-        };
-        let limit = self.limits.grep_file_bytes.get();
-        if len > limit {
-            return Ok(Visit::Skipped(Skip::Large));
-        }
-        // One byte past the limit is enough to tell a file that grew since its length was read.
-        let mut bytes = Vec::new();
-        if (&mut file)
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut bytes)
-            .is_err()
-        {
-            return Ok(Visit::Skipped(Skip::Unreadable));
-        }
-        if Bytes::of_len(bytes.len()).get() > limit {
-            return Ok(Visit::Skipped(Skip::Large));
-        }
-        let probe = bytes
-            .get(..BINARY_PROBE_BYTES.min(bytes.len()))
-            .unwrap_or(&[]);
-        let text = match std::str::from_utf8(&bytes) {
-            Ok(text) if !probe.contains(&0) => text,
-            Ok(_) | Err(_) => return Ok(Visit::Skipped(Skip::Binary)),
-        };
-        let cap = usize::try_from(self.limits.grep_line_bytes.get()).unwrap_or(usize::MAX);
-        let before = self.hits.len();
-        for (index, line) in text.lines().enumerate() {
-            let Some(found) = self.regex.find(line) else {
-                continue;
-            };
-            if self.hits.len() >= self.limits.grep_matches {
-                // The list is full: the line is counted, not listed, until the count's bound.
-                let room = self
-                    .limits
-                    .grep_count
-                    .saturating_sub(self.hits.len())
-                    .max(1);
-                self.count = self.count.then(room);
-                if self.count.done() {
-                    break;
+            Kind::Special(_) => Pending::Skipped(Skip::Special),
+            Kind::File(_) => {
+                if let Some(rules) = &self.glob {
+                    let path = self.start.join(&found.rel);
+                    if !matches!(rules.matched(&path, false), Match::Whitelist(_)) {
+                        return Flow::Continue;
+                    }
                 }
-                continue;
+                let shown = if self.base == "." {
+                    found.rel
+                } else {
+                    format!("{}/{}", self.base, found.rel)
+                };
+                Pending::File {
+                    dir: Arc::clone(dir),
+                    name: name.to_owned(),
+                    shown,
+                }
             }
-            let window = Window::of(line, found, cap);
-            self.hits.push(format!(
+        };
+        self.pending.push(item);
+        if self.pending.len() >= BATCH_SIZE {
+            match self.flush_batch() {
+                Ok(flow) => flow,
+                Err(error) => {
+                    self.failure = Some(error);
+                    Flow::Stop
+                }
+            }
+        } else {
+            Flow::Continue
+        }
+    }
+
+    /// Flushes any remaining queued entries after the walk ends, propagating a walk-callback error first.
+    fn finish_walk(&mut self) -> Result<(), ToolError> {
+        if let Some(error) = self.failure.take() {
+            return Err(error);
+        }
+        if !self.count.done() && !self.pending.is_empty() {
+            self.flush_batch()?;
+        }
+        Ok(())
+    }
+
+    /// Searches a single directly-named file without directory batching.
+    fn single_file(&mut self, opened: io::Result<Opened>, shown: &str) -> Result<(), ToolError> {
+        let bounds = self.batch_bounds();
+        let outcome = scan_opened(
+            opened,
+            shown,
+            &self.matcher,
+            bounds,
+            self.stop,
+            &mut self.scratch,
+        )?;
+        let _ = self.fold_outcome(outcome);
+        Ok(())
+    }
+
+    /// Computes remaining list and total-count bounds before scanning a batch.
+    fn batch_bounds(&self) -> BatchBounds {
+        let list_cap = self.limits.grep_matches.saturating_sub(self.hits.len());
+        let beyond = match self.count {
+            Count::Listing => 0,
+            Count::Beyond(n) | Count::Bounded(n) => n,
+        };
+        let room = self
+            .limits
+            .grep_count
+            .saturating_sub(self.limits.grep_matches)
+            .max(1);
+        let remaining_beyond = room.saturating_sub(beyond);
+        BatchBounds {
+            file_bytes: self.limits.grep_file_bytes.get(),
+            line_bytes: usize::try_from(self.limits.grep_line_bytes.get()).unwrap_or(usize::MAX),
+            list_cap,
+            total_cap: list_cap.saturating_add(remaining_beyond),
+        }
+    }
+
+    /// Scans all queued items (in parallel when large enough) and folds their outcomes in strict walk order.
+    fn flush_batch(&mut self) -> Result<Flow, ToolError> {
+        let batch = std::mem::take(&mut self.pending);
+        if batch.is_empty() {
+            return Ok(Flow::Continue);
+        }
+        let bounds = self.batch_bounds();
+        let file_count = batch
+            .iter()
+            .filter(|item| matches!(item, Pending::File { .. }))
+            .count();
+        let workers = worker_count(file_count);
+        if workers <= 1 {
+            for item in batch {
+                let outcome = match item {
+                    Pending::Skipped(skip) => FileOutcome::Skipped(skip),
+                    Pending::File { dir, name, shown } => scan_opened(
+                        dir.open(&[name.as_str()]),
+                        &shown,
+                        &self.matcher,
+                        bounds,
+                        self.stop,
+                        &mut self.scratch,
+                    )?,
+                };
+                if self.fold_outcome(outcome) == Flow::Stop {
+                    return Ok(Flow::Stop);
+                }
+            }
+            return Ok(Flow::Continue);
+        }
+
+        let outcomes = scan_parallel(&batch, &self.matcher, bounds, self.stop, workers);
+        for outcome in outcomes {
+            if self.fold_outcome(outcome?) == Flow::Stop {
+                return Ok(Flow::Stop);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    /// Applies one file's outcome in deterministic order, returning `Flow::Stop` once counting hits its bound.
+    fn fold_outcome(&mut self, outcome: FileOutcome) -> Flow {
+        match outcome {
+            FileOutcome::Clean => Flow::Continue,
+            FileOutcome::Skipped(skip) => {
+                self.skipped.add(skip);
+                Flow::Continue
+            }
+            FileOutcome::Matched { hits, extra } => {
+                let before = self.hits.len();
+                let mut overflow = extra;
+                for hit in hits {
+                    if self.hits.len() < self.limits.grep_matches {
+                        self.hits.push(hit);
+                    } else {
+                        overflow = overflow.saturating_add(1);
+                    }
+                }
+                if self.hits.len() > before {
+                    self.files_with_hits += 1;
+                }
+                if overflow > 0 {
+                    let room = self
+                        .limits
+                        .grep_count
+                        .saturating_sub(self.hits.len())
+                        .max(1);
+                    for _ in 0..overflow {
+                        self.count = self.count.then(room);
+                        if self.count.done() {
+                            return Flow::Stop;
+                        }
+                    }
+                }
+                Flow::Continue
+            }
+        }
+    }
+}
+
+/// Number of scoped worker threads for a batch of `file_count` files.
+fn worker_count(file_count: usize) -> usize {
+    if file_count < PARALLEL_MIN {
+        return 1;
+    }
+    let available = thread::available_parallelism().map_or(1, usize::from);
+    available.min(MAX_WORKERS).min(file_count)
+}
+
+/// Scans `batch` across `workers` scoped threads and returns outcomes aligned to `batch`'s exact index order.
+fn scan_parallel(
+    batch: &[Pending],
+    matcher: &Matcher,
+    bounds: BatchBounds,
+    stop: &Stop,
+    workers: usize,
+) -> Vec<Result<FileOutcome, ToolError>> {
+    let cursor = AtomicUsize::new(0);
+    let partial: Vec<Vec<(usize, Result<FileOutcome, ToolError>)>> = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let cursor = &cursor;
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::new();
+                let mut buf = Vec::new();
+                loop {
+                    let index = cursor.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = batch.get(index) else {
+                        break;
+                    };
+                    let result = match item {
+                        Pending::Skipped(skip) => Ok(FileOutcome::Skipped(*skip)),
+                        Pending::File { dir, name, shown } => scan_opened(
+                            dir.open(&[name.as_str()]),
+                            shown,
+                            matcher,
+                            bounds,
+                            stop,
+                            &mut buf,
+                        ),
+                    };
+                    local.push((index, result));
+                }
+                local
+            }));
+        }
+        // R4 reason: workers run R2-clean code that does not panic; a panicked thread's missing slots map to Unreadable below.
+        handles
+            .into_iter()
+            .filter_map(|handle| handle.join().ok())
+            .collect()
+    });
+    let mut ordered: Vec<Option<Result<FileOutcome, ToolError>>> =
+        (0..batch.len()).map(|_| None).collect();
+    for chunk in partial {
+        for (index, result) in chunk {
+            if let Some(slot) = ordered.get_mut(index) {
+                *slot = Some(result);
+            }
+        }
+    }
+    // R4 reason: every index 0..batch.len() is claimed once by `cursor`; `None` is only possible if a worker panicked.
+    ordered
+        .into_iter()
+        .map(|slot| slot.unwrap_or(Ok(FileOutcome::Skipped(Skip::Unreadable))))
+        .collect()
+}
+
+/// Reads and matches one opened file using a reusable scratch buffer.
+fn scan_opened(
+    opened: io::Result<Opened>,
+    shown: &str,
+    matcher: &Matcher,
+    bounds: BatchBounds,
+    stop: &Stop,
+    bytes: &mut Vec<u8>,
+) -> Result<FileOutcome, ToolError> {
+    stop.check()?;
+    let (mut file, len) = match opened {
+        Ok(Opened::File { file, len }) => (file, len),
+        // Named a file when the walk listed it, a pipe, socket or device when it was opened: closed unread.
+        Ok(Opened::Special(_)) => return Ok(FileOutcome::Skipped(Skip::Special)),
+        // A folder in the place of a file, or a name that could not be opened.
+        Ok(Opened::Dir) | Err(_) => return Ok(FileOutcome::Skipped(Skip::Unreadable)),
+    };
+    if len > bounds.file_bytes {
+        return Ok(FileOutcome::Skipped(Skip::Large));
+    }
+    if bytes.capacity() > MAX_REUSED_BUF {
+        *bytes = Vec::new();
+    } else {
+        bytes.clear();
+    }
+    let reserve = usize::try_from(len).unwrap_or(0).min(MAX_REUSED_BUF);
+    if bytes.capacity() < reserve {
+        bytes.reserve(reserve - bytes.capacity());
+    }
+    // One byte past the limit is enough to tell a file that grew since its length was read.
+    if (&mut file)
+        .take(bounds.file_bytes.saturating_add(1))
+        .read_to_end(bytes)
+        .is_err()
+    {
+        return Ok(FileOutcome::Skipped(Skip::Unreadable));
+    }
+    if Bytes::of_len(bytes.len()).get() > bounds.file_bytes {
+        return Ok(FileOutcome::Skipped(Skip::Large));
+    }
+    let probe = bytes
+        .get(..BINARY_PROBE_BYTES.min(bytes.len()))
+        .unwrap_or(&[]);
+    if memchr::memchr(0, probe).is_some() {
+        return Ok(FileOutcome::Skipped(Skip::Binary));
+    }
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return Ok(FileOutcome::Skipped(Skip::Binary));
+    };
+    if text.is_empty() || !matcher.may_match(text) {
+        return Ok(FileOutcome::Clean);
+    }
+    let mut hits = Vec::new();
+    let mut extra = 0_usize;
+    for (index, line) in text.lines().enumerate() {
+        let Some(found) = matcher.regex.find(line) else {
+            continue;
+        };
+        if hits.len() < bounds.list_cap {
+            let window = Window::of(line, found, bounds.line_bytes);
+            hits.push(format!(
                 "{shown}:{}: {}",
                 index + 1,
                 window.text_with_marks()
             ));
-        }
-        if self.hits.len() > before {
-            self.files_with_hits += 1;
-        }
-        Ok(Visit::Searched(if self.count.done() {
-            Flow::Stop
         } else {
-            Flow::Continue
-        }))
+            extra = extra.saturating_add(1);
+            if hits.len().saturating_add(extra) >= bounds.total_cap {
+                break;
+            }
+        }
+    }
+    if hits.is_empty() && extra == 0 {
+        Ok(FileOutcome::Clean)
+    } else {
+        Ok(FileOutcome::Matched { hits, extra })
     }
 }
 

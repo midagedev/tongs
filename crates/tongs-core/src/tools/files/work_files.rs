@@ -15,6 +15,8 @@
 //! ([`Reach::CutAtSetAside`]). The walk is depth first in byte order, so a cut list holds the first folders and not the
 //! shallowest paths.
 
+use std::sync::Arc;
+
 use tokio_util::sync::CancellationToken;
 
 use super::tree::{Budget, Cut, Flow, Found, Kind, Walker};
@@ -110,7 +112,7 @@ pub async fn list_work_files(
             });
         let mut files = Vec::new();
         let (mut links, mut specials, mut at_depth) = (0_usize, 0_usize, false);
-        walker.walk(&held, bounds.depth, &mut |found: Found| {
+        walker.walk(&Arc::new(held), bounds.depth, &mut |found: Found| {
             match found.kind {
                 Kind::File(_) => files.push(found.rel),
                 Kind::Link => links += 1,

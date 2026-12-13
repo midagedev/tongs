@@ -1,6 +1,8 @@
 //! `list`: the entries of a directory, to a depth; and the work folder's overview the first context note carries
 //! ([`overview`]), the same walk and the same lines at the top level.
 
+use std::sync::Arc;
+
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -102,7 +104,7 @@ impl Tool for ListTool {
                 let mut walker = Walker::new(&dir, stop);
                 let mut lines: Vec<String> = Vec::new();
                 let mut more = false;
-                walker.walk(&held, depth, &mut |found: Found| {
+                walker.walk(&Arc::new(held), depth, &mut |found: Found| {
                     if lines.len() >= max_entries {
                         more = true;
                         return Flow::Stop;
@@ -186,7 +188,7 @@ pub async fn overview(work: &WorkFolder) -> Result<Option<String>, ToolError> {
             .map_err(|error| io_error("list", &dir, &error))?;
         let mut walker = Walker::new(&dir, stop);
         let (mut lines, mut bytes, mut beyond, mut unshown) = (Vec::new(), 0_usize, 0_usize, 0_usize);
-        walker.walk(&held, 1, &mut |found: Found| {
+        walker.walk(&Arc::new(held), 1, &mut |found: Found| {
             if found.rel.len() > OVERVIEW_NAME || found.rel.chars().any(char::is_control) {
                 unshown += 1;
                 return Flow::Continue;

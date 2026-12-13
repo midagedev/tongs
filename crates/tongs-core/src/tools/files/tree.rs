@@ -15,6 +15,7 @@
 
 use std::io::{self, Read as _};
 use std::path::Path;
+use std::sync::Arc;
 
 use ignore::Match;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
@@ -187,19 +188,30 @@ impl<'a> Walker<'a> {
     /// for each. A directory is visited before what it holds.
     pub(super) fn walk(
         &mut self,
-        dir: &Dir,
+        dir: &Arc<Dir>,
         depth: usize,
         visit: &mut dyn FnMut(Found) -> Flow,
+    ) -> Result<Flow, ToolError> {
+        self.walk_in(dir, depth, &mut |_, _, found| visit(found))
+    }
+
+    /// Visits the entries below `dir` in order, handing each entry's held parent directory and own file name to
+    /// `visit` so a caller can open files directly from the parent descriptor without re-walking from the root.
+    pub(super) fn walk_in(
+        &mut self,
+        dir: &Arc<Dir>,
+        depth: usize,
+        visit: &mut dyn FnMut(&Arc<Dir>, &str, Found) -> Flow,
     ) -> Result<Flow, ToolError> {
         self.descend(dir, "", depth, visit)
     }
 
     fn descend(
         &mut self,
-        dir: &Dir,
+        dir: &Arc<Dir>,
         prefix: &str,
         depth: usize,
-        visit: &mut dyn FnMut(Found) -> Flow,
+        visit: &mut dyn FnMut(&Arc<Dir>, &str, Found) -> Flow,
     ) -> Result<Flow, ToolError> {
         self.stop.check()?;
         let mut entries = match self.read_sorted(dir) {
@@ -224,19 +236,21 @@ impl<'a> Walker<'a> {
             } else {
                 format!("{prefix}/{name}")
             };
-            if visit(Found {
-                rel: rel.clone(),
-                kind,
-            }) == Flow::Stop
-            {
+            let will_descend = kind == Kind::Dir && depth > 1 && self.cut == Cut::Whole;
+            let child_rel = if will_descend {
+                Some(rel.clone())
+            } else {
+                None
+            };
+            if visit(dir, &name, Found { rel, kind }) == Flow::Stop {
                 return Ok(Flow::Stop);
             }
             // A walk the set-aside bound ended hands on the names it had read and goes no deeper.
-            if kind == Kind::Dir && depth > 1 && self.cut == Cut::Whole {
+            if let Some(child_rel) = child_rel {
                 // Held open below this directory with no link followed: a folder swapped for a link since it was
                 // listed is not entered.
                 let child = match dir.dir(&[name.as_str()]) {
-                    Ok(child) => child,
+                    Ok(child) => Arc::new(child),
                     Err(_unreadable) if self.unreadable == Unreadable::Skip => {
                         self.left.unreadable += 1;
                         continue;
@@ -246,7 +260,7 @@ impl<'a> Walker<'a> {
                 let pushed = load_ignore(&child);
                 let has_rules = pushed.is_some();
                 self.ignores.extend(pushed);
-                let flow = self.descend(&child, &rel, depth - 1, visit);
+                let flow = self.descend(&child, &child_rel, depth - 1, visit);
                 if has_rules {
                     self.ignores.pop();
                 }
@@ -287,7 +301,7 @@ impl<'a> Walker<'a> {
                 continue;
             }
             let is_dir = entry.kind == beneath::Kind::Dir;
-            if self.is_ignored(&dir.path().join(&name), is_dir) {
+            if !self.ignores.is_empty() && self.is_ignored(&dir.path().join(&name), is_dir) {
                 self.left.ignored += 1;
                 if self.set_aside_is_over() {
                     break;

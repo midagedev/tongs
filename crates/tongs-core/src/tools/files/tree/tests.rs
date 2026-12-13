@@ -7,6 +7,7 @@
 
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
@@ -56,7 +57,7 @@ async fn walk_with_a_vanishing_folder(
         };
         let mut seen = Vec::new();
         let held = start.open_dir().expect("the start folder opens");
-        let ended = walker.walk(&held, 5, &mut |found: Found| {
+        let ended = walker.walk(&Arc::new(held), 5, &mut |found: Found| {
             if found.rel == "gone" {
                 fs::remove_dir_all(root.join("gone")).expect("remove the folder");
             }
@@ -109,7 +110,7 @@ async fn the_start_folder_that_cannot_be_read_fails_even_a_walk_that_skips() {
             path: ".".to_owned(),
             kind: error.kind(),
         })?;
-        walker.walk(&held, 5, &mut |_: Found| Flow::Continue)
+        walker.walk(&Arc::new(held), 5, &mut |_: Found| Flow::Continue)
     })
     .await;
     assert!(
@@ -198,10 +199,14 @@ async fn a_walk_cut_in_a_crowded_directory_hands_on_the_entries_it_may_and_says_
             set_aside: 100,
         });
         let mut seen = Vec::new();
-        let ended = bounded.walk(dir, 3, &mut |found: Found| {
-            seen.push(found.rel);
-            Flow::Continue
-        });
+        let ended = bounded.walk(
+            &Arc::new(dir.dup().expect("dup dir")),
+            3,
+            &mut |found: Found| {
+                seen.push(found.rel);
+                Flow::Continue
+            },
+        );
         assert!(matches!(ended, Ok(Flow::Stop)), "{ended:?}");
         (seen, bounded.cut)
     })
