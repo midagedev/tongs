@@ -12,7 +12,14 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.1 — unreleased
+## 0.1.1 — 2026-12-13
+
+Agent Skills (`SKILL.md` folders, the same format other agents read), a todo list the model keeps and you can see,
+thinking you can read as it streams, lookups folded into one row with the lines each read covered, the applied diff
+of each edit left in the transcript, and the terminal's title naming the chat. Fixes: the chat had a hidden 100-turn
+limit; `tongs doctor` failed reuse on servers that do not report cached tokens; a thinking budget read as applied when
+the server gave no sign it was; `config set` refused engine keys. The x86_64 Linux binary is 10.1 MB, over the 10 MB
+rule for this release only; 0.1.2 brings it back under ([`docs/roadmap.md`](docs/roadmap.md)).
 
 ### Thinking budget honesty and configurable field
 
