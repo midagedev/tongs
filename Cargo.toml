@@ -73,12 +73,9 @@ opt-level = 3
 [profile.release.package.serde_json]
 opt-level = 3
 
-# The crates nobody waits on in tight loops, built smallest (`opt-level = "z"`): `tongs-cli` is the CLI/controller,
-# `tongs-tui` draws a single terminal frame well under 1 ms. `tongs-cli` carries `strip` itself, because an override on
-# the binary crate would otherwise leave its symbol table in the file.
-[profile.release.package.tongs-tui]
-opt-level = "z"
-
+# The CLI binary crate is cold control/formatting code nobody waits on in tight loops (`opt-level = "z"`). It carries
+# `strip` itself, because an override on the binary crate would otherwise leave its symbol table in the file.
+# `tongs-tui` inherits `[profile.release]` (`opt-level = "s"`): at `"z"` its frame-time demo slows 3x (12 -> 37 us p50).
 [profile.release.package.tongs-cli]
 opt-level = "z"
 strip = "symbols"
