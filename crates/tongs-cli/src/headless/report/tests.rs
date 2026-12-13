@@ -81,6 +81,7 @@ fn tally_with_one_refusal() -> crate::headless::tally::Tally {
             remembered: false,
         },
         change: None,
+        todo: None,
     });
     tally
 }

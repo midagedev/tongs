@@ -1030,6 +1030,7 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
             entry: EntryId::from_bytes([7; 16]),
             outcome: output(None),
             change: Some(Box::new(applied)),
+            todo: None,
         },
     );
     let text = drawn([started, done].concat(), 80, 12);
@@ -2126,5 +2127,51 @@ fn a_stop_checks_lines_are_check_rows_one_a_line_and_not_notes() {
             "failing: a.html opened in Chrome 160 headless: 1 console error"
         )],
         "a failing one"
+    );
+}
+
+// 2026-12-13 (issue #26): a `todo` call's live checklist comes from the validated list on `CallFinished` (from the
+// call's final arguments), so a provider that emits no `CallArgs` deltas still emits `TodoChange::Written`.
+#[test]
+fn a_todo_call_without_streamed_call_args_updates_the_live_checklist_from_call_finished() {
+    use crate::chat::todo::TodoCalls;
+    use tongs_tui::TodoChange;
+
+    let mut mapper = Mapper::new(None).with_todo(TodoCalls::Listed);
+    let list = tongs_core::todo::TodoList::parse(
+        r#"{"items":[{"text":"read parser","state":"done"},{"text":"fix bug","state":"doing"}]}"#,
+    )
+    .expect("valid todo list");
+    let expected = crate::chat::todo::ui_list(&list).expect("UI list");
+    // No CallStart or CallArgs streamed at all: only CallPlanned, CallStarted, CallFinished.
+    let rows = mapped(
+        &mut mapper,
+        [
+            Event::CallPlanned {
+                call: CallId::new("t1"),
+                tool: tool("todo"),
+                effects: Vec::new(),
+            },
+            Event::CallStarted {
+                call: CallId::new("t1"),
+                tool: tool("todo"),
+                allowance: Allowance::Once,
+            },
+            Event::CallFinished {
+                call: CallId::new("t1"),
+                tool: tool("todo"),
+                entry: EntryId::from_bytes([9; 16]),
+                outcome: output(None),
+                change: None,
+                todo: Some(Arc::new(list)),
+            },
+        ],
+    );
+    assert_eq!(
+        rows,
+        [UiEvent::Todo {
+            change: TodoChange::Written { list: expected },
+        }],
+        "live checklist is built from CallFinished.todo even with zero CallArgs events: {rows:?}"
     );
 }

@@ -64,6 +64,7 @@ use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
 use crate::run::{Price, Stop, StopCheck};
 use crate::speed::Speed;
+use crate::todo::TodoList;
 use crate::tools::{Allowance, AppliedChange, ApprovalRequest, Effect};
 use crate::units::{Bytes, Millis, Tokens, UnixMillis};
 
@@ -259,6 +260,9 @@ pub enum Event {
         /// Bounded applied diff for a Done-ok `write` or `edit`; `None` for every other tool or outcome. Never enters
         /// the model's context or the journal.
         change: Option<Box<AppliedChange>>,
+        /// The validated checklist a `todo` call wrote, from the call's final arguments; `None` for every other tool
+        /// or outcome. Never enters the model's context or the journal.
+        todo: Option<Arc<TodoList>>,
     },
     /// An identical call whose result came back [`crate::run::Limits::repeats`] times in a row was not run again, and
     /// the model was told so once (design §6.2); the next identical call ends the run [`Stop::RepeatLimit`].

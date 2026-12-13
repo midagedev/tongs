@@ -88,6 +88,7 @@ pub(crate) fn finished(call: &str, outcome: CallOutcome) -> Event {
         entry: EntryId::from_bytes([7; 16]),
         outcome,
         change: None,
+        todo: None,
     }
 }
 

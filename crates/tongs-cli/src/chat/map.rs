@@ -8,9 +8,10 @@
 //! `CallStarted` opened, the size of an approved file change for that row, and the arguments an answer's MCP calls
 //! streamed in, until the call is planned: an MCP call's row shows them (as [`ShownArguments`] writes them), so a call
 //! that runs after an "always" still has its arguments on the screen. Of those it holds only what the row can show, never
-//! the arguments, and nothing for a built-in tool but `todo`: in the chat ([`TodoCalls::Listed`]) the arguments a `todo`
-//! call streamed are kept, bounded, until the call finishes, and a call that set the list is the list it set
-//! (`UiEvent::Todo` with a `TodoChange::Written`, read by the tool's own parser) in place of a tool row.
+//! the arguments, and nothing for a built-in tool except `read`'s line range: in the chat ([`TodoCalls::Listed`]), a
+//! `todo` call that set the list carries its validated [`tongs_core::todo::TodoList`] on `CallFinished` (from the call's
+//! final arguments, matching the journal) and is drawn as `UiEvent::Todo` with a `TodoChange::Written` in place of a
+//! tool row.
 //!
 //! A core turn is one request; a UI turn is the run that answers one message. So each request's end is a `Usage` (the
 //! UI counts them and draws one meter a run), and the run's end is the one `TurnEnded` (or the refusal row that ends
@@ -140,9 +141,6 @@ pub(crate) struct Mapper {
     read: Reader,
     /// Whether a `todo` call is drawn as the list it set or as any tool call.
     todo: TodoCalls,
-    /// The `todo` calls of the answer being streamed, with their arguments so far: kept in the chat only, each bounded at
-    /// [`TODO_ARGS_MAX`] bytes, and emptied as [`Mapper::streaming`] is.
-    todo_args: Vec<TodoArgs>,
     /// The `read` calls of the answer being streamed, with their arguments so far: bounded at [`READ_ARGS_MAX`] bytes
     /// so `Mapper::plan` can append a requested line range (`path:start–end`) to the row target.
     read_args: Vec<ReadArgs>,
@@ -163,23 +161,6 @@ struct ReadArgs {
     text: Option<String>,
 }
 
-/// The most bytes of a `todo` call's arguments kept: twenty items of the longest text, each character escaped, fit
-/// ([`tongs_core::todo::ITEMS_MAX`] × [`tongs_core::todo::TEXT_MAX`] × 6 bytes of a `\uXXXX` escape, plus the keys)
-/// (derived). A call whose arguments pass it is drawn as a tool row, as any call is.
-// PIN(2026-12-13): derived from the two bounds above (20 × 120 × 6 = 14,400 bytes, and 2,048 for the keys and quotes).
-const TODO_ARGS_MAX: usize = 16_448;
-
-/// A `todo` call of the answer that is streaming in, with its arguments so far.
-#[derive(Debug)]
-struct TodoArgs {
-    /// The call's index in the answer, which its pieces name.
-    index: u32,
-    /// The id the server gave it.
-    id: CallId,
-    /// The arguments so far; `None` once they passed [`TODO_ARGS_MAX`].
-    text: Option<String>,
-}
-
 impl Mapper {
     /// A mapper that has seen nothing; `home` is the person's home folder, when known.
     pub(crate) fn new(home: Option<String>) -> Self {
@@ -196,7 +177,6 @@ impl Mapper {
             home,
             read,
             todo: TodoCalls::AsCalls,
-            todo_args: Vec::new(),
             read_args: Vec::new(),
         }
     }
@@ -212,16 +192,6 @@ impl Mapper {
     /// Whether the call of tool `tool` is drawn as the list it sets.
     fn lists(&self, tool: &str) -> bool {
         self.todo == TodoCalls::Listed && todo::is_todo(tool)
-    }
-
-    /// The list the `todo` call `id` set, from the arguments it streamed; the arguments leave the table either way.
-    fn todo_listed(&mut self, id: &CallId) -> Option<tongs_tui::TodoList> {
-        let at = self.todo_args.iter().rposition(|args| &args.id == id)?;
-        self.todo_args
-            .remove(at)
-            .text
-            .as_deref()
-            .and_then(todo::listed)
     }
 
     /// The parsed arguments the `read` call `id` streamed; the entry leaves the table either way.
@@ -287,7 +257,6 @@ impl Mapper {
     /// A turn of the model's answer began: the calls that streamed in the one before are not shown.
     fn turn_began(&mut self) {
         self.streaming.clear();
-        self.todo_args.clear();
         self.read_args.clear();
     }
 
@@ -295,26 +264,17 @@ impl Mapper {
     fn run_gone(&mut self) {
         self.calls.clear();
         self.streaming.clear();
-        self.todo_args.clear();
         self.read_args.clear();
     }
 
     /// The server began the call `id` (the answer's `index`, the tool `name`): an MCP call's arguments are kept as
-    /// they stream for its row, `read`'s for its line range, and in the chat a `todo` call's for the list it sets
-    /// ([`Mapper::todo_listed`]).
+    /// they stream for its row, and `read`'s for its line range.
     fn call_streams(&mut self, index: u32, id: &CallId, name: &str) {
         if is_mcp_tool(name) {
             self.streaming.push(Streaming {
                 index,
                 id: id.clone(),
                 arguments: ShowingArguments::default(),
-            });
-        }
-        if self.lists(name) {
-            self.todo_args.push(TodoArgs {
-                index,
-                id: id.clone(),
-                text: Some(String::new()),
             });
         }
         if name == "read" {
@@ -336,19 +296,6 @@ impl Mapper {
         {
             call.arguments.push(piece);
         }
-        // Past the bound the text is dropped, and the call is drawn as a tool row, as any call is.
-        if let Some(args) = self
-            .todo_args
-            .iter_mut()
-            .rev()
-            .find(|args| args.index == index)
-            && let Some(text) = args.text.as_mut()
-        {
-            text.push_str(piece);
-            if text.len() > TODO_ARGS_MAX {
-                args.text = None;
-            }
-        }
         if let Some(args) = self
             .read_args
             .iter_mut()
@@ -364,18 +311,22 @@ impl Mapper {
     }
 
     /// The call `id` of the tool `tool` ended with `outcome`. In the chat a `todo` call that set the list is the list
-    /// it set ([`TodoChange::Written`]); every other end of a call is its tool row, opened first when it never started.
+    /// it set ([`TodoChange::Written`]), read from the call's final validated list rather than streamed `CallArgs`
+    /// pieces; every other end of a call is its tool row, opened first when it never started.
     fn call_finished(
         &mut self,
         id: &CallId,
         tool: &str,
         outcome: &CallOutcome,
         change: Option<&AppliedChange>,
+        written: Option<&tongs_core::todo::TodoList>,
         out: &mut Vec<UiEvent>,
     ) {
         let call = self.close_call(id, tool);
-        let listed = self.lists(tool).then(|| self.todo_listed(id)).flatten();
-        if let (Some(list), CallOutcome::Output { .. }) = (listed, outcome) {
+        if self.lists(tool)
+            && let (Some(list), CallOutcome::Output { .. }) =
+                (written.and_then(todo::ui_list), outcome)
+        {
             out.push(UiEvent::Todo {
                 change: TodoChange::Written { list },
             });
@@ -462,8 +413,16 @@ impl Mapper {
                 tool,
                 outcome,
                 change,
+                todo,
                 ..
-            } => self.call_finished(id, tool.as_str(), outcome, change.as_deref(), out),
+            } => self.call_finished(
+                id,
+                tool.as_str(),
+                outcome,
+                change.as_deref(),
+                todo.as_deref(),
+                out,
+            ),
             Event::Compacted { .. } | Event::SummaryAgain { .. } => out.extend(compaction_row(event)),
             // The `empty` note is not drawn: the answer it follows has its row, `empty_row` at its turn's end, which says
             // what the run does next in the person's words, and the note's own words are the model's.

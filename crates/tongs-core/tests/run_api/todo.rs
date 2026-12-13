@@ -351,3 +351,44 @@ async fn the_nudge_asks_once_a_run_and_never_twice_and_off_asks_nothing() {
         "the block and the question, as a message of their own after the answer"
     );
 }
+
+// 2026-12-13 (issue #26): Event::CallFinished carries the validated TodoList from the call's final arguments, so a
+// surface builds the live checklist without depending on streamed CallArgs pieces.
+#[tokio::test]
+async fn call_finished_carries_the_validated_todo_list_from_final_arguments() {
+    use tongs_core::events::Event;
+
+    let dir = TempDir::new("todo-event-list");
+    let rig = with_todo(
+        None,
+        vec![
+            Step::reply(&["Setting list."]).call_raw("c1", "todo", THREE),
+            Step::reply(&["Done."]),
+        ],
+    );
+    let session = rig.harness.new_session(spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    let end = session
+        .prompt(UserInput::typed("Go."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+
+    let seen_lists: Vec<_> = super::support::drain(&mut events)
+        .into_iter()
+        .filter_map(|event| {
+            if let Event::CallFinished { tool, todo, .. } = event
+                && tool.as_str() == "todo"
+            {
+                Some(todo)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        seen_lists,
+        [Some(Arc::new(three()))],
+        "CallFinished carries the exact TodoList parsed from the call's final arguments"
+    );
+}

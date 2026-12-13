@@ -327,7 +327,8 @@ impl Run<'_, '_> {
                 (ToolResult::NotRun, CallOutcome::NotRun)
             }
         };
-        self.finish(call, result, outcome, None, false).await
+        self.finish(call, result, outcome, FinishExtras::NONE, false)
+            .await
     }
 
     /// Answers one call: the repeat rule, the plan, the approval, then the run.
@@ -341,7 +342,13 @@ impl Run<'_, '_> {
         if cancel.is_cancelled() {
             let outcome = CallOutcome::Cancelled { took: None };
             let entry = self
-                .finish(call, ToolResult::Cancelled, outcome, None, false)
+                .finish(
+                    call,
+                    ToolResult::Cancelled,
+                    outcome,
+                    FinishExtras::NONE,
+                    false,
+                )
                 .await?;
             return Ok(Answered::halt(entry, Halt::Cancelled));
         }
@@ -360,7 +367,13 @@ impl Run<'_, '_> {
             }
             Check::Stop => {
                 let entry = self
-                    .finish(call, ToolResult::NotRun, CallOutcome::NotRun, None, false)
+                    .finish(
+                        call,
+                        ToolResult::NotRun,
+                        CallOutcome::NotRun,
+                        FinishExtras::NONE,
+                        false,
+                    )
                     .await?;
                 return Ok(Answered::halt(entry, Halt::RepeatLimit));
             }
@@ -401,13 +414,25 @@ impl Run<'_, '_> {
                 Asked::Withdrawn => {
                     let outcome = CallOutcome::Cancelled { took: None };
                     let entry = self
-                        .finish(call, ToolResult::Cancelled, outcome, None, false)
+                        .finish(
+                            call,
+                            ToolResult::Cancelled,
+                            outcome,
+                            FinishExtras::NONE,
+                            false,
+                        )
                         .await?;
                     return Ok(Answered::halt(entry, Halt::Cancelled));
                 }
                 Asked::Failed(detail) => {
                     let entry = self
-                        .finish(call, ToolResult::NotRun, CallOutcome::NotRun, None, false)
+                        .finish(
+                            call,
+                            ToolResult::NotRun,
+                            CallOutcome::NotRun,
+                            FinishExtras::NONE,
+                            false,
+                        )
                         .await?;
                     let failed = RunError::ApprovalTransport { detail };
                     return Ok(Answered::halt(entry, Halt::Fail(failed)));
@@ -518,74 +543,19 @@ impl Run<'_, '_> {
         let took = Millis::new(self.ctx.seats.clock.now().get().saturating_sub(since.get()));
         match ran {
             Ok(output) => {
-                let mut output = self.todo_answered(output);
-                if let Some(named) = self.grant_of(&output).await? {
-                    repeats.record(call, &error_result(&named));
-                    let entry = self.failed(call, named, Some(took), effectful).await?;
-                    return Ok(Answered::usable(entry));
-                }
-                let exit = output.exit();
-                if let Some(post) = output.post() {
-                    self.ctx.events.send(Event::Posted {
-                        call: call.id.clone(),
-                        turn: post.turn,
-                        text: Arc::from(post.text.as_str()),
-                    });
-                }
-                let check = output.check().cloned();
-                let said = output.said().clone();
-                let change = output.take_change();
-                let (text, shown) = output.into_parts();
-                let kept = self.keep_images(shown).await?;
-                let (result, outcome) = match kept {
-                    Kept::Images(images) => {
-                        let outcome = CallOutcome::Output {
-                            exit,
-                            bytes: Bytes::of_len(text.len()),
-                            preview: preview(&text),
-                            took,
-                            images: images.iter().map(ToolImage::image).collect(),
-                            said,
-                        };
-                        (
-                            ToolResult::Output {
-                                text,
-                                exit,
-                                images,
-                                check,
-                            },
-                            outcome,
-                        )
-                    }
-                    // The host keeps no image files: the call is answered by name, and the picture is not in the result
-                    // (never a result that names an image nothing holds).
-                    Kept::NoBlobStore => {
-                        let named = Named::of(&ToolError::NoBlobStore)?;
-                        repeats.record(call, &error_result(&named));
-                        let entry = self.failed(call, named, Some(took), effectful).await?;
-                        return Ok(Answered::usable(entry));
-                    }
-                    // The request is full of images: the call is answered by name and none is kept, and the answer names
-                    // what makes room in that state (`ImagesFull::next_step`: a compaction keeps the last turn whole, so
-                    // the images of earlier turns go once a later turn has begun, or the person branches back before an
-                    // earlier image; the same words whether or not a `context` is configured, which arms the compaction).
-                    Kept::Full(room) => {
-                        let named = Named::of(&ToolError::TooManyImages { room })?;
-                        repeats.record(call, &error_result(&named));
-                        let entry = self.failed(call, named, Some(took), effectful).await?;
-                        return Ok(Answered::usable(entry));
-                    }
-                };
-                repeats.record(call, &result);
-                let entry = self
-                    .finish(call, result, outcome, change, effectful)
-                    .await?;
-                Ok(Answered::usable(entry))
+                self.finish_output(call, output, took, effectful, repeats)
+                    .await
             }
             Err(ToolError::Cancelled { .. }) => {
                 let outcome = CallOutcome::Cancelled { took: Some(took) };
                 let entry = self
-                    .finish(call, ToolResult::Cancelled, outcome, None, effectful)
+                    .finish(
+                        call,
+                        ToolResult::Cancelled,
+                        outcome,
+                        FinishExtras::NONE,
+                        effectful,
+                    )
                     .await?;
                 Ok(Answered::halt(entry, Halt::Cancelled))
             }
@@ -596,6 +566,83 @@ impl Run<'_, '_> {
                 Ok(Answered::usable(entry))
             }
         }
+    }
+
+    /// Applies any side effects of a succeeded `output` (todo answer, read-only grant, outbox post, image blobs),
+    /// journals the `tool` entry, and emits [`Event::CallFinished`].
+    async fn finish_output(
+        &mut self,
+        call: &Call,
+        output: ToolOutput,
+        took: Millis,
+        effectful: bool,
+        repeats: &mut Repeats,
+    ) -> Result<Answered, RunError> {
+        let mut output = self.todo_answered(output);
+        if let Some(named) = self.grant_of(&output).await? {
+            repeats.record(call, &error_result(&named));
+            let entry = self.failed(call, named, Some(took), effectful).await?;
+            return Ok(Answered::usable(entry));
+        }
+        let exit = output.exit();
+        if let Some(post) = output.post() {
+            self.ctx.events.send(Event::Posted {
+                call: call.id.clone(),
+                turn: post.turn,
+                text: Arc::from(post.text.as_str()),
+            });
+        }
+        let check = output.check().cloned();
+        let said = output.said().clone();
+        let change = output.take_change();
+        let todo = output.todo().cloned();
+        let (text, shown) = output.into_parts();
+        let kept = self.keep_images(shown).await?;
+        let (result, outcome) = match kept {
+            Kept::Images(images) => {
+                let outcome = CallOutcome::Output {
+                    exit,
+                    bytes: Bytes::of_len(text.len()),
+                    preview: preview(&text),
+                    took,
+                    images: images.iter().map(ToolImage::image).collect(),
+                    said,
+                };
+                (
+                    ToolResult::Output {
+                        text,
+                        exit,
+                        images,
+                        check,
+                    },
+                    outcome,
+                )
+            }
+            // The host keeps no image files: the call is answered by name, and the picture is not in the result
+            // (never a result that names an image nothing holds).
+            Kept::NoBlobStore => {
+                let named = Named::of(&ToolError::NoBlobStore)?;
+                repeats.record(call, &error_result(&named));
+                let entry = self.failed(call, named, Some(took), effectful).await?;
+                return Ok(Answered::usable(entry));
+            }
+            // The request is full of images: the call is answered by name and none is kept, and the answer names
+            // what makes room in that state (`ImagesFull::next_step`: a compaction keeps the last turn whole, so
+            // the images of earlier turns go once a later turn has begun, or the person branches back before an
+            // earlier image; the same words whether or not a `context` is configured, which arms the compaction).
+            Kept::Full(room) => {
+                let named = Named::of(&ToolError::TooManyImages { room })?;
+                repeats.record(call, &error_result(&named));
+                let entry = self.failed(call, named, Some(took), effectful).await?;
+                return Ok(Answered::usable(entry));
+            }
+        };
+        repeats.record(call, &result);
+        let extras = FinishExtras { change, todo };
+        let entry = self
+            .finish(call, result, outcome, extras, effectful)
+            .await?;
+        Ok(Answered::usable(entry))
     }
 
     /// The output of a call that set the todo list, answered against the list on the path before it: the counts, or
@@ -697,7 +744,9 @@ impl Run<'_, '_> {
         };
         repeats.record(call, &result);
         let outcome = CallOutcome::Rejected { why, remembered };
-        let entry = self.finish(call, result, outcome, None, false).await?;
+        let entry = self
+            .finish(call, result, outcome, FinishExtras::NONE, false)
+            .await?;
         Ok(Answered::halt(entry, Halt::Rejected))
     }
 
@@ -715,7 +764,8 @@ impl Run<'_, '_> {
             refusal: named.refusal,
             took,
         };
-        self.finish(call, result, outcome, None, synced).await
+        self.finish(call, result, outcome, FinishExtras::NONE, synced)
+            .await
     }
 
     /// Writes `call`'s `tool` entry, synced when `synced` (the call had an effect), and sends its
@@ -725,7 +775,7 @@ impl Run<'_, '_> {
         call: &Call,
         result: ToolResult,
         outcome: CallOutcome,
-        change: Option<Box<crate::tools::AppliedChange>>,
+        extras: FinishExtras,
         synced: bool,
     ) -> Result<Arc<Entry>, RunError> {
         let durability = if synced {
@@ -747,10 +797,24 @@ impl Run<'_, '_> {
             tool: call.name.clone(),
             entry: entry.id,
             outcome,
-            change,
+            change: extras.change,
+            todo: extras.todo,
         });
         Ok(entry)
     }
+}
+
+/// Optional display payloads attached to [`Event::CallFinished`] that never enter the journal or the model's context.
+struct FinishExtras {
+    change: Option<Box<crate::tools::AppliedChange>>,
+    todo: Option<Arc<crate::todo::TodoList>>,
+}
+
+impl FinishExtras {
+    const NONE: Self = Self {
+        change: None,
+        todo: None,
+    };
 }
 
 /// Which refusals tongs answers as a slip (design §6.4). A method of the enum that lives beside its one caller: a

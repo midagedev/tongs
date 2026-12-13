@@ -405,6 +405,7 @@ fn approval_cases() -> Vec<Case> {
                     said: Said::Nothing,
                 },
                 change: None,
+                todo: None,
             },
             places(&[
                 ("/call", HAZARD),
@@ -424,6 +425,7 @@ fn approval_cases() -> Vec<Case> {
                     took: None,
                 },
                 change: None,
+                todo: None,
             },
             failed,
         ),
@@ -438,6 +440,7 @@ fn approval_cases() -> Vec<Case> {
                     remembered: false,
                 },
                 change: None,
+                todo: None,
             },
             places(&[("/call", HAZARD), ("/outcome/why", HAZARD)]),
         ),
