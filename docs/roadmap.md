@@ -1,0 +1,60 @@
+# Roadmap
+
+What comes after 0.1.0, in the order it is meant to land. `docs/ideas.md` holds the larger ideas that are not scheduled;
+the README and `docs/features.md` say what exists. A line here is a plan, not a promise: it moves when a measurement
+says it should.
+
+## 0.1.1
+
+**Compaction that does not fail on a tool call.** Measured on 2026-12-13 with a local model: asked for a summary, the
+model answered with a tool call in 6 of 10 tries. The fix, written and not yet landed:
+
+- When the summary request comes back as a tool call, ask once more with tools turned off (`tool_choice: none`). In the
+  same measurement that second request gave a summary 6 times of 6, and the server's prompt cache was kept.
+- Do not accept a summary that is tool-call markup in text: after removing such blocks, fewer than 40 characters that
+  are not white space, or a text that starts with a block, is refused. On 36 recorded answers that rule refused 2 and
+  refused nothing it should have kept.
+- Send the reasoning budget with the summary request too, so the model does not spend the window thinking.
+- A retry shows one row on screen; if both requests fail, the run ends with a named outcome, and no summary is made up.
+
+**A task list the model keeps (`todo`).** Built, not landed:
+
+- One tool, one argument: the whole list each time; three states (`pending`, `doing`, `done`), at most one `doing`, at
+  most 20 items. The model gets back one line of counts, `unchanged: …` for a list it already sent. No approval: it
+  changes nothing outside the session.
+- No file of its own: the list is rebuilt from the session's record, so a reopened or branched session has the list of
+  its own path. After compaction the current list is written back in a short block.
+- On screen, the list is drawn only while a run is going and the model has written or confirmed it in this run: at most
+  five rows above the status line, done items folded into one row. When the run ends, the list leaves the screen in the
+  same frame and one record row stays: `✓ todo 4/4 done`, `todo: 2 left`, or, for a run that was stopped,
+  `todo: stopped at "…" · 2 left`. A list from an earlier run is never drawn as live; it shows as one dim row until the
+  model takes it up again.
+- `/todo` shows it; `/todo add`, `done`, `drop` and `clear` change it, and the model is told once. `todo: off` takes the
+  tool out of every request, and the request bytes are then the same as without the feature.
+- Whether it helps a local model is not measured. It lands with a run on and off over the same tasks; if it costs
+  requests without passes, it ships off by default.
+
+**Known defects of 0.1.0** (from the changelog):
+
+- Under 65 columns the sandbox's reason row is cut in the middle of `$TMPDIR`; it should switch to the short form.
+- A narrow table cell can split a word; cells should wrap at spaces first.
+- On Windows, a path that starts with `~` is refused as `no_home` unless `HOME` is set.
+- A reopened session shows no reason rows and no wrapped check lines.
+
+**Docs:** name the `llama-server` build the server checks ran against; shorten the longest table cells.
+
+## Measurements next
+
+- **Same conditions for every harness.** tongs, Pi and OpenCode on the same local server, the same browser for every
+  arm, more than one run a task. Request counts are reported as a median and a range with the number of runs, because
+  one build gave 3 to 84 requests on the same task. The benchmark figure waits for this run.
+- **Requests against Pi.** At parity on passes, tongs sent more requests. Where the extra requests go is the next
+  efficiency question.
+- **The page tool's browser on a graphics card** (`browser_gpu`): on by default only after repeated runs agree.
+- **The todo list on and off**, and a single reminder when a run ends with items left (off until measured).
+
+## Later
+
+- A Windows build and a musl build.
+- The tap's formula written by the release workflow instead of by hand (`docs/releasing.md` §6).
+- The ideas in `docs/ideas.md`: files that follow the branch, learning a hosted API's cache rule, racing branches.
