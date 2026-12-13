@@ -16,12 +16,13 @@ Open decision: snapshots through git (a shadow ref per node) or a store of tongs
 
 ## 2. Learn a hosted API's cache rule
 
-`tongs doctor --save` measures one rule today: `live-append`, from a base request, its exact repeat and one extension,
-on a server that reports cached tokens. Hosted APIs report cached tokens too, but their rule is another shape, and
-without it every verdict is `no_floor`. More probe requests, diverging at set depths and waiting between, would measure
-the shortest prefix a server reuses, its step and how long it keeps it, and store that as the engine's reuse fact. Then a
-local server and a hosted API both get `met`/`missed` and a quoted price, and on a hosted API the price is money: what
-this turn saved, and how long until the cache goes cold.
+`tongs doctor --save` measures `live-append` and `whole` today from a short base request, its exact repeat, and one
+extension, on a server that reports cached tokens. Hosted APIs report cached tokens too, but their rule is `granular`
+(nothing below a minimum prefix, then fixed-size steps), and without it every verdict stays `no_floor`. `tongs-core`
+now has `probe::probe_granular` to infer `granular:MIN:STEP` from calibrated exact-repeat pairs, leaving CLI wiring
+and TTL measurement (waiting between repeats to learn how long a hosted cache stays warm) to build next. Then a local
+server and a hosted API both get `met`/`missed` and a quoted price, and on a hosted API the price is money: what this
+turn saved, and how long until the cache goes cold.
 
 ## 3. Racing branches
 
@@ -36,10 +37,24 @@ workers explore distinct optimization targets, hill-climb cheap fidelity-tested 
   is paid.
 - **Hysteresis observation masking before LLM compaction.** Research on long-horizon coding agents (*The Complexity
   Trap*, NeurIPS DL4C 2025 `[r: NeurIPS DL4C 2025]`) finds that replacing stale, bulky tool outputs (old `read`, `grep`,
-  and `shell` bodies) with short locators (`[masked: N lines in path]`) matches LLM-based summarization on SWE-bench
-  without extra model calls or semantic drift—especially valuable on local models that frequently turn summary requests
-  into tool calls (`docs/roadmap.md`). Masking in batches with hysteresis (trigger at a high watermark, prune down to a
-  low watermark once rather than mutating every turn) keeps the KV prefix stable between batches `[u]`.
+  and `shell` bodies) with short locators (`[masked: read path — N lines, M bytes]`) matches LLM-based summarization
+  on SWE-bench without extra model calls or semantic drift—especially valuable on local models that frequently turn
+  summary requests into tool calls (`docs/roadmap.md`). Follow-up prefix-caching economics studies (*Context Has a
+  Price*, Nov 2026 `[r: arXiv Nov 2026]`) warn that mutating the prefix every turn invalidates KV caches and can add
+  more steps than it saves; `tongs-core::compaction::mask` therefore plans prefix-stable hysteresis batches (trigger
+  at a high watermark, prune down to a low watermark once, then stay silent across the band). Wiring those batches
+  into projection behind a wire-versioned break awaits multi-seed measurement `[u]`.
+- **Serving-layer cache engineering (`drop` / `repos`) and fleet KV admission control.** Recent serving studies
+  (*Cache Engineering for Agents*, Oct 2026 `[r: arXiv Oct 2026]`; *Bursts That Outlast Themselves*, Nov 2026
+  `[r: arXiv Nov 2026]`) show two complementary frontiers for `tongs` paired with a local server like `bloomery`:
+  (1) explicit server-side KV block `drop`/`repos` directives remove stale tool blocks from attention without breaking
+  downstream KV reuse, and (2) concurrent agent fleets (`tools/bench/discover.py`) need KV-pool-aware concurrency
+  caps so bursty multi-turn loops do not trigger metastable cache thrashing collapse `[u]`.
+- **Two-phase structured final output (`--output-schema`) and progressive output offloading.** Harness studies
+  (*Beyond the Model: Demystifying Harness Effects*, Sept 2026 `[r: arXiv Sept 2026]`) note that most large tool
+  outputs are never referenced again, and that applying constrained JSON schemas during active tool-calling turns
+  suppresses tool calls on many models. Spilling oversized command/test logs to a scratch file with a compact tail +
+  pointer, and enforcing `--output-schema` only in a final synthesis turn after tools stop, avoid both traps `[u]`.
 - **Constraint-preserving compaction against context rot.** Studies of multi-turn context rot (*Compact-Bench*, 2026
   `[r: Compact-Bench 2026]`) show that standard summaries retain file paths and snippets while silently dropping active
   negative/omission constraints and step order. Extending compaction summaries with an explicit *Active constraints &
