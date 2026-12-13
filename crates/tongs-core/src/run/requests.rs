@@ -28,6 +28,24 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
+    /// Reconstructs a tally from compact slot fields.
+    pub(crate) const fn from_parts(
+        users: u32,
+        reasoning_after_user: bool,
+        rule: ReasoningRule,
+    ) -> Self {
+        Self {
+            users,
+            reasoning_after_user,
+            rule,
+        }
+    }
+
+    /// The reasoning rule of the path's last header.
+    pub(crate) const fn rule(self) -> ReasoningRule {
+        self.rule
+    }
+
     /// The tally one path entry further on.
     pub(crate) fn after(self, entry: &Entry) -> Self {
         match &entry.body {

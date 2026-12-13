@@ -47,7 +47,7 @@ use crate::run::requests::Tally;
 use crate::store::ByteRange;
 use crate::tools::Recorded;
 use crate::units::{Bytes, UnixMillis};
-use crate::wire::RequestFields;
+use crate::wire::{ReasoningRule, RequestFields};
 
 pub(crate) use view::opens_turn;
 pub use view::{Calls, HeadView, Listed, Node, SessionCard, TreeView, title_of};
@@ -64,6 +64,10 @@ pub(crate) const FLAG_TODO_RELEVANT: u8 = 1 << 3;
 pub(crate) const FLAG_CHECK_RELEVANT: u8 = 1 << 4;
 /// The path through this entry breaks guarantee 1 (unanswered call before non-tool, or unexpected tool call).
 pub(crate) const FLAG_PATH_INVALID: u8 = 1 << 5;
+/// Packed [`Tally::reasoning_after_user`] bit on this path entry.
+const FLAG_REASONING_AFTER_USER: u8 = 1 << 6;
+/// Packed [`ReasoningRule::Drop`] bit on this path entry (unset means [`ReasoningRule::Send`]).
+const FLAG_REASONING_DROP: u8 = 1 << 7;
 
 /// First 128 bits of the SHA-256 of a journal line's raw bytes (including its trailing newline), used to detect any
 /// in-place edit, shift, or corruption when reloading a shed entry from disk.
@@ -214,91 +218,96 @@ impl<'a> EntryRef<'a> {
     }
 }
 
-/// Whether a slot's body is held in memory or shed to the journal (R40: one enum owns state-specific data so a shed
-/// entry can never exist without a verified [`EntryLocation`]).
+/// Whether a slot's body is held in memory or shed to the journal.
+///
+/// Packs `Option<Arc<Entry>>` (8 B, `NonNull` niche) beside `Option<EntryLocation>` (32 B, `NonZeroU32` niche) in
+/// **40 bytes** (saving 8 B per slot vs a 3-variant enum's 48 B), while keeping its fields private and only
+/// constructible through [`Body::unbacked`], [`Body::resident`] and [`Body::shed`] so `(None, None)` is unrepresentable
+/// (R40).
 #[derive(Clone, Debug)]
-enum Body {
-    /// Added directly in memory without journal backing; never shed.
-    Unbacked(Arc<Entry>),
-    /// Backed by the journal at `location` and currently resident in memory.
-    Resident {
-        entry: Arc<Entry>,
-        location: EntryLocation,
-    },
-    /// Backed by the journal at `location` with its body dropped from memory.
-    Shed(EntryLocation),
+struct Body {
+    entry: Option<Arc<Entry>>,
+    location: Option<EntryLocation>,
 }
 
 impl Body {
-    const fn as_resident(&self) -> Option<&Arc<Entry>> {
-        match self {
-            Self::Unbacked(entry) | Self::Resident { entry, .. } => Some(entry),
-            Self::Shed(_) => None,
+    const fn unbacked(entry: Arc<Entry>) -> Self {
+        Self {
+            entry: Some(entry),
+            location: None,
         }
+    }
+
+    const fn resident(entry: Arc<Entry>, location: EntryLocation) -> Self {
+        Self {
+            entry: Some(entry),
+            location: Some(location),
+        }
+    }
+
+    const fn as_resident(&self) -> Option<&Arc<Entry>> {
+        self.entry.as_ref()
     }
 
     const fn location(&self) -> Option<EntryLocation> {
-        match self {
-            Self::Unbacked(_) => None,
-            Self::Resident { location, .. } | Self::Shed(location) => Some(*location),
+        self.location
+    }
+
+    /// Location of a shed slot (`None` when the body is resident).
+    const fn shed_location(&self) -> Option<EntryLocation> {
+        match (&self.entry, self.location) {
+            (None, Some(location)) => Some(location),
+            _ => None,
         }
     }
 
-    /// Drops a resident backed body to [`Body::Shed`], returning `true` if a body was shed.
+    /// Whether the body is currently resident and backed by a journal location (eligible for shedding).
+    const fn is_backed_resident(&self) -> bool {
+        self.entry.is_some() && self.location.is_some()
+    }
+
+    /// Drops a resident backed body to shed, returning `true` if a body was shed.
     fn shed(&mut self) -> bool {
-        match self {
-            Self::Resident { location, .. } => {
-                *self = Self::Shed(*location);
-                true
-            }
-            Self::Unbacked(_) | Self::Shed(_) => false,
+        if self.location.is_some() && self.entry.is_some() {
+            self.entry = None;
+            true
+        } else {
+            false
         }
     }
 
-    /// Installs a reloaded body into a [`Body::Shed`] slot, returning `true` if the slot transitioned from shed to
-    /// resident.
+    /// Installs a reloaded body into a shed slot, returning `true` if the slot transitioned from shed to resident.
     fn hydrate(&mut self, entry: Arc<Entry>) -> bool {
-        match self {
-            Self::Shed(location) => {
-                *self = Self::Resident {
-                    entry,
-                    location: *location,
-                };
-                true
-            }
-            Self::Unbacked(_) | Self::Resident { .. } => false,
+        if self.location.is_some() && self.entry.is_none() {
+            self.entry = Some(entry);
+            true
+        } else {
+            false
         }
     }
 }
 
-/// Compact per-entry slot kept for the session's life (~96 bytes inline, zero heap allocations when shed).
+/// Compact per-entry slot kept for the session's life (80 bytes inline, zero padding, zero heap allocations when shed).
 #[derive(Clone, Debug)]
 struct Slot {
+    body: Body,
     id: EntryId,
     at: UnixMillis,
     /// `parent_index + 1` in `Tree::slots` (`None` only for the root header).
     parent: Option<NonZeroU32>,
-    /// For a compaction `Header`, `tail_start_index + 1` in `Tree::slots` when `tail_start` exists in the tree.
-    compaction_tail: Option<NonZeroU32>,
-    /// Calls waiting for a `tool` entry on the path at this entry (0 for non-path entries and branch points).
-    waiting: u32,
     /// Turn number on the path at this entry.
     turn: u32,
-    /// Prefix-floor tally at this path entry.
-    tally: Tally,
+    /// Prefix-floor `user` count at this path entry (`reasoning_after_user` and `ReasoningRule` live in `flags`).
+    tally_users: u32,
+    /// Calls waiting for a `tool` entry on the path at this entry (0 for non-path entries and branch points).
+    waiting: u16,
     kind: Kind,
     flags: u8,
-    body: Body,
 }
 
 impl Slot {
     fn parent_index(&self) -> Option<usize> {
         self.parent
-            .and_then(|idx| usize::try_from(idx.get() - 1).ok())
-    }
-
-    fn compaction_tail_index(&self) -> Option<usize> {
-        self.compaction_tail
             .and_then(|idx| usize::try_from(idx.get() - 1).ok())
     }
 
@@ -318,9 +327,34 @@ impl Slot {
         }
     }
 
+    const fn tally(&self) -> Tally {
+        let rule = if self.has_flag(FLAG_REASONING_DROP) {
+            ReasoningRule::Drop
+        } else {
+            ReasoningRule::Send
+        };
+        Tally::from_parts(
+            self.tally_users,
+            self.has_flag(FLAG_REASONING_AFTER_USER),
+            rule,
+        )
+    }
+
     const fn has_flag(&self, flag: u8) -> bool {
         (self.flags & flag) != 0
     }
+}
+
+/// Encodes `tally`'s two boolean bits into `flags`.
+const fn pack_tally_flags(mut flags: u8, tally: Tally) -> u8 {
+    if tally.reasoning_after_user {
+        flags |= FLAG_REASONING_AFTER_USER;
+    }
+    match tally.rule() {
+        ReasoningRule::Send => {}
+        ReasoningRule::Drop => flags |= FLAG_REASONING_DROP,
+    }
+    flags
 }
 
 /// Slot indices making up the live projection window for a path ending at some target entry.
@@ -643,8 +677,10 @@ pub enum TreeError {
 pub struct Tree {
     /// Every entry slot, in journal order.
     slots: Vec<Slot>,
-    /// Each id's place in `slots` (lookups only, never iterated: R23).
-    index: HashMap<EntryId, usize>,
+    /// Each id's place in `slots` (lookups only, never iterated: R23). Stored as `u32` (20 B/entry vs 24 B with `usize`).
+    index: HashMap<EntryId, u32>,
+    /// Sparse `(compaction_header_slot, tail_start_slot)` links, sorted by header slot index (zero bytes per slot).
+    compaction_tails: Vec<(u32, u32)>,
     /// Number of slots currently holding a resident `Arc<Entry>`.
     resident: usize,
     /// Each head's entry.
@@ -712,23 +748,19 @@ impl Tree {
         let tally = Tally::default().after(&root);
         let facts = TreeFacts::from_root(&root);
         let body = match location {
-            Some(location) => Body::Resident {
-                entry: root,
-                location,
-            },
-            None => Body::Unbacked(root),
+            Some(location) => Body::resident(root, location),
+            None => Body::unbacked(root),
         };
         let slot = Slot {
+            body,
             id,
             at,
             parent: None,
-            compaction_tail: None,
-            waiting: 0,
             turn: 0,
-            tally,
+            tally_users: tally.users,
+            waiting: 0,
             kind: Kind::Header,
-            flags: 0,
-            body,
+            flags: pack_tally_flags(0, tally),
         };
         let mut heads = BTreeMap::new();
         heads.insert(HeadName::main(), id);
@@ -739,6 +771,7 @@ impl Tree {
         slots.push(slot);
         Ok(Self {
             index,
+            compaction_tails: Vec::new(),
             resident: 1,
             tip: id,
             slots,
@@ -831,9 +864,7 @@ impl Tree {
         location: Option<EntryLocation>,
     ) -> Result<(), TreeError> {
         self.check(&entry)?;
-        let parent_idx = entry
-            .parent
-            .and_then(|parent| self.index.get(&parent).copied());
+        let parent_idx = entry.parent.and_then(|parent| self.slot_index(parent));
         let parent_slot = parent_idx.and_then(|idx| self.slots.get(idx));
         let slot_idx = self.slots.len();
         let (owner_slot, tool_offset) = if entry.kind() == Kind::Tool {
@@ -844,32 +875,13 @@ impl Tree {
         let owner_id = owner_slot.and_then(|idx| self.slots.get(idx)).map(|s| s.id);
         let (waiting, turn, tally, flags) =
             self.compute_slot_meta(&entry, parent_slot, owner_slot, tool_offset);
-        let compaction_tail = match &entry.body {
-            EntryBody::Header(header) => match &header.why {
-                Why::Compaction(compaction) => self
-                    .index
-                    .get(&compaction.tail_start)
-                    .copied()
-                    .and_then(slot_nz),
-                Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
-            },
-            EntryBody::User(_)
-            | EntryBody::Assistant(_)
-            | EntryBody::Tool(_)
-            | EntryBody::Command(_)
-            | EntryBody::Cut(_)
-            | EntryBody::Note(_)
-            | EntryBody::Partial(_)
-            | EntryBody::Refused(_)
-            | EntryBody::Empty(_)
-            | EntryBody::Head(_)
-            | EntryBody::Started(_)
-            | EntryBody::Fact(_)
-            | EntryBody::Engine(_)
-            | EntryBody::Inbox(_)
-            | EntryBody::Todo(_)
-            | EntryBody::Policy(_) => None,
-        };
+        if let EntryBody::Header(header) = &entry.body
+            && let Why::Compaction(compaction) = &header.why
+            && let Some(&tail_u32) = self.index.get(&compaction.tail_start)
+            && let Ok(header_u32) = u32::try_from(slot_idx)
+        {
+            self.compaction_tails.push((header_u32, tail_u32));
+        }
 
         if let EntryBody::Head(move_to) = &entry.body {
             self.heads.insert(move_to.name.clone(), move_to.to);
@@ -885,22 +897,23 @@ impl Tree {
         let at = entry.at;
         let kind = entry.kind();
         let body = match location {
-            Some(location) => Body::Resident { entry, location },
-            None => Body::Unbacked(entry),
+            Some(location) => Body::resident(entry, location),
+            None => Body::unbacked(entry),
         };
         self.slots.push(Slot {
+            body,
             id,
             at,
             parent: parent_idx.and_then(slot_nz),
-            compaction_tail,
-            waiting,
             turn,
-            tally,
+            tally_users: tally.users,
+            waiting: u16::try_from(waiting).unwrap_or(u16::MAX),
             kind,
-            flags,
-            body,
+            flags: pack_tally_flags(flags, tally),
         });
-        self.index.insert(id, slot_idx);
+        if let Ok(slot_u32) = u32::try_from(slot_idx) {
+            self.index.insert(id, slot_u32);
+        }
         self.resident = self.resident.saturating_add(1);
         Ok(())
     }
@@ -947,9 +960,9 @@ impl Tree {
         owner_slot: Option<usize>,
         tool_offset: usize,
     ) -> (u32, u32, Tally, u8) {
-        let parent_waiting = parent_slot.map_or(0, |s| s.waiting);
+        let parent_waiting = parent_slot.map_or(0, |s| u32::from(s.waiting));
         let parent_turn = parent_slot.map_or(0, |s| s.turn);
-        let parent_tally = parent_slot.map_or_else(Tally::default, |s| s.tally);
+        let parent_tally = parent_slot.map_or_else(Tally::default, Slot::tally);
         let parent_kind = parent_slot.map(|s| s.kind);
         let mut flags = 0_u8;
 
@@ -1110,23 +1123,22 @@ impl Tree {
         let Some(window) = self.window_slots(self.tip) else {
             return 0;
         };
-        let mut keep = vec![false; self.slots.len()];
-        for idx in window.live_slots() {
-            if let Some(mark) = keep.get_mut(idx) {
-                *mark = true;
-            }
-        }
+        let mut keep = window.live_slots();
         if let Some(last_idx) = self.facts.last_non_side
             && let Some(slot) = self.slots.get(last_idx)
             && slot.kind == Kind::Partial
             && slot.parent_id(&self.slots) == Some(self.tip)
-            && let Some(mark) = keep.get_mut(last_idx)
         {
-            *mark = true;
+            keep.push(last_idx);
         }
+        crate::sort::ord(&mut keep);
+        keep.dedup();
         let mut shed = 0_usize;
         for (idx, slot) in self.slots.iter_mut().enumerate() {
-            if !keep.get(idx).copied().unwrap_or(false) && slot.body.shed() {
+            if slot.body.is_backed_resident()
+                && keep.binary_search(&idx).is_err()
+                && slot.body.shed()
+            {
                 shed = shed.saturating_add(1);
                 self.resident = self.resident.saturating_sub(1);
             }
@@ -1153,7 +1165,7 @@ impl Tree {
         let mut out = Vec::new();
         for &idx in indices {
             if let Some(slot) = self.slots.get(idx)
-                && let Body::Shed(location) = slot.body
+                && let Some(location) = slot.body.shed_location()
             {
                 out.push((idx, slot.meta(&self.slots), location));
             }
@@ -1165,7 +1177,7 @@ impl Tree {
     pub(crate) fn all_shed_locations(&self) -> Vec<(usize, EntryMeta, EntryLocation)> {
         let mut out = Vec::with_capacity(self.shed_len());
         for (idx, slot) in self.slots.iter().enumerate() {
-            if let Body::Shed(location) = slot.body {
+            if let Some(location) = slot.body.shed_location() {
                 out.push((idx, slot.meta(&self.slots), location));
             }
         }
@@ -1247,7 +1259,7 @@ impl Tree {
 
     /// The slot index of `id`.
     pub(crate) fn slot_index(&self, id: EntryId) -> Option<usize> {
-        self.index.get(&id).copied()
+        self.index.get(&id).and_then(|&at| usize::try_from(at).ok())
     }
 
     /// The entry id of slot `idx`.
@@ -1264,7 +1276,7 @@ impl Tree {
 
     /// Internal lookup of a slot by id.
     fn slot_of(&self, id: EntryId) -> Option<&Slot> {
-        self.index.get(&id).and_then(|&at| self.slots.get(at))
+        self.slot_index(id).and_then(|at| self.slots.get(at))
     }
 
     /// Lightweight metadata of entry `id`, available whether resident or shed.
@@ -1276,18 +1288,18 @@ impl Tree {
     /// The slot of entry `id`, distinguishing resident from shed.
     #[must_use]
     pub fn slot(&self, id: EntryId) -> Option<EntryRef<'_>> {
-        self.slot_of(id).map(|slot| match &slot.body {
-            Body::Unbacked(entry) | Body::Resident { entry, .. } => EntryRef::Resident(entry),
-            Body::Shed(_) => EntryRef::Shed(slot.meta(&self.slots)),
+        self.slot_of(id).map(|slot| match slot.body.as_resident() {
+            Some(entry) => EntryRef::Resident(entry),
+            None => EntryRef::Shed(slot.meta(&self.slots)),
         })
     }
 
     /// Every slot in journal order, distinguishing resident entries from shed entries.
     #[must_use]
     pub fn slots(&self) -> impl ExactSizeIterator<Item = EntryRef<'_>> + DoubleEndedIterator {
-        self.slots.iter().map(|slot| match &slot.body {
-            Body::Unbacked(entry) | Body::Resident { entry, .. } => EntryRef::Resident(entry),
-            Body::Shed(_) => EntryRef::Shed(slot.meta(&self.slots)),
+        self.slots.iter().map(|slot| match slot.body.as_resident() {
+            Some(entry) => EntryRef::Resident(entry),
+            None => EntryRef::Shed(slot.meta(&self.slots)),
         })
     }
 
@@ -1305,14 +1317,13 @@ impl Tree {
     pub fn entries_all(&self) -> Result<Vec<Arc<Entry>>, TreeError> {
         let mut out = Vec::with_capacity(self.slots.len());
         for slot in &self.slots {
-            match &slot.body {
-                Body::Unbacked(entry) | Body::Resident { entry, .. } => out.push(Arc::clone(entry)),
-                Body::Shed(location) => {
-                    return Err(TreeError::EntryShed {
-                        entry: slot.id,
-                        line: location.line(),
-                    });
-                }
+            if let Some(entry) = slot.body.as_resident() {
+                out.push(Arc::clone(entry));
+            } else {
+                return Err(TreeError::EntryShed {
+                    entry: slot.id,
+                    line: slot.body.location().map_or(0, EntryLocation::line),
+                });
             }
         }
         Ok(out)
@@ -1397,12 +1408,12 @@ impl Tree {
     /// Active path's prefix-floor tally at its tip, O(1).
     pub(crate) fn active_tally(&self) -> Tally {
         self.slot_of(self.tip)
-            .map_or_else(Tally::default, |slot| slot.tally)
+            .map_or_else(Tally::default, Slot::tally)
     }
 
     /// Prefix-floor tally at entry `id`, O(1), exact even when shed.
     pub(crate) fn tally_at(&self, id: EntryId) -> Option<Tally> {
-        self.slot_of(id).map(|slot| slot.tally)
+        self.slot_of(id).map(Slot::tally)
     }
 
     /// Active path's turn count at its tip, O(1).
@@ -1435,7 +1446,7 @@ impl Tree {
 
     /// The active path's last `Header` entry (always kept resident).
     pub(crate) fn active_header(&self) -> Option<&Arc<Entry>> {
-        let mut cursor = self.index.get(&self.tip).copied();
+        let mut cursor = self.slot_index(self.tip);
         while let Some(idx) = cursor {
             let slot = self.slots.get(idx)?;
             if slot.kind == Kind::Header {
@@ -1466,7 +1477,7 @@ impl Tree {
     /// Slot indices from root to `id` (`None` when `id` is unknown). Works even when entries are shed.
     pub(crate) fn path_slot_indices(&self, id: EntryId) -> Option<Vec<usize>> {
         let mut path = Vec::new();
-        let mut next = Some(*self.index.get(&id)?);
+        let mut next = Some(self.slot_index(id)?);
         while let Some(idx) = next {
             let slot = self.slots.get(idx)?;
             path.push(idx);
@@ -1486,35 +1497,52 @@ impl Tree {
             .collect()
     }
 
+    /// Compaction `tail_start` slot index for a compaction `Header` at `header_slot`, `None` for all other slots.
+    fn compaction_tail_of(&self, header_slot: usize) -> Option<usize> {
+        if self.compaction_tails.is_empty() {
+            return None;
+        }
+        let key = u32::try_from(header_slot).ok()?;
+        let pos = self
+            .compaction_tails
+            .binary_search_by_key(&key, |&(h, _)| h)
+            .ok()?;
+        let &(_, tail) = self.compaction_tails.get(pos)?;
+        usize::try_from(tail).ok()
+    }
+
     /// Computes the live projection window slot indices for the path ending at `target` using only slot metadata.
     #[inline(never)]
     pub(crate) fn window_slots(&self, target: EntryId) -> Option<PathWindowSlots> {
         let full = self.path_slot_indices(target)?;
-        let compacted = full
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(c_pos, &slot_idx)| {
-                let tail_slot = self.slots.get(slot_idx)?.compaction_tail_index()?;
-                let tail_at = full.get(..c_pos)?.iter().position(|&s| s == tail_slot)?;
-                let opening = self.opening_slots(&full, tail_at);
-                let header_before_tail = full
-                    .get(..tail_at)?
-                    .iter()
-                    .rev()
-                    .copied()
-                    .find(|&s| {
-                        self.slots
-                            .get(s)
-                            .is_some_and(|slot| slot.kind == Kind::Header)
+        let compacted = if self.compaction_tails.is_empty() {
+            None
+        } else {
+            full.iter()
+                .enumerate()
+                .rev()
+                .find_map(|(c_pos, &slot_idx)| {
+                    let tail_slot = self.compaction_tail_of(slot_idx)?;
+                    let tail_at = full.get(..c_pos)?.iter().position(|&s| s == tail_slot)?;
+                    let opening = self.opening_slots(&full, tail_at);
+                    let header_before_tail = full
+                        .get(..tail_at)?
+                        .iter()
+                        .rev()
+                        .copied()
+                        .find(|&s| {
+                            self.slots
+                                .get(s)
+                                .is_some_and(|slot| slot.kind == Kind::Header)
+                        })
+                        .or_else(|| full.first().copied())?;
+                    Some(CompactedSlots {
+                        opening,
+                        tail_at,
+                        header_before_tail,
                     })
-                    .or_else(|| full.first().copied())?;
-                Some(CompactedSlots {
-                    opening,
-                    tail_at,
-                    header_before_tail,
                 })
-            });
+        };
         Some(PathWindowSlots { full, compacted })
     }
 
@@ -1568,14 +1596,23 @@ impl Tree {
         window: &PathWindowSlots,
         reloaded: &[(usize, Arc<Entry>)],
     ) -> Option<ActiveWindow> {
+        let sorted = reloaded.is_sorted_by(|a, b| a.0 < b.0);
         let resolve = |idx: usize| -> Option<Arc<Entry>> {
             if let Some(entry) = self.slots.get(idx).and_then(|slot| slot.body.as_resident()) {
                 return Some(Arc::clone(entry));
             }
-            reloaded
-                .iter()
-                .find(|(slot_idx, _)| *slot_idx == idx)
-                .map(|(_, entry)| Arc::clone(entry))
+            if sorted {
+                reloaded
+                    .binary_search_by_key(&idx, |&(slot_idx, _)| slot_idx)
+                    .ok()
+                    .and_then(|pos| reloaded.get(pos))
+                    .map(|(_, entry)| Arc::clone(entry))
+            } else {
+                reloaded
+                    .iter()
+                    .find(|(slot_idx, _)| *slot_idx == idx)
+                    .map(|(_, entry)| Arc::clone(entry))
+            }
         };
         match &window.compacted {
             None => {
@@ -1839,10 +1876,10 @@ mod tests {
             32,
             "EntryLocation packs offset + len + NonZeroU32 line + 16-byte hash with zero padding"
         );
-        assert!(
-            Tree::slot_size() <= 112,
-            "Slot must remain compact (~96-104 B), got {} B",
-            Tree::slot_size()
+        assert_eq!(
+            Tree::slot_size(),
+            80,
+            "Slot must pack body (40 B) + id (16 B) + at (8 B) + parent (4 B) + turn (4 B) + tally_users (4 B) + waiting (2 B) + kind (1 B) + flags (1 B) with zero padding"
         );
     }
 }

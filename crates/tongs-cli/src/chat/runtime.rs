@@ -429,17 +429,17 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
     );
     // The files are read on the blocking pool: the loop's one thread does not wait on the disk. The setting's file is read
     // again, as the project file is: a new session starts from what they hold now.
-    let read = tokio::task::spawn_blocking(move || {
+    let read = run_blocking(move || {
         let base = Base::read(&system).map_err(|error| error.says());
         let project =
             Project::read(project, Path::new(&root)).map_err(|error| error.says(project::Asker::OpenChat));
         (base, project)
     })
     .await
-    .map_err(|error| {
-        Refusal::of(&format!(
-            "new_session_failed: reading the system text's files did not finish: {error} — the open session stays as it is; report this as a tongs defect"
-        ))
+    .ok_or_else(|| {
+        Refusal::of(
+            &"new_session_failed: reading the system text's files did not finish — the open session stays as it is; report this as a tongs defect",
+        )
     })?;
     let (base, project) = match read {
         (Ok(base), Ok(project)) => (base, project),
@@ -627,6 +627,21 @@ fn refresh_hydrated(
     Ok(refreshed(&view, &prices, moved, card))
 }
 
+/// Runs `work` on tokio's blocking pool through a single type-erased `spawn_blocking` harness (R43).
+async fn run_blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    spawn_erased_blocking(Box::new(move || {
+        // R4 reason: the caller may have cancelled and dropped `rx` while the blocking closure ran.
+        drop(tx.send(work()));
+    }));
+    rx.await.ok()
+}
+
+#[inline(never)]
+fn spawn_erased_blocking(work: Box<dyn FnOnce() + Send + 'static>) {
+    drop(tokio::task::spawn_blocking(work));
+}
+
 /// Hydrates `snapshot` on demand (reloading any shed entries from the journal), then computes the full tree view and
 /// switch prices on the blocking pool.
 async fn refresh_full(
@@ -636,13 +651,11 @@ async fn refresh_full(
     held: bool,
 ) -> Result<Refreshed, SessionError> {
     let hydrated = snapshot.hydrate().await?;
-    tokio::task::spawn_blocking(move || refresh_hydrated(&hydrated, moved.as_ref(), card, held))
+    run_blocking(move || refresh_hydrated(&hydrated, moved.as_ref(), card, held))
         .await
-        .map_err(|_| {
-            SessionError::Journal(JournalError::Store(StoreError::ShutDown {
-                op: StoreOp::Read,
-            }))
-        })?
+        .ok_or(SessionError::Journal(JournalError::Store(
+            StoreError::ShutDown { op: StoreOp::Read },
+        )))?
 }
 
 /// A tree read asked now, to be done later: `session`'s journal copied as one state, and the work of hydrating and

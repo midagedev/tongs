@@ -280,8 +280,12 @@ fn refusal(file: &mut File, id: SessionId, ours: Holder) -> StoreError {
     }
 }
 
-/// Reads `ranges` from `path` in one open, coalescing contiguous spans in offset order and returning the bytes in the
-/// caller's order. Returns [`StoreError::RangeOutOfBounds`] when any range reaches past the file's end.
+// PIN(2026-12-13): one 4 KiB OS page — coalescing ranges separated by at most one page turns scattered seeks in
+// the same page neighborhood into a single contiguous read while bounding extra bytes read.
+const READ_RANGES_COALESCE_GAP: u64 = 4_096;
+
+/// Reads `ranges` from `path` in one open, coalescing contiguous or nearby spans in offset order and returning the
+/// bytes in the caller's order. Returns [`StoreError::RangeOutOfBounds`] when any range reaches past the file's end.
 fn read_journal_ranges(
     path: &Path,
     id: SessionId,
@@ -319,7 +323,9 @@ fn read_journal_ranges(
             });
         }
     }
-    order.sort_unstable();
+    if !order.is_sorted() {
+        crate::sort::by(&mut order, Ord::cmp);
+    }
 
     let mut out = vec![Vec::new(); ranges.len()];
     let mut at = 0_usize;
@@ -330,7 +336,7 @@ fn read_journal_ranges(
         let mut span_end = span_start.saturating_add(first_len);
         let mut next = at + 1;
         while let Some(&(cand_offset, cand_len, _)) = order.get(next) {
-            if cand_offset <= span_end {
+            if cand_offset <= span_end.saturating_add(READ_RANGES_COALESCE_GAP) {
                 span_end = span_end.max(cand_offset.saturating_add(cand_len));
                 next += 1;
             } else {
@@ -361,11 +367,18 @@ fn read_journal_ranges(
             }
             return Err(error()(source));
         }
-        for &(offset, len, orig) in order.get(at..next).unwrap_or_default() {
-            let rel = usize::try_from(offset.saturating_sub(span_start)).unwrap_or(0);
-            let len = usize::try_from(len).unwrap_or(0);
-            if let (Some(slot), Some(slice)) = (out.get_mut(orig), buf.get(rel..rel + len)) {
-                *slot = slice.to_vec();
+        if next == at + 1
+            && let Some(&(_, _, orig)) = order.get(at)
+            && let Some(slot) = out.get_mut(orig)
+        {
+            *slot = buf;
+        } else {
+            for &(offset, len, orig) in order.get(at..next).unwrap_or_default() {
+                let rel = usize::try_from(offset.saturating_sub(span_start)).unwrap_or(0);
+                let len = usize::try_from(len).unwrap_or(0);
+                if let (Some(slot), Some(slice)) = (out.get_mut(orig), buf.get(rel..rel + len)) {
+                    *slot = slice.to_vec();
+                }
             }
         }
         at = next;

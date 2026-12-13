@@ -712,7 +712,7 @@ impl Journal {
         let bytes = store.read(&session).await?;
         let whole = whole_lines(&bytes);
         let pending = Bytes::of_len(bytes.len() - whole.len());
-        Ok((replay(whole, session)?, pending))
+        Ok((replay(whole, session, ReplayBacking::Unbacked)?, pending))
     }
 
     /// The work folder session `session` was started in, read from the first line of its journal alone: the header,
@@ -1079,7 +1079,7 @@ pub(crate) type LoadedWindow = Option<(ActiveWindow, ReloadedEntries)>;
 fn verify_reloaded_chunks(
     session: SessionId,
     locations: &[(usize, EntryMeta, EntryLocation)],
-    chunks: Vec<Vec<u8>>,
+    chunks: &[Vec<u8>],
 ) -> Result<ReloadedEntries, JournalError> {
     if chunks.len() != locations.len() {
         if let Some((_, meta, loc)) = locations.get(chunks.len()).or_else(|| locations.first()) {
@@ -1093,8 +1093,9 @@ fn verify_reloaded_chunks(
         return Ok(Vec::new());
     }
     let mut out = Vec::with_capacity(locations.len());
+    let mut buf = FieldBuf::new();
     for (&(slot_idx, meta, loc), raw) in locations.iter().zip(chunks) {
-        if LineHash::of(&raw) != loc.hash() {
+        if LineHash::of(raw) != loc.hash() {
             return Err(JournalError::EntryUnavailable {
                 session,
                 entry: meta.id,
@@ -1110,7 +1111,7 @@ fn verify_reloaded_chunks(
                 why: ReloadCause::Malformed("missing trailing newline".to_owned()),
             });
         };
-        let entry = match Entry::from_line(content, loc.line()) {
+        let entry = match Entry::from_line_in(content, loc.line(), &mut buf) {
             Ok(entry) => entry,
             Err(error) => {
                 return Err(JournalError::EntryUnavailable {
@@ -1197,7 +1198,7 @@ fn reload_locations(
             .read_ranges(&session, &ranges)
             .await
             .map_err(|error| map_range_error(session, &locations, error))?;
-        verify_reloaded_chunks(session, &locations, chunks)
+        verify_reloaded_chunks(session, &locations, &chunks)
     })
 }
 
@@ -1297,9 +1298,17 @@ fn whole_lines(bytes: &[u8]) -> &[u8] {
     bytes.get(..whole).unwrap_or_default()
 }
 
-/// Replays whole lines (each ending in a newline) into a journal-backed tree. An empty line is not an entry and fails
-/// as one.
-fn replay(lines: &[u8], session: SessionId) -> Result<Tree, JournalError> {
+/// Whether a journal replay records per-line byte locations and SHA-256 hashes for later shedding.
+#[derive(Clone, Copy)]
+enum ReplayBacking {
+    /// Active journal session (`Journal::open`): records `EntryLocation` so inactive bodies can be shed and reloaded.
+    Backed,
+    /// Detached read-only view (`Journal::view` / `Journal::peek`): skips SHA-256 hashing since no reload can occur.
+    Unbacked,
+}
+
+/// Replays whole lines (each ending in a newline) into a tree. An empty line is not an entry and fails as one.
+fn replay(lines: &[u8], session: SessionId, backing: ReplayBacking) -> Result<Tree, JournalError> {
     if !lines.ends_with(b"\n") {
         return Err(JournalError::Empty { session });
     }
@@ -1310,10 +1319,15 @@ fn replay(lines: &[u8], session: SessionId) -> Result<Tree, JournalError> {
     let mut tree: Option<Tree> = None;
     for nl in memchr::memchr_iter(b'\n', lines) {
         let raw_end = nl.saturating_add(1);
-        let raw_line = lines.get(offset..raw_end).unwrap_or_default();
         let content = lines.get(offset..nl).unwrap_or_default();
         let entry = Arc::new(Entry::from_line_in(content, number, &mut buf)?);
-        let location = EntryLocation::of_line(number, Bytes::of_len(offset), raw_line);
+        let location = match backing {
+            ReplayBacking::Backed => {
+                let raw_line = lines.get(offset..raw_end).unwrap_or_default();
+                EntryLocation::of_line(number, Bytes::of_len(offset), raw_line)
+            }
+            ReplayBacking::Unbacked => None,
+        };
         match &mut tree {
             None => tree = Some(Tree::new_backed_with_capacity(entry, location, line_count)?),
             Some(existing) => existing.push_backed(entry, location)?,
@@ -1341,7 +1355,7 @@ async fn load(
     if repair.cut != Bytes::new(0) {
         store.truncate(&session, Bytes::of_len(whole.len())).await?;
     }
-    let mut tree = replay(whole, session)?;
+    let mut tree = replay(whole, session, ReplayBacking::Backed)?;
 
     let mut calls = OpenCalls::default();
     for entry in tree.path() {
