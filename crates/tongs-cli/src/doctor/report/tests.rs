@@ -1287,7 +1287,7 @@ fn a_hosted_probe_that_stopped_at_its_bound_or_saw_counts_no_granular_rule_fits_
     );
 
     let failed = GranularResult::RequestFailed {
-        error: refused(503),
+        error: Box::new(refused(503)),
         requests: 6,
     };
     let mut asked = seen(&engine, None, &found);

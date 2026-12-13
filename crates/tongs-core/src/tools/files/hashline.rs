@@ -9,22 +9,44 @@
 //! testing measures its effect on local models (`docs/ideas.md`).
 
 use std::fmt::{self, Write as _};
+use std::num::NonZeroUsize;
 
 use crate::sort;
 
 /// Number of lowercase hexadecimal characters in a line tag's hash suffix (`16`-bit folded FNV-1a).
+// PIN(2026-12-14): design value [d]; 4 hex digits encode 16 bits (1-in-65,536 collision rate per line) in a compact tag.
 pub const HASH_DIGITS: usize = 4;
 
 /// A 1-based line anchor `(line, hash)` matching the `LINE:HHHH` prefix emitted by [`annotate`].
+///
+/// The line number is [`NonZeroUsize`], making a 0-based anchor unrepresentable by type (R8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Anchor {
-    /// 1-based line number.
-    pub line: usize,
+    /// 1-based line number (`>= 1`).
+    line: NonZeroUsize,
     /// 16-bit content hash of the line (without trailing `\r` or `\n`).
-    pub hash: u16,
+    hash: u16,
 }
 
 impl Anchor {
+    /// Constructs a 1-based line anchor from a non-zero line number and its 16-bit content hash.
+    #[must_use]
+    pub const fn new(line: NonZeroUsize, hash: u16) -> Self {
+        Self { line, hash }
+    }
+
+    /// 1-based line number.
+    #[must_use]
+    pub const fn line(self) -> NonZeroUsize {
+        self.line
+    }
+
+    /// 16-bit content hash of the line (without trailing `\r` or `\n`).
+    #[must_use]
+    pub const fn hash(self) -> u16 {
+        self.hash
+    }
+
     /// Parses an anchor formatted as `LINE:HHHH` (1-based decimal line number and 4 hex digits).
     ///
     /// # Errors
@@ -45,16 +67,11 @@ impl Anchor {
                 given: raw.to_owned(),
             });
         }
-        let Ok(line) = line_str.parse::<usize>() else {
+        let Ok(line) = line_str.parse::<NonZeroUsize>() else {
             return Err(HashlineError::BadAnchor {
                 given: raw.to_owned(),
             });
         };
-        if line == 0 {
-            return Err(HashlineError::BadAnchor {
-                given: raw.to_owned(),
-            });
-        }
         let Ok(hash) = u16::from_str_radix(hash_str, 16) else {
             return Err(HashlineError::BadAnchor {
                 given: raw.to_owned(),
@@ -232,8 +249,10 @@ struct ValidOp<'a> {
 ///
 /// # Errors
 ///
-/// [`HashlineError`] if any anchor is out of range, has a mismatched hash, forms a reversed range, or overlaps
-/// another operation in `ops`.
+/// - [`HashlineError::LineOutOfRange`] when any anchor's line exceeds the file's line count;
+/// - [`HashlineError::HashMismatch`] when an anchor's hash disagrees with the line's current content;
+/// - [`HashlineError::ReversedRange`] when a `Replace` or `Delete` span has `end.line() < start.line()`;
+/// - [`HashlineError::OverlappingEdits`] when two operations in `ops` overlap or share an insertion boundary.
 pub fn apply(original: &str, ops: &[HashlineOp]) -> Result<String, HashlineError> {
     if ops.is_empty() {
         return Ok(original.to_owned());
@@ -251,46 +270,25 @@ pub fn apply(original: &str, ops: &[HashlineOp]) -> Result<String, HashlineError
                 end,
                 replacement,
             } => {
-                if end.line < start.line {
-                    return Err(HashlineError::ReversedRange {
-                        start: start.line,
-                        end: end.line,
-                    });
-                }
-                verify_anchor(&lines, total, *start)?;
-                verify_anchor(&lines, total, *end)?;
-                validated.push(ValidOp {
-                    start_idx: start.line - 1,
-                    end_excl: end.line,
-                    start_line: start.line,
-                    end_line: end.line,
-                    replacement: Some(replacement.as_str()),
-                });
+                validated.push(validate_span(
+                    &lines,
+                    total,
+                    *start,
+                    *end,
+                    Some(replacement.as_str()),
+                )?);
             }
             HashlineOp::Delete { start, end } => {
-                if end.line < start.line {
-                    return Err(HashlineError::ReversedRange {
-                        start: start.line,
-                        end: end.line,
-                    });
-                }
-                verify_anchor(&lines, total, *start)?;
-                verify_anchor(&lines, total, *end)?;
-                validated.push(ValidOp {
-                    start_idx: start.line - 1,
-                    end_excl: end.line,
-                    start_line: start.line,
-                    end_line: end.line,
-                    replacement: None,
-                });
+                validated.push(validate_span(&lines, total, *start, *end, None)?);
             }
             HashlineOp::InsertAfter { anchor, text } => {
                 verify_anchor(&lines, total, *anchor)?;
+                let line = anchor.line.get();
                 validated.push(ValidOp {
-                    start_idx: anchor.line,
-                    end_excl: anchor.line,
-                    start_line: anchor.line,
-                    end_line: anchor.line,
+                    start_idx: line,
+                    end_excl: line,
+                    start_line: line,
+                    end_line: line,
                     replacement: Some(text.as_str()),
                 });
             }
@@ -346,24 +344,46 @@ pub fn apply(original: &str, ops: &[HashlineOp]) -> Result<String, HashlineError
     Ok(result)
 }
 
+/// Validates a `Replace` or `Delete` inclusive line span (`start..=end`) and converts it to a 0-based [`ValidOp`].
+fn validate_span<'a>(
+    lines: &[&str],
+    total: usize,
+    start: Anchor,
+    end: Anchor,
+    replacement: Option<&'a str>,
+) -> Result<ValidOp<'a>, HashlineError> {
+    let start_line = start.line.get();
+    let end_line = end.line.get();
+    if end_line < start_line {
+        return Err(HashlineError::ReversedRange {
+            start: start_line,
+            end: end_line,
+        });
+    }
+    verify_anchor(lines, total, start)?;
+    verify_anchor(lines, total, end)?;
+    Ok(ValidOp {
+        start_idx: start_line - 1,
+        end_excl: end_line,
+        start_line,
+        end_line,
+        replacement,
+    })
+}
+
 /// Checks that `anchor` points to an existing line whose current content hash matches `anchor.hash`.
 fn verify_anchor(lines: &[&str], total: usize, anchor: Anchor) -> Result<(), HashlineError> {
-    let Some(idx) = anchor.line.checked_sub(1) else {
+    let line_num = anchor.line.get();
+    let Some(line) = lines.get(line_num - 1) else {
         return Err(HashlineError::LineOutOfRange {
-            line: anchor.line,
-            total,
-        });
-    };
-    let Some(line) = lines.get(idx) else {
-        return Err(HashlineError::LineOutOfRange {
-            line: anchor.line,
+            line: line_num,
             total,
         });
     };
     let actual = line_hash(line);
     if actual != anchor.hash {
         return Err(HashlineError::HashMismatch {
-            line: anchor.line,
+            line: line_num,
             expected: anchor.hash,
             actual,
         });
@@ -390,6 +410,13 @@ fn split_lines_preserving_empty(text: &str) -> Vec<&str> {
 mod tests {
     use super::*;
 
+    fn anchor(line: usize, text: &str) -> Anchor {
+        Anchor::new(
+            NonZeroUsize::new(line).expect("test line number >= 1"),
+            line_hash(text),
+        )
+    }
+
     #[test]
     fn anchor_parse_and_annotate_roundtrip() {
         let src = "fn alpha() {}\nfn beta() {}\n";
@@ -402,10 +429,7 @@ mod tests {
         let parsed = Anchor::parse(tag1).expect("valid anchor");
         assert_eq!(
             parsed,
-            Anchor {
-                line: 1,
-                hash: line_hash("fn alpha() {}"),
-            },
+            anchor(1, "fn alpha() {}"),
             "parsed anchor matches line number and content hash"
         );
         assert_eq!(parsed.to_string(), tag1, "Anchor Display matches tag");
@@ -421,18 +445,9 @@ mod tests {
     #[test]
     fn apply_replaces_inserts_deletes_and_preserves_line_endings() {
         let src = "line one\nline two\nline three\nline four\n";
-        let a2 = Anchor {
-            line: 2,
-            hash: line_hash("line two"),
-        };
-        let a3 = Anchor {
-            line: 3,
-            hash: line_hash("line three"),
-        };
-        let a4 = Anchor {
-            line: 4,
-            hash: line_hash("line four"),
-        };
+        let a2 = anchor(2, "line two");
+        let a3 = anchor(3, "line three");
+        let a4 = anchor(4, "line four");
 
         let patched = apply(
             src,
@@ -458,14 +473,8 @@ mod tests {
         let del = apply(
             crlf,
             &[HashlineOp::Delete {
-                start: Anchor {
-                    line: 2,
-                    hash: line_hash("b"),
-                },
-                end: Anchor {
-                    line: 2,
-                    hash: line_hash("b"),
-                },
+                start: anchor(2, "b"),
+                end: anchor(2, "b"),
             }],
         )
         .expect("delete preserves CRLF");
@@ -475,22 +484,13 @@ mod tests {
     #[test]
     fn apply_rejects_stale_hash_reversed_range_and_overlaps_atomically() {
         let src = "alpha\nbeta\ngamma\n";
-        let good_1 = Anchor {
-            line: 1,
-            hash: line_hash("alpha"),
-        };
-        let stale_2 = Anchor {
-            line: 2,
-            hash: line_hash("beta").wrapping_add(1),
-        };
-        let good_2 = Anchor {
-            line: 2,
-            hash: line_hash("beta"),
-        };
-        let good_3 = Anchor {
-            line: 3,
-            hash: line_hash("gamma"),
-        };
+        let good_1 = anchor(1, "alpha");
+        let stale_2 = Anchor::new(
+            NonZeroUsize::new(2).expect("2 >= 1"),
+            line_hash("beta").wrapping_add(1),
+        );
+        let good_2 = anchor(2, "beta");
+        let good_3 = anchor(3, "gamma");
 
         assert!(
             matches!(

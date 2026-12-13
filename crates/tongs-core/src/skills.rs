@@ -148,6 +148,16 @@ pub struct Skill {
     pub source: String,
 }
 
+/// Broad category of why a skill entry was skipped, so hosts choose remediation advice by type rather than matching
+/// free-form reason text (R40).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SkippedSkillKind {
+    /// Entry is a symlink whose target no longer exists (no `SKILL.md` to fix; remove or repair the link).
+    BrokenSymlink,
+    /// Root or folder could not be read, escaped the project boundary, or had an invalid/missing `SKILL.md`.
+    Invalid,
+}
+
 /// A malformed skill folder that discovery skipped and reports once at startup and in `/skills`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkippedSkill {
@@ -157,6 +167,8 @@ pub struct SkippedSkill {
     pub path: PathBuf,
     /// Human-readable location label from the [`SkillRoot`].
     pub source: String,
+    /// Structured skip category for host remediation wording.
+    pub kind: SkippedSkillKind,
     /// Why it was skipped.
     pub reason: String,
 }
@@ -339,6 +351,7 @@ fn discover_root(
                 name: root.label.clone(),
                 path: root.path.clone(),
                 source: root.label.clone(),
+                kind: SkippedSkillKind::Invalid,
                 reason,
             });
             return;
@@ -351,6 +364,7 @@ fn discover_root(
                 name: root.label.clone(),
                 path: root.path.clone(),
                 source: root.label.clone(),
+                kind: SkippedSkillKind::Invalid,
                 reason: format!("cannot read skills folder: {error}"),
             });
             return;
@@ -371,74 +385,101 @@ fn discover_root(
     crate::sort::by(&mut entries, |a, b| a.0.cmp(&b.0));
 
     for (folder_name, entry_path) in entries {
-        let meta = match fs::symlink_metadata(&entry_path) {
-            Ok(meta) => meta,
-            Err(error) => {
-                skipped.push(SkippedSkill {
-                    name: folder_name,
-                    path: entry_path,
-                    source: root.label.clone(),
-                    reason: format!("cannot inspect entry: {error}"),
-                });
-                continue;
-            }
-        };
-        if meta.is_file() {
-            continue;
-        }
-        let canonical_dir = match fs::canonicalize(&entry_path) {
-            Ok(dir) if dir.is_dir() => dir,
-            Ok(_) => continue,
-            Err(error) => {
-                // A symlink whose target is gone has no `SKILL.md` to fix: the entry is named as what it is, so the host's
-                // row says to remove or mend the link, not to mend a file that was never the trouble.
-                let reason = if meta.file_type().is_symlink()
-                    && error.kind() == std::io::ErrorKind::NotFound
-                {
-                    "broken symlink".to_owned()
-                } else {
-                    format!("unreadable skill folder: {error}")
-                };
-                skipped.push(SkippedSkill {
-                    name: folder_name,
-                    path: entry_path,
-                    source: root.label.clone(),
-                    reason,
-                });
-                continue;
-            }
-        };
-        if let Some(boundary) = &project_boundary
-            && !canonical_dir.starts_with(boundary)
-        {
+        discover_entry(
+            root,
+            project_boundary.as_deref(),
+            folder_name,
+            entry_path,
+            winning,
+            skipped,
+            shadowed,
+        );
+    }
+}
+
+/// Inspects and loads one candidate directory entry inside `root`.
+fn discover_entry(
+    root: &SkillRoot,
+    project_boundary: Option<&Path>,
+    folder_name: String,
+    entry_path: PathBuf,
+    winning: &mut Vec<Skill>,
+    skipped: &mut Vec<SkippedSkill>,
+    shadowed: &mut Vec<ShadowedSkill>,
+) {
+    let meta = match fs::symlink_metadata(&entry_path) {
+        Ok(meta) => meta,
+        Err(error) => {
             skipped.push(SkippedSkill {
                 name: folder_name,
                 path: entry_path,
                 source: root.label.clone(),
-                reason: "symlink resolves outside the work folder".to_owned(),
+                kind: SkippedSkillKind::Invalid,
+                reason: format!("cannot inspect entry: {error}"),
             });
-            continue;
+            return;
         }
-        match load_skill(&folder_name, &canonical_dir, root) {
-            Ok(skill) => {
-                if let Some(winner) = winning.iter().find(|held| held.name == skill.name) {
-                    shadowed.push(ShadowedSkill {
-                        name: skill.name,
-                        source: skill.source,
-                        by: winner.source.clone(),
-                    });
+    };
+    if meta.is_file() {
+        return;
+    }
+    let canonical_dir = match fs::canonicalize(&entry_path) {
+        Ok(dir) if dir.is_dir() => dir,
+        Ok(_) => return,
+        Err(error) => {
+            // A symlink whose target is gone has no `SKILL.md` to fix: the entry is tagged as `BrokenSymlink`, so the
+            // host's row says to remove or mend the link, not to mend a file that was never the trouble.
+            let (kind, reason) =
+                if meta.file_type().is_symlink() && error.kind() == std::io::ErrorKind::NotFound {
+                    (SkippedSkillKind::BrokenSymlink, "broken symlink".to_owned())
                 } else {
-                    winning.push(skill);
-                }
-            }
-            Err(reason) => {
-                skipped.push(SkippedSkill {
-                    name: folder_name,
-                    path: entry_path.join(SKILL_FILE),
-                    source: root.label.clone(),
-                    reason,
+                    (
+                        SkippedSkillKind::Invalid,
+                        format!("unreadable skill folder: {error}"),
+                    )
+                };
+            skipped.push(SkippedSkill {
+                name: folder_name,
+                path: entry_path,
+                source: root.label.clone(),
+                kind,
+                reason,
+            });
+            return;
+        }
+    };
+    if let Some(boundary) = project_boundary
+        && !canonical_dir.starts_with(boundary)
+    {
+        skipped.push(SkippedSkill {
+            name: folder_name,
+            path: entry_path,
+            source: root.label.clone(),
+            kind: SkippedSkillKind::Invalid,
+            reason: "symlink resolves outside the work folder".to_owned(),
+        });
+        return;
+    }
+    match load_skill(&folder_name, &canonical_dir, root) {
+        Ok(skill) => {
+            if let Some(winner) = winning.iter().find(|held| held.name == skill.name) {
+                shadowed.push(ShadowedSkill {
+                    name: skill.name,
+                    source: skill.source,
+                    by: winner.source.clone(),
                 });
+            } else {
+                winning.push(skill);
             }
+        }
+        Err(reason) => {
+            skipped.push(SkippedSkill {
+                name: folder_name,
+                path: entry_path.join(SKILL_FILE),
+                source: root.label.clone(),
+                kind: SkippedSkillKind::Invalid,
+                reason,
+            });
         }
     }
 }

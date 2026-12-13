@@ -932,7 +932,54 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
         "unreported cached counts stop cleanly: {result:#?}"
     );
 
-    // Drop / cancel safety (R17): stalling server dropped immediately leaves clean state and Bound on FixedTimer.
+    // Drop / cancel safety (R17):
+    // 1. Dropping the `probe_granular` future mid-await while a request is in flight cancels cleanly and leaves the
+    //    engine usable for a subsequent call.
+    let drop_server = FakeServer::builder(Profile::Hosted)
+        .replies(
+            std::iter::once(Reply::Stall(Answer::text("ok")))
+                .chain((0..32).map(|_| Reply::text("ok"))),
+        )
+        .start()
+        .await?;
+    let drop_engine =
+        OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&drop_server.url())?)).await?;
+    {
+        let seats = Seats {
+            clock: &SystemClock,
+            timer: &TokioTimer,
+        };
+        let mut fut = std::pin::pin!(probe_granular(
+            &drop_engine,
+            &seats,
+            SystemClock.now(),
+            GranularOptions::default(),
+        ));
+        let timed_out = tokio::time::timeout(std::time::Duration::from_millis(50), &mut fut).await;
+        assert!(
+            timed_out.is_err(),
+            "probe_granular should still be awaiting the stalled server before being dropped"
+        );
+        // Explicit drop mid-await.
+    }
+    let seats = Seats {
+        clock: &SystemClock,
+        timer: &TokioTimer,
+    };
+    let after_drop = probe_granular(
+        &drop_engine,
+        &seats,
+        SystemClock.now(),
+        GranularOptions::default(),
+    )
+    .await;
+    drop_server.shutdown().await?;
+    assert!(
+        matches!(after_drop, GranularResult::Measured(_)),
+        "engine remains usable after dropping probe_granular mid-await: {after_drop:#?}"
+    );
+
+    // 2. Time-bound expiry: stalling server hits `Bound` cleanly on `FixedTimer`.
     let stalled = FakeServer::builder(Profile::Hosted)
         .replies([Reply::Stall(Answer::text("ok"))])
         .start()

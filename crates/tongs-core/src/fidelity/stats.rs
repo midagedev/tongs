@@ -6,12 +6,12 @@
 
 use std::cmp::Ordering;
 
-use super::{CandidateBound, NoiseEstimate, PositiveScore, SnapshotHash};
+use super::{CandidateBound, CandidateConfidence, NoiseEstimate, PositiveScore, SnapshotHash};
 use crate::sort;
 
 /// Exact 5th percentile of the chi-squared distribution (`chi2_{0.05, df}`) for `df = 1..=30`, used for the 95 %
 /// upper confidence bound on the pooled log-residual standard deviation (`arXiv:2610.17184`, Appendix A.1).
-// PIN(2026-12-14): standard statistical constants (5th percentile of chi-squared distribution, NIST / Abramowitz & Stegun).
+// PIN(2026-12-14): 5th percentile of chi-squared distribution [r: NIST / Abramowitz & Stegun §26.4].
 const CHI2_LOWER_05: [f64; 30] = [
     0.003_932_14,
     0.102_586_59,
@@ -47,7 +47,7 @@ const CHI2_LOWER_05: [f64; 30] = [
 
 /// Exact one-sided 95th percentile of Student's t distribution (`t_{0.95, df}`) for `df = 1..=30`, used for lower
 /// confidence bound candidate selection (`arXiv:2610.17184`, §3 Scoring).
-// PIN(2026-12-14): standard statistical constants (95th percentile of Student's t distribution, one-sided alpha = 0.05).
+// PIN(2026-12-14): 95th percentile of Student's t distribution, one-sided alpha = 0.05 [r: NIST / Abramowitz & Stegun §26.7].
 const STUDENT_T_95: [f64; 30] = [
     6.313_751_51,
     2.919_985_58,
@@ -82,18 +82,22 @@ const STUDENT_T_95: [f64; 30] = [
 ];
 
 /// Standard normal 95th percentile (`z_{0.95}`).
-// PIN(2026-12-14): standard normal quantile Phi^{-1}(0.95).
+// PIN(2026-12-14): standard normal quantile Phi^{-1}(0.95) [r: Abramowitz & Stegun §26.2].
 const Z_95: f64 = 1.644_853_626_951_472_2;
 
 /// Maximum state count for exact permutation enumeration (`7! = 5,040`).
-// PIN(2026-12-14): design value; 7! = 5,040 permutations finishes in microseconds with zero Monte Carlo variance,
+// PIN(2026-12-14): design value [d]; 7! = 5,040 permutations finishes in microseconds with zero Monte Carlo variance,
 // while 8! = 40,320 transitions cleanly to deterministic Monte Carlo sampling.
 pub(super) const EXACT_PERM_MAX_STATES: usize = 7;
 
 /// Tolerance for float ties in permutation p-value comparisons.
-// PIN(2026-12-14): design value; guards against IEEE-754 rounding differences when comparing identical Kendall tau
+// PIN(2026-12-14): design value [d]; guards against IEEE-754 rounding differences when comparing identical Kendall tau
 // rational fractions across permuted orderings.
 const TAU_EPS: f64 = 1e-12;
+
+/// Positive lower floor on the Wilson-Hilferty cube-root base so `chi2_lower_05` stays strictly positive.
+// PIN(2026-12-14): design value [d]; for df > 30 the analytic term exceeds 0.85, so 1e-6 is a defensive positivity guard.
+const WILSON_HILFERTY_BASE_FLOOR: f64 = 1e-6;
 
 /// Converts a small count to `f64` without lossy `usize as f64` casts (`u32::MAX` saturates cleanly).
 fn count_f64(count: usize) -> f64 {
@@ -108,10 +112,10 @@ pub(super) fn chi2_lower_05(df: usize) -> f64 {
     if let Some(&exact) = CHI2_LOWER_05.get(df - 1) {
         return exact;
     }
-    // Wilson-Hilferty cube-root approximation for df > 30 (accurate to < 0.05 % for df > 30).
+    // Wilson-Hilferty cube-root approximation for df > 30 [r: Wilson & Hilferty 1931; Abramowitz & Stegun §26.4.17].
     let v = count_f64(df);
     let term = 2.0 / (9.0 * v);
-    let base = (1.0 - term - Z_95 * term.sqrt()).max(1e-6);
+    let base = (1.0 - term - Z_95 * term.sqrt()).max(WILSON_HILFERTY_BASE_FLOOR);
     v * base * base * base
 }
 
@@ -143,7 +147,8 @@ pub(super) fn median_positive(values: &[PositiveScore]) -> Option<PositiveScore>
     let raw = if sorted.len().is_multiple_of(2) {
         let lo = sorted.get(mid.saturating_sub(1)).copied()?;
         let hi = sorted.get(mid).copied()?;
-        0.5 * (lo + hi)
+        // Avoids overflow to +inf when `lo` and `hi` are near `f64::MAX` (R4).
+        lo + 0.5 * (hi - lo)
     } else {
         sorted.get(mid).copied()?
     };
@@ -156,15 +161,12 @@ pub(super) fn median_positive(values: &[PositiveScore]) -> Option<PositiveScore>
 /// Pools residuals of `ln(f)` across every snapshot evaluated at least twice, computes the 95 % upper confidence bound
 /// on the standard deviation via `sqrt(SS / chi2_{0.05, df})`, and applies `min_separation` as the minimum resolved
 /// pair gap.
-pub(super) fn pooled_log_noise(
-    groups: &[Vec<PositiveScore>],
-    min_separation: f64,
-) -> NoiseEstimate {
+pub(super) fn pooled_log_noise(groups: &[&[PositiveScore]], min_separation: f64) -> NoiseEstimate {
     let mut ss = 0.0_f64;
     let mut df = 0_usize;
     let mut repeated_snapshots = 0_usize;
 
-    for samples in groups {
+    for &samples in groups {
         if samples.len() < 2 {
             continue;
         }
@@ -462,8 +464,8 @@ pub(super) fn candidate_bound(
     let median = median_positive(samples)?;
     let count = samples.len();
     let mean = samples.iter().map(|s| s.get()).sum::<f64>() / count_f64(count);
-    let (std_dev, lower_confidence_bound) = if count < 2 {
-        (None, None)
+    let confidence = if count < 2 {
+        CandidateConfidence::SingleSample
     } else {
         let df = count.saturating_sub(1);
         let var = samples
@@ -477,7 +479,10 @@ pub(super) fn candidate_bound(
         let sd = var.sqrt();
         let se = sd / count_f64(count).sqrt();
         let lcb = mean - student_t_95(df) * se;
-        (Some(sd), Some(lcb))
+        CandidateConfidence::StudentT95 {
+            std_dev: sd,
+            lower_confidence_bound: lcb,
+        }
     };
 
     Some(CandidateBound {
@@ -485,7 +490,6 @@ pub(super) fn candidate_bound(
         samples: count,
         median,
         mean,
-        std_dev,
-        lower_confidence_bound,
+        confidence,
     })
 }

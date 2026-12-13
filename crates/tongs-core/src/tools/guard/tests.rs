@@ -90,7 +90,8 @@ fn frozen_globs_guard_writes_directory_moves_and_support_negation() {
         "regular source file outside frozen globs is untouched"
     );
 
-    // Directory move bypass check: moving `tests` itself must be blocked by `tests/**`.
+    // Directory move bypass checks:
+    // 1. Moving `tests` itself must be blocked by `tests/**`.
     let tests_dir = work.resolve("tests").expect("resolve tests dir");
     let tests_bak = work
         .resolve_for_write("tests_bak")
@@ -104,11 +105,87 @@ fn frozen_globs_guard_writes_directory_moves_and_support_negation() {
         "moving the parent directory of a frozen tree is caught as Frozen"
     );
 
-    // Invalid frozen glob fails closed by name.
-    let bad = Protected::git_only().with_frozen_globs([""]);
+    // 2. Moving `src` must also be blocked when a wildcard-prefixed glob (`**/*_test.rs`) can match inside it.
+    let src_dir = work.resolve("src").expect("resolve src dir");
+    let src_bak = work.resolve_for_write("src_bak").expect("resolve src_bak");
+    assert_eq!(
+        protected.guard(&Effect::Move {
+            from: src_dir.clone(),
+            to: src_bak.clone(),
+        }),
+        Some(Guard::Frozen),
+        "moving a directory that can contain **/*_test.rs matches is caught as Frozen (R41)"
+    );
+
+    // 3. Moving an unrelated directory (`src`) or a subdirectory inside a carved-out `!tests/scratch/**` subtree is
+    //    allowed when no subsequent frozen glob can match inside it, while moving `tests/scratch` itself out of `tests/`
+    //    remains guarded unless `!tests/scratch` is also carved out.
+    std::fs::create_dir_all(base.join("tests/scratch/sub")).expect("mkdir tests/scratch/sub");
+    let scoped = Protected::new(&work, None, None)
+        .expect("protected")
+        .with_frozen_globs(["tests/**", "!tests/scratch/**"])
+        .expect("valid frozen globs");
+    assert_eq!(
+        scoped.guard(&Effect::Move {
+            from: src_dir,
+            to: src_bak,
+        }),
+        None,
+        "moving an unrelated directory is not blocked by tests/**"
+    );
+    let sub_dir = work
+        .resolve("tests/scratch/sub")
+        .expect("resolve scratch/sub");
+    let sub_bak = work
+        .resolve_for_write("tests/scratch/sub_bak")
+        .expect("resolve scratch/sub_bak");
+    assert_eq!(
+        scoped.guard(&Effect::Move {
+            from: sub_dir,
+            to: sub_bak,
+        }),
+        None,
+        "moving a directory inside a carved-out !tests/scratch/** subtree is allowed"
+    );
+    let scratch_dir = work.resolve("tests/scratch").expect("resolve scratch dir");
+    let scratch_bak = work
+        .resolve_for_write("scratch_bak")
+        .expect("resolve scratch_bak");
+    assert_eq!(
+        scoped.guard(&Effect::Move {
+            from: scratch_dir.clone(),
+            to: scratch_bak.clone(),
+        }),
+        Some(Guard::Frozen),
+        "moving tests/scratch itself out of frozen tests/** stays guarded until !tests/scratch is also excluded"
+    );
+    let scoped_with_dir = Protected::new(&work, None, None)
+        .expect("protected")
+        .with_frozen_globs(["tests/**", "!tests/scratch", "!tests/scratch/**"])
+        .expect("valid frozen globs");
+    assert_eq!(
+        scoped_with_dir.guard(&Effect::Move {
+            from: scratch_dir,
+            to: scratch_bak,
+        }),
+        None,
+        "carving out both !tests/scratch and !tests/scratch/** permits moving tests/scratch itself"
+    );
+
+    // Invalid frozen globs fail closed with matchable FrozenGlobError variants (R3).
     assert!(
-        bad.is_err(),
-        "empty frozen glob pattern is refused with FrozenGlobError"
+        matches!(
+            Protected::git_only().with_frozen_globs([""]),
+            Err(FrozenGlobError::Empty { .. })
+        ),
+        "empty frozen glob pattern is refused with FrozenGlobError::Empty"
+    );
+    assert!(
+        matches!(
+            Protected::git_only().with_frozen_globs(["tests/[abc"]),
+            Err(FrozenGlobError::UnclosedClass { .. })
+        ),
+        "unclosed character class is refused with FrozenGlobError::UnclosedClass"
     );
 
     std::fs::remove_dir_all(&base).expect("clean temp dir");

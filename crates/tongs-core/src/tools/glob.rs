@@ -24,26 +24,71 @@ pub(super) enum Match {
     Whitelist,
 }
 
+/// Whether a glob override may match inside a directory subtree or unconditionally negates every path beneath it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SubtreeMatch {
+    /// This override has no opinion on descendants of the directory.
+    None,
+    /// A positive rule in this override can match at least one path beneath the directory.
+    MayMatch,
+    /// A negated rule in this override unconditionally matches every path beneath the directory.
+    UnmatchesAll,
+}
+
+/// Structured cause of a malformed glob pattern (R3).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum GlobErrorKind {
+    /// Pattern was empty or had no path segments.
+    Empty,
+    /// Trailing backslash without an escaped character.
+    DanglingEscape,
+    /// Unclosed `[...]` character class.
+    UnclosedClass,
+    /// Inverted character class range (for example `[z-a]`).
+    InvertedRange,
+    /// Brace expansion exceeded [`MAX_BRACE_EXPANSIONS`].
+    TooManyBraces,
+    /// Closing `}` without a matching `{`.
+    UnmatchedClosingBrace,
+    /// Unclosed `{` brace group.
+    UnclosedBrace,
+}
+
+impl GlobErrorKind {
+    /// Human-readable cause for display messages.
+    pub(super) const fn detail(self) -> &'static str {
+        match self {
+            Self::Empty => "glob pattern is empty",
+            Self::DanglingEscape => "dangling backslash escape in glob",
+            Self::UnclosedClass => "unclosed character class `[` in glob",
+            Self::InvertedRange => "inverted character range in glob",
+            Self::TooManyBraces => "too many brace alternatives in glob",
+            Self::UnmatchedClosingBrace => "unmatched closing `}` in glob",
+            Self::UnclosedBrace => "unclosed brace `{` in glob",
+        }
+    }
+}
+
 /// Error returned when a glob pattern is malformed.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GlobError {
-    detail: &'static str,
+    kind: GlobErrorKind,
 }
 
 impl GlobError {
-    const fn new(detail: &'static str) -> Self {
-        Self { detail }
+    const fn new(kind: GlobErrorKind) -> Self {
+        Self { kind }
     }
 
-    /// Static description of why the glob was rejected.
-    pub(super) const fn detail_str(&self) -> &'static str {
-        self.detail
+    /// Structured cause of why the glob was rejected.
+    pub(super) const fn kind(self) -> GlobErrorKind {
+        self.kind
     }
 }
 
 impl fmt::Display for GlobError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.detail)
+        f.write_str(self.kind.detail())
     }
 }
 
@@ -114,6 +159,35 @@ impl Rule {
             false
         }
     }
+
+    /// Whether there exists any non-empty relative path strictly beneath `dir_parts` that matches this rule.
+    fn could_match_under(&self, dir_parts: &[&str]) -> bool {
+        if !self.anchored {
+            // An unanchored basename/suffix pattern can match a descendant inside any directory.
+            return !self.segments.is_empty();
+        }
+        let reachable = reachable_after_prefix(&self.segments, dir_parts);
+        reachable.iter().take(self.segments.len()).any(|&ok| ok)
+    }
+
+    /// Whether this rule unconditionally matches every non-empty file path strictly beneath `dir_parts` (for example
+    /// `!tests/scratch/**` over `["tests", "scratch"]`).
+    fn covers_subtree(&self, dir_parts: &[&str]) -> bool {
+        if self.dir_only {
+            return false;
+        }
+        let Some(Segment::DoubleStar) = self.segments.last() else {
+            return false;
+        };
+        if !self.anchored {
+            return self.segments.len() == 1;
+        }
+        let reachable = reachable_after_prefix(&self.segments, dir_parts);
+        reachable
+            .get(self.segments.len().saturating_sub(1))
+            .copied()
+            .unwrap_or(false)
+    }
 }
 
 /// A compiled `.gitignore` file rooted at `root`.
@@ -179,7 +253,7 @@ impl GlobOverride {
     pub(super) fn parse(pattern: &str) -> Result<Self, GlobError> {
         let trimmed = pattern.trim_end_matches('\r');
         if trimmed.trim().is_empty() {
-            return Err(GlobError::new("glob pattern is empty"));
+            return Err(GlobError::new(GlobErrorKind::Empty));
         }
         let (negated, rest) = if let Some(after) = trimmed.strip_prefix('!') {
             (true, after)
@@ -187,7 +261,7 @@ impl GlobOverride {
             (false, trimmed)
         };
         if rest.is_empty() {
-            return Err(GlobError::new("glob pattern is empty"));
+            return Err(GlobError::new(GlobErrorKind::Empty));
         }
         let expanded = expand_braces(rest)?;
         let mut rules = Vec::with_capacity(expanded.len());
@@ -209,6 +283,26 @@ impl GlobOverride {
             }
         }
         Match::None
+    }
+
+    /// Evaluates how this override affects descendants of a directory at `dir_rel` (`""` for the root).
+    pub(super) fn subtree_effect(&self, dir_rel: &str) -> SubtreeMatch {
+        let parts: Vec<&str> = dir_rel
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut effect = SubtreeMatch::None;
+        for rule in &self.rules {
+            if rule.negated {
+                if rule.covers_subtree(&parts) {
+                    effect = SubtreeMatch::UnmatchesAll;
+                }
+            } else if rule.could_match_under(&parts) {
+                effect = SubtreeMatch::MayMatch;
+            }
+        }
+        effect
     }
 }
 
@@ -263,7 +357,7 @@ fn compile_pattern(raw: &str, negated: bool) -> Result<Rule, GlobError> {
     let anchored = body.contains('/');
     let body = body.strip_prefix('/').unwrap_or(body);
     if body.is_empty() {
-        return Err(GlobError::new("glob pattern has no path"));
+        return Err(GlobError::new(GlobErrorKind::Empty));
     }
     let mut segments = Vec::new();
     for part in body.split('/') {
@@ -279,7 +373,7 @@ fn compile_pattern(raw: &str, negated: bool) -> Result<Rule, GlobError> {
         }
     }
     if segments.is_empty() {
-        return Err(GlobError::new("glob pattern has no segments"));
+        return Err(GlobError::new(GlobErrorKind::Empty));
     }
     Ok(Rule {
         negated,
@@ -301,7 +395,7 @@ fn parse_segment_tokens(seg: &str) -> Result<Vec<Token>, GlobError> {
                     tokens.push(Token::Literal(escaped));
                     i += 2;
                 } else {
-                    return Err(GlobError::new("dangling backslash escape in glob"));
+                    return Err(GlobError::new(GlobErrorKind::DanglingEscape));
                 }
             }
             '*' => {
@@ -342,7 +436,7 @@ fn parse_char_class(chars: &[char], start: usize) -> Result<(Token, usize), Glob
         }
         let lo = if ch == '\\' {
             let Some(&esc) = chars.get(i + 1) else {
-                return Err(GlobError::new("unclosed character class in glob"));
+                return Err(GlobError::new(GlobErrorKind::UnclosedClass));
             };
             i += 2;
             esc
@@ -354,26 +448,26 @@ fn parse_char_class(chars: &[char], start: usize) -> Result<(Token, usize), Glob
             i += 1;
             let hi = if chars.get(i) == Some(&'\\') {
                 let Some(&esc) = chars.get(i + 1) else {
-                    return Err(GlobError::new("unclosed character class in glob"));
+                    return Err(GlobError::new(GlobErrorKind::UnclosedClass));
                 };
                 i += 2;
                 esc
             } else {
                 let Some(&c) = chars.get(i) else {
-                    return Err(GlobError::new("unclosed character class in glob"));
+                    return Err(GlobError::new(GlobErrorKind::UnclosedClass));
                 };
                 i += 1;
                 c
             };
             if lo > hi {
-                return Err(GlobError::new("inverted character range in glob"));
+                return Err(GlobError::new(GlobErrorKind::InvertedRange));
             }
             items.push(ClassItem::Range(lo, hi));
         } else {
             items.push(ClassItem::Single(lo));
         }
     }
-    Err(GlobError::new("unclosed character class `[` in glob"))
+    Err(GlobError::new(GlobErrorKind::UnclosedClass))
 }
 
 /// Expands `{a,b}` brace groups into flat pattern strings, rejecting unbalanced braces.
@@ -396,7 +490,7 @@ fn expand_slice(chars: &[char], out: &mut Vec<String>) -> Result<(), GlobError> 
                     }
                     i += 2;
                 } else {
-                    return Err(GlobError::new("dangling backslash escape in glob"));
+                    return Err(GlobError::new(GlobErrorKind::DanglingEscape));
                 }
             }
             '[' => {
@@ -416,14 +510,14 @@ fn expand_slice(chars: &[char], out: &mut Vec<String>) -> Result<(), GlobError> 
                     let mut branch = out.clone();
                     expand_slice(alt, &mut branch)?;
                     if combined.len().saturating_add(branch.len()) > MAX_BRACE_EXPANSIONS {
-                        return Err(GlobError::new("too many brace alternatives in glob"));
+                        return Err(GlobError::new(GlobErrorKind::TooManyBraces));
                     }
                     combined.extend(branch);
                 }
                 *out = combined;
                 i = next_i;
             }
-            '}' => return Err(GlobError::new("unmatched closing `}` in glob")),
+            '}' => return Err(GlobError::new(GlobErrorKind::UnmatchedClosingBrace)),
             other => {
                 for s in out.iter_mut() {
                     s.push(other);
@@ -488,7 +582,57 @@ fn split_brace_group(chars: &[char], start: usize) -> Result<(Vec<&[char]>, usiz
             _ => i += 1,
         }
     }
-    Err(GlobError::new("unclosed brace `{` in glob"))
+    Err(GlobError::new(GlobErrorKind::UnclosedBrace))
+}
+
+/// Computes the set of positions in `pattern` (`0..=pattern.len()`) reachable after consuming every directory segment
+/// in `dir_parts` (linear-space NFA simulation with zero backtracking).
+fn reachable_after_prefix(pattern: &[Segment], dir_parts: &[&str]) -> Vec<bool> {
+    let n = pattern.len();
+    let mut reachable = vec![false; n + 1];
+    if let Some(first) = reachable.first_mut() {
+        *first = true;
+    }
+    advance_double_stars(pattern, &mut reachable);
+    for &part in dir_parts {
+        let mut next = vec![false; n + 1];
+        for (i, seg) in pattern.iter().enumerate() {
+            if !reachable.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            match seg {
+                Segment::DoubleStar => {
+                    if let Some(slot) = next.get_mut(i) {
+                        *slot = true;
+                    }
+                }
+                Segment::Pattern(tokens) => {
+                    if match_segment(tokens, part)
+                        && let Some(slot) = next.get_mut(i + 1)
+                    {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+        advance_double_stars(pattern, &mut next);
+        reachable = next;
+    }
+    reachable
+}
+
+/// Propagates zero-segment transitions across non-trailing `**` segments in `pattern`.
+fn advance_double_stars(pattern: &[Segment], reachable: &mut [bool]) {
+    let last = pattern.len().saturating_sub(1);
+    for (i, seg) in pattern.iter().enumerate() {
+        if i < last
+            && matches!(seg, Segment::DoubleStar)
+            && reachable.get(i).copied().unwrap_or(false)
+            && let Some(next) = reachable.get_mut(i + 1)
+        {
+            *next = true;
+        }
+    }
 }
 
 /// Matches a compiled segment list (including `**`) against path components.

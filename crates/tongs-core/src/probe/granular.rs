@@ -39,6 +39,8 @@ pub const DEFAULT_START_TOKENS: Tokens = Tokens::new(2_200);
 pub const DEFAULT_MAX_PAIRS: u32 = 14;
 
 /// Answer-token ceiling for every granular-cache probe request: only prompt counts matter, not generated text.
+// PIN(2026-12-14): design value [d]; 1 completion token minimizes latency and output cost while still returning full
+// prompt usage counts.
 const PROBE_ANSWER: Tokens = Tokens::new(1);
 
 /// Reserve subtracted when clamping [`GranularOptions::start_tokens`] to a small declared context window.
@@ -50,6 +52,11 @@ const WINDOW_MARGIN: Tokens = Tokens::new(512);
 // PIN(2026-12-14): design value [u], 173 is prime and exceeds 128 so it crosses 16-, 32-, 64- and 128-token blocks
 // without landing on a power-of-two boundary.
 const INITIAL_STEP_JUMP: u64 = 173;
+
+/// Prime token offset added to `2 * max_gap` when stepping beyond an observed non-cached tail so the next prompt lands
+/// strictly past the candidate block boundary rather than on a power-of-two edge.
+// PIN(2026-12-14): design value [d]; 37 is prime and avoids landing on 16-, 32-, 64-, or 128-token multiples.
+const STEP_PROBE_PRIME_OFFSET: u64 = 37;
 
 /// Distinct short English words used to build non-repetitive probe prompts of calibrated length without triggering
 /// repeated-chunk compression in a tokenizer.
@@ -176,8 +183,8 @@ pub enum GranularResult {
     },
     /// A probe request failed at the transport, HTTP, or protocol layer.
     RequestFailed {
-        /// The underlying adapter error.
-        error: OpenAiError,
+        /// The underlying adapter error (boxed so `GranularResult` stays compact; `docs/optimization.md`).
+        error: Box<OpenAiError>,
         /// Total chat requests sent before stopping.
         requests: u32,
     },
@@ -335,7 +342,12 @@ fn next_target(step_state: GranularInference, max_prompt: Tokens, start: Tokens)
             max_gap,
             ..
         } => {
-            let jump = INITIAL_STEP_JUMP.max(max_gap.get().saturating_mul(2).saturating_add(37));
+            let jump = INITIAL_STEP_JUMP.max(
+                max_gap
+                    .get()
+                    .saturating_mul(2)
+                    .saturating_add(STEP_PROBE_PRIME_OFFSET),
+            );
             Some(max_prompt.get().saturating_add(jump))
         }
         GranularInference::NeedStep {
@@ -530,13 +542,30 @@ fn effective_start(start: Tokens, window: Option<Tokens>) -> Tokens {
     }
 }
 
+/// Explicit phase of [`probe_granular`] so a caller-supplied [`GranularOptions::known_zero_at`] seed cannot
+/// short-circuit the probe before the first hosted-length pair is sent (R40).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbePhase {
+    /// No hosted-length exact-repeat pair has been measured yet.
+    InitialPair,
+    /// At least one hosted-length pair has been recorded; consult [`infer_granular`].
+    Refining,
+}
+
 /// Maps a probe request failure into [`GranularResult`] exhaustively (R14).
 fn failure_result(failure: Failure, samples: Vec<GranularSample>, requests: u32) -> GranularResult {
     match failure {
-        Failure::Request(error) => GranularResult::RequestFailed { error, requests },
+        Failure::Request(error) => GranularResult::RequestFailed {
+            error: Box::new(error),
+            requests,
+        },
+        Failure::NoUsage | Failure::UsageIncomplete => {
+            GranularResult::CountsNotReported { requests }
+        }
+        // `probe_granular` constructs `WireRequest` directly (never `Err(NotBuilt)`) and sends plain prompts without
+        // tools, so the remaining `Failure` variants are structurally unreachable here; mapping them to `NoRule` keeps
+        // the match exhaustive with zero panics (R2, R14).
         Failure::NotBuilt(_)
-        | Failure::NoUsage
-        | Failure::UsageIncomplete
         | Failure::NoRate
         | Failure::TooFewTokens { .. }
         | Failure::NoCall
@@ -603,11 +632,11 @@ pub async fn probe_granular(
         });
     }
 
+    let mut phase = ProbePhase::InitialPair;
     for slot in 0..options.max_pairs {
-        let state = if slot == 0 {
-            GranularInference::NeedInitial
-        } else {
-            infer_granular(&samples)
+        let state = match phase {
+            ProbePhase::InitialPair => GranularInference::NeedInitial,
+            ProbePhase::Refining => infer_granular(&samples),
         };
         samples = match terminal_result(state, samples, ask.sent()) {
             Ok(done) => return done,
@@ -665,6 +694,7 @@ pub async fn probe_granular(
             prompt: repeat_counts.prompt,
             cached: repeat_counts.cached,
         });
+        phase = ProbePhase::Refining;
         samples = match terminal_result(infer_granular(&samples), samples, ask.sent()) {
             Ok(done) => return done,
             Err(remaining) => remaining,

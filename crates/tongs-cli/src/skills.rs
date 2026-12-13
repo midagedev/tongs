@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use tongs_core::skills::{SkillCatalog, SkillOrigin, SkillRoot};
+use tongs_core::skills::{SkillCatalog, SkillOrigin, SkillRoot, SkippedSkillKind};
 use tongs_tui::{
     ShadowedSkillRow, SkillCommand, SkillListing, SkillRow, SkippedSkillRow, UnlistedSkillRow,
     slash_words,
@@ -205,10 +205,9 @@ pub(crate) fn skipped_rows(catalog: &SkillCatalog) -> Vec<String> {
         .skipped
         .iter()
         .map(|skipped| {
-            let fix = if skipped.reason == "broken symlink" {
-                "remove or fix the broken symlink"
-            } else {
-                "fix its SKILL.md or remove the folder"
+            let fix = match skipped.kind {
+                SkippedSkillKind::BrokenSymlink => "remove or fix the broken symlink",
+                SkippedSkillKind::Invalid => "fix its SKILL.md or remove the folder",
             };
             format!(
                 "skill_skipped: {}/{}: {} — {fix}",
@@ -302,14 +301,18 @@ mod tests {
     // every other skipped skill keeps the line that sends the person to its file.
     #[test]
     fn skipped_rows_say_what_to_do_about_a_broken_symlink_and_about_any_other_skipped_skill() {
-        let skipped = |reason: &str| tongs_core::skills::SkippedSkill {
+        let skipped = |kind: SkippedSkillKind, reason: &str| tongs_core::skills::SkippedSkill {
             name: "dangling".to_owned(),
             path: PathBuf::from("/home/u/.agents/skills/dangling"),
             source: "~/.agents/skills".to_owned(),
+            kind,
             reason: reason.to_owned(),
         };
         let catalog = SkillCatalog {
-            skipped: vec![skipped("broken symlink"), skipped("missing SKILL.md")],
+            skipped: vec![
+                skipped(SkippedSkillKind::BrokenSymlink, "broken symlink"),
+                skipped(SkippedSkillKind::Invalid, "missing SKILL.md"),
+            ],
             ..SkillCatalog::default()
         };
         assert_eq!(

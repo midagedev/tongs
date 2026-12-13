@@ -26,7 +26,7 @@ use serde_json::Value;
 use crate::engine::{CallId, ToolName};
 use crate::entry::{Entry, EntryBody, ToolEntry, ToolResult, Why};
 use crate::ids::EntryId;
-use crate::units::Tokens;
+use crate::units::{Bytes, Tokens};
 
 /// Default number of most recent tool results preserved verbatim so the model retains its immediate working set.
 // PIN(2026-12-14): design value [u], aligned with observation-masking windows in Lindenbauer et al. (NeurIPS DL4C 2025).
@@ -35,7 +35,7 @@ pub const DEFAULT_KEEP_RECENT: usize = 6;
 /// Default minimum byte length of a [`ToolResult::Output`] before it is eligible for masking: shorter outputs (error
 /// summaries, edit confirmations, small listings) cost fewer tokens than the risk of re-reading them.
 // PIN(2026-12-14): design value [u], ~256 tokens at 4 bytes/token.
-pub const DEFAULT_MIN_OUTPUT_BYTES: usize = 1_024;
+pub const DEFAULT_MIN_OUTPUT_BYTES: Bytes = Bytes::new(1_024);
 
 /// Default conservative bytes-per-token divisor for estimating reclaimed tokens without a server tokenizer.
 // PIN(2026-12-14): design value [u], matches `tongs-fake` (design §15.1, 4 bytes per token).
@@ -56,6 +56,7 @@ pub const DEFAULT_LOW_PERCENT: u64 = 40;
 pub const MIN_DEFAULT_WINDOW: Tokens = Tokens::new(4_096);
 
 /// Maximum characters included from a call argument locator (`path`, `pattern`, or `command`) inside a placeholder.
+// PIN(2026-12-14): design value [d]; fits one 80-column terminal line so placeholders stay concise.
 const MAX_LOCATOR_CHARS: usize = 80;
 
 /// Configuration for hysteresis observation masking.
@@ -72,7 +73,7 @@ pub struct MaskPolicy {
     /// Number of most recent `tool` entries on the active path that are always kept verbatim.
     keep_recent: usize,
     /// Minimum byte length of a `ToolResult::Output` body to be eligible for masking.
-    min_output_bytes: usize,
+    min_output_bytes: Bytes,
     /// Conservative bytes-per-token divisor used to convert saved bytes into estimated saved tokens.
     bytes_per_token: u64,
 }
@@ -84,7 +85,7 @@ impl MaskPolicy {
         high_watermark: Tokens,
         low_watermark: Tokens,
         keep_recent: usize,
-        min_output_bytes: usize,
+        min_output_bytes: Bytes,
         bytes_per_token: u64,
     ) -> Option<Self> {
         if low_watermark.get() >= high_watermark.get() || bytes_per_token == 0 {
@@ -139,7 +140,7 @@ impl MaskPolicy {
 
     /// The minimum byte size for a tool output to be masked.
     #[must_use]
-    pub const fn min_output_bytes(self) -> usize {
+    pub const fn min_output_bytes(self) -> Bytes {
         self.min_output_bytes
     }
 
@@ -170,11 +171,11 @@ pub struct MaskedEntry {
     /// Name of the tool that produced the output, when its parent `assistant` call is on the active path.
     pub tool: Option<ToolName>,
     /// Original UTF-8 byte length of the tool output text.
-    pub original_bytes: usize,
+    pub original_bytes: Bytes,
     /// Compact locator string replacing the bulky body.
     pub placeholder: String,
     /// Net bytes saved (`original_bytes - placeholder.len()`, always `> 0`).
-    pub bytes_saved: usize,
+    pub bytes_saved: Bytes,
 }
 
 /// One prefix-stable batch of stale tool outputs to mask together.
@@ -183,7 +184,7 @@ pub struct MaskPlan {
     /// Entries selected in oldest-first path order (always non-empty).
     pub masked: Vec<MaskedEntry>,
     /// Sum of `bytes_saved` across [`MaskPlan::masked`].
-    pub total_bytes_saved: usize,
+    pub total_bytes_saved: Bytes,
     /// Conservative estimate of tokens reclaimed (`total_bytes_saved / bytes_per_token`).
     pub estimated_tokens_saved: Tokens,
     /// Whether this batch reached `low_watermark` or exhausted all eligible tool outputs.
@@ -243,7 +244,7 @@ pub fn plan(
         .get()
         .saturating_sub(policy.low_watermark.get());
     let mut masked = Vec::new();
-    let mut total_bytes_saved = 0_usize;
+    let mut total_bytes_saved = Bytes::new(0);
 
     for entry in tool_entries.iter().take(eligible_count) {
         if already_masked.contains(&entry.id) {
@@ -255,7 +256,8 @@ pub fn plan(
         let ToolResult::Output { text, exit, .. } = result else {
             continue;
         };
-        if text.len() < policy.min_output_bytes {
+        let original_bytes = Bytes::of_len(text.len());
+        if original_bytes < policy.min_output_bytes {
             continue;
         }
 
@@ -263,16 +265,22 @@ pub fn plan(
         let tool_name = meta.map(|m| m.tool.as_str());
         let locator = meta.and_then(|m| m.locator.as_deref());
         let placeholder = render_placeholder(tool_name, locator, *exit, text);
-        let Some(bytes_saved) = text.len().checked_sub(placeholder.len()).filter(|&n| n > 0) else {
+        let placeholder_bytes = Bytes::of_len(placeholder.len());
+        let Some(bytes_saved) = original_bytes
+            .checked_sub(placeholder_bytes)
+            .filter(|n| n.get() > 0)
+        else {
             continue;
         };
 
-        total_bytes_saved = total_bytes_saved.saturating_add(bytes_saved);
+        total_bytes_saved = total_bytes_saved
+            .checked_add(bytes_saved)
+            .unwrap_or(Bytes::new(u64::MAX));
         masked.push(MaskedEntry {
             entry_id: entry.id,
             call: call.clone(),
             tool: meta.map(|m| m.tool.clone()),
-            original_bytes: text.len(),
+            original_bytes,
             placeholder,
             bytes_saved,
         });
@@ -391,6 +399,8 @@ fn collect_calls(active: &[Arc<Entry>]) -> BTreeMap<&str, CallMeta<'_>> {
 
 /// Extracts a concise single-line locator (`path`, `pattern`, or `command`) from a call's JSON arguments.
 fn extract_locator(tool: &str, arguments: &str) -> Option<String> {
+    // R4: model-emitted historical tool arguments may be malformed JSON; omit the optional locator hint rather than
+    // blocking masking of the bulky output.
     let parsed: Value = serde_json::from_str(arguments).ok()?;
     let preferred_keys: &[&str] = match tool {
         "shell" => &["command", "cmd"],
@@ -421,9 +431,8 @@ fn compact_locator(raw: &str) -> String {
 }
 
 /// Converts saved bytes into estimated tokens conservatively (integer floor).
-fn bytes_to_tokens(bytes: usize, bytes_per_token: u64) -> u64 {
-    let wide = u64::try_from(bytes).unwrap_or(u64::MAX);
-    wide / bytes_per_token
+const fn bytes_to_tokens(bytes: Bytes, bytes_per_token: u64) -> u64 {
+    bytes.get() / bytes_per_token
 }
 
 #[cfg(test)]
@@ -563,15 +572,15 @@ mod tests {
     #[test]
     fn policy_enforces_hysteresis_band_and_window_defaults() {
         assert!(
-            MaskPolicy::new(Tokens::new(1000), Tokens::new(1000), 4, 512, 4).is_none(),
+            MaskPolicy::new(Tokens::new(1000), Tokens::new(1000), 4, Bytes::new(512), 4).is_none(),
             "equal high and low watermarks have no hysteresis band and are rejected"
         );
         assert!(
-            MaskPolicy::new(Tokens::new(1000), Tokens::new(1200), 4, 512, 4).is_none(),
+            MaskPolicy::new(Tokens::new(1000), Tokens::new(1200), 4, Bytes::new(512), 4).is_none(),
             "low above high watermark is rejected"
         );
         assert!(
-            MaskPolicy::new(Tokens::new(1000), Tokens::new(500), 4, 512, 0).is_none(),
+            MaskPolicy::new(Tokens::new(1000), Tokens::new(500), 4, Bytes::new(512), 0).is_none(),
             "zero bytes_per_token is rejected"
         );
         assert!(
@@ -607,8 +616,14 @@ mod tests {
         }
 
         // High = 5000, Low = 3200 (need to reclaim >= 1800 tokens), keep_recent = 2 (rounds 3, 4 kept).
-        let policy = MaskPolicy::new(Tokens::new(5_000), Tokens::new(3_200), 2, 1_024, 4)
-            .expect("valid policy");
+        let policy = MaskPolicy::new(
+            Tokens::new(5_000),
+            Tokens::new(3_200),
+            2,
+            DEFAULT_MIN_OUTPUT_BYTES,
+            4,
+        )
+        .expect("valid policy");
         let empty = BTreeSet::new();
 
         // Below high watermark -> untouched, preserving KV prefix cache.
@@ -706,8 +721,14 @@ mod tests {
             tool_output(14, 13, "c_recent", bulky(60), None),
         ];
 
-        let policy = MaskPolicy::new(Tokens::new(1_000), Tokens::new(200), 1, 1_024, 4)
-            .expect("valid policy");
+        let policy = MaskPolicy::new(
+            Tokens::new(1_000),
+            Tokens::new(200),
+            1,
+            DEFAULT_MIN_OUTPUT_BYTES,
+            4,
+        )
+        .expect("valid policy");
         let empty = BTreeSet::new();
 
         let MaskDecision::Batch(batch) = plan(&path, Tokens::new(1_200), &empty, policy) else {

@@ -32,7 +32,7 @@ use crate::sort;
 use crate::units::Millis;
 
 /// Maximum byte length of a target, yardstick, or snapshot identifier.
-// PIN(2026-12-14): design value; 128 bytes fits SHA-256 hex digests (64 B) and descriptive slugs while bounding ledger
+// PIN(2026-12-14): design value [d]; 128 bytes fits SHA-256 hex digests (64 B) and descriptive slugs while bounding ledger
 // lines against unbounded memory growth.
 const ID_MAX_BYTES: usize = 128;
 
@@ -57,12 +57,12 @@ pub const DEFAULT_ALPHA: f64 = 0.05;
 pub const DEFAULT_MIN_SEPARATION: f64 = 0.01;
 
 /// Default deterministic Monte Carlo permutation sample count when `n > 7`.
-// PIN(2026-12-14): design value; 2,000 samples gives p-value resolution 0.0005 (100x finer than alpha = 0.05) in
+// PIN(2026-12-14): design value [d]; 2,000 samples gives p-value resolution 0.0005 (100x finer than alpha = 0.05) in
 // sub-millisecond time.
 pub const DEFAULT_MC_PERMUTATIONS: usize = 2_000;
 
 /// Default deterministic `SplitMix64` seed for Monte Carlo permutations.
-// PIN(2026-12-14): design value; fixed odd constant for deterministic replay across runs (R42).
+// PIN(2026-12-14): design value [d]; fixed odd constant for deterministic replay across runs (R42).
 pub const DEFAULT_SEED: u64 = 0x517c_c1b7_2722_0a95;
 
 /// Why a fidelity value, policy, or ledger transition was refused (R3).
@@ -477,12 +477,21 @@ impl SignificanceGate {
 }
 
 /// Smallest attainable one-sided exact permutation p-value `1 / n!` for `n` states.
+///
+/// Divides down from `1.0` and exits once `p` underflows to `0.0` (by `n = 171`), avoiding factorial overflow while
+/// remaining exact for any positive `alpha`.
 fn min_exact_p(n: usize) -> f64 {
-    let mut fact = 1.0_f64;
-    for k in 2..=n.min(12) {
-        fact *= f64::from(u32::try_from(k).unwrap_or(12));
+    let mut p = 1.0_f64;
+    for k in 2..=n {
+        let Ok(k_u32) = u32::try_from(k) else {
+            return 0.0;
+        };
+        p /= f64::from(k_u32);
+        if p == 0.0 {
+            break;
+        }
     }
-    1.0 / fact
+    p
 }
 
 /// Thresholds controlling the fidelity test (`arXiv:2610.17184`, Appendix A.1 & Appendix D).
@@ -585,6 +594,43 @@ pub struct YardstickReport {
     pub status: YardstickStatus,
 }
 
+/// Statistical confidence summary for one candidate's positive true evaluations (R40).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum CandidateConfidence {
+    /// Only one positive true evaluation exists, so sample standard deviation and LCB are undefined.
+    SingleSample,
+    /// Two or more positive true evaluations yield a sample standard deviation and one-sided 95 % Student-t LCB.
+    StudentT95 {
+        /// Sample standard deviation across positive true evaluations.
+        std_dev: f64,
+        /// One-sided 95 % Student-t lower confidence bound.
+        lower_confidence_bound: f64,
+    },
+}
+
+impl CandidateConfidence {
+    /// Returns the one-sided 95 % Student-t lower confidence bound when at least two samples exist.
+    #[must_use]
+    pub const fn lower_confidence_bound(self) -> Option<f64> {
+        match self {
+            Self::SingleSample => None,
+            Self::StudentT95 {
+                lower_confidence_bound,
+                ..
+            } => Some(lower_confidence_bound),
+        }
+    }
+
+    /// Returns the sample standard deviation when at least two samples exist.
+    #[must_use]
+    pub const fn std_dev(self) -> Option<f64> {
+        match self {
+            Self::SingleSample => None,
+            Self::StudentT95 { std_dev, .. } => Some(std_dev),
+        }
+    }
+}
+
 /// Candidate summary ranked by Student-t 95 % lower confidence bound (`arXiv:2610.17184`, §3 Scoring).
 #[derive(Clone, Debug, PartialEq)]
 pub struct CandidateBound {
@@ -596,10 +642,8 @@ pub struct CandidateBound {
     pub median: PositiveScore,
     /// Sample arithmetic mean across positive true evaluations.
     pub mean: f64,
-    /// Sample standard deviation (`None` when `samples < 2`).
-    pub std_dev: Option<f64>,
-    /// One-sided 95 % Student-t lower confidence bound (`None` when `samples < 2`).
-    pub lower_confidence_bound: Option<f64>,
+    /// Sample dispersion and lower confidence bound (single-sample vs multi-sample Student-t).
+    pub confidence: CandidateConfidence,
 }
 
 /// Stored metadata for one declared target.
@@ -773,11 +817,11 @@ impl FidelityTracker {
     /// Self-measured relative evaluation noise across all repeated true evaluations (`arXiv:2610.17184`, Appendix A.1).
     #[must_use]
     pub fn noise_estimate(&self, policy: &FidelityPolicy) -> NoiseEstimate {
-        let groups: Vec<Vec<PositiveScore>> = self
+        let groups: Vec<&[PositiveScore]> = self
             .true_evals
             .values()
             .filter(|snap| snap.scores.len() >= 2)
-            .map(|snap| snap.scores.clone())
+            .map(|snap| snap.scores.as_slice())
             .collect();
         stats::pooled_log_noise(&groups, policy.min_separation)
     }
@@ -785,16 +829,11 @@ impl FidelityTracker {
     /// Median true-evaluation cost in milliseconds across all recorded true evaluations with positive duration.
     #[must_use]
     pub fn median_true_cost_ms(&self) -> Option<f64> {
-        let costs: Vec<PositiveScore> = self
-            .true_evals
-            .values()
-            .flat_map(|snap| snap.costs_ms.iter())
-            .filter_map(|ms| {
-                let raw = u32::try_from(ms.get()).map_or(f64::from(u32::MAX), f64::from);
-                PositiveScore::new(raw).ok()
-            })
-            .collect();
-        stats::median_positive(&costs).map(PositiveScore::get)
+        median_millis(
+            self.true_evals
+                .values()
+                .flat_map(|snap| snap.costs_ms.iter()),
+        )
     }
 
     /// Evaluates one yardstick against pooled true evaluations under `policy`.
@@ -893,7 +932,10 @@ impl FidelityTracker {
 
 /// Deterministic total ordering for [`CandidateBound`]: highest LCB first, then single-sample medians descending.
 fn compare_candidates(a: &CandidateBound, b: &CandidateBound) -> Ordering {
-    match (a.lower_confidence_bound, b.lower_confidence_bound) {
+    match (
+        a.confidence.lower_confidence_bound(),
+        b.confidence.lower_confidence_bound(),
+    ) {
         (Some(la), Some(lb)) => lb
             .total_cmp(&la)
             .then_with(|| b.median.cmp(&a.median))
@@ -908,9 +950,12 @@ fn compare_candidates(a: &CandidateBound, b: &CandidateBound) -> Ordering {
 }
 
 /// Median duration in milliseconds for positive entries.
-fn median_millis(costs: &[Millis]) -> Option<f64> {
+///
+/// Individual evaluation durations exceeding `u32::MAX` ms (~49.7 days) saturate to `u32::MAX` so `f64::from` avoids
+/// lossy `u64 as f64` casts while remaining strictly positive (R7).
+fn median_millis<'a>(costs: impl IntoIterator<Item = &'a Millis>) -> Option<f64> {
     let scores: Vec<PositiveScore> = costs
-        .iter()
+        .into_iter()
         .filter_map(|ms| {
             let raw = u32::try_from(ms.get()).map_or(f64::from(u32::MAX), f64::from);
             PositiveScore::new(raw).ok()
@@ -963,8 +1008,9 @@ fn classify_yardstick(
     let alpha = policy.significance.alpha();
     if summary.resolved_states < policy.min_resolved_states {
         // Appendix A.1: a significantly negative tau forces switching kind once enough states exist to test
-        // significance, even before reaching the full validation bar; otherwise stay Untested.
-        if summary.resolved_states >= 4 && tau < 0.0 {
+        // significance at `alpha` (i.e. `1 / n! <= alpha`), even before reaching the full validation bar; otherwise
+        // stay Untested.
+        if min_exact_p(summary.resolved_states) <= alpha && tau < 0.0 {
             let (_, p_neg) = stats::permutation_p_values(
                 true_scores,
                 yardstick_scores,

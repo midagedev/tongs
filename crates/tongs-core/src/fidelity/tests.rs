@@ -391,9 +391,26 @@ fn student_t_lcb_prefers_consistent_candidate_over_noisy_peak_and_excludes_failu
         snap("single_shot"),
         "single-sample candidate has no LCB and ranks after multi-sample candidates"
     );
+    assert_eq!(
+        ranked[2].confidence,
+        CandidateConfidence::SingleSample,
+        "single-sample candidate must report CandidateConfidence::SingleSample"
+    );
     assert!(
-        ranked[2].lower_confidence_bound.is_none(),
-        "single-sample candidate must report None for lower_confidence_bound"
+        ranked[0].confidence.lower_confidence_bound().is_some()
+            && ranked[0].confidence.std_dev().is_some(),
+        "multi-sample candidate must carry both std_dev and lower_confidence_bound together"
+    );
+}
+
+#[test]
+fn even_length_median_does_not_overflow_for_large_positive_scores() {
+    let huge = PositiveScore::new(f64::MAX / 1.5).expect("finite positive score");
+    let med = super::stats::median_positive(&[huge, huge]);
+    assert_eq!(
+        med,
+        Some(huge),
+        "median of two large positive scores must not overflow to +inf"
     );
 }
 
