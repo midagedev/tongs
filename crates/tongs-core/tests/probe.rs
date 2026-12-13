@@ -850,24 +850,24 @@ async fn probe_granular_measures_hosted_openai_glm_and_deepseek_rules_end_to_end
         "measured granular fact is tagged as Probed with its exact request count"
     );
 
-    // 2. GLM-5.4-shaped hosted cache -> granular:1024:64
+    // 2. GLM-5.4-shaped hosted cache -> granular:4096:64 (measured live on api.z.ai 2026-12-14)
     let glm = FakeServer::builder(Profile::Hosted)
         .reuse(FakeReuse::Granular {
-            min: tongs_fake::Tokens::new(1024),
+            min: tongs_fake::Tokens::new(4096),
             step: tongs_fake::Tokens::new(64),
         })
-        .replies((0..32).map(|_| Reply::text("ok")))
+        .replies((0..36).map(|_| Reply::text("ok")))
         .start()
         .await?;
     let result = granular_probe(&glm, GranularOptions::default()).await?;
     glm.shutdown().await?;
     let GranularResult::Measured(seen) = result else {
-        return Err(format!("expected Measured for granular:1024:64, got {result:#?}").into());
+        return Err(format!("expected Measured for granular:4096:64, got {result:#?}").into());
     };
     assert_eq!(
         seen.model.to_string(),
-        "granular:1024:64",
-        "GLM-5.4-shaped 64-token step rule is measured exactly"
+        "granular:4096:64",
+        "GLM-5.4-shaped 4096-min 64-token step rule is measured exactly"
     );
 
     // 3. DeepSeek-shaped cache -> granular:64:64 (small min == step)

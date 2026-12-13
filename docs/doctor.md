@@ -97,8 +97,8 @@ $ tongs doctor --endpoint https://api.openai.com/v1 --hosted-cache --save
 ```
 
 With the flag, where the reuse row failed that way or its counts fit no rule (`no_rule_fits`), the doctor sends further
-pairs of one longer prompt, from about 2,200 tokens and calibrated to the server's own count, each pair the same request
-twice: the repeat's cached count shows the rule's step and then its minimum. At most 14 pairs are sent (28 requests), under
+pairs of one longer prompt, from about 4,600 tokens and calibrated to the server's own count, each pair the same request
+twice: the repeat's cached count shows the rule's step and then its minimum. At most 16 pairs are sent (32 requests), under
 the same one-minute bound as the rest, and their count is added to the `requests` the object reports. The `reuse` row then
 says what came of it, and nothing falls back to the plain questions' row unsaid:
 

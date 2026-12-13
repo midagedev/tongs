@@ -732,7 +732,7 @@ pub(crate) const DOCTOR_FLAGS: [Flag; 9] = [
         name: "--hosted-cache",
         short: None,
         value: None,
-        about: "where the reuse row failed because the repeat reused nothing of its short prompt (no_reuse) or its counts fit no rule (no_rule_fits), send further pairs of one longer prompt, each repeated exactly (at most 28 requests, under the same one-minute bound), to measure a hosted prompt cache's rule granular:MIN:STEP (nothing under MIN tokens, then whole steps of STEP; OpenAI documents 1,024 and 128); the row says what came of it, and --save keeps a rule measured; without the flag the four questions are all that is asked",
+        about: "where the reuse row failed because the repeat reused nothing of its short prompt (no_reuse) or its counts fit no rule (no_rule_fits), send further pairs of one longer prompt, each repeated exactly (at most 32 requests, under the same one-minute bound), to measure a hosted prompt cache's rule granular:MIN:STEP (nothing under MIN tokens, then whole steps of STEP; OpenAI documents 1,024 and 128, larger hosted caches start at 4,096); the row says what came of it, and --save keeps a rule measured; without the flag the four questions are all that is asked",
     },
 ];
 

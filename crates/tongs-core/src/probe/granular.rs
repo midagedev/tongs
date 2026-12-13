@@ -29,14 +29,15 @@ use crate::wire::{
 use super::{Ask, Asked, Failure, RATE_FLOOR, Seats, counts_of};
 
 /// Default starting prompt length, in estimated tokens, for the first exact-repeat pair.
-// PIN(2026-12-14): design value [u], above common 1,024- and 2,048-token hosted cache minimums while staying compact
-// enough that a cold warm-up costs only ~2k input tokens and 1 completion token.
-pub const DEFAULT_START_TOKENS: Tokens = Tokens::new(2_200);
+// PIN(2026-12-14): measured [m: live glm-5.4 2026-12-14 cached 0 at 3,265 tokens and 5,120 at 5,148 tokens]; exceeds
+// 1,024- (OpenAI), 2,048- (Gemini/Sonnet), and 4,096-token (Anthropic Opus/Haiku, Z.AI GLM-5.4) hosted cache minimums
+// while keeping cold warm-up cost compact (~4.6k input tokens, 1 completion token).
+pub const DEFAULT_START_TOKENS: Tokens = Tokens::new(4_600);
 
 /// Default maximum number of exact-repeat pairs (`2 * DEFAULT_MAX_PAIRS` chat requests) before stopping as bounded.
-// PIN(2026-12-14): design value [u], enough for 3 step-pinning pairs plus up to 11 binary-search pairs (covering down
-// to `step = 16` across a 2,200-token span) while guaranteeing termination well within [`super::BOUND`].
-pub const DEFAULT_MAX_PAIRS: u32 = 14;
+// PIN(2026-12-14): design value [d]; enough for 3 step-pinning pairs plus up to 13 binary-search pairs (covering down
+// to `step = 16` across a 4,600-token span) while guaranteeing termination well within [`super::BOUND`].
+pub const DEFAULT_MAX_PAIRS: u32 = 16;
 
 /// Answer-token ceiling for every granular-cache probe request: only prompt counts matter, not generated text.
 // PIN(2026-12-14): design value [d]; 1 completion token minimizes latency and output cost while still returning full
