@@ -727,7 +727,7 @@ async fn the_tree_shows_the_cut_answer_as_a_node_that_opens_no_turn_and_a_branch
     let (cut, next) = (&entries[5], &entries[6]);
     assert_eq!((cut.kind(), next.kind()), (Kind::Cut, Kind::User));
 
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let node = view.node(cut.id).expect("the cut is a node of the tree");
     assert_eq!(node.kind, Kind::Cut);
     assert_eq!(node.label, arrived, "labelled by the text it carries");

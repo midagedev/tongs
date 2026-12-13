@@ -375,8 +375,7 @@ async fn a_reopened_session_reads_on_from_the_journals_position_and_repeats_noth
     );
     let tree = Journal::view(rig.store.as_ref(), id).await.unwrap();
     let attached = tree
-        .entries()
-        .iter()
+        .resident_entries()
         .filter(|entry| {
             matches!(
                 &entry.body,

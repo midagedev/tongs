@@ -26,13 +26,15 @@
 use std::collections::VecDeque;
 use std::sync::Arc;
 
+use crate::compaction::{Cut, SummaryTry};
 use crate::digest::PrefixDigest;
 use crate::engine::CallId;
-use crate::entry::{Class, Entry, EntryBody, Kind, Why};
+use crate::entry::{Class, Entry, EntryBody, Folder, HeaderEntry, Kind, Why};
 use crate::ids::EntryId;
 use crate::image::{
     BlobHash, ImageRef, ImageSource, ImageUnavailable, SentImage, ToolImage, Unavailability,
 };
+use crate::tree::ActiveWindow;
 use crate::wire::{
     ChatRequest, RequestFields, UserPart, WireHeader, WireMessage, WireProfile, WireVersion,
 };
@@ -277,12 +279,27 @@ pub fn projected_from(path: &[Arc<Entry>]) -> Vec<Arc<Entry>> {
         .collect()
 }
 
+/// Window boundaries kept when [`Projection::path`] was trimmed to the last compaction's live span so entries
+/// before the cut are not pinned in memory.
+#[derive(Clone, Debug)]
+struct CompactedWindow {
+    /// Index in `Projection::path` where the last compaction's `tail_start` stands (`path[..tail]` is the turn's
+    /// opening for a round compaction, empty for a turn compaction).
+    tail: usize,
+    /// The last `Header` entry on the full path before `tail_start`, retained only so a later compaction whose cut
+    /// falls inside this compaction's kept span can carry the header fields in force at that cut.
+    header_before_tail: Arc<Entry>,
+}
+
 /// The projection of one path: its header, its closed messages with their prefix chain, and the trailing user run
 /// that is still open.
 #[derive(Clone, Debug)]
 pub struct Projection {
-    /// The path, root first; shared with the tree.
+    /// The active path's live window: from root before any compaction, or `[opening..., tail_start.., C, after_C..]`
+    /// after compaction so pre-compaction entries are not retained in memory.
     path: Vec<Arc<Entry>>,
+    /// Present when `path` has been trimmed to a compaction's live window.
+    compacted: Option<CompactedWindow>,
     /// H's wire profile.
     profile: WireProfile,
     /// H's tools and settings, as sent.
@@ -303,7 +320,7 @@ pub struct Projection {
     unsendable: Option<Lost>,
     /// The images the request carries: how many, and the entry at which the first joined it.
     images: PathImages,
-    /// Where in `path` the entries the model is told of begin: after the root, or at a compaction's kept tail.
+    /// Where in `path` the entries the model is told of begin: after the root, or 0 once trimmed to a compaction.
     told_from: usize,
 }
 
@@ -401,20 +418,49 @@ impl Projection {
         Self::build(path, images, Unreadable::Note)
     }
 
-    /// [`Projection::new`] with the images and what to do with one that cannot be had.
-    fn build(
-        path: Vec<Arc<Entry>>,
+    /// Projects an already-windowed path leniently, as [`Projection::open`] does.
+    pub(crate) fn open_window(
+        window: ActiveWindow,
+        images: &ImageSource,
+    ) -> Result<Self, ProjectionError> {
+        Self::build_window(window, images, Unreadable::Note)
+    }
+
+    /// Projects an already-windowed path strictly, as [`Projection::with_images`] does.
+    pub(crate) fn with_images_window(
+        window: ActiveWindow,
+        images: &ImageSource,
+    ) -> Result<Self, ProjectionError> {
+        Self::build_window(window, images, Unreadable::Refuse)
+    }
+
+    /// Projects `window` with `images` under `unreadable`.
+    fn build_window(
+        window: ActiveWindow,
         images: &ImageSource,
         unreadable: Unreadable,
     ) -> Result<Self, ProjectionError> {
-        check_path(&path)?;
-        let headers: Vec<usize> = (0..path.len())
-            .filter(|&at| {
-                path.get(at)
-                    .is_some_and(|entry| entry.kind() == Kind::Header)
-            })
-            .collect();
-        let last_header = headers.last().and_then(|&at| path.get(at));
+        match window {
+            ActiveWindow::Full(path) => Self::build(path, images, unreadable),
+            ActiveWindow::Compacted {
+                entries,
+                tail,
+                header_before_tail,
+            } => Self::build_compacted(entries, tail, header_before_tail, images, unreadable),
+        }
+    }
+
+    /// Initializes an empty projection from `entries`'s last `Header` entry.
+    #[inline(never)]
+    fn init_from(
+        entries: &[Arc<Entry>],
+        compacted: Option<CompactedWindow>,
+        told_from: usize,
+    ) -> Result<Self, ProjectionError> {
+        let last_header = entries
+            .iter()
+            .rev()
+            .find(|entry| entry.kind() == Kind::Header);
         let Some(EntryBody::Header(h)) = last_header.map(|entry| &entry.body) else {
             return Err(ProjectionError::NoHeader);
         };
@@ -426,56 +472,110 @@ impl Projection {
         let header = WireHeader::new(h.tools.as_ref(), h.settings.as_ref());
         let root = PrefixDigest::root(h.wire.version, header.as_bytes());
         let mut projection = Self {
+            path: Vec::new(),
+            compacted,
             profile: h.wire,
             header,
             root,
-            messages: Vec::with_capacity(path.len()),
-            chain: Vec::with_capacity(path.len()),
+            messages: Vec::with_capacity(entries.len()),
+            chain: Vec::with_capacity(entries.len()),
             open: Vec::new(),
             calls: OpenCalls::default(),
             unsendable: None,
             images: PathImages::default(),
-            path: Vec::new(),
-            told_from: 1,
+            told_from,
         };
         if !h.system.is_empty() {
             projection.close(WireMessage::system(&h.system));
         }
+        Ok(projection)
+    }
 
-        let compaction = last_compaction(&path);
-        // With a compaction C: its summary opens the run, then the kept tail before C, then what follows C. A compaction
-        // a run made of its own tool loop keeps a round: the turn's opening goes first, then the summary.
-        let (kept, rest): (&[Arc<Entry>], &[Arc<Entry>]) = if let Some((c, tail_start)) = compaction
-        {
+    /// [`Projection::new`] with the images and what to do with one that cannot be had.
+    #[inline(never)]
+    fn build(
+        path: Vec<Arc<Entry>>,
+        images: &ImageSource,
+        unreadable: Unreadable,
+    ) -> Result<Self, ProjectionError> {
+        check_path(&path)?;
+        if let Some((c, tail_start)) = last_compaction(&path) {
             let before = path.get(..c).unwrap_or_default();
             let Some(tail) = before.iter().position(|entry| entry.id == tail_start) else {
                 let header = path.get(c).map_or(tail_start, |entry| entry.id);
                 return Err(ProjectionError::TailStartOffPath { header, tail_start });
             };
-            let opening = crate::compaction::opening(before, tail);
-            for entry in opening
-                .clone()
+            let opening = crate::compaction::opening(before, tail)
                 .and_then(|range| before.get(range))
+                .unwrap_or_default();
+            let header_before_tail = before
+                .get(..tail)
                 .unwrap_or_default()
-            {
-                projection.absorb(entry, images, unreadable)?;
-            }
-            if let Some(summary) = path.get(c) {
-                projection.calls.observe(summary)?;
-                projection.open.push(Piece::Entry(Arc::clone(summary)));
-            }
-            projection.told_from = opening.map_or(tail, |range| range.start);
-            (
-                before.get(tail..).unwrap_or_default(),
-                path.get(c + 1..).unwrap_or_default(),
-            )
-        } else {
-            (&[], path.get(1..).unwrap_or_default())
-        };
-        for entry in kept.iter().chain(rest) {
+                .iter()
+                .rev()
+                .find(|entry| entry.kind() == Kind::Header)
+                .or_else(|| path.first())
+                .cloned()
+                .ok_or(ProjectionError::NoHeader)?;
+            let tail_entries = path.get(tail..).unwrap_or_default();
+            let mut trimmed = Vec::with_capacity(opening.len() + tail_entries.len());
+            trimmed.extend(opening.iter().cloned());
+            trimmed.extend(tail_entries.iter().cloned());
+            return Self::build_compacted(
+                trimmed,
+                opening.len(),
+                header_before_tail,
+                images,
+                unreadable,
+            );
+        }
+
+        let mut projection = Self::init_from(&path, None, 1)?;
+        for entry in path.get(1..).unwrap_or_default() {
             projection.absorb(entry, images, unreadable)?;
         }
         projection.path = path;
+        Ok(projection)
+    }
+
+    /// Projects a compacted live window `[opening..., tail_start.., C, after_C..]`.
+    #[inline(never)]
+    fn build_compacted(
+        entries: Vec<Arc<Entry>>,
+        tail: usize,
+        header_before_tail: Arc<Entry>,
+        images: &ImageSource,
+        unreadable: Unreadable,
+    ) -> Result<Self, ProjectionError> {
+        check_compacted_window(&entries, tail, &header_before_tail)?;
+        let Some((c, tail_start)) = last_compaction(&entries) else {
+            return Err(ProjectionError::NoHeader);
+        };
+        if c < tail || entries.get(tail).is_none_or(|entry| entry.id != tail_start) {
+            let header = entries.get(c).map_or(tail_start, |entry| entry.id);
+            return Err(ProjectionError::TailStartOffPath { header, tail_start });
+        }
+        let mut projection = Self::init_from(
+            &entries,
+            Some(CompactedWindow {
+                tail,
+                header_before_tail,
+            }),
+            0,
+        )?;
+        for entry in entries.get(..tail).unwrap_or_default() {
+            projection.absorb(entry, images, unreadable)?;
+        }
+        if let Some(summary) = entries.get(c) {
+            projection.calls.observe(summary)?;
+            projection.open.push(Piece::Entry(Arc::clone(summary)));
+        }
+        let kept = entries.get(tail..c).unwrap_or_default();
+        let rest = entries.get(c + 1..).unwrap_or_default();
+        for entry in kept.iter().chain(rest) {
+            projection.absorb(entry, images, unreadable)?;
+        }
+        projection.path = entries;
         Ok(projection)
     }
 
@@ -548,6 +648,58 @@ impl Projection {
             });
         }
         if entry.kind() == Kind::Header {
+            if let Some(cw) = &self.compacted {
+                if let EntryBody::Header(header) = &entry.body
+                    && let Why::Compaction(compaction) = &header.why
+                {
+                    let Some(new_tail) = self
+                        .path
+                        .iter()
+                        .position(|earlier| earlier.id == compaction.tail_start)
+                    else {
+                        return Err(ProjectionError::TailStartOffPath {
+                            header: entry.id,
+                            tail_start: compaction.tail_start,
+                        });
+                    };
+                    let opening = crate::compaction::opening(&self.path, new_tail)
+                        .and_then(|range| self.path.get(range))
+                        .unwrap_or_default();
+                    let header_before_tail = self
+                        .path
+                        .get(..new_tail)
+                        .unwrap_or_default()
+                        .iter()
+                        .rev()
+                        .find(|earlier| earlier.kind() == Kind::Header)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::clone(&cw.header_before_tail));
+                    let tail_entries = self.path.get(new_tail..).unwrap_or_default();
+                    let mut trimmed = Vec::with_capacity(opening.len() + tail_entries.len() + 1);
+                    trimmed.extend(opening.iter().cloned());
+                    trimmed.extend(tail_entries.iter().cloned());
+                    trimmed.push(entry);
+                    *self = Self::build_compacted(
+                        trimmed,
+                        opening.len(),
+                        header_before_tail,
+                        images,
+                        unreadable,
+                    )?;
+                    return Ok(());
+                }
+                let mut entries = Vec::with_capacity(self.path.len() + 1);
+                entries.extend(self.path.iter().cloned());
+                entries.push(entry);
+                *self = Self::build_compacted(
+                    entries,
+                    cw.tail,
+                    Arc::clone(&cw.header_before_tail),
+                    images,
+                    unreadable,
+                )?;
+                return Ok(());
+            }
             let mut path = Vec::with_capacity(self.path.len() + 1);
             path.extend(self.path.iter().cloned());
             path.push(entry);
@@ -809,6 +961,121 @@ impl Projection {
         self.images
     }
 
+    /// The summary request for compaction `cut` on this projection (handling both full and compacted-window paths so
+    /// the request is byte-identical to [`Cut::request_asking`] on the un-shed full path).
+    #[inline(never)]
+    pub(crate) fn summary_request(
+        &self,
+        cut: &Cut,
+        images: &ImageSource,
+        fields: RequestFields,
+        attempt: SummaryTry,
+    ) -> Result<ChatRequest, ProjectionError> {
+        let Some(cw) = &self.compacted else {
+            return cut.request_asking(&self.path, images, fields, attempt);
+        };
+        let off_path = || ProjectionError::TailStartOffPath {
+            header: self.path.last().map_or(cut.tail_start, |entry| entry.id),
+            tail_start: cut.tail_start,
+        };
+        let at = self
+            .path
+            .iter()
+            .position(|entry| entry.id == cut.tail_start)
+            .ok_or_else(off_path)?;
+        let before = self.path.get(..at).ok_or_else(off_path)?;
+        let after = self.path.get(at..).ok_or_else(off_path)?;
+        let mut entries = before.to_vec();
+        let carried = after.iter().rev().find_map(|entry| {
+            let EntryBody::Header(header) = &entry.body else {
+                return None;
+            };
+            matches!(header.why, Why::Compaction(_)).then_some((entry, header))
+        });
+        if let Some((carried, compaction)) = carried {
+            let in_force = before
+                .iter()
+                .rev()
+                .find_map(|entry| match &entry.body {
+                    EntryBody::Header(header) => Some(header),
+                    EntryBody::User(_)
+                    | EntryBody::Assistant(_)
+                    | EntryBody::Tool(_)
+                    | EntryBody::Command(_)
+                    | EntryBody::Note(_)
+                    | EntryBody::Cut(_)
+                    | EntryBody::Partial(_)
+                    | EntryBody::Refused(_)
+                    | EntryBody::Empty(_)
+                    | EntryBody::Head(_)
+                    | EntryBody::Started(_)
+                    | EntryBody::Fact(_)
+                    | EntryBody::Engine(_)
+                    | EntryBody::Inbox(_)
+                    | EntryBody::Todo(_)
+                    | EntryBody::Policy(_) => None,
+                })
+                .or_else(|| match &cw.header_before_tail.body {
+                    EntryBody::Header(header) => Some(header),
+                    EntryBody::User(_)
+                    | EntryBody::Assistant(_)
+                    | EntryBody::Tool(_)
+                    | EntryBody::Command(_)
+                    | EntryBody::Note(_)
+                    | EntryBody::Cut(_)
+                    | EntryBody::Partial(_)
+                    | EntryBody::Refused(_)
+                    | EntryBody::Empty(_)
+                    | EntryBody::Head(_)
+                    | EntryBody::Started(_)
+                    | EntryBody::Fact(_)
+                    | EntryBody::Engine(_)
+                    | EntryBody::Inbox(_)
+                    | EntryBody::Todo(_)
+                    | EntryBody::Policy(_) => None,
+                });
+            if let (Some(in_force), Some(tip)) = (in_force, before.last()) {
+                entries.push(Arc::new(Entry {
+                    id: carried.id,
+                    parent: Some(tip.id),
+                    at: carried.at,
+                    body: EntryBody::Header(HeaderEntry {
+                        system: in_force.system.clone(),
+                        tools: in_force.tools.clone(),
+                        settings: in_force.settings.clone(),
+                        wire: in_force.wire,
+                        why: compaction.why.clone(),
+                        folder: Folder::Unrecorded,
+                    }),
+                }));
+            }
+        }
+        let window = ActiveWindow::Compacted {
+            entries,
+            tail: cw.tail,
+            header_before_tail: Arc::clone(&cw.header_before_tail),
+        };
+        let request = Self::with_images_window(window, images)?
+            .request_ending_with(fields, &attempt.instruction())?;
+        Ok(attempt.shaped(request))
+    }
+
+    /// Every prefix digest of the request this projection sends now (`d₀` through its final message), or empty when
+    /// the path cannot be sent (holds an unavailable image).
+    pub(crate) fn prefix_chain(&self) -> Vec<PrefixDigest> {
+        if self.unsendable.is_some() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(self.len() + 1);
+        out.push(self.root);
+        out.extend_from_slice(&self.chain);
+        if !self.open.is_empty() {
+            let previous = self.chain.last().copied().unwrap_or(self.root);
+            out.push(previous.extend(WireMessage::user(&self.open_parts()).as_bytes()));
+        }
+        out
+    }
+
     /// The digest of the first `len` messages of the request this projection sends now (`len` 0 is `d₀`), or `None`
     /// past its end, or when the path holds an image that cannot be sent (no request is built from it): a request of
     /// `len` messages with this digest is a whole-message prefix of this one (design §3.2).
@@ -879,6 +1146,43 @@ impl Projection {
             .assistant()
             .map(|assistant| (assistant, self.calls.waiting().iter().cloned().collect()))
     }
+}
+
+/// Checks that a compacted live window holds valid path entries linked contiguously within `opening` and within `tail`.
+fn check_compacted_window(
+    entries: &[Arc<Entry>],
+    tail: usize,
+    header_before_tail: &Entry,
+) -> Result<(), ProjectionError> {
+    if header_before_tail.kind() != Kind::Header {
+        return Err(ProjectionError::NoHeader);
+    }
+    if tail >= entries.len() {
+        return Err(ProjectionError::NoHeader);
+    }
+    for entry in entries {
+        if entry.kind().class() != Class::Path {
+            return Err(ProjectionError::NotAPathEntry {
+                id: entry.id,
+                kind: entry.kind(),
+            });
+        }
+    }
+    for span in [
+        entries.get(..tail).unwrap_or_default(),
+        entries.get(tail..).unwrap_or_default(),
+    ] {
+        for (before, entry) in span.iter().zip(span.iter().skip(1)) {
+            if entry.parent != Some(before.id) {
+                return Err(ProjectionError::NotAnExtension {
+                    id: entry.id,
+                    parent: entry.parent,
+                    tip: before.id,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Checks that `path` starts at a header and each entry is a path entry hanging off the one before.

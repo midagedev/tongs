@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use super::plan::Effect;
-use crate::entry::{EntryBody, PolicyEvent};
 use crate::tree::Tree;
 
 /// How much a call may do without asking. The words are the ones a person types (`/mode edits`) and the journal keeps.
@@ -212,38 +211,11 @@ impl Recorded {
 }
 
 /// What a journal's tree records of the mode its session was left in: its last `policy` entry of a mode switch,
-/// whatever branch it hangs off (the mode belongs to the session, not to a branch). A scan of the tree: a session keeps
-/// its answer in its state and reads the tree again only when it rebuilds from it.
+/// whatever branch it hangs off (the mode belongs to the session, not to a branch). O(1), maintained on the tree as
+/// entries are pushed, so it stays exact even after earlier entries are shed.
 #[must_use]
 pub fn recorded_mode(tree: &Tree) -> Recorded {
-    tree.entries()
-        .iter()
-        .rev()
-        .find_map(|entry| match &entry.body {
-            EntryBody::Policy(policy) => match &policy.event {
-                PolicyEvent::Mode { mode } => Some(Recorded::Was(*mode)),
-                PolicyEvent::Start { .. }
-                | PolicyEvent::Always { .. }
-                | PolicyEvent::GrantDir { .. } => None,
-            },
-            EntryBody::Header(_)
-            | EntryBody::User(_)
-            | EntryBody::Assistant(_)
-            | EntryBody::Tool(_)
-            | EntryBody::Partial(_)
-            | EntryBody::Refused(_)
-            | EntryBody::Empty(_)
-            | EntryBody::Head(_)
-            | EntryBody::Started(_)
-            | EntryBody::Fact(_)
-            | EntryBody::Command(_)
-            | EntryBody::Note(_)
-            | EntryBody::Cut(_)
-            | EntryBody::Engine(_)
-            | EntryBody::Inbox(_)
-            | EntryBody::Todo(_) => None,
-        })
-        .unwrap_or_default()
+    tree.recorded_mode()
 }
 
 #[cfg(test)]

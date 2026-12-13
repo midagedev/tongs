@@ -51,6 +51,15 @@ use crate::units::Bytes;
 // first line past it is not a header tongs wrote, and a read of one stops here instead of holding what it finds.
 pub const FIRST_LINE_MAX: Bytes = Bytes::new(16 * 1024 * 1024);
 
+/// One byte range inside a session's journal: `offset` bytes from the start, `len` bytes long.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ByteRange {
+    /// Byte offset from the start of the journal.
+    pub offset: Bytes,
+    /// Byte length of the range (including the line's trailing newline).
+    pub len: Bytes,
+}
+
 /// How far an append must get before it returns.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Durability {
@@ -195,6 +204,22 @@ pub enum StoreError {
         /// The bound: [`FIRST_LINE_MAX`].
         bound: Bytes,
     },
+    /// A ranged read asked for bytes past the end of session `session`'s journal.
+    #[error(
+        "range_out_of_bounds: session {session}'s journal is {available}, shorter than the {end} needed at offset {offset} — the journal was cut or replaced; restore it from a copy"
+    )]
+    RangeOutOfBounds {
+        /// The session.
+        session: SessionId,
+        /// The byte offset asked for.
+        offset: Bytes,
+        /// The byte length asked for.
+        len: Bytes,
+        /// `offset + len` (saturated on overflow).
+        end: Bytes,
+        /// The journal's actual length on the store.
+        available: Bytes,
+    },
     /// The operating system refused a file operation.
     #[error("io: cannot {op} {}: {source} — check the path's permissions and the disk's free space", path.display())]
     Io {
@@ -304,6 +329,28 @@ pub trait Store: Send + Sync {
         })
     }
 
+    /// Reads `ranges` from session `id`'s journal, returning each range's bytes in the same order. A store that can
+    /// seek opens the journal once and reads only those spans; this default reads the whole journal and slices it, so
+    /// a host's own store need not provide it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`]; [`StoreError::RangeOutOfBounds`] when any range reaches past the journal's end;
+    /// [`StoreError::Io`].
+    fn read_ranges<'a>(
+        &'a self,
+        id: &'a SessionId,
+        ranges: &'a [ByteRange],
+    ) -> BoxFuture<'a, Result<Vec<Vec<u8>>, StoreError>> {
+        Box::pin(async move {
+            if ranges.is_empty() {
+                return Ok(Vec::new());
+            }
+            let bytes = self.read(id).await?;
+            slice_ranges(*id, &bytes, ranges)
+        })
+    }
+
     /// Adds `lines` at the end of session `id`'s journal, returning once they are as durable as `durability` says.
     ///
     /// # Errors
@@ -365,6 +412,38 @@ fn first_line_within_bound(id: SessionId, line: Vec<u8>) -> Result<Vec<u8>, Stor
         });
     }
     Ok(line)
+}
+
+/// Slices `ranges` out of `bytes`, returning [`StoreError::RangeOutOfBounds`] for any span past the end.
+pub(crate) fn slice_ranges(
+    id: SessionId,
+    bytes: &[u8],
+    ranges: &[ByteRange],
+) -> Result<Vec<Vec<u8>>, StoreError> {
+    let available = Bytes::of_len(bytes.len());
+    let mut out = Vec::with_capacity(ranges.len());
+    for &range in ranges {
+        let end_u64 = range.offset.get().saturating_add(range.len.get());
+        let end = Bytes::new(end_u64);
+        let slice = range
+            .offset
+            .get()
+            .checked_add(range.len.get())
+            .and_then(|end| {
+                let start = usize::try_from(range.offset.get()).ok()?;
+                let end = usize::try_from(end).ok()?;
+                bytes.get(start..end)
+            })
+            .ok_or(StoreError::RangeOutOfBounds {
+                session: id,
+                offset: range.offset,
+                len: range.len,
+                end,
+                available,
+            })?;
+        out.push(slice.to_vec());
+    }
+    Ok(out)
 }
 
 /// How a refusal names the process the lock file says holds the lock: ` (process 4242)`, or nothing.

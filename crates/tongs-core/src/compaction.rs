@@ -355,7 +355,7 @@ impl SummaryTry {
     /// `request` as this ask sends it: the first ask and the ask after a cut summary as they are, the other second asks
     /// with `tool_choice` `none` where the request lists tools ([`ChatRequest::without_calls`]). The messages before the
     /// instruction and every other field are the first request's bytes, so the server's cache of it holds.
-    fn shaped(self, request: ChatRequest) -> ChatRequest {
+    pub(crate) fn shaped(self, request: ChatRequest) -> ChatRequest {
         match self {
             Self::First | Self::Again(Again::Cut) => request,
             Self::Again(Again::Called | Again::Marked | Again::Short) => request.without_calls(),

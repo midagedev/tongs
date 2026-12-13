@@ -33,7 +33,7 @@ use crate::ids::EntryId;
 use crate::image::Unavailability;
 use crate::outcome::{self, Chain, Prior, Reused, Series};
 use crate::projection::{Projection, ProjectionError};
-use crate::tree::Tree;
+use crate::tree::{ActiveWindow, Tree};
 use crate::units::{Millis, Tokens};
 
 /// What an engine holds, as a session's journal knows it (design §4.3 step 1): the requests the session sent it,
@@ -253,21 +253,25 @@ struct HeldIndex {
 }
 
 impl HeldIndex {
-    /// Builds an index over `served` using `held_proj` (L's projected path) when valid; `None` falls back to
+    /// Builds an index over `served` from a digest lookup covering `0..=last.messages`; `None` falls back to
     /// [`projected`] (for an unreadable or damaged L).
-    fn build(served: &Served, held_proj: &Projection, echo: Echo) -> Option<Self> {
+    fn build(
+        served: &Served,
+        digest_at: impl Fn(usize) -> Option<PrefixDigest>,
+        echo: Echo,
+    ) -> Option<Self> {
         let last: &Last = served.last();
         let last_prior = last.prior();
-        if Chain::digest_at(held_proj, last_prior.messages) != Some(last_prior.digest) {
+        let last_len = usize::try_from(last_prior.messages).ok()?;
+        if digest_at(last_len) != Some(last_prior.digest) {
             return None;
         }
-        let last_len = usize::try_from(last_prior.messages).ok()?;
         let total = last_len
             .checked_add(1)?
             .checked_add(usize::from(last.answer().is_some()))?;
         let mut buckets = Vec::with_capacity(total);
         for k in 0..=last_len {
-            let digest = held_proj.digest_at(k)?;
+            let digest = digest_at(k)?;
             buckets.push(HeldBucket::new(digest));
         }
         if let Some(answer_digest) = last.answer() {
@@ -424,13 +428,15 @@ fn build_mode(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> PricingMode 
             prompts.insert((prior.messages, prior.digest), prompt);
         }
     }
-    let held_proj = tree
-        .path_to(served.last().parent())
-        .and_then(|path| Projection::open(path, tree.images()).ok());
-    let held = match held_proj
-        .as_ref()
-        .and_then(|proj| HeldIndex::build(served, proj, echo))
-    {
+    let chain = served.last().chain();
+    let held_index = if chain.is_empty() {
+        tree.path_to(served.last().parent())
+            .and_then(|path| Projection::open(path, tree.images()).ok())
+            .and_then(|proj| HeldIndex::build(served, |k| proj.digest_at(k), echo))
+    } else {
+        HeldIndex::build(served, |k| chain.get(k).copied(), echo)
+    };
+    let held = match held_index {
         Some(index) => HeldState::Indexed(index),
         None => HeldState::Unreadable {
             last: served.last().prior(),
@@ -444,6 +450,22 @@ fn build_mode(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> PricingMode 
     }))
 }
 
+/// The price of a target whose live projection window has already been materialized (reloaded on demand without
+/// hydrating the whole tree).
+pub(crate) fn price_window(
+    tree: &Tree,
+    window: ActiveWindow,
+    tally: Tally,
+    cached: &Cached,
+    facts: &EngineFacts,
+) -> Option<Price> {
+    let projection = Projection::open_window(window, tree.images()).ok()?;
+    if projection.waiting().is_some() {
+        return None;
+    }
+    Some(projected(tree, &projection, tally, cached, facts))
+}
+
 /// The price of every branch point of `tree`, in journal order: each as [`price`] gives it, so a target that has a price
 /// there has the same one here, and one that has none (a path that cannot be projected, which [`price`] answers `None`)
 /// has none here. One walk down the tree pushes each path entry into a projection once and copies the projection only
@@ -453,10 +475,10 @@ fn build_mode(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> PricingMode 
 /// path that names one is priced [`Price::ImageUnavailable`], not dropped along with everything below it.
 #[must_use]
 pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId, Price)> {
-    let entries = tree.entries();
+    let entries: Vec<&Arc<Entry>> = tree.resident_entries().collect();
     let mut children: HashMap<EntryId, Vec<&Arc<Entry>>> = HashMap::new();
     let mut order: HashMap<EntryId, usize> = HashMap::with_capacity(entries.len());
-    for (at, entry) in entries.iter().enumerate() {
+    for (at, &entry) in entries.iter().enumerate() {
         order.insert(entry.id, at);
         if let (Class::Path, Some(parent)) = (entry.kind().class(), entry.parent) {
             children.entry(parent).or_default().push(entry);
@@ -465,7 +487,7 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
     let mode = build_mode(tree, cached, facts);
     let mut priced: Vec<Option<Price>> = vec![None; entries.len()];
     let mut walk: Vec<(EntryId, Projection, Tally, Track)> = Vec::new();
-    if let Some(root) = entries.first()
+    if let Some(&root) = entries.first()
         && let Ok(projection) = Projection::open(vec![Arc::clone(root)], tree.images())
     {
         walk.push((

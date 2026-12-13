@@ -725,7 +725,7 @@ fn a_tree_read_that_was_only_owed_to_the_run_does_not_stop_the_record_a_quitting
     // not "out", so it is no reason to leave the switch unwritten.
     let (mut rig, _seat, _token) = run_with_a_switch_owed();
     match &mut rig.chat.out {
-        Out::Live(lanes) => lanes.reads = Reads::Owed(Request::plain(false)),
+        Out::Live(lanes) => lanes.reads = Reads::Owed(Request::plain(false, false)),
         Out::Open(_) | Out::Ended(_) => panic!("the chat is live"),
     }
     rig.signal(Exit::Terminated);

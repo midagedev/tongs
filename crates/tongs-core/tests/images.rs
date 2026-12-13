@@ -538,7 +538,8 @@ async fn left_with_image(
         )
         .await?;
     let before = session
-        .tree()?
+        .tree()
+        .await?
         .nodes()
         .iter()
         .find(|node| node.kind == tongs_core::entry::Kind::User)

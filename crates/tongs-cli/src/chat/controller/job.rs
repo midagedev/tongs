@@ -766,15 +766,30 @@ pub(super) struct Request {
     pub(super) draws: Option<Draw>,
     /// Whether it shows the resume card.
     pub(super) card: bool,
+    /// Whether the read must hydrate shed entries and compute full-tree prices (opening `/tree`, moves, resume card).
+    pub(super) full: bool,
 }
 
 impl Request {
     /// A read that draws nothing but, with `card`, the resume card.
-    pub(super) const fn plain(card: bool) -> Self {
-        Self { draws: None, card }
+    pub(super) const fn plain(card: bool, full: bool) -> Self {
+        Self {
+            draws: None,
+            card,
+            full: full || card,
+        }
     }
 
-    /// This request and `later` as one: the later move wins, a card asked by either stays.
+    /// A full hydrated read (for opening `/tree` when inactive entries are shed).
+    pub(super) const fn full() -> Self {
+        Self {
+            draws: None,
+            card: false,
+            full: true,
+        }
+    }
+
+    /// This request and `later` as one: the later move wins, a card or full hydration asked by either stays.
     #[must_use]
     pub(super) fn merge(self, later: Self) -> Self {
         let draws = match (self.draws, later.draws) {
@@ -787,6 +802,7 @@ impl Request {
         Self {
             draws,
             card: self.card || later.card,
+            full: self.full || later.full,
         }
     }
 

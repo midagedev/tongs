@@ -32,9 +32,8 @@ use crate::engine::{
     ToolName,
 };
 use crate::entry::{
-    AssistantEntry, Class, CutEntry, EmptyEntry, Ended, Entry, EntryBody, FactSource, NOTE_LEAD,
-    NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry, PolicyEvent, Reask, RefusedEntry, Sent,
-    UserEntry,
+    AssistantEntry, CutEntry, EmptyEntry, Ended, Entry, EntryBody, FactSource, NOTE_LEAD,
+    NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry, Reask, RefusedEntry, Sent, UserEntry,
 };
 use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
 use crate::facts::EngineFacts;
@@ -44,7 +43,7 @@ use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
 use crate::speed::{Arrival, Observed, Speed, Timing};
 use crate::store::Durability;
-use crate::todo::{self, Nudged, Standing};
+use crate::todo::{self, Nudged};
 use crate::units::{Millis, Tokens};
 use crate::wire::{ChatRequest, RequestFields, ToolChoice};
 
@@ -840,9 +839,12 @@ impl<'s, 'c> Run<'s, 'c> {
         if !self.state.tools.has(todo::TOOL) {
             return Ok(last);
         }
-        let standing = Standing::on_path(self.state.journal.tree(), self.state.projection.path());
-        match standing.due() {
-            Some(due) => self.append_note(due.note(standing.list())).await,
+        let note = {
+            let standing = self.state.todo.standing();
+            standing.due().map(|due| due.note(standing.list()))
+        };
+        match note {
+            Some(note) => self.append_note(note).await,
             None => Ok(last),
         }
     }
@@ -879,10 +881,7 @@ impl<'s, 'c> Run<'s, 'c> {
             .state
             .journal
             .tree()
-            .entries()
-            .iter()
-            .rev()
-            .find(|entry| entry.kind().class() != Class::Side)
+            .last_non_side()
             .filter(|entry| entry.parent == Some(tip))
             .and_then(|entry| {
                 if let EntryBody::Partial(partial) = &entry.body
@@ -960,7 +959,39 @@ impl<'s, 'c> Run<'s, 'c> {
         self.state
             .projection
             .push_with(Arc::clone(&entry), self.state.journal.tree().images())?;
+        let tail_depth = match &entry.body {
+            EntryBody::Header(header) => match &header.why {
+                crate::entry::Why::Compaction(compaction) => self
+                    .state
+                    .journal
+                    .tree()
+                    .path_depth(entry.id, compaction.tail_start),
+                crate::entry::Why::Start
+                | crate::entry::Why::Tools
+                | crate::entry::Why::System
+                | crate::entry::Why::Settings
+                | crate::entry::Why::Wire => None,
+            },
+            EntryBody::User(_)
+            | EntryBody::Assistant(_)
+            | EntryBody::Tool(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Note(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Policy(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
+            | EntryBody::Todo(_) => None,
+        };
         self.state.requests.advance(&entry);
+        self.state.todo.observe_path(&entry, tail_depth);
+        self.state.checks.observe(&entry);
         Ok(entry)
     }
 
@@ -982,21 +1013,7 @@ impl<'s, 'c> Run<'s, 'c> {
         if self.state.tools.toolbox().is_none() {
             return Ok(());
         }
-        let recorded = self
-            .state
-            .journal
-            .tree()
-            .entries()
-            .iter()
-            .rev()
-            .find_map(|entry| {
-                if let EntryBody::Policy(policy) = &entry.body
-                    && let PolicyEvent::Start { .. } = &policy.event
-                {
-                    return Some(&policy.event);
-                }
-                None
-            });
+        let recorded = self.state.journal.tree().policy_start();
         if recorded == Some(&seat.start) {
             return Ok(());
         }
@@ -1293,7 +1310,7 @@ impl<'s, 'c> Run<'s, 'c> {
         };
         self.state
             .requests
-            .record(&seen.engine, seen.prior, seen.parent, held);
+            .record(&seen.engine, seen.prior, seen.parent, held, seen.chain);
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,
@@ -1322,6 +1339,7 @@ impl<'s, 'c> Run<'s, 'c> {
             },
             parent: self.tip(),
             engine: sent.engine.clone(),
+            chain: self.state.projection.prefix_chain(),
         }
     }
 
@@ -1356,7 +1374,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let entry = self.state.journal.append(entry, Durability::Synced).await?;
         self.state
             .requests
-            .record(&seen.engine, seen.prior, seen.parent, None);
+            .record(&seen.engine, seen.prior, seen.parent, None, seen.chain);
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,
@@ -1382,6 +1400,8 @@ struct Seen {
     parent: EntryId,
     /// The engine that answered it.
     engine: EngineId,
+    /// Prefix digests of the request's list, captured before the answer is appended.
+    chain: Vec<crate::digest::PrefixDigest>,
 }
 
 impl Run<'_, '_> {
@@ -1407,7 +1427,7 @@ impl Run<'_, '_> {
             .await?;
         self.state
             .requests
-            .record(&seen.engine, seen.prior, seen.parent, None);
+            .record(&seen.engine, seen.prior, seen.parent, None, seen.chain);
         self.ctx.events.send(Event::TurnEnded {
             turn,
             entry: entry.id,

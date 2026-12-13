@@ -112,10 +112,15 @@ impl Ledger {
     /// line before any attachment places nothing and is left out.
     #[must_use]
     pub fn of(tree: &Tree) -> Self {
-        tree.entries()
-            .iter()
-            .filter_map(|entry| placing(entry))
-            .fold(Self::Unattached, Self::after)
+        tree.inbox_ledger().clone()
+    }
+
+    /// Updates this ledger with `entry`, if it is one of the records that place a position.
+    pub(crate) fn apply_entry(&mut self, entry: &Entry) {
+        if let Some(placed) = placing(entry) {
+            let current = std::mem::replace(self, Self::Unattached);
+            *self = current.after(placed);
+        }
     }
 
     /// The ledger after one record that places a position.
@@ -191,12 +196,14 @@ pub fn standing(tree: &Tree) -> Standing {
     Ledger::of(tree).standing()
 }
 
+/// The offset `entry` places, if it is one of the records that place a position.
+pub(crate) fn offset_of(entry: &Entry) -> Option<Offset> {
+    placing(entry).map(|placing| placing.offset())
+}
+
 /// The position the journal's last record places, without going back to the last attachment: what a turn boundary reads,
 /// so it costs the distance to the last line read and no more. `None` when no record places one.
 #[must_use]
 pub fn position(tree: &Tree) -> Option<Offset> {
-    tree.entries()
-        .iter()
-        .rev()
-        .find_map(|entry| placing(entry).map(|placing| placing.offset()))
+    tree.last_inbox_offset()
 }

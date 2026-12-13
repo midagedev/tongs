@@ -458,8 +458,7 @@ async fn a_stopped_answer_the_next_message_carried_replays_once_where_it_was_dra
         .unwrap();
     let tree = Journal::view(&*store, session.id()).await.unwrap();
     let kinds: Vec<&str> = tree
-        .entries()
-        .iter()
+        .resident_entries()
         .map(|entry| entry.kind().as_str())
         .collect();
     assert_eq!(
@@ -1004,8 +1003,7 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
 /// The answer text of each request entry `firsts` names, with the move's word, in journal order.
 fn named_firsts(tree: &tongs_core::tree::Tree) -> Vec<(String, MoveKind)> {
     let firsts = firsts(tree);
-    tree.entries()
-        .iter()
+    tree.resident_entries()
         .filter_map(|entry| {
             let text = if let EntryBody::Assistant(assistant) = &entry.body {
                 assistant.answer.text.clone()
@@ -1055,7 +1053,7 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
     let ask = |text: &'static str| session.prompt(UserInput::typed(text), CancellationToken::new());
     let name = |name: &str| HeadName::new(name).unwrap();
     ask("one").await.unwrap();
-    let first = session.tree().unwrap().tree().active_entry();
+    let first = session.tree().await.unwrap().tree().active_entry();
     ask("two").await.unwrap();
     // An edit: a new head before the second turn's message, and a message on it.
     session.branch(first, name("b1")).await.unwrap();
@@ -1064,8 +1062,14 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
     session.switch(&HeadName::main()).await.unwrap();
     ask("three").await.unwrap();
     // A retry of that turn: a new head where its request ended, and the request again.
-    let third = session.tree().unwrap().tree().active_entry();
-    let at = session.tree().unwrap().tree().retry_point(third).unwrap();
+    let third = session.tree().await.unwrap().tree().active_entry();
+    let at = session
+        .tree()
+        .await
+        .unwrap()
+        .tree()
+        .retry_point(third)
+        .unwrap();
     session.branch(at, name("b2")).await.unwrap();
     session.resume_run(CancellationToken::new()).await.unwrap();
     // A switch whose first request is cancelled before its counts, then a turn that is no move's first.
@@ -1093,7 +1097,7 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
 
     // Main's path holds the switch's first request: its row, from its own counts, with no bound.
     let reread = |text: &str| {
-        tree.entries().iter().find_map(|entry| {
+        tree.resident_entries().find_map(|entry| {
             if let EntryBody::Assistant(assistant) = &entry.body
                 && assistant.answer.text == text
             {
@@ -1168,8 +1172,7 @@ async fn a_compaction_replays_as_the_rule_where_it_happened_with_the_counts_its_
     let dir = Dir::new("compacted");
     let tree = compacted(&dir).await;
     let usage = tree
-        .entries()
-        .iter()
+        .resident_entries()
         .find_map(|entry| {
             if let EntryBody::Header(header) = &entry.body
                 && let Why::Compaction(compaction) = &header.why
@@ -1261,8 +1264,7 @@ async fn a_compaction_that_kept_an_unfinished_turn_replays_as_it_was_live_with_t
     let dir = Dir::new("compacted-unfinished");
     let tree = compacted_unfinished(&dir).await;
     let usage = tree
-        .entries()
-        .iter()
+        .resident_entries()
         .find_map(|entry| {
             if let EntryBody::Header(header) = &entry.body
                 && let Why::Compaction(compaction) = &header.why
@@ -1516,4 +1518,165 @@ async fn a_reopened_read_row_matches_the_live_row_for_ranged_open_and_cut_reads(
         reopened_rows, live_rows,
         "reopened read rows equal live read rows"
     );
+}
+
+/// Plays `replay` into a fresh `Controller`, returns the transcript screen text, then presses `Ctrl-X` and returns
+/// the `/inspect` overlay text.
+fn draw_replay_and_inspect(id: SessionId, replay: super::Replay) -> (String, String) {
+    use tongs_tui::Key;
+
+    let mut chat = Controller::new(Config {
+        cols: 80,
+        rows: 24,
+        theme: Theme::Dark,
+        depth: Depth::Ansi16,
+        motion: Motion::Reduced,
+        keys: Keys::Disambiguated,
+    });
+    chat.open(Opening {
+        session: id,
+        header: Header {
+            model: "m".to_owned(),
+            engine: "e".to_owned(),
+            folder: "~/w".to_owned(),
+        },
+        began: Began::New,
+        home: None,
+        replay,
+        info: Vec::new(),
+        notes: Vec::new(),
+    });
+    let mut now = Mono(FRAME_MS + 1);
+    chat.wake(
+        Wake::Timer,
+        Now {
+            mono: now,
+            unix: 1_000_000,
+        },
+    );
+    let mut screen = Screen::new(80, 24);
+    if let Some(bytes) = chat.frame(now) {
+        screen.feed(&bytes);
+    }
+    let transcript = screen.text();
+
+    now = Mono(now.0 + FRAME_MS + 1);
+    chat.wake(
+        Wake::Input {
+            message: Msg::Key(Key::ctrl('x')),
+            at: now,
+        },
+        Now {
+            mono: now,
+            unix: 1_000_001,
+        },
+    );
+    now = Mono(now.0 + FRAME_MS + 1);
+    chat.wake(
+        Wake::Timer,
+        Now {
+            mono: now,
+            unix: 1_000_002,
+        },
+    );
+    if let Some(bytes) = chat.frame(now) {
+        screen.feed(&bytes);
+    }
+    (transcript, screen.text())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reopening_a_compacted_shed_session_replays_pre_compaction_transcript_and_inspect() {
+    use crate::chat::runtime;
+    use crate::mcp::{Off, Servers};
+    use crate::sessions::Admitted;
+    use tongs_fake::Answer;
+
+    let dir = Dir::new("reopen-shed-inspect");
+    let work_dir = dir.0.join("work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::tool_call(ToolCallReply::new(
+                "c1",
+                "write",
+                r#"{"path":"note.txt","content":"hello before compaction\n"}"#,
+            )),
+            Reply::Answer(
+                Answer::text("Wrote note before compaction.")
+                    .with_reasoning("Verifying note.txt content before writing."),
+            ),
+            Reply::text("Second turn answer."),
+            Reply::text("Summary of turn one: wrote note.txt and confirmed its contents cleanly."),
+            Reply::text("Third turn after compaction."),
+        ])
+        .start()
+        .await
+        .unwrap();
+
+    let (harness1, _store1, _) = harness(&dir.0, &fake, None).await;
+    let work = WorkFolder::new([work_dir.clone()]).unwrap();
+    let session = harness1
+        .new_session(SessionSpec::new().tools(["write"]).work(work.clone()))
+        .await
+        .unwrap();
+    let id = session.id();
+
+    for prompt in ["write note", "second turn"] {
+        session
+            .prompt(UserInput::typed(prompt), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+
+    session
+        .compact(None, CancellationToken::new())
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("third turn"), CancellationToken::new())
+        .await
+        .unwrap();
+
+    drop(session);
+    drop(harness1);
+
+    let (harness2, _store2, _) = harness(&dir.0, &fake, None).await;
+    let (reopened, replay, _held) = runtime::open(
+        &harness2,
+        &Servers::off(Off::NoMcp),
+        Admitted::anyway(id, &work),
+        false,
+    )
+    .await
+    .unwrap();
+
+    let snap = reopened.snapshot().unwrap();
+    assert!(
+        !snap.is_hydrated() && snap.live_tree().shed_len() > 0,
+        "reopened compacted session keeps its live tree shed after building replay"
+    );
+
+    let replay_json = serde_json::to_string(&replay.messages).unwrap();
+    assert!(
+        replay_json.contains("Wrote note before compaction.")
+            && replay_json.contains("Verifying note.txt content before writing.")
+            && replay_json.contains("note.txt")
+            && replay_json.contains("Third turn after compaction."),
+        "replay reloads both pre-compaction shed entries (text, reasoning, tool) and post-compaction entries"
+    );
+
+    let (transcript, inspect_text) = draw_replay_and_inspect(id, replay);
+    assert!(
+        transcript.contains("Third turn after compaction."),
+        "reopened transcript renders post-compaction answer:\n{transcript}"
+    );
+    assert!(
+        inspect_text.contains("write")
+            || inspect_text.contains("note.txt")
+            || inspect_text.contains("Verifying note.txt"),
+        "opening /inspect after reopen shows pre-compaction shed tool/thought activity:\n{inspect_text}"
+    );
+
+    fake.shutdown().await.unwrap();
 }

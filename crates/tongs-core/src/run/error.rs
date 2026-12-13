@@ -166,7 +166,8 @@ impl From<JournalError> for SessionError {
             | JournalError::ImageNotPut { .. }
             | JournalError::ImagesFull(_)
             | JournalError::NoBlobStore { .. }
-            | JournalError::HeaderTooLarge { .. }) => Self::Journal(other),
+            | JournalError::HeaderTooLarge { .. }
+            | JournalError::EntryUnavailable { .. }) => Self::Journal(other),
         }
     }
 }

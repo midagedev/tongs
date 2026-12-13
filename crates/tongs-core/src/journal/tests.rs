@@ -302,13 +302,13 @@ async fn a_later_child_that_names_a_picture_not_held_is_priced_by_name_and_not_d
         served_model: ModelName::new("m"),
         fingerprint: "unknown".into(),
     };
-    let tree = journal.tree();
+    let tree = journal.hydrate_tree().await.unwrap();
     // A reuse fact, or every price is `Unknown`: the facts are asked before the images are.
     let facts = EngineFacts {
         reuse: Some(Fact::configured(ReuseModel::Whole)),
         ..EngineFacts::default()
     };
-    let priced = prices(tree, &Cached::last_sent(tree, &engine), &facts);
+    let priced = prices(&tree, &Cached::last_sent(&tree, &engine), &facts);
     let price_of = |entry: &Entry| {
         priced
             .iter()

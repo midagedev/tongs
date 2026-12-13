@@ -60,18 +60,26 @@ fn due(scratch: &Scratch, record: &Record, gone: &[&str]) -> Vec<String> {
 }
 
 fn record(changes: &[(usize, &str)], opened: &[(usize, &str)], checks: &[usize]) -> Record {
-    let owned = |list: &[(usize, &str)]| {
-        list.iter()
-            .map(|(at, path)| (*at, (*path).to_owned()))
-            .collect()
+    let latest = |list: &[(usize, &str)]| {
+        let mut map = BTreeMap::new();
+        for &(at, path) in list {
+            let entry = map.entry(path.to_owned()).or_insert(at);
+            if at > *entry {
+                *entry = at;
+            }
+        }
+        map
     };
     Record {
-        changes: owned(changes),
-        opened: owned(opened),
-        checks: checks.to_vec(),
+        changes: latest(changes),
+        opened: latest(opened),
+        last_check_before_person: None,
+        checks_since_person: checks.to_vec(),
         person: usize::MAX,
-        syntax: Vec::new(),
-        ran: Vec::new(),
+        syntax: BTreeMap::new(),
+        last_ran: None,
+        path_len: 0,
+        pending_calls: BTreeMap::new(),
     }
 }
 
@@ -95,14 +103,16 @@ fn checked(path: &str, by: By, open: u32) -> CheckRecord {
 #[test]
 fn each_file_whose_last_syntax_check_left_findings_open_is_named_once_by_its_last_record() {
     let mut record = record(&[], &[], &[]);
-    record.syntax = vec![
+    for check in [
         checked("site/app.js", By::Scan, 1),
         checked("main.py", By::Parser("python compile".to_owned()), 2),
         checked("data.json", By::Json, 1),
         checked("data.json", By::Json, 0),
         checked("site/app.js", By::Parser("node --check".to_owned()), 3),
         checked("style.css", By::Scan, 0),
-    ];
+    ] {
+        record.syntax.insert(check.path.clone(), check);
+    }
     assert_eq!(
         record.open_findings(),
         vec![
@@ -111,7 +121,8 @@ fn each_file_whose_last_syntax_check_left_findings_open_is_named_once_by_its_las
         ],
         "a file fixed by its last write is not named, and a file is named by its last check alone"
     );
-    record.syntax.push(checked("main.py", By::Scan, 1));
+    let update = checked("main.py", By::Scan, 1);
+    record.syntax.insert(update.path.clone(), update);
     assert_eq!(
         record.open_findings()[0],
         "main.py: 1 finding open at its last syntax check (balance scan)"

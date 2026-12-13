@@ -18,7 +18,7 @@ pub(crate) mod history;
 pub use history::{Appended, ENTRY_MAX, FILE_MAX, HistoryKey, Recalled};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -28,8 +28,8 @@ use tokio::sync::Mutex as Gate;
 use ring::digest::{SHA256, digest};
 
 use super::{
-    BlobStore, Durability, FIRST_LINE_MAX, FactStore, Holder, Holding, Put, Store, StoreError,
-    StoreLock, StoreOp, first_line_within_bound,
+    BlobStore, ByteRange, Durability, FIRST_LINE_MAX, FactStore, Holder, Holding, Put, Store,
+    StoreError, StoreLock, StoreOp, first_line_within_bound,
 };
 use crate::BoxFuture;
 use crate::engine::EngineId;
@@ -280,6 +280,99 @@ fn refusal(file: &mut File, id: SessionId, ours: Holder) -> StoreError {
     }
 }
 
+/// Reads `ranges` from `path` in one open, coalescing contiguous spans in offset order and returning the bytes in the
+/// caller's order. Returns [`StoreError::RangeOutOfBounds`] when any range reaches past the file's end.
+fn read_journal_ranges(
+    path: &Path,
+    id: SessionId,
+    ranges: &[ByteRange],
+) -> Result<Vec<Vec<u8>>, StoreError> {
+    if ranges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let error = || io_error(StoreOp::Read, path, id);
+    let mut file = File::open(path).map_err(error())?;
+    let available_u64 = file.metadata().map_err(error())?.len();
+    let available = Bytes::new(available_u64);
+    let mut order: Vec<(u64, u64, usize)> = ranges
+        .iter()
+        .enumerate()
+        .map(|(idx, range)| (range.offset.get(), range.len.get(), idx))
+        .collect();
+    for &(offset, len, _) in &order {
+        let Some(end) = offset.checked_add(len) else {
+            return Err(StoreError::RangeOutOfBounds {
+                session: id,
+                offset: Bytes::new(offset),
+                len: Bytes::new(len),
+                end: Bytes::new(u64::MAX),
+                available,
+            });
+        };
+        if end > available_u64 || usize::try_from(len).is_err() {
+            return Err(StoreError::RangeOutOfBounds {
+                session: id,
+                offset: Bytes::new(offset),
+                len: Bytes::new(len),
+                end: Bytes::new(end),
+                available,
+            });
+        }
+    }
+    order.sort_unstable();
+
+    let mut out = vec![Vec::new(); ranges.len()];
+    let mut at = 0_usize;
+    while at < order.len() {
+        let Some(&(span_start, first_len, _)) = order.get(at) else {
+            break;
+        };
+        let mut span_end = span_start.saturating_add(first_len);
+        let mut next = at + 1;
+        while let Some(&(cand_offset, cand_len, _)) = order.get(next) {
+            if cand_offset <= span_end {
+                span_end = span_end.max(cand_offset.saturating_add(cand_len));
+                next += 1;
+            } else {
+                break;
+            }
+        }
+        let span_len = usize::try_from(span_end.saturating_sub(span_start)).map_err(|_over| {
+            StoreError::RangeOutOfBounds {
+                session: id,
+                offset: Bytes::new(span_start),
+                len: Bytes::new(span_end.saturating_sub(span_start)),
+                end: Bytes::new(span_end),
+                available,
+            }
+        })?;
+        file.seek(SeekFrom::Start(span_start)).map_err(error())?;
+        let mut buf = vec![0_u8; span_len];
+        if let Err(source) = file.read_exact(&mut buf) {
+            if source.kind() == io::ErrorKind::UnexpectedEof {
+                let actual = file.metadata().map_or(available_u64, |meta| meta.len());
+                return Err(StoreError::RangeOutOfBounds {
+                    session: id,
+                    offset: Bytes::new(span_start),
+                    len: Bytes::new(first_len),
+                    end: Bytes::new(span_end),
+                    available: Bytes::new(actual),
+                });
+            }
+            return Err(error()(source));
+        }
+        for &(offset, len, orig) in order.get(at..next).unwrap_or_default() {
+            let rel = usize::try_from(offset.saturating_sub(span_start)).unwrap_or(0);
+            let len = usize::try_from(len).unwrap_or(0);
+            if let (Some(slot), Some(slice)) = (out.get_mut(orig), buf.get(rel..rel + len)) {
+                *slot = slice.to_vec();
+            }
+        }
+        at = next;
+    }
+    Ok(out)
+}
+
 /// The first line of `source` with its newline, or all of it when it has none; reads at most one byte past
 /// [`FIRST_LINE_MAX`], so a file with no line end is not held whole.
 fn first_line_of(source: impl Read) -> io::Result<Vec<u8>> {
@@ -330,6 +423,20 @@ impl Store for DirStore {
             let file = File::open(&path).map_err(error)?;
             let line = first_line_of(file).map_err(io_error(StoreOp::Read, &path, id))?;
             first_line_within_bound(id, line)
+        }))
+    }
+
+    fn read_ranges<'a>(
+        &'a self,
+        id: &'a SessionId,
+        ranges: &'a [ByteRange],
+    ) -> BoxFuture<'a, Result<Vec<Vec<u8>>, StoreError>> {
+        if ranges.is_empty() {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        }
+        let (path, id, ranges) = (self.session_dir(id).join(JOURNAL), *id, ranges.to_vec());
+        Box::pin(self.blocking(Some(id), StoreOp::Read, move || {
+            read_journal_ranges(&path, id, &ranges)
         }))
     }
 

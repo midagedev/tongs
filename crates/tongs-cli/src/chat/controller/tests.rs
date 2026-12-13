@@ -778,7 +778,8 @@ impl Rig {
                 [Action::Refresh {
                     moved: None,
                     card: false,
-                    held: true
+                    held: true,
+                    ..
                 }]
             ),
             "the chat reads the tree first: {actions:?}"
@@ -830,7 +831,8 @@ fn enter_on_a_turn_goes_there_and_the_ui_says_so_once_the_tree_after_it_is_read(
             [Action::Refresh {
                 moved: Some(Moved::Branched { from: Some(tip), .. }),
                 card: false,
-                held: true
+                held: true,
+                ..
             }] if *tip == entry(20)
         ),
         "the tree after the move is read, with the path on screen it left: {actions:?}"
@@ -1581,7 +1583,8 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
                 Action::Refresh {
                     moved: None,
                     card: true,
-                    held: true
+                    held: true,
+                    ..
                 },
                 Action::Prompt { text, .. }
             ] if text == "hi"
@@ -6091,6 +6094,89 @@ mod model_switch {
         assert!(
             flat.contains("run /model again"),
             "the row says how to ask again:\n{text}"
+        );
+    }
+}
+
+mod shed_tree {
+    use tongs_core::journal::{JournalError, ReloadCause};
+
+    use super::*;
+
+    #[test]
+    fn opening_tree_on_shed_session_requests_full_reload_and_closes_on_entry_unavailable() {
+        let mut rig = Rig::new();
+        rig.chat.open(opening(Began::New));
+        let initial = rig.chat.actions();
+        assert!(
+            matches!(initial.as_slice(), [Action::Refresh { full: false, .. }]),
+            "initial refresh with tree closed uses full: false: {initial:?}"
+        );
+
+        // Deliver a shed live-window refresh (as produced after compaction).
+        rig.chat.refreshed(Ok(Refreshed {
+            shown: two_turns(&Target::Branch(entry(9))),
+            tip: Some(entry(20)),
+            shed: true,
+            ..Refreshed::default()
+        }));
+
+        // Opening `/tree` (Ctrl-T) while shed triggers a full reload (`full: true`).
+        rig.key(Key::ctrl('t'));
+        assert!(rig.chat.ui.state().tree_open(), "tree overlay opens");
+        let actions = rig.chat.actions();
+        assert!(
+            matches!(actions.as_slice(), [Action::Refresh { full: true, .. }]),
+            "opening /tree on a shed tree asks for full reload: {actions:?}"
+        );
+
+        // If full reload fails with EntryUnavailable, the overlay closes and shows the named error.
+        rig.chat
+            .refreshed(Err(SessionError::Journal(JournalError::EntryUnavailable {
+                session: SessionId::from_bytes([1; 16]),
+                entry: entry(5),
+                line: 4,
+                why: ReloadCause::Changed,
+            })));
+        assert!(
+            !rig.chat.ui.state().tree_open(),
+            "failed full reload closes the tree overlay instead of showing a partial tree"
+        );
+        let text = rig.draw();
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            flat.contains("entry_unavailable"),
+            "refusal row names entry_unavailable:\n{text}"
+        );
+
+        // Pressing Ctrl-T again retries full reload (`tree_shed` is still true); succeeding clears `tree_shed`.
+        rig.key(Key::ctrl('t'));
+        let retry_actions = rig.chat.actions();
+        assert!(
+            matches!(
+                retry_actions.as_slice(),
+                [Action::Refresh { full: true, .. }]
+            ),
+            "reopening /tree retries full reload: {retry_actions:?}"
+        );
+        rig.chat.refreshed(Ok(Refreshed {
+            shown: two_turns(&Target::Branch(entry(9))),
+            tip: Some(entry(20)),
+            shed: false,
+            ..Refreshed::default()
+        }));
+        assert!(
+            rig.chat.ui.state().tree_open(),
+            "tree stays open after reload"
+        );
+
+        // Closing and reopening `/tree` once hydrated does NOT trigger another full reload.
+        rig.key(Key::plain(KeyCode::Esc));
+        rig.key(Key::ctrl('t'));
+        let reopened_actions = rig.chat.actions();
+        assert!(
+            reopened_actions.is_empty(),
+            "reopening already-hydrated tree needs no extra refresh: {reopened_actions:?}"
         );
     }
 }

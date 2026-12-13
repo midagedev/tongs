@@ -151,9 +151,9 @@ async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_h
         );
         assert_eq!(held, expected, "{name}: the opening's picture");
         if reuse.is_some() {
-            let tree = opened.tree().unwrap();
+            let tree = opened.tree().await.unwrap();
             let tip = tree.tree().head(tree.active()).unwrap();
-            match opened.price(tip).unwrap() {
+            match opened.price(tip).await.unwrap() {
                 Some(Price::Floor { floor, reread, .. }) => assert_eq!(
                     (floor.get(), reread.get()),
                     (8, 10),
@@ -209,7 +209,7 @@ async fn a_tree_read_that_has_not_run_holds_no_lock_on_the_session_it_was_read_f
         )
     });
     assert_eq!(again.id(), id, "the session the admission names");
-    let refreshed = unfinished();
+    let refreshed = unfinished.await.unwrap();
     assert_eq!(
         refreshed.title, "one",
         "and the read that was waiting is of the state it was taken at"
@@ -260,10 +260,10 @@ async fn a_reopened_session_is_warm_where_the_engine_holds_it_and_cold_once_the_
         let id = made.id();
         let message = made
             .tree()
+            .await
             .unwrap()
             .tree()
-            .entries()
-            .iter()
+            .resident_entries()
             .find(|entry| matches!(entry.body, EntryBody::User(_)))
             .map(|entry| entry.id)
             .expect("the user's message is in the journal");

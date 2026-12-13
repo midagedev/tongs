@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::harness::ToolSeat;
-use crate::entry::{Added, EntryBody, PolicyEvent};
+use crate::entry::{Added, Entry, EntryBody, PolicyEvent};
 use crate::ids::EntryId;
 use crate::sight::Sight;
 use crate::tools::{KeyPart, Registry, ToolError, ToolSpec, Toolbox};
@@ -91,6 +91,37 @@ impl SessionTools {
         work: WorkFolder,
         sight: Sight,
     ) -> Self {
+        let path: HashSet<EntryId> = tree
+            .path_ids(tree.active_entry())
+            .unwrap_or_default()
+            .into_iter()
+            .collect();
+        let policies: Vec<Arc<Entry>> = tree
+            .resident_entries()
+            .filter(|entry| {
+                matches!(
+                    &entry.body,
+                    EntryBody::Policy(policy)
+                        if matches!(
+                            policy.event,
+                            PolicyEvent::Always { .. } | PolicyEvent::GrantDir { .. }
+                        )
+                ) && entry.parent.is_some_and(|parent| path.contains(&parent))
+            })
+            .cloned()
+            .collect();
+        Self::opened_with_policies(seat, tree, &policies, work, sight)
+    }
+
+    /// [`SessionTools::opened`] using an explicit slice of active-path `policy(always)` entries (reloaded on demand
+    /// across shedding during branch moves and engine switches).
+    pub(crate) fn opened_with_policies(
+        seat: Option<&ToolSeat>,
+        tree: &Tree,
+        policies: &[Arc<Entry>],
+        work: WorkFolder,
+        sight: Sight,
+    ) -> Self {
         let header = header_specs(tree);
         let names: Vec<String> = header.iter().map(|(name, _)| name.clone()).collect();
         let Some(seat) = seat.filter(|_| !names.is_empty()) else {
@@ -122,13 +153,9 @@ impl SessionTools {
         }
         let base_work = work;
         let mut work = base_work.clone();
-        // A grant holds on the branch it was given on (design §3.3, §7.3): a `policy` entry hangs off the entry that
-        // was the active head's when it was written, so the grants of the active path are those whose parent is on it.
-        let path: HashSet<EntryId> = tree.path().iter().map(|entry| entry.id).collect();
-        for entry in tree.entries() {
+        for entry in policies {
             if let EntryBody::Policy(policy) = &entry.body
                 && let PolicyEvent::GrantDir { added } = &policy.event
-                && entry.parent.is_some_and(|parent| path.contains(&parent))
                 && let Ok(GrantOutcome::Granted { folder, .. }) =
                     work.grant_read_only(Path::new(added.path.as_str()))
             {
@@ -136,10 +163,9 @@ impl SessionTools {
             }
         }
         let toolbox = seat.set.toolbox(registry, work.clone(), sight);
-        for entry in tree.entries() {
+        for entry in policies {
             if let EntryBody::Policy(policy) = &entry.body
                 && let PolicyEvent::Always { key, .. } = &policy.event
-                && entry.parent.is_some_and(|parent| path.contains(&parent))
                 && let Some(part) = KeyPart::parse(key)
             {
                 toolbox.gate().restore(part);
@@ -286,30 +312,26 @@ struct Function<'a> {
 /// The tools of the active path's last header, in its order, each its name and the bytes of its entry; empty when the
 /// header lists none or its bytes do not read as a list of functions (an entry with no name is left out).
 fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
-    let tools = tree
-        .path()
-        .iter()
-        .rev()
-        .find_map(|entry| match &entry.body {
-            EntryBody::Header(header) => Some(header.tools.clone()),
-            EntryBody::User(_)
-            | EntryBody::Command(_)
-            | EntryBody::Note(_)
-            | EntryBody::Cut(_)
-            | EntryBody::Assistant(_)
-            | EntryBody::Tool(_)
-            | EntryBody::Partial(_)
-            | EntryBody::Refused(_)
-            | EntryBody::Empty(_)
-            | EntryBody::Head(_)
-            | EntryBody::Started(_)
-            | EntryBody::Fact(_)
-            | EntryBody::Engine(_)
-            | EntryBody::Inbox(_)
-            | EntryBody::Todo(_)
-            | EntryBody::Policy(_) => None,
-        });
-    let Some(Some(tools)) = tools else {
+    let tools = tree.active_header().and_then(|entry| match &entry.body {
+        EntryBody::Header(header) => header.tools.clone(),
+        EntryBody::User(_)
+        | EntryBody::Command(_)
+        | EntryBody::Note(_)
+        | EntryBody::Cut(_)
+        | EntryBody::Assistant(_)
+        | EntryBody::Tool(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
+        | EntryBody::Policy(_) => None,
+    });
+    let Some(tools) = tools else {
         return Vec::new();
     };
     let Ok(entries) = serde_json::from_str::<Vec<Box<RawValue>>>(tools.as_json()) else {

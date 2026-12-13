@@ -84,21 +84,54 @@
 //!
 //! A line that is whole but not an entry is not repaired: it fails by name, since cutting it could cut history.
 
+use std::fmt;
 use std::sync::Arc;
 
+use crate::BoxFuture;
 use crate::clock::Clock;
 use crate::engine::CallId;
 use crate::entry::{
-    Class, Entry, EntryBody, FieldBuf, Folder, FormatError, Kind, ToolEntry, ToolResult,
+    Class, Entry, EntryBody, FieldBuf, Folder, FormatError, Kind, ToolEntry, ToolResult, Why,
 };
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::image::{
     BlobHash, CheckedImage, HELD_BYTES, IMAGES_PER_REQUEST, ImagesFull, Unavailability,
 };
 use crate::projection::{OpenCalls, ProjectionError, projected_from};
-use crate::store::{BlobStore, Durability, FIRST_LINE_MAX, Store, StoreError, StoreLock};
-use crate::tree::{Tree, TreeError, hashes_of, images_named_by};
+use crate::store::{
+    BlobStore, ByteRange, Durability, FIRST_LINE_MAX, Store, StoreError, StoreLock,
+};
+use crate::tree::{
+    ActiveWindow, EntryLocation, EntryMeta, EntryRef, LineHash, Tree, TreeError, hashes_of,
+    images_named_by,
+};
 use crate::units::Bytes;
+
+/// Why a shed entry could not be reloaded from its journal file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReloadCause {
+    /// The journal file is missing or shorter than the entry's recorded byte range.
+    Missing,
+    /// The bytes at the entry's recorded offset no longer match its recorded line hash.
+    Changed,
+    /// The bytes at the entry's recorded offset could not be parsed as a journal entry.
+    Malformed(String),
+    /// The parsed entry's identity, parent, timestamp, or kind does not match the tree slot.
+    Mismatched,
+}
+
+impl fmt::Display for ReloadCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing => f.write_str("the journal file or line is missing"),
+            Self::Changed => f.write_str("the journal line's bytes changed on disk"),
+            Self::Malformed(why) => write!(f, "the journal line is malformed ({why})"),
+            Self::Mismatched => f.write_str(
+                "the reloaded entry does not match the slot's id, parent, timestamp, or kind",
+            ),
+        }
+    }
+}
 
 /// Why a journal could not be opened, read or written.
 #[derive(Debug, thiserror::Error)]
@@ -170,6 +203,20 @@ pub enum JournalError {
         system: Bytes,
         /// The header's tool specs, as they are written.
         tools: Bytes,
+    },
+    /// A shed entry could not be reloaded from the journal file (missing, truncated, edited, or malformed).
+    #[error(
+        "entry_unavailable: session {session}'s entry {entry} at line {line} could not be reloaded ({why}) — the journal was moved, truncated, or edited; restore it from a copy or reopen the session"
+    )]
+    EntryUnavailable {
+        /// The session.
+        session: SessionId,
+        /// The shed entry.
+        entry: EntryId,
+        /// Its 1-based journal line number.
+        line: u64,
+        /// Why the reload failed.
+        why: ReloadCause,
     },
 }
 
@@ -291,7 +338,7 @@ impl std::fmt::Debug for Journal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Journal")
             .field("session", &self.session)
-            .field("entries", &self.tree.entries().len())
+            .field("entries", &self.tree.len())
             .field("len", &self.len)
             .field("standing", &self.standing)
             .finish_non_exhaustive()
@@ -344,9 +391,10 @@ impl Journal {
         root: Entry,
     ) -> Result<Self, JournalError> {
         let root = Arc::new(root);
-        let tree = Tree::new(Arc::clone(&root))?;
         let mut line = Vec::new();
         root.write_line(&mut line)?;
+        let location = EntryLocation::of_line(1, Bytes::new(0), &line);
+        let tree = Tree::new_backed(Arc::clone(&root), location)?;
         let size = Bytes::of_len(line.len());
         // `Tree::new` took `root` for a header, so this is the check of every header: a line no store reads back is
         // refused here, where the system text and the tool specs that made it long can still be named.
@@ -437,7 +485,7 @@ impl Journal {
             standing: Standing::Settled(Tail::Unsynced).settled(&repair),
         };
         repair.blobs_removed = journal.sweep_blobs().await?;
-        let active = journal.tree.path();
+        let active = journal.tree.active_projected();
         journal.load_path_images(&active).await?;
         Ok((journal, repair))
     }
@@ -504,8 +552,7 @@ impl Journal {
 
     /// [`Journal::check_room`] under a bound of `budget` bytes in place of [`HELD_BYTES`].
     fn room_within(&self, adding: &[&CheckedImage], budget: Bytes) -> Result<(), ImagesFull> {
-        let path = self.tree.path();
-        let named = images_named_by(&projected_from(&path));
+        let named = images_named_by(&self.tree.active_projected());
         if named.len().saturating_add(adding.len()) > IMAGES_PER_REQUEST {
             return Err(ImagesFull::Count {
                 carried: named.len(),
@@ -540,8 +587,7 @@ impl Journal {
     /// images the active path's request renders. Done when a line is appended that adds images to the active path or
     /// moves the head: the images of the path a head moved from are let go once it has moved.
     fn trim_within(&mut self, budget: Bytes) {
-        let path = self.tree.path();
-        let keep = hashes_of(&projected_from(&path));
+        let keep = hashes_of(&self.tree.active_projected());
         self.tree.images_mut().trim(&keep, budget);
     }
 
@@ -597,10 +643,10 @@ impl Journal {
         path: &[Arc<Entry>],
         budget: Bytes,
     ) -> Result<(), JournalError> {
-        let active = self.tree.path();
+        let active = self.tree.active_projected();
         let blobs = self.blobs.clone();
         let mut keep = Vec::new();
-        for entries in [projected_from(path), projected_from(&active)] {
+        for entries in [projected_from(path), active] {
             let wanted = wanted_blobs(&entries);
             let over = wanted
                 .iter()
@@ -735,7 +781,7 @@ impl Journal {
         }
         self.tree.check(&entry)?;
         self.check_images(&entry)?;
-        let calls = self.calls_with(&entry)?;
+        let (calls, reloaded) = self.calls_with(&entry).await?;
         let mut line = Vec::with_capacity(512);
         entry.write_line(&mut line)?;
         let durability = durability.max(floor(entry.kind()));
@@ -745,16 +791,29 @@ impl Journal {
         self.store.append(&self.session, &line, durability).await?;
         self.standing = Standing::Settled(Tail::after(durability));
 
+        let line_num = u64::try_from(self.tree.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(1);
+        let location = EntryLocation::of_line(line_num, self.len, &line);
         let entry = Arc::new(entry);
-        self.tree.push(Arc::clone(&entry))?;
+        if !reloaded.is_empty() {
+            self.tree.install_reloaded(reloaded);
+        }
+        self.tree.push_backed(Arc::clone(&entry), location)?;
         self.calls = calls;
         self.len = self
             .len
             .checked_add(Bytes::of_len(line.len()))
             .unwrap_or(Bytes::new(u64::MAX));
-        if matches!(entry.body, EntryBody::Head(_))
-            || !hashes_of(std::slice::from_ref(&entry)).is_empty()
-        {
+        let is_head = matches!(entry.body, EntryBody::Head(_));
+        let is_compaction = matches!(
+            &entry.body,
+            EntryBody::Header(header) if matches!(header.why, Why::Compaction(_))
+        );
+        if is_head || is_compaction {
+            self.tree.shed_for_active();
+        }
+        if is_head || is_compaction || !hashes_of(std::slice::from_ref(&entry)).is_empty() {
             self.trim_within(budget);
         }
         Ok(entry)
@@ -789,7 +848,7 @@ impl Journal {
         self.len = loaded.len;
         self.calls = loaded.calls;
         repair.blobs_removed = self.sweep_blobs().await?;
-        let active = self.tree.path();
+        let active = self.tree.active_projected();
         self.load_path_images(&active).await?;
         self.standing = before.settled(&repair);
         Ok(repair)
@@ -871,42 +930,108 @@ impl Journal {
         }
     }
 
-    /// Checks `entry` against guarantee 1 on the path it extends, and returns the active path's open calls once it
-    /// is added: an entry on the active path takes the next step of its check; a path entry that starts a branch is
-    /// checked along its own path and leaves the active head where it is; a `head` entry makes another path active,
-    /// whose calls are counted again; any other entry changes nothing.
-    ///
-    /// A `head` entry is refused while calls on the active path wait for results: a repair answers only the active
-    /// path's calls, so moving away first would leave a head whose path never becomes whole (design §3.3). With
-    /// this rule every head but the active one is whole, and a repair keeps the active one so.
-    fn calls_with(&self, entry: &Entry) -> Result<OpenCalls, JournalError> {
-        let along = |to: EntryId| -> Result<OpenCalls, JournalError> {
-            let mut calls = OpenCalls::default();
-            for before in self.tree.path_to(to).unwrap_or_default() {
-                calls.observe(&before)?;
-            }
-            Ok(calls)
-        };
-        if let EntryBody::Head(head) = &entry.body {
-            if !self.calls.waiting().is_empty() {
-                return Err(JournalError::Path(ProjectionError::CallsPending {
-                    calls: self.calls.waiting().iter().cloned().collect(),
-                }));
-            }
-            return along(head.to);
+    /// Checks `entry` against guarantee 1 on the path it extends, reloading a target path's live window from the store
+    /// when a `head` or off-head path entry targets shed entries.
+    async fn calls_with(
+        &self,
+        entry: &Entry,
+    ) -> Result<(OpenCalls, Vec<(usize, Arc<Entry>)>), JournalError> {
+        if let EntryBody::Head(_) = &entry.body {
+            return self.calls_slow(entry).await;
         }
         match (entry.kind().class(), entry.parent) {
             (Class::Path, Some(parent)) if parent == self.tree.active_entry() => {
                 let mut calls = self.calls.clone();
                 calls.observe(entry)?;
-                Ok(calls)
+                Ok((calls, Vec::new()))
             }
-            (Class::Path, Some(parent)) => {
-                along(parent)?.observe(entry)?;
-                Ok(self.calls.clone())
-            }
-            (Class::Path | Class::OffPath | Class::Side, _) => Ok(self.calls.clone()),
+            (Class::Path, Some(_)) => self.calls_slow(entry).await,
+            (Class::Path | Class::OffPath | Class::Side, _) => Ok((self.calls.clone(), Vec::new())),
         }
+    }
+
+    /// Cold path of [`Journal::calls_with`] for `head` moves and off-head path appends (boxed so `append_within`
+    /// callers do not inline `load_window`'s state machine).
+    #[inline(never)]
+    fn calls_slow<'a>(
+        &'a self,
+        entry: &'a Entry,
+    ) -> BoxFuture<'a, Result<(OpenCalls, ReloadedEntries), JournalError>> {
+        Box::pin(async move {
+            if let EntryBody::Head(head) = &entry.body {
+                if !self.calls.waiting().is_empty() {
+                    return Err(JournalError::Path(ProjectionError::CallsPending {
+                        calls: self.calls.waiting().iter().cloned().collect(),
+                    }));
+                }
+                let Some((window, reloaded)) =
+                    load_window(self.store.as_ref(), self.session, &self.tree, head.to).await?
+                else {
+                    return Ok((OpenCalls::default(), Vec::new()));
+                };
+                let calls = open_calls_for_window(&window)?;
+                return Ok((calls, reloaded));
+            }
+            if let Some(parent) = entry.parent
+                && let Some((window, _)) =
+                    load_window(self.store.as_ref(), self.session, &self.tree, parent).await?
+            {
+                open_calls_for_window(&window)?.observe(entry)?;
+            }
+            Ok((self.calls.clone(), Vec::new()))
+        })
+    }
+
+    /// Drops the bodies of entries outside the active path's live projection window, returning how many entries were
+    /// shed. Shed entries remain addressable by id and reload on demand from the journal.
+    pub fn shed_inactive(&mut self) -> usize {
+        self.tree.shed_for_active()
+    }
+
+    /// Returns entry `id`, reloading its line from the journal on demand if its body was shed.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::EntryUnavailable`] when the shed entry's line is missing, changed, malformed, or mismatched;
+    /// [`JournalError::Store`] on other store I/O failures.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the journal and store unchanged.
+    pub async fn reload_entry(&self, id: EntryId) -> Result<Option<Arc<Entry>>, JournalError> {
+        let Some(slot) = self.tree.slot(id) else {
+            return Ok(None);
+        };
+        match slot {
+            EntryRef::Resident(entry) => Ok(Some(Arc::clone(entry))),
+            EntryRef::Shed(_) => {
+                let Some(idx) = self.tree.slot_index(id) else {
+                    return Ok(None);
+                };
+                let reloaded =
+                    reload_slots(self.store.as_ref(), self.session, &self.tree, &[idx]).await?;
+                Ok(reloaded.into_iter().next().map(|(_, entry)| entry))
+            }
+        }
+    }
+
+    /// Returns a cloned [`Tree`] with every shed entry reloaded and verified from the journal.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::EntryUnavailable`] when any shed entry's line is missing, changed, malformed, or mismatched;
+    /// [`JournalError::Store`] on other store I/O failures.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the journal and store unchanged.
+    pub async fn hydrate_tree(&self) -> Result<Tree, JournalError> {
+        hydrate_tree(self.store.as_ref(), self.session, &self.tree).await
+    }
+
+    /// The store backing this journal.
+    pub(crate) fn store(&self) -> &Arc<dyn Store> {
+        &self.store
     }
 
     /// The tree as written.
@@ -943,40 +1068,260 @@ impl Journal {
     }
 }
 
+/// Pairs of `(slot_index, Entry)` reloaded from the journal.
+pub(crate) type ReloadedEntries = Vec<(usize, Arc<Entry>)>;
+
+/// A materialized path window paired with any shed entries reloaded for it.
+pub(crate) type LoadedWindow = Option<(ActiveWindow, ReloadedEntries)>;
+
+/// Verifies and parses `chunks` returned by `Store::read_ranges` against `locations`.
+#[inline(never)]
+fn verify_reloaded_chunks(
+    session: SessionId,
+    locations: &[(usize, EntryMeta, EntryLocation)],
+    chunks: Vec<Vec<u8>>,
+) -> Result<ReloadedEntries, JournalError> {
+    if chunks.len() != locations.len() {
+        if let Some((_, meta, loc)) = locations.get(chunks.len()).or_else(|| locations.first()) {
+            return Err(JournalError::EntryUnavailable {
+                session,
+                entry: meta.id,
+                line: loc.line(),
+                why: ReloadCause::Missing,
+            });
+        }
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(locations.len());
+    for (&(slot_idx, meta, loc), raw) in locations.iter().zip(chunks) {
+        if LineHash::of(&raw) != loc.hash() {
+            return Err(JournalError::EntryUnavailable {
+                session,
+                entry: meta.id,
+                line: loc.line(),
+                why: ReloadCause::Changed,
+            });
+        }
+        let Some(content) = raw.strip_suffix(b"\n") else {
+            return Err(JournalError::EntryUnavailable {
+                session,
+                entry: meta.id,
+                line: loc.line(),
+                why: ReloadCause::Malformed("missing trailing newline".to_owned()),
+            });
+        };
+        let entry = match Entry::from_line(content, loc.line()) {
+            Ok(entry) => entry,
+            Err(error) => {
+                return Err(JournalError::EntryUnavailable {
+                    session,
+                    entry: meta.id,
+                    line: loc.line(),
+                    why: ReloadCause::Malformed(error.to_string()),
+                });
+            }
+        };
+        if entry.id != meta.id
+            || entry.parent != meta.parent
+            || entry.at != meta.at
+            || entry.kind() != meta.kind
+        {
+            return Err(JournalError::EntryUnavailable {
+                session,
+                entry: meta.id,
+                line: loc.line(),
+                why: ReloadCause::Mismatched,
+            });
+        }
+        out.push((slot_idx, Arc::new(entry)));
+    }
+    Ok(out)
+}
+
+/// Maps a `StoreError` from `read_ranges` to a named `JournalError::EntryUnavailable` where applicable.
+#[inline(never)]
+fn map_range_error(
+    session: SessionId,
+    locations: &[(usize, EntryMeta, EntryLocation)],
+    error: StoreError,
+) -> JournalError {
+    match error {
+        StoreError::NotFound { .. } => match locations.first() {
+            Some((_, meta, loc)) => JournalError::EntryUnavailable {
+                session,
+                entry: meta.id,
+                line: loc.line(),
+                why: ReloadCause::Missing,
+            },
+            None => JournalError::Store(StoreError::NotFound { session }),
+        },
+        StoreError::RangeOutOfBounds { offset, len, .. } => match locations
+            .iter()
+            .find(|(_, _, loc)| loc.offset() == offset && loc.len() == len)
+            .or_else(|| locations.first())
+        {
+            Some((_, meta, loc)) => JournalError::EntryUnavailable {
+                session,
+                entry: meta.id,
+                line: loc.line(),
+                why: ReloadCause::Missing,
+            },
+            None => JournalError::Store(error),
+        },
+        other @ (StoreError::Exists { .. }
+        | StoreError::Locked { .. }
+        | StoreError::HeldHere { .. }
+        | StoreError::BadLength { .. }
+        | StoreError::FirstLineTooLong { .. }
+        | StoreError::Io { .. }
+        | StoreError::BadFacts { .. }
+        | StoreError::ImageUnavailable { .. }
+        | StoreError::NoRuntime
+        | StoreError::ShutDown { .. }) => JournalError::Store(other),
+    }
+}
+
+/// Reloads and verifies a set of shed `(slot_index, meta, location)` entries in one `store.read_ranges` call.
+#[inline(never)]
+fn reload_locations(
+    store: &dyn Store,
+    session: SessionId,
+    locations: Vec<(usize, EntryMeta, EntryLocation)>,
+) -> BoxFuture<'_, Result<ReloadedEntries, JournalError>> {
+    Box::pin(async move {
+        if locations.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ranges: Vec<ByteRange> = locations.iter().map(|(_, _, loc)| loc.range()).collect();
+        let chunks = store
+            .read_ranges(&session, &ranges)
+            .await
+            .map_err(|error| map_range_error(session, &locations, error))?;
+        verify_reloaded_chunks(session, &locations, chunks)
+    })
+}
+
+/// Reloads and verifies any shed slots among `indices` from `store`.
+pub(crate) fn reload_slots<'a>(
+    store: &'a dyn Store,
+    session: SessionId,
+    tree: &'a Tree,
+    indices: &[usize],
+) -> BoxFuture<'a, Result<ReloadedEntries, JournalError>> {
+    let locations = tree.shed_locations(indices);
+    reload_locations(store, session, locations)
+}
+
+/// Clones `tree` and reloads every shed slot from `store` (0 store calls if `tree` is already hydrated).
+#[inline(never)]
+pub(crate) fn hydrate_tree<'a>(
+    store: &'a dyn Store,
+    session: SessionId,
+    tree: &'a Tree,
+) -> BoxFuture<'a, Result<Tree, JournalError>> {
+    Box::pin(async move {
+        if tree.is_hydrated() {
+            return Ok(tree.clone());
+        }
+        let locations = tree.all_shed_locations();
+        let reloaded = reload_locations(store, session, locations).await?;
+        let mut hydrated = tree.clone();
+        hydrated.install_reloaded(reloaded);
+        Ok(hydrated)
+    })
+}
+
+/// Loads `target`'s live projection window from `tree` and `store`, returning the materialized [`ActiveWindow`] and any
+/// newly reloaded `(slot_index, Arc<Entry>)` entries.
+#[inline(never)]
+pub(crate) fn load_window<'a>(
+    store: &'a dyn Store,
+    session: SessionId,
+    tree: &'a Tree,
+    target: EntryId,
+) -> BoxFuture<'a, Result<LoadedWindow, JournalError>> {
+    Box::pin(async move {
+        let Some(slots) = tree.window_slots(target) else {
+            return Ok(None);
+        };
+        let live = slots.live_slots();
+        let reloaded = reload_slots(store, session, tree, &live).await?;
+        let Some(window) = tree.materialize_window_with(&slots, &reloaded) else {
+            return Ok(None);
+        };
+        Ok(Some((window, reloaded)))
+    })
+}
+
+/// Evaluates guarantee-1 [`OpenCalls`] across `window`'s projection order.
+fn open_calls_for_window(window: &ActiveWindow) -> Result<OpenCalls, ProjectionError> {
+    let mut calls = OpenCalls::default();
+    match window {
+        ActiveWindow::Full(entries) => {
+            for entry in entries {
+                calls.observe(entry)?;
+            }
+        }
+        ActiveWindow::Compacted { entries, tail, .. } => {
+            let c = entries
+                .iter()
+                .rposition(|entry| {
+                    matches!(
+                        &entry.body,
+                        EntryBody::Header(header) if matches!(header.why, Why::Compaction(_))
+                    )
+                })
+                .unwrap_or(*tail);
+            for entry in entries.get(..*tail).unwrap_or_default() {
+                calls.observe(entry)?;
+            }
+            if let Some(summary) = entries.get(c) {
+                calls.observe(summary)?;
+            }
+            for entry in entries
+                .get(*tail..c)
+                .unwrap_or_default()
+                .iter()
+                .chain(entries.get(c + 1..).unwrap_or_default())
+            {
+                calls.observe(entry)?;
+            }
+        }
+    }
+    Ok(calls)
+}
+
 /// The part of `bytes` up to and including its last newline: every whole line.
 fn whole_lines(bytes: &[u8]) -> &[u8] {
     let whole = memchr::memrchr(b'\n', bytes).map_or(0, |at| at + 1);
     bytes.get(..whole).unwrap_or_default()
 }
 
-/// Replays whole lines (each ending in a newline) into a tree. An empty line is not an entry and fails as one.
+/// Replays whole lines (each ending in a newline) into a journal-backed tree. An empty line is not an entry and fails
+/// as one.
 fn replay(lines: &[u8], session: SessionId) -> Result<Tree, JournalError> {
-    let Some(lines) = lines.strip_suffix(b"\n") else {
+    if !lines.ends_with(b"\n") {
         return Err(JournalError::Empty { session });
-    };
-    let line_count = memchr::memchr_iter(b'\n', lines).count().saturating_add(1);
-    let mut buf = FieldBuf::new();
-    let mut start = 0usize;
-    let mut nls = memchr::memchr_iter(b'\n', lines);
-    let first_end = nls.next().unwrap_or(lines.len());
-    let first = lines.get(start..first_end).unwrap_or_default();
-    let mut tree = Tree::with_capacity(
-        Arc::new(Entry::from_line_in(first, 1, &mut buf)?),
-        line_count,
-    )?;
-    if first_end < lines.len() {
-        start = first_end + 1;
-        let mut number = 2u64;
-        for nl in nls {
-            let line = lines.get(start..nl).unwrap_or_default();
-            tree.push(Arc::new(Entry::from_line_in(line, number, &mut buf)?))?;
-            start = nl + 1;
-            number += 1;
-        }
-        let last = lines.get(start..).unwrap_or_default();
-        tree.push(Arc::new(Entry::from_line_in(last, number, &mut buf)?))?;
     }
-    Ok(tree)
+    let line_count = memchr::memchr_iter(b'\n', lines).count();
+    let mut buf = FieldBuf::new();
+    let mut offset = 0_usize;
+    let mut number = 1_u64;
+    let mut tree: Option<Tree> = None;
+    for nl in memchr::memchr_iter(b'\n', lines) {
+        let raw_end = nl.saturating_add(1);
+        let raw_line = lines.get(offset..raw_end).unwrap_or_default();
+        let content = lines.get(offset..nl).unwrap_or_default();
+        let entry = Arc::new(Entry::from_line_in(content, number, &mut buf)?);
+        let location = EntryLocation::of_line(number, Bytes::of_len(offset), raw_line);
+        match &mut tree {
+            None => tree = Some(Tree::new_backed_with_capacity(entry, location, line_count)?),
+            Some(existing) => existing.push_backed(entry, location)?,
+        }
+        offset = raw_end;
+        number = number.saturating_add(1);
+    }
+    tree.ok_or(JournalError::Empty { session })
 }
 
 /// Reads, cuts a torn last line, replays and answers the active path's unanswered calls (design §3.3).
@@ -1020,9 +1365,16 @@ async fn load(
                     result: result.clone(),
                 }),
             };
+            let start = lines.len();
+            let offset = Bytes::of_len(whole.len().saturating_add(start));
             entry.write_line(&mut lines)?;
+            let raw_line = lines.get(start..).unwrap_or_default();
+            let line_num = u64::try_from(tree.len())
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
+            let location = EntryLocation::of_line(line_num, offset, raw_line);
             calls.observe(&entry)?;
-            tree.push(Arc::new(entry))?;
+            tree.push_backed(Arc::new(entry), location)?;
             repair.calls.push(RepairedCall { call, result });
         }
         store.append(&session, &lines, Durability::Synced).await?;

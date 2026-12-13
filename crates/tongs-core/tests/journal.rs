@@ -120,7 +120,7 @@ async fn heads_are_replayed_from_entries() {
         let path_ids: Vec<_> = tree.path().iter().map(|entry| entry.id).collect();
         assert_eq!(
             path_ids,
-            vec![tree.entries()[0].id, question.id, other.id],
+            vec![tree.root_id(), question.id, other.id],
             "{name}: the active path runs from the root through the branch"
         );
     }
@@ -1041,11 +1041,7 @@ async fn a_session_open_elsewhere_is_locked_and_still_viewable() {
             );
         }
         let view = Journal::view(store.as_ref(), session(1)).await.unwrap();
-        assert_eq!(
-            view.entries().len(),
-            1,
-            "{name}: a view reads without the lock"
-        );
+        assert_eq!(view.len(), 1, "{name}: a view reads without the lock");
         drop(journal);
         assert!(
             Journal::open(Arc::clone(&elsewhere), session(1), &p.clock, &p.ids)
@@ -1112,7 +1108,7 @@ async fn an_entry_that_breaks_the_tree_is_refused_before_it_is_written() {
             ),
             "{name}: an unknown parent is refused at the line it would have been, got {refused:?}"
         );
-        p.tip = Some(journal.tree().entries()[0].id);
+        p.tip = Some(journal.tree().root_id());
         let off_head = side(&mut p, started(q_id, "x"));
         let refused = journal.append(off_head, Durability::Written).await;
         assert!(

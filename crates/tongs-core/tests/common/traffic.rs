@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use tongs_core::BoxFuture;
 use tongs_core::ids::SessionId;
-use tongs_core::store::{Durability, MemStore, Store, StoreError, StoreLock};
+use tongs_core::store::{ByteRange, Durability, MemStore, Store, StoreError, StoreLock};
 use tongs_core::units::Bytes;
 
 /// What was asked of a store.
@@ -76,6 +76,14 @@ impl Store for Traffic {
     fn read<'a>(&'a self, id: &'a SessionId) -> BoxFuture<'a, Result<Vec<u8>, StoreError>> {
         self.count(|counts| counts.reads += 1);
         self.inner.read(id)
+    }
+
+    fn read_ranges<'a>(
+        &'a self,
+        id: &'a SessionId,
+        ranges: &'a [ByteRange],
+    ) -> BoxFuture<'a, Result<Vec<Vec<u8>>, StoreError>> {
+        self.inner.read_ranges(id, ranges)
     }
 
     fn append<'a>(

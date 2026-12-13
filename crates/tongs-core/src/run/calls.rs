@@ -32,7 +32,7 @@ use crate::ids::EntryId;
 use crate::image::{CheckedImage, ImagesFull, LabeledImage, ToolImage};
 use crate::journal::JournalError;
 use crate::store::Durability;
-use crate::todo::{self, Standing};
+use crate::todo;
 use crate::tools::{
     Admission, Admitted, Allowance, Answer, ApprovalError, ApprovalRequest, Effect, Judgment,
     ToolError, ToolOutput, Toolbox,
@@ -604,7 +604,7 @@ impl Run<'_, '_> {
         let Some(list) = output.todo().map(Arc::clone) else {
             return output;
         };
-        let before = Standing::on_path(self.state.journal.tree(), self.state.projection.path());
+        let before = self.state.todo.standing();
         output.with_text(todo::answer(&list, before.list()))
     }
 
