@@ -496,7 +496,7 @@ fn a_servers_arguments_and_variable_values_are_never_printed() {
 }
 
 #[test]
-fn a_file_with_nothing_in_it_and_no_file_show_what_is_not_set() {
+fn a_file_with_nothing_in_it_shows_what_is_not_set() {
     let empty = shown("{}", &Flags::default(), &[]);
     let turns = tongs_core::run::Limits::default().turns;
     assert_eq!(
@@ -604,6 +604,10 @@ mcp_servers 0
 "
         )
     );
+}
+
+#[test]
+fn no_file_shows_what_is_not_set() {
     let absent = Loaded::default();
     let resolved = resolve(&absent, &Flags::default(), &env(&[])).unwrap_or_else(|e| panic!("{e}"));
     let text = report(
