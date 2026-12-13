@@ -4,12 +4,12 @@
 //! A view is built in one pass over the entries in journal order. A parent is written before its children, so each
 //! node's values come from its parent's, already made: no path is walked per node, and a view is O(entries).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::Tree;
+use super::{EntryLocation, EntryRef, Tree, TreeError};
 use crate::compaction;
-use crate::engine::{CallId, EngineId};
+use crate::engine::EngineId;
 use crate::entry::{Class, Entry, EntryBody, Folder, HeadName, Kind, Origin, ToolResult, Why};
 use crate::ids::{EntryId, SessionId};
 use crate::journal::JournalError;
@@ -183,32 +183,26 @@ pub struct TreeView {
     card: SessionCard,
 }
 
-/// What one pass over the entries keeps besides the nodes.
-#[derive(Default)]
-struct Pass {
-    /// Each `tool` entry's answer: the assistant entry whose call it answers.
-    owners: HashMap<EntryId, EntryId>,
-    /// The calls answered, as (assistant entry, call).
-    answered: HashSet<(EntryId, CallId)>,
-    /// The calls marked `started`, in journal order.
-    started: Vec<(EntryId, CallId)>,
-    /// The first typed user line.
-    title: Option<String>,
-    /// The folder the root header records.
-    folder: Folder,
-    /// The last answer's verdict.
-    verdict: Option<Verdict>,
-    /// The last request's engine.
-    engine: Option<EngineId>,
-}
-
 impl TreeView {
     /// The view of `tree`, session `session`'s, with `pending` bytes after its last whole line left out.
-    #[must_use]
-    pub fn new(session: SessionId, tree: Tree, pending: Bytes) -> Self {
-        let mut nodes: Vec<Node> = Vec::with_capacity(tree.entries().len());
-        let mut index: HashMap<EntryId, usize> = HashMap::with_capacity(tree.entries().len());
-        for entry in tree.entries() {
+    ///
+    /// # Errors
+    ///
+    /// [`TreeError::EntryShed`] when `tree` still holds shed entries; hydrate via the journal before building a full
+    /// view.
+    pub fn new(session: SessionId, tree: Tree, pending: Bytes) -> Result<Self, TreeError> {
+        let mut nodes: Vec<Node> = Vec::with_capacity(tree.len());
+        let mut index: HashMap<EntryId, usize> = HashMap::with_capacity(tree.len());
+        for slot in tree.slots() {
+            let entry = match slot {
+                EntryRef::Resident(entry) => entry,
+                EntryRef::Shed(meta) => {
+                    return Err(TreeError::EntryShed {
+                        entry: meta.id,
+                        line: meta.location.map_or(0, EntryLocation::line),
+                    });
+                }
+            };
             if entry.kind().class() != Class::Path {
                 continue;
             }
@@ -238,13 +232,13 @@ impl TreeView {
             });
         }
         let card = SessionCard::read(session, &tree, pending);
-        Self {
+        Ok(Self {
             tree,
             nodes,
             index,
             heads,
             card,
-        }
+        })
     }
 
     /// The session.
@@ -286,9 +280,7 @@ impl TreeView {
     /// The entries on head `name`'s path, root first; `None` when the tree has no such head.
     #[must_use]
     pub fn head_path(&self, name: &HeadName) -> Option<Vec<EntryId>> {
-        self.tree
-            .head_path(name)
-            .map(|path| path.iter().map(|entry| entry.id).collect())
+        self.tree.path_ids(self.tree.head(name)?)
     }
 
     /// The resume card's facts.
@@ -299,84 +291,23 @@ impl TreeView {
 }
 
 impl SessionCard {
-    /// The card of `tree`, session `session`'s, with `pending` bytes after its last whole line left out: one pass over
-    /// the entries and one walk of the active path.
+    /// The card of `tree`, session `session`'s, with `pending` bytes after its last whole line left out.
+    /// Reads the tree's tracked facts in O(1), so it works identically whether entries are resident or shed.
     #[must_use]
     pub fn read(session: SessionId, tree: &Tree, pending: Bytes) -> Self {
-        let mut pass = Pass::default();
-        for entry in tree.entries() {
-            pass.note(entry);
-        }
-        let mut turns: u32 = 0;
-        let mut before: Option<Kind> = None;
-        for entry in tree.path() {
-            if let EntryBody::User(user) = &entry.body {
-                turns = turns.saturating_add(u32::from(opens_turn(user.origin, before)));
-            }
-            before = Some(entry.kind());
-        }
         Self {
             session,
-            title: pass.title.unwrap_or_default(),
-            folder: pass.folder,
-            last_activity: tree
-                .entries()
-                .last()
-                .map_or(UnixMillis::new(0), |entry| entry.at),
-            entries: count(tree.entries().len()),
+            title: tree.title().to_owned(),
+            folder: tree.folder().clone(),
+            last_activity: tree.last_activity(),
+            entries: count(tree.len()),
             heads: count(tree.heads().count()),
             active: tree.active().clone(),
-            turns,
-            last_verdict: pass.verdict,
-            last_engine: pass.engine,
-            unanswered: pass
-                .started
-                .iter()
-                .any(|mark| !pass.answered.contains(mark)),
+            turns: tree.active_turns(),
+            last_verdict: tree.last_verdict().cloned(),
+            last_engine: tree.last_request_engine().cloned(),
+            unanswered: tree.has_unanswered_started(),
             pending,
-        }
-    }
-}
-
-impl Pass {
-    /// Notes what the card reads of `entry`, path entry or not.
-    fn note(&mut self, entry: &Arc<Entry>) {
-        match &entry.body {
-            EntryBody::User(user) if user.origin == Origin::Typed && self.title.is_none() => {
-                self.title = Some(cap(first_line(&user.text)));
-            }
-            EntryBody::Assistant(assistant) => {
-                self.verdict = Some(assistant.verdict.clone());
-                self.engine = Some(assistant.request.engine.clone());
-            }
-            EntryBody::Partial(partial) => self.engine = Some(partial.request.engine.clone()),
-            EntryBody::Refused(refused) => self.engine = Some(refused.request.engine.clone()),
-            EntryBody::Empty(empty) => self.engine = Some(empty.request.engine.clone()),
-            EntryBody::Tool(tool) => {
-                let owner = entry
-                    .parent
-                    .and_then(|parent| self.owners.get(&parent).copied().or(Some(parent)));
-                if let Some(owner) = owner {
-                    self.owners.insert(entry.id, owner);
-                    self.answered.insert((owner, tool.call.clone()));
-                }
-            }
-            EntryBody::Started(mark) => self.started.push((mark.entry, mark.call.clone())),
-            // Only the root header records the folder; a later one holds none (the journal does not read otherwise).
-            EntryBody::Header(header) if entry.parent.is_none() => {
-                self.folder = header.folder.clone();
-            }
-            EntryBody::Header(_)
-            | EntryBody::User(_)
-            | EntryBody::Command(_)
-            | EntryBody::Note(_)
-            | EntryBody::Cut(_)
-            | EntryBody::Head(_)
-            | EntryBody::Fact(_)
-            | EntryBody::Engine(_)
-            | EntryBody::Inbox(_)
-            | EntryBody::Todo(_)
-            | EntryBody::Policy(_) => {}
         }
     }
 }
@@ -520,6 +451,11 @@ fn label(entry: &Entry) -> String {
         | EntryBody::Todo(_)
         | EntryBody::Policy(_) => String::new(),
     }
+}
+
+/// The first non-blank line of `text`, trimmed and capped to [`LABEL`] characters (shared with [`Tree`] for titles).
+pub(crate) fn cap_first_line(text: &str) -> String {
+    cap(first_line(text))
 }
 
 /// The first line of `text` that holds more than white space, trimmed.

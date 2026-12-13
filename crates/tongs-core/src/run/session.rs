@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use super::check;
 use super::compact;
 use super::deadline::{Deadline, Timing};
 use super::error::{RunError, SessionError};
@@ -36,9 +37,12 @@ use crate::journal::{Journal, JournalError, Repair};
 use crate::projection::{PathImages, Projection, ProjectionError};
 use crate::sight::Sight;
 use crate::store::{BlobStore, Durability, FactStore, Store};
-use crate::todo::{Nudge, Standing, TodoEdit, TodoList};
+use crate::todo::{Nudge, TodoEdit, TodoList, TodoTracker};
 use crate::tools::{ApprovalMode, Recorded, recorded_mode};
-use crate::tree::{Tree, TreeView};
+use crate::tree::{
+    ActiveWindow, FLAG_CHECK_RELEVANT, FLAG_POLICY_ALWAYS, FLAG_TODO_RELEVANT, SessionCard, Tree,
+    TreeError, TreeView,
+};
 use crate::units::{Bytes, Tokens};
 use crate::wire::{Reasoning, RenderSettings, RequestFields, Temperature};
 use crate::workfolder::WorkFolder;
@@ -113,12 +117,16 @@ pub(crate) struct State {
     /// Whether a run the model ends with todo items left asks it once more, as the host last said
     /// ([`Session::set_todo_nudge`]); not journaled.
     pub(crate) nudge: Nudge,
+    /// Incremental todo standing on the active path (survives shedding across compactions).
+    pub(crate) todo: TodoTracker,
+    /// Incremental stop-check record on the active path (survives shedding across compactions).
+    pub(crate) checks: check::Record,
 }
 
 impl State {
-    /// The state of an open journal, read whole once.
+    /// The state of an open journal, read whole once and then shed to its active projection window.
     fn new(
-        journal: Journal,
+        mut journal: Journal,
         engine: Arc<dyn Engine>,
         fields: RequestFields,
         facts: EngineFacts,
@@ -128,6 +136,9 @@ impl State {
         let projection = Projection::open(journal.tree().path(), journal.tree().images())?;
         let requests = Requests::from_tree(journal.tree());
         let recorded = recorded_mode(journal.tree());
+        let todo = TodoTracker::from_active(journal.tree());
+        let checks = check::Record::from_active(journal.tree());
+        journal.shed_inactive();
         Ok(Self {
             journal,
             projection,
@@ -142,6 +153,8 @@ impl State {
             upkeep: Upkeep::Off,
             timing: Timing::Open,
             nudge: Nudge::Off,
+            todo,
+            checks,
         })
     }
 
@@ -152,7 +165,7 @@ impl State {
         self.journal.is_unsettled() || self.projection.waiting().is_some()
     }
 
-    /// Reads the journal again and repairs it, then rebuilds what the state keeps from it.
+    /// Reads the journal again and repairs it, rebuilds what the state keeps from it, then sheds inactive entries.
     async fn settle(&mut self, seats: &Seats) -> Result<Repair, JournalError> {
         let repair = self
             .journal
@@ -160,13 +173,6 @@ impl State {
             .await?;
         let projection =
             Projection::open(self.journal.tree().path(), self.journal.tree().images())?;
-        self.rebuild(seats, projection);
-        Ok(repair)
-    }
-
-    /// Takes `projection`, the active path's, and rebuilds from the journal the requests (whose tip tally follows
-    /// the active path) and the tools' gate (whose "always" answers are the journal's).
-    fn rebuild(&mut self, seats: &Seats, projection: Projection) {
         self.projection = projection;
         self.recorded = recorded_mode(self.journal.tree());
         self.requests = Requests::from_tree(self.journal.tree());
@@ -176,19 +182,78 @@ impl State {
             self.tools.work().clone(),
             self.sight,
         );
+        self.todo = TodoTracker::from_active(self.journal.tree());
+        self.checks = check::Record::from_active(self.journal.tree());
+        self.journal.shed_inactive();
+        Ok(repair)
     }
 
     /// Makes head `name` name path entry `to` and active, with a synced `head` entry off the active head's entry,
-    /// and rebuilds the state on its path. `to`'s path is projected before anything is written, so a path this build
-    /// cannot send is refused with nothing written.
+    /// and rebuilds the state on its path. `to`'s live window and flagged entries are reloaded from the journal and
+    /// projected before anything is written, so a damaged or unsendable path is refused with nothing written.
     async fn move_head(
         &mut self,
         seats: &Seats,
         name: HeadName,
         to: EntryId,
     ) -> Result<Arc<Entry>, JournalError> {
-        let path = self.journal.tree().path_to(to).unwrap_or_default();
-        let moved = self.write_head_move(seats, name, to, path).await;
+        let session = self.journal.session();
+        let store = Arc::clone(self.journal.store());
+        let path_slots = self
+            .journal
+            .tree()
+            .path_slot_indices(to)
+            .unwrap_or_default();
+        let Some((window, _)) =
+            crate::journal::load_window(store.as_ref(), session, self.journal.tree(), to).await?
+        else {
+            return Err(JournalError::Path(ProjectionError::NoHeader));
+        };
+        let policy_slots =
+            self.journal
+                .tree()
+                .flagged_slots_for_path(&path_slots, FLAG_POLICY_ALWAYS, true);
+        let todo_slots =
+            self.journal
+                .tree()
+                .flagged_slots_for_path(&path_slots, FLAG_TODO_RELEVANT, true);
+        let check_slots =
+            self.journal
+                .tree()
+                .flagged_slots_for_path(&path_slots, FLAG_CHECK_RELEVANT, false);
+        let mut all_flagged =
+            Vec::with_capacity(policy_slots.len() + todo_slots.len() + check_slots.len());
+        all_flagged.extend_from_slice(&policy_slots);
+        all_flagged.extend_from_slice(&todo_slots);
+        all_flagged.extend_from_slice(&check_slots);
+        all_flagged.sort_unstable();
+        all_flagged.dedup();
+        let reloaded_flagged = crate::journal::reload_slots(
+            store.as_ref(),
+            session,
+            self.journal.tree(),
+            &all_flagged,
+        )
+        .await?;
+        let policies: Vec<Arc<Entry>> = self
+            .journal
+            .tree()
+            .resolve_slots(&policy_slots, &reloaded_flagged)
+            .into_iter()
+            .map(|(_, entry)| entry)
+            .collect();
+        let todo_entries = self
+            .journal
+            .tree()
+            .resolve_slots(&todo_slots, &reloaded_flagged);
+        let check_entries = self
+            .journal
+            .tree()
+            .resolve_slots(&check_slots, &reloaded_flagged);
+        let next_todo = TodoTracker::from_flagged(self.journal.tree(), &path_slots, &todo_entries);
+        let next_checks = check::Record::from_flagged(&path_slots, &check_entries);
+
+        let moved = self.write_head_move(seats, name, to, window).await;
         let (entry, projection) = match moved {
             Ok(done) => done,
             Err(error) => {
@@ -199,22 +264,34 @@ impl State {
                 return Err(error);
             }
         };
-        self.rebuild(seats, projection);
+        self.projection = projection;
+        self.recorded = recorded_mode(self.journal.tree());
+        self.requests.set_tip(self.journal.tree().active_tally());
+        self.tools = SessionTools::opened_with_policies(
+            seats.tools.as_ref(),
+            self.journal.tree(),
+            &policies,
+            self.tools.work().clone(),
+            self.sight,
+        );
+        self.todo = next_todo;
+        self.checks = next_checks;
         Ok(entry)
     }
 
-    /// The images of `path` read, `path` projected, and the `head` entry that moves head `name` to `to` appended: the
-    /// entry and the projection to rebuild on. A refusal at any step leaves the images read held, for the caller to let go.
+    /// The images of `window` read, `window` projected, and the `head` entry that moves head `name` to `to` appended:
+    /// the entry and the projection to rebuild on. A refusal at any step leaves the images read held, for the caller to
+    /// let go.
     async fn write_head_move(
         &mut self,
         seats: &Seats,
         name: HeadName,
         to: EntryId,
-        path: Vec<Arc<Entry>>,
+        window: ActiveWindow,
     ) -> Result<(Arc<Entry>, Projection), JournalError> {
         // The images of the path it moves to are read now, and only these: the other branches' stay in their blob files.
-        self.journal.load_path_images(&path).await?;
-        let projection = Projection::with_images(path, self.journal.tree().images())?;
+        self.journal.load_path_images(window.entries()).await?;
+        let projection = Projection::with_images_window(window, self.journal.tree().images())?;
         let entry = Entry {
             id: seats.ids.entry(),
             parent: Some(self.journal.tree().active_entry()),
@@ -403,34 +480,11 @@ impl Session {
             .engine_entry()
             .and_then(|moved| seats.engine(&moved.engine))
             .or_else(|| {
-                Requests::from_tree(tree)
-                    .last_engine()
+                tree.last_request_engine()
                     .and_then(|last| seats.engine(last))
             })
             .unwrap_or_else(|| seats.default_engine());
-        let last_fields = tree
-            .entries()
-            .iter()
-            .rev()
-            .find_map(|entry| match &entry.body {
-                EntryBody::Assistant(assistant) => Some(&assistant.request.fields),
-                EntryBody::Partial(partial) => Some(&partial.request.fields),
-                EntryBody::Refused(refused) => Some(&refused.request.fields),
-                EntryBody::Empty(empty) => Some(&empty.request.fields),
-                EntryBody::Header(_)
-                | EntryBody::User(_)
-                | EntryBody::Command(_)
-                | EntryBody::Note(_)
-                | EntryBody::Cut(_)
-                | EntryBody::Tool(_)
-                | EntryBody::Head(_)
-                | EntryBody::Started(_)
-                | EntryBody::Fact(_)
-                | EntryBody::Engine(_)
-                | EntryBody::Inbox(_)
-                | EntryBody::Todo(_)
-                | EntryBody::Policy(_) => None,
-            });
+        let last_fields = tree.last_request_fields();
         let fields = fields(
             engine.id(),
             last_fields.and_then(|last| last.max_tokens),
@@ -626,7 +680,7 @@ impl Session {
                 at: existing,
             });
         }
-        let Some(kind) = tree.get(at).map(|entry| entry.kind()) else {
+        let Some(kind) = tree.meta(at).map(|meta| meta.kind) else {
             return Err(SessionError::UnknownEntry { session, entry: at });
         };
         if !tree.is_branch_point(at) {
@@ -747,16 +801,26 @@ impl Session {
                 state
                     .journal
                     .tree()
-                    .path()
-                    .iter()
-                    .rev()
-                    .find_map(|entry| {
-                        let EntryBody::Header(header) = &entry.body else {
-                            return None;
-                        };
-                        Some(header.settings.clone())
+                    .active_header()
+                    .and_then(|entry| match &entry.body {
+                        EntryBody::Header(header) => header.settings.clone(),
+                        EntryBody::User(_)
+                        | EntryBody::Assistant(_)
+                        | EntryBody::Tool(_)
+                        | EntryBody::Command(_)
+                        | EntryBody::Cut(_)
+                        | EntryBody::Note(_)
+                        | EntryBody::Partial(_)
+                        | EntryBody::Refused(_)
+                        | EntryBody::Empty(_)
+                        | EntryBody::Head(_)
+                        | EntryBody::Started(_)
+                        | EntryBody::Fact(_)
+                        | EntryBody::Engine(_)
+                        | EntryBody::Inbox(_)
+                        | EntryBody::Todo(_)
+                        | EntryBody::Policy(_) => None,
                     })
-                    .flatten()
             })
             .map_err(|Busy| SessionError::Busy {
                 session: self.inner.id,
@@ -819,8 +883,7 @@ impl Session {
         Ok(())
     }
 
-    /// The todo list on the active path: the last list-changing entry on it, a model's call or a person's edit
-    /// ([`Standing::on_path`]). O(entries).
+    /// The todo list on the active path: the last list-changing entry on it, a model's call or a person's edit. O(1).
     ///
     /// # Errors
     ///
@@ -828,11 +891,7 @@ impl Session {
     pub fn todo(&self) -> Result<TodoList, SessionError> {
         self.inner
             .door
-            .read(|state| {
-                Standing::on_path(state.journal.tree(), state.projection.path())
-                    .list()
-                    .clone()
-            })
+            .read(|state| state.todo.standing().list().clone())
             .map_err(|Busy| SessionError::Busy {
                 session: self.inner.id,
             })
@@ -859,19 +918,20 @@ impl Session {
             .hold()
             .map_err(|Busy| SessionError::Busy { session })?;
         self.settle_interrupted(&mut state).await?;
-        let before = Standing::on_path(state.journal.tree(), state.projection.path());
-        let list = before.list().edited(&edit)?;
+        let list = state.todo.standing().list().edited(&edit)?;
+        let todo_entry = TodoEntry {
+            edit,
+            items: list.items(),
+        };
         let seats = self.inner.seats.as_ref();
         let entry = Entry {
             id: seats.ids.entry(),
             parent: Some(state.journal.tree().active_entry()),
             at: seats.clock.now(),
-            body: EntryBody::Todo(TodoEntry {
-                edit,
-                items: list.items(),
-            }),
+            body: EntryBody::Todo(todo_entry.clone()),
         };
         state.journal.append(entry, Durability::Synced).await?;
+        state.todo.observe_edit(&todo_entry);
         Ok(list)
     }
 
@@ -959,43 +1019,60 @@ impl Session {
     }
 
     /// The session's tree now, with each node's values and the resume card's facts (design §6.1); a copy, so it
-    /// stays as read while the session goes on. The state is held only to copy the tree (O(entries) pointers); the
-    /// view is built after, so a prompt from another task meanwhile is not refused. O(entries).
+    /// stays as read while the session goes on. The state is held only to copy the snapshot; any shed entries are
+    /// reloaded from the journal afterwards without holding the session lock.
     ///
     /// # Errors
     ///
     /// [`SessionError::Busy`] while a run is on: the run holds the tree. [`crate::run::Harness::view_session`] reads
-    /// the journal meanwhile.
-    pub fn tree(&self) -> Result<TreeView, SessionError> {
-        Ok(self.snapshot()?.tree())
+    /// the journal meanwhile. [`SessionError::Journal`] ([`JournalError::EntryUnavailable`]) when a shed entry's
+    /// journal line cannot be reloaded.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the session and journal unchanged.
+    pub async fn tree(&self) -> Result<TreeView, SessionError> {
+        let snapshot = self.snapshot()?;
+        Ok(snapshot.tree().await?)
     }
 
     /// The price of a request on `target` against what the session's engine holds, under its facts
-    /// ([`crate::run::price`]); `None` when `target` is not a branch point. O(the target's path), after the state is
-    /// held only to copy what the price reads, as [`Session::tree`] does.
+    /// ([`crate::run::price`]); `None` when `target` is not a branch point. Reloads only `target`'s live projection
+    /// window when shed, without holding the session lock.
     ///
     /// # Errors
     ///
-    /// [`SessionError::Busy`] while a run is on.
-    pub fn price(&self, target: EntryId) -> Result<Option<Price>, SessionError> {
-        Ok(self.snapshot()?.price(target))
+    /// [`SessionError::Busy`] while a run is on; [`SessionError::Journal`] ([`JournalError::EntryUnavailable`]) when
+    /// a shed entry on `target`'s live window cannot be reloaded.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the session and journal unchanged.
+    pub async fn price(&self, target: EntryId) -> Result<Option<Price>, SessionError> {
+        let snapshot = self.snapshot()?;
+        Ok(snapshot.price(target).await?)
     }
 
-    /// The price of every branch point of the session's tree ([`crate::run::prices`]), in journal order, after the
-    /// state is held only to copy what the prices read, as [`Session::tree`] does.
+    /// The price of every branch point of the session's tree ([`crate::run::prices`]), in journal order, reloading any
+    /// shed entries from the journal without holding the session lock.
     ///
     /// # Errors
     ///
-    /// [`SessionError::Busy`] while a run is on.
-    pub fn prices(&self) -> Result<Vec<(EntryId, Price)>, SessionError> {
-        Ok(self.snapshot()?.prices())
+    /// [`SessionError::Busy`] while a run is on; [`SessionError::Journal`] ([`JournalError::EntryUnavailable`]) when
+    /// a shed entry cannot be reloaded.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the session and journal unchanged.
+    pub async fn prices(&self) -> Result<Vec<(EntryId, Price)>, SessionError> {
+        let snapshot = self.snapshot()?;
+        Ok(snapshot.prices().await?)
     }
 
-    /// Copies of what a read of the state needs, as one state of the journal: the tree, what the session's engine
-    /// holds and its facts. The copies are the whole of it: the [`Snapshot`] holds no handle on the session, so it
-    /// holds no lock on the journal, and its tree, prices and card are worked out from it wherever the host likes
-    /// (a blocking task, a thread) while the session is dropped, reopened or run. O(entries) pointers, the state held
-    /// only for the copy.
+    /// Copies of what a read of the state needs, as one state of the journal: the tree (with any inactive entries still
+    /// shed), the store handle for on-demand reloads, what the session's engine holds and its facts. The snapshot holds
+    /// no handle on the session, so it holds no lock on the journal, and its tree, prices and card are worked out from
+    /// it wherever the host likes while the session is dropped, reopened or run.
     ///
     /// # Errors
     ///
@@ -1005,6 +1082,7 @@ impl Session {
             .door
             .read(|state| Snapshot {
                 session: self.inner.id,
+                store: Arc::clone(state.journal.store()),
                 tree: state.journal.tree().clone(),
                 cached: state.requests.cached(state.engine.id()),
                 facts: state.facts.clone(),
@@ -1161,20 +1239,32 @@ impl Session {
     }
 }
 
-/// One state of a session's journal, copied out of it ([`Session::snapshot`]): the tree, what the session's engine
-/// holds of it, and the engine's facts. It owns its copies and no handle on the session, so it cannot hold the
-/// journal's lock: a read built from it, however long it takes and wherever it runs, never keeps a dropped session
-/// locked, and the tree, the prices and the card it gives are of one state by construction.
-#[derive(Debug)]
+/// One state of a session's journal, copied out of it ([`Session::snapshot`]): the tree (possibly with inactive
+/// entries shed), the store handle for verified on-demand reloads, what the session's engine holds of it, and the
+/// engine's facts. It owns its copies and no handle on the session, so it cannot hold the journal's lock: a read built
+/// from it, however long it takes and wherever it runs, never keeps a dropped session locked, and the tree, the prices
+/// and the card it gives are of one state by construction.
 pub struct Snapshot {
     /// The session the copies are of.
     session: SessionId,
+    /// The store to reload shed entries from on demand.
+    store: Arc<dyn Store>,
     /// The journal's tree as it was copied.
     tree: Tree,
     /// What the session's engine held then.
     cached: Cached,
     /// The engine's facts.
     facts: EngineFacts,
+}
+
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("session", &self.session)
+            .field("entries", &self.tree.len())
+            .field("resident", &self.tree.resident_len())
+            .finish_non_exhaustive()
+    }
 }
 
 impl Snapshot {
@@ -1184,19 +1274,143 @@ impl Snapshot {
         self.session
     }
 
-    /// The tree with each node's values and the resume card's facts, as [`Session::tree`] reads it. O(entries).
+    /// The session's resume card, computed in O(1) from tracked tree facts without disk I/O.
     #[must_use]
-    pub fn tree(&self) -> TreeView {
-        TreeView::new(self.session, self.tree.clone(), Bytes::new(0))
+    pub fn card(&self) -> SessionCard {
+        SessionCard::read(self.session, &self.tree, Bytes::new(0))
+    }
+
+    /// The copied tree as it stands in memory (entries outside the active projection window may be shed).
+    #[must_use]
+    pub const fn live_tree(&self) -> &Tree {
+        &self.tree
+    }
+
+    /// Whether every entry in this snapshot's tree is already resident in memory.
+    #[must_use]
+    pub fn is_hydrated(&self) -> bool {
+        self.tree.is_hydrated()
+    }
+
+    /// Reloads every shed entry from the journal store, returning a [`HydratedSnapshot`] whose `tree`, `price`, and
+    /// `prices` methods are synchronous and suitable for `spawn_blocking`. Does zero store reads if already hydrated.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::EntryUnavailable`] when a shed entry's journal line is missing, changed, malformed, or
+    /// mismatched; [`JournalError::Store`] on other store failures.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the snapshot and store unchanged.
+    pub async fn hydrate(&self) -> Result<HydratedSnapshot, JournalError> {
+        let tree =
+            crate::journal::hydrate_tree(self.store.as_ref(), self.session, &self.tree).await?;
+        Ok(HydratedSnapshot {
+            session: self.session,
+            tree,
+            cached: self.cached.clone(),
+            facts: self.facts.clone(),
+        })
+    }
+
+    /// The tree with each node's values and the resume card's facts, as [`Session::tree`] reads it. Reloads shed
+    /// entries from the journal on demand.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::EntryUnavailable`] or [`JournalError::Store`] if a shed entry cannot be reloaded.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the snapshot and store unchanged.
+    pub async fn tree(&self) -> Result<TreeView, JournalError> {
+        let hydrated = self.hydrate().await?;
+        Ok(hydrated.tree()?)
     }
 
     /// The price of a request on `target`, as [`Session::price`] reads it; `None` when `target` is not a branch point.
+    /// Reloads only `target`'s live projection window when shed.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::EntryUnavailable`] or [`JournalError::Store`] if a shed entry on `target`'s live window cannot
+    /// be reloaded.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the snapshot and store unchanged.
+    pub async fn price(&self, target: EntryId) -> Result<Option<Price>, JournalError> {
+        let Some(tally) = self.tree.tally_at(target) else {
+            return Ok(None);
+        };
+        let Some((window, _)) =
+            crate::journal::load_window(self.store.as_ref(), self.session, &self.tree, target)
+                .await?
+        else {
+            return Ok(None);
+        };
+        Ok(price::price_window(
+            &self.tree,
+            window,
+            tally,
+            &self.cached,
+            &self.facts,
+        ))
+    }
+
+    /// The price of every branch point, in journal order, as [`Session::prices`] reads them. Reloads shed entries on
+    /// demand.
+    ///
+    /// # Errors
+    ///
+    /// [`JournalError::EntryUnavailable`] or [`JournalError::Store`] if a shed entry cannot be reloaded.
+    ///
+    /// # Cancel safety
+    ///
+    /// Read-only; dropping this future leaves the snapshot and store unchanged.
+    pub async fn prices(&self) -> Result<Vec<(EntryId, Price)>, JournalError> {
+        Ok(self.hydrate().await?.prices())
+    }
+}
+
+/// A [`Snapshot`] whose tree has been hydrated from its journal ([`Snapshot::hydrate`]), ready for synchronous
+/// full-tree reads (`tree`, `price`, `prices`) on a blocking thread.
+#[derive(Debug)]
+pub struct HydratedSnapshot {
+    /// The session the snapshot is of.
+    session: SessionId,
+    /// The fully hydrated tree.
+    tree: Tree,
+    /// What the session's engine held then.
+    cached: Cached,
+    /// The engine's facts.
+    facts: EngineFacts,
+}
+
+impl HydratedSnapshot {
+    /// The session the snapshot is of.
+    #[must_use]
+    pub const fn session(&self) -> SessionId {
+        self.session
+    }
+
+    /// The full [`TreeView`] over the hydrated tree.
+    ///
+    /// # Errors
+    ///
+    /// [`TreeError::EntryShed`] if the tree is not hydrated (never happens for a [`HydratedSnapshot`]).
+    pub fn tree(&self) -> Result<TreeView, TreeError> {
+        TreeView::new(self.session, self.tree.clone(), Bytes::new(0))
+    }
+
+    /// The price of a request on `target`; `None` when `target` is not a branch point.
     #[must_use]
     pub fn price(&self, target: EntryId) -> Option<Price> {
         price::price(&self.tree, target, &self.cached, &self.facts)
     }
 
-    /// The price of every branch point, in journal order, as [`Session::prices`] reads them.
+    /// The price of every branch point, in journal order.
     #[must_use]
     pub fn prices(&self) -> Vec<(EntryId, Price)> {
         price::prices(&self.tree, &self.cached, &self.facts)

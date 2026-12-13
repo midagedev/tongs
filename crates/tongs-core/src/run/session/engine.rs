@@ -78,6 +78,30 @@ impl Session {
             return Ok(Moved::Already);
         }
         let facts = seats.facts_of(&on.engine).await?;
+        let path_slots = state
+            .journal
+            .tree()
+            .path_slot_indices(state.journal.tree().active_entry())
+            .unwrap_or_default();
+        let policy_slots = state.journal.tree().flagged_slots_for_path(
+            &path_slots,
+            crate::tree::FLAG_POLICY_ALWAYS,
+            true,
+        );
+        let reloaded_policies = crate::journal::reload_slots(
+            state.journal.store().as_ref(),
+            session,
+            state.journal.tree(),
+            &policy_slots,
+        )
+        .await?;
+        let policies: Vec<_> = state
+            .journal
+            .tree()
+            .resolve_slots(&policy_slots, &reloaded_policies)
+            .into_iter()
+            .map(|(_, entry)| entry)
+            .collect();
         if !says_so {
             let ctx = Ctx {
                 seats,
@@ -95,9 +119,10 @@ impl Session {
         // decides it, and the toolbox is made again with it, so a tool that returns an image answers for the engine
         // the next request goes to. The grants are the journal's, read back as a repair reads them.
         let sight = seats.sight_of(held.as_ref());
-        state.tools = SessionTools::opened(
+        state.tools = SessionTools::opened_with_policies(
             seats.tools.as_ref(),
             state.journal.tree(),
+            &policies,
             state.tools.work().clone(),
             sight,
         );

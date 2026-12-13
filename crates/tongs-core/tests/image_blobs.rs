@@ -965,7 +965,15 @@ async fn a_refused_move_of_the_head_lets_go_of_the_pictures_it_read_and_a_sessio
     store.remove_blob(&id, lost).await.unwrap();
     let (harness, server) = harness_over(&store).await;
     let session = harness.open_session(&id).await.unwrap();
-    let held_by = |session: &Session| session.tree().unwrap().tree().images().held_bytes().get();
+    let held_by = |session: &Session| {
+        session
+            .snapshot()
+            .unwrap()
+            .live_tree()
+            .images()
+            .held_bytes()
+            .get()
+    };
     assert_eq!(
         held_by(&session),
         12 * 3_700_000,

@@ -57,7 +57,7 @@ async fn a_new_session_records_the_folder_it_was_started_in_in_its_first_header_
         .unwrap();
     let recorded = Folder::At(FolderPath::new(text_of(&here)).unwrap());
     assert_eq!(
-        session.tree().unwrap().card().folder,
+        session.tree().await.unwrap().card().folder,
         recorded,
         "the resume card reads the folder off the first header"
     );
@@ -86,7 +86,7 @@ async fn a_new_session_records_the_folder_it_was_started_in_in_its_first_header_
         "no later entry repeats the folder"
     );
     assert_eq!(
-        session.tree().unwrap().card().folder,
+        session.tree().await.unwrap().card().folder,
         recorded,
         "the folder a session is reopened in does not move the recorded one"
     );
@@ -102,7 +102,7 @@ async fn a_session_made_with_no_work_folder_records_none_rather_than_an_empty_on
         "no folder granted, no `folder` key: {written}"
     );
     assert_eq!(
-        session.tree().unwrap().card().folder,
+        session.tree().await.unwrap().card().folder,
         Folder::Unrecorded,
         "the card says so in a type, not in an empty text"
     );
@@ -141,7 +141,7 @@ async fn a_journal_written_before_the_folder_was_recorded_opens_reads_as_unrecor
         .await
         .unwrap();
     assert_eq!(
-        session.tree().unwrap().card().folder,
+        session.tree().await.unwrap().card().folder,
         Folder::Unrecorded,
         "an open session of it reads the same"
     );

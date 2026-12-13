@@ -1001,8 +1001,8 @@ impl Rig {
         Journal::view(self.store.as_ref(), session)
             .await
             .unwrap()
-            .entries()
-            .to_vec()
+            .entries_all()
+            .unwrap()
     }
 
     /// The session's active path projects, and no call on it waits for a result.

@@ -255,7 +255,7 @@ async fn run(rounds: usize, price_rounds: usize) -> Run {
     for _ in 0..rounds {
         let before = traffic.counts();
         let started = Instant::now();
-        let read = session.tree().unwrap();
+        let read = session.tree().await.unwrap();
         tree.note(started, before, &traffic);
         assert_eq!(
             read.nodes().len(),
@@ -268,7 +268,7 @@ async fn run(rounds: usize, price_rounds: usize) -> Run {
     for _ in 0..price_rounds {
         let before = traffic.counts();
         let started = Instant::now();
-        points = session.prices().unwrap().len();
+        points = session.prices().await.unwrap().len();
         prices.note(started, before, &traffic);
     }
     Run {

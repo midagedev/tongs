@@ -91,7 +91,7 @@ type Row<'a> = (&'a str, u32, u32, Option<Tokens>, u32, Vec<&'a str>);
 #[tokio::test]
 async fn a_view_gives_each_node_its_label_turn_waiting_calls_tokens_and_heads() {
     let Branched { tree, ids } = branched().await;
-    let view = TreeView::new(session(), tree, Bytes::new(0));
+    let view = TreeView::new(session(), tree, Bytes::new(0)).unwrap();
     let rows: Vec<Row<'_>> = view
         .nodes()
         .iter()
@@ -175,7 +175,10 @@ async fn the_resume_card_reads_the_title_activity_heads_turns_verdict_and_open_m
     let Branched { tree, .. } = branched().await;
     let card = SessionCard::read(session(), &tree, Bytes::new(5));
     assert_eq!(card.title, "Fix the bug.", "the first typed line");
-    assert_eq!(card.last_activity, tree.entries().last().unwrap().at);
+    assert_eq!(
+        card.last_activity,
+        tree.resident_entries().last().unwrap().at
+    );
     assert_eq!(
         (card.entries, card.heads, card.active.as_str(), card.turns),
         (11, 2, "b1", 1),
@@ -189,7 +192,9 @@ async fn the_resume_card_reads_the_title_activity_heads_turns_verdict_and_open_m
     );
     assert_eq!(card.pending, Bytes::new(5));
     assert_eq!(
-        TreeView::new(session(), tree, Bytes::new(5)).card(),
+        TreeView::new(session(), tree, Bytes::new(5))
+            .unwrap()
+            .card(),
         &card,
         "the view's card is the card"
     );
@@ -326,7 +331,7 @@ async fn a_run_of_user_entries_is_one_turn_and_an_edit_starts_before_it() {
     let again = p.path(user("Next."));
     let ids = [h.id, first.id, second.id, answer.id, again.id];
     let tree = tree_of(vec![h, first, second, answer, again]).await;
-    let view = TreeView::new(session(), tree, Bytes::new(0));
+    let view = TreeView::new(session(), tree, Bytes::new(0)).unwrap();
     let turns: Vec<u32> = view.nodes().iter().map(|node| node.turn).collect();
     assert_eq!(
         turns,
@@ -361,7 +366,7 @@ async fn a_command_is_a_node_that_opens_no_turn_and_the_prompt_after_it_does() {
     let next = p.path(user("Why?"));
     let ids = [h.id, first.id, answer.id, ran.id, next.id];
     let tree = tree_of(vec![h, first, answer, ran, next]).await;
-    let view = TreeView::new(session(), tree, Bytes::new(0));
+    let view = TreeView::new(session(), tree, Bytes::new(0)).unwrap();
     let rows: Vec<(&str, u32)> = view
         .nodes()
         .iter()
@@ -425,7 +430,7 @@ async fn compaction_label_after(turns: usize, summary: &str) -> String {
     }));
     let id = compaction.id;
     path.push(compaction);
-    let view = TreeView::new(session(), tree_of(path).await, Bytes::new(0));
+    let view = TreeView::new(session(), tree_of(path).await, Bytes::new(0)).unwrap();
     view.node(id)
         .expect("the compaction is a node")
         .label

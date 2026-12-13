@@ -32,7 +32,7 @@ use crate::ids::EntryId;
 use crate::image::Unavailability;
 use crate::outcome::{self, Prior, Reused, Series};
 use crate::projection::{Projection, ProjectionError};
-use crate::tree::Tree;
+use crate::tree::{ActiveWindow, Tree};
 use crate::units::{Millis, Tokens};
 
 /// What an engine holds, as a session's journal knows it (design §4.3 step 1): the requests the session sent it,
@@ -176,6 +176,29 @@ pub fn price(tree: &Tree, target: EntryId, cached: &Cached, facts: &EngineFacts)
     ))
 }
 
+/// The price of a target whose live projection window has already been materialized (reloaded on demand without
+/// hydrating the whole tree).
+pub(crate) fn price_window(
+    tree: &Tree,
+    window: ActiveWindow,
+    tally: Tally,
+    cached: &Cached,
+    facts: &EngineFacts,
+) -> Option<Price> {
+    let projection = Projection::open_window(window, tree.images()).ok()?;
+    if projection.waiting().is_some() {
+        return None;
+    }
+    Some(projected(
+        tree,
+        &projection,
+        tally,
+        cached,
+        facts,
+        LastPath::Project,
+    ))
+}
+
 /// The price of every branch point of `tree`, in journal order: each as [`price`] gives it, so a target that has a price
 /// there has the same one here, and one that has none (a path that cannot be projected, which [`price`] answers `None`)
 /// has none here. One walk down the tree pushes each path entry into a projection once and copies the projection only
@@ -185,24 +208,26 @@ pub fn price(tree: &Tree, target: EntryId, cached: &Cached, facts: &EngineFacts)
 /// path that names one is priced [`Price::ImageUnavailable`], not dropped along with everything below it.
 #[must_use]
 pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId, Price)> {
-    let entries = tree.entries();
+    let entries: Vec<&Arc<Entry>> = tree.resident_entries().collect();
     let mut children: HashMap<EntryId, Vec<&Arc<Entry>>> = HashMap::new();
     let mut order: HashMap<EntryId, usize> = HashMap::with_capacity(entries.len());
-    for (at, entry) in entries.iter().enumerate() {
+    for (at, &entry) in entries.iter().enumerate() {
         order.insert(entry.id, at);
         if let (Class::Path, Some(parent)) = (entry.kind().class(), entry.parent) {
             children.entry(parent).or_default().push(entry);
         }
     }
-    // L's path, projected once for every branch point whose own list does not hold L's.
+    // L's path, projected once for every branch point whose own list does not hold L's (skipped when L's prefix chain
+    // was already captured in `cached`).
     let held = cached
         .served
         .as_ref()
+        .filter(|served| served.last().chain().is_empty())
         .and_then(|served| tree.path_to(served.last().parent()))
         .and_then(|path| Projection::open(path, tree.images()).ok());
     let mut priced: Vec<Option<Price>> = vec![None; entries.len()];
     let mut walk: Vec<(EntryId, Projection, Tally)> = Vec::new();
-    if let Some(root) = entries.first()
+    if let Some(&root) = entries.first()
         && let Ok(projection) = Projection::open(vec![Arc::clone(root)], tree.images())
     {
         walk.push((root.id, projection, Tally::default().after(root)));
@@ -282,7 +307,13 @@ pub(crate) fn projected(
         (None, LastPath::Project | LastPath::Given(_)) => Held::NoLast,
         (Some(served), LastPath::Project) => Held::of(&n, served.last()),
         (Some(served), LastPath::Given(Some(path))) => Held::given(&n, served.last(), path),
-        (Some(_), LastPath::Given(None)) => Held::Unreadable,
+        (Some(served), LastPath::Given(None)) => {
+            if served.last().chain().is_empty() {
+                Held::Unreadable
+            } else {
+                Held::of(&n, served.last())
+            }
+        }
     };
     let series = Series {
         request: projection,

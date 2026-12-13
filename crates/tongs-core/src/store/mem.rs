@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{
-    BlobStore, Durability, FactStore, Put, Store, StoreError, StoreLock, first_line_within_bound,
+    BlobStore, ByteRange, Durability, FactStore, Put, Store, StoreError, StoreLock,
+    first_line_within_bound, slice_ranges,
 };
 use crate::BoxFuture;
 use crate::engine::EngineId;
@@ -117,6 +118,19 @@ impl Store for MemStore {
                 let line = journal.bytes.get(..end).unwrap_or_default().to_vec();
                 first_line_within_bound(*id, line)
             })
+        })
+    }
+
+    fn read_ranges<'a>(
+        &'a self,
+        id: &'a SessionId,
+        ranges: &'a [ByteRange],
+    ) -> BoxFuture<'a, Result<Vec<Vec<u8>>, StoreError>> {
+        Box::pin(async move {
+            if ranges.is_empty() {
+                return Ok(Vec::new());
+            }
+            self.with(id, |journal| slice_ranges(*id, &journal.bytes, ranges))
         })
     }
 

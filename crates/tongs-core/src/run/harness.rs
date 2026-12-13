@@ -725,7 +725,7 @@ impl Harness {
     /// It writes nothing; dropped, nothing happened.
     pub async fn view_session(&self, id: &SessionId) -> Result<TreeView, SessionError> {
         let (tree, pending) = Journal::peek(self.seats.store.as_ref(), *id).await?;
-        Ok(TreeView::new(*id, tree, pending))
+        Ok(TreeView::new(*id, tree, pending).map_err(JournalError::from)?)
     }
 
     /// Every session in the store, in id order (the order they were made in), each with its resume card read as

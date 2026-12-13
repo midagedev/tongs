@@ -73,11 +73,46 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   and a two-column character is never split. Until now a cell was cut at the column's width wherever the width fell
   (`never dr` / `ew it yo` / `urself` for `never drew it yourself` in a column of 8).
 
+### Bounded session memory
+
+- Long sessions no longer keep every historical entry body in memory. After a compaction, a head move (`branch` /
+  `switch`), an open or a settle, the in-memory `Tree` sheds entry bodies outside the active path's live projection
+  window (entries before the last compaction's turn opening and `tail_start`, other branches and old side/off-path
+  entries) while keeping a compact slot (104 B inline: id, parent, kind, turn, waiting count, running tally,
+  compaction-tail link, flags and journal line location with a 128-bit SHA-256 line hash) and trimming `Projection`'s
+  retained path to the same live window. Session-wide facts (root folder, title, approval mode, `engine` entry, inbox
+  ledger, last request fields, last verdict), todo state and stop-check records stay accurate across shedding.
+- Shed entry bodies reload on demand from the journal file via sought byte-range reads (`Store::read_ranges`) for
+  `/tree`, `/inspect` and transcript replay on reopen (`-c` / session switch), `branch`, `switch`, `price`, `prices`
+  and `use_engine` policy grants. A missing, truncated, edited, malformed or mismatched journal line fails by name
+  (`entry_unavailable: …`, `JournalError::EntryUnavailable`) rather than returning an empty body.
+- chat: while `/tree` is closed on a shed session, turn-end refreshes build a bounded live-window snapshot in memory
+  instead of hydrating the full tree every turn; opening `/tree` (`Ctrl-T` or `/tree`) loads the full tree on demand
+  and closes the overlay with the named refusal if reload fails.
+- Measured on `aarch64-unknown-linux-gnu` (2026-12-13):
+  - 2,000-turn bench with a compaction every 20 turns (10,101 entries, 12.71 MiB / 13,322,790 B journal on disk, byte-identical):
+    resident entries went from 10,101 to 6 (10,095 shed), tree entry heap from 23.42 MiB to 0.04 MiB, total accounted
+    heap from 23.96 MiB (12.27 KiB/turn) to 1.44 MiB (0.74 KiB/turn), and isolated process `RssAnon` delta from
+    +25.53 MiB to +2.21 MiB.
+  - 10-minute soak (`tools/bench/soak.py`, arms A and D, 1-minute warm-up): Arm A (chat, never reset, ~178–180
+    turns, 8 compactions) dropped from 9.1 MiB to 4.4 MiB anonymous+swap memory at 10 minutes, slope +34.162 to
+    +3.241 MiB/h (verdict `grows with history` → `flat`); Arm D (headless `--inbox`, ~481–496 turns, 23–24 compactions)
+    dropped from 9.4 MiB to 4.0 MiB, slope +41.241 to +5.894 MiB/h (1.90 → 0.31 B of memory per journal byte).
+- The journal format (v1) and every wire request stay byte-identical; no wire version moves and no dependency was added.
+
 ### tongs-core
 
 - `Said::Sandbox` carries both forms of the sandbox's hint for a screen, a `[&'static str; 2]` with the longer first,
   where it carried the one; `Sandbox::hint_forms` is new and `Sandbox::short_hint` is its longer form. The text the model
   reads and what a request sends do not change.
+- Entry shedding and on-demand reload: `Store::read_ranges`, `ByteRange` and `StoreError::RangeOutOfBounds`;
+  `Journal::shed_inactive`, `Journal::reload_entry`, `Journal::hydrate_tree`, `JournalError::EntryUnavailable` and
+  `ReloadCause`; `Tree::slot`, `Tree::slots`, `Tree::meta`, `Tree::resident_entries`, `Tree::entries_all`,
+  `Tree::resident_len`, `Tree::shed_len`, `Tree::is_hydrated`, `Tree::slot_size`, `Tree::shed_for_active`,
+  `TreeError::EntryShed`, `EntryMeta` and `EntryRef`; `TreeView::new` now returns `Result<TreeView, TreeError>`;
+  `Session::tree`, `Session::price`, `Session::prices` and `Snapshot::hydrate`, `Snapshot::tree`, `Snapshot::price`,
+  `Snapshot::prices` are now `async` (with `Snapshot::live_tree`, `Snapshot::card`, `Snapshot::is_hydrated` and
+  `HydratedSnapshot` for synchronous reads after hydration).
 
 ### Docs
 

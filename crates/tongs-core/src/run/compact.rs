@@ -30,7 +30,6 @@ use crate::events::{Event, Refusal};
 use crate::ids::EntryId;
 use crate::journal::JournalError;
 use crate::outcome::{Reused, Usage};
-use crate::projection::Projection;
 use crate::store::Durability;
 use crate::todo;
 use crate::units::Tokens;
@@ -113,9 +112,11 @@ impl Run<'_, '_> {
         loop {
             // The entries before the kept turn and the instruction: the kept turn is not asked about, whether it ended
             // on its answer or is the unfinished one a refused run left.
-            let request = cut
-                .request_asking(
-                    self.state.projection.path(),
+            let request = self
+                .state
+                .projection
+                .summary_request(
+                    &cut,
                     self.state.journal.tree().images(),
                     fields.clone(),
                     attempt,
@@ -181,9 +182,12 @@ impl Run<'_, '_> {
         let header = self.header(&cut, &answer.text, usage, &attempt.instruction());
         // The path with the header is projected before anything is written: a path this build cannot send is refused
         // with the journal as it was (the cut came from this path, so it can).
-        let mut path: Vec<Arc<Entry>> = self.state.projection.path().to_vec();
-        path.push(Arc::new(self.entry(EntryBody::Header(header.clone()))));
-        Projection::with_images(path, self.state.journal.tree().images())
+        let mut dry_run = self.state.projection.clone();
+        dry_run
+            .push_with(
+                Arc::new(self.entry(EntryBody::Header(header.clone()))),
+                self.state.journal.tree().images(),
+            )
             .map_err(JournalError::from)?;
         let entry = self
             .append_path_as(EntryBody::Header(header), Durability::Synced)
@@ -205,13 +209,16 @@ impl Run<'_, '_> {
         if !self.state.tools.has(todo::TOOL) {
             return Vec::new();
         }
-        todo::restated_block(
-            self.state.journal.tree(),
-            self.state.projection.path(),
-            tail_start,
-        )
-        .into_iter()
-        .collect()
+        let tail_depth = self
+            .state
+            .journal
+            .tree()
+            .path_depth(self.state.journal.tree().active_entry(), tail_start);
+        self.state
+            .todo
+            .restated_block(tail_depth)
+            .into_iter()
+            .collect()
     }
 
     /// The compaction header: the series' last header as it stands (its system text, tools, settings and wire profile,
@@ -220,11 +227,10 @@ impl Run<'_, '_> {
     fn header(&self, cut: &Cut, text: &str, usage: Usage, instruction: &str) -> HeaderEntry {
         let last = self
             .state
-            .projection
-            .path()
-            .iter()
-            .rev()
-            .find_map(|entry| match &entry.body {
+            .journal
+            .tree()
+            .active_header()
+            .and_then(|entry| match &entry.body {
                 EntryBody::Header(header) => Some(header),
                 EntryBody::User(_)
                 | EntryBody::Command(_)

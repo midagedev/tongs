@@ -186,7 +186,7 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
     let mut named = HashSet::from([HeadName::main()]);
     let mut open: Option<Open> = None;
     let mut firsts = HashMap::new();
-    for entry in tree.entries() {
+    for entry in tree.resident_entries() {
         match &entry.body {
             EntryBody::Head(head) => {
                 open = Some(Open {
@@ -317,8 +317,7 @@ impl Player<'_> {
     fn began(&self, answer: Option<EntryId>, call: &CallId) -> u64 {
         let started = answer.and_then(|answer| {
             self.tree
-                .entries()
-                .iter()
+                .resident_entries()
                 .find(|entry| {
                     matches!(&entry.body, EntryBody::Started(mark) if mark.entry == answer && &mark.call == call)
                 })
@@ -642,7 +641,7 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
     let mut answer = None;
     for entry in path {
         player.entry(entry, &mut answer);
-        for off in tree.entries().iter().filter(|off| {
+        for off in tree.resident_entries().filter(|off| {
             off.parent == Some(entry.id)
                 && off.kind().class() == Class::OffPath
                 && !carried.contains(&off.id)

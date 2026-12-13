@@ -63,7 +63,7 @@ async fn a_snapshot_holds_no_lock_so_its_session_opens_again_while_the_snapshot_
         again.map(|_| ())
     );
     assert_eq!(
-        snapshot.tree().tree().entries().len(),
+        snapshot.tree().await.unwrap().tree().len(),
         5,
         "and the snapshot is read after, as it was copied"
     );
@@ -74,11 +74,10 @@ async fn a_snapshot_is_one_state_that_the_session_moving_on_does_not_change() {
     let dir = TempDir::new();
     let (_harness, _id, session) = opened(&dir).await;
     let before = session.snapshot().unwrap();
-    let answer = before
+    let before_view = before.tree().await.unwrap();
+    let answer = before_view
         .tree()
-        .tree()
-        .entries()
-        .iter()
+        .resident_entries()
         .rev()
         .find(|entry| entry.kind() == Kind::Assistant)
         .map(|entry| entry.id)
@@ -90,8 +89,8 @@ async fn a_snapshot_is_one_state_that_the_session_moving_on_does_not_change() {
     let after = session.snapshot().unwrap();
     assert_eq!(
         (
-            before.tree().tree().entries().len(),
-            after.tree().tree().entries().len()
+            before.tree().await.unwrap().tree().len(),
+            after.tree().await.unwrap().tree().len()
         ),
         (5, 6),
         "a head written after the copy is in the later snapshot and not in the earlier one"
@@ -99,8 +98,10 @@ async fn a_snapshot_is_one_state_that_the_session_moving_on_does_not_change() {
     assert!(
         before
             .prices()
+            .await
+            .unwrap()
             .iter()
-            .all(|(entry, _)| before.tree().tree().path_to(*entry).is_some()),
+            .all(|(entry, _)| before_view.tree().path_to(*entry).is_some()),
         "the prices of a snapshot are of the entries of its own tree"
     );
     assert_eq!(before.session(), session.id(), "and it names its session");

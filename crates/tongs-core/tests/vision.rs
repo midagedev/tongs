@@ -793,7 +793,8 @@ async fn left_with_two_pictures_on(dir: &Path, active: &str) -> Res<SessionId> {
     let session = harness.new_session(spec(work_in(dir)?)).await?;
     ask(&session, "Look at red.png.").await?;
     let user = session
-        .tree()?
+        .tree()
+        .await?
         .nodes()
         .iter()
         .find(|node| node.kind == Kind::User)
@@ -933,7 +934,8 @@ async fn left_with_red(dir: &Path) -> Res<(SessionId, EntryId)> {
     // A second turn, so that a compaction has a turn to keep and the one with the picture to summarize.
     ask(&session, "Thanks.").await?;
     let user = session
-        .tree()?
+        .tree()
+        .await?
         .nodes()
         .iter()
         .find(|node| node.kind == Kind::User)
@@ -1062,7 +1064,8 @@ async fn a_server_believed_to_see_that_refuses_the_picture_is_image_refused_with
         );
         assert_eq!(
             session
-                .tree()?
+                .tree()
+                .await?
                 .nodes()
                 .iter()
                 .filter(|node| node.kind == Kind::Tool)
@@ -1268,11 +1271,11 @@ const REUSE: &str = "live-append:1";
 
 /// Every branch point of `session`'s tree with the price [`Session::price`] gives it alone: what [`Session::prices`] must
 /// hold, entry for entry.
-fn priced_one_by_one(session: &Session) -> Res<Vec<(EntryId, Price)>> {
-    let view = session.tree()?;
+async fn priced_one_by_one(session: &Session) -> Res<Vec<(EntryId, Price)>> {
+    let view = session.tree().await?;
     let mut each = Vec::new();
     for node in view.nodes() {
-        if let Some(price) = session.price(node.id)? {
+        if let Some(price) = session.price(node.id).await? {
             each.push((node.id, price));
         }
     }
@@ -1312,8 +1315,8 @@ async fn every_branch_point_after_a_picture_is_priced_as_a_price_alone_prices_it
     ask(&session, "Look at red.png.").await?;
     server.shutdown().await?;
 
-    let view = session.tree()?;
-    let prices = session.prices()?;
+    let view = session.tree().await?;
+    let prices = session.prices().await?;
     let kinds: Vec<Kind> = prices
         .iter()
         .filter_map(|(id, _)| view.tree().get(*id).map(|entry| entry.kind()))
@@ -1325,7 +1328,7 @@ async fn every_branch_point_after_a_picture_is_priced_as_a_price_alone_prices_it
     );
     assert_eq!(
         prices,
-        priced_one_by_one(&session)?,
+        priced_one_by_one(&session).await?,
         "and each entry has the price the single price gives it"
     );
     for (id, price) in prices.iter().skip(2) {
@@ -1376,7 +1379,7 @@ async fn other_head_priced_by_name(active: &str) -> Res<()> {
     let session = harness.open_session_with(&id, work_in(dir.path())?).await?;
     server.shutdown().await?;
 
-    let view = session.tree()?;
+    let view = session.tree().await?;
     let tree = view.tree();
     let on_head: Vec<EntryId> = tree
         .head_path(view.active())
@@ -1384,26 +1387,22 @@ async fn other_head_priced_by_name(active: &str) -> Res<()> {
         .iter()
         .map(|entry| entry.id)
         .collect();
-    let prices = session.prices()?;
+    let prices = session.prices().await?;
     assert_eq!(
         prices,
-        priced_one_by_one(&session)?,
+        priced_one_by_one(&session).await?,
         "the walk and the single price agree on every branch point, the other head's included"
     );
-    let tool_of_other_head = tree
-        .entries()
+    let entries = tree.entries_all()?;
+    let tool_of_other_head = entries
         .iter()
         .find(|entry| entry.kind() == Kind::Tool && !on_head.contains(&entry.id))
         .map(|entry| entry.id)
         .expect("the other head's tool entry, which names the picture that is not held");
     let mut below_the_picture = 0;
     for (entry, price) in &prices {
-        let at = tree.entries().iter().position(|e| e.id == *entry);
-        let after_picture = at
-            >= tree
-                .entries()
-                .iter()
-                .position(|e| e.id == tool_of_other_head)
+        let at = entries.iter().position(|e| e.id == *entry);
+        let after_picture = at >= entries.iter().position(|e| e.id == tool_of_other_head)
             && !on_head.contains(entry);
         if after_picture {
             below_the_picture += 1;

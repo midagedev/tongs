@@ -52,7 +52,7 @@ async fn a_retry_branches_at_the_question_and_sends_the_same_list_again() {
     let mut events = session.events();
     drain(&mut events);
 
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let answer = view
         .nodes()
         .iter()
@@ -74,7 +74,7 @@ async fn a_retry_branches_at_the_question_and_sends_the_same_list_again() {
         time: None,
     };
     assert_eq!(
-        session.price(question).unwrap(),
+        session.price(question).await.unwrap(),
         Some(expected),
         "a retry re-reads at most the slack: its list is a request the engine answered and still holds"
     );
@@ -127,7 +127,7 @@ async fn a_retry_branches_at_the_question_and_sends_the_same_list_again() {
         [Some(Tokens::new(1))],
         "the retry's request announces its price as the predicted re-read"
     );
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let heads: Vec<(&str, bool)> = view
         .heads()
         .iter()
@@ -176,7 +176,7 @@ async fn an_edit_branches_before_the_prompt_and_a_switch_goes_back_to_main() {
         .unwrap();
     session.prompt(typed("q1"), token()).await.unwrap();
     session.prompt(typed("q2"), token()).await.unwrap();
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let main_tip = view.tree().head(&HeadName::main()).unwrap();
     let q2 = view.node(main_tip).unwrap().parent.unwrap();
     let a1 = view.tree().edit_point(q2).unwrap();
@@ -186,7 +186,7 @@ async fn an_edit_branches_before_the_prompt_and_a_switch_goes_back_to_main() {
         "an edit of q2 branches at the answer before it"
     );
     assert_eq!(
-        session.price(a1).unwrap(),
+        session.price(a1).await.unwrap(),
         Some(Price::NotReported),
         "the engine reported no completion count for A1, so the list through it has no known size"
     );
@@ -222,10 +222,10 @@ async fn an_edit_branches_before_the_prompt_and_a_switch_goes_back_to_main() {
         };
         (user.text == "q2, edited").then_some(entry.id)
     });
-    let all = session.prices().unwrap();
+    let all = session.prices().await.unwrap();
     for (id, each) in &all {
         assert_eq!(
-            session.price(*id).unwrap(),
+            session.price(*id).await.unwrap(),
             Some(*each),
             "the walk prices {id} as pricing it alone does"
         );
@@ -342,7 +342,7 @@ async fn a_head_move_that_breaks_a_rule_is_refused_by_name_and_writes_nothing() 
     );
     session.branch(last, head("x")).await.unwrap();
     assert_eq!(
-        session.tree().unwrap().active().as_str(),
+        session.tree().await.unwrap().active().as_str(),
         "x",
         "the tool entry answering the turn's last call is a branch point"
     );
@@ -352,7 +352,7 @@ async fn a_head_move_that_breaks_a_rule_is_refused_by_name_and_writes_nothing() 
 async fn a_head_move_while_a_run_is_on_is_busy() {
     let rig = rig().build(vec![Step::hang(&["The "])]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
-    let root = session.tree().unwrap().nodes()[0].id;
+    let root = session.tree().await.unwrap().nodes()[0].id;
     let mut events = session.events();
     let cancel = token();
     let run = tokio::spawn({
@@ -368,7 +368,7 @@ async fn a_head_move_while_a_run_is_on_is_busy() {
     );
     assert!(busy(session.switch(&head("x")).await), "switch is busy");
     assert!(
-        matches!(session.tree(), Err(SessionError::Busy { .. })),
+        matches!(session.tree().await, Err(SessionError::Busy { .. })),
         "the tree is the run's while it runs"
     );
     assert!(
@@ -392,7 +392,7 @@ async fn a_call_while_the_run_syncs_its_last_write_is_busy_and_a_dropped_sync_le
         .store(Arc::clone(&store) as Arc<dyn Store>)
         .build(vec![Step::reply(&["Hi."]), Step::reply(&["Again."])]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
-    let root = session.tree().unwrap().nodes()[0].id;
+    let root = session.tree().await.unwrap().nodes()[0].id;
     let run = tokio::spawn({
         let session = session.clone();
         async move { session.prompt(typed("Hi."), token()).await }
@@ -428,7 +428,7 @@ async fn a_call_while_the_run_syncs_its_last_write_is_busy_and_a_dropped_sync_le
         "a switch meets the run in its sync"
     );
     assert!(
-        matches!(session.tree(), Err(SessionError::Busy { .. })),
+        matches!(session.tree().await, Err(SessionError::Busy { .. })),
         "a read meets the run in its sync"
     );
 
@@ -440,7 +440,7 @@ async fn a_call_while_the_run_syncs_its_last_write_is_busy_and_a_dropped_sync_le
         kinds(&rig.entries(session.id()).await),
         ["header", "user", "assistant"]
     );
-    session.tree().unwrap();
+    session.tree().await.unwrap();
     let end = session.prompt(typed("Again."), token()).await.unwrap();
     assert_eq!(end.stop, Stop::EndTurn);
 }
@@ -450,13 +450,13 @@ async fn a_call_while_the_run_syncs_its_last_write_is_busy_and_a_dropped_sync_le
 async fn a_read_then_a_call_then_a_read_find_the_state_free() {
     let rig = rig().build(vec![Step::reply(&["A."]), Step::reply(&["B."])]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
-    session.tree().unwrap();
-    session.prices().unwrap();
+    session.tree().await.unwrap();
+    session.prices().await.unwrap();
     session.prompt(typed("q"), token()).await.unwrap();
-    session.tree().unwrap();
-    session.prices().unwrap();
+    session.tree().await.unwrap();
+    session.prices().await.unwrap();
     session.prompt(typed("r"), token()).await.unwrap();
-    assert_eq!(session.tree().unwrap().nodes().len(), 5);
+    assert_eq!(session.tree().await.unwrap().nodes().len(), 5);
 }
 
 /// A call that meets reads on other threads goes after the copy it met, by the order of the tries, and so is never
@@ -475,7 +475,7 @@ async fn a_call_that_meets_reads_on_other_threads_waits_for_them_and_is_never_bu
                 let mut reads = 0_u32;
                 while !stop.load(Ordering::Acquire) {
                     // A read that meets the call is busy, which is the call's right; one that meets a read waits.
-                    if session.tree().is_ok() {
+                    if session.snapshot().is_ok() {
                         reads += 1;
                     }
                 }
@@ -512,7 +512,7 @@ async fn reads_from_many_threads_wait_for_each_other_and_never_find_the_state_bu
             scope.spawn(move || {
                 for _ in 0..2_000 {
                     assert!(
-                        session.tree().is_ok() && session.prices().is_ok(),
+                        session.snapshot().is_ok(),
                         "no call holds the state, so a read meeting another read waits its copies out"
                     );
                 }
@@ -658,12 +658,11 @@ async fn a_viewer_reads_an_open_session_without_its_lock_and_counts_a_line_in_fl
             .await
             .unwrap()
             .tree()
-            .entries()
             .len(),
         3,
         "a view never repairs: the line in flight is still there for its writer"
     );
-    let EntryBody::Header(_) = &view.tree().entries()[0].body else {
+    let EntryBody::Header(_) = &view.tree().get(view.tree().root_id()).unwrap().body else {
         panic!("the root is the header");
     };
 }
@@ -691,7 +690,7 @@ async fn an_always_grant_holds_on_the_branch_it_was_given_on() {
     ]);
     let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
     session.prompt(typed("Hello."), token()).await.unwrap();
-    let hello = session.tree().unwrap().tree().active_entry();
+    let hello = session.tree().await.unwrap().tree().active_entry();
     let b1 = head("b1");
     session.branch(hello, b1.clone()).await.unwrap();
     session.prompt(typed("Run it."), token()).await.unwrap();

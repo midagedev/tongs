@@ -584,7 +584,7 @@ async fn opening_a_session_to_read_it_writes_nothing_and_one_another_chat_holds_
     let before = chats.bytes(id).await;
     let harness = chats.harness(2).await;
     let session = harness.open_session(&id).await.expect("opens");
-    assert!(session.tree().is_ok(), "read");
+    assert!(session.tree().await.is_ok(), "read");
     // A second chat over the same directory finds it held, by name, and the read before the open still works.
     let other = chats.harness(3).await;
     let refused = other
@@ -815,6 +815,7 @@ async fn a_move_connects_holds_the_engine_moves_the_session_and_makes_it_the_def
     );
     let entry = session
         .tree()
+        .await
         .expect("the tree")
         .tree()
         .engine_entry()
@@ -869,6 +870,7 @@ async fn a_connection_whose_token_fired_is_stopped_before_it_asks_the_server_and
     assert!(
         session
             .tree()
+            .await
             .expect("the tree")
             .tree()
             .engine_entry()

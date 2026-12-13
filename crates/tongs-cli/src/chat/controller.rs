@@ -93,12 +93,12 @@ use std::sync::Arc;
 use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{CommandEntry, HeadName};
-use tongs_core::events::{CallOutcome, Event, Refusal};
+use tongs_core::events::{CallOutcome, Event, Refusal, RunStart, TurnEnd};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::memory::MemoryError;
 use tongs_core::outcome::Reused;
 use tongs_core::run::{CommandError, RunEnd, RunError, SessionError, Stop as CoreStop};
-use tongs_core::speed::Ledger;
+use tongs_core::speed::{Ledger, Requested};
 use tongs_core::store::{Recalled, StoreError};
 use tongs_core::todo::{TodoEdit, TodoList};
 use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, WorkFiles};
@@ -220,7 +220,8 @@ pub(crate) enum Action {
         /// Fired when the chat is quit while the record is out: its grace starts then.
         leave: CancellationToken,
     },
-    /// Read the tree and its prices again, off the loop's thread.
+    /// Read the tree and its prices again, off the loop's thread (or from the live window alone when `full` is false
+    /// and older entries are shed).
     Refresh {
         /// The move to draw from the tree read.
         moved: Option<Moved>,
@@ -228,6 +229,8 @@ pub(crate) enum Action {
         card: bool,
         /// Whether the engine may still hold what the journal says (else every floor is gone).
         held: bool,
+        /// Whether shed entries must be hydrated from the journal for a full tree and prices.
+        full: bool,
     },
     /// Read the saved sessions but `current` for the list.
     List {
@@ -460,9 +463,14 @@ struct Here {
     /// meter's `+N images` and the policy's second input. Read from the path at each refresh; a call of the run on screen
     /// that returned images adds to it, and an answer that reported a count holds them.
     images: PathImages,
-    /// The answered requests of the path on screen with what each measured: `/stats` reads it. Read from the path at each
-    /// refresh, which follows every run, so a reopened session and a switched branch show their own.
+    /// The answered requests of the path on screen with what each measured: `/stats` reads it. Updated live on each
+    /// answered turn and replaced on full refreshes (reopen, branch switch, `/tree`).
     speeds: Ledger,
+    /// Current run number for live speed records pushed between full refreshes.
+    speed_run: u32,
+    /// Whether `shown` covers only the live projection window because older entries remain shed; opening `/tree` then
+    /// triggers a full hydrated refresh on demand.
+    tree_shed: bool,
     /// Whether this session has said that the server answers with another model than the one asked for.
     served: ServedAs,
 }
@@ -493,6 +501,8 @@ impl Here {
             prompt: None,
             images: PathImages::default(),
             speeds: Ledger::new(),
+            speed_run: 0,
+            tree_shed: false,
             served: ServedAs::default(),
         }
     }
@@ -893,7 +903,7 @@ impl Controller {
         });
         self.play(replay, at);
         self.mode_opened(recorded, entry);
-        self.refresh(Request::plain(resumed));
+        self.refresh(Request::plain(resumed, resumed));
     }
 
     /// The mode on screen for the session just drawn as open. The session the chat starts with ([`Entry::First`]) is put
@@ -1197,6 +1207,7 @@ impl Controller {
     /// Does what `route` says with `typed`: the one place a routed message goes, whether a key came from the terminal
     /// or the UI asked for it ([`Controller::tree_asked`]).
     fn routed(&mut self, typed: Typed, route: Route) {
+        let was_open = self.ui.state().tree_open();
         match route {
             Route::Ui => {
                 let at = self.local(typed.at);
@@ -1214,6 +1225,9 @@ impl Controller {
                     self.show(row.clone());
                 }
             }
+        }
+        if !was_open && self.ui.state().tree_open() && self.here.tree_shed {
+            self.refresh(Request::full());
         }
         self.pacer.mark_dirty();
     }
@@ -1454,6 +1468,28 @@ impl Controller {
             mono: self.local(now.mono),
             ..now
         };
+        if matches!(
+            event,
+            Event::RunStarted {
+                how: RunStart::Prompt,
+                ..
+            }
+        ) {
+            self.here.speed_run = self.here.speed_run.saturating_add(1);
+        }
+        if let Event::TurnEnded {
+            end: TurnEnd::Answered { .. },
+            usage,
+            speed: Some(speed),
+            ..
+        } = event
+        {
+            self.here.speeds.push(Requested {
+                run: self.here.speed_run,
+                usage: *usage,
+                speed: *speed,
+            });
+        }
         if let (Event::RunStarted { .. }, Out::Live(lanes)) = (event, &mut self.out)
             && let Job::Run(run) = &mut lanes.job
         {
@@ -1709,7 +1745,7 @@ impl Controller {
             if own_end && doing == Doing::Turn && ended == Some(CoreStop::EndTurn) {
                 self.compact_when_due();
             }
-            self.refresh(Request::plain(false));
+            self.refresh(Request::plain(false, self.ui.state().tree_open()));
             self.actions.push(Action::ReadBranch);
             self.settle();
         }
@@ -1754,6 +1790,7 @@ impl Controller {
                 self.refresh(Request {
                     draws: Some(Draw { moved }),
                     card: false,
+                    full: true,
                 });
             }
             (Ok(()), Then::Send(text)) => {
@@ -1887,7 +1924,11 @@ impl Controller {
                         }
                         self.here.read = TreeRead::Failed(row.clone());
                     }
-                    TreeRead::Read => {}
+                    TreeRead::Read => {
+                        if request.full && self.ui.state().tree_open() {
+                            drop(self.ui.apply(Msg::Key(Key::plain(KeyCode::Esc))));
+                        }
+                    }
                 }
                 self.show(row);
                 (then, drew, Edits::Drop)
@@ -2051,7 +2092,11 @@ impl Controller {
             });
         }
         self.here.images = refreshed.images;
-        self.here.speeds = refreshed.speeds;
+        self.here.tree_shed = refreshed.shed;
+        if let Some(speeds) = refreshed.speeds {
+            self.here.speed_run = speeds.requests().last().map_or(0, |request| request.run);
+            self.here.speeds = speeds;
+        }
         self.measured(refreshed.used.map(|used| CoreTokens::new(used.0)));
         self.here.shown = refreshed.shown;
         self.here.tip = refreshed.tip;
@@ -2134,6 +2179,7 @@ impl Controller {
                         moved: request.draws.as_ref().and_then(|draw| draw.moved.clone()),
                         card: request.card,
                         held,
+                        full: request.full,
                     });
                     lanes.reads = Reads::Out {
                         request,
@@ -2903,7 +2949,7 @@ impl Controller {
             }),
         }
         if !leaving {
-            self.refresh(Request::plain(false));
+            self.refresh(Request::plain(false, self.ui.state().tree_open()));
             self.settle();
         }
         self.pacer.mark_dirty();
@@ -2966,7 +3012,7 @@ impl Controller {
             }),
         }
         if !leaving {
-            self.refresh(Request::plain(false));
+            self.refresh(Request::plain(false, self.ui.state().tree_open()));
             self.actions.push(Action::ReadBranch);
             self.settle();
         }

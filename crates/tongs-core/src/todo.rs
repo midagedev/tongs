@@ -554,7 +554,7 @@ impl<'a> Edits<'a> {
     #[must_use]
     pub fn of(tree: &'a Tree) -> Self {
         let mut by_parent: HashMap<EntryId, Vec<Edit<'a>>> = HashMap::new();
-        for entry in tree.entries() {
+        for entry in tree.resident_entries() {
             if let (EntryBody::Todo(todo), Some(parent)) = (&entry.body, entry.parent) {
                 by_parent
                     .entry(parent)
@@ -846,6 +846,188 @@ impl Standing {
             Since::NotShown if self.list.counts().left() > 0 => Some(Due::Carried),
             Since::NotShown | Since::Shown => None,
         }
+    }
+}
+
+/// Incremental tracker for [`Standing`] on the active path, updated on every append/edit and rebuilt from flagged
+/// slots on branch switch so it remains exact even when pre-compaction entries are shed.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TodoTracker {
+    /// Current standing on the active path.
+    standing: Standing,
+    /// Number of path entries on the active path (next appended path entry gets depth `path_len`).
+    path_len: usize,
+    /// Calls of the most recent `Assistant` entry on the active path while its `tool` entries are being appended.
+    last_calls: Vec<crate::engine::Call>,
+}
+
+impl TodoTracker {
+    /// Builds a tracker for `path_slots` (root-to-tip slot indices) given every `FLAG_TODO_RELEVANT` entry on or
+    /// hanging off `path_slots` in journal order.
+    pub(crate) fn from_flagged(
+        tree: &Tree,
+        path_slots: &[usize],
+        flagged: &[(usize, Arc<Entry>)],
+    ) -> Self {
+        let mut slot_to_depth: HashMap<usize, usize> = HashMap::with_capacity(path_slots.len());
+        for (depth, &slot_idx) in path_slots.iter().enumerate() {
+            slot_to_depth.insert(slot_idx, depth);
+        }
+        let mut path_entries: HashMap<usize, &Arc<Entry>> = HashMap::new();
+        let mut edits_by_parent: HashMap<EntryId, Vec<&TodoEntry>> = HashMap::new();
+        for (slot_idx, entry) in flagged {
+            match &entry.body {
+                EntryBody::Todo(todo) => {
+                    if let Some(parent) = entry.parent {
+                        edits_by_parent.entry(parent).or_default().push(todo);
+                    }
+                }
+                EntryBody::Header(_)
+                | EntryBody::User(_)
+                | EntryBody::Assistant(_)
+                | EntryBody::Tool(_)
+                | EntryBody::Command(_)
+                | EntryBody::Cut(_)
+                | EntryBody::Note(_)
+                | EntryBody::Partial(_)
+                | EntryBody::Refused(_)
+                | EntryBody::Empty(_)
+                | EntryBody::Head(_)
+                | EntryBody::Started(_)
+                | EntryBody::Fact(_)
+                | EntryBody::Policy(_)
+                | EntryBody::Engine(_)
+                | EntryBody::Inbox(_) => {
+                    path_entries.insert(*slot_idx, entry);
+                }
+            }
+        }
+        let mut tracker = Self::default();
+        for (depth, &slot_idx) in path_slots.iter().enumerate() {
+            if let Some(&entry) = path_entries.get(&slot_idx) {
+                let tail_depth = match &entry.body {
+                    EntryBody::Header(header) => match &header.why {
+                        Why::Compaction(compaction) => tree
+                            .slot_index(compaction.tail_start)
+                            .and_then(|tail_slot| slot_to_depth.get(&tail_slot).copied()),
+                        Why::Start | Why::Tools | Why::System | Why::Settings | Why::Wire => None,
+                    },
+                    EntryBody::User(_)
+                    | EntryBody::Assistant(_)
+                    | EntryBody::Tool(_)
+                    | EntryBody::Command(_)
+                    | EntryBody::Cut(_)
+                    | EntryBody::Note(_)
+                    | EntryBody::Partial(_)
+                    | EntryBody::Refused(_)
+                    | EntryBody::Empty(_)
+                    | EntryBody::Head(_)
+                    | EntryBody::Started(_)
+                    | EntryBody::Fact(_)
+                    | EntryBody::Policy(_)
+                    | EntryBody::Engine(_)
+                    | EntryBody::Inbox(_)
+                    | EntryBody::Todo(_) => None,
+                };
+                tracker.apply_path_entry(entry, depth, tail_depth);
+            }
+            if let Some(entry_id) = tree.slot_id(slot_idx)
+                && let Some(edits) = edits_by_parent.get(&entry_id)
+            {
+                for edit in edits {
+                    tracker.observe_edit(edit);
+                }
+            }
+        }
+        tracker.path_len = path_slots.len();
+        tracker
+    }
+
+    /// Builds a tracker from a hydrated `tree`'s active path (called at open/settle before shedding).
+    pub(crate) fn from_active(tree: &Tree) -> Self {
+        let Some(path_slots) = tree.path_slot_indices(tree.active_entry()) else {
+            return Self::default();
+        };
+        let flagged_slots =
+            tree.flagged_slots_for_path(&path_slots, crate::tree::FLAG_TODO_RELEVANT, true);
+        let flagged = tree.resolve_slots(&flagged_slots, &[]);
+        Self::from_flagged(tree, &path_slots, &flagged)
+    }
+
+    /// Advances the tracker by one path entry appended to the active path.
+    pub(crate) fn observe_path(&mut self, entry: &Entry, compaction_tail_depth: Option<usize>) {
+        let at = self.path_len;
+        self.path_len = self.path_len.saturating_add(1);
+        self.apply_path_entry(entry, at, compaction_tail_depth);
+    }
+
+    /// Applies `entry` at path depth `at`.
+    fn apply_path_entry(&mut self, entry: &Entry, at: usize, compaction_tail_depth: Option<usize>) {
+        match &entry.body {
+            EntryBody::Assistant(assistant) => {
+                self.last_calls.clear();
+                self.last_calls.extend(
+                    assistant
+                        .answer
+                        .calls
+                        .iter()
+                        .filter(|call| call.name.as_str() == TOOL)
+                        .cloned(),
+                );
+            }
+            EntryBody::Tool(_) => {
+                if let Some(list) = set_by(entry, &self.last_calls) {
+                    self.standing.wrote(list, at);
+                }
+            }
+            EntryBody::Note(note) if note.note.is_todo() => {
+                self.last_calls.clear();
+                self.standing.noted(at);
+            }
+            EntryBody::Header(header) => {
+                self.last_calls.clear();
+                if let Why::Compaction(compaction) = &header.why {
+                    self.standing
+                        .compacted(&compaction.summary, compaction_tail_depth);
+                }
+            }
+            EntryBody::User(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Note(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Policy(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
+            | EntryBody::Todo(_) => {
+                self.last_calls.clear();
+            }
+        }
+    }
+
+    /// Advances the tracker by a person's `todo` side edit written at the active tip.
+    pub(crate) fn observe_edit(&mut self, edit: &TodoEntry) {
+        if let Ok(list) = TodoList::from_items(&edit.items) {
+            self.standing.edited(list);
+        }
+    }
+
+    /// Current standing on the active path.
+    pub(crate) const fn standing(&self) -> &Standing {
+        &self.standing
+    }
+
+    /// The block a compaction whose kept tail starts at path depth `tail_depth` should restate, if any.
+    pub(crate) fn restated_block(&self, tail_depth: Option<usize>) -> Option<String> {
+        self.standing
+            .restates(tail_depth)
+            .then(|| self.standing.list.block())
+            .flatten()
     }
 }
 

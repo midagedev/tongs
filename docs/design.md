@@ -181,6 +181,20 @@ image joins, so a branch before it can go on.
   without its newline is cut, with a `journal_repaired { bytes }` event: the only write that is not an append, and
   idempotent; and a blob no line names is removed and counted (`blobs_removed`, §3.1, §3.5); (2) a call on the path with no `tool` entry gets one, synced: `interrupted` if a `started` entry names it,
   else `not_run`; (3) a path that ends in a `user` or `tool` entry stays so, for `resume_run` (§6.1).
+- **Memory and shedding.** The journal file on disk is the full record; an open session's in-memory `Tree` keeps the
+  entry bodies the active path's next request needs (from the last compaction's turn opening and kept `tail_start`
+  onward, plus the header in force before that tail and any trailing cancelled `partial` hanging off the active tip) and
+  sheds the bodies of earlier entries, other branches and old side/off-path entries after a compaction, a head move, an
+  open or a settle. Every entry keeps a compact slot in the tree: its id, parent link, kind, timestamp, turn counter,
+  waiting-call count, running tally, compaction-tail link, small flags, and its journal line location (1-based line
+  number, byte offset, byte length and a 128-bit SHA-256 prefix hash of the raw line). Session-wide facts that outlive
+  compaction (root folder, title, latest approval mode, `engine` entry, inbox ledger, last request fields, last verdict)
+  stay on the tree, while active-path todo and stop-check states advance incrementally. When a caller needs shed bodies
+  (`/tree`, `/inspect` replay on reopen, `branch`, `switch`, `price`, `prices`, `use_engine` policy reload), the store
+  reads only the needed byte ranges (`Store::read_ranges`), verifies each line's hash, JSON and header metadata, and
+  returns a named error (`JournalError::EntryUnavailable`, `entry_unavailable: …`) if a line is missing, truncated,
+  changed, malformed or mismatched — never a silently empty body. Calling `TreeView::new` or `Tree::entries_all` on a
+  shed tree without hydrating first fails with `TreeError::EntryShed`. The journal format and wire bytes do not change.
 
 **What a crash can lose.** Every kind the journal writes, with the durability the code gives it. `Synced`: on the disk
 when the append returns, and every earlier line with it. `Written`: handed to the operating system, on the disk at the
@@ -255,7 +269,9 @@ journal keeps it.
 - **Message bytes**: compact JSON, keys in this order: `role`; `content` (a string, `null` for an assistant turn of
   calls with no text); `reasoning_content` (when non-empty); `tool_calls` (when non-empty: `id`, `type`, `function`
   {`name`, `arguments`}); `tool_call_id`. A message's bytes are made once, when the entry that closes it is written,
-  and kept with the session; a user message that can still grow is made at send time.
+  and kept with the session; a user message that can still grow is made at send time. Once a path compacts, `Projection`
+  trims its retained entry vector to the compaction's live window (the turn opening if any, `tail_start` onward, and the
+  header in force before `tail_start`), so pre-compaction entry bodies are not pinned by the projection either.
 - **Images ride in a user message, after the turn's tool messages** (the OpenAI wire has no image in a `tool` message, and
   bloomery refuses an image in any role but `user`): a tool entry's message is its text alone; the images of the calls of
   one turn follow the last of that turn's tool messages as one user message, each as its label (a `text` part) and then
@@ -681,7 +697,7 @@ impl Session {
     pub async fn switch(&self, head: &HeadName) -> Result<(), SessionError>;                           // M1
     pub async fn compact(&self, cancel: CancellationToken) -> Result<CompactionReport, RunError>;      // M2b
     pub async fn run_job(&self, job: JobSpec, cancel: CancellationToken) -> Result<JobReport, JobError>; // not built
-    pub fn tree(&self) -> TreeView;                                                                    // M1
+    pub async fn tree(&self) -> Result<TreeView, SessionError>;                                        // M1 (hydrates shed entries on demand)
     pub async fn cache_view(&self) -> Result<CacheView, EngineError>;                                  // M3, not built
 }
 ```

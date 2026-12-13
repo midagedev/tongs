@@ -18,11 +18,11 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin, Why};
+use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Origin, ToolResult, Why};
 use tongs_core::events::Event;
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::outcome::Reused;
-use tongs_core::run::{Price, Session, SessionError};
+use tongs_core::run::{Price, Session, SessionError, Snapshot};
 use tongs_core::speed::Ledger;
 use tongs_core::tree::{Node, Tree, TreeView};
 use tongs_core::units::{Millis, Tokens as CoreTokens};
@@ -122,8 +122,12 @@ pub(crate) struct Refreshed {
     /// The images the next request on the active path carries, and how many of them no counted answer follows
     /// ([`path_images`]).
     pub(crate) images: PathImages,
-    /// The answered requests of the active path with what each measured, for `/stats`.
-    pub(crate) speeds: Ledger,
+    /// The answered requests of the active path with what each measured, for `/stats` (`None` on a light live refresh
+    /// that did not hydrate shed entries, leaving the controller's live ledger intact).
+    pub(crate) speeds: Option<Ledger>,
+    /// Whether `shown` covers only the active live window because older entries remain shed; opening `/tree` then
+    /// triggers a full hydrated refresh on demand.
+    pub(crate) shed: bool,
 }
 
 /// A refresh's result from the tree read and its prices, both of one snapshot (pure; the runtime works it out off the
@@ -143,7 +147,27 @@ pub(crate) fn refreshed(
         title: view.card().title.clone(),
         used: last_prompt(&view.tree().path()).map(|tokens| Tokens(tokens.get())),
         images: path_images(&view.tree().path()),
-        speeds: ledger_of(&view.tree().path()),
+        speeds: Some(ledger_of(&view.tree().path())),
+        shed: false,
+    }
+}
+
+/// A bounded, in-memory refresh built purely from `snapshot`'s live projection window without hydrating shed entries
+/// or walking full-tree switch prices: used after normal turns while `/tree` is closed.
+pub(crate) fn live_refreshed(snapshot: &Snapshot) -> Refreshed {
+    let tree = snapshot.live_tree();
+    let projected = tree.active_projected();
+    let card = snapshot.card();
+    Refreshed {
+        shown: live_shown(tree, &projected),
+        replay: None,
+        tip: tree.head(tree.active()),
+        card: None,
+        title: card.title,
+        used: last_prompt(&projected).map(|tokens| Tokens(tokens.get())),
+        images: path_images(&projected),
+        speeds: None,
+        shed: !tree.is_hydrated(),
     }
 }
 
@@ -365,13 +389,16 @@ pub(crate) fn held_by_engine(sent: Option<SessionId>, session: Option<SessionId>
 /// # Errors
 ///
 /// [`SessionError::Busy`] while a run is on, which a session just opened has none of.
-pub(crate) fn reopened_held(session: &Session, engine_holds: bool) -> Result<Held, SessionError> {
+pub(crate) async fn reopened_held(
+    session: &Session,
+    engine_holds: bool,
+) -> Result<Held, SessionError> {
     let snapshot = session.snapshot()?;
-    let view = snapshot.tree();
-    let Some(tip) = view.tree().head(view.active()) else {
+    let Some(tip) = snapshot.live_tree().head(snapshot.live_tree().active()) else {
         return Ok(Held::Empty);
     };
-    Ok(held_by_price(snapshot.price(tip), engine_holds))
+    let price = snapshot.price(tip).await?;
+    Ok(held_by_price(price, engine_holds))
 }
 
 /// What the opening picture says of a reopened session whose next request is priced `price`: the price as the resume card reads
@@ -563,6 +590,219 @@ pub(crate) fn shown(view: &TreeView, prices: &[(EntryId, Price)]) -> Shown {
         shown.snapshot.active = active;
     }
     shown
+}
+
+/// A bounded [`Shown`] covering only the active path's live projection window (`projected`), using the same [`NodeId`]
+/// numbering as [`shown`] so the status bar breadcrumb steps cleanly without keeping the full history in `TreeModel`.
+fn live_shown(tree: &Tree, projected: &[Arc<Entry>]) -> Shown {
+    let mut shown = Shown {
+        unused: tree.unused_head(),
+        ..Shown::default()
+    };
+    let heads_by_entry: BTreeMap<EntryId, HeadName> = {
+        let mut map = BTreeMap::new();
+        for (name, id) in tree.heads() {
+            map.entry(id).or_insert_with(|| name.clone());
+        }
+        map
+    };
+    let mut prev_listed: Option<NodeId> = None;
+    for (idx, entry) in projected.iter().enumerate() {
+        let turn = tree.turn_of(entry.id).unwrap_or(0);
+        let next_turn = projected
+            .get(idx + 1..)
+            .unwrap_or_default()
+            .iter()
+            .find(|later| later.kind() != Kind::Note)
+            .and_then(|later| tree.turn_of(later.id));
+        let continued = entry.kind() != Kind::Header && next_turn == Some(turn);
+        let is_listed = match entry.kind() {
+            Kind::Header => true,
+            Kind::User | Kind::Command | Kind::Cut | Kind::Assistant | Kind::Tool => !continued,
+            Kind::Note
+            | Kind::Partial
+            | Kind::Refused
+            | Kind::Empty
+            | Kind::Head
+            | Kind::Started
+            | Kind::Fact
+            | Kind::Policy
+            | Kind::Engine
+            | Kind::Inbox
+            | Kind::Todo => false,
+        };
+        if !is_listed {
+            continue;
+        }
+        let id = node_id(tree.path_node_index(entry.id).unwrap_or(idx));
+        let mut messages: Vec<&Arc<Entry>> = Vec::new();
+        if entry.kind() != Kind::Header {
+            for earlier in projected.get(..=idx).unwrap_or_default().iter().rev() {
+                if tree.turn_of(earlier.id) != Some(turn) {
+                    break;
+                }
+                if matches!(&earlier.body, EntryBody::User(user) if user.origin == Origin::Typed) {
+                    messages.push(earlier);
+                }
+            }
+            messages.reverse();
+        }
+        let texts: Vec<&str> = messages
+            .iter()
+            .filter_map(|e| match &e.body {
+                EntryBody::User(user) if user.origin == Origin::Typed => Some(user.text.as_str()),
+                EntryBody::Header(_)
+                | EntryBody::User(_)
+                | EntryBody::Assistant(_)
+                | EntryBody::Tool(_)
+                | EntryBody::Command(_)
+                | EntryBody::Cut(_)
+                | EntryBody::Note(_)
+                | EntryBody::Partial(_)
+                | EntryBody::Refused(_)
+                | EntryBody::Empty(_)
+                | EntryBody::Head(_)
+                | EntryBody::Started(_)
+                | EntryBody::Fact(_)
+                | EntryBody::Policy(_)
+                | EntryBody::Engine(_)
+                | EntryBody::Inbox(_)
+                | EntryBody::Todo(_) => None,
+            })
+            .collect();
+        let label = texts
+            .first()
+            .map_or_else(|| live_label(entry), |text| short_line(text));
+        let tokens = live_tokens(entry);
+        shown.snapshot.nodes.push(TreeNode {
+            id,
+            parent: prev_listed,
+            label,
+            turn,
+            tokens,
+            price: TreePrice::default(),
+            prompt: (!texts.is_empty()).then(|| texts.join("\n")),
+        });
+        let retry = (entry.kind() == Kind::Assistant)
+            .then(|| tree.retry_point(entry.id))
+            .flatten()
+            .map(|at| (at, turn.saturating_sub(1)));
+        shown.choices.insert(
+            id,
+            Choice {
+                target: heads_by_entry
+                    .get(&entry.id)
+                    .map_or(Target::Branch(entry.id), |head| {
+                        Target::Switch(head.clone())
+                    }),
+                edit: messages.first().and_then(|first| tree.edit_point(first.id)),
+                retry,
+            },
+        );
+        prev_listed = Some(id);
+        shown.snapshot.active = id;
+    }
+    shown
+}
+
+/// Total tokens reported on an assistant entry for a live-window node.
+fn live_tokens(entry: &Entry) -> Option<Tokens> {
+    match &entry.body {
+        EntryBody::Assistant(assistant) => {
+            match (assistant.usage.reused, assistant.usage.completion) {
+                (Reused::Reported { prompt, .. }, Some(completion)) => {
+                    prompt.checked_add(completion).map(|t| Tokens(t.get()))
+                }
+                (Reused::Reported { .. } | Reused::NotReported, _) => None,
+            }
+        }
+        EntryBody::Header(_)
+        | EntryBody::User(_)
+        | EntryBody::Tool(_)
+        | EntryBody::Command(_)
+        | EntryBody::Cut(_)
+        | EntryBody::Note(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Policy(_)
+        | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
+        | EntryBody::Todo(_) => None,
+    }
+}
+
+/// First non-blank line of `text`, capped to 120 characters for breadcrumb labels.
+fn short_line(text: &str) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    match first.char_indices().nth(120) {
+        None => first.to_owned(),
+        Some((end, _)) => {
+            let mut out = first.get(..end).unwrap_or_default().to_owned();
+            out.pop();
+            out.push('…');
+            out
+        }
+    }
+}
+
+/// Short label for a live-window entry when no typed user prompt opened its turn.
+fn live_label(entry: &Entry) -> String {
+    match &entry.body {
+        EntryBody::Header(header) => match &header.why {
+            Why::Start => "start".to_owned(),
+            Why::Compaction(_) => "compaction".to_owned(),
+            Why::Tools => "tools changed".to_owned(),
+            Why::System => "system text changed".to_owned(),
+            Why::Settings => "settings changed".to_owned(),
+            Why::Wire => "wire profile changed".to_owned(),
+        },
+        EntryBody::User(user) => short_line(&user.text),
+        EntryBody::Assistant(assistant) => {
+            let text = short_line(&assistant.answer.text);
+            if !text.is_empty() {
+                text
+            } else if !assistant.answer.calls.is_empty() {
+                let names: Vec<&str> = assistant
+                    .answer
+                    .calls
+                    .iter()
+                    .map(|call| call.name.as_str())
+                    .collect();
+                short_line(&format!("calls {}", names.join(", ")))
+            } else {
+                short_line(&assistant.answer.reasoning)
+            }
+        }
+        EntryBody::Tool(tool) => match &tool.result {
+            ToolResult::Output { text, .. } => short_line(text),
+            ToolResult::Error { name, .. } => name.as_str().to_owned(),
+            ToolResult::Rejected { .. } => "rejected".to_owned(),
+            ToolResult::Cancelled => "cancelled".to_owned(),
+            ToolResult::NotRun => "not_run".to_owned(),
+            ToolResult::Interrupted => "interrupted".to_owned(),
+        },
+        EntryBody::Command(command) => short_line(&format!("ran {}", short_line(&command.command))),
+        EntryBody::Cut(cut) => short_line(&cut.answer.text),
+        EntryBody::Note(note) => short_line(&format!("note: {}", note.note)),
+        EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
+        | EntryBody::Policy(_) => String::new(),
+    }
 }
 
 /// The last entry two paths share.

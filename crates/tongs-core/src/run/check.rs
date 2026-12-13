@@ -14,7 +14,7 @@
 //! model as a `check` note, at most [`RETURNS`] times in one person's turn, after which the turn ends with them shown.
 //! The bound is one for every kind: a stop writes one note, and the returns are the `check` notes after the person's last
 //! message. Whether something is due and how many returns were made are read from the journal's path each time
-//! ([`Record::of`]), never kept beside it, so a resumed or reopened session counts the same. A check the gate holds is
+//! ([`Record::from_active`]), so a resumed or reopened session counts the same. A check the gate holds is
 //! said once for its reason in a session, and one that could not be started is not tried again ([`crate::tools::Unpaid`]).
 //!
 //! The syntax check `write` and `edit` run on a file (`tools/check`) keeps its record with the call in the journal. A
@@ -36,12 +36,13 @@ use crate::engine::CancellationToken;
 use crate::entry::{Entry, EntryBody, NOTE_LEAD, NoteEntry, NoteKind, Origin, ToolResult};
 use crate::events::Event;
 use crate::store::Durability;
-use crate::todo::{self, Nudge, Nudged, Standing};
+use crate::todo::{self, Nudge, Nudged};
 use crate::tools::{
     Admission, Browsers, CheckRecord, Effect, Ended, Judgment, Opened, PageCheck, PageReport, Plan,
     ShellTool, StopCheckSpec, StopChecks, Target, ToolError, ToolName, Toolbox, open_page,
     push_fmt,
 };
+use crate::tree::{FLAG_CHECK_RELEVANT, Tree};
 use crate::workfolder::{WorkFolder, WorkPath};
 
 /// How many times one person's turn hands findings back to the model before the turn ends with them shown.
@@ -173,109 +174,180 @@ enum Due {
     Command(Arc<StopCheckSpec>),
 }
 
-/// What the active path says of the session's files, in path order.
+/// A pending call from the current assistant turn that can affect [`Record`], storing only the target path (never
+/// large file contents).
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PendingCall {
+    /// A `shell` or MCP call that may change arbitrary files.
+    MayChangeFiles,
+    /// A `write`, `edit`, or `move` targeting this requested path.
+    Change(String),
+    /// A `page` call opening this requested path.
+    Open(String),
+}
+
+/// What the active path says of the session's files, maintained incrementally across compactions and shedding.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Record {
-    /// Each file a file tool wrote, edited or moved into place, as requested, with its place on the path.
-    changes: Vec<(usize, String)>,
-    /// Each page the model's `page` call opened, as requested, with its place on the path.
-    opened: Vec<(usize, String)>,
-    /// The places of the `check` notes.
-    checks: Vec<usize>,
-    /// The place of the person's last message: a check note after it handed findings back in this turn of theirs.
+    /// Latest path depth at which each requested file was written, edited, or moved into place.
+    changes: BTreeMap<String, usize>,
+    /// Latest path depth at which each requested page was opened by the model's `page` call.
+    opened: BTreeMap<String, usize>,
+    /// Latest `check` note depth strictly before the previous person prompt (folded when a new prompt arrives).
+    last_check_before_person: Option<usize>,
+    /// `check` note depths recorded since the last prompt (bounded by [`RETURNS`] per turn in real sessions).
+    checks_since_person: Vec<usize>,
+    /// Path depth of the person's last message.
     person: usize,
-    /// The records of the syntax checks `write` and `edit` ran, in path order.
-    syntax: Vec<CheckRecord>,
-    /// The places of the calls that ran and may have changed files where the journal cannot see: `shell` and MCP calls.
-    ran: Vec<usize>,
+    /// Last syntax check record per file path.
+    syntax: BTreeMap<String, CheckRecord>,
+    /// Latest path depth at which a `shell` or MCP call ran.
+    last_ran: Option<usize>,
+    /// Number of path entries observed on the active path.
+    path_len: usize,
+    /// Check-relevant calls of the currently open assistant turn, cleared on the next non-tool path entry.
+    pending_calls: BTreeMap<String, PendingCall>,
 }
 
 impl Record {
-    /// Reads `path`: the calls whose `tool` entry says they ran, and the `check` notes.
-    pub(super) fn of(path: &[Arc<Entry>]) -> Self {
+    /// Rebuilds the record for `path_slots` from its `FLAG_CHECK_RELEVANT` entries (reloaded on branch switch).
+    pub(super) fn from_flagged(path_slots: &[usize], flagged: &[(usize, Arc<Entry>)]) -> Self {
+        let mut by_slot: BTreeMap<usize, &Arc<Entry>> = BTreeMap::new();
+        for (slot_idx, entry) in flagged {
+            by_slot.insert(*slot_idx, entry);
+        }
         let mut record = Self::default();
-        let mut calls: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
-        let mut person = 0;
-        for (at, entry) in path.iter().enumerate() {
-            match &entry.body {
-                EntryBody::Assistant(assistant) => {
-                    for call in &assistant.answer.calls {
-                        calls.insert(
-                            call.id.as_str(),
-                            (call.name.as_str(), call.arguments.as_str()),
-                        );
-                    }
-                }
-                EntryBody::Tool(tool) => {
-                    if let Some(check) = tool.result.check() {
-                        record.syntax.push(check.clone());
-                    }
-                    let ToolResult::Output { .. } = tool.result else {
-                        continue;
-                    };
-                    let Some((name, arguments)) = calls.get(tool.call.as_str()) else {
-                        continue;
-                    };
-                    if may_change_files(name) {
-                        // It ran, and what it wrote is not known: recorded by its place alone.
-                        record.ran.push(at);
-                        continue;
-                    }
-                    let field = match *name {
-                        "write" | "edit" | "page" => "path",
-                        "move" => "to",
-                        _ => continue,
-                    };
-                    let Some(requested) = argument(arguments, field) else {
-                        continue;
-                    };
-                    if *name == "page" {
-                        record.opened.push((at, requested));
-                    } else {
-                        record.changes.push((at, requested));
-                    }
-                }
-                EntryBody::Note(note) if note.note == NoteKind::Check => record.checks.push(at),
-                EntryBody::User(user)
-                    if matches!(user.origin, Origin::Typed | Origin::Attachment) =>
-                {
-                    person = at;
-                }
-                EntryBody::Header(_)
-                | EntryBody::User(_)
-                | EntryBody::Command(_)
-                | EntryBody::Cut(_)
-                | EntryBody::Note(_)
-                | EntryBody::Partial(_)
-                | EntryBody::Refused(_)
-                | EntryBody::Empty(_)
-                | EntryBody::Head(_)
-                | EntryBody::Started(_)
-                | EntryBody::Fact(_)
-                | EntryBody::Policy(_)
-                | EntryBody::Engine(_)
-                | EntryBody::Inbox(_)
-                | EntryBody::Todo(_) => {}
+        for (depth, &slot_idx) in path_slots.iter().enumerate() {
+            if let Some(&entry) = by_slot.get(&slot_idx) {
+                record.observe_at(depth, entry);
             }
         }
-        record.person = person;
+        record.path_len = path_slots.len();
         record
+    }
+
+    /// Builds the record from a hydrated `tree`'s active path (called at open/settle before shedding).
+    pub(super) fn from_active(tree: &Tree) -> Self {
+        let Some(path_slots) = tree.path_slot_indices(tree.active_entry()) else {
+            return Self::default();
+        };
+        let flagged_slots = tree.flagged_slots_for_path(&path_slots, FLAG_CHECK_RELEVANT, false);
+        let flagged = tree.resolve_slots(&flagged_slots, &[]);
+        Self::from_flagged(&path_slots, &flagged)
+    }
+
+    /// Advances the record by one path entry appended to the active path.
+    pub(super) fn observe(&mut self, entry: &Entry) {
+        let at = self.path_len;
+        self.path_len = self.path_len.saturating_add(1);
+        self.observe_at(at, entry);
+    }
+
+    /// Applies `entry` at path depth `at` (depths must be supplied in strictly increasing path order).
+    fn observe_at(&mut self, at: usize, entry: &Entry) {
+        match &entry.body {
+            EntryBody::Assistant(assistant) => {
+                self.pending_calls.clear();
+                for call in &assistant.answer.calls {
+                    let pending = if may_change_files(call.name.as_str()) {
+                        Some(PendingCall::MayChangeFiles)
+                    } else {
+                        let field = match call.name.as_str() {
+                            "write" | "edit" | "page" => Some("path"),
+                            "move" => Some("to"),
+                            _ => None,
+                        };
+                        field
+                            .and_then(|key| argument(&call.arguments, key))
+                            .map(|requested| {
+                                if call.name.as_str() == "page" {
+                                    PendingCall::Open(requested)
+                                } else {
+                                    PendingCall::Change(requested)
+                                }
+                            })
+                    };
+                    if let Some(pending) = pending {
+                        self.pending_calls
+                            .insert(call.id.as_str().to_owned(), pending);
+                    }
+                }
+            }
+            EntryBody::Tool(tool) => {
+                if let Some(check) = tool.result.check() {
+                    self.syntax.insert(check.path.clone(), check.clone());
+                }
+                let ToolResult::Output { .. } = tool.result else {
+                    return;
+                };
+                match self.pending_calls.get(tool.call.as_str()) {
+                    Some(PendingCall::MayChangeFiles) => {
+                        self.last_ran = Some(at);
+                    }
+                    Some(PendingCall::Open(requested)) => {
+                        self.opened.insert(requested.clone(), at);
+                    }
+                    Some(PendingCall::Change(requested)) => {
+                        self.changes.insert(requested.clone(), at);
+                    }
+                    None => {}
+                }
+            }
+            EntryBody::Note(note) if note.note == NoteKind::Check => {
+                self.pending_calls.clear();
+                self.checks_since_person.push(at);
+            }
+            EntryBody::User(user) if matches!(user.origin, Origin::Typed | Origin::Attachment) => {
+                self.pending_calls.clear();
+                if let Some(latest) = self.checks_since_person.drain(..).max() {
+                    self.last_check_before_person = Some(
+                        self.last_check_before_person
+                            .map_or(latest, |prev| prev.max(latest)),
+                    );
+                }
+                self.person = at;
+            }
+            EntryBody::Header(_)
+            | EntryBody::User(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Note(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Policy(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
+            | EntryBody::Todo(_) => {
+                self.pending_calls.clear();
+            }
+        }
+    }
+
+    /// Whether any file change or shell/MCP call has been observed on the active path.
+    fn has_activity(&self) -> bool {
+        !self.changes.is_empty() || self.last_ran.is_some()
     }
 
     /// The `check` notes that follow the person's last message: the returns made in this turn of theirs.
     fn returns(&self) -> u32 {
-        u32::try_from(self.checks.iter().filter(|at| **at > self.person).count())
-            .unwrap_or(u32::MAX)
+        u32::try_from(
+            self.checks_since_person
+                .iter()
+                .filter(|&&at| at > self.person)
+                .count(),
+        )
+        .unwrap_or(u32::MAX)
     }
 
     /// One line for each file whose last syntax check left findings open, in path order: what that check said, as a
     /// line of the stop check's evidence.
     fn open_findings(&self) -> Vec<String> {
-        let mut last: BTreeMap<&str, &CheckRecord> = BTreeMap::new();
-        for check in &self.syntax {
-            last.insert(check.path.as_str(), check);
-        }
-        last.into_values()
+        self.syntax
+            .values()
             .filter(|check| check.open > 0)
             .map(|check| {
                 let findings = if check.open == 1 {
@@ -296,9 +368,9 @@ impl Record {
     /// The requested paths, each once.
     fn requested(&self) -> BTreeSet<String> {
         self.changes
-            .iter()
-            .chain(&self.opened)
-            .map(|(_, requested)| requested.clone())
+            .keys()
+            .chain(self.opened.keys())
+            .cloned()
             .collect()
     }
 
@@ -307,10 +379,11 @@ impl Record {
     /// and the last time they go to the person. One rule for every kind, and a note counts for everything that was due
     /// when it was written.
     fn last_check(&self) -> Option<usize> {
-        self.checks
+        self.checks_since_person
             .iter()
             .copied()
-            .filter(|at| *at < self.person)
+            .filter(|&at| at < self.person)
+            .chain(self.last_check_before_person)
             .max()
     }
 
@@ -325,7 +398,7 @@ impl Record {
         let after = |at: usize, last_check: Option<usize>| last_check.is_none_or(|seen| at > seen);
         let last_check = self.last_check();
         // Rule (b): one call that ran after the last check makes every row due.
-        let call_ran = self.ran.iter().copied().any(|at| after(at, last_check));
+        let call_ran = self.last_ran.is_some_and(|at| after(at, last_check));
         checks
             .rows()
             .filter(|spec| {
@@ -333,7 +406,7 @@ impl Record {
                     || self
                         .changes
                         .iter()
-                        .filter_map(|(at, requested)| Some((*at, places.get(requested)?)))
+                        .filter_map(|(requested, &at)| Some((at, places.get(requested)?)))
                         .filter(|(_, place)| spec.names(&relative(place)))
                         .any(|(at, _)| after(at, last_check))
             })
@@ -351,9 +424,12 @@ impl Record {
         let place = |requested: &String| places.get(requested);
         let last_check = self.last_check();
         let mut pages: BTreeMap<&Path, (usize, &WorkPath)> = BTreeMap::new();
-        for (at, requested) in &self.changes {
+        for (requested, &at) in &self.changes {
             if let Some(path) = place(requested).filter(|path| is_page(path.as_path())) {
-                pages.insert(path.as_path(), (*at, path));
+                let entry = pages.entry(path.as_path()).or_insert((at, path));
+                if at >= entry.0 {
+                    *entry = (at, path);
+                }
             }
         }
         let mut due: Vec<(usize, &WorkPath)> = pages
@@ -363,18 +439,18 @@ impl Record {
                 let changed = self
                     .changes
                     .iter()
-                    .filter(|(_, requested)| {
+                    .filter(|(requested, _)| {
                         place(requested).is_some_and(|path| path.as_path().starts_with(folder))
                     })
-                    .map(|(at, _)| *at)
+                    .map(|(_, &at)| at)
                     .max()?;
                 let opened = self
                     .opened
                     .iter()
-                    .filter(|(_, requested)| {
+                    .filter(|(requested, _)| {
                         place(requested).is_some_and(|path| path.as_path() == page.as_path())
                     })
-                    .map(|(at, _)| *at)
+                    .map(|(_, &at)| at)
                     .max();
                 let seen = opened.max(last_check);
                 // Due on a change at or below its folder (its scripts, its images); ordered by its own last change.
@@ -508,7 +584,7 @@ impl Run<'_, '_> {
         if !due {
             return Ok(None);
         }
-        let standing = Standing::on_path(self.state.journal.tree(), self.state.projection.path());
+        let standing = self.state.todo.standing();
         if standing.list().counts().left() == 0 {
             return Ok(None);
         }
@@ -544,8 +620,8 @@ impl Run<'_, '_> {
         let Some(toolbox) = self.state.tools.toolbox() else {
             return Ok(Checked::Accepted);
         };
-        let record = Record::of(self.state.projection.path());
-        if record.changes.is_empty() && record.ran.is_empty() {
+        let record = self.state.checks.clone();
+        if !record.has_activity() {
             return Ok(Checked::Accepted);
         }
         let returns = record.returns();

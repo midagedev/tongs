@@ -65,7 +65,7 @@ impl Tally {
 }
 
 /// L, the last request an engine answered, as the floor finds its list again (design §4.3 step 1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Last {
     /// L's own record: the digest and the length of its list.
     prior: Prior,
@@ -73,12 +73,20 @@ pub(crate) struct Last {
     parent: EntryId,
     /// The digest of L's list plus its answer, when the answer is on a path.
     answer: Option<PrefixDigest>,
+    /// Prefix chain (`d₀`..=`prior.digest`) of L's list, cached so [`Held::of`] works in O(1) even after `parent`'s
+    /// path is shed from memory.
+    chain: Vec<PrefixDigest>,
 }
 
 impl Last {
     /// The last path entry L sent.
     pub(crate) const fn parent(&self) -> EntryId {
         self.parent
+    }
+
+    /// The cached prefix chain of L's list, if captured.
+    pub(crate) fn chain(&self) -> &[PrefixDigest] {
+        &self.chain
     }
 }
 
@@ -93,24 +101,37 @@ pub(crate) struct Served {
 impl Served {
     /// An engine's first answered request: `prior`, whose last path entry is `parent`, with `answer` the digest of its
     /// list plus its answer when that is on a path.
-    fn first(prior: Prior, parent: EntryId, answer: Option<PrefixDigest>) -> Self {
+    fn first(
+        prior: Prior,
+        parent: EntryId,
+        answer: Option<PrefixDigest>,
+        chain: Vec<PrefixDigest>,
+    ) -> Self {
         Self {
             sent: vec![prior],
             last: Last {
                 prior,
                 parent,
                 answer,
+                chain,
             },
         }
     }
 
     /// The engine's next answered request, which is L from now on.
-    fn push(&mut self, prior: Prior, parent: EntryId, answer: Option<PrefixDigest>) {
+    fn push(
+        &mut self,
+        prior: Prior,
+        parent: EntryId,
+        answer: Option<PrefixDigest>,
+        chain: Vec<PrefixDigest>,
+    ) {
         self.sent.push(prior);
         self.last = Last {
             prior,
             parent,
             answer,
+            chain,
         };
     }
 
@@ -144,11 +165,12 @@ pub(crate) struct Requests {
 }
 
 impl Requests {
-    /// Reads every request in `tree`, in journal order.
+    /// Reads every request in `tree`, in journal order, and caches each engine's last request prefix chain so verdicts
+    /// and prices remain exact after shedding.
     pub(crate) fn from_tree(tree: &Tree) -> Self {
-        let mut tallies: HashMap<EntryId, Tally> = HashMap::with_capacity(tree.entries().len());
+        let mut tallies: HashMap<EntryId, Tally> = HashMap::with_capacity(tree.len());
         let mut requests = Self::default();
-        for entry in tree.entries() {
+        for entry in tree.resident_entries() {
             let before = entry
                 .parent
                 .and_then(|parent| tallies.get(&parent).copied())
@@ -193,10 +215,19 @@ impl Requests {
                 tallies.insert(entry.id, before.after(entry));
             }
         }
-        requests.tip = tallies
-            .get(&tree.active_entry())
-            .copied()
-            .unwrap_or_default();
+        for by in &mut requests.engines {
+            let last = &mut by.served.last;
+            if let Some(projection) = tree
+                .path_to(last.parent)
+                .and_then(|path| Projection::open(path, tree.images()).ok())
+                .filter(|projection| {
+                    Chain::digest_at(projection, last.prior.messages) == Some(last.prior.digest)
+                })
+            {
+                last.chain = projection.prefix_chain();
+            }
+        }
+        requests.tip = tree.active_tally();
         requests
     }
 
@@ -217,7 +248,7 @@ impl Requests {
             users: before.users,
         };
         if let Some(parent) = entry.parent {
-            self.record(&sent.engine, prior, parent, answer);
+            self.record(&sent.engine, prior, parent, answer, Vec::new());
         }
     }
 
@@ -226,19 +257,26 @@ impl Requests {
         self.tip
     }
 
+    /// Sets the active path's tip tally directly (used when moving heads without re-scanning shed entries).
+    pub(crate) fn set_tip(&mut self, tip: Tally) {
+        self.tip = tip;
+    }
+
     /// Moves the tip's tally over a path entry the run appended at the tip.
     pub(crate) fn advance(&mut self, entry: &Entry) {
         self.tip = self.tip.after(entry);
     }
 
-    /// Records a request `engine` answered: its `prior`, the last path entry it sent (`parent`) and the digest of its
-    /// list plus its answer when the answer is on the path. The engine becomes the one of the session's last request.
+    /// Records a request `engine` answered: its `prior`, the last path entry it sent (`parent`), the digest of its
+    /// list plus its answer when the answer is on the path, and its prefix chain. The engine becomes the one of the
+    /// session's last request.
     pub(crate) fn record(
         &mut self,
         engine: &EngineId,
         prior: Prior,
         parent: EntryId,
         answer: Option<PrefixDigest>,
+        chain: Vec<PrefixDigest>,
     ) {
         let by = match self
             .engines
@@ -246,12 +284,12 @@ impl Requests {
             .next()
         {
             Some(mut by) => {
-                by.served.push(prior, parent, answer);
+                by.served.push(prior, parent, answer, chain);
                 by
             }
             None => ByEngine {
                 engine: engine.clone(),
-                served: Served::first(prior, parent, answer),
+                served: Served::first(prior, parent, answer, chain),
             },
         };
         self.engines.push(by);
@@ -260,11 +298,6 @@ impl Requests {
     /// What `engine` holds, as these requests know it: the ones it answered, oldest first, and the last one's place.
     pub(crate) fn cached(&self, engine: &EngineId) -> Cached {
         Cached::new(engine.clone(), self.by(engine).map(|by| by.served.clone()))
-    }
-
-    /// The engine of the session's last request.
-    pub(crate) fn last_engine(&self) -> Option<&EngineId> {
-        self.engines.last().map(|by| &by.engine)
     }
 
     /// The requests `engine` answered, when it answered any.
@@ -340,6 +373,15 @@ pub(crate) enum Held<'a> {
         /// The digest of L's list plus its answer, when on a path.
         answer: Option<PrefixDigest>,
     },
+    /// L's list's cached prefix chain, captured when L was sent or loaded (works in O(1) even after L's path is shed).
+    Chain {
+        /// `d₀`..=`L.digest`.
+        chain: &'a [PrefixDigest],
+        /// L's messages.
+        len: u32,
+        /// The digest of L's list plus its answer, when on a path.
+        answer: Option<PrefixDigest>,
+    },
     /// As `Projected`, with L's list projected once by the caller for many N (a tree's prices).
     Given {
         /// L's list's projection.
@@ -352,14 +394,23 @@ pub(crate) enum Held<'a> {
 }
 
 impl<'a> Held<'a> {
-    /// L's list for N: N's own chain when it holds L's list, else L's path projected again.
-    pub(crate) fn of(n: &ThisRequest<'a>, last: &Last) -> Self {
+    /// L's list for N: N's own chain when it holds L's list, else L's cached chain, else L's path projected again.
+    pub(crate) fn of(n: &ThisRequest<'a>, last: &'a Last) -> Self {
         let Prior {
             digest, messages, ..
         } = last.prior;
         if Chain::digest_at(n.projection, messages) == Some(digest) {
             return Self::InRequest {
                 projection: n.projection,
+                len: messages,
+                answer: last.answer,
+            };
+        }
+        if let Ok(at) = usize::try_from(messages)
+            && last.chain.get(at) == Some(&digest)
+        {
+            return Self::Chain {
+                chain: &last.chain,
                 len: messages,
                 answer: last.answer,
             };
@@ -381,13 +432,22 @@ impl<'a> Held<'a> {
 
     /// As [`Held::of`], with L's path already projected by the caller (`path`, the projection of the path to L's
     /// last entry): no projection is made here, so pricing many N re-reads L's path once in all.
-    pub(crate) fn given(n: &ThisRequest<'a>, last: &Last, path: &'a Projection) -> Self {
+    pub(crate) fn given(n: &ThisRequest<'a>, last: &'a Last, path: &'a Projection) -> Self {
         let Prior {
             digest, messages, ..
         } = last.prior;
         if Chain::digest_at(n.projection, messages) == Some(digest) {
             return Self::InRequest {
                 projection: n.projection,
+                len: messages,
+                answer: last.answer,
+            };
+        }
+        if let Ok(at) = usize::try_from(messages)
+            && last.chain.get(at) == Some(&digest)
+        {
+            return Self::Chain {
+                chain: &last.chain,
                 len: messages,
                 answer: last.answer,
             };
@@ -405,6 +465,17 @@ impl<'a> Held<'a> {
 
 impl Chain for Held<'_> {
     fn digest_at(&self, at: u32) -> Option<PrefixDigest> {
+        if let Self::Chain { chain, len, answer } = self {
+            return if at <= *len {
+                usize::try_from(at)
+                    .ok()
+                    .and_then(|idx| chain.get(idx).copied())
+            } else if Some(at) == len.checked_add(1) {
+                *answer
+            } else {
+                None
+            };
+        }
         let (chain, len, answer): (&Projection, u32, Option<PrefixDigest>) = match self {
             Self::InRequest {
                 projection,
@@ -421,7 +492,7 @@ impl Chain for Held<'_> {
                 len,
                 answer,
             } => (projection, *len, *answer),
-            Self::NoLast | Self::Unreadable => return None,
+            Self::Chain { .. } | Self::NoLast | Self::Unreadable => return None,
         };
         if at <= len {
             Chain::digest_at(chain, at)
@@ -439,6 +510,12 @@ mod tests {
     use crate::engine::ModelName;
     use crate::ids::{Ids, SeqIds};
     use crate::units::Tokens;
+
+    impl Requests {
+        fn last_engine(&self) -> Option<&EngineId> {
+            self.engines.last().map(|by| &by.engine)
+        }
+    }
 
     fn engine(model: &str) -> EngineId {
         EngineId {
@@ -480,7 +557,13 @@ mod tests {
         let mut requests = Requests::default();
         let steps = [("a", 1), ("b", 2), ("b", 3), ("a", 4), ("c", 5)];
         for (model, n) in steps {
-            requests.record(&engine(model), prior(n, u32::from(n)), ids.entry(), None);
+            requests.record(
+                &engine(model),
+                prior(n, u32::from(n)),
+                ids.entry(),
+                None,
+                Vec::new(),
+            );
             assert_eq!(
                 requests.last_engine(),
                 Some(&engine(model)),
@@ -501,9 +584,21 @@ mod tests {
         let ids = SeqIds::new();
         let (first_parent, last_parent) = (ids.entry(), ids.entry());
         let mut requests = Requests::default();
-        requests.record(&engine("a"), prior(1, 2), first_parent, Some(digest(11)));
-        requests.record(&engine("b"), prior(7, 2), ids.entry(), Some(digest(17)));
-        requests.record(&engine("a"), prior(2, 4), last_parent, None);
+        requests.record(
+            &engine("a"),
+            prior(1, 2),
+            first_parent,
+            Some(digest(11)),
+            Vec::new(),
+        );
+        requests.record(
+            &engine("b"),
+            prior(7, 2),
+            ids.entry(),
+            Some(digest(17)),
+            Vec::new(),
+        );
+        requests.record(&engine("a"), prior(2, 4), last_parent, None, Vec::new());
         let by = requests.by(&engine("a")).unwrap();
         assert_eq!(
             by.served.sent(),
@@ -516,6 +611,7 @@ mod tests {
                 prior: prior(2, 4),
                 parent: last_parent,
                 answer: None,
+                chain: Vec::new(),
             },
             "L is the second request, with its own entry and its own answer, not the first's"
         );

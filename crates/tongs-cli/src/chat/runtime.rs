@@ -34,6 +34,7 @@
 //! thread reads is read in the editor's terminal. While the editor is out the loop tells it what the chat is asked
 //! ([`Action::Tell`]): a signal that ends the chat is passed on to the editor's process, and a second one kills it.
 
+use std::future::Future;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -50,9 +51,12 @@ use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
 use tongs_core::memory::{MemoryError, Notebook};
 use tongs_core::run::{
-    CommandError, Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput,
+    CommandError, Harness, HydratedSnapshot, RunEnd, RunError, Session, SessionError, Snapshot,
+    UserInput,
 };
-use tongs_core::store::{Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError};
+use tongs_core::store::{
+    Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError, StoreOp,
+};
 use tongs_core::todo::{Nudge, TodoEdit, TodoList};
 use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
 use tongs_core::wire::ReasoningRule;
@@ -77,7 +81,7 @@ use super::restore::{self, Replay};
 #[cfg(debug_assertions)]
 use super::term::Seam;
 use super::term::{self, Handover, Input, Parked, Parting, Read, Stamped, Stopped, Terminal};
-use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
+use super::tree::{Moved, Refreshed, elsewhere, live_refreshed, refreshed, reopened_held};
 use super::workspace::{Branch, Workspace};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
@@ -333,7 +337,7 @@ pub(crate) async fn open(
     let session = harness
         .open_session_with(&admitted.session(), admitted.work().clone())
         .await?;
-    let mut replay = restore::replay(session.tree()?.tree());
+    let mut replay = restore::replay(session.tree().await?.tree());
     // The header is the session's tool list and is never made again: an MCP tool it lists that this process has no tool
     // for stays in it, and a call to it fails as `unknown_tool`; an MCP tool this process has that it does not list is
     // never offered to the model in it; one whose description or schema is not the header's is called as it is now. The
@@ -347,7 +351,7 @@ pub(crate) async fn open(
     replay.tools = SessionTools::Saved(Box::new(tools));
     // The opening's picture and its resume card read one price: what the engine holds of this session now, with its
     // floor gone once the chat sent the engine another session's request.
-    let held = reopened_held(&session, engine_holds)?;
+    let held = reopened_held(&session, engine_holds).await?;
     Ok((session, replay, held))
 }
 
@@ -595,36 +599,57 @@ struct Lend<'a> {
     hand: &'a mut Hand,
 }
 
-/// What the screen gets from one state of the journal: the tree, its prices and the card, all read off `snapshot`
-/// (without `held`, every floor is gone). Pure, and it holds no session, so it runs on the blocking pool (prices walk
-/// the journal) beside a session that is dropped, reopened or run.
-fn refresh(snapshot: &Snapshot, moved: Option<&Moved>, card: bool, held: bool) -> Refreshed {
-    let view = snapshot.tree();
-    let mut prices = snapshot.prices();
+/// What the screen gets from one hydrated state of the journal: the tree, its prices and the card, all read off
+/// `hydrated` (without `held`, every floor is gone). Pure, and it holds no session, so it runs on the blocking pool.
+fn refresh_hydrated(
+    hydrated: &HydratedSnapshot,
+    moved: Option<&Moved>,
+    card: bool,
+    held: bool,
+) -> Result<Refreshed, SessionError> {
+    let view = hydrated.tree().map_err(JournalError::from)?;
+    let mut prices = hydrated.prices();
     if !held {
         for (_, price) in &mut prices {
             *price = elsewhere(*price);
         }
     }
-    refreshed(&view, &prices, moved, card)
+    Ok(refreshed(&view, &prices, moved, card))
 }
 
-/// A tree read asked now, to be done later: `session`'s journal copied as one state, and the work of drawing it as
-/// a closure that owns the copy and nothing of the session. The copy is taken here, on the loop, where no job is out
-/// (the controller asks for a read only then), so a run that starts after it is not between two reads of the tree and
-/// its prices: there is one state, and no check that two reads were of one.
+/// Hydrates `snapshot` on demand (reloading any shed entries from the journal), then computes the full tree view and
+/// switch prices on the blocking pool.
+async fn refresh_full(
+    snapshot: Snapshot,
+    moved: Option<Moved>,
+    card: bool,
+    held: bool,
+) -> Result<Refreshed, SessionError> {
+    let hydrated = snapshot.hydrate().await?;
+    tokio::task::spawn_blocking(move || refresh_hydrated(&hydrated, moved.as_ref(), card, held))
+        .await
+        .map_err(|_| {
+            SessionError::Journal(JournalError::Store(StoreError::ShutDown {
+                op: StoreOp::Read,
+            }))
+        })?
+}
+
+/// A tree read asked now, to be done later: `session`'s journal copied as one state, and the work of hydrating and
+/// drawing it as a future that owns the copy and nothing of the session.
 ///
 /// # Errors
 ///
 /// [`SessionError::Busy`] while a run is on.
+#[cfg_attr(not(test), expect(dead_code, reason = "pinned by runtime tests"))]
 fn tree_read(
     session: &Session,
     moved: Option<Moved>,
     card: bool,
     held: bool,
-) -> Result<impl FnOnce() -> Refreshed + Send + use<>, SessionError> {
+) -> Result<impl Future<Output = Result<Refreshed, SessionError>> + Send + use<>, SessionError> {
     let snapshot = session.snapshot()?;
-    Ok(move || refresh(&snapshot, moved.as_ref(), card, held))
+    Ok(async move { refresh_full(snapshot, moved, card, held).await })
 }
 
 /// Whether the approver can still ask.
@@ -984,14 +1009,7 @@ fn act(
                 spawn_connect(tasks, session, saved, engine, cancel);
             }
             Action::Compact { cancel, limit } => {
-                let (session, placed) = (session.clone(), saved.placed.clone());
-                tasks.spawn(async move {
-                    let run = async {
-                        placed.keep(&session).await?;
-                        session.compact(limit, cancel.clone()).await
-                    };
-                    Done::Run(with_grace(run, cancel.clone()).await)
-                });
+                spawn_compact(tasks, session, saved, limit, cancel);
             }
             Action::Branch { at, name, leave } => {
                 let session = session.clone();
@@ -1011,25 +1029,26 @@ fn act(
                     Done::Move(with_grace(session.record_mode(mode), leave).await)
                 });
             }
-            Action::Refresh { moved, card, held } => match tree_read(session, moved, card, held) {
-                Ok(work) => tasks.spawn_blocking(move || Done::Refresh(Ok(Box::new(work())))),
-                Err(error) => tasks.spawn(async move { Done::Refresh(Err(error)) }),
-            },
+            Action::Refresh {
+                moved,
+                card,
+                held,
+                full,
+            } => spawn_refresh(
+                tasks,
+                session,
+                RefreshAsk {
+                    moved,
+                    card,
+                    held,
+                    full,
+                },
+            ),
             Action::List { current, sent } => {
                 let saved = saved.clone();
                 tasks.spawn(async move { Done::Listed(saved.list(current, sent).await) });
             }
-            Action::Files => {
-                let work = saved.work.clone();
-                tasks.spawn(async move {
-                    // The token is never fired: the walk ends when it has, or with the loop's end, when its future is
-                    // dropped and the walk's own flag is set.
-                    Done::Files(
-                        list_work_files(&work, WalkBounds::MENTION, &CancellationToken::new())
-                            .await,
-                    )
-                });
-            }
+            Action::Files => read_files(tasks, saved),
             Action::Memory => read_memory(tasks, saved),
             Action::EditTodo { edit } => edit_todo(tasks, session, edit),
             Action::ReadBranch => read_branch(tasks, saved),
@@ -1068,6 +1087,64 @@ fn act(
         }
     }
     Ok(())
+}
+
+/// Spawns a compaction run on `session`, ensuring the journal names the current engine first.
+fn spawn_compact(
+    tasks: &mut Tasks,
+    session: &Session,
+    saved: &Saved,
+    limit: Option<tongs_core::units::Tokens>,
+    cancel: CancellationToken,
+) {
+    let (session, placed) = (session.clone(), saved.placed.clone());
+    tasks.spawn(async move {
+        let run = async {
+            placed.keep(&session).await?;
+            session.compact(limit, cancel.clone()).await
+        };
+        Done::Run(with_grace(run, cancel.clone()).await)
+    });
+}
+
+/// Lists work-folder files for `@` mentions beside the loop.
+fn read_files(tasks: &mut Tasks, saved: &Saved) {
+    let work = saved.work.clone();
+    tasks.spawn(async move {
+        // The token is never fired: the walk ends when it has, or with the loop's end, when its future is
+        // dropped and the walk's own flag is set.
+        Done::Files(list_work_files(&work, WalkBounds::MENTION, &CancellationToken::new()).await)
+    });
+}
+
+/// Parameters for one tree refresh task spawned from [`act`].
+struct RefreshAsk {
+    moved: Option<Moved>,
+    card: bool,
+    held: bool,
+    full: bool,
+}
+
+/// Spawns a bounded in-memory live-window refresh when `/tree` is closed on a shed session, else a full hydrated
+/// refresh on the blocking pool.
+fn spawn_refresh(tasks: &mut Tasks, session: &Session, ask: RefreshAsk) {
+    match session.snapshot() {
+        Ok(snapshot) => {
+            if !ask.full && ask.moved.is_none() && !ask.card && !snapshot.is_hydrated() {
+                let result = live_refreshed(&snapshot);
+                tasks.spawn(async move { Done::Refresh(Ok(Box::new(result))) });
+            } else {
+                tasks.spawn(async move {
+                    Done::Refresh(
+                        refresh_full(snapshot, ask.moved, ask.card, ask.held)
+                            .await
+                            .map(Box::new),
+                    )
+                });
+            }
+        }
+        Err(error) => tasks.spawn(async move { Done::Refresh(Err(error)) }),
+    }
 }
 
 /// The move to another engine of the config file (`/model NAME`) as a task: the connect, the harness holding the engine,

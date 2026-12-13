@@ -215,7 +215,7 @@ impl Path {
         for entry in entries {
             tree.push(Arc::clone(entry)).unwrap();
         }
-        TreeView::new(self.ids.session(), tree, Bytes::new(0))
+        TreeView::new(self.ids.session(), tree, Bytes::new(0)).unwrap()
     }
 
     fn images(&self) -> PathImages {
@@ -391,7 +391,7 @@ async fn the_resume_card_of_a_session_that_read_a_picture_is_priced() {
         [Kind::Header, Kind::User, Kind::Tool, Kind::Assistant],
         "every branch point is priced, the one that follows the picture and the answer after it included"
     );
-    let view = TreeView::new(session, tree.clone(), Bytes::new(0));
+    let view = TreeView::new(session, tree.clone(), Bytes::new(0)).unwrap();
     assert_eq!(
         resume_card(&view, &priced),
         UiEvent::Resumed {

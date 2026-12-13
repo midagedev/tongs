@@ -15,14 +15,17 @@ fn row(name: &str, when: &str) -> crate::tools::StopChecks {
 }
 
 /// A record with a ran call at `ran`, a check note at `checks`, and the person's last message at `person`.
-fn record(ran: Vec<usize>, checks: Vec<usize>, person: usize) -> Record {
+fn record(ran: &[usize], checks: Vec<usize>, person: usize) -> Record {
     Record {
-        changes: Vec::new(),
-        opened: Vec::new(),
-        checks,
+        changes: BTreeMap::new(),
+        opened: BTreeMap::new(),
+        last_check_before_person: None,
+        checks_since_person: checks,
         person,
-        syntax: Vec::new(),
-        ran,
+        syntax: BTreeMap::new(),
+        last_ran: ran.iter().copied().max(),
+        path_len: 0,
+        pending_calls: BTreeMap::new(),
     }
 }
 
@@ -63,7 +66,7 @@ fn a_shell_or_mcp_call_that_ran_after_the_last_check_makes_every_row_due_whateve
         .and_then(|all| all.with("lint", "true", "*.md", Millis::new(1000)))
         .expect("rows");
     let places = BTreeMap::new();
-    let due: Vec<String> = record(vec![4], vec![], 9)
+    let due: Vec<String> = record(&[4], vec![], 9)
         .commands_due(&places, &checks)
         .into_iter()
         .map(|due| match due {
@@ -83,19 +86,19 @@ fn a_call_from_before_the_last_check_or_of_an_earlier_turn_of_the_person_s_makes
     let checks = row("build", "src/**");
     // The call ran at 2 and the check note stands at 5: the row ran after the call.
     assert!(
-        record(vec![2], vec![5], 9)
+        record(&[2], vec![5], 9)
             .commands_due(&BTreeMap::new(), &checks)
             .is_empty()
     );
     // No call at all.
     assert!(
-        record(vec![], vec![], 9)
+        record(&[], vec![], 9)
             .commands_due(&BTreeMap::new(), &checks)
             .is_empty()
     );
     // A check of the person's earlier turn is the marker; a call after it is due again.
     assert_eq!(
-        record(vec![7], vec![5], 6)
+        record(&[7], vec![5], 6)
             .commands_due(&BTreeMap::new(), &checks)
             .len(),
         1,

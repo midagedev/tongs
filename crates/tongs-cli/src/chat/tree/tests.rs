@@ -21,7 +21,8 @@ mod notes;
 mod speeds;
 
 use super::{
-    Moved, Target, elsewhere, held_by_price, refreshed, reopened_held, resume_card, shown,
+    Moved, Target, elsewhere, held_by_price, live_refreshed, refreshed, reopened_held, resume_card,
+    shown,
 };
 
 /// A directory of its own under the system's temporary one, removed at the end.
@@ -99,8 +100,8 @@ fn labels(shown: &super::Shown) -> Vec<(u64, Option<u64>, String)> {
 async fn the_overlay_lists_a_node_a_turn_and_what_each_does() {
     let dir = Dir::new("priced");
     let (session, _fake) = two_turns(&dir, Some("live-append:1"), &[]).await;
-    let view = session.tree().unwrap();
-    let prices = session.prices().unwrap();
+    let view = session.tree().await.unwrap();
+    let prices = session.prices().await.unwrap();
     let shown = shown(&view, &prices);
     let listed = labels(&shown);
     let names: Vec<&str> = listed
@@ -179,8 +180,8 @@ async fn the_overlay_lists_a_node_a_turn_and_what_each_does() {
 async fn without_a_reuse_fact_every_node_is_listed_with_its_price_unknown() {
     let dir = Dir::new("unpriced");
     let (session, _fake) = two_turns(&dir, None, &[]).await;
-    let view = session.tree().unwrap();
-    let prices = session.prices().unwrap();
+    let view = session.tree().await.unwrap();
+    let prices = session.prices().await.unwrap();
     let shown = shown(&view, &prices);
     assert_eq!(
         labels(&shown)
@@ -242,7 +243,7 @@ fn a_price_with_no_floor_is_the_whole_prompt_at_most_and_one_not_known_is_unknow
 async fn a_move_replays_the_path_it_went_to_past_the_parting_and_a_branch_back_replays_nothing() {
     let dir = Dir::new("moves");
     let (session, _fake) = two_turns(&dir, Some("live-append:1"), &["Other second."]).await;
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let first_answer = view
         .nodes()
         .iter()
@@ -252,9 +253,9 @@ async fn a_move_replays_the_path_it_went_to_past_the_parting_and_a_branch_back_r
     let main_tip = view.tree().head(view.active());
     let b1 = HeadName::new("b1").unwrap();
     session.branch(first_answer, b1.clone()).await.unwrap();
-    let view = session.tree().unwrap();
-    let prices = session.prices().unwrap();
-    let price = session.price(first_answer).unwrap().unwrap();
+    let view = session.tree().await.unwrap();
+    let prices = session.prices().await.unwrap();
+    let price = session.price(first_answer).await.unwrap().unwrap();
     let branched = refreshed(
         &view,
         &prices,
@@ -281,8 +282,8 @@ async fn a_move_replays_the_path_it_went_to_past_the_parting_and_a_branch_back_r
         .unwrap();
     let main = HeadName::new("main").unwrap();
     session.switch(&main).await.unwrap();
-    let view = session.tree().unwrap();
-    let prices = session.prices().unwrap();
+    let view = session.tree().await.unwrap();
+    let prices = session.prices().await.unwrap();
     let switched = refreshed(
         &view,
         &prices,
@@ -313,9 +314,9 @@ async fn a_move_replays_the_path_it_went_to_past_the_parting_and_a_branch_back_r
         .branch(b1_tip, HeadName::new("b2").unwrap())
         .await
         .unwrap();
-    let view = session.tree().unwrap();
-    let prices = session.prices().unwrap();
-    let price = session.price(b1_tip).unwrap().unwrap();
+    let view = session.tree().await.unwrap();
+    let prices = session.prices().await.unwrap();
+    let price = session.price(b1_tip).await.unwrap().unwrap();
     let across = refreshed(
         &view,
         &prices,
@@ -449,8 +450,8 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
     ] {
         let dir = Dir::new(name);
         let (session, _fake) = two_turns(&dir, reuse, &[]).await;
-        let view = session.tree().unwrap();
-        let mut prices = session.prices().unwrap();
+        let view = session.tree().await.unwrap();
+        let mut prices = session.prices().await.unwrap();
         // The refresh's own rule for a session the engine no longer holds.
         if !engine_holds {
             for (_, price) in &mut prices {
@@ -476,7 +477,7 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
             "{name}: the card's own price reads as the value pinned"
         );
         assert_eq!(
-            reopened_held(&session, engine_holds).unwrap(),
+            reopened_held(&session, engine_holds).await.unwrap(),
             expected,
             "{name}: the picture holds the value pinned, and so what the card says"
         );
@@ -484,7 +485,7 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
     let dir = Dir::new("held-none");
     let (session, _fake) = two_turns(&dir, None, &[]).await;
     assert_eq!(
-        reopened_held(&session, true).unwrap(),
+        reopened_held(&session, true).await.unwrap(),
         Held::Unknown,
         "a session that holds turns, with no fact of the engine's state, claims no heat"
     );
@@ -504,12 +505,12 @@ async fn a_reopened_session_of_no_turns_has_a_picture_and_a_card_that_read_one_p
     ] {
         let dir = Dir::new(name);
         let (session, _fake) = no_turns(&dir, reuse, &[]).await;
-        let view = session.tree().unwrap();
+        let view = session.tree().await.unwrap();
         assert!(
             view.tree().head(view.active()).is_some(),
             "{name}: a session's active head names an entry from its first line"
         );
-        let mut prices = session.prices().unwrap();
+        let mut prices = session.prices().await.unwrap();
         if !engine_holds {
             for (_, price) in &mut prices {
                 *price = elsewhere(*price);
@@ -527,7 +528,7 @@ async fn a_reopened_session_of_no_turns_has_a_picture_and_a_card_that_read_one_p
         };
         assert_eq!(turns, 0, "{name}: it holds no turns");
         assert_eq!(
-            reopened_held(&session, engine_holds).unwrap(),
+            reopened_held(&session, engine_holds).await.unwrap(),
             Held::of(Price {
                 reread: will_reread,
                 kept: warm,
@@ -579,13 +580,13 @@ async fn the_context_in_use_is_the_last_requests_prompt_alone_and_nothing_after_
         ],
     )
     .await;
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let (prompt, completion) = last_counts(&view);
     assert!(
         completion > 0,
         "the test needs an answer with a completion, or it cannot tell the prompt from the sum"
     );
-    let shown = refreshed(&view, &session.prices().unwrap(), None, false);
+    let shown = refreshed(&view, &session.prices().await.unwrap(), None, false);
     assert_eq!(
         shown.used,
         Some(Tokens(prompt)),
@@ -596,9 +597,9 @@ async fn the_context_in_use_is_the_last_requests_prompt_alone_and_nothing_after_
         .compact(None, CancellationToken::new())
         .await
         .unwrap();
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     assert_eq!(
-        refreshed(&view, &session.prices().unwrap(), None, false).used,
+        refreshed(&view, &session.prices().await.unwrap(), None, false).used,
         None,
         "right after a compaction what is sent is the summary and the kept turn: no request has counted it"
     );
@@ -606,10 +607,10 @@ async fn the_context_in_use_is_the_last_requests_prompt_alone_and_nothing_after_
         .prompt(UserInput::typed("three"), CancellationToken::new())
         .await
         .unwrap();
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let (prompt, _) = last_counts(&view);
     assert_eq!(
-        refreshed(&view, &session.prices().unwrap(), None, false).used,
+        refreshed(&view, &session.prices().await.unwrap(), None, false).used,
         Some(Tokens(prompt)),
         "the next request's own count, which is of the compacted history"
     );
@@ -628,7 +629,7 @@ async fn a_branch_from_before_the_compaction_has_its_own_count_and_the_compacted
         .compact(None, CancellationToken::new())
         .await
         .unwrap();
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let first_answer = view
         .nodes()
         .iter()
@@ -639,10 +640,10 @@ async fn a_branch_from_before_the_compaction_has_its_own_count_and_the_compacted
         .branch(first_answer, HeadName::new("before").unwrap())
         .await
         .unwrap();
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     let (prompt, _) = last_counts(&view);
     assert_eq!(
-        refreshed(&view, &session.prices().unwrap(), None, false).used,
+        refreshed(&view, &session.prices().await.unwrap(), None, false).used,
         Some(Tokens(prompt)),
         "a branch cut before the compaction sends its own whole history, which the first request counted"
     );
@@ -650,10 +651,89 @@ async fn a_branch_from_before_the_compaction_has_its_own_count_and_the_compacted
         .switch(&HeadName::new("main").unwrap())
         .await
         .unwrap();
-    let view = session.tree().unwrap();
+    let view = session.tree().await.unwrap();
     assert_eq!(
-        refreshed(&view, &session.prices().unwrap(), None, false).used,
+        refreshed(&view, &session.prices().await.unwrap(), None, false).used,
         None,
         "and the compacted branch has none until a request counts it"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_refreshed_on_shed_session_matches_live_node_ids_and_stays_bounded() {
+    let dir = Dir::new("live-shed");
+    let (session, _fake) = two_turns(
+        &dir,
+        Some("live-append:1"),
+        &[
+            "Summary of turn one: answered first prompt cleanly and moved on to turn two.",
+            "Third.",
+            "Fourth.",
+        ],
+    )
+    .await;
+    session
+        .compact(None, CancellationToken::new())
+        .await
+        .unwrap();
+    for text in ["three", "four"] {
+        session
+            .prompt(UserInput::typed(text), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+
+    let snap = session.snapshot().unwrap();
+    assert!(
+        !snap.is_hydrated(),
+        "compacted session sheds pre-cut entries"
+    );
+    let live = live_refreshed(&snap);
+    let view = session.tree().await.unwrap();
+    let prices = session.prices().await.unwrap();
+    let full = refreshed(&view, &prices, None, false);
+
+    assert!(live.shed, "live_refreshed marks the tree as shed");
+    assert!(!full.shed, "full refreshed tree is hydrated");
+    assert!(
+        live.speeds.is_none(),
+        "live_refreshed does not rebuild the full speed ledger"
+    );
+    assert!(full.speeds.is_some());
+    assert!(
+        live.shown.snapshot.nodes.len() < full.shown.snapshot.nodes.len(),
+        "live_refreshed stays bounded to the live window ({} < {})",
+        live.shown.snapshot.nodes.len(),
+        full.shown.snapshot.nodes.len()
+    );
+    assert_eq!(
+        live.shown.snapshot.active, full.shown.snapshot.active,
+        "active NodeId matches full tree for breadcrumb continuity"
+    );
+    assert_eq!(live.tip, full.tip);
+    assert_eq!(live.used, full.used);
+    assert_eq!(live.title, full.title);
+
+    for live_node in &live.shown.snapshot.nodes {
+        let full_node = full
+            .shown
+            .snapshot
+            .nodes
+            .iter()
+            .find(|n| n.id == live_node.id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "live node {:?} ({}) missing from full tree",
+                    live_node.id, live_node.label
+                )
+            });
+        assert_eq!(live_node.turn, full_node.turn);
+        assert!(
+            live_node.label == full_node.label
+                || (live_node.label == "compaction" && full_node.label.starts_with("compaction")),
+            "live label {:?} must match full label {:?}",
+            live_node.label,
+            full_node.label
+        );
+    }
 }
