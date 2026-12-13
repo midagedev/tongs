@@ -42,7 +42,7 @@ use crate::run::Timer;
 use crate::units::{Millis, Tokens, UnixMillis};
 use crate::wire::{BudgetField, ChatRequest, ReasoningBudget, ReasoningRule, WireError};
 
-use cases::Cases;
+use cases::{Cases, ToolBudget};
 
 #[cfg(test)]
 mod tests;
@@ -407,6 +407,9 @@ pub struct ToolsSeen {
     pub calls: u32,
     /// What came of the ask for two.
     pub parallel: Parallel,
+    /// The answer-token ceiling sent when a small declared window clamped the tool question below its default limit;
+    /// `None` when the full ceiling fit or no window was declared.
+    pub clamped: Option<Tokens>,
 }
 
 /// Everything one run found.
@@ -686,10 +689,10 @@ pub async fn run(
     let mut found = Findings::skipped(Skipped::Bound);
     let stopped = text(&mut ask, &cases, &mut found).await;
     if stopped.is_none() {
-        let parallel = engine
-            .declared()
-            .and_then(|declared| declared.parallel_tools);
-        tools(&mut ask, &cases, parallel == Some(true), &mut found).await;
+        let declared = engine.declared();
+        let parallel = declared.and_then(|declared| declared.parallel_tools);
+        let window = declared.and_then(|declared| declared.window);
+        tools(&mut ask, &cases, parallel == Some(true), window, &mut found).await;
     }
     found.requests = ask.sent;
     found
@@ -788,13 +791,20 @@ async fn text(ask: &mut Ask<'_>, cases: &Cases, found: &mut Findings) -> Option<
 }
 
 /// The tool question, and what its answer shows.
-async fn tools(ask: &mut Ask<'_>, cases: &Cases, two: bool, found: &mut Findings) {
-    found.tools = match ask.sample(cases.tool(two)).await {
+async fn tools(
+    ask: &mut Ask<'_>,
+    cases: &Cases,
+    two: bool,
+    window: Option<Tokens>,
+    found: &mut Findings,
+) {
+    let budget = ToolBudget::for_window(window);
+    found.tools = match ask.sample(cases.tool(two, budget)).await {
         Asked::Answer(done) => {
             // The tool question's prompt is one the server has not read, and the first request's is the one a server that
             // has just started reads slowly: the later read is the rate where the first was start-up.
             found.speed = judge::speed_after(&found.speed, &done.report);
-            judge::tools(&done.answer, two, cases::TOOL_ANSWER)
+            judge::tools(&done.answer, two, budget)
         }
         Asked::Failed(failure) => Check::Failed(failure),
         Asked::Bound => Check::NotChecked(Skipped::Bound),

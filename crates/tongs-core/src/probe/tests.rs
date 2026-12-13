@@ -1,6 +1,6 @@
 //! The judgments on counts and answers, without a server: each closed case of each check.
 
-use super::cases::{Cases, PLAIN_ANSWER, TOOL_ANSWER};
+use super::cases::{Cases, PLAIN_ANSWER, TOOL_ANSWER, TOOL_PROMPT_RESERVE, ToolBudget};
 use super::judge;
 use super::{
     Check, CountSource, Failure, Parallel, PromptCounts, RATE_FLOOR, STARTUP_FACTOR, Skipped,
@@ -202,15 +202,19 @@ fn answer(text: &str, calls: Vec<Call>) -> Answer {
 #[test]
 fn a_call_passes_only_as_the_offered_tool_with_arguments_that_parse_and_hold_a_city() {
     let good = call("get_weather", r#"{"city":"Paris"}"#);
-    let Check::Passed(seen) = judge::tools(&answer("", vec![good.clone()]), false, TOOL_ANSWER)
+    let Check::Passed(seen) =
+        judge::tools(&answer("", vec![good.clone()]), false, ToolBudget::Full)
     else {
         panic!("one good call");
     };
-    assert_eq!((seen.calls, seen.parallel), (1, Parallel::NotAsked));
+    assert_eq!(
+        (seen.calls, seen.parallel, seen.clamped),
+        (1, Parallel::NotAsked, None)
+    );
     let Check::Passed(seen) = judge::tools(
         &answer("", vec![good.clone(), good.clone()]),
         true,
-        TOOL_ANSWER,
+        ToolBudget::Full,
     ) else {
         panic!("two good calls");
     };
@@ -233,7 +237,7 @@ fn a_call_passes_only_as_the_offered_tool_with_arguments_that_parse_and_hold_a_c
     ] {
         assert!(
             matches!(
-                judge::tools(&answer("", calls), false, TOOL_ANSWER),
+                judge::tools(&answer("", calls), false, ToolBudget::Full),
                 Check::Failed(Failure::BadCall { .. })
             ),
             "{what}"
@@ -243,12 +247,12 @@ fn a_call_passes_only_as_the_offered_tool_with_arguments_that_parse_and_hold_a_c
         judge::tools(
             &answer("I will call get_weather for Paris.", Vec::new()),
             false,
-            TOOL_ANSWER
+            ToolBudget::Full
         ),
         Check::Failed(Failure::CallAsText)
     );
     assert_eq!(
-        judge::tools(&answer("Sunny.", Vec::new()), false, TOOL_ANSWER),
+        judge::tools(&answer("Sunny.", Vec::new()), false, ToolBudget::Full),
         Check::Failed(Failure::NoCall)
     );
 }
@@ -357,7 +361,7 @@ fn counts_after_answers_the_limit_cut_show_a_rule_with_the_cut_said_and_are_neve
 fn every_request_is_built_and_the_tool_question_carries_its_tool() {
     let cases = Cases::new(ModelName::new("m"), 7, ReasoningRule::Send);
     assert!(
-        cases.tool(false).is_ok() && cases.tool(true).is_ok(),
+        cases.tool(false, ToolBudget::Full).is_ok() && cases.tool(true, ToolBudget::Full).is_ok(),
         "the tool's JSON is an array"
     );
     let base = String::from_utf8(cases.base().body()).expect("a body is UTF-8");
@@ -369,7 +373,7 @@ fn every_request_is_built_and_the_tool_question_carries_its_tool() {
         base.contains(&format!(r#""max_tokens":{}"#, PLAIN_ANSWER.get())),
         "the plain question's limit is the one the judgment names: {base}"
     );
-    let tool = cases.tool(true).expect("built");
+    let tool = cases.tool(true, ToolBudget::Full).expect("built");
     let body = String::from_utf8(tool.body()).expect("UTF-8");
     assert!(
         body.contains(r#""tools":[{"type":"function","function":{"name":"get_weather""#),
@@ -456,13 +460,13 @@ fn an_answer_the_limit_cut_is_not_judged_and_never_read_as_the_models_failure() 
         ),
     ] {
         assert_eq!(
-            judge::tools(&cut(cut_answer.clone()), false, allowed),
+            judge::tools(&cut(cut_answer.clone()), false, ToolBudget::Full),
             unjudged,
             "{what}"
         );
         assert!(
             matches!(
-                judge::tools(&cut_answer, false, allowed),
+                judge::tools(&cut_answer, false, ToolBudget::Full),
                 Check::Failed(Failure::NoCall | Failure::CallAsText | Failure::BadCall { .. })
             ),
             "{what}: the same words from a model that stopped by itself are its failure"
@@ -472,19 +476,27 @@ fn an_answer_the_limit_cut_is_not_judged_and_never_read_as_the_models_failure() 
     let whole = weather(r#"{"city":"Paris"}"#);
     assert!(
         matches!(
-            judge::tools(&cut(answer("", vec![whole.clone()])), false, allowed),
+            judge::tools(&cut(answer("", vec![whole.clone()])), false, ToolBudget::Full),
             Check::Passed(seen) if seen.calls == 1
         ),
         "a whole call under the limit is a call"
     );
     assert_eq!(
-        judge::tools(&cut(answer("", vec![whole.clone()])), true, allowed),
+        judge::tools(
+            &cut(answer("", vec![whole.clone()])),
+            true,
+            ToolBudget::Full
+        ),
         unjudged,
         "two were asked for and one came before the cut: whether a second would have is not known"
     );
     assert!(
         matches!(
-            judge::tools(&cut(answer("", vec![whole.clone(), whole])), true, allowed),
+            judge::tools(
+                &cut(answer("", vec![whole.clone(), whole])),
+                true,
+                ToolBudget::Full
+            ),
             Check::Passed(seen) if seen.parallel == Parallel::Seen { calls: 2 }
         ),
         "two whole calls are two"
@@ -494,7 +506,7 @@ fn an_answer_the_limit_cut_is_not_judged_and_never_read_as_the_models_failure() 
             judge::tools(
                 &cut(answer("", vec![weather("[]"), weather("")])),
                 true,
-                allowed
+                ToolBudget::Full
             ),
             Check::Failed(Failure::BadCall { .. })
         ),
@@ -658,5 +670,55 @@ fn the_tool_question_leaves_room_to_reason_and_a_cut_answer_says_how_to_retry() 
     assert!(
         said.contains("cut at the length limit") && said.contains("retry with "),
         "a cut answer names the length limit and what to retry with: {said}"
+    );
+}
+
+// 2026-12-13 (issue #27): a small declared window clamps the tool question's max_tokens below TOOL_ANSWER so a strict
+// server does not reject the probe with HTTP 400; a 4k or larger window (or no declared window) leaves TOOL_ANSWER intact.
+#[test]
+fn a_small_declared_window_clamps_the_tool_answer_ceiling_and_records_the_limit() {
+    assert_eq!(ToolBudget::for_window(None), ToolBudget::Full);
+    assert_eq!(
+        ToolBudget::for_window(Some(Tokens::new(4096))),
+        ToolBudget::Full
+    );
+    let exact_fit = Tokens::new(TOOL_ANSWER.get() + TOOL_PROMPT_RESERVE.get());
+    assert_eq!(ToolBudget::for_window(Some(exact_fit)), ToolBudget::Full);
+
+    let clamped_2k = ToolBudget::for_window(Some(Tokens::new(2048)));
+    let expected_2k = Tokens::new(2048 - TOOL_PROMPT_RESERVE.get());
+    assert_eq!(clamped_2k, ToolBudget::Clamped(expected_2k));
+    assert_eq!(clamped_2k.allowed(), expected_2k);
+    assert_eq!(clamped_2k.clamped(), Some(expected_2k));
+
+    // A window at or below the prompt reserve still asks for at least 1 answer token, never 0.
+    for tiny in [0, 128, TOOL_PROMPT_RESERVE.get()] {
+        assert_eq!(
+            ToolBudget::for_window(Some(Tokens::new(tiny))),
+            ToolBudget::Clamped(Tokens::new(1)),
+            "tiny window {tiny} floors at 1 token"
+        );
+    }
+
+    let cases = Cases::new(ModelName::new("m"), 7, ReasoningRule::Send);
+    let body =
+        String::from_utf8(cases.tool(false, clamped_2k).expect("built").body()).expect("UTF-8");
+    assert!(
+        body.contains(&format!(r#""max_tokens":{}"#, expected_2k.get())),
+        "the clamped ceiling goes on the wire: {body}"
+    );
+
+    let good = call("get_weather", r#"{"city":"Paris"}"#);
+    let Check::Passed(seen) = judge::tools(&answer("", vec![good]), false, clamped_2k) else {
+        panic!("good call under clamped budget passes");
+    };
+    assert_eq!(seen.clamped, Some(expected_2k));
+
+    assert_eq!(
+        judge::tools(&cut(answer("", Vec::new())), false, clamped_2k),
+        Check::NotChecked(Skipped::CutByLimit {
+            allowed: expected_2k
+        }),
+        "a cut under a clamped ceiling reports the clamped limit, not 2048"
     );
 }

@@ -51,6 +51,64 @@ pub(super) const PLAIN_ANSWER: Tokens = Tokens::new(32);
 // it ends as `cut_by_limit`, never as a failed tool call.
 pub(super) const TOOL_ANSWER: Tokens = Tokens::new(2048);
 
+/// The prompt-and-margin reserve subtracted from a small declared window when clamping [`TOOL_ANSWER`]: the tool
+/// question's prompt (system line, weather question, `get_weather` schema, and chat-template framing) is roughly 300
+/// tokens, and 100 more leave room for verbose templates.
+// PIN(2026-12-13, issue #27): design value [u], not measured across every tokenizer. A 4k declared window leaves
+// 3696 > 2048 (unclamped); a 2k window clamps `max_tokens` to 1648 instead of sending 2048 and getting a 400 from a
+// strict server.
+pub(super) const TOOL_PROMPT_RESERVE: Tokens = Tokens::new(400);
+
+/// The fewest answer tokens a clamped tool request asks for when a declared window is at or under
+/// [`TOOL_PROMPT_RESERVE`]: `max_tokens` is always at least 1, never 0.
+const MIN_TOOL_ANSWER: Tokens = Tokens::new(1);
+
+/// The answer-token ceiling for the tool question: either the full [`TOOL_ANSWER`] or a smaller limit clamped to fit a
+/// small declared window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ToolBudget {
+    /// No declared window required clamping; the full [`TOOL_ANSWER`] ceiling is sent.
+    Full,
+    /// Clamped to a limit strictly below [`TOOL_ANSWER`] to fit a small declared window.
+    Clamped(Tokens),
+}
+
+impl ToolBudget {
+    /// The ceiling for a server declaring `window` (`None` when `/props` declared no window).
+    pub(super) fn for_window(window: Option<Tokens>) -> Self {
+        let Some(window) = window else {
+            return Self::Full;
+        };
+        let fit = Tokens::new(
+            window
+                .get()
+                .saturating_sub(TOOL_PROMPT_RESERVE.get())
+                .max(MIN_TOOL_ANSWER.get()),
+        );
+        if fit < TOOL_ANSWER {
+            Self::Clamped(fit)
+        } else {
+            Self::Full
+        }
+    }
+
+    /// The `max_tokens` sent on the request.
+    pub(super) const fn allowed(self) -> Tokens {
+        match self {
+            Self::Full => TOOL_ANSWER,
+            Self::Clamped(limit) => limit,
+        }
+    }
+
+    /// `Some(limit)` when clamped below [`TOOL_ANSWER`], `None` otherwise.
+    pub(super) const fn clamped(self) -> Option<Tokens> {
+        match self {
+            Self::Full => None,
+            Self::Clamped(limit) => Some(limit),
+        }
+    }
+}
+
 /// What the budget question says: one short user message, so that the prompt is a few tokens.
 const ASK_BUDGET: &str = "Say ok.";
 
@@ -139,12 +197,12 @@ impl Cases {
     }
 
     /// The tool question: one tool and a weather question, for two cities when `two` asks the model to call twice in a
-    /// turn.
+    /// turn, with `budget` capping `max_tokens`.
     ///
     /// # Errors
     ///
     /// [`WireError`] when the tool's JSON is not a JSON array, which the tests of this module rule out.
-    pub(super) fn tool(&self, two: bool) -> Result<ChatRequest, WireError> {
+    pub(super) fn tool(&self, two: bool, budget: ToolBudget) -> Result<ChatRequest, WireError> {
         let tools = ToolSpecs::from_json(TOOLS)?;
         Ok(ChatRequest::new(
             WireVersion::CURRENT,
@@ -153,7 +211,7 @@ impl Cases {
                 WireMessage::system(TOOL_SYSTEM),
                 Self::user(if two { ASK_TWO_CITIES } else { ASK_ONE_CITY }),
             ],
-            self.fields(TOOL_ANSWER),
+            self.fields(budget.allowed()),
         ))
     }
 }

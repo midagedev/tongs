@@ -181,7 +181,11 @@ fn tools_text(seen: &ToolsSeen) -> String {
         Parallel::OneCall => " · two were asked for, one came".to_owned(),
         Parallel::NotAsked => " · parallel calls not declared, one was asked for".to_owned(),
     };
-    format!("a native call with arguments that parse{rest}")
+    let clamped = match seen.clamped {
+        Some(limit) => format!(" · answer capped at {limit} for the declared window"),
+        None => String::new(),
+    };
+    format!("a native call with arguments that parse{rest}{clamped}")
 }
 
 /// The five rows, in the order a request settles them.
@@ -843,6 +847,7 @@ pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
                     Parallel::OneCall => json!("one_call"),
                     Parallel::NotAsked => json!("not_asked"),
                 },
+                "answer_limit_clamped": seen.clamped.map(Tokens::get),
             })),
         },
         "budget_ask": budget_ask_json(seen.budget, seen.budget_field),

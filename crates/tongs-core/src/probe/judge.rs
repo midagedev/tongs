@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::cases::{TOOL_ARGUMENT, TOOL_NAME};
+use super::cases::{TOOL_ARGUMENT, TOOL_NAME, ToolBudget};
 use super::{
     CachedSeen, Check, CountSource, Failure, Parallel, PromptCounts, RATE_FLOOR, ReuseSeen,
     STARTUP_FACTOR, Skipped, SpeedSeen, ToolsSeen, UsageSeen,
@@ -192,12 +192,14 @@ pub(super) fn cut_before_text(answer: &Answer) -> bool {
 }
 
 /// Whether the answer is a native call of the offered tool with arguments that parse, and, when two were asked for, how
-/// many came. An answer the limit `allowed` cut is judged only by what it finished: a whole call stands, and anything the
+/// many came. An answer the limit `budget` cut is judged only by what it finished: a whole call stands, and anything the
 /// cut could account for (no call, a last call whose arguments stop short, one call where two were asked) is not judged,
 /// never read as the model's failure.
-pub(super) fn tools(answer: &Answer, two_asked: bool, allowed: Tokens) -> Check<ToolsSeen> {
+pub(super) fn tools(answer: &Answer, two_asked: bool, budget: ToolBudget) -> Check<ToolsSeen> {
     let cut = ended_by_limit(answer);
-    let unjudged = Check::NotChecked(Skipped::CutByLimit { allowed });
+    let unjudged = Check::NotChecked(Skipped::CutByLimit {
+        allowed: budget.allowed(),
+    });
     if answer.calls.is_empty() {
         if cut {
             return unjudged;
@@ -234,5 +236,9 @@ pub(super) fn tools(answer: &Answer, two_asked: bool, allowed: Tokens) -> Check<
         (true, 0 | 1) => Parallel::OneCall,
         (true, calls) => Parallel::Seen { calls },
     };
-    Check::Passed(ToolsSeen { calls, parallel })
+    Check::Passed(ToolsSeen {
+        calls,
+        parallel,
+        clamped: budget.clamped(),
+    })
 }

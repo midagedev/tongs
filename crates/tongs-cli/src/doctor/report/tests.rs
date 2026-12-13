@@ -53,6 +53,7 @@ fn passing() -> Findings {
         tools: Check::Passed(ToolsSeen {
             calls: 2,
             parallel: Parallel::Seen { calls: 2 },
+            clamped: None,
         }),
     }
 }
@@ -830,4 +831,40 @@ fn an_unconfirmed_2xx_budget_probe_is_marked_open_and_names_the_field_without_cl
     let object = parsed(&json(&asked, &NOT_ASKED));
     assert_eq!(object["budget_ask"]["status"], "unconfirmed");
     assert_eq!(object["budget_ask"]["field"], "reasoning_budget");
+}
+
+// 2026-12-13 (issue #27): when a small declared window clamped the tool question's max_tokens, the tools row says so
+// and the JSON carries the clamped ceiling.
+#[test]
+fn a_clamped_tool_answer_ceiling_is_named_in_the_tools_row_and_json() {
+    let mut found = passing();
+    found.tools = Check::Passed(ToolsSeen {
+        calls: 1,
+        parallel: Parallel::NotAsked,
+        clamped: Some(tokens(1648)),
+    });
+    let engine = id();
+    let declared = Declaration {
+        window: Some(tokens(2048)),
+        ..Declaration::default()
+    };
+    let shown = text(&seen(&engine, Some(&declared), &found), &NOT_ASKED);
+    for line in shown.lines() {
+        assert!(line.chars().count() <= WIDTH, "fits width: {line}");
+    }
+    assert!(
+        flat(&shown).contains("answer capped at 1648 tokens for the declared window"),
+        "the tools row names the clamped cap: {shown}"
+    );
+    let object = parsed(&json(
+        &seen(&engine, Some(&declared), &found),
+        &Kept::Nothing,
+    ));
+    assert_eq!(
+        object["checks"]["tools"]["seen"]["answer_limit_clamped"],
+        1648
+    );
+
+    let unclamped = parsed(&json(&seen(&engine, None, &passing()), &Kept::Nothing));
+    assert!(unclamped["checks"]["tools"]["seen"]["answer_limit_clamped"].is_null());
 }

@@ -2209,3 +2209,91 @@ async fn doctor_tools_row_reports_cut_at_length_limit_with_retry_advice() -> Res
     server.shutdown().await?;
     Ok(())
 }
+
+// 2026-12-13 (issue #27): a small declared window clamps the tool question's max_tokens below 2048 and names the cap
+// in the tools row and JSON; a 4096-token window leaves 2048 untouched.
+#[tokio::test]
+async fn doctor_clamps_the_tools_probe_answer_limit_to_a_small_declared_window() -> Res<()> {
+    let small = FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .declares(Declares {
+            window: Some(2048),
+            ..declares(false)
+        })
+        .prompt_rate(909)
+        .replies(then(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let ran = doctor(&small, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✓ tools a native call with arguments that parse")
+            && shown.contains("answer capped at 1648 tokens for the declared window"),
+        "the tools row says the answer ceiling was capped: {}",
+        ran.stdout
+    );
+    let tool_body = small
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .nth(3)
+        .map(|request| request.body.clone())
+        .unwrap_or_default();
+    assert!(
+        tool_body.contains(r#""max_tokens":1648"#),
+        "small window clamps max_tokens on the wire: {tool_body}"
+    );
+    small.shutdown().await?;
+
+    let small_json = FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .declares(Declares {
+            window: Some(2048),
+            ..declares(false)
+        })
+        .prompt_rate(909)
+        .replies(then(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let ran = doctor(&small_json, &["--json"]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let object: Value = serde_json::from_str(&ran.stdout)?;
+    assert_eq!(
+        object["checks"]["tools"]["seen"]["answer_limit_clamped"],
+        1648
+    );
+    small_json.shutdown().await?;
+
+    let four_k = FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .declares(Declares {
+            window: Some(4096),
+            ..declares(false)
+        })
+        .prompt_rate(909)
+        .replies(then(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let ran = doctor(&four_k, &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert!(
+        !flat(&ran.stdout).contains("answer capped at"),
+        "a 4k window does not clamp: {}",
+        ran.stdout
+    );
+    let tool_body = four_k
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .nth(3)
+        .map(|request| request.body.clone())
+        .unwrap_or_default();
+    assert!(
+        tool_body.contains(r#""max_tokens":2048"#),
+        "a 4k window sends the full 2048 ceiling: {tool_body}"
+    );
+    four_k.shutdown().await?;
+    Ok(())
+}
