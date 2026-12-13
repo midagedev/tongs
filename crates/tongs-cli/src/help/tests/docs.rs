@@ -29,12 +29,14 @@ const MODEL_CONTEXT: &str = include_str!("../../../../../docs/model-context.md")
 const CLI: &str = include_str!("../../../../../docs/cli.md");
 const SESSIONS: &str = include_str!("../../../../../docs/sessions.md");
 const COMPARED: &str = include_str!("../../../../../docs/compared.md");
+// 2026-12-13: the benchmark document names the command lines each run used; they are held to the parser too.
+const BENCHMARKS: &str = include_str!("../../../../../docs/benchmarks.md");
 
 /// Every document that says what the program does, with whether its prose is about tongs alone: a document that is not
 /// (the contract's `cargo` lines) has its `tongs …` lines held to the parser and its other `--flags` left alone.
 /// `docs/design.md` and `docs/ideas.md` are not here: they say what is planned or was designed, and name commands that
 /// are not built (`tongs acp`).
-const DOCS: [(&str, &str, bool); 18] = [
+const DOCS: [(&str, &str, bool); 19] = [
     ("README.md", README, true),
     ("AGENTS.md", AGENTS, false),
     ("SECURITY.md", SECURITY, true),
@@ -53,6 +55,7 @@ const DOCS: [(&str, &str, bool); 18] = [
     ("docs/cli.md", CLI, true),
     ("docs/sessions.md", SESSIONS, true),
     ("docs/compared.md", COMPARED, true),
+    ("docs/benchmarks.md", BENCHMARKS, false),
 ];
 
 /// The flags the documents name that no tongs command has, each with whose it is.

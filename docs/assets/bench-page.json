@@ -1,0 +1,46 @@
+{
+  "about": "The rows of the page-building benchmark in docs/benchmarks.md, one per run. tools/bench/figure.py draws docs/assets/bench-page.svg and bench-page-dark.svg from this file and computes every median itself. cpu_s and rss_mb are the harness's own (root) process, which the figure shows; tree_cpu_s and tree_rss_mb add its child processes (the commands the model ran and, for tongs, the headless browser of its page tool), which docs/benchmarks.md tabulates and the figure's note gives for the lead arm.",
+  "title": "One page-building task, {runs}, one local model",
+  "caption": [
+    "Each harness built the same single-file interactive 3D page from a 13 KB brief, one run at a time on an idle server.",
+    "Qwen4-35B-A3B (UD-Q4_K_XL) on bloomery-serve 0.4.7, one RTX 5090, 2026-12-13.",
+    "tongs bf3b23b with a thinking budget of 4,096 tokens set, and with no budget; Pi 1.9.1; OpenCode 1.19.6."
+  ],
+  "footprint_title": "Harness process, median of {runs}",
+  "footprint_note": [
+    "The harness's own process only; commands the model runs are not counted. Every process tree: docs/benchmarks.md.",
+    "tongs's page tool starts a headless browser; with it and the model's commands, tongs used {lead_tree_cpu} and {lead_tree_rss}."
+  ],
+  "footnotes": [
+    "Only tongs had a browser for its page tool, so its model could look at the page it made; Pi and OpenCode have no such tool.",
+    "Five runs on one task cannot separate 5 of 5 from 3 of 5."
+  ],
+  "arms": [
+    {"id": "tongsb4096", "name": "tongs", "note": "thinking budget 4,096", "short": "tongs", "style": "lead", "alt": "tongs bf3b23b with a thinking budget of 4,096 tokens"},
+    {"id": "tongs", "name": "tongs", "note": "no thinking budget", "short": "tongs, no budget", "style": "quiet", "alt": "tongs bf3b23b with no thinking budget"},
+    {"id": "pi", "name": "Pi", "note": "1.9.1", "short": "Pi", "style": "context", "alt": "Pi 1.9.1"},
+    {"id": "opencode", "name": "OpenCode", "note": "1.19.6", "short": "OpenCode", "style": "context", "alt": "OpenCode 1.19.6"}
+  ],
+  "runs": [
+    {"round": 1, "arm": "tongs", "check": "pass", "requests": 7, "generated_tokens": 32996, "wall_s": 161.7, "cpu_s": 2.42, "rss_mb": 10, "tree_cpu_s": 76.9, "tree_rss_mb": 840},
+    {"round": 1, "arm": "tongsb4096", "check": "pass", "requests": 11, "generated_tokens": 29710, "wall_s": 147.6, "cpu_s": 2.22, "rss_mb": 11, "tree_cpu_s": 143.4, "tree_rss_mb": 817},
+    {"round": 1, "arm": "pi", "check": "pass", "requests": 3, "generated_tokens": 51082, "wall_s": 309.7, "cpu_s": 7.67, "rss_mb": 175, "tree_cpu_s": 7.7, "tree_rss_mb": 175},
+    {"round": 1, "arm": "opencode", "check": "pass", "requests": 9, "generated_tokens": 50832, "wall_s": 204.6, "cpu_s": 66.61, "rss_mb": 2050, "tree_cpu_s": 66.8, "tree_rss_mb": 2050},
+    {"round": 2, "arm": "tongs", "check": "pass", "requests": 35, "generated_tokens": 70158, "wall_s": 445.7, "cpu_s": 4.88, "rss_mb": 11, "tree_cpu_s": 128.8, "tree_rss_mb": 821},
+    {"round": 2, "arm": "tongsb4096", "check": "pass", "requests": 7, "generated_tokens": 28401, "wall_s": 136.1, "cpu_s": 2.05, "rss_mb": 10, "tree_cpu_s": 52.9, "tree_rss_mb": 803},
+    {"round": 2, "arm": "pi", "check": "fail", "requests": 16, "generated_tokens": 46917, "wall_s": 281.1, "cpu_s": 8.34, "rss_mb": 150, "tree_cpu_s": 8.8, "tree_rss_mb": 150},
+    {"round": 2, "arm": "opencode", "check": "fail", "requests": 7, "generated_tokens": 81133, "wall_s": 313.6, "cpu_s": 76.98, "rss_mb": 2079, "tree_cpu_s": 77.0, "tree_rss_mb": 2079},
+    {"round": 3, "arm": "tongs", "check": "pass", "requests": 3, "generated_tokens": 28131, "wall_s": 168.2, "cpu_s": 2.19, "rss_mb": 9, "tree_cpu_s": 63.1, "tree_rss_mb": 796},
+    {"round": 3, "arm": "tongsb4096", "check": "pass", "requests": 9, "generated_tokens": 19911, "wall_s": 133.7, "cpu_s": 1.42, "rss_mb": 11, "tree_cpu_s": 106.0, "tree_rss_mb": 856},
+    {"round": 3, "arm": "pi", "check": "pass", "requests": 32, "generated_tokens": 115975, "wall_s": 725.3, "cpu_s": 18.28, "rss_mb": 240, "tree_cpu_s": 21.1, "tree_rss_mb": 240},
+    {"round": 3, "arm": "opencode", "check": "pass", "requests": 7, "generated_tokens": 53032, "wall_s": 207.4, "cpu_s": 66.50, "rss_mb": 2138, "tree_cpu_s": 66.6, "tree_rss_mb": 2138},
+    {"round": 4, "arm": "tongs", "check": "pass", "requests": 27, "generated_tokens": 50675, "wall_s": 436.1, "cpu_s": 3.63, "rss_mb": 10, "tree_cpu_s": 87.4, "tree_rss_mb": 854},
+    {"round": 4, "arm": "tongsb4096", "check": "pass", "requests": 6, "generated_tokens": 18660, "wall_s": 128.9, "cpu_s": 1.26, "rss_mb": 11, "tree_cpu_s": 90.7, "tree_rss_mb": 837},
+    {"round": 4, "arm": "pi", "check": "inconclusive", "requests": 48, "generated_tokens": 89190, "wall_s": 513.2, "cpu_s": 16.56, "rss_mb": 182, "tree_cpu_s": 22.1, "tree_rss_mb": 266},
+    {"round": 4, "arm": "opencode", "check": "pass", "requests": 19, "generated_tokens": 52117, "wall_s": 216.2, "cpu_s": 67.16, "rss_mb": 2102, "tree_cpu_s": 68.1, "tree_rss_mb": 2102},
+    {"round": 5, "arm": "tongs", "check": "pass", "requests": 39, "generated_tokens": 51250, "wall_s": 352.5, "cpu_s": 3.57, "rss_mb": 10, "tree_cpu_s": 191.5, "tree_rss_mb": 885},
+    {"round": 5, "arm": "tongsb4096", "check": "pass", "requests": 8, "generated_tokens": 29281, "wall_s": 171.1, "cpu_s": 1.93, "rss_mb": 10, "tree_cpu_s": 84.1, "tree_rss_mb": 837},
+    {"round": 5, "arm": "pi", "check": "pass", "requests": 35, "generated_tokens": 60553, "wall_s": 374.6, "cpu_s": 11.64, "rss_mb": 173, "tree_cpu_s": 23.9, "tree_rss_mb": 442},
+    {"round": 5, "arm": "opencode", "check": "pass", "requests": 4, "generated_tokens": 41573, "wall_s": 169.2, "cpu_s": 61.86, "rss_mb": 2095, "tree_cpu_s": 61.9, "tree_rss_mb": 2095}
+  ]
+}

@@ -174,11 +174,22 @@ Every key, the order of precedence and `tongs config get`, `set` and `unset` are
 
 ## Measured
 
-### Terminal-Bench 2.1, three harnesses on one local model
+### One page-building task on one local model: requests, tokens and time, 5 runs each
 
-<!-- terminal-bench -->
-Being measured; the table lands here before the tag.
-<!-- /terminal-bench -->
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/bench-page-dark.svg">
+  <img src="docs/assets/bench-page.svg" width="840" alt="One page-building task, 5 runs each, one local model. Medians: tongs bf3b23b with a thinking budget of 4,096 tokens: 5 of 5 page checks passed, 8 requests, 28.4k generated tokens, 136 s, harness process 1.9 s CPU and 11 MB; tongs bf3b23b with no thinking budget: 5 of 5 page checks passed, 27 requests, 50.7k generated tokens, 353 s, harness process 3.6 s CPU and 10 MB; Pi 1.9.1: 3 of 5 page checks passed (1 failed, 1 inconclusive), 32 requests, 60.6k generated tokens, 375 s, harness process 11.6 s CPU and 175 MB; OpenCode 1.19.6: 4 of 5 page checks passed (1 failed), 7 requests, 52.1k generated tokens, 207 s, harness process 66.6 s CPU and 2,095 MB. The harness&#x27;s own process only; commands the model runs are not counted. Every process tree: docs/benchmarks.md. tongs&#x27;s page tool starts a headless browser; with it and the model&#x27;s commands, tongs used 90.7 s CPU and 837 MB.">
+</picture>
+
+tongs, Pi 1.9.1 and OpenCode 1.19.6 each built the same single-file 3D page from a 13 KB brief five times, one run at a
+time, with Qwen4-35B-A3B on `bloomery-serve` 0.4.7 and one RTX 5090 (2026-12-13, tongs build `bf3b23b`). With a thinking
+budget of 4,096 tokens set, tongs passed the page check 5 of 5 times at a median of 8 model requests, 28.4k generated
+tokens and 136 s, against 3 of 5, 32, 60.6k and 375 s for Pi and 4 of 5, 7, 52.1k and 207 s for OpenCode; the harness
+process itself used 1.9 CPU-seconds and 11 MB (the headless browser its page tool starts is a separate process, counted
+in the document). One task and five runs cannot separate 5 of 5 from 3 of 5, only tongs had a browser to look at its
+page, and on 16 Terminal-Bench 2.1 tasks an earlier build that sent no budget passed 11 against Pi's 10 and OpenCode's
+8, no pair separable, with Pi using the fewest requests and tokens: the method, every run and that table are in
+[`docs/benchmarks.md`](docs/benchmarks.md).
 
 ### Servers and models it was run against
 
