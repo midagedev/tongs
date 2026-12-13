@@ -78,7 +78,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Embed, RPC or SDK | drive the agent from another program | 4 | partial | L |
 | Custom provider endpoint | any OpenAI-style server | 3 | yes | - |
 | Documented exit codes | named process exit codes | 3 | yes | - |
-| Ignore file | keep files out of context | 3 | no (no ignore file of tongs's own; `.gitignore` is honoured by `list`, `grep` and `@` only, and `read` opens an ignored file) | S |
+| Ignore file | keep files out of context | 3 | yes (`.tongsignore` alongside `.gitignore`, honoured by `list`, `grep`, `@` and `overview`, opened through `beneath::Dir` with no symlinks followed; `.tongsignore` rules apply after `.gitignore` at the same directory depth so `!` negations can un-hide gitignored files; `read` still opens an explicit path) | - |
 | Memory across sessions | the agent keeps notes | 3 | yes (plain text files you own, one line a note, for every folder and for one folder; a new session is told them once, in a note before its first message; the model saves and removes a note with `remember` and `forget`, which ask as a file edit does; `tongs memory` and `/memory` show them, `tongs memory --edit` opens one in your editor; `memory` in the config file or `--no-memory` turns it off; a line is 400 bytes and a file 8 KiB at most; `docs/model-context.md`, "Memory"; `docs/design.md` §7.7) | - |
 | Project trust | ask before loading project config | 3 | no | S |
 | OS sandbox | the OS limits what a command can touch | 3 | partial (the `shell` tool's writes in `tongs chat` and `tongs run PROMPT`, by Landlock on Linux or `sandbox-exec` on macOS; not the network, reads, MCP servers or `!` lines) | L |
@@ -101,7 +101,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Event stream size | a smaller `--json` stream for a long run | - | yes (`--json-deltas off` writes one event a finished text or reasoning block; the other events and the `result` are unchanged) | - |
 | Empty answer asked again | a model that thinks and then ends its turn with nothing is asked once more, visibly, instead of ending the run | - | yes (an answer that ends with `stop` and holds no text and no call is kept off the path as an `empty` entry, and the run asks once more after an `empty` note, with the answer and its reasoning in no request; a second empty answer in the turn ends the run, `tongs run` exit 79 saying it was asked twice; the chat shows one row, `tongs run` an outcome line ending `empty:asked`, `empty:twice` or `empty:barred`, `--json` the same word on `turn_ended` and a `noted` event; each request counts in the speed figures; the re-ask counts toward `--max-turns`) | - |
 
-85 rows: 51 yes, 12 partial, 0 in progress, 22 no.
+85 rows: 52 yes, 12 partial, 0 in progress, 21 no.
 
 ## What works, and what does not exist yet
 

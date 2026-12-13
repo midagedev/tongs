@@ -297,3 +297,42 @@ async fn a_walk_asked_for_no_sizes_reads_none_and_a_default_walk_reads_each() {
         "the default walk reads each file's size"
     );
 }
+
+#[tokio::test]
+async fn tongsignore_hides_extra_files_and_can_negate_gitignore_at_the_same_depth() {
+    let crowd = Crowded::new("tongsignore", 0, 0);
+    let root = &crowd.0;
+    fs::write(root.join("keep.rs"), "fn main() {}\n").expect("write keep.rs");
+    fs::write(root.join("secret.env"), "TOKEN=1\n").expect("write secret.env");
+    fs::write(root.join("ignored.log"), "noise\n").expect("write ignored.log");
+    fs::write(root.join("wanted.log"), "keep me\n").expect("write wanted.log");
+    fs::write(root.join(".gitignore"), "*.log\n").expect("write .gitignore");
+    fs::write(root.join(".tongsignore"), "*.env\n!wanted.log\n").expect("write .tongsignore");
+
+    let names = on_walker(&crowd, false, |mut walker, dir| {
+        walker
+            .read_sorted(dir)
+            .expect("read sorted dir")
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<String>>()
+    })
+    .await;
+
+    assert!(
+        names.iter().any(|n| n == "keep.rs"),
+        "regular file remains visible: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n == "secret.env"),
+        ".tongsignore hides *.env files: {names:?}"
+    );
+    assert!(
+        !names.iter().any(|n| n == "ignored.log"),
+        ".gitignore still hides unmatched *.log files: {names:?}"
+    );
+    assert!(
+        names.iter().any(|n| n == "wanted.log"),
+        ".tongsignore negation !wanted.log overrides .gitignore at the same depth: {names:?}"
+    );
+}

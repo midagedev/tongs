@@ -364,17 +364,29 @@ fn io_failed(at: &Path, error: &io::Error) -> ToolError {
     }
 }
 
-/// The rules of `dir`'s own `.gitignore`, if it has a usable one. The file is opened below `dir` with no link followed (git
-/// itself no longer reads a `.gitignore` that is a link), a file that cannot be read, and a malformed line in one, are
-/// skipped as git skips them.
+/// The rules of `dir`'s own `.gitignore` and `.tongsignore`, if it has either. Each file is opened below `dir` with no
+/// link followed (git itself no longer reads an ignore file that is a link); a file that cannot be read, and a
+/// malformed line in one, are skipped as git skips them. `.tongsignore` rules are appended after `.gitignore` so
+/// tongs-specific hides and `!` negations win at the same directory depth.
 fn load_ignore(dir: &Dir) -> Option<Gitignore> {
-    // A `.gitignore` that is a directory, a pipe, a socket or a device has no rules: `open` says which without reading it.
-    let Ok(Opened::File { mut file, .. }) = dir.open(&[".gitignore"]) else {
+    let mut combined = String::new();
+    for name in [".gitignore", ".tongsignore"] {
+        // R4 reason: missing, symlinked, or non-regular ignore files are skipped as git skips them.
+        let Ok(Opened::File { mut file, .. }) = dir.open(&[name]) else {
+            continue;
+        };
+        let mut text = String::new();
+        if file.read_to_string(&mut text).is_ok() && !text.is_empty() {
+            if !combined.is_empty() && !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push_str(&text);
+        }
+    }
+    if combined.is_empty() {
         return None;
-    };
-    let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
-    Some(Gitignore::parse(dir.path().to_path_buf(), &text))
+    }
+    Some(Gitignore::parse(dir.path().to_path_buf(), &combined))
 }
 
 #[cfg(test)]
