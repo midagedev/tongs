@@ -10,7 +10,8 @@ use tongs_core::entry::FactSource;
 use tongs_core::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use tongs_core::probe::{
     BOUND, BUDGET_ASK_LIMIT, BudgetAsked, CachedSeen, Check, CountSource, Failure, Findings,
-    Measured, NoAnswer, Parallel, RATE_FLOOR, Seats, Skipped, ask_budget, run,
+    GranularOptions, GranularResult, Measured, NoAnswer, Parallel, RATE_FLOOR, Seats, Skipped,
+    ask_budget, probe_granular, run,
 };
 use tongs_core::run::{FixedTimer, TokioTimer};
 use tongs_core::units::{Tokens, UnixMillis};
@@ -797,5 +798,157 @@ async fn the_budget_question_carries_the_configured_budget_field_when_set() -> R
     let body: serde_json::Value = serde_json::from_str(&chats[0].body)?;
     assert_eq!(body["reasoning_budget_tokens"], 4096, "{body}");
     assert!(body.get("reasoning_budget").is_none(), "{body}");
+    Ok(())
+}
+
+/// Runs `probe_granular` against `server` on the real clock and timer.
+async fn granular_probe(server: &FakeServer, options: GranularOptions) -> Res<GranularResult> {
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let seats = Seats {
+        clock: &SystemClock,
+        timer: &TokioTimer,
+    };
+    Ok(probe_granular(&engine, &seats, SystemClock.now(), options).await)
+}
+
+#[tokio::test]
+async fn probe_granular_measures_hosted_openai_glm_and_deepseek_rules_end_to_end() -> Res<()> {
+    // 1. Default Profile::Hosted -> granular:1024:128
+    let hosted = FakeServer::builder(Profile::Hosted)
+        .replies((0..32).map(|_| Reply::text("ok")))
+        .start()
+        .await?;
+    let result = granular_probe(
+        &hosted,
+        GranularOptions {
+            known_zero_at: Some(Tokens::new(232)),
+            ..GranularOptions::default()
+        },
+    )
+    .await?;
+    hosted.shutdown().await?;
+    let GranularResult::Measured(seen) = result else {
+        return Err(format!("expected Measured for Profile::Hosted, got {result:#?}").into());
+    };
+    assert_eq!(
+        seen.model.to_string(),
+        "granular:1024:128",
+        "Profile::Hosted granular rule is measured exactly"
+    );
+    assert!(
+        seen.requests <= 20,
+        "measured granular:1024:128 in bounded requests: {}",
+        seen.requests
+    );
+    let fact = seen.fact("unknown");
+    assert_eq!(
+        fact.source,
+        FactSource::Probed {
+            requests: seen.requests,
+            server_version: "unknown".to_owned(),
+        },
+        "measured granular fact is tagged as Probed with its exact request count"
+    );
+
+    // 2. GLM-5.4-shaped hosted cache -> granular:1024:64
+    let glm = FakeServer::builder(Profile::Hosted)
+        .reuse(FakeReuse::Granular {
+            min: tongs_fake::Tokens::new(1024),
+            step: tongs_fake::Tokens::new(64),
+        })
+        .replies((0..32).map(|_| Reply::text("ok")))
+        .start()
+        .await?;
+    let result = granular_probe(&glm, GranularOptions::default()).await?;
+    glm.shutdown().await?;
+    let GranularResult::Measured(seen) = result else {
+        return Err(format!("expected Measured for granular:1024:64, got {result:#?}").into());
+    };
+    assert_eq!(
+        seen.model.to_string(),
+        "granular:1024:64",
+        "GLM-5.4-shaped 64-token step rule is measured exactly"
+    );
+
+    // 3. DeepSeek-shaped cache -> granular:64:64 (small min == step)
+    let deepseek = FakeServer::builder(Profile::Hosted)
+        .reuse(FakeReuse::Granular {
+            min: tongs_fake::Tokens::new(64),
+            step: tongs_fake::Tokens::new(64),
+        })
+        .replies((0..32).map(|_| Reply::text("ok")))
+        .start()
+        .await?;
+    let result = granular_probe(&deepseek, GranularOptions::default()).await?;
+    deepseek.shutdown().await?;
+    let GranularResult::Measured(seen) = result else {
+        return Err(format!("expected Measured for granular:64:64, got {result:#?}").into());
+    };
+    assert_eq!(
+        seen.model.to_string(),
+        "granular:64:64",
+        "small-min DeepSeek-shaped rule is measured exactly"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel_safety() -> Res<()>
+{
+    // Non-caching server -> NoReuse in 2 requests.
+    let plain = FakeServer::builder(Profile::Plain)
+        .replies((0..8).map(|_| Reply::text("ok")))
+        .start()
+        .await?;
+    let result = granular_probe(&plain, GranularOptions::default()).await?;
+    plain.shutdown().await?;
+    assert!(
+        matches!(result, GranularResult::NoReuse { requests: 2, .. }),
+        "non-caching server stops after 1 pair with NoReuse: {result:#?}"
+    );
+
+    // LiveAppend slot server -> NoRule (never misclassified as Granular).
+    let slot = FakeServer::builder(Profile::Slot)
+        .replies((0..16).map(|_| Reply::text("ok")))
+        .start()
+        .await?;
+    let result = granular_probe(&slot, GranularOptions::default()).await?;
+    slot.shutdown().await?;
+    assert!(
+        matches!(result, GranularResult::NoRule { .. }),
+        "live-append server is rejected as NoRule: {result:#?}"
+    );
+
+    // Server reporting no cached counts -> CountsNotReported in 2 requests.
+    let silent_counts = FakeServer::builder(Profile::Slot)
+        .counts(CountsMode::Unreported)
+        .replies((0..8).map(|_| Reply::text("ok")))
+        .start()
+        .await?;
+    let result = granular_probe(&silent_counts, GranularOptions::default()).await?;
+    silent_counts.shutdown().await?;
+    assert!(
+        matches!(result, GranularResult::CountsNotReported { requests: 2 }),
+        "unreported cached counts stop cleanly: {result:#?}"
+    );
+
+    // Drop / cancel safety (R17): stalling server dropped immediately leaves clean state and Bound on FixedTimer.
+    let stalled = FakeServer::builder(Profile::Hosted)
+        .replies([Reply::Stall(Answer::text("ok"))])
+        .start()
+        .await?;
+    let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
+    let timer = FixedTimer::new(Arc::clone(&clock));
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&stalled.url())?)).await?;
+    let seats = Seats {
+        clock: &*clock,
+        timer: &timer,
+    };
+    let result = probe_granular(&engine, &seats, clock.now(), GranularOptions::default()).await;
+    stalled.shutdown().await?;
+    assert!(
+        matches!(result, GranularResult::Bound { requests: 1, .. }),
+        "stalled server hits Bound cleanly on timer: {result:#?}"
+    );
     Ok(())
 }

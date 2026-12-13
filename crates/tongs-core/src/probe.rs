@@ -29,7 +29,13 @@
 //! server. Time comes from the host's seats (R18).
 
 mod cases;
+mod granular;
 mod judge;
+
+pub use granular::{
+    DEFAULT_MAX_PAIRS, DEFAULT_START_TOKENS, GranularInference, GranularOptions, GranularResult,
+    GranularSample, GranularSeen, infer_granular, probe_granular,
+};
 
 use std::fmt;
 use std::time::Duration;
@@ -616,7 +622,7 @@ impl fmt::Debug for Seats<'_> {
 }
 
 /// What one request came to.
-enum Asked {
+pub(super) enum Asked {
     Answer(Box<Sampled>),
     Failed(Failure),
     /// The run's bound was spent before or during it.
@@ -624,16 +630,29 @@ enum Asked {
 }
 
 /// The requests of one run: their count and the bound they share.
-struct Ask<'a> {
+pub(super) struct Ask<'a> {
     engine: &'a OpenAi,
     seats: &'a Seats<'a>,
     started: UnixMillis,
     sent: u32,
 }
 
-impl Ask<'_> {
+impl<'a> Ask<'a> {
+    pub(super) const fn new(engine: &'a OpenAi, seats: &'a Seats<'a>, started: UnixMillis) -> Self {
+        Self {
+            engine,
+            seats,
+            started,
+            sent: 0,
+        }
+    }
+
+    pub(super) const fn sent(&self) -> u32 {
+        self.sent
+    }
+
     /// Sends `request` within what is left of the bound: the answer, its failure, or the bound.
-    async fn sample(&mut self, request: Result<ChatRequest, WireError>) -> Asked {
+    pub(super) async fn sample(&mut self, request: Result<ChatRequest, WireError>) -> Asked {
         let request = match request {
             Ok(request) => request,
             Err(error) => return Asked::Failed(Failure::NotBuilt(error.to_string())),
@@ -812,7 +831,7 @@ async fn tools(
 }
 
 /// The prompt counts a request reported, from usage or from timings, in the core's unit.
-fn counts_of(done: &Sampled) -> Option<PromptCounts> {
+pub(super) fn counts_of(done: &Sampled) -> Option<PromptCounts> {
     match done.reused {
         Reused::Reported { prompt, cached } => Some(PromptCounts {
             prompt: Tokens::new(prompt.get()),
