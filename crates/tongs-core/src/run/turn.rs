@@ -281,20 +281,20 @@ impl Rounds {
 /// The text of [`Event::CompactionStopped`] for a compaction that did not bring the next request under `line`.
 fn short_refusal(line: Line, prompt: Tokens) -> Refusal {
     Refusal::of(&format!(
-        "compaction_short: the run compacted its tool loop, and the request after it still read {prompt} tokens, at or \
+        "compaction_short: the run compacted its tool loop, and the request after it still read {prompt}, at or \
          over {}% of the {}-token window — the run goes on without compacting again; a request too long for the \
          context is refused by the engine",
         line.share(),
-        line.window()
+        line.window().get()
     ))
 }
 
 /// The text of [`Event::CompactionStopped`] for a window that leaves a summary no room after a list of `prompt` tokens.
 fn no_room_refusal(line: Line, prompt: Tokens) -> Refusal {
     Refusal::of(&format!(
-        "summary_no_room: the {}-token window leaves a summary no room after the {prompt} tokens of the request — the run \
+        "summary_no_room: the {}-token window leaves a summary no room after the {prompt} of the request — the run \
          goes on without compacting; a larger context, or a lower `compact_at`, leaves it room",
-        line.window()
+        line.window().get()
     ))
 }
 
