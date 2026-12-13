@@ -8,6 +8,7 @@
 mod atomic;
 mod edit;
 mod grep;
+pub mod hashline;
 mod list;
 mod mv;
 mod read;
