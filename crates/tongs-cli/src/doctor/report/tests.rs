@@ -861,10 +861,13 @@ fn a_clamped_tool_answer_ceiling_is_named_in_the_tools_row_and_json() {
         &Kept::Nothing,
     ));
     assert_eq!(
-        object["checks"]["tools"]["seen"]["answer_limit_clamped"],
-        1648
+        object["checks"]["tools"]["seen"]["answer_limit_clamped"], 1648,
+        "JSON report includes the clamped answer ceiling for a small declared window"
     );
 
     let unclamped = parsed(&json(&seen(&engine, None, &passing()), &Kept::Nothing));
-    assert!(unclamped["checks"]["tools"]["seen"]["answer_limit_clamped"].is_null());
+    assert!(
+        unclamped["checks"]["tools"]["seen"]["answer_limit_clamped"].is_null(),
+        "JSON report omits answer_limit_clamped when no clamp was applied"
+    );
 }

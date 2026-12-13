@@ -240,6 +240,10 @@ pub enum GrantOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkFolder {
     roots: Vec<Root>,
+    /// Optional ephemeral read-only root (such as the session's sandbox `$TMPDIR`): file tools can resolve and read
+    /// below it through [`beneath::Dir`], while [`WorkFolder::roots`] and [`WorkFolder::added`] stay limited to the
+    /// granted roots and single-root paths under `roots[0]` keep rendering as relative names.
+    ephemeral: Option<Box<Root>>,
     /// The home folder of the person who runs the host, which a path that starts with `~` means; none when the host gave
     /// none ([`WorkFolder::with_home`]), and then such a path is `no_home`.
     home: Option<Lexical>,
@@ -251,6 +255,7 @@ impl WorkFolder {
     pub const fn none() -> Self {
         Self {
             roots: Vec::new(),
+            ephemeral: None,
             home: None,
         }
     }
@@ -320,6 +325,7 @@ impl WorkFolder {
         }
         Ok(Self {
             roots: granted,
+            ephemeral: None,
             home: None,
         })
     }
@@ -365,10 +371,36 @@ impl WorkFolder {
         Ok(GrantOutcome::Granted {
             folder: Self {
                 roots,
+                ephemeral: self.ephemeral.clone(),
                 home: self.home.clone(),
             },
             added,
         })
+    }
+
+    /// Attaches `dir` as an ephemeral read-only root (for example the session's sandbox temp folder `$TMPDIR`).
+    ///
+    /// Unlike [`grant_read_only`](Self::grant_read_only), an ephemeral root is not listed in [`roots`](Self::roots) or
+    /// [`added`](Self::added) and does not switch single-root relative display of paths under [`start`](Self::start) to
+    /// absolute paths. Returns `self` unchanged when `self` has no granted root, when `dir` is already covered by a
+    /// granted root, or when `dir` cannot be granted.
+    #[must_use]
+    pub fn with_ephemeral_read_only(self, dir: &Path) -> Self {
+        if self.roots.is_empty() {
+            return self;
+        }
+        // R4 reason: the sandbox temp folder may not exist in unit tests with synthetic paths, or may already lie under
+        // or overlap an existing root; leave `self` unchanged rather than failing context construction.
+        let Ok(root) = grant(&StdProbe, dir, Access::ReadOnly) else {
+            return self;
+        };
+        if self.roots.iter().any(|held| root.overlaps(held)) {
+            return self;
+        }
+        Self {
+            ephemeral: Some(Box::new(root)),
+            ..self
+        }
     }
 
     /// The roots the file tools and a confined command may write below, as text, in the order granted: the one answer
@@ -429,7 +461,13 @@ impl WorkFolder {
     /// [`WorkFolderError::NotADirectory`] and [`WorkFolderError::Unreadable`] from the walk; and
     /// [`WorkFolderError::Outside`] when the place it leads to is under no root.
     pub fn resolve(&self, requested: &str) -> Result<WorkPath, WorkFolderError> {
-        resolve_homed(&StdProbe, &self.roots, self.home.as_ref(), requested)
+        resolve_with_ephemeral(
+            &StdProbe,
+            &self.roots,
+            self.ephemeral.as_deref(),
+            self.home.as_ref(),
+            requested,
+        )
     }
 
     /// [`resolve`](Self::resolve) for a path a tool is about to change.
@@ -492,16 +530,17 @@ fn grant<P: Probe>(probe: &P, given: &Path, access: Access) -> Result<Root, Work
 
 /// The resolver itself, over any `Probe`: the real disk in `WorkFolder::resolve`, a map of names in tests. It reads the
 /// first component `~` of a path as the folder `home` is, and refuses `~name` and a `~` with no `home`, by name; every other
-/// text is read as written ([`resolve_in`]). The one place a `~` is read, so no tool reads it for itself.
-fn resolve_homed<P: Probe>(
+/// text is read as written. The one place a `~` is read, so no tool reads it for itself.
+fn resolve_with_ephemeral<P: Probe>(
     probe: &P,
     roots: &[Root],
+    ephemeral: Option<&Root>,
     home: Option<&Lexical>,
     requested: &str,
 ) -> Result<WorkPath, WorkFolderError> {
     let first = roots.first().ok_or(WorkFolderError::NotGranted)?;
     match tilde(first.canonical.style(), requested) {
-        Tilde::Absent => resolve_in(probe, roots, requested),
+        Tilde::Absent => place(probe, roots, ephemeral, requested, requested),
         Tilde::Named => Err(WorkFolderError::OtherHome {
             requested: requested.to_owned(),
         }),
@@ -509,7 +548,7 @@ fn resolve_homed<P: Probe>(
             let home = home.ok_or_else(|| WorkFolderError::NoHome {
                 requested: requested.to_owned(),
             })?;
-            place(probe, roots, requested, &under_home(home, below))
+            place(probe, roots, ephemeral, requested, &under_home(home, below))
         }
     }
 }
@@ -524,20 +563,13 @@ fn under_home(home: &Lexical, below: &str) -> String {
     format!("{}{separator}{below}", home.render())
 }
 
-/// [`place`] a path read as written.
-fn resolve_in<P: Probe>(
-    probe: &P,
-    roots: &[Root],
-    requested: &str,
-) -> Result<WorkPath, WorkFolderError> {
-    place(probe, roots, requested, requested)
-}
-
 /// Places the path that `requested` says, read from the text `read` (the same text, or `requested` with its `~` written
-/// out), under a granted root. `requested` is what errors and the [`WorkPath`] keep, so the run resolves the same words.
+/// out), under a granted root (or, read-only, under the optional ephemeral root). `requested` is what errors and the
+/// [`WorkPath`] keep, so the run resolves the same words.
 fn place<P: Probe>(
     probe: &P,
     roots: &[Root],
+    ephemeral: Option<&Root>,
     requested: &str,
     read: &str,
 ) -> Result<WorkPath, WorkFolderError> {
@@ -559,11 +591,17 @@ fn place<P: Probe>(
         WalkError::BadTarget { link, fault } => WorkFolderError::BadLink { link, fault },
         WalkError::Probe(ProbeError { kind, at }) => WorkFolderError::Unreadable { at, kind },
     })?;
-    let Some((root, held)) = roots
+    let (root, held, in_ephemeral) = if let Some((idx, held)) = roots
         .iter()
         .enumerate()
         .find(|(_, held)| resolved.is_within(&held.canonical, held.case))
-    else {
+    {
+        (idx, held, false)
+    } else if let Some(temp) =
+        ephemeral.filter(|held| resolved.is_within(&held.canonical, held.case))
+    {
+        (roots.len(), temp, true)
+    } else {
         return Err(WorkFolderError::Outside {
             requested: requested.to_owned(),
             resolved: resolved.render(),
@@ -571,7 +609,7 @@ fn place<P: Probe>(
         });
     };
     let below = resolved.below(&held.canonical);
-    let shown = if roots.len() == 1 {
+    let shown = if !in_ephemeral && roots.len() == 1 {
         relative_shown(&below)
     } else {
         resolved.render()
@@ -694,6 +732,23 @@ fn detect_case(root: &Lexical) -> CaseRule {
 mod tests {
     use super::*;
     use crate::workfolder::fake::{Entry, Fake};
+
+    fn resolve_homed<P: Probe>(
+        probe: &P,
+        roots: &[Root],
+        home: Option<&Lexical>,
+        requested: &str,
+    ) -> Result<WorkPath, WorkFolderError> {
+        resolve_with_ephemeral(probe, roots, None, home, requested)
+    }
+
+    fn resolve_in<P: Probe>(
+        probe: &P,
+        roots: &[Root],
+        requested: &str,
+    ) -> Result<WorkPath, WorkFolderError> {
+        place(probe, roots, None, requested, requested)
+    }
 
     /// A directory of its own under the system's temporary one, removed when dropped, so a test that fails halfway
     /// leaves none behind.

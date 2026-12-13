@@ -437,7 +437,11 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
     let x = journal.user("shared root");
     journal.edit(TodoEdit::Add("before split".to_owned()));
     let before_split = list(&[("before split", "pending")]);
-    assert_eq!(journal.standing().list(), &before_split);
+    assert_eq!(
+        journal.standing().list(),
+        &before_split,
+        "standing at X includes the pre-split /todo add"
+    );
 
     // Branch A continues from X without re-sending the todo list (say a plain follow-up turn).
     let a1 = journal.user("branch A follow-up");
@@ -453,7 +457,11 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
     journal.answer();
     let branch_a_tip = journal.tree.active_entry();
     let branch_a_before = journal.standing();
-    assert_eq!(branch_a_before.list(), &list(&THREE));
+    assert_eq!(
+        branch_a_before.list(),
+        &list(&THREE),
+        "branch A holds the list written by the model before the split"
+    );
 
     // Switch back to interior X and run /todo clear.
     journal.branch("b", x);
@@ -482,7 +490,11 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
         "A1 keeps the pre-split edit and ignores the post-split /todo clear at X"
     );
     let main = journal.tree.head_path(&HeadName::main()).unwrap();
-    assert_eq!(main.last().map(|entry| entry.id), Some(branch_a_tip));
+    assert_eq!(
+        main.last().map(|entry| entry.id),
+        Some(branch_a_tip),
+        "main head still ends at branch A's tip"
+    );
     assert_eq!(
         Standing::on_path(&journal.tree, &main),
         branch_a_before,

@@ -677,19 +677,40 @@ fn the_tool_question_leaves_room_to_reason_and_a_cut_answer_says_how_to_retry() 
 // server does not reject the probe with HTTP 400; a 4k or larger window (or no declared window) leaves TOOL_ANSWER intact.
 #[test]
 fn a_small_declared_window_clamps_the_tool_answer_ceiling_and_records_the_limit() {
-    assert_eq!(ToolBudget::for_window(None), ToolBudget::Full);
+    assert_eq!(
+        ToolBudget::for_window(None),
+        ToolBudget::Full,
+        "an undeclared window leaves the default tool answer ceiling unchanged"
+    );
     assert_eq!(
         ToolBudget::for_window(Some(Tokens::new(4096))),
-        ToolBudget::Full
+        ToolBudget::Full,
+        "a 4096-token window fits TOOL_ANSWER plus prompt reserve without clamping"
     );
     let exact_fit = Tokens::new(TOOL_ANSWER.get() + TOOL_PROMPT_RESERVE.get());
-    assert_eq!(ToolBudget::for_window(Some(exact_fit)), ToolBudget::Full);
+    assert_eq!(
+        ToolBudget::for_window(Some(exact_fit)),
+        ToolBudget::Full,
+        "a window equal to TOOL_ANSWER + TOOL_PROMPT_RESERVE needs no clamp"
+    );
 
     let clamped_2k = ToolBudget::for_window(Some(Tokens::new(2048)));
     let expected_2k = Tokens::new(2048 - TOOL_PROMPT_RESERVE.get());
-    assert_eq!(clamped_2k, ToolBudget::Clamped(expected_2k));
-    assert_eq!(clamped_2k.allowed(), expected_2k);
-    assert_eq!(clamped_2k.clamped(), Some(expected_2k));
+    assert_eq!(
+        clamped_2k,
+        ToolBudget::Clamped(expected_2k),
+        "a 2048-token window clamps max_tokens to leave room for the prompt"
+    );
+    assert_eq!(
+        clamped_2k.allowed(),
+        expected_2k,
+        "allowed() reports the clamped token ceiling"
+    );
+    assert_eq!(
+        clamped_2k.clamped(),
+        Some(expected_2k),
+        "clamped() records the clamped ceiling for reporting"
+    );
 
     // A window at or below the prompt reserve still asks for at least 1 answer token, never 0.
     for tiny in [0, 128, TOOL_PROMPT_RESERVE.get()] {
@@ -712,7 +733,11 @@ fn a_small_declared_window_clamps_the_tool_answer_ceiling_and_records_the_limit(
     let Check::Passed(seen) = judge::tools(&answer("", vec![good]), false, clamped_2k) else {
         panic!("good call under clamped budget passes");
     };
-    assert_eq!(seen.clamped, Some(expected_2k));
+    assert_eq!(
+        seen.clamped,
+        Some(expected_2k),
+        "a passing tool probe keeps the clamped ceiling in ToolsSeen"
+    );
 
     assert_eq!(
         judge::tools(&cut(answer("", Vec::new())), false, clamped_2k),

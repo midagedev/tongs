@@ -328,16 +328,25 @@ fn the_three_denial_phrases_are_found_and_nothing_else() {
         "the phrases are exact"
     );
     // 2026-12-13 (issue #24): remote OpenSSH authentication refusals are never local sandbox denials.
-    assert!(!Sandbox::may_be_denial(
-        "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."
-    ));
-    assert!(!Sandbox::may_be_denial(
-        "user@host: Permission denied (publickey,password).\nPermission denied, please try again."
-    ));
+    assert!(
+        !Sandbox::may_be_denial(
+            "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."
+        ),
+        "OpenSSH publickey refusal must not trigger the local sandbox hint"
+    );
+    assert!(
+        !Sandbox::may_be_denial(
+            "user@host: Permission denied (publickey,password).\nPermission denied, please try again."
+        ),
+        "OpenSSH auth retry prompt must not trigger the local sandbox hint"
+    );
     // Mixed output with a real local filesystem refusal still triggers the hint.
-    assert!(Sandbox::may_be_denial(
-        "git@github.com: Permission denied (publickey).\ntouch: /outside/x: Permission denied\n"
-    ));
+    assert!(
+        Sandbox::may_be_denial(
+            "git@github.com: Permission denied (publickey).\ntouch: /outside/x: Permission denied\n"
+        ),
+        "mixed output containing a real local Permission denied line still triggers the hint"
+    );
 }
 
 // 2026-12-13 (issue #24): remote ssh/sftp/mosh commands without local write redirections cannot be refused by the
@@ -368,6 +377,9 @@ fn remote_commands_without_local_write_redirects_do_not_get_the_local_sandbox_hi
         "echo 'cannot open: Permission denied' >&2; exit 3",
         "ssh host 'echo ok' > /outside/local.txt",
         "ssh host 'echo ok' >> /outside/local.txt",
+        "ssh host 'echo ok' > \"\"",
+        "ssh host 'echo ok' > ; echo ok",
+        "ssh host 'echo ok' & touch /outside/local.txt",
         "ssh host 'echo ok' && touch /outside/local.txt",
         "ssh host 'echo ok' | tee /outside/local.txt",
         "git push origin main",

@@ -90,7 +90,18 @@ enum ScanQuote {
     Double,
 }
 
-/// One scanned shell command segment (between unquoted `&&`, `||`, `;`, `|`, or `\n`).
+/// Redirection-scanning phase within one shell segment (R40).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RedirectState {
+    /// No local file-writing redirection has been seen in this segment.
+    None,
+    /// A `>`, `>>`, or `>|` operator was scanned and the next word is its target path.
+    AwaitingTarget,
+    /// At least one write redirection to a non-`/dev/null` target was seen in this segment.
+    Confirmed,
+}
+
+/// One scanned shell command segment (between unquoted `&&`, `||`, `&`, `;`, `|`, or `\n`).
 struct ScannedSegment {
     words: Vec<String>,
     has_local_write_redirect: bool,
@@ -100,9 +111,9 @@ struct ScannedSegment {
 struct SegmentScanner {
     segments: Vec<ScannedSegment>,
     words: Vec<String>,
-    current: String,
-    has_write_redirect: bool,
-    pending_write_target: bool,
+    /// `Some` while inside a word (including an empty quoted word like `""`), `None` between words.
+    current: Option<String>,
+    redirect: RedirectState,
     quote: ScanQuote,
 }
 
@@ -111,43 +122,61 @@ impl SegmentScanner {
         Self {
             segments: Vec::new(),
             words: Vec::new(),
-            current: String::new(),
-            has_write_redirect: false,
-            pending_write_target: false,
+            current: None,
+            redirect: RedirectState::None,
             quote: ScanQuote::Plain,
         }
     }
 
+    fn push_char(&mut self, ch: char) {
+        self.current.get_or_insert_with(String::new).push(ch);
+    }
+
+    fn start_word(&mut self) {
+        let _ = self.current.get_or_insert_with(String::new);
+    }
+
     fn flush_word(&mut self) {
-        if self.current.is_empty() {
+        let Some(word) = self.current.take() else {
             return;
-        }
-        let word = std::mem::take(&mut self.current);
-        if self.pending_write_target {
-            self.pending_write_target = false;
-            if word != "/dev/null" {
-                self.has_write_redirect = true;
+        };
+        match self.redirect {
+            RedirectState::AwaitingTarget => {
+                self.redirect = if word == "/dev/null" {
+                    RedirectState::None
+                } else {
+                    RedirectState::Confirmed
+                };
             }
-        } else {
-            self.words.push(word);
+            RedirectState::None | RedirectState::Confirmed => {
+                self.words.push(word);
+            }
         }
     }
 
     fn finish_segment(&mut self) {
         self.flush_word();
-        if !self.words.is_empty() || self.has_write_redirect {
+        let has_local_write_redirect = matches!(
+            self.redirect,
+            RedirectState::AwaitingTarget | RedirectState::Confirmed
+        );
+        self.redirect = RedirectState::None;
+        if !self.words.is_empty() || has_local_write_redirect {
             self.segments.push(ScannedSegment {
                 words: std::mem::take(&mut self.words),
-                has_local_write_redirect: self.has_write_redirect,
+                has_local_write_redirect,
             });
-            self.has_write_redirect = false;
         }
     }
 
     fn scan_redirect(&mut self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
         // Drop a leading fd prefix like `2` in `2>&1` or `2>/dev/null` from the words list.
-        if self.current.bytes().all(|c| c.is_ascii_digit()) {
-            self.current.clear();
+        if self
+            .current
+            .as_deref()
+            .is_some_and(|word| !word.is_empty() && word.bytes().all(|c| c.is_ascii_digit()))
+        {
+            self.current = None;
         } else {
             self.flush_word();
         }
@@ -164,10 +193,14 @@ impl SegmentScanner {
             }
             Some('>' | '|') => {
                 let _ = chars.next();
-                self.pending_write_target = true;
+                if self.redirect == RedirectState::None {
+                    self.redirect = RedirectState::AwaitingTarget;
+                }
             }
             _ => {
-                self.pending_write_target = true;
+                if self.redirect == RedirectState::None {
+                    self.redirect = RedirectState::AwaitingTarget;
+                }
             }
         }
     }
@@ -177,19 +210,25 @@ impl SegmentScanner {
             ScanQuote::Single if ch == '\'' => self.quote = ScanQuote::Plain,
             ScanQuote::Double if ch == '\\' => {
                 if let Some(next) = chars.next() {
-                    self.current.push(next);
+                    self.push_char(next);
                 }
             }
             ScanQuote::Double if ch == '"' => self.quote = ScanQuote::Plain,
-            ScanQuote::Single | ScanQuote::Double => self.current.push(ch),
+            ScanQuote::Single | ScanQuote::Double => self.push_char(ch),
             ScanQuote::Plain => match ch {
                 '\\' => {
                     if let Some(next) = chars.next() {
-                        self.current.push(next);
+                        self.push_char(next);
                     }
                 }
-                '\'' => self.quote = ScanQuote::Single,
-                '"' => self.quote = ScanQuote::Double,
+                '\'' => {
+                    self.start_word();
+                    self.quote = ScanQuote::Single;
+                }
+                '"' => {
+                    self.start_word();
+                    self.quote = ScanQuote::Double;
+                }
                 ' ' | '\t' | '\r' => self.flush_word(),
                 ';' | '\n' => self.finish_segment(),
                 '|' => {
@@ -198,21 +237,19 @@ impl SegmentScanner {
                     }
                     self.finish_segment();
                 }
-                '&' if chars.peek() == Some(&'&') => {
-                    let _ = chars.next();
+                '&' => {
+                    if chars.peek() == Some(&'&') {
+                        let _ = chars.next();
+                    }
                     self.finish_segment();
                 }
                 '>' => self.scan_redirect(chars),
-                other => self.current.push(other),
+                other => self.push_char(other),
             },
         }
     }
 
     fn finish(mut self) -> Vec<ScannedSegment> {
-        self.flush_word();
-        if self.pending_write_target {
-            self.has_write_redirect = true;
-        }
         self.finish_segment();
         self.segments
     }

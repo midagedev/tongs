@@ -48,9 +48,9 @@ The `[profile.release]` configuration in `Cargo.toml` is a measured balance betw
   (100k tokens): `"z"` regressed frame rendering **3.1×** (view p50 `12 µs -> 37 µs`, frame `17 µs -> 47 µs`) for only
   53 KB saved `[m: ws x86_64 Linux, 2026-12-13]`. Keep `tongs-tui` inheriting `"s"` (which renders at `12 µs` / `17 µs`,
   within 1–2 µs of `opt-level = 3`).
-- **Do NOT set `opt-level = "z"` globally or on `tongs-core`.** Measured on `ws`: global `"z"` saved only 195 KB over
-  the tuned `"s"` profile while regressing `open_session` +69 %, `view_session` +76 %, `Session::prices` +61 %, and
-  `grep` +6.8 %.
+- **Do NOT set `opt-level = "z"` globally or on `tongs-core`.** Measured on `ws` `[m: ws x86_64 Linux, 2026-12-13]`:
+  global `"z"` saved only 195 KB over the tuned `"s"` profile while regressing `open_session` +69 %, `view_session`
+  +76 %, `Session::prices` +61 %, and `grep` +6.8 %.
 
 ### `panic = "abort"` cleanup discipline
 
@@ -225,7 +225,7 @@ accounted heap (**0.62 KiB/turn**), and a live multi-turn session against `bloom
 | Add a new `PolicyEvent` or side entry | Check whether shed slots need a flag in `Tree::Slot` to reload it | Prevents silent data loss after entry shedding |
 | Add a new crate dependency | Audit size (`cargo bloat`), PIE relocations, `cargo tree -d`, `cargo deny`, and consider a small internal module | Keeps release binaries well under 10,000,000 B (R43) |
 | Hold a cleanup handle in a panic hook | Store `Weak<T>` (never strong `Arc<T>`) | Prevents retaining closed connections/tasks under `panic = "abort"` |
-| Tune `[profile.release]` | Leave `tongs-tui` and `tongs-core` at `"s"`, keep `strip = "symbols"` inside binary overrides | `"z"` on `tongs-tui` slows frames 3×; missing `strip` adds ~2 MB |
+| Tune `[profile.release]` | Leave `tongs-tui` and `tongs-core` at `"s"`, keep `strip = "symbols"` inside binary overrides | `"z"` on `tongs-tui` slows frames 3× `[m: ws x86_64 Linux, 2026-12-13]`; missing `strip` adds ~2 MB `[m: docs/size.md]` |
 | Touch `grep`, `edit`, `journal`, or `tree` | Re-run `ab.py`, `tree_overhead`, `memory_bound`, `diet_contracts`, and `check-size.sh` | Catches regressions before merge |
 
 ---

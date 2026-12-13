@@ -574,20 +574,37 @@ impl<'a> Edits<'a> {
 
     /// The edits hanging off `entry` that belong to a path continuing to `next` (`None` when `entry` is the path's
     /// tip). When `next` is `Some(child)`, edits appended after `child` were made later after switching back to
-    /// interior `entry` for another branch and are excluded.
+    /// interior `entry` for another branch and are excluded; an unknown `child` excludes all edits rather than
+    /// treating the entry as a tip (R4).
     pub fn before(
         &self,
         entry: EntryId,
         next: Option<EntryId>,
     ) -> impl Iterator<Item = Edit<'a>> + '_ {
-        let limit = next.and_then(|id| self.tree.slot_index(id));
-        self.after(entry).iter().copied().filter(move |edit| {
-            limit.is_none_or(|next_slot| {
-                self.tree
+        #[derive(Clone, Copy)]
+        enum Cut {
+            Tip,
+            Before(usize),
+            UnknownChild,
+        }
+        let cut = match next {
+            None => Cut::Tip,
+            Some(id) => self
+                .tree
+                .slot_index(id)
+                .map_or(Cut::UnknownChild, Cut::Before),
+        };
+        self.after(entry)
+            .iter()
+            .copied()
+            .filter(move |edit| match cut {
+                Cut::Tip => true,
+                Cut::Before(next_slot) => self
+                    .tree
                     .slot_index(edit.entry.id)
-                    .is_some_and(|edit_slot| edit_slot < next_slot)
+                    .is_some_and(|edit_slot| edit_slot < next_slot),
+                Cut::UnknownChild => false,
             })
-        })
     }
 }
 

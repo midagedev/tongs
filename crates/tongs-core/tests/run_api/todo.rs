@@ -372,7 +372,11 @@ async fn call_finished_carries_the_validated_todo_list_from_final_arguments() {
         .prompt(UserInput::typed("Go."), CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(end.stop, Stop::EndTurn);
+    assert_eq!(
+        end.stop,
+        Stop::EndTurn,
+        "run should finish normally after the todo tool call"
+    );
 
     let seen_lists: Vec<_> = super::support::drain(&mut events)
         .into_iter()

@@ -2261,8 +2261,8 @@ async fn doctor_clamps_the_tools_probe_answer_limit_to_a_small_declared_window()
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     let object: Value = serde_json::from_str(&ran.stdout)?;
     assert_eq!(
-        object["checks"]["tools"]["seen"]["answer_limit_clamped"],
-        1648
+        object["checks"]["tools"]["seen"]["answer_limit_clamped"], 1648,
+        "doctor --json records the clamped max_tokens for a 2048-token window"
     );
     small_json.shutdown().await?;
 

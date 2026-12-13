@@ -14,7 +14,7 @@ use super::stop::{StopChecks, Unpaid};
 use crate::ids::SessionId;
 use crate::sight::Sight;
 use crate::units::UnixMillis;
-use crate::workfolder::{GrantOutcome, WorkFolder};
+use crate::workfolder::WorkFolder;
 
 /// The exact environment a command gets: the variables the host lists, with their values, and nothing else (design
 /// §7.5). The host decides the values (the CLI reads its own environment for them); tongs-core reads none.
@@ -372,19 +372,12 @@ impl ToolCx {
     }
 }
 
-/// Grants the sandbox's session temp folder (`$TMPDIR`) read-only on `work` when `work` already has at least one
-/// granted root (so `$TMPDIR` never becomes root 0 / the default working directory for `WorkFolder::none()`).
+/// Attaches the sandbox's session temp folder (`$TMPDIR`) as an ephemeral read-only root on `work` so file tools can
+/// read, list, and grep files written there while keeping `work.roots()`, `work.added()`, and single-root relative
+/// path display unchanged.
 fn with_sandbox_temp(work: WorkFolder, shell: &ShellConfig) -> WorkFolder {
-    if work.start().is_none() {
-        return work;
-    }
     let Some(temp) = shell.sandbox.temp() else {
         return work;
     };
-    // R4 reason: the sandbox temp folder may not exist in unit tests using synthetic paths, or may already lie under
-    // an existing root (`AlreadyCovered`) or overlap; leave `work` unchanged rather than failing context construction.
-    match work.grant_read_only(temp) {
-        Ok(GrantOutcome::Granted { folder, .. }) => folder,
-        Ok(GrantOutcome::AlreadyCovered) | Err(_) => work,
-    }
+    work.with_ephemeral_read_only(temp)
 }

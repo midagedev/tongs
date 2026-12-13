@@ -938,6 +938,27 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
         "edit inside $TMPDIR stays refused as read_only"
     );
 
+    // Primary work folder keeps a single granted root and relative display names (the temp root is ephemeral).
+    assert_eq!(
+        rig.cx.work().roots().len(),
+        1,
+        "ephemeral sandbox temp folder must not be added to granted roots"
+    );
+    assert!(
+        rig.cx.work().added().is_empty(),
+        "ephemeral sandbox temp folder must not appear in persisted added roots"
+    );
+    let rel = rig
+        .cx
+        .work()
+        .resolve("note.txt")
+        .expect("resolve relative work file");
+    assert_eq!(
+        rel.shown(),
+        "note.txt",
+        "single work folder paths keep relative display names when sandbox temp is attached"
+    );
+
     // WorkFolder::none() still refuses $TMPDIR with NotGranted (temp never becomes root 0).
     let none_cx = ToolCx::new(WorkFolder::none(), Arc::new(LocalExecutor::new(TEST_GRACE)))
         .with_shell(rig.cx.shell().clone());
