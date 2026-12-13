@@ -8,19 +8,24 @@ use std::sync::Arc;
 
 use common::{PathBuilder, assistant, engine, header, sent, tool, user};
 use tongs_core::compaction::marked;
-use tongs_core::engine::{CallId, EngineId};
+use tongs_core::engine::{Answer, CallId, EngineId, ModelName};
 use tongs_core::entry::{
-    Capability, CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder, HeadEntry,
-    HeadName, HeaderEntry, Kind, StartedEntry, Why,
+    AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction, Entry, EntryBody, Folder,
+    HeadEntry, HeadName, HeaderEntry, Kind, Sent, StartedEntry, Why,
 };
-use tongs_core::facts::{EngineFacts, Fact, PrefillRate};
+use tongs_core::facts::{
+    Echo, EngineFacts, Fact, Grid, PastReasoning, PositiveTokens, PrefillRate, ReuseModel,
+};
 use tongs_core::ids::{EntryId, SessionId};
+use tongs_core::image::ImageSource;
 use tongs_core::journal::Journal;
 use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::projection::Projection;
 use tongs_core::run::{Cached, Price, price, prices};
 use tongs_core::store::{Durability, Holding, MemStore, Store};
 use tongs_core::tree::{Calls, Node, SessionCard, Tree, TreeView};
 use tongs_core::units::{Bytes, Millis, Tokens};
+use tongs_core::wire::{ReasoningRule, RequestFields, WireProfile};
 
 fn session() -> SessionId {
     SessionId::from_bytes([1; 16])
@@ -447,4 +452,198 @@ async fn a_compaction_node_is_labelled_in_tongs_words_and_never_by_the_summary_t
         "compaction · 1 turn",
         "one turn is not `1 turns`"
     );
+}
+
+fn answered_from(
+    path: &[Arc<Entry>],
+    text: &str,
+    reasoning: &str,
+    reused: Reused,
+    completion: Option<u64>,
+) -> EntryBody {
+    let proj = Projection::open(path.to_vec(), &ImageSource::new()).unwrap();
+    let messages = u32::try_from(proj.len()).unwrap();
+    let digest = proj.digest_at(proj.len()).unwrap();
+    EntryBody::Assistant(AssistantEntry {
+        answer: Answer {
+            text: text.into(),
+            reasoning: reasoning.into(),
+            calls: Vec::new(),
+            finish: Some("stop".into()),
+        },
+        request: Sent {
+            digest,
+            messages,
+            engine: engine(),
+            fields: RequestFields::model(ModelName::new("m")),
+        },
+        usage: Usage {
+            reused,
+            completion: completion.map(Tokens::new),
+        },
+        speed: None,
+        verdict: Verdict::NoFloor,
+        model: None,
+    })
+}
+
+fn pos(n: u64) -> PositiveTokens {
+    PositiveTokens::new(Tokens::new(n)).unwrap()
+}
+
+fn check_prices_match(tree: &Tree, cached: &Cached) {
+    let models = [
+        None,
+        Some(ReuseModel::LiveAppend { slack: pos(1) }),
+        Some(ReuseModel::LiveAppend { slack: pos(16) }),
+        Some(ReuseModel::Checkpoints {
+            grid: Grid::MessageStarts,
+        }),
+        Some(ReuseModel::Checkpoints {
+            grid: Grid::Doubling { first: pos(16) },
+        }),
+        Some(ReuseModel::Whole),
+        Some(ReuseModel::Granular {
+            min: Tokens::new(32),
+            step: pos(16),
+        }),
+    ];
+    let echos = [
+        Echo {
+            past_reasoning: PastReasoning::Rendered,
+            short_by: Tokens::new(0),
+        },
+        Echo {
+            past_reasoning: PastReasoning::Dropped,
+            short_by: Tokens::new(0),
+        },
+        Echo {
+            past_reasoning: PastReasoning::Dropped,
+            short_by: Tokens::new(5),
+        },
+    ];
+    for model in models {
+        for echo in echos {
+            let facts = EngineFacts {
+                reuse: model.map(Fact::configured),
+                echo: Fact::configured(echo),
+                prefill: Some(Fact::configured(
+                    PrefillRate::per_second(Tokens::new(100)).unwrap(),
+                )),
+                ..EngineFacts::default()
+            };
+            let bulk = prices(tree, cached, &facts);
+            let single: Vec<(EntryId, Price)> = tree
+                .entries()
+                .iter()
+                .filter_map(|e| price(tree, e.id, cached, &facts).map(|p| (e.id, p)))
+                .collect();
+            assert_eq!(
+                bulk, single,
+                "prices() must equal price() per node for model={model:?}, echo={echo:?}"
+            );
+        }
+    }
+}
+
+fn reasoning_header(why: Why) -> EntryBody {
+    EntryBody::Header(HeaderEntry {
+        system: "sys".into(),
+        tools: None,
+        settings: None,
+        wire: WireProfile {
+            reasoning: ReasoningRule::Send,
+            ..WireProfile::default()
+        },
+        why,
+        folder: Folder::Unrecorded,
+    })
+}
+
+#[tokio::test]
+async fn prices_matches_single_price_across_models_reasoning_forks_and_compaction() {
+    let mut p = PathBuilder::new();
+    let mut entries = Vec::new();
+    let mut path: Vec<Arc<Entry>> = Vec::new();
+    let push = |p: &mut PathBuilder,
+                body: EntryBody,
+                entries: &mut Vec<Entry>,
+                path: &mut Vec<Arc<Entry>>| {
+        let e = p.path(body);
+        let id = e.id;
+        path.push(Arc::new(e.clone()));
+        entries.push(e);
+        id
+    };
+    let _h = push(
+        &mut p,
+        reasoning_header(Why::Start),
+        &mut entries,
+        &mut path,
+    );
+    let u1 = push(&mut p, user("first"), &mut entries, &mut path);
+    // Consecutive user entry merges into open user message.
+    let _u1b = push(&mut p, user("more"), &mut entries, &mut path);
+    let rep = |prompt, cached| Reused::Reported {
+        prompt: Tokens::new(prompt),
+        cached: Tokens::new(cached),
+    };
+    let a1_body = answered_from(&path, "reply1", "thinking1", rep(100, 0), Some(20));
+    let a1 = push(&mut p, a1_body, &mut entries, &mut path);
+    let _u2 = push(&mut p, user("second"), &mut entries, &mut path);
+    let a2_body = answered_from(&path, "reply2", "thinking2", rep(180, 100), Some(30));
+    let _a2 = push(&mut p, a2_body, &mut entries, &mut path);
+    let _u3 = push(&mut p, user("third"), &mut entries, &mut path);
+    let a3_body = answered_from(&path, "reply3", "", Reused::NotReported, None);
+    let a3 = push(&mut p, a3_body, &mut entries, &mut path);
+
+    // Fork at u1 with a different answer.
+    let mut fork_path = path[..2].to_vec();
+    p.tip = Some(u1);
+    let f1_body = answered_from(
+        &fork_path,
+        "fork_reply",
+        "fork_thought",
+        rep(90, 40),
+        Some(15),
+    );
+    let _f1 = push(&mut p, f1_body, &mut entries, &mut fork_path);
+
+    // Fork at a1 with a compaction header (resets projection chain + Track).
+    let mut comp_path = path[..4].to_vec();
+    p.tip = Some(a1);
+    let comp_u = push(&mut p, user("kept"), &mut entries, &mut comp_path);
+    let comp_why = Why::Compaction(Compaction {
+        summary: marked("summary"),
+        tail_start: comp_u,
+        instruction: "Summarise.".into(),
+        usage: Usage {
+            reused: Reused::NotReported,
+            completion: None,
+        },
+    });
+    let _comp_h = push(
+        &mut p,
+        reasoning_header(comp_why),
+        &mut entries,
+        &mut comp_path,
+    );
+    let comp_a_body = answered_from(&comp_path, "after_comp", "", rep(60, 0), Some(10));
+    let _comp_a = push(&mut p, comp_a_body, &mut entries, &mut comp_path);
+
+    // Also add one more answer on main so L sits on main (not the compaction fork).
+    p.tip = Some(a3);
+    let _u4 = push(&mut p, user("fourth"), &mut entries, &mut path);
+    let a4_body = answered_from(&path, "reply4", "thinking4", rep(260, 180), Some(25));
+    let _a4 = push(&mut p, a4_body, &mut entries, &mut path);
+
+    let tree = tree_of(entries).await;
+    check_prices_match(&tree, &Cached::last_sent(&tree, &engine()));
+
+    // Also check an engine with no sent requests (`HeldState::NoLast`).
+    let unused = EngineId {
+        backend: "unused".into(),
+        ..engine()
+    };
+    check_prices_match(&tree, &Cached::last_sent(&tree, &unused));
 }

@@ -80,6 +80,16 @@ impl Last {
     pub(crate) const fn parent(&self) -> EntryId {
         self.parent
     }
+
+    /// L's own prior record (digest, length, counts, reasoning flag, users).
+    pub(crate) const fn prior(&self) -> Prior {
+        self.prior
+    }
+
+    /// The digest of L's list plus its answer, when the answer is on a path.
+    pub(crate) const fn answer(&self) -> Option<PrefixDigest> {
+        self.answer
+    }
 }
 
 /// The requests an engine answered, oldest first, and L, the last of them: an engine is listed by answering, so there

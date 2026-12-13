@@ -140,8 +140,19 @@ pub fn floor(series: &Series<'_>, prompt: Tokens, reuse: ReuseModel, echo: Echo)
         shared = shared.max(estimate);
     }
     let c = shared?;
+    let whole_ok = reuse == ReuseModel::Whole
+        && series.qualifies(last, echo)
+        && echo.short_by == Tokens::new(0)
+        && series.holds_answer(last);
+    Some(apply_model(c, prompt, reuse, whole_ok))
+}
+
+/// Applies `reuse` to a qualifying shared estimate `c` and prompt size `prompt` (design §4.3 step 3).
+/// `whole_ok` is whether `ReuseModel::Whole`'s extra condition (L qualifies with zero `short_by` and N holds L's
+/// answer) holds.
+pub(crate) fn apply_model(c: Tokens, prompt: Tokens, reuse: ReuseModel, whole_ok: bool) -> Tokens {
     let below_last = less(prompt, Tokens::new(1));
-    Some(match reuse {
+    match reuse {
         ReuseModel::LiveAppend { slack } => min(c, less(prompt, slack.get())),
         ReuseModel::Checkpoints {
             grid: Grid::MessageStarts,
@@ -150,10 +161,11 @@ pub fn floor(series: &Series<'_>, prompt: Tokens, reuse: ReuseModel, echo: Echo)
             grid: Grid::Doubling { first },
         } => doubling(first.get(), min(c, below_last)),
         ReuseModel::Whole => {
-            let held_whole = series.qualifies(last, echo)
-                && echo.short_by == Tokens::new(0)
-                && series.holds_answer(last);
-            if held_whole { c } else { Tokens::new(0) }
+            if whole_ok {
+                c
+            } else {
+                Tokens::new(0)
+            }
         }
         ReuseModel::Granular { min: lowest, step } => {
             let reach = min(c, prompt);
@@ -165,7 +177,7 @@ pub fn floor(series: &Series<'_>, prompt: Tokens, reuse: ReuseModel, echo: Echo)
                 }
             }
         }
-    })
+    }
 }
 
 /// The largest `first·2ⁱ` at most `limit`, or 0 when `first` is above it.

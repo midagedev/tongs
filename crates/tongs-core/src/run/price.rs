@@ -24,13 +24,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use super::requests::{Held, Requests, Served, Tally, ThisRequest};
+use super::requests::{Held, Last, Requests, Served, Tally, ThisRequest};
+use crate::digest::PrefixDigest;
 use crate::engine::EngineId;
-use crate::entry::{Capability, Class, Entry, EntryBody};
-use crate::facts::EngineFacts;
+use crate::entry::{Capability, Class, Entry, EntryBody, Kind};
+use crate::facts::{Echo, EngineFacts, PastReasoning, ReuseModel};
 use crate::ids::EntryId;
 use crate::image::Unavailability;
-use crate::outcome::{self, Prior, Reused, Series};
+use crate::outcome::{self, Chain, Prior, Reused, Series};
 use crate::projection::{Projection, ProjectionError};
 use crate::tree::Tree;
 use crate::units::{Millis, Tokens};
@@ -176,11 +177,267 @@ pub fn price(tree: &Tree, target: EntryId, cached: &Cached, facts: &EngineFacts)
     ))
 }
 
+/// Priors matching L's held digest at one message length `k`.
+struct HeldBucket {
+    /// L's digest at length `k`.
+    digest: PrefixDigest,
+    /// Largest `prompt - short_by` among priors at length `k` that do not expire when `users` grows.
+    best_always: Option<Tokens>,
+    /// Whether any non-expiring prior exists at length `k` (needed for exact repeats with no reported prompt).
+    has_always_repeat: bool,
+    /// Priors at length `k` that expire when `tally.users > prior.users` (only populated under `PastReasoning::Dropped`).
+    /// Each entry is `(prior.users, max_estimate)` where `max_estimate` is `None` if no prior at that `users` reported a prompt.
+    by_users: Vec<(u32, Option<Tokens>)>,
+}
+
+impl HeldBucket {
+    fn new(digest: PrefixDigest) -> Self {
+        Self {
+            digest,
+            best_always: None,
+            has_always_repeat: false,
+            by_users: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, prior: &Prior, echo: Echo) {
+        let estimate = prior
+            .prompt
+            .map(|reported| reported.checked_sub(echo.short_by).unwrap_or_default());
+        let expires = echo.past_reasoning == PastReasoning::Dropped && prior.reasoning_after_user;
+        if expires {
+            if let Some(entry) = self.by_users.iter_mut().find(|(u, _)| *u == prior.users) {
+                entry.1 = entry.1.max(estimate);
+            } else {
+                self.by_users.push((prior.users, estimate));
+            }
+        } else {
+            self.has_always_repeat = true;
+            self.best_always = self.best_always.max(estimate);
+        }
+    }
+
+    fn has_repeat_for(&self, users: u32) -> bool {
+        self.has_always_repeat || self.by_users.iter().any(|&(u, _)| u >= users)
+    }
+
+    fn best_for(&self, users: u32) -> Option<Tokens> {
+        let mut best = self.best_always;
+        for &(u, est) in &self.by_users {
+            if u >= users {
+                best = best.max(est);
+            }
+        }
+        best
+    }
+}
+
+/// Precomputed `O(1)` lookup tables over L's held prefix chain for pricing all branch points in one tree walk.
+struct HeldIndex {
+    buckets: Vec<HeldBucket>,
+    last: Prior,
+    last_answer: Option<PrefixDigest>,
+}
+
+impl HeldIndex {
+    /// Builds an index over `served` using `held_proj` (L's projected path) when valid; `None` falls back to
+    /// [`projected`] (for an unreadable or damaged L).
+    fn build(served: &Served, held_proj: &Projection, echo: Echo) -> Option<Self> {
+        let last: &Last = served.last();
+        let last_prior = last.prior();
+        if Chain::digest_at(held_proj, last_prior.messages) != Some(last_prior.digest) {
+            return None;
+        }
+        let last_len = usize::try_from(last_prior.messages).ok()?;
+        let total = last_len
+            .checked_add(1)?
+            .checked_add(usize::from(last.answer().is_some()))?;
+        let mut buckets = Vec::with_capacity(total);
+        for k in 0..=last_len {
+            let digest = held_proj.digest_at(k)?;
+            buckets.push(HeldBucket::new(digest));
+        }
+        if let Some(answer_digest) = last.answer() {
+            buckets.push(HeldBucket::new(answer_digest));
+        }
+        for prior in served.sent() {
+            if let Ok(k) = usize::try_from(prior.messages)
+                && let Some(bucket) = buckets.get_mut(k)
+                && bucket.digest == prior.digest
+            {
+                bucket.record(prior, echo);
+            }
+        }
+        Some(Self {
+            buckets,
+            last: last_prior,
+            last_answer: last.answer(),
+        })
+    }
+
+    /// Whether `ReuseModel::Whole`'s extra requirement holds for `projection` at `tally.users`.
+    fn whole_ok(&self, projection: &Projection, users: u32, echo: Echo) -> bool {
+        if echo.short_by != Tokens::new(0) {
+            return false;
+        }
+        if echo.past_reasoning == PastReasoning::Dropped
+            && self.last.reasoning_after_user
+            && users > self.last.users
+        {
+            return false;
+        }
+        let Ok(last_len) = usize::try_from(self.last.messages) else {
+            return false;
+        };
+        let Some(answered_len) = last_len.checked_add(1) else {
+            return false;
+        };
+        let Some(answer_digest) = self.last_answer else {
+            return false;
+        };
+        projection.digest_at(last_len) == Some(self.last.digest)
+            && projection.digest_at(answered_len) == Some(answer_digest)
+    }
+}
+
+/// Incremental prefix-match state carried down one branch of the tree walk.
+#[derive(Clone, Default)]
+struct Track {
+    /// Closed message indices `0..checked_closed` have already been matched against `HeldIndex::buckets`.
+    checked_closed: usize,
+    /// Largest non-expiring qualifying estimate among matched closed indices.
+    best_always: Option<Tokens>,
+    /// Qualifying estimates among matched closed indices that expire once `tally.users > prior.users`.
+    expiring: Vec<(u32, Tokens)>,
+}
+
+impl Track {
+    /// Advances matching across newly closed messages and drops entries that can no longer qualify as `users` rises.
+    fn advance(&mut self, projection: &Projection, users: u32, index: &HeldIndex) {
+        let limit = projection
+            .closed_len()
+            .min(index.buckets.len().saturating_sub(1));
+        while self.checked_closed <= limit {
+            if let Some(bucket) = index.buckets.get(self.checked_closed)
+                && projection.digest_at(self.checked_closed) == Some(bucket.digest)
+            {
+                self.best_always = self.best_always.max(bucket.best_always);
+                for &(prior_users, est) in &bucket.by_users {
+                    if let Some(est) = est
+                        && prior_users >= users
+                    {
+                        self.expiring.push((prior_users, est));
+                    }
+                }
+            }
+            self.checked_closed += 1;
+        }
+        if !self.expiring.is_empty() {
+            self.expiring
+                .retain(|&(prior_users, _)| prior_users >= users);
+        }
+    }
+
+    /// Best qualifying shared estimate for `projection` at `messages`/`whole`/`users`.
+    fn shared(
+        &self,
+        projection: &Projection,
+        messages: usize,
+        whole: Option<PrefixDigest>,
+        users: u32,
+        prompt: Tokens,
+        index: &HeldIndex,
+    ) -> Option<Tokens> {
+        let mut shared = self.best_always;
+        for &(_, est) in &self.expiring {
+            shared = shared.max(Some(est));
+        }
+        if let Some(bucket) = index.buckets.get(messages)
+            && whole == Some(bucket.digest)
+        {
+            if messages > projection.closed_len() {
+                shared = shared.max(bucket.best_for(users));
+            }
+            if bucket.has_repeat_for(users) {
+                shared = shared.max(Some(prompt));
+            }
+        }
+        shared
+    }
+}
+
+/// What [`IndexedPricing`] knows about L's held chain.
+enum HeldState {
+    /// The engine answered no request of this session (`Held::NoLast`).
+    NoLast,
+    /// L's parent path could not be projected or did not match L's digest: `Held::Unreadable` for every node whose
+    /// own chain does not match `last`, falling back to [`projected`] only if one does.
+    Unreadable { last: Prior },
+    /// L's held chain was indexed once (`O(1)` amortized per branch point).
+    Indexed(HeldIndex),
+}
+
+/// Precomputed `O(1)` lookup data for [`PricingMode::Indexed`].
+struct IndexedPricing {
+    reuse: ReuseModel,
+    echo: Echo,
+    prompts: HashMap<(u32, PrefixDigest), Tokens>,
+    held: HeldState,
+}
+
+/// How [`prices`] prices each branch point during the single tree walk.
+enum PricingMode {
+    /// No `reuse` fact: every branch point is [`Price::Unknown`].
+    NoReuse,
+    /// `reuse` is known: prompt counts and L's held state were precomputed once (`O(1)` amortized per branch point).
+    Indexed(Box<IndexedPricing>),
+}
+
+/// Precomputes [`PricingMode`] once for a whole-tree [`prices`] walk.
+fn build_mode(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> PricingMode {
+    let Some(reuse) = &facts.reuse else {
+        return PricingMode::NoReuse;
+    };
+    let echo = facts.echo.value;
+    let Some(served) = &cached.served else {
+        return PricingMode::Indexed(Box::new(IndexedPricing {
+            reuse: reuse.value,
+            echo,
+            prompts: HashMap::new(),
+            held: HeldState::NoLast,
+        }));
+    };
+    let mut prompts = HashMap::with_capacity(served.sent().len());
+    for prior in served.sent() {
+        if let Some(prompt) = prior.prompt {
+            prompts.insert((prior.messages, prior.digest), prompt);
+        }
+    }
+    let held_proj = tree
+        .path_to(served.last().parent())
+        .and_then(|path| Projection::open(path, tree.images()).ok());
+    let held = match held_proj
+        .as_ref()
+        .and_then(|proj| HeldIndex::build(served, proj, echo))
+    {
+        Some(index) => HeldState::Indexed(index),
+        None => HeldState::Unreadable {
+            last: served.last().prior(),
+        },
+    };
+    PricingMode::Indexed(Box::new(IndexedPricing {
+        reuse: reuse.value,
+        echo,
+        prompts,
+        held,
+    }))
+}
+
 /// The price of every branch point of `tree`, in journal order: each as [`price`] gives it, so a target that has a price
 /// there has the same one here, and one that has none (a path that cannot be projected, which [`price`] answers `None`)
 /// has none here. One walk down the tree pushes each path entry into a projection once and copies the projection only
 /// where the tree forks: O(path bytes) for a tree without forks, plus one copy of the path so far at each fork, plus
-/// O(requests) a branch point. An entry is pushed as [`Projection::open`] projects it
+/// O(1) amortized per branch point once L's held chain is indexed. An entry is pushed as [`Projection::open`] projects it
 /// ([`Projection::push_open`], the images the tree holds): the images of the other branches are not all held, and a
 /// path that names one is priced [`Price::ImageUnavailable`], not dropped along with everything below it.
 #[must_use]
@@ -194,30 +451,36 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
             children.entry(parent).or_default().push(entry);
         }
     }
-    // L's path, projected once for every branch point whose own list does not hold L's.
-    let held = cached
-        .served
-        .as_ref()
-        .and_then(|served| tree.path_to(served.last().parent()))
-        .and_then(|path| Projection::open(path, tree.images()).ok());
+    let mode = build_mode(tree, cached, facts);
     let mut priced: Vec<Option<Price>> = vec![None; entries.len()];
-    let mut walk: Vec<(EntryId, Projection, Tally)> = Vec::new();
+    let mut walk: Vec<(EntryId, Projection, Tally, Track)> = Vec::new();
     if let Some(root) = entries.first()
         && let Ok(projection) = Projection::open(vec![Arc::clone(root)], tree.images())
     {
-        walk.push((root.id, projection, Tally::default().after(root)));
+        walk.push((
+            root.id,
+            projection,
+            Tally::default().after(root),
+            Track::default(),
+        ));
     }
-    while let Some((id, projection, tally)) = walk.pop() {
+    while let Some((id, projection, tally, mut track)) = walk.pop() {
+        if let PricingMode::Indexed(indexed) = &mode
+            && let HeldState::Indexed(index) = &indexed.held
+        {
+            track.advance(&projection, tally.users, index);
+        }
         if projection.waiting().is_none()
             && let Some(slot) = order.get(&id).and_then(|&at| priced.get_mut(at))
         {
-            *slot = Some(projected(
+            *slot = Some(price_in_walk(
                 tree,
                 &projection,
                 tally,
+                &track,
                 cached,
                 facts,
-                LastPath::Given(held.as_ref()),
+                &mode,
             ));
         }
         let next = children.get(&id).map(Vec::as_slice).unwrap_or_default();
@@ -228,12 +491,22 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
         for child in others.iter().rev() {
             let mut own = projection.clone();
             if own.push_open(Arc::clone(child), tree.images()).is_ok() {
-                walk.push((child.id, own, tally.after(child)));
+                let child_track = if child.kind() == Kind::Header {
+                    Track::default()
+                } else {
+                    track.clone()
+                };
+                walk.push((child.id, own, tally.after(child), child_track));
             }
         }
         let mut own = projection;
         if own.push_open(Arc::clone(first), tree.images()).is_ok() {
-            walk.push((first.id, own, tally.after(first)));
+            let child_track = if first.kind() == Kind::Header {
+                Track::default()
+            } else {
+                track
+            };
+            walk.push((first.id, own, tally.after(first), child_track));
         }
     }
     entries
@@ -241,6 +514,104 @@ pub fn prices(tree: &Tree, cached: &Cached, facts: &EngineFacts) -> Vec<(EntryId
         .zip(priced)
         .filter_map(|(entry, price)| Some((entry.id, price?)))
         .collect()
+}
+
+/// Prices one node during [`prices`]'s tree walk using the precomputed [`PricingMode`].
+fn price_in_walk(
+    tree: &Tree,
+    projection: &Projection,
+    tally: Tally,
+    track: &Track,
+    cached: &Cached,
+    facts: &EngineFacts,
+    mode: &PricingMode,
+) -> Price {
+    let PricingMode::Indexed(indexed) = mode else {
+        return Price::Unknown {
+            missing: Capability::Reuse,
+        };
+    };
+    let IndexedPricing {
+        reuse,
+        echo,
+        prompts,
+        held,
+    } = indexed.as_ref();
+    if let Err(ProjectionError::ImageUnavailable { entry, why, .. }) = projection.sendable() {
+        return Price::ImageUnavailable { entry, why };
+    }
+    let len = projection.len();
+    let messages = u32::try_from(len).unwrap_or(u32::MAX);
+    let whole = projection.digest_at(len);
+    let Some(prompt) = prompt_from_index(projection, messages, whole, cached, prompts) else {
+        return Price::NotReported;
+    };
+    let time = |tokens: Tokens| facts.prefill.as_ref().map(|rate| rate.value.time(tokens));
+    let index = match held {
+        HeldState::NoLast => {
+            return Price::NoFloor {
+                prompt,
+                time: time(prompt),
+            };
+        }
+        HeldState::Unreadable { last } => {
+            if Chain::digest_at(projection, last.messages) == Some(last.digest) {
+                return projected(
+                    tree,
+                    projection,
+                    tally,
+                    cached,
+                    facts,
+                    LastPath::Given(None),
+                );
+            }
+            return Price::NoFloor {
+                prompt,
+                time: time(prompt),
+            };
+        }
+        HeldState::Indexed(index) => index,
+    };
+    let Some(c) = track.shared(projection, len, whole, tally.users, prompt, index) else {
+        return Price::NoFloor {
+            prompt,
+            time: time(prompt),
+        };
+    };
+    let whole_ok = *reuse == ReuseModel::Whole && index.whole_ok(projection, tally.users, *echo);
+    let floor = outcome::apply_model(c, prompt, *reuse, whole_ok);
+    let reread = prompt.checked_sub(floor).unwrap_or_default();
+    Price::Floor {
+        prompt,
+        floor,
+        reread,
+        time: time(reread),
+    }
+}
+
+/// `O(1)` lookup version of [`prompt_of`] backed by `prompts`.
+fn prompt_from_index(
+    projection: &Projection,
+    messages: u32,
+    whole: Option<PrefixDigest>,
+    cached: &Cached,
+    prompts: &HashMap<(u32, PrefixDigest), Tokens>,
+) -> Option<Tokens> {
+    if let Some(prompt) = whole.and_then(|digest| prompts.get(&(messages, digest)).copied()) {
+        return Some(prompt);
+    }
+    let tip = projection.path().last()?;
+    let EntryBody::Assistant(answer) = &tip.body else {
+        return None;
+    };
+    match (answer.usage.reused, answer.usage.completion) {
+        (Reused::Reported { prompt, .. }, Some(completion))
+            if answer.request.engine == cached.engine =>
+        {
+            prompt.checked_add(completion)
+        }
+        _ => None,
+    }
 }
 
 /// Where a price reads L's list from when the request's own list does not hold it.

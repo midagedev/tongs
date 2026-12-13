@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::units::Tokens;
 
 pub use counts::{Counts, CountsError, TimingCounts, UsageCounts};
+pub(crate) use floor::apply_model;
 pub use floor::{Chain, Digests, Prior, Series, floor, verdict};
 
 /// The prompt counts a response reported, or that it reported none.

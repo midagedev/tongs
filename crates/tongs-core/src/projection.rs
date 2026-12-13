@@ -828,6 +828,12 @@ impl Projection {
         }
     }
 
+    /// The number of closed (immutable) messages whose digests in the chain can no longer change.
+    #[must_use]
+    pub(crate) fn closed_len(&self) -> usize {
+        self.chain.len()
+    }
+
     /// The number of messages the request would send now, the system message included.
     #[must_use]
     pub fn len(&self) -> usize {
