@@ -12,6 +12,87 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## 0.1.2 — 2026-12-13
+
+Binary size cut by nearly a third (10,129,248 to 6,868,304 bytes on x86_64 Linux, −32.2 %), restoring the
+10,000,000-byte release gate (R43); bounded session memory via entry shedding and on-demand byte-range reload (80-byte
+slots, 1.21 MiB accounted heap over 2,000 compacted turns); and 2.2×–5.3× speedups across `grep`, `edit`, `read`,
+journal replay and `Session::prices`. Zero wire or journal format changes: every request matches `tests/golden/` byte
+for byte, and 467 standalone release-binary E2E tests plus live runs on `bloomery-serve` 0.4.7 (`Qwen4-35B-A3B`) pass
+with unchanged KV-cache reuse.
+
+### Binary size (−3.26 MB on x86_64 Linux)
+
+- Release profile: switched `[profile.release]` to `panic = "abort"` (with terminal restoration in `chat::term::hold`
+  and MCP server process-group `SIGKILL` cleanup via weak `GroupHandle` + LIFO `PanicGuard` inside the panic hook
+  before abort; tests keep `panic = "unwind"`), `opt-level = "s"` globally with `memchr` and `serde_json` pinned to
+  `opt-level = 3`, `tongs-cli` at `opt-level = "z"`, and `tongs-tui` inheriting `"s"` (12 µs `view` p50, 17 µs `frame`
+  p50 over 100k streamed tokens).
+- Replaced `pulldown-cmark` in `tongs-tui` with a compact internal CommonMark + GFM parser (removing its 68 KB HTML5
+  entity table and ~102 KB of PIE relocations).
+- Replaced `ignore` (and transitive `globset`, `aho-corasick`, `walkdir`, `crossbeam-*`, `bstr`, `same-file`, `log`) in
+  `tongs-core` with a compact internal `.gitignore` + glob matcher (`tools/glob.rs`), shrinking `THIRD-PARTY-LICENSES`
+  to 121 crates.
+- De-monomorphized tokio task spawns and blocking helpers across `tongs-core` and `tongs-cli`, and replaced production
+  `slice::sort*` instantiations with a safe type-erased `heapsort_steps` helper.
+- Restored `tools/check-size.sh` `LIMIT=10000000` (was provisionally 10,250,000 for 0.1.1).
+
+### Bounded session memory
+
+- Long sessions no longer keep every historical entry body in memory. After a compaction, a head move (`branch` /
+  `switch`), an open or a settle, the in-memory `Tree` sheds entry bodies outside the active path's live projection
+  window (entries before the last compaction's turn opening and `tail_start`, other branches and old side/off-path
+  entries) while keeping an 80-byte zero-padding slot (niche-packed `Body`, id, timestamp, parent link, turn, packed
+  `Tally`, waiting count, kind, flags and 32-byte `EntryLocation` with a 128-bit SHA-256 line hash) and trimming
+  `Projection`'s retained path to the same live window. Session-wide facts (root folder, title, approval mode, `engine`
+  entry, inbox ledger, last request fields, last verdict), todo state, stop-check records and `PolicyEvent::GrantDir`
+  grants stay accurate across shedding.
+- Shed entry bodies reload on demand from the journal file via sought, 4 KiB-coalesced byte-range reads
+  (`Store::read_ranges`) with reused `FieldBuf` parsing for `/tree`, `/inspect` and transcript replay on reopen (`-c` /
+  session switch), `branch`, `switch`, `price`, `prices` and `use_engine` policy grants. A missing, truncated, edited,
+  malformed or mismatched journal line fails by name (`entry_unavailable: …`, `JournalError::EntryUnavailable`) rather
+  than returning an empty body. Detached read-only views (`Journal::view` / `Journal::peek`) skip per-line SHA-256
+  hashing.
+- chat: while `/tree` is closed on a shed session, turn-end refreshes build a bounded live-window snapshot in memory
+  instead of hydrating the full tree every turn; opening `/tree` (`Ctrl-T` or `/tree`) loads the full tree on demand
+  and closes the overlay with the named refusal if reload fails.
+- Measured on x86_64 Linux (2026-12-13), 2,000-turn bench with a compaction every 20 turns (10,101 entries, 12.71 MiB /
+  13,322,790 B journal on disk, byte-identical): 6 entries resident (10,095 shed), 80 B/slot, tree entries heap 0.04
+  MiB, total accounted heap 1.21 MiB (0.62 KiB/turn). Earlier 10-minute soak (`tools/bench/soak.py`, aarch64 Linux):
+  Arm A dropped from 9.1 MiB to 4.4 MiB (slope +34.162 → +3.241 MiB/h, `flat`), Arm D from 9.4 MiB to 4.0 MiB (+41.241
+  → +5.894 MiB/h).
+
+### Performance
+
+- `grep`: parent-dir descriptor opens, `Walker::without_sizes()`, SIMD `memchr(0)` binary check, reusable worker
+  scratch buffers, batched parallel directory scan, and automatic SIMD `memchr::memmem` fast path for literal patterns
+  (plus `regex` `perf-dfa` + `perf-inline` for general regexes). Measured on x86_64 Linux against 0.1.1 over 30k+ cargo
+  registry files (`tools/bench/ab.py`): wall 521.68 to 240.25 ms (2.17× faster), CPU 426.85 to 268.80 ms (1.59× less
+  CPU).
+- `Session::prices`: replaced O(N²) per-node pricing with an O(N) held-chain prefix index (`HeldIndex` + incremental
+  `Track`, backed directly by `Last::chain`). Measured on a 10,031-entry session with 6,011 branch points
+  (`tree_overhead`): 67.53 to 12.81 ms (5.27× faster).
+- `edit` and `read`: trimmed unchanged prefix/suffix lines before unified diffing (`AppliedChange::of`), avoided double
+  file opens and full-line `Vec<&str>` allocation in `read::render`, and used SIMD `memchr`/`memmem` in `edit`.
+  Measured on an 8 MB file (`ab.py`): `edit8` CPU 61.79 to 22.97 ms (2.69× faster), wall 181.46 to 140.20 ms; `read8`
+  CPU 15.74 to 13.89 ms.
+- Journal replay and serialization: borrowed JSON keys, reused `FieldBuf` in `Journal::replay` and reload verification,
+  and replaced `#[serde(flatten)]` with direct `write_entry_json`. Measured on 10k-entry `MemStore` (`tree_overhead`):
+  `view_session` 19.89 to 18.49 ms; live agent peak RSS dropped from 9.0 MB to 7.5 MB on `bloomery-serve`.
+
+### tongs-core & Testing
+
+- Entry shedding and on-demand reload API: `Store::read_ranges`, `ByteRange` and `StoreError::RangeOutOfBounds`;
+  `Journal::shed_inactive`, `Journal::reload_entry`, `Journal::hydrate_tree`, `JournalError::EntryUnavailable` and
+  `ReloadCause`; `Tree::slot`, `Tree::slots`, `Tree::meta`, `Tree::resident_entries`, `Tree::entries_all`,
+  `Tree::resident_len`, `Tree::shed_len`, `Tree::is_hydrated`, `Tree::slot_size`, `Tree::shed_for_active`,
+  `TreeError::EntryShed`, `EntryMeta` and `EntryRef`; `TreeView::new` returns `Result<TreeView, TreeError>`;
+  `Session::tree`, `Session::price`, `Session::prices` and `Snapshot::hydrate`, `Snapshot::tree`, `Snapshot::price`,
+  `Snapshot::prices` are `async` (with `Snapshot::live_tree`, `Snapshot::card`, `Snapshot::is_hydrated` and
+  `HydratedSnapshot`).
+- Added `TONGS_TEST_BIN` support across all CLI integration test suites (467 standalone release-binary E2E tests),
+  `crates/tongs-cli/tests/diet_contracts.rs`, `crates/tongs-core/tests/memory_bound.rs`, and `tools/bench/diet-gate.py`.
+
 ## 0.1.1 — 2026-12-13
 
 Agent Skills (`SKILL.md` folders, the same format other agents read), a todo list the model keeps and you can see,

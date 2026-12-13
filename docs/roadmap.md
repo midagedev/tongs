@@ -46,11 +46,13 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 
 ## 0.1.2
 
-- **Size back under 10 MB.** 0.1.1's x86_64 Linux binary is over the 10,000,000-byte rule (R43) by about 108 KB
-  after skills; the gate's limit is raised to 10,250,000 for 0.1.1 only (`tools/check-size.sh`, dated). Making
-  `tongs-tui` build for size cost +10 % of the TUI's apply+render time, over the +3 % bound, so the cut has to come
-  from elsewhere: what each crate and dependency adds (`cargo bloat`), and the cold paths that can build for size
-  without touching the run loop or the frame. The limit goes back to 10,000,000 with it.
+- **Size back under 10 MB & bounded session memory (landed).** Brought the x86_64 Linux release binary from 10,129,248
+  bytes down to 6,868,304 bytes (−32.2 %, 3.13 MB under the 10 MB gate) via `panic = "abort"` with weak panic-hook MCP
+  cleanup, `opt-level = "s"` with `memchr`/`serde_json` at 3 and `tongs-cli` at `"z"`, internal replacements for
+  `pulldown-cmark` and `ignore`/`globset`, de-monomorphized tokio spawns, and type-erased heapsort; added bounded
+  session memory via entry shedding and on-demand byte-range reload (80-byte slots, 1.21 MiB accounted heap over 2,000
+  compacted turns); and sped up `grep` (2.17×), `edit8` CPU (2.69×), and `Session::prices` (5.27×).
+  `tools/check-size.sh` is back to 10,000,000 bytes.
 
 ## Measurements next
 
