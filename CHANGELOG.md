@@ -239,6 +239,9 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   `--no-project-file` reads neither. A new session in a folder with an `AGENTS.md` sends the bytes it sent before.
   `--system` or the `system` key of the config file (`default`, `none` or the path of a text file) chooses the text;
   `tongs config --system` prints it.
+- `--language NAME` or the `language` key names the language the model answers in (`tongs chat`, `tongs run PROMPT`): one
+  line of 1 to 40 characters, a bad one refused by name. A new session's system text says it in place of `Answer in the
+  user's language.`, once, in the header; with none set no byte of a request moves.
 - The model is told, in notes the journal keeps, where the session works (the folder, the system, the shell when the
   session has a tool, the date in UTC, whether the folder is in a git repository), once, and whether a person is there
   to ask, when that changes. A journal that holds a note is not read by a tongs that does not know the `note` kind: it

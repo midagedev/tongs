@@ -12,7 +12,7 @@ there is.
   The chosen text is the built-in one for a session with tools, a shorter one for a session with none (`--no-tools`, and
   `tongs run -p`), or what `system` says. `tongs config --system` prints exactly the text a new session started in this
   folder would send, and one line a part on stderr with its source and byte length; with `--no-tools` it prints the text
-  of a session with none. The built-in text is 2374 bytes for a session with tools and 727 for one with none, as sent (a
+  of a session with none (with a reply language set, that text holds its sentence, which a `-p` run is never told). The built-in text is 2374 bytes for a session with tools and 727 for one with none, as sent (a
   trailing newline is not sent), in the header once.
 - **Replace it or switch it off.** `--system SETTING` (the config file's `system`; the flag wins) is `default`, `none`
   or the path of a text file. `none` is no text of its own: the project file alone, or no system message at all. A path
@@ -21,6 +21,15 @@ there is.
   is refused by name (exit 78) before any request, never cut and never replaced by the default. Exactly `default` and
   `none` are the words; a file called `none` is written `./none`. A script run (`--script`) refuses the flag and ignores
   the key: a script writes its own `system` line.
+- **The reply language.** The built-in text says `Answer in the user's language.` With `--language NAME` (the config file's
+  `language`; the flag wins; `tongs chat` and `tongs run PROMPT`) a new session's text says instead `Answer the user in
+  NAME, whatever language the files, tool results and notes are in. Keep code, commands, file contents, identifiers and
+  quoted output as they are.` NAME is one line of 1 to 40 characters, and a bad one is refused by name before any request.
+  It is decided once, with the rest of the system text, and kept in the header: a session opened again keeps the language
+  it was made with, a compaction leaves it (the system text is outside the span a summary replaces), and with none set no
+  byte of the text moves. A text file of your own (`system` a path) is not edited: the sentence is added after it as a
+  last line. With `system` `none` there is no text to carry it, so it adds nothing and `tongs config` says so. tongs never
+  guesses a language from the locale.
 - **Notes** tell what is true only now, as a message of their own written before the message of the run that needs it,
   never in the system text, so the prefix a server has cached never moves. The `place` note, once per session when its
   first run starts: the work folder, the platform, commands run with `sh` (a session with no tool has no shell, so the

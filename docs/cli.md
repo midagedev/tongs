@@ -43,6 +43,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--allow-all` | let `/mode all` be chosen in this chat |
 | `--no-project-file` | do not read `AGENTS.md` or `CLAUDE.md` into a new session |
 | `--system SETTING` | the system text of a new session: `default`, `none` or the path of a text file that replaces the default text |
+| `--language NAME` | the language the model answers in, free text such as `Korean` or `Brazilian Portuguese` (one line, at most 40 characters); the system text of a new session says to answer in it, and the first screen shows it; the file's `language` stands behind it, and `--system none` beside it is refused |
 | `--theme NAME` | `dark` or `light` |
 | `--reduced-motion` | nothing moves on screen |
 | `--inbox FILE` | a file whoever started the chat appends messages to, one JSON line each; the chat's model reads them between requests (see "Running tongs from another program" in `docs/guide.md`) |
@@ -76,6 +77,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--events` | also print every event as a JSON line to stderr; not with a PROMPT. A character a terminal acts on that JSON leaves raw (DEL, a C1 control, a bidirectional override) is written as its `\uXXXX` escape on every stream, so the line still parses as the same text |
 | `--no-project-file` | with `-p` or a PROMPT: do not read `AGENTS.md` or `CLAUDE.md` |
 | `--system SETTING` | with `-p` or a PROMPT: `default`, `none` or the path of a text file for the system text; not with `--script` |
+| `--language NAME` | with a PROMPT: the language the model answers in, as `tongs chat --language`; not with `-p` or `--script` |
 | `--mode MODE` | with a PROMPT: `ask` (the default), `edits`, `plan` or `all`; a call that would ask is refused by name |
 | `--max-turns N` | with a PROMPT: the most model turns before it stops (exit 79); default 100 |
 | `--timeout SECONDS` | with a PROMPT: stop the run after this long, counted from the first request (exit 81), and tell the model the limit in the run's first note and once more when a quarter of the time is left (`deadline` notes); a server still loading its model after this many seconds ends the run before it starts (exit 81); default none |

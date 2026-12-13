@@ -2533,6 +2533,66 @@ fn the_first_screen_says_which_project_file_a_new_session_read_when_it_is_the_cl
     Ok(())
 }
 
+#[test]
+fn the_first_screen_shows_the_reply_language_and_a_new_session_in_the_chat_is_told_it_too()
+-> Res<()> {
+    let dir = Tmp::new("language")?;
+    let (_runtime, server) = fake(vec![Reply::text("First."), Reply::text("Second.")])?;
+    let told = Start {
+        more: &["--no-tools", "--language", "Brazilian Portuguese"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &told)?;
+    chat.expect("send")?;
+    chat.until("the language named on the first screen", |text| {
+        flat(text).contains("reply language: Brazilian Portuguese")
+    })?;
+    chat.keys(b"one\r")?;
+    chat.expect("First.")?;
+    chat.turn_over()?;
+    // `/new` makes another session in the same chat: it is told the language the chat started with.
+    chat.command("/new")?;
+    chat.keys(b"two\r")?;
+    chat.expect("Second.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let said = NO_TOOLS.trim_end_matches('\n').replacen(
+        "Answer in the user's language.",
+        "Answer the user in Brazilian Portuguese, whatever language the files, tool results and notes are in. Keep code, commands, file contents, identifiers and quoted output as they are.",
+        1,
+    );
+    let systems: Vec<Option<String>> = chat_requests(&server)
+        .iter()
+        .map(system_of)
+        .collect::<Res<_>>()?;
+    assert_eq!(
+        systems,
+        [Some(said.clone()), Some(said)],
+        "the chat's first session and the one `/new` makes carry the sentence in place of the default one"
+    );
+
+    // With none set the first screen says nothing of a language.
+    let (_runtime, server) = fake(vec![Reply::text("Third.")])?;
+    let plain = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &plain)?;
+    chat.expect("send")?;
+    chat.keys(b"three\r")?;
+    chat.expect("Third.")?;
+    chat.turn_over()?;
+    assert!(
+        !flat(&chat.text()).contains("reply language"),
+        "no language, nothing said: {}",
+        flat(&chat.text())
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
 /// A body of a chat request carries `text` as one message, its line breaks as `\n`.
 fn asked_with(server: &FakeServer, text: &str) -> bool {
     let wanted = text.replace('\n', "\\n");

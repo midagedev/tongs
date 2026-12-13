@@ -303,8 +303,8 @@ Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, skills, hoo
 awareness beyond `.gitignore` and one line saying whether the folder is a repository, web fetch and search, IDE
 integration, and any use of what a server offers beyond the OpenAI API (forked and saved cache states). Tool calls that
 change files are not undone when you switch branches: a branch is of the conversation, not of the folder.
-[`docs/features.md`](docs/features.md) surveys seven terminal agents and lists 84 features a developer expects; its
-count line reads 48 yes, 12 partial, 0 in progress and 24 no. [`docs/ideas.md`](docs/ideas.md) holds what is planned and
+[`docs/features.md`](docs/features.md) surveys seven terminal agents and lists 85 features a developer expects; its
+count line reads 49 yes, 12 partial, 0 in progress and 24 no. [`docs/ideas.md`](docs/ideas.md) holds what is planned and
 not built.
 
 ## Security

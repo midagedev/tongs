@@ -17,6 +17,11 @@
 //! - Nothing here reads the clock, the folder or the environment: no date, path, mode, engine fact or grant is in the
 //!   system text. What is true only now is a note (`crate::situation`).
 //! - A session that is opened again keeps the header it was made with: [`Parts`] is built only where a new session is.
+//! - The reply language (`crate::language`, the flag `--language` and the config file's `language`) is decided here, once,
+//!   with the rest of the text. Unset, no byte moves. Set, it is one sentence ([`Language::sentence`]): in the built-in
+//!   text it takes the place of [`DEFAULT_SENTENCE`]; after a text file of the person's own it is a last line, on a line
+//!   of its own, and the file's words are not touched; with `none`, or a file that is blank, the system text has no text
+//!   of its own to carry it and it adds nothing ([`Carry`]).
 //!
 //! The two built-in texts are the files `system/core.md` and `system/no_tools.md`, embedded with `include_str!`; a test
 //! pins their byte length and digest and a ceiling on the first.
@@ -29,6 +34,11 @@ use std::path::{Path, PathBuf};
 use crate::app::project::{Name, Project};
 use crate::args::ProjectFile;
 use crate::exit::Exit;
+use crate::language::Language;
+
+/// The sentence of both built-in texts that says which language to answer in; with a reply language set, it is the one
+/// that [`Language::sentence`] replaces.
+pub(crate) const DEFAULT_SENTENCE: &str = "Answer in the user's language.";
 
 /// The default text of a session with at least one tool.
 pub(crate) const CORE: &str = include_str!("system/core.md");
@@ -150,13 +160,16 @@ pub(crate) struct Replacement {
     text: String,
 }
 
-/// What a new session's system text is chosen by: whether the project file is read, and the `system` setting.
+/// What a new session's system text is chosen by: whether the project file is read, the `system` setting and the reply
+/// language.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Choice<'a> {
     /// Whether the project file is looked for.
     pub(crate) project: ProjectFile,
     /// The setting, as the flag or the config file gave it (the default when neither did).
     pub(crate) system: &'a Source,
+    /// The reply language, as the flag or the config file gave it; `None` when neither did.
+    pub(crate) language: Option<&'a Language>,
 }
 
 /// What the chosen text is, once the setting is read: the file is read before a session is made, so a bad one stops
@@ -185,8 +198,22 @@ impl Base {
         }
     }
 
-    /// The text of this choice for a session with `tools`, without its trailing newlines; `None` for no text.
-    fn chosen(&self, tools: Listing) -> Option<&str> {
+    /// How a reply language reaches the text this choice makes. It depends on the choice alone: a session with tools and
+    /// one with none have the same sentence in their built-in text.
+    pub(crate) fn carry(&self) -> Carry {
+        match self {
+            Self::Default => Carry::Replaces,
+            Self::Nothing => Carry::Nothing("the system setting is none"),
+            Self::File(file) if file.text.trim().is_empty() => {
+                Carry::Nothing("the system file is blank")
+            }
+            Self::File(_) => Carry::Appends,
+        }
+    }
+
+    /// The text of this choice for a session with `tools` and the reply `language`, without its trailing newlines;
+    /// `None` for no text. With no language, the text as it always was.
+    fn chosen(&self, tools: Listing, language: Option<&Language>) -> Option<String> {
         let text = match self {
             Self::Default => match tools {
                 Listing::Tools => CORE,
@@ -197,8 +224,33 @@ impl Base {
             Self::File(file) => file.text.as_str(),
         };
         let text = text.trim_end_matches(['\n', '\r']);
-        (!text.trim().is_empty()).then_some(text)
+        if text.trim().is_empty() {
+            return None;
+        }
+        let Some(language) = language else {
+            return Some(text.to_owned());
+        };
+        let sentence = language.sentence();
+        Some(match self {
+            // A built-in text that somehow lacked the default sentence would still say the language: a test holds that
+            // both have it, and this arm keeps the setting from being dropped if one ever did not.
+            Self::Default if text.contains(DEFAULT_SENTENCE) => {
+                text.replacen(DEFAULT_SENTENCE, &sentence, 1)
+            }
+            Self::Default | Self::File(_) | Self::Nothing => format!("{text}\n{sentence}"),
+        })
     }
+}
+
+/// How a reply language reaches a session's system text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Carry {
+    /// It takes the place of the built-in text's default sentence.
+    Replaces,
+    /// It is a last line after the person's own text file.
+    Appends,
+    /// The text has none of its own to carry it, and the language adds nothing; the reason is said in a phrase.
+    Nothing(&'static str),
 }
 
 /// One part of a system text, for the line `tongs config --system` writes of it.
@@ -210,17 +262,24 @@ pub(crate) struct Piece {
     pub(crate) bytes: usize,
 }
 
-/// What a new session's system text is made of: the chosen text and the project file, read before the session is made.
+/// What a new session's system text is made of: the chosen text, the reply language and the project file, read before the
+/// session is made.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Parts {
     base: Base,
     project: Project,
+    language: Option<Language>,
 }
 
 impl Parts {
-    /// The parts a new session has.
-    pub(crate) const fn new(base: Base, project: Project) -> Self {
-        Self { base, project }
+    /// The parts a new session has. `language` is the reply language the flag or the config file gave, which a caller
+    /// that has no such setting (a `-p` run, whose text a measurement pins) passes as `None`.
+    pub(crate) const fn new(base: Base, project: Project, language: Option<Language>) -> Self {
+        Self {
+            base,
+            project,
+            language,
+        }
     }
 
     /// What the person is told of which project file the session was made from, where it is not the plain case
@@ -229,15 +288,31 @@ impl Parts {
         self.project.notice()
     }
 
+    /// How the reply language reaches the text, where one is set.
+    pub(crate) fn carry(&self) -> Option<Carry> {
+        self.language.as_ref().map(|_| self.base.carry())
+    }
+
+    /// What the person is told of the reply language, where one is set: that the session was told it, or why it was not.
+    pub(crate) fn language_notice(&self) -> Option<String> {
+        let language = self.language.as_ref()?;
+        Some(match self.base.carry() {
+            Carry::Replaces | Carry::Appends => format!("reply language: {language}"),
+            Carry::Nothing(why) => format!(
+                "reply language: {language} is not sent, because {why} and the language is a sentence of the system text"
+            ),
+        })
+    }
+
     /// The system text of a new session that lists `tools`: the chosen text and the project file joined as the module
     /// says. `None` when there is no text at all, and then the session has no system message.
     pub(crate) fn text(&self, tools: Listing) -> Option<String> {
-        let chosen = self.base.chosen(tools);
+        let chosen = self.base.chosen(tools, self.language.as_ref());
         let project = self.project.system_text();
         let join = self.project.name().map_or(PROJECT_JOIN, project_join);
         match (chosen, project) {
             (Some(chosen), Some(project)) => Some(format!("{chosen}{join}{project}")),
-            (Some(chosen), None) => Some(chosen.to_owned()),
+            (Some(chosen), None) => Some(chosen),
             (None, project) => project,
         }
     }
@@ -246,26 +321,42 @@ impl Parts {
     pub(crate) fn pieces(&self, tools: Listing) -> Vec<Piece> {
         let mut pieces = Vec::new();
         let project = self.project.system_text();
-        if let Some(chosen) = self.base.chosen(tools) {
+        let language = self.language.as_ref();
+        if let Some(chosen) = self.base.chosen(tools, language) {
+            // A language after a file's text is a part of its own: the newline and the sentence.
+            let appended = match (&self.base, language) {
+                (Base::File(_), Some(language)) => Some(1 + language.sentence().len()),
+                _ => None,
+            };
             let from = match &self.base {
-                Base::Default => match tools {
-                    Listing::Tools => {
-                        "default text (built in, for a session with tools)".to_owned()
+                Base::Default => {
+                    let tools = match tools {
+                        Listing::Tools => "default text (built in, for a session with tools)",
+                        Listing::Telling => {
+                            "default text (built in, for a session with tools and an outbox)"
+                        }
+                        Listing::NoTools => "default text (built in, for a session with no tools)",
+                    };
+                    match language {
+                        Some(language) => format!(
+                            "{tools}, with its sentence on the language replaced by the one for the reply language {language}"
+                        ),
+                        None => tools.to_owned(),
                     }
-                    Listing::Telling => {
-                        "default text (built in, for a session with tools and an outbox)".to_owned()
-                    }
-                    Listing::NoTools => {
-                        "default text (built in, for a session with no tools)".to_owned()
-                    }
-                },
+                }
                 Base::File(file) => format!("replacement text (file {})", file.path.display()),
                 Base::Nothing => String::new(),
             };
             pieces.push(Piece {
                 from,
-                bytes: chosen.len(),
+                bytes: chosen.len() - appended.unwrap_or(0),
             });
+            if let (Some(bytes), Some(language)) = (appended, language) {
+                pieces.push(Piece {
+                    from: format!("reply language sentence for {language} (built in, a last line)"),
+                    bytes,
+                });
+            }
             if project.is_some() {
                 pieces.push(Piece {
                     from: "project heading (built in)".to_owned(),

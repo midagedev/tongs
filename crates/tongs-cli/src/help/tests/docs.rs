@@ -489,6 +489,8 @@ const FLAGS: &[(&str, Link)] = &[
     ("--exclusive", Link::Key("engines.NAME.exclusive")),
     ("--key-env", Link::Key("engines.NAME.key_env")),
     ("--system", Link::Key("system")),
+    // 2026-12-13: the reply language is a choice that lasts, so its key is `language`.
+    ("--language", Link::Key("language")),
     ("--theme", Link::Key("theme")),
     ("--reduced-motion", Link::Key("reduced_motion")),
     ("--sandbox", Link::Key("sandbox")),

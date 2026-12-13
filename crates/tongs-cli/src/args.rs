@@ -10,11 +10,11 @@
 //!           [--work DIR]
 //!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--sandbox NAME] [--endpoint URL] [--engine NAME]
 //!           [--config FILE] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
-//!           [--no-project-file] [--system SETTING] [--no-memory] [--no-page-check]
+//!           [--no-project-file] [--system SETTING] [--language NAME] [--no-memory] [--no-page-check]
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME] [--reuse SPEC]
-//!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--system SETTING] [--no-mcp]
-//!            [--allow-all] [--no-memory] [--no-page-check]
+//!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--system SETTING] [--language NAME]
+//!            [--no-mcp] [--allow-all] [--no-memory] [--no-page-check]
 //! tongs memory [--edit [--user]] [--work DIR] [--state-dir DIR]
 //! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
 //! tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME] [--state-dir DIR]
@@ -39,6 +39,7 @@ use crate::adddir::{AddDir, Empty};
 
 use crate::config::{Flags, PageCheck};
 use crate::effort::Effort;
+use crate::language::Language;
 use crate::system;
 
 /// A command that takes flags.
@@ -142,7 +143,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 35] = [
+pub(crate) const RUN_FLAGS: [Flag; 36] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -226,6 +227,12 @@ pub(crate) const RUN_FLAGS: [Flag; 35] = [
         short: None,
         value: Some("SETTING"),
         about: "with -p or a PROMPT, the system text of the new session (rules below): default, none, or the path of a text file that replaces the default text; without it, the config file's `system`, else default; a script writes its own `system` line, so with --script this is refused",
+    },
+    Flag {
+        name: "--language",
+        short: None,
+        value: Some("NAME"),
+        about: "with a PROMPT: the language the model answers in, free text you write (Korean, Spanish, Brazilian Portuguese): one line of 1 to 40 characters with no control character, white space around it cut, a bad one refused by name before any request (exit 64); the new session's system text then says to answer in it, whatever language the files, tool results and notes are in, with code, commands and quoted output left as they are; without it, the config file's `language`, else the built-in text's `Answer in the user's language.`; a session opened again keeps the language it was made with; with a `system` file of yours the sentence is added as its last line, and with `system` none it adds nothing (given with `--system none` here it is refused); no language is taken from the locale",
     },
     Flag {
         name: "--mode",
@@ -356,7 +363,7 @@ pub(crate) const RUN_FLAGS: [Flag; 35] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 28] = [
+pub(crate) const CHAT_FLAGS: [Flag; 29] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -446,6 +453,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 28] = [
         short: None,
         value: Some("SETTING"),
         about: "the system text of a new session (rules below): default, none, or the path of a text file that replaces the default text; without it, the config file's `system`, else default",
+    },
+    Flag {
+        name: "--language",
+        short: None,
+        value: Some("NAME"),
+        about: "the language the model answers in, free text you write (Korean, Spanish, Brazilian Portuguese): one line of 1 to 40 characters with no control character, white space around it cut, a bad one refused by name before the terminal is taken (exit 64); a new session's system text then says to answer in it, whatever language the files, tool results and notes are in, with code, commands and quoted output left as they are, and the first screen shows it; without it, the config file's `language`, else the built-in text's `Answer in the user's language.`; a session opened again keeps the language it was made with; with a `system` file of yours the sentence is added as its last line, and with `system` none it adds nothing (given with `--system none` here it is refused); no language is taken from the locale",
     },
     Flag {
         name: "--theme",
@@ -621,7 +634,7 @@ pub(crate) const CONFIG_FLAGS: [Flag; 5] = [
         name: "--no-tools",
         short: None,
         value: None,
-        about: "with --system: the text of a session with no tools (the one `tongs chat --no-tools` and `tongs run -p` start with)",
+        about: "with --system: the text of a session with no tools (the one `tongs chat --no-tools` and `tongs run -p` start with; with a `language` set it holds the sentence for it, which a `-p` run is never told)",
     },
 ];
 
@@ -967,6 +980,8 @@ pub(crate) struct Agent {
     pub(crate) project: ProjectFile,
     /// `--system`, when given: the config file's `system` and then the default stand behind it.
     pub(crate) system: Option<system::Source>,
+    /// `--language`, when given: the config file's `language` stands behind it.
+    pub(crate) language: Option<Language>,
     /// `--inbox`, as written: the file whose lines the run reads as messages.
     pub(crate) inbox: Option<PathBuf>,
     /// `--outbox`, as written: the file the `tell` tool appends to; with it the tool is listed.
@@ -1021,6 +1036,7 @@ impl Agent {
             sandbox: self.sandbox.as_deref(),
             shell_env: &self.shell_env,
             system: self.system.as_ref(),
+            language: self.language.as_ref(),
             no_memory: self.memory.is_off(),
             page_check: self.page_check.is_off().then_some(PageCheck::Off),
             max_turns: self.max_turns,
@@ -1091,6 +1107,8 @@ pub(crate) struct ChatArgs {
     pub(crate) project: ProjectFile,
     /// `--system`, when given.
     pub(crate) system: Option<system::Source>,
+    /// `--language`, when given: the config file's `language` stands behind it.
+    pub(crate) language: Option<Language>,
     /// `--inbox`, as written: the file whose lines the chat's sessions read as messages.
     pub(crate) inbox: Option<PathBuf>,
     /// `--outbox`, as written: the file the `tell` tool appends to; with it the tool is listed.
@@ -1108,6 +1126,7 @@ impl ChatArgs {
             exclusive: self.exclusive,
             key_env: self.key_env.as_deref(),
             system: self.system.as_ref(),
+            language: self.language.as_ref(),
             theme: self.theme.as_deref(),
             reduced_motion: self.reduced_motion,
             sandbox: self.sandbox.as_deref(),
@@ -1435,6 +1454,9 @@ impl fmt::Display for ArgError {
                 given,
                 expected,
             } => write!(f, "{flag} takes {expected}, not `{}` — write it as `{flag} VALUE`", quoted(given)),
+            Self::NeedsPrompt { flag: "--language" } => f.write_str(
+                "--language only goes with a prompt (`tongs run PROMPT`): a -p run is a measurement whose request is pinned and a script writes its own `system` line, so neither is told a language — add the prompt, or leave --language out",
+            ),
             Self::NeedsPrompt { flag } => write!(
                 f,
                 "{flag} only goes with a prompt (`tongs run PROMPT`), whose tools it is about — a --script or -p run has no tools; add the prompt, or leave {flag} out"
@@ -1609,7 +1631,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 21] = [
+const AGENT_ONLY: [&str; 22] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1628,6 +1650,7 @@ const AGENT_ONLY: [&str; 21] = [
     "--sandbox",
     "--shell-env",
     "--effort",
+    "--language",
     "--add-dir",
     "--inbox",
     "--outbox",
@@ -1794,6 +1817,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         add_dirs: add_dirs_of(given)?,
         project: ProjectFile::of(given),
         system: system_of(given)?,
+        language: language_of(given)?,
         inbox: given.value("--inbox").map(PathBuf::from),
         outbox: given.value("--outbox").map(PathBuf::from),
     })
@@ -1954,6 +1978,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         key_env: given.text("--key-env")?,
         project: ProjectFile::of(&given),
         system: system_of(&given)?,
+        language: language_of(&given)?,
         inbox: given.value("--inbox").map(PathBuf::from),
         outbox: given.value("--outbox").map(PathBuf::from),
     })
@@ -2015,6 +2040,31 @@ fn system_of(given: &Given) -> Result<Option<system::Source>, ArgError> {
             })
         })
         .transpose()
+}
+
+/// The `--language` flag's value, when given.
+///
+/// # Errors
+///
+/// [`ArgError::BadValue`] for a value that is empty, longer than 40 characters or holds a control character, which names
+/// the flag and what was wrong; [`ArgError::ConflictingFlags`] for one given beside `--system none`, because a system
+/// text of no text of its own has nowhere to say it.
+fn language_of(given: &Given) -> Result<Option<Language>, ArgError> {
+    let Some(text) = given.text("--language")? else {
+        return Ok(None);
+    };
+    let language = Language::parse(&text).map_err(|refusal| ArgError::BadValue {
+        flag: "--language",
+        given: text,
+        expected: refusal.expected(),
+    })?;
+    if given.text("--system")?.as_deref() == Some(system::NONE_WORD) {
+        return Err(ArgError::ConflictingFlags {
+            first: "--language",
+            second: "--system none",
+        });
+    }
+    Ok(Some(language))
 }
 
 /// Reads the arguments after `tongs memory`.

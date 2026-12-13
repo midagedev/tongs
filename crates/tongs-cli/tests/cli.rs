@@ -1188,6 +1188,9 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // the unit tests of the report pin the same line.
 // RE-PIN(2026-12-13): and two lines, `idle_timeout` and `idle_timeout_source`, after `timeout_source`: the key is new, none
 // moved. FAIL-first, observed: this test was red with the lines written and this golden not yet edited.
+// RE-PIN(2026-12-13): and two lines, `language -` and `language_source -`, after `system_source`: the reply language's key is
+// new, none moved. FAIL-first, observed: this test was red (`tongs_config_prints_the_resolved_settings_as_key_value_lines`)
+// with the lines written and this golden not yet edited.
 fn example_report(config: &str, project: &str) -> String {
     let turns = tongs_core::run::Limits::default().turns;
     format!(
@@ -1214,6 +1217,8 @@ vision -
 vision_source -
 system default
 system_source -
+language -
+language_source -
 theme dark
 theme_source theme
 reduced_motion false

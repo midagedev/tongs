@@ -82,6 +82,7 @@ use crate::args::{ChatArgs, ProjectFile};
 use crate::config::{History, Listed, Overview, Resolved, listed};
 use crate::effort::Settled;
 use crate::exit::Exit;
+use crate::language::Language;
 use crate::mail::{Mail, ReadFrom};
 use crate::mcp::{InSession, Servers, SessionTools};
 use crate::sessions::Admitted;
@@ -171,6 +172,8 @@ pub(crate) struct Fixed {
     pub(crate) root: String,
     /// Where the date of a new session's place note comes from.
     pub(crate) today: Today,
+    /// The reply language a new session is told, as the start's flag or the file said it.
+    pub(crate) language: Option<Language>,
     /// The names of the tools a new session is granted.
     pub(crate) tools: Vec<String>,
     /// The engines the config file names, for `/model`.
@@ -212,6 +215,7 @@ impl Fixed {
         Self {
             project: args.project,
             system: settings.system_source(),
+            language: settings.language().cloned(),
             root,
             today,
             tools: names,
@@ -370,6 +374,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
     let Fixed {
         project,
         system,
+        language,
         root,
         today: _,
         tools,
@@ -385,9 +390,10 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         also: _,
         mail,
     } = &saved.fixed;
-    let (project, system, root, tools, reasoning, effort) = (
+    let (project, system, language, root, tools, reasoning, effort) = (
         *project,
         system.clone(),
+        language.clone(),
         root.clone(),
         tools.clone(),
         *reasoning,
@@ -413,7 +419,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
     };
     // Which file the new session's text came from is said as the first screen of a chat says it: the file may have
     // changed since the chat began.
-    let parts = Parts::new(base, project);
+    let parts = Parts::new(base, project, language);
     let notice = parts.project_notice();
     let (session, mut replay, _) = Start::New(parts, saved.work.clone())
         .begin(

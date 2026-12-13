@@ -377,6 +377,15 @@ impl Start {
             Self::Reopen(_) => None,
         }
     }
+
+    /// What the person is told of the reply language a new session was made with ([`Parts::language_notice`]); nothing
+    /// for a saved session, whose header keeps the text it was made with whatever the settings say now.
+    pub(crate) fn language_notice(&self) -> Option<String> {
+        match self {
+            Self::New(parts, _) => parts.language_notice(),
+            Self::Reopen(_) => None,
+        }
+    }
 }
 
 /// How the session `opening` asks for begins: the project file read for a new one, the id parsed for a saved one and
@@ -403,7 +412,10 @@ pub(crate) fn start(
         Opening::New => {
             let base = Base::read(choice.system).map_err(Failure::SystemFile)?;
             let project = Project::read(choice.project, root).map_err(Failure::ProjectFile)?;
-            Ok(Start::New(Parts::new(base, project), work.clone()))
+            Ok(Start::New(
+                Parts::new(base, project, choice.language.cloned()),
+                work.clone(),
+            ))
         }
         Opening::Resume { id, placing } => {
             let id = id.parse::<SessionId>().map_err(Failure::SessionId)?;
@@ -617,6 +629,7 @@ impl Prepared {
             Choice {
                 project: args.project,
                 system: &basis.settings.system_source(),
+                language: basis.settings.language(),
             },
             &work,
             Path::new(&root),
@@ -846,6 +859,7 @@ impl Afloat<'_> {
             Sight::decide(self.engaged.basis.settings.vision, engine.declared_vision()),
         );
         info.extend(self.start.project_notice());
+        info.extend(self.start.language_notice());
         info.extend(reach::row(
             self.engaged.basis.config.endpoint(),
             self.engaged.basis.settings.show,

@@ -217,6 +217,7 @@ pub(crate) fn run(
         Choice {
             project: args.project,
             system: &basis.settings.system_source(),
+            language: basis.settings.language(),
         },
         &work,
         Path::new(&root),

@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use super::*;
 use crate::app::project::{Name, Presence, Project};
 use crate::args::ProjectFile;
+use crate::language::{self, Language};
 
 /// The digest a pin below holds: the prefix chain's root over the text's bytes as the header (a SHA-256 with the chain's
 /// domain tag), so a byte moved anywhere in a text moves it.
@@ -52,6 +53,12 @@ fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
     );
 }
 
+/// What a reply language of the longest value adds to a built-in text as sent: its sentence with `language::MAX_CHARS`
+/// one-byte characters, less the default sentence it replaces. The ceilings below count it.
+fn language_adds() -> usize {
+    sentence(&"x".repeat(language::MAX_CHARS)).len() - DEFAULT_SENTENCE.len()
+}
+
 #[test]
 fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
     // PIN(2026-12-12): design value. The text is in the header of every request of every session,
@@ -59,10 +66,42 @@ fn the_default_text_for_sessions_with_tools_stays_under_its_ceiling() {
     // RE-PIN(2026-12-13): 3,000 bytes, about 750 tokens [d: 4 bytes a token], approved by the maintainer for the two
     // measured additions of the same day's re-pin above (2,987 bytes); no older line was cut to make room for them.
     const CORE_CEILING: usize = 3_000;
+    // RE-PIN(2026-12-13): the reply language. With one set, the text as sent holds a longer sentence in place of the
+    // default one, and the ceiling counts the text as sent with a value of the longest length (40 characters, taken as
+    // 40 bytes: the person's own words count for what they are). Derivation: the sentence is 159 bytes with an empty
+    // language, 199 with 40 characters; the default sentence it replaces is 30 bytes; so the language adds 199 - 30 = 169
+    // bytes, and the ceiling rises by that and by nothing else: 3,000 + 169 = 3,169. As sent, core.md is 2,986 bytes (its
+    // trailing newline is cut), and 2,986 + 169 = 3,155 with a 40-character language [d: the equality below holds it].
+    // The check on the text with no language, below, is the same as before. FAIL-first: with the ceiling left at the old
+    // 3,000 the test read `core.md with a 40-character language is 3155 bytes as sent; the ceiling is 3000`.
+    const CORE_WITH_LANGUAGE_CEILING: usize = CORE_CEILING + 169;
     assert!(
         CORE.len() < CORE_CEILING,
         "core.md is {} bytes; the ceiling is {CORE_CEILING}, and every session carries it in its prefix",
         CORE.len()
+    );
+    assert_eq!(
+        language_adds(),
+        169,
+        "the arithmetic above: 199 - 30; a change of the sentence moves it and the ceiling with it"
+    );
+    let sent = parts_in(
+        &Source::Default,
+        Project::Skipped,
+        &"x".repeat(language::MAX_CHARS),
+    )
+    .text(Listing::Tools)
+    .unwrap();
+    assert_eq!(
+        sent.len(),
+        CORE.trim_end_matches('\n').len() + language_adds(),
+        "as sent, the text is core.md less its newline, with the language's bytes added"
+    );
+    assert!(
+        sent.len() < CORE_WITH_LANGUAGE_CEILING,
+        "core.md with a {}-character language is {} bytes as sent; the ceiling is {CORE_WITH_LANGUAGE_CEILING}",
+        language::MAX_CHARS,
+        sent.len()
     );
 }
 
@@ -112,7 +151,21 @@ fn absent() -> Project {
 }
 
 fn parts(source: &Source, project: Project) -> Parts {
-    Parts::new(Base::read(source).unwrap(), project)
+    Parts::new(Base::read(source).unwrap(), project, None)
+}
+
+/// [`parts`] with the reply language `written` set.
+fn parts_in(source: &Source, project: Project, written: &str) -> Parts {
+    Parts::new(
+        Base::read(source).unwrap(),
+        project,
+        Some(Language::parse(written).unwrap()),
+    )
+}
+
+/// The sentence a language of `written` says, as the model reads it.
+fn sentence(written: &str) -> String {
+    Language::parse(written).unwrap().sentence()
 }
 
 #[test]
@@ -159,6 +212,26 @@ fn the_outbox_text_is_the_one_pinned_by_length_and_digest_and_only_a_telling_ses
         CORE_TELLING.len() < TELLING_CEILING,
         "core.md and outbox.md are {} bytes; the ceiling is {TELLING_CEILING}",
         CORE_TELLING.len()
+    );
+    // RE-PIN(2026-12-13): the reply language, as for core.md above: the text of a session with an outbox as sent with a
+    // 40-character language is under 3,400 + 169 = 3,569 bytes (3,311 as sent without one, 3,480 with it).
+    let with_language = parts_in(
+        &Source::Default,
+        Project::Skipped,
+        &"x".repeat(language::MAX_CHARS),
+    )
+    .text(Listing::Telling)
+    .unwrap();
+    assert_eq!(
+        with_language.len(),
+        CORE_TELLING.trim_end_matches('\n').len() + language_adds()
+    );
+    assert!(
+        with_language.len() < TELLING_CEILING + language_adds(),
+        "core.md and outbox.md with a {}-character language are {} bytes as sent; the ceiling is {}",
+        language::MAX_CHARS,
+        with_language.len(),
+        TELLING_CEILING + language_adds()
     );
     let parts = parts(&Source::Default, Project::Skipped);
     assert_eq!(
@@ -253,7 +326,7 @@ fn a_claude_md_follows_the_chosen_text_under_a_heading_that_names_it() {
     );
     // With `system` set to none the file alone is the text, under no heading: the same for either name.
     assert_eq!(
-        Parts::new(Base::Nothing, found_claude("Use spaces.\n")).text(Listing::Tools),
+        Parts::new(Base::Nothing, found_claude("Use spaces.\n"), None).text(Listing::Tools),
         Some("Use spaces.\n".to_owned())
     );
 }
@@ -353,7 +426,7 @@ fn the_pieces_add_up_to_the_text_and_name_where_each_comes_from() {
         "the default text's length without its newline, the heading's, the file's"
     );
     assert!(
-        Parts::new(Base::Nothing, Project::Skipped)
+        Parts::new(Base::Nothing, Project::Skipped, None)
             .pieces(Listing::Tools)
             .is_empty()
     );
@@ -445,4 +518,199 @@ fn the_word_settings_read_no_file() {
         Project::read(skipped, Path::new("/nowhere")).unwrap(),
         Project::Skipped
     );
+}
+
+// ---- the reply language -----------------------------------------------------------------------------------------------
+
+#[test]
+fn both_built_in_texts_say_the_default_sentence_once_and_the_outbox_paragraph_none() {
+    for (name, text) in [
+        ("core.md", CORE),
+        ("no_tools.md", NO_TOOLS),
+        ("core.md and outbox.md", CORE_TELLING),
+    ] {
+        assert_eq!(
+            text.matches(DEFAULT_SENTENCE).count(),
+            1,
+            "{name}: the sentence the reply language replaces is there exactly once"
+        );
+    }
+    assert!(
+        !OUTBOX.contains(DEFAULT_SENTENCE),
+        "the outbox paragraph is not where the language is said"
+    );
+}
+
+#[test]
+fn with_no_language_every_built_in_text_is_the_bytes_it_always_was() {
+    for (listing, text) in [
+        (Listing::Tools, CORE.to_owned()),
+        (Listing::NoTools, NO_TOOLS.to_owned()),
+        (Listing::Telling, CORE_TELLING.to_owned()),
+    ] {
+        assert_eq!(
+            parts(&Source::Default, Project::Skipped)
+                .text(listing)
+                .as_deref(),
+            Some(text.trim_end_matches('\n')),
+            "{listing:?}: no language, no byte moved"
+        );
+    }
+}
+
+#[test]
+fn a_language_takes_the_place_of_the_default_sentence_and_no_other_byte_moves() {
+    for (listing, text) in [
+        (Listing::Tools, CORE.to_owned()),
+        (Listing::NoTools, NO_TOOLS.to_owned()),
+        (Listing::Telling, CORE_TELLING.to_owned()),
+    ] {
+        for written in ["Korean", "한국어", "Brazilian Portuguese"] {
+            let sent = parts_in(&Source::Default, Project::Skipped, written)
+                .text(listing)
+                .unwrap();
+            assert!(
+                sent.contains(&sentence(written)),
+                "{listing:?} {written}: the sentence for the language is in the text"
+            );
+            assert!(
+                !sent.contains(DEFAULT_SENTENCE),
+                "{listing:?} {written}: and the default sentence is not"
+            );
+            assert_eq!(
+                sent.replacen(&sentence(written), DEFAULT_SENTENCE, 1),
+                text.trim_end_matches('\n'),
+                "{listing:?} {written}: the text is the built-in one with that one sentence changed"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_sentence_is_the_one_the_maintainer_asked_for_word_for_word() {
+    assert_eq!(
+        sentence("Korean"),
+        "Answer the user in Korean, whatever language the files, tool results and notes are in. Keep code, commands, file contents, identifiers and quoted output as they are."
+    );
+}
+
+#[test]
+fn a_language_leaves_the_project_file_and_its_heading_where_they_were() {
+    let sent = parts_in(&Source::Default, found("Use tabs.\n"), "Korean")
+        .text(Listing::Tools)
+        .unwrap();
+    assert!(
+        sent.ends_with(&format!("{PROJECT_JOIN}Use tabs.\n")),
+        "{sent}"
+    );
+    assert!(sent.contains(&sentence("Korean")));
+}
+
+#[test]
+fn a_file_of_the_persons_own_is_not_edited_and_gets_the_sentence_as_its_last_line() {
+    let dir = folder("language-file");
+    let path = dir.join("mine.md");
+    // The file even says the default sentence: it is the person's words, and stays.
+    let own = format!("Be a pirate. {DEFAULT_SENTENCE}\n\n");
+    std::fs::write(&path, &own).unwrap();
+    let source = Source::File(path);
+    let sent = parts_in(&source, Project::Skipped, "Korean")
+        .text(Listing::Tools)
+        .unwrap();
+    assert_eq!(
+        sent,
+        format!("Be a pirate. {DEFAULT_SENTENCE}\n{}", sentence("Korean")),
+        "the file's text with its trailing newlines cut, then the sentence on a line of its own"
+    );
+    let with_project = parts_in(&source, found("Use tabs."), "Korean")
+        .text(Listing::NoTools)
+        .unwrap();
+    assert_eq!(
+        with_project,
+        format!(
+            "Be a pirate. {DEFAULT_SENTENCE}\n{}{PROJECT_JOIN}Use tabs.",
+            sentence("Korean")
+        ),
+        "the project file follows the sentence, as it follows the text"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn with_none_or_a_blank_file_the_language_adds_nothing_and_says_so() {
+    let dir = folder("language-blank");
+    let blank = dir.join("blank.md");
+    std::fs::write(&blank, " \n\n").unwrap();
+    for source in [Source::None, Source::File(blank)] {
+        assert_eq!(
+            parts_in(&source, Project::Skipped, "Korean").text(Listing::Tools),
+            None,
+            "{source}: no text of its own, so there is no system message at all"
+        );
+        assert_eq!(
+            parts_in(&source, found("Use tabs."), "Korean")
+                .text(Listing::Tools)
+                .as_deref(),
+            Some("Use tabs."),
+            "{source}: the project file alone, as with no language"
+        );
+        assert!(
+            matches!(
+                parts_in(&source, Project::Skipped, "Korean").carry(),
+                Some(Carry::Nothing(_))
+            ),
+            "{source}"
+        );
+        let notice = parts_in(&source, Project::Skipped, "Korean")
+            .language_notice()
+            .unwrap();
+        assert!(
+            notice.starts_with("reply language: Korean is not sent, because "),
+            "{notice}"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn the_notice_names_the_language_when_it_is_sent_and_is_none_without_one() {
+    assert_eq!(
+        parts_in(&Source::Default, Project::Skipped, "한국어")
+            .language_notice()
+            .as_deref(),
+        Some("reply language: 한국어")
+    );
+    assert_eq!(
+        parts_in(&Source::Default, Project::Skipped, "Korean").carry(),
+        Some(Carry::Replaces)
+    );
+    assert_eq!(
+        parts(&Source::Default, Project::Skipped).language_notice(),
+        None
+    );
+    assert_eq!(parts(&Source::Default, Project::Skipped).carry(), None);
+}
+
+#[test]
+fn the_pieces_still_add_up_to_the_text_with_a_language() {
+    let dir = folder("language-pieces");
+    let path = dir.join("mine.md");
+    std::fs::write(&path, "Be a pirate.\n").unwrap();
+    for source in [Source::Default, Source::File(path)] {
+        let parts = parts_in(&source, found("Use tabs.\n"), "Korean");
+        for listing in [Listing::Tools, Listing::NoTools, Listing::Telling] {
+            let pieces = parts.pieces(listing);
+            let total: usize = pieces.iter().map(|piece| piece.bytes).sum();
+            assert_eq!(
+                Some(total),
+                parts.text(listing).map(|text| text.len()),
+                "{source} {listing:?}: {pieces:?}"
+            );
+            assert!(
+                pieces.iter().any(|piece| piece.from.contains("Korean")),
+                "{source} {listing:?}: a part names the language: {pieces:?}"
+            );
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }

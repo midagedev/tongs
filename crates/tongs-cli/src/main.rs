@@ -24,6 +24,7 @@ mod exit;
 mod failure;
 mod headless;
 mod help;
+mod language;
 mod launch;
 mod lines;
 mod loading;

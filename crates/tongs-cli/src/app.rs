@@ -310,7 +310,9 @@ fn load_source(
             let prompt = Prompt::compose(text, input).map_err(Failure::Prompt)?;
             let base = Base::read(system).map_err(Failure::SystemFile)?;
             let file = read_project(*policy, cwd)?;
-            let parts = Parts::new(base, file);
+            // A `-p` run is a measurement: its system text is what `system` chooses and the project file, and no reply
+            // language is told it (the flag is of `tongs run PROMPT`, and a `-p` run refuses it).
+            let parts = Parts::new(base, file, None);
             Ok((
                 Script::prompt(prompt.into_text(), parts.text(Listing::NoTools)),
                 parts.project_notice(),

@@ -37,7 +37,7 @@ use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::inert;
 use crate::state_dir::{self, Os};
-use crate::system::{self, Base, Listing, Parts};
+use crate::system::{self, Base, Carry, Listing, Parts};
 use tongs_core::wire::ReasoningEffort;
 
 /// The lines of `tongs config` before those of `show`, in order, with what each says; `mcp.NAME.…` repeats for each
@@ -116,6 +116,18 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
     (
         "system_source",
         "the key of the file the setting came from; - when nothing set it and the built-in default text is in force",
+    ),
+    (
+        "language",
+        "the language a new session of chat or run PROMPT is told to answer in (--language, or the file's `language`); - when nothing sets it, and the built-in text then says only `Answer in the user's language.`; a -p run and a script are never told one",
+    ),
+    (
+        "language_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
+        "language_ignored",
+        "only when `language` is set and `system` is none: `the system setting is none`; the language is a sentence of the system text, and none has no text of its own to carry it (a file of your own gets the sentence as its last line, unless the file is blank)",
     ),
     ("theme", "dark or light, for tongs chat"),
     (
@@ -488,7 +500,7 @@ fn show_system(
         .map_or(system::Source::Default, |setting| setting.value.clone());
     let base = Base::read(&source).map_err(Failure::SystemFile)?;
     let project = Project::read(ProjectFile::Read, &folder).map_err(Failure::ProjectFile)?;
-    let parts = Parts::new(base, project);
+    let parts = Parts::new(base, project, resolved.language().cloned());
     let tools = if args.no_tools {
         Listing::NoTools
     } else {
@@ -502,6 +514,9 @@ fn show_system(
     }
     if pieces.is_empty() {
         lines.push_str("no system text: the setting is none and there is no project file\n");
+    }
+    if matches!(parts.carry(), Some(Carry::Nothing(_))) {
+        lines.extend(parts.language_notice().map(|note| format!("{note}\n")));
     }
     err.write_all(lines.as_bytes()).map_err(Failure::Output)?;
     if let Some(text) = parts.text(tools) {
@@ -593,6 +608,15 @@ fn system_lines(out: &mut String, resolved: &Resolved) {
             .map(|setting| source(&setting.origin))
             .as_deref(),
     );
+}
+
+/// The `language` setting as the lines the report prints for it: what it is (`-` for nothing) and what set it, and, when
+/// the system text has none of its own to carry it (`system` is none), the line that says so.
+fn language_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
+    pair_lines(out, rows, "language");
+    if resolved.language.is_some() && resolved.system_source() == system::Source::None {
+        line(out, "language_ignored", "the system setting is none");
+    }
 }
 
 /// The chosen engine's context window and the share of it at which `tongs chat` compacts, as the two lines the report
@@ -810,6 +834,7 @@ fn report(
     key_lines(&mut out, resolved, env);
     window_lines(&mut out, resolved, &rows);
     system_lines(&mut out, resolved);
+    language_lines(&mut out, resolved, &rows);
     look_lines(&mut out, resolved, &rows);
     line(&mut out, "notify", resolved.notify.name());
     source_line(&mut out, &rows, "notify");

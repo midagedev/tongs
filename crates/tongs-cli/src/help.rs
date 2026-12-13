@@ -201,6 +201,20 @@ fn system_text(out: &mut String, command: Commands) {
             "system text: a new session of {who} starts with a system text that never changes in the session and is kept in its header: the chosen text, and the project file after it. --system SETTING (the config file's key `system`; the flag wins) chooses the chosen text: `default` is the built-in text (one for a session with tools, a shorter one for a session with none: --no-tools, and `tongs run -p`); `none` is no text of its own, so the project file alone, or nothing; anything else is the path of a text file (at most {limit} bytes, UTF-8, read once when the session starts, from the folder tongs was started in) that replaces the default text. Exactly `default` and `none` are the words, so a file called none is written ./none. A file that is not there, is not a file, cannot be read, is longer than {limit} bytes or is not UTF-8 is refused by name (exit 78) before any request, and never cut or replaced by the default.{script} `tongs config --system` prints to stdout exactly what a new session started in this folder would send (`--no-tools` for a session with no tools), and one line a part on stderr with its source and byte length; `tongs config` prints the `system` and `system_source` lines. A session that is opened again keeps the header it was made with. What is true only now (the work folder, the platform, the date in UTC, whether the folder is in a git repository; that nobody is at the terminal, or that a person is back; that the run has used its turns) is never in the system text: tongs writes it as a note, a message of its own, to the journal before the message of the run that needs it, once and never again: the place note once per session, the date being that of the session's first run and never refreshed; the unattended note at the start of a `tongs run` whose session's last such note is not `unattended`; the attended note at the start of a chat run whose session's last such note is `unattended`; the limit note at the last turn. The chat shows each as one dim row; --json and --events name its kind and entry. A tongs older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name, asking for an upgrade."
         ),
     );
+    let (who, scope) = match command {
+        Commands::Run => (
+            "tongs run PROMPT",
+            " A -p run and a script are never told one: --language is refused there and the config file's `language` is not read.",
+        ),
+        Commands::Chat => ("tongs chat", ""),
+    };
+    paragraph(
+        out,
+        &format!(
+            "reply language: --language NAME (the config file's key `language`; the flag wins) says which language the model answers in, whatever language the files, tool results and notes are in. NAME is free text you write (Korean, Spanish, Brazilian Portuguese): one line of 1 to {max} characters with no control character, white space around it cut; a bad one is refused by name before any request (exit 64 from the flag, 78 from the file), never cut or replaced. A new session of {who} then has the sentence `Answer the user in NAME, whatever language the files, tool results and notes are in. Keep code, commands, file contents, identifiers and quoted output as they are.` in its system text in place of the built-in text's `Answer in the user's language.`; after a text file of your own (--system PATH) it is a last line and the file is not edited, and with --system none it adds nothing (`tongs config` says so; --language with --system none on one command line is refused). It is decided once, when the session starts, and kept in the header: a session that is opened again keeps the language it was made with, and the prompt cache's prefix does not move. Without it no byte of any request changes. No language is taken from the locale: a wrong guess is worse than none.{scope}",
+            max = crate::language::MAX_CHARS
+        ),
+    );
 }
 
 /// The rules of `--inbox` and `--outbox`, from the constants the code runs on.
@@ -321,7 +335,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
     out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--idle-timeout SECONDS] [--json [--json-deltas WORD] | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
     out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--no-page-check] [--sandbox NAME]\n");
-    out.push_str("                 [--shell-env NAME]... [--effort WORD] [--add-dir PATH]...\n");
+    out.push_str("                 [--shell-env NAME]... [--effort WORD] [--language NAME] [--add-dir PATH]...\n");
     out.push_str("                 [--inbox FILE] [--outbox FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &RUN_FLAGS);
@@ -445,7 +459,7 @@ pub(crate) fn chat(version: &str) -> String {
         "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n",
     );
     out.push_str("                  [--system SETTING] [--no-memory] [--no-page-check] [--shell-env NAME]...\n");
-    out.push_str("                  [--effort WORD] [--add-dir PATH]...\n");
+    out.push_str("                  [--effort WORD] [--language NAME] [--add-dir PATH]...\n");
     out.push_str("                  [--inbox FILE] [--outbox FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &CHAT_FLAGS);

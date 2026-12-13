@@ -12,6 +12,7 @@
 //!   "mcpServers": { "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN": "x" } } },
 //!   "permissions": { "allow": ["read", "shell(git status)", "shell(cargo test *)"], "deny": ["shell(rm *)", "mcp__files__*"] },
 //!   "system": "default",
+//!   "language": "Korean",
 //!   "theme": "dark",
 //!   "reduced_motion": false,
 //!   "notify": "bell",
@@ -56,6 +57,7 @@ use super::overview::Overview;
 use super::page_check::PageCheck;
 use super::percent::Percent;
 use super::resolve::Pick;
+use crate::language::Language;
 use crate::system;
 
 /// The keys a place in the file may hold with what each is, and what the place is called in a refusal. The table also
@@ -103,6 +105,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "system",
             "the system text of a new session, for tongs chat and tongs run (not --script): default (the built-in text, printed by `tongs config --system`), none (no text of its own: the project file alone, if there is one) or the path of a text file that replaces the default text; --system wins; exactly `default` and `none` are the words, any other value is a path, read from the folder tongs is started in, so a file named none is `./none`",
+        ),
+        (
+            "language",
+            "the language the model answers in, for tongs chat and tongs run PROMPT (not -p, not --script): free text you write, such as Korean, Spanish or Brazilian Portuguese, one line of 1 to 40 characters with no control character (white space around it is cut); --language wins; a new session's system text then says to answer in it, whatever language the files, tool results and notes are in, with code, commands and quoted output left as they are, and a session opened again keeps the language it was made with; with a `system` file of yours the sentence is added as its last line, and with `system` none it adds nothing; no language is ever taken from the locale",
         ),
         ("theme", "dark or light, for tongs chat"),
         (
@@ -477,6 +483,8 @@ pub(crate) struct File {
     pub(crate) rules: Rules,
     /// The `system` setting; `None` when the file says nothing, which is the default text.
     pub(crate) system: Option<system::Source>,
+    /// The `language` setting; `None` when the file says nothing, which adds no sentence to the system text.
+    pub(crate) language: Option<Language>,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
     /// How the chat calls the person back; `None` when the file says nothing, which is the bell.
@@ -523,7 +531,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `overview`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `overview`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -712,13 +720,7 @@ impl Reader<'_> {
             Some(value) => self.permissions(value, &root_key.child("permissions"))?,
             None => Rules::none(),
         };
-        let system = self
-            .optional_text(map, "system", &root_key)?
-            .map(|text| {
-                system::Source::parse(&text)
-                    .map_err(|system::EmptySource| self.bad(&root_key.child("system"), "is empty"))
-            })
-            .transpose()?;
+        let (system, language) = self.system_text(map, &root_key)?;
         let theme = self.optional_text(map, "theme", &root_key)?;
         let reduced_motion = map
             .get("reduced_motion")
@@ -792,6 +794,7 @@ impl Reader<'_> {
             mcp_servers,
             rules,
             system,
+            language,
             theme,
             reduced_motion,
             notify,
@@ -814,6 +817,30 @@ impl Reader<'_> {
                 None => StopChecks::default(),
             },
         })
+    }
+
+    /// The two keys that decide the system text: `system` (a choice of text, not empty) and `language` (the reply language:
+    /// one line of 1 to 40 characters, no control character).
+    fn system_text(
+        &self,
+        map: &Map<String, Value>,
+        root_key: &Key,
+    ) -> Result<(Option<system::Source>, Option<Language>), Error> {
+        let system = self
+            .optional_text(map, "system", root_key)?
+            .map(|text| {
+                system::Source::parse(&text)
+                    .map_err(|system::EmptySource| self.bad(&root_key.child("system"), "is empty"))
+            })
+            .transpose()?;
+        let language = self
+            .optional_text(map, "language", root_key)?
+            .map(|text| {
+                Language::parse(&text)
+                    .map_err(|refusal| self.bad(&root_key.child("language"), refusal.why()))
+            })
+            .transpose()?;
+        Ok((system, language))
     }
 
     /// The keys of the page tool and the page check: `page_check` (on or off) and `browser` (a path, not empty).

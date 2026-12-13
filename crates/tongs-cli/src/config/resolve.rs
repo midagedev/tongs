@@ -33,6 +33,7 @@ use crate::adddir::{self, AddDir};
 use crate::app::Env;
 use crate::effort::{Budgets, Effort, EffortField};
 use crate::failure::Failure;
+use crate::language::Language;
 use crate::system;
 
 /// The variable that names the server's address when `--endpoint` is not given.
@@ -125,6 +126,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) key_env: Option<&'a str>,
     /// `--system`, parsed where the command line is.
     pub(crate) system: Option<&'a system::Source>,
+    /// `--language`, parsed where the command line is.
+    pub(crate) language: Option<&'a Language>,
     /// `--theme`.
     pub(crate) theme: Option<&'a str>,
     /// `--reduced-motion`; a switch can only turn the setting on.
@@ -297,6 +300,13 @@ pub(crate) struct SystemSetting {
     pub(crate) origin: Origin,
 }
 
+/// The `language` setting and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LanguageSetting {
+    pub(crate) value: Language,
+    pub(crate) origin: Origin,
+}
+
 /// A switch some source set, on or off, and where it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Switch {
@@ -384,6 +394,9 @@ pub(crate) struct Resolved {
     pub(crate) key_env: Option<Setting>,
     /// The system text's setting: the flag, else the file's `system`; `None` when neither says, which is the default text.
     pub(crate) system: Option<SystemSetting>,
+    /// The reply language: the flag, else the file's `language`; `None` when neither says, and then the system text says
+    /// only what the built-in text always did.
+    pub(crate) language: Option<LanguageSetting>,
     pub(crate) theme: Option<Setting>,
     /// How far the model's shell commands are confined, as `--sandbox` or the file's `sandbox` wrote it: `None` when
     /// neither did, which is on where the machine can enforce it. The flag's word is checked where it is used.
@@ -514,6 +527,11 @@ impl Resolved {
             .as_ref()
             .map_or(system::Source::Default, |setting| setting.value.clone())
     }
+
+    /// The reply language a new session is told: what the flag or the file's `language` says, else none.
+    pub(crate) fn language(&self) -> Option<&Language> {
+        self.language.as_ref().map(|setting| &setting.value)
+    }
 }
 
 /// What one source sets; [`Layer::over`] puts them in the order of the rule.
@@ -525,6 +543,7 @@ struct Layer {
     exclusive: bool,
     key_env: Option<Setting>,
     system: Option<SystemSetting>,
+    language: Option<LanguageSetting>,
     theme: Option<Setting>,
     sandbox: Option<Setting>,
     reduced_motion: Option<Switch>,
@@ -540,6 +559,7 @@ impl Layer {
             exclusive: self.exclusive || lower.exclusive,
             key_env: self.key_env.or(lower.key_env),
             system: self.system.or(lower.system),
+            language: self.language.or(lower.language),
             theme: self.theme.or(lower.theme),
             sandbox: self.sandbox.or(lower.sandbox),
             reduced_motion: self.reduced_motion.or(lower.reduced_motion),
@@ -561,6 +581,10 @@ impl Layer {
             exclusive: flags.exclusive,
             key_env: given(flags.key_env),
             system: flags.system.map(|value| SystemSetting {
+                value: value.clone(),
+                origin: Origin::Flag,
+            }),
+            language: flags.language.map(|value| LanguageSetting {
                 value: value.clone(),
                 origin: Origin::Flag,
             }),
@@ -609,6 +633,7 @@ impl Layer {
     /// What the file's top level sets, apart from its engines.
     fn of_top(
         system: Option<&system::Source>,
+        language: Option<&Language>,
         theme: Option<&String>,
         sandbox: Option<Sandbox>,
         reduced_motion: bool,
@@ -618,6 +643,10 @@ impl Layer {
             system: system.map(|value| SystemSetting {
                 value: value.clone(),
                 origin: Origin::file(path, "system".to_owned()),
+            }),
+            language: language.map(|value| LanguageSetting {
+                value: value.clone(),
+                origin: Origin::file(path, "language".to_owned()),
             }),
             theme: theme.map(|theme| Setting {
                 value: theme.clone(),
@@ -850,6 +879,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         }
         layer = layer.over(Layer::of_top(
             file.system.as_ref(),
+            file.language.as_ref(),
             file.theme.as_ref(),
             file.sandbox,
             file.reduced_motion,
@@ -875,6 +905,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         exclusive: layer.exclusive,
         key_env: layer.key_env,
         system: layer.system,
+        language: layer.language,
         theme: layer.theme,
         sandbox: layer.sandbox,
         shell_env,

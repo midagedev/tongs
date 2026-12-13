@@ -17,6 +17,7 @@ use crate::config::path::{Named, Place};
 use crate::config::resolve::{Flags, Resolved, resolve};
 use crate::exit::Exit;
 use crate::failure::Failure;
+use crate::language::Language;
 use crate::state_dir::Os;
 use crate::system;
 
@@ -138,6 +139,8 @@ vision -
 vision_source -
 system default
 system_source -
+language -
+language_source -
 theme dark
 theme_source theme
 reduced_motion false
@@ -394,6 +397,8 @@ vision -
 vision_source -
 system default
 system_source -
+language -
+language_source -
 theme -
 theme_source -
 reduced_motion false
@@ -733,6 +738,13 @@ fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
         &ignored,
         &[("TONGS_ENDPOINT", "http://env:1")],
     ));
+    // 2026-12-13: a language beside `system` none adds `language_ignored`, as the engine named with the variable exported
+    // adds `tongs_endpoint`: a third report, so the table's row for it is held to a line that is written.
+    text.push_str(&shown(
+        r#"{"system": "none", "language": "Korean"}"#,
+        &Flags::default(),
+        &[],
+    ));
     // The last line of `tongs config` is not the report's: the work folder's.
     project_line(&mut text, &PathBuf::from("w"));
     let written: BTreeSet<String> = text
@@ -1005,20 +1017,23 @@ fn the_vision_of_the_chosen_engine_is_shown_as_true_false_or_the_dash() {
     // 2026-12-12 (rebase of the system text): the `system` and `system_source` lines follow `vision` and
     // precede `theme` (`report` writes the window lines, then the system lines, then the theme), so each expected line
     // gains those two, same values; red first: the merged tree failed this test on `vision true\ntheme` alone.
+    // 2026-12-13 (reply language): the `language` and `language_source` lines follow `system_source` and precede `theme`;
+    // each expected line gains those two, unset (`-`), same values otherwise; the old expectation (`system_source -\ntheme`)
+    // is the report without the two lines, which no report has now.
     for (engine, line) in [
         // RE-PIN(2026-12-12): each fragment gains the `reasoning_source` and `vision_source` lines (the engine key's file
         // path, or `-`); the values are the same.
         (
             None,
-            "reasoning send\nreasoning_source -\nvision true\nvision_source engines.sees.vision\nsystem default\nsystem_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision true\nvision_source engines.sees.vision\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
         ),
         (
             Some("blind"),
-            "reasoning send\nreasoning_source -\nvision false\nvision_source engines.blind.vision\nsystem default\nsystem_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision false\nvision_source engines.blind.vision\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
         ),
         (
             Some("silent"),
-            "reasoning send\nreasoning_source -\nvision -\nvision_source -\nsystem default\nsystem_source -\ntheme",
+            "reasoning send\nreasoning_source -\nvision -\nvision_source -\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
         ),
     ] {
         let report = shown(
@@ -1048,7 +1063,7 @@ fn the_window_and_the_share_are_shown_as_the_chosen_engine_gives_them() {
     let big = shown(text, &Flags::default(), &[]);
     assert!(
         big.contains(
-            "key_env_status -\ncontext 131072\ncontext_source engines.big.context\ncompact_at 60\ncompact_at_source engines.big.compact_at\nreasoning send\nreasoning_source -\nvision -\nvision_source -\nsystem default\nsystem_source -\ntheme",
+            "key_env_status -\ncontext 131072\ncontext_source engines.big.context\ncompact_at 60\ncompact_at_source engines.big.compact_at\nreasoning send\nreasoning_source -\nvision -\nvision_source -\nsystem default\nsystem_source -\nlanguage -\nlanguage_source -\ntheme",
         ),
         "the window in tokens and the share in percent, after the key: {big}"
     );
@@ -1091,6 +1106,59 @@ fn the_system_setting_is_shown_with_where_it_came_from_and_the_flag_wins_over_th
         flag.contains("system none\nsystem_source flag\n"),
         "the flag, and what it chose: {flag}"
     );
+}
+
+#[test]
+fn the_language_setting_is_a_dash_when_unset_and_is_shown_with_its_source_and_the_flag_wins() {
+    let unset = shown("{}", &Flags::default(), &[]);
+    assert!(
+        unset.contains("language -\nlanguage_source -\n") && !unset.contains("language_ignored"),
+        "nothing sets it: {unset}"
+    );
+    let file = shown(r#"{"language": "한국어"}"#, &Flags::default(), &[]);
+    assert!(
+        file.contains("language 한국어\nlanguage_source language\n"),
+        "the file's value, and the key as its source: {file}"
+    );
+    let given = Language::parse("Brazilian Portuguese").unwrap();
+    let flag = shown(
+        r#"{"language": "한국어"}"#,
+        &Flags {
+            language: Some(&given),
+            ..Flags::default()
+        },
+        &[],
+    );
+    assert!(
+        flag.contains("language Brazilian Portuguese\nlanguage_source flag\n"),
+        "the flag wins, and says it did: {flag}"
+    );
+}
+
+#[test]
+fn with_system_none_the_report_says_the_language_adds_nothing_and_with_any_other_it_does_not() {
+    let none = shown(
+        r#"{"system": "none", "language": "Korean"}"#,
+        &Flags::default(),
+        &[],
+    );
+    assert!(
+        none.contains("language Korean\nlanguage_source language\nlanguage_ignored the system setting is none\n"),
+        "{none}"
+    );
+    for text in [
+        r#"{"system": "default", "language": "Korean"}"#,
+        r#"{"system": "notes/mine.md", "language": "Korean"}"#,
+        r#"{"language": "Korean"}"#,
+    ] {
+        let said = shown(text, &Flags::default(), &[]);
+        assert!(!said.contains("language_ignored"), "{text}: {said}");
+    }
+    let (_, what) = super::lines()
+        .into_iter()
+        .find(|(key, _)| key == "language_ignored")
+        .unwrap_or_else(|| panic!("`language_ignored` has no row of `--help`"));
+    assert!(what.contains("`system` is none"), "{what}");
 }
 
 #[test]
@@ -1270,6 +1338,73 @@ fn edit_run(
         String::from_utf8_lossy(&out).into_owned(),
         String::from_utf8_lossy(&err).into_owned(),
     )
+}
+
+// 2026-12-13: `language` is a key of the file like the others: `set` writes it as text, `get` names the file's key as its
+// source, `unset` removes it, and a value the file cannot use is refused by the key and writes nothing.
+#[test]
+fn language_is_set_read_unset_and_a_bad_value_is_refused_by_its_key_and_writes_nothing() {
+    use crate::args::ConfigEdit::{Get, Set, Unset};
+    let dir = Dir::new("edit-language");
+    let path = dir.0.join("c.json");
+    let original = "{\n  \"theme\": \"dark\"\n}\n";
+    fs::write(&path, original).unwrap_or_else(|error| panic!("{error}"));
+    let key = || "language".to_owned();
+
+    let (exit, _, _) = edit_run(
+        Set {
+            key: key(),
+            value: "Brazilian Portuguese".to_owned(),
+        },
+        &path,
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap_or_default(),
+        "{\n  \"theme\": \"dark\",\n  \"language\": \"Brazilian Portuguese\"\n}\n"
+    );
+    let (_, out, err) = edit_run(Get { key: key() }, &path);
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        (
+            "Brazilian Portuguese\n",
+            format!("language: set in {}\n", path.display()).as_str()
+        )
+    );
+    let written = fs::read_to_string(&path).unwrap_or_default();
+    for bad in ["", "   ", &"x".repeat(41), "a\nb"] {
+        let (exit, _, _) = edit_run(
+            Set {
+                key: key(),
+                value: bad.to_owned(),
+            },
+            &path,
+        );
+        let Err(failure) = exit else {
+            panic!("{bad:?}: a value the file cannot use was written");
+        };
+        assert!(
+            failure.to_string().contains("language"),
+            "{bad:?}: the refusal names the key: {failure}"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            written,
+            "{bad:?}: nothing was written"
+        );
+    }
+    let (exit, _, _) = edit_run(Unset { key: key() }, &path);
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap_or_default(),
+        original,
+        "unset leaves the file as it was"
+    );
+    let (_, out, err) = edit_run(Get { key: key() }, &path);
+    assert_eq!(
+        (out.as_str(), err.as_str()),
+        ("-\n", "language: not set: the default holds\n")
+    );
 }
 
 #[test]

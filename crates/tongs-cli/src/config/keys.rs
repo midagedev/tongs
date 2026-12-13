@@ -30,6 +30,7 @@ pub(crate) enum Kind {
 pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("default", Kind::Session),
     ("system", Kind::Session),
+    ("language", Kind::Session),
     ("theme", Kind::Start),
     ("reduced_motion", Kind::Start),
     ("notify", Kind::Start),
@@ -237,6 +238,13 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
             |setting| setting.value.to_string(),
         ),
         from(resolved.system.as_ref().map(|setting| &setting.origin)),
+    );
+    add(
+        "language",
+        resolved
+            .language()
+            .map_or_else(|| "-".to_owned(), ToString::to_string),
+        from(resolved.language.as_ref().map(|setting| &setting.origin)),
     );
     add(
         "theme",

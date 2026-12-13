@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use tongs_core::tools::AllPermit;
 
+use crate::language::Language;
 use crate::system;
 
 use tongs_core::tools::ApprovalMode;
@@ -125,6 +126,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--no-project-file",
             // 2026-12-12: `--system SETTING`, for both kinds of run but a script.
             "--system",
+            // 2026-12-13: the reply language, listed after the system text it is a sentence of.
+            "--language",
             // 2026-12-11: the flags of `tongs run PROMPT`, in the order `--help` lists them.
             "--mode",
             "--max-turns",
@@ -561,6 +564,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             key_env: None,
             project: ProjectFile::Read,
             system: None,
+            language: None,
             inbox: None,
             outbox: None,
         },
@@ -572,7 +576,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 fn every_chat_flag_is_read() {
     let args = chat(
         "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --no-memory --no-page-check --allow-all --theme light \
-         --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file --system ./sys.md",
+         --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file --system ./sys.md --language 한국어",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -604,6 +608,7 @@ fn every_chat_flag_is_read() {
             key_env: Some("KEY".to_owned()),
             project: ProjectFile::Skip,
             system: Some(system::Source::File(PathBuf::from("./sys.md"))),
+            language: Some(Language::parse("한국어").unwrap()),
             inbox: None,
             outbox: None,
         },
@@ -629,6 +634,8 @@ fn every_chat_flag_is_read() {
             "--allow-all",
             "--no-project-file",
             "--system",
+            // 2026-12-13: the reply language, listed after the system text it is a sentence of.
+            "--language",
             "--theme",
             "--reduced-motion",
             // 2026-12-12: the inbox and the outbox, as `tongs run PROMPT` has them.
@@ -1339,6 +1346,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             shell_env: Vec::new(),
             project: ProjectFile::Read,
             system: None,
+            language: None,
             inbox: None,
             outbox: None,
         }
@@ -1384,6 +1392,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             shell_env: Vec::new(),
             project: ProjectFile::Skip,
             system: Some(system::Source::None),
+            language: None,
             inbox: None,
             outbox: None,
         }
@@ -2186,4 +2195,166 @@ fn inbox_and_outbox_are_read_by_the_run_and_the_chat_and_an_outbox_needs_tools()
         agent("run --endpoint http://h -p text --inbox in.jsonl").is_err(),
         "a script or a `-p` run reads no inbox"
     );
+}
+
+/// The command a list of arguments is, one argument each, so a value may hold a space or a line break.
+fn parsed(list: &[&str]) -> Result<Command, ArgError> {
+    let list: Vec<OsString> = list.iter().map(OsString::from).collect();
+    parse(&list, Attached::Elsewhere)
+}
+
+// 2026-12-13: `--language NAME`, a new flag of `tongs chat` and `tongs run PROMPT`.
+#[test]
+fn language_is_read_by_the_chat_and_the_prompt_run_and_is_none_without_the_flag() {
+    let Ok(Command::Chat(chatted)) = parsed(&["chat", "--language", "Brazilian Portuguese"]) else {
+        panic!("not a chat");
+    };
+    assert_eq!(
+        chatted.language,
+        Some(Language::parse("Brazilian Portuguese").unwrap())
+    );
+    assert_eq!(
+        chatted.flags().language,
+        chatted.language.as_ref(),
+        "the flag reaches the settings' flags, which win over the file's key"
+    );
+    let Ok(Command::Chat(inline)) = parsed(&["chat", "--language=한국어"]) else {
+        panic!("not a chat");
+    };
+    assert_eq!(inline.language, Some(Language::parse("한국어").unwrap()));
+    let Ok(Command::Agent(ran)) = parsed(&[
+        "run",
+        "--endpoint",
+        "http://h",
+        "--language",
+        " Korean ",
+        "go",
+    ]) else {
+        panic!("not an agent run");
+    };
+    assert_eq!(ran.language, Some(Language::parse("Korean").unwrap()));
+    assert_eq!(ran.flags().language, ran.language.as_ref());
+    assert_eq!(chat("chat").unwrap().language, None, "off unless asked");
+    assert_eq!(
+        agent("run --endpoint http://h go").unwrap().language,
+        None,
+        "off unless asked"
+    );
+}
+
+#[test]
+fn a_script_or_p_run_refuses_language_by_name() {
+    for list in [
+        [
+            "run",
+            "--endpoint",
+            "http://h",
+            "-p",
+            "text",
+            "--language",
+            "Korean",
+        ],
+        [
+            "run",
+            "--endpoint",
+            "http://h",
+            "--script",
+            "s.txt",
+            "--language",
+            "Korean",
+        ],
+    ] {
+        assert_eq!(
+            parsed(&list).unwrap_err(),
+            ArgError::NeedsPrompt { flag: "--language" },
+            "{list:?}: the flag is of `tongs run PROMPT`, whose system text is the one that names the language"
+        );
+    }
+}
+
+#[test]
+fn the_refusal_of_language_on_a_p_run_names_the_real_reason_and_not_the_tools() {
+    let said = parsed(&[
+        "run",
+        "--endpoint",
+        "http://h",
+        "-p",
+        "text",
+        "--language",
+        "Korean",
+    ])
+    .unwrap_err()
+    .to_string();
+    assert!(
+        said.contains("a -p run is a measurement") && !said.contains("whose tools it is about"),
+        "{said}"
+    );
+    let other = parsed(&["run", "--endpoint", "http://h", "-p", "text", "--no-mcp"])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        other.contains("whose tools it is about"),
+        "every other flag keeps its text: {other}"
+    );
+}
+
+#[test]
+fn a_language_that_is_not_one_is_refused_by_the_flag_with_what_was_wrong() {
+    let long = "x".repeat(41);
+    let breaks = ["a\nb", "tab\there", "esc\u{1b}x"];
+    let cases = [
+        ("", "an empty one names none"),
+        ("   ", "an empty one names none"),
+        (long.as_str(), "longer"),
+        (breaks[0], "line break"),
+        (breaks[1], "line break"),
+        (breaks[2], "line break"),
+    ];
+    for (given, says) in cases {
+        for list in [
+            vec!["chat", "--language", given],
+            vec!["run", "--endpoint", "http://h", "--language", given, "go"],
+        ] {
+            let Err(error @ ArgError::BadValue { flag, expected, .. }) = parsed(&list) else {
+                panic!("{list:?}: a bad language is accepted");
+            };
+            assert_eq!(flag, "--language");
+            assert!(expected.contains(says), "{expected}");
+            let said = error.to_string();
+            assert!(said.starts_with("bad_value: --language takes "), "{said}");
+            assert_eq!(error.name(), "bad_value");
+        }
+    }
+}
+
+#[test]
+fn language_beside_system_none_on_one_command_is_refused_and_beside_any_other_system_is_not() {
+    for list in [
+        vec!["chat", "--language", "Korean", "--system", "none"],
+        vec![
+            "run",
+            "--endpoint",
+            "http://h",
+            "--system",
+            "none",
+            "--language",
+            "Korean",
+            "go",
+        ],
+    ] {
+        assert_eq!(
+            parsed(&list).unwrap_err(),
+            ArgError::ConflictingFlags {
+                first: "--language",
+                second: "--system none"
+            },
+            "{list:?}: `none` is no text of its own, and the sentence is part of a text"
+        );
+    }
+    for system in ["default", "./mine.md"] {
+        assert!(
+            parsed(&["chat", "--language", "Korean", "--system", system]).is_ok(),
+            "{system}"
+        );
+    }
 }

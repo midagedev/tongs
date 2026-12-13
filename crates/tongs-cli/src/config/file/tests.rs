@@ -236,6 +236,8 @@ fn a_value_of_the_wrong_type_names_its_key_what_was_wanted_and_what_was_found() 
         ),
         (r#"{"theme": true}"#, "theme", "a string", "a boolean"),
         (r#"{"system": true}"#, "system", "a string", "a boolean"),
+        (r#"{"language": true}"#, "language", "a string", "a boolean"),
+        (r#"{"language": 7}"#, "language", "a string", "a number"),
         (r#"{"notify": true}"#, "notify", "a string", "a boolean"),
         (r#"{"history": false}"#, "history", "a string", "a boolean"),
         (r#"{"default": {}}"#, "default", "a string", "an object"),
@@ -309,6 +311,25 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
         ),
         (r#"{"theme": ""}"#, "theme", "is empty"),
         (r#"{"system": ""}"#, "system", "is empty"),
+        // 2026-12-13: `language` is free text of one line, 1 to 40 characters; each refusal names the key and the fault, and
+        // never quotes the value.
+        (r#"{"language": ""}"#, "language", "is empty"),
+        (r#"{"language": "  \t "}"#, "language", "is empty"),
+        (
+            r#"{"language": "Korean\nand English"}"#,
+            "language",
+            "holds a control character",
+        ),
+        (
+            r#"{"language": "Ko\u001brean"}"#,
+            "language",
+            "holds a control character",
+        ),
+        (
+            r#"{"language": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}"#,
+            "language",
+            "is longer than 40 characters",
+        ),
         (r#"{"notify": ""}"#, "notify", "is empty"),
         (r#"{"history": ""}"#, "history", "is empty"),
         (r#"{"history": "yes"}"#, "history", "is not on or off"),

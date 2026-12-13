@@ -58,6 +58,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `engines.NAME.effort_field` | `reasoning_effort`, `thinking`, `template_kwargs` or `reasoning_budget`: how this server takes an effort, declared and never guessed; with none, an engine whose kept facts say it takes a thinking budget (`tongs doctor --save` of a server whose `/props` declares `reasoning_budget` as `request`) is read as `reasoning_budget`, and a field written here always wins over the fact | session |
 | `engines.NAME.effort_budgets` | with `reasoning_budget`: the tokens each level asks for, an object of `low`, `medium`, `high`, `xhigh` and `max` (a whole number or `-1` for no cap); the defaults are low 1024, medium 4096, high 16384, xhigh 32768, max -1 | session |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session | session |
+| `language` | the language the model answers in, free text such as `Korean`, `한국어` or `Brazilian Portuguese` (one line, at most 40 characters): a new session's system text says to answer in it | session |
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
 | `overview` | `on` or `off`: whether a new session with tools is shown the work folder's top level in its first note | session |
 | `page_check` | `on` or `off`: whether the pages a session changed are opened in a headless browser before a turn ends | session |
@@ -96,6 +97,46 @@ request is the one it always was), with one exception: an engine whose `effort_f
 `medium` when no flag, engine key or file key sets an effort, and tongs says so once (`thinking capped at 4096 tokens (effort medium); --effort max lifts it`; for an engine that takes a budget by its kept facts and not its entry the line says so: `(effort medium, as this engine's saved facts say it takes a budget)`). The tokens
 are the table `low 1024, medium 4096, high 16384, xhigh 32768, max -1` (-1 is no cap), which `engines.NAME.effort_budgets` changes level by level. `shell_env` and `add_dirs` change what the shell is handed and which folders the file
 tools reach: a session records the names and the folders, never a value.
+
+## Reply language
+
+A small local model drifts to English in a long session: the tool results, the errors and tongs's own notes are English,
+and after a compaction the summary replaces most of what you wrote. `language` names the language the model answers in.
+
+```sh
+tongs config set language Korean      # for every chat and run from now on
+tongs chat --language "Brazilian Portuguese"   # for this one (the flag wins)
+tongs run --language 한국어 "fix the failing test"
+```
+
+The value is free text you write, one line of 1 to 40 characters with no control character (a line break, a tab, an
+escape); white space around it is cut. A value that is empty, too long or holds a control character is refused by the
+key or the flag before any request, and is never cut or replaced by another. tongs takes no language from `LANG` or the
+locale: a wrong guess is worse than none.
+
+With a language set, a new session's system text has this sentence in place of the built-in text's `Answer in the user's
+language.`:
+
+> Answer the user in Korean, whatever language the files, tool results and notes are in. Keep code, commands, file contents, identifiers and quoted output as they are.
+
+- **Unset changes nothing.** With no `language` the system text, and so every request, is the bytes it always was.
+- **Decided once.** The sentence is written into the session's header with the rest of the system text, so the prompt
+  cache's prefix does not move, and a session opened again keeps the language it was made with even when the file or the
+  flag says another now. A new chat takes what the settings say then, and `/new` in a running chat takes the language the chat
+  started with.
+- **Compaction** does not change it: the system text is outside the span a compaction summarizes, so the next request
+  after one still carries the sentence. The instruction the summary is written under is not changed by the setting.
+- **Your own system file.** With `system` a path, your file replaces the built-in text and is not edited; the sentence is
+  added after it as a last line. A blank file is no text of its own (see `none`).
+- **`system` `none`** is no text of its own, so there is nowhere to put a sentence: the language adds nothing, and says
+  so. `tongs config` prints a `language_ignored` line and the chat's first screen says that the language is not sent.
+  `--language` beside `--system none` on one command line is refused by name.
+- **Where it applies.** `tongs chat` and `tongs run PROMPT`. A `tongs run -p` run is a measurement whose request bytes are
+  pinned, and a script writes its own `system` line: neither is told a language (`--language` is refused with them, and
+  the file's `language` is not read).
+
+The chat's first screen shows `reply language: Korean` for a new session, and `tongs config` lists `language` and
+`language_source`. `tongs config --system` prints the system text with the sentence in it.
 
 ## Checks after a write
 
@@ -212,6 +253,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--exclusive` | `engines.NAME.exclusive` |
 | `--key-env` | `engines.NAME.key_env` |
 | `--system` | `system` |
+| `--language` | `language` |
 | `--theme` | `theme` |
 | `--reduced-motion` | `reduced_motion` |
 | `--sandbox` | `sandbox` |
@@ -308,6 +350,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `mcpServers` | named MCP servers, each with the keys of an MCP server below (`tongs chat` and `tongs run PROMPT`) |
 | `permissions` | the `allow` and `deny` lists of rules (`tongs chat` and `tongs run PROMPT`) |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session of `tongs chat` and `tongs run` (`--system` wins) |
+| `language` | the language the model answers in, free text of one line and 1 to 40 characters with no control character (white space around it is cut): `Korean`, `한국어`, `Brazilian Portuguese` (`tongs chat` and `tongs run PROMPT`; `--language` wins). See "Reply language" below |
 | `theme` | `dark` or `light`, for `tongs chat` |
 | `reduced_motion` | `true` turns `--reduced-motion` on, for `tongs chat` |
 | `sandbox` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder (`tongs chat` and `tongs run PROMPT`; `--sandbox` wins) |
