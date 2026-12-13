@@ -20,6 +20,7 @@
 //!   "memory": "on",
 //!   "page_check": "on",
 //!   "browser": "/usr/bin/chromium",
+//!   "ask_budget": "on",
 //!   "sandbox": "work-folder",
 //!   "max_turns": 40,
 //!   "timeout": 600,
@@ -49,6 +50,7 @@ use tongs_tui::{Form, Notify, Show, ShowKey};
 use crate::adddir::{AddDir, Empty};
 use crate::effort::{Budgets, Effort, EffortField};
 
+use super::ask_budget::AskBudget;
 use super::error::Error;
 use super::history::History;
 use super::json;
@@ -176,6 +178,10 @@ pub(crate) const TOP: Shape = Shape {
             "off, low, medium, high, xhigh or max: how much the model is asked to reason, for tongs chat and tongs run PROMPT, sent the way the engine's `effort_field` says; it applies to an engine that declares it takes the value (the engine's own `effort` wins over this one, and `--effort` over both); a value the engine does not declare is refused by name when the session starts, never dropped",
         ),
         (
+            "ask_budget",
+            "on (the default) or off, for tongs chat and tongs run PROMPT (not tongs run -p, --script or tongs config): on lets a start that has no other word on whether its server takes a thinking budget (the engine's entry declares no `effort_field`, the server's /props declares none and no fact is kept for the engine) ask it once, by one request of one answer token that carries `reasoning_budget`, before the first turn, and keep what the answer says for the engine (accepted: a budget of the engine's default is sent from then on, which a server that ignores the field takes with no effect; refused with 400 or 422: none is sent, and it is not asked again; any other answer or none keeps nothing and sends none); off makes no such request and sends a budget only where something else says the server takes one; $TONGS_ASK_BUDGET wins",
+        ),
+        (
             "show",
             "what the chat and the run's summary show, with the keys below; every key is optional and without them everything is shown; a refusal, an error, an approval, the sandbox state and a wait before a retry are never a choice here",
         ),
@@ -243,7 +249,7 @@ pub(crate) const ENGINE: Shape = Shape {
         ),
         (
             "effort_field",
-            "reasoning_effort, thinking, template_kwargs or reasoning_budget: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; reasoning_budget sends the request field of that name, a count of tokens of thinking for each level (`effort_budgets`, and `-1` for no cap), and takes `off` as template_kwargs does; with none declared `--effort` is refused by name, unless the engine's kept facts say it takes a budget (`tongs doctor --save` of a server whose /props declares reasoning_budget as request), which reads as reasoning_budget where the entry declares no field; and an engine that takes reasoning_budget and has no effort set is asked for `medium`",
+            "reasoning_effort, thinking, template_kwargs or reasoning_budget: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; reasoning_budget sends the request field of that name, a count of tokens of thinking for each level (`effort_budgets`, and `-1` for no cap), and takes `off` as template_kwargs does; with none declared `--effort` is refused by name, unless the server's own /props declares reasoning_budget as request at the start, or the engine's kept facts say it takes a budget (`tongs doctor --save` of such a server, or the one request a start made, see `ask_budget`), which reads as reasoning_budget where the entry declares no field (and with none of those the start asks the server once, and where that settles nothing no budget is sent and the start says so once); and an engine that takes reasoning_budget and has no effort set is asked for `medium`",
         ),
         (
             "effort_budgets",
@@ -471,6 +477,13 @@ impl fmt::Debug for McpServer {
     }
 }
 
+/// What the file's top-level `on` or `off` keys without a flag say; `None` where the file says nothing.
+struct Switches {
+    memory: Option<Memory>,
+    overview: Option<Overview>,
+    ask_budget: Option<AskBudget>,
+}
+
 /// The file's values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct File {
@@ -500,6 +513,8 @@ pub(crate) struct File {
     pub(crate) page_check: Option<PageCheck>,
     /// The browser program pages open in, as the file wrote it; `None` when it says nothing, and tongs looks for one.
     pub(crate) browser: Option<String>,
+    /// Whether a start may ask its server whether it takes a thinking budget; `None` when the file says nothing, which is on.
+    pub(crate) ask_budget: Option<AskBudget>,
     /// How far the model's shell commands are confined; `None` when the file says nothing, which is on where the machine
     /// can enforce it.
     pub(crate) sandbox: Option<Sandbox>,
@@ -531,7 +546,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `overview`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `overview`, `ask_budget`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -741,8 +756,7 @@ impl Reader<'_> {
                     .ok_or_else(|| self.bad(&root_key.child("history"), "is not on or off"))
             })
             .transpose()?;
-        let memory = self.on_off(map, "memory", &root_key, Memory::word)?;
-        let overview = self.on_off(map, "overview", &root_key, Overview::word)?;
+        let switches = self.switches(map, &root_key)?;
         let (page_check, browser) = self.page(map, &root_key)?;
         let sandbox = self.optional_text(map, "sandbox", &root_key)?;
         let sandbox = sandbox
@@ -799,10 +813,11 @@ impl Reader<'_> {
             reduced_motion,
             notify,
             history,
-            memory,
-            overview,
+            memory: switches.memory,
+            overview: switches.overview,
             page_check,
             browser,
+            ask_budget: switches.ask_budget,
             sandbox,
             max_turns,
             timeout,
@@ -841,6 +856,16 @@ impl Reader<'_> {
             })
             .transpose()?;
         Ok((system, language))
+    }
+
+    /// The top-level keys that are `on` or `off` and have no flag to keep them apart: `memory`, `overview` and `ask_budget`;
+    /// `None` where the file says nothing.
+    fn switches(&self, map: &Map<String, Value>, root_key: &Key) -> Result<Switches, Error> {
+        Ok(Switches {
+            memory: self.on_off(map, "memory", root_key, Memory::word)?,
+            overview: self.on_off(map, "overview", root_key, Overview::word)?,
+            ask_budget: self.on_off(map, "ask_budget", root_key, AskBudget::word)?,
+        })
     }
 
     /// The keys of the page tool and the page check: `page_check` (on or off) and `browser` (a path, not empty).

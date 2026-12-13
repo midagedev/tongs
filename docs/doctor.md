@@ -58,7 +58,16 @@ which cannot be judged). Nothing is guessed: a key the server does not declare i
   A server whose `/props` declares `"reasoning_budget": "request"` (it takes an integer `reasoning_budget` in each request,
   `-1` for no cap) is kept too, as the thinking budget the engine takes, source `declared`: the `budget` row passes, and a
   chat or run on that engine whose entry declares no `effort_field` sends `--effort` as a budget and, with no effort set, asks
-  for `medium`. Any other word is shown as written and read as nothing declared.
+  for `medium`. A start reads that declaration at its own connect, so `--save` is not what turns it on: the kept fact is for a
+  later start of a build of the server that does not declare it. Any other word is shown as written and read as nothing
+  declared. A server that declares nothing is asked, as a start asks it, by one more streamed request that is not one of the
+  four above: one short message, one answer token, no tools, carrying `reasoning_budget` 4096, for at most 10 seconds. The
+  `budget` row says what came of it: `asked` (the request was not refused; a server may take the field and ignore it, which
+  one request cannot show), `refused` with the status (400 or 422) or `not settled` with why (a key, a route, a busy
+  server, no answer). `--json` carries it as `budget_ask`. The doctor asks whatever is kept, so `--save` undoes a refusal an
+  earlier start kept, and it does not ask where the server declares a budget or `TONGS_ASK_BUDGET` (or `ask_budget` in the
+  config file) is off. A start asks only where it has no other word, and keeps the answer by itself, so `--save` is not
+  needed for it.
 
 A server that is still loading its model, is busy or refuses the key is named, with the next step, by `tongs doctor`, by
 `tongs run` and by `tongs chat`: see `docs/servers.md`.

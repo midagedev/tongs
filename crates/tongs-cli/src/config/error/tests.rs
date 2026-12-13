@@ -128,6 +128,12 @@ fn table() -> Vec<(Error, Exit)> {
             },
             Exit::Config,
         ),
+        (
+            Error::BadAskBudget {
+                value: "maybe".into(),
+            },
+            Exit::Config,
+        ),
     ]
 }
 

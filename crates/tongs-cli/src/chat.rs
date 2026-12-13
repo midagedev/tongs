@@ -836,6 +836,24 @@ struct Afloat<'a> {
 }
 
 impl Afloat<'_> {
+    /// The rows a chat opens with before the session's own: the window and when the chat compacts, a model the server does not
+    /// list, what the engine sees, the project file's notice, the reply language's notice and where the server is.
+    fn opening_info(&self, engine: &OpenAi, window: Window) -> Vec<String> {
+        let basis = &self.engaged.basis;
+        let mut info = info_rows(
+            window,
+            basis.settings.compact_at,
+            engine
+                .unlisted()
+                .map(|why| (&engine.id().served_model, why)),
+            Sight::decide(basis.settings.vision, engine.declared_vision()),
+        );
+        info.extend(self.start.project_notice());
+        info.extend(self.start.language_notice());
+        info.extend(reach::row(basis.config.endpoint(), basis.settings.show));
+        info
+    }
+
     /// The chat itself, on the servers that are up: the harness, the session this chat starts with, and the loop on the
     /// terminal, with `signals` lent to it. Whatever it returns, its caller ends the servers after it.
     ///
@@ -852,18 +870,8 @@ impl Afloat<'_> {
         let engine_id = engine.id().clone();
         // Read once, at the connect that made `engine`: what the server declared of its window.
         let window = Window::settle(self.engaged.basis.settings.context, engine.context_window());
-        let mut info = info_rows(
-            window,
-            self.engaged.basis.settings.compact_at,
-            engine.unlisted().map(|why| (&engine_id.served_model, why)),
-            Sight::decide(self.engaged.basis.settings.vision, engine.declared_vision()),
-        );
-        info.extend(self.start.project_notice());
-        info.extend(self.start.language_notice());
-        info.extend(reach::row(
-            self.engaged.basis.config.endpoint(),
-            self.engaged.basis.settings.show,
-        ));
+        let mut info = self.opening_info(&engine, window);
+        let asker = crate::effort::handle(&engine);
         let served = Served {
             engine,
             facts: self.engaged.basis.facts.clone(),
@@ -877,12 +885,15 @@ impl Afloat<'_> {
             self.tools,
             servers,
         )?;
-        // The effort is settled with the facts kept for the engine, read by the id the connect made known: an ask that no
-        // entry field takes is refused here, before the first request, unless a kept fact says the engine takes a budget.
-        let effort = self
+        // The effort is settled with the facts kept for the engine, which the id the connect made known reads, with what the
+        // server declared and, when neither says, one request to it: an ask that nothing learned takes is refused here,
+        // before the first turn.
+        let (effort, not_kept) = self
             .engaged
             .basis
-            .effort_with(&harness.facts(&engine_id).await.map_err(Failure::Open)?)?;
+            .effort_learned(&asker, &harness, &engine_id)
+            .await?;
+        info.extend(not_kept);
         let (session, replay, began) = self
             .start
             .begin(
@@ -895,7 +906,8 @@ impl Afloat<'_> {
             )
             .await?;
         self.mail.begin(&session).await?;
-        // What an engine that takes a thinking budget is asked for when nothing set an effort is said once, with what lifts it.
+        // What an engine that takes a thinking budget is asked for when nothing set an effort is said once, with what lifts it;
+        // an engine nothing says takes one is said to be sent none.
         info.extend(crate::effort::default_row(&session, effort).map_err(Failure::Open)?);
         let first = session.id();
         let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())

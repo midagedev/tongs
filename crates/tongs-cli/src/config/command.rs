@@ -254,7 +254,7 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
     ("effort_source", "where `effort` came from; - when none"),
     (
         "effort_field",
-        "how the engine's entry declares it takes an effort: reasoning_effort, thinking, template_kwargs or reasoning_budget; - when it declares none, and then --effort is refused by name",
+        "how the engine's entry declares it takes an effort: reasoning_effort, thinking, template_kwargs or reasoning_budget; - when it declares none, which this command, that asks no server, cannot go beyond: a start then reads the server's own /props declaration of a thinking budget (`reasoning_budget` as `request`), then the engine's kept facts, then asks the server once (`ask_budget`), and says which row it used; with none of them no budget is sent, a row says so, and --effort is refused by name",
     ),
     (
         "effort_levels",
@@ -263,6 +263,14 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
     (
         "effort_budgets",
         "the tokens each level asks for where the engine's effort_field is reasoning_budget, as level=tokens comma-separated (-1 is no cap), the table's own with the engine's `effort_budgets` over it; - when the engine takes no budget",
+    ),
+    (
+        "ask_budget",
+        "on or off, for tongs chat and tongs run PROMPT: whether a start may ask its server once, by one request of one answer token, whether it takes a thinking budget, when the engine's entry declares no `effort_field`, the server declares none and no fact is kept (on when nothing says)",
+    ),
+    (
+        "ask_budget_source",
+        "$TONGS_ASK_BUDGET (1, true, on or yes for on; 0, false, off or no for off; empty for not given), or the key of the file it came from; - when nothing set it",
     ),
     (
         "add_dirs",
@@ -914,8 +922,8 @@ fn stop_checks_lines(out: &mut String, resolved: &Resolved) {
     }
 }
 
-/// The `effort` lines and the `add_dirs` line: what the requests ask for and the folders the file tools reach beside the
-/// work folder. `effort` and its source are the row `/config` lists, so `tongs config get effort` says the same.
+/// The `effort` lines, the `ask_budget` lines and the `add_dirs` line: what the requests ask for, whether a start may ask the
+/// server about a thinking budget, and the folders the file tools reach beside the work folder. `effort` and its source are the row `/config` lists, so `tongs config get effort` says the same.
 fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
     pair_lines(out, rows, "effort");
     optional(
@@ -941,6 +949,7 @@ fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
             .then(|| budgets_text(resolved.effort_budgets))
             .as_deref(),
     );
+    pair_lines(out, rows, "ask_budget");
     let dirs = resolved
         .add_dirs
         .iter()

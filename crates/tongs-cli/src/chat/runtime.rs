@@ -1048,7 +1048,7 @@ fn spawn_connect(
             still_on,
             &cancel,
         );
-        Done::Connected(with_grace(run, cancel.clone()).await)
+        Done::Connected(Box::pin(with_grace(run, cancel.clone())).await)
     });
 }
 

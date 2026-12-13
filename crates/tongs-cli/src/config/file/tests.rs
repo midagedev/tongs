@@ -114,6 +114,20 @@ fn memory_is_on_or_off_and_the_file_keeps_which() {
 }
 
 #[test]
+fn ask_budget_is_on_or_off_and_the_file_keeps_which() {
+    use crate::config::ask_budget::AskBudget;
+    for word in ["on", "off"] {
+        let file = parse(&format!(r#"{{"ask_budget": "{word}"}}"#)).expect("a word of the setting");
+        assert_eq!(
+            file.ask_budget.map(AskBudget::name),
+            Some(word),
+            "{word}: kept as the setting it names"
+        );
+    }
+    assert_eq!(parse("{}").expect("an empty file").ask_budget, None);
+}
+
+#[test]
 fn an_empty_object_is_a_file_with_nothing_set() {
     for text in ["{}", " \n{ }\n"] {
         let file = parse(text).unwrap_or_else(|error| panic!("{error}"));
@@ -338,6 +352,10 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
         (r#"{"memory": ""}"#, "memory", "is empty"),
         (r#"{"memory": "yes"}"#, "memory", "is not on or off"),
         (r#"{"memory": "Off"}"#, "memory", "is not on or off"),
+        // 2026-12-13: `ask_budget` is the same two words; `true` is the word of `reduced_motion`, not of this key.
+        (r#"{"ask_budget": ""}"#, "ask_budget", "is empty"),
+        (r#"{"ask_budget": "no"}"#, "ask_budget", "is not on or off"),
+        (r#"{"ask_budget": "On"}"#, "ask_budget", "is not on or off"),
         (
             r#"{"notify": "Bell"}"#,
             "notify",

@@ -4,6 +4,7 @@
 //! - [`path`]: where the file is, per platform and environment (pure).
 //! - [`json`]: JSON text read to a value, refusing a key given twice (pure).
 //! - [`mod@file`]: the value walked into typed settings; every refusal names its key (pure).
+//! - [`ask_budget`]: the `ask_budget` setting, on or off.
 //! - [`history`]: the `history` setting, on or off.
 //! - [`memory`]: the `memory` setting, on or off.
 //! - [`overview`]: the `overview` setting, on or off.
@@ -14,6 +15,7 @@
 //! - [`command`]: `tongs config`.
 //! - [`error`]: the refusals, one enum.
 
+mod ask_budget;
 mod command;
 mod edit;
 mod error;

@@ -37,7 +37,7 @@ use super::served_by;
 use crate::app::{Env, engine_config};
 use crate::args::ChatArgs;
 use crate::config::{self, CompactAt, Flags, Resolved};
-use crate::effort::{self, Ask, Settled};
+use crate::effort::{self, Ask, Learned, Settled};
 use crate::failure::Failure;
 use crate::reach;
 use crate::state_dir::Os;
@@ -119,15 +119,40 @@ impl Basis {
         self.owed.take().map_or(Ok(()), Err)
     }
 
-    /// The effort the engine's requests ask for, settled once it is connected and the `facts` kept for it are read: the
-    /// entry's declaration, else the thinking budget the facts say it takes. An ask no entry field and no fact takes is refused here,
-    /// before the first request, as [`Basis::pay`] refuses one the entry alone refuses.
+    /// The effort the engine's requests ask for, settled once it is connected, with what a start `learned` of how the engine
+    /// takes a thinking budget: the entry's declaration, else a kept fact, the server's own declaration, or what one request
+    /// to it showed. An ask no entry field and nothing learned takes is refused here, before the first request, as
+    /// [`Basis::pay`] refuses one the entry alone refuses.
     ///
     /// # Errors
     ///
     /// [`Failure::Args`] for a flag's effort the engine does not declare, [`Failure::ConfigFile`] for the file's.
-    pub(crate) fn effort_with(&self, facts: &EngineFacts) -> Result<Settled, Failure> {
-        Ask::of(&self.settings).settle(facts.budget.as_ref().map(|fact| fact.value))
+    pub(crate) fn effort_with(&self, learned: Learned) -> Result<Settled, Failure> {
+        Ask::of(&self.settings).settle(learned)
+    }
+
+    /// What a start learns of the connected engine `asker` (a handle made before the engine was handed to `harness`) and the
+    /// effort that comes of it ([`effort::learn`], [`Basis::effort_with`]), with the row of what could not be kept.
+    ///
+    /// # Errors
+    ///
+    /// [`Failure::Open`] when the engine's fact file does not read; what [`Basis::effort_with`] refuses.
+    pub(crate) async fn effort_learned(
+        &self,
+        asker: &OpenAi,
+        harness: &Harness,
+        id: &EngineId,
+    ) -> Result<(Settled, Option<String>), Failure> {
+        let learning = effort::learn(
+            asker,
+            harness,
+            id,
+            &Ask::of(&self.settings),
+            self.settings.ask_budget.may_ask(),
+        )
+        .await
+        .map_err(Failure::Open)?;
+        Ok((self.effort_with(learning.learned)?, learning.not_kept))
     }
 
     /// The basis `flags` give against the config file `file` and the environment, or the refusal's text.
@@ -562,6 +587,8 @@ impl Placed {
 struct Prepared {
     /// The engine's configured facts.
     facts: EngineFacts,
+    /// Whether a move onto it may ask it whether it takes a thinking budget (the settings' `ask_budget`).
+    may_ask: bool,
     /// Where and how to connect.
     config: OpenAiConfig,
     /// The address, for the header's name of what serves (a server that declares no backend is named by its host).
@@ -601,6 +628,7 @@ impl Prepared {
     fn of(basis: &Basis) -> Self {
         Self {
             facts: basis.facts.clone(),
+            may_ask: basis.settings.ask_budget.may_ask(),
             config: basis.config.clone(),
             endpoint: basis.endpoint.clone(),
             window: basis.settings.context,
@@ -778,17 +806,23 @@ pub(crate) async fn switch(
     };
     let id = engine.id().clone();
     // What the engine's requests ask of the effort is settled with the facts kept for it, which are read by the engine's id,
-    // known now; an ask no entry field and no fact takes is a refusal of the move, as it is of a start.
-    let kept = match harness.facts(&id).await {
-        Ok(facts) => facts.budget.map(|fact| fact.value),
-        Err(error) => {
-            return failed(Why::Facts {
-                name: name.to_owned(),
-                error,
-            });
-        }
+    // known now, what its server declared at the connect, and, when neither says, one request to it; an ask no entry field and
+    // nothing learned takes is a refusal of the move, as it is of a start. The move is the person's to cancel while it asks.
+    let asker = effort::handle(&engine);
+    let learning = select! {
+        biased;
+        () = cancel.cancelled() => return Connected::Stopped,
+        learned = effort::learn(&asker, harness, &id, &prepared.ask, prepared.may_ask) => match learned {
+            Ok(learning) => learning,
+            Err(error) => {
+                return failed(Why::Facts {
+                    name: name.to_owned(),
+                    error,
+                });
+            }
+        },
     };
-    let effort = match prepared.ask.settle(kept) {
+    let effort = match prepared.ask.settle(learning.learned) {
         Ok(effort) => effort,
         Err(refusal) => {
             return failed(Why::Unusable {
@@ -822,8 +856,10 @@ pub(crate) async fn switch(
             effort.says()
         )
     }));
-    // An engine's own default is what the move asks for when nothing was set: said as the start says it.
-    info.extend(effort.default_line().map(|line| format!("{name}: {line}")));
+    // What the move could not keep of what its request settled, then an engine's own default, which is what the move asks for
+    // when nothing was set, or why none is sent: said as the start says it.
+    info.extend(learning.not_kept.map(|row| format!("{name}: {row}")));
+    info.extend(effort.budget_row().map(|line| format!("{name}: {line}")));
     let held: Arc<dyn Engine> = Arc::new(engine);
     harness.adopt(held, prepared.facts.clone(), prepared.vision);
     let on = EngineEntry {

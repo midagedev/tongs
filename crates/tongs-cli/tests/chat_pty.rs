@@ -27,7 +27,7 @@ use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{
     Answer, Caps, Declares, FakeServer, ModelsRoute, Profile, PropsRoute, RecordedRequest, Reply,
-    Spoken, ToolCallReply,
+    Spoken, StatusCode, ToolCallReply,
 };
 
 /// A process the test reads the pid of and waits to be gone, and how the fake MCP server's pid files are read: what
@@ -601,7 +601,9 @@ impl Drop for Chat {
 /// the order they were given. The chat's environment is only what they name.
 fn chat_command(lines: &[String]) -> Res<Command> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
-    command.env_clear();
+    // The one request that asks a server whether it takes a thinking budget is off unless a line of a test turns it on: a
+    // start under test sends the requests its test scripts, and nothing before them.
+    command.env_clear().env("TONGS_ASK_BUDGET", "off");
     for line in lines {
         match line.split_once('=') {
             Some(("cwd", dir)) => {
@@ -1271,6 +1273,7 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
     let state = dir.0.join("state");
     let saved = Command::new(env!("CARGO_BIN_EXE_tongs"))
         .env_clear()
+        .env("TONGS_ASK_BUDGET", "off")
         .args([
             "doctor",
             "--endpoint",
@@ -1949,6 +1952,7 @@ fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
         .arg("-c")
         .current_dir(&dir.0)
         .env_clear()
+        .env("TONGS_ASK_BUDGET", "off")
         .output()?;
     assert_eq!(
         continued.status.code(),
@@ -3033,7 +3037,11 @@ fn typed(words: &[String], url: &str, state: &Path, cwd: &Path) -> Res<(Option<i
     if !words.iter().any(|word| word == "--state-dir") {
         command.arg("--state-dir").arg(state);
     }
-    let ran = command.current_dir(cwd).env_clear().output()?;
+    let ran = command
+        .current_dir(cwd)
+        .env_clear()
+        .env("TONGS_ASK_BUDGET", "off")
+        .output()?;
     Ok((ran.status.code(), String::from_utf8(ran.stderr)?))
 }
 
@@ -3105,6 +3113,7 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
         .args(["-p", "two"])
         .current_dir(&other)
         .env_clear()
+        .env("TONGS_ASK_BUDGET", "off")
         .output()?;
     assert_eq!(
         made.status.code(),
@@ -5489,6 +5498,7 @@ fn a_session_chatted_in_run_unattended_and_chatted_in_again_is_told_once_each_wa
         .args(["--session", &id, "two"])
         .current_dir(&work)
         .env_clear()
+        .env("TONGS_ASK_BUDGET", "off")
         .output()?;
     assert_eq!(
         run.status.code(),
@@ -5569,6 +5579,7 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
         .args(["--session", &id, "two"])
         .current_dir(&work)
         .env_clear()
+        .env("TONGS_ASK_BUDGET", "off")
         .output()?;
     assert_eq!(
         run.status.code(),
@@ -5753,6 +5764,26 @@ impl Pair {
             &Start {
                 more: &flags,
                 addressed: false,
+                ..PLAIN
+            },
+        )?;
+        chat.expect("send")?;
+        Ok(chat)
+    }
+
+    /// As [`Pair::chat`], with the one request that asks a server whether it takes a thinking budget turned on, which the chats
+    /// of these tests leave off so that a scripted reply goes to the turn it was written for.
+    fn chat_asking(&self, more: &[&str]) -> Res<Chat> {
+        let config = self.config_path().display().to_string();
+        let mut flags = vec!["--no-tools", "--config", &config];
+        flags.extend_from_slice(more);
+        let mut chat = Chat::start_with(
+            "",
+            &self.dir.0,
+            &Start {
+                more: &flags,
+                addressed: false,
+                env: &[("TONGS_ASK_BUDGET", "on")],
                 ..PLAIN
             },
         )?;
@@ -6212,6 +6243,187 @@ fn a_move_onto_a_budget_engine_from_a_session_started_with_thinking_off_asks_for
     Ok(())
 }
 
+/// A pair whose second engine's entry declares no `effort_field` and whose second server answers `/props` with
+/// `reasoning_budget` as `word` (no such key for `None`), with nothing saved for it anywhere.
+fn pair_declaring(name: &str, word: Option<&str>) -> Res<Pair> {
+    pair_replying(
+        name,
+        word,
+        vec![Reply::text("Two says."), Reply::text("Two again.")],
+    )
+}
+
+/// As [`pair_declaring`], with the replies the second server gives, in order.
+fn pair_replying(name: &str, word: Option<&str>, replies: Vec<Reply>) -> Res<Pair> {
+    let dir = Tmp::new(name)?;
+    let (first_runtime, one) = serving("m-one", vec![Reply::text("One says.")])?;
+    let (second_runtime, two) = gated(|server| {
+        server
+            .models(["m-two"])
+            .props(PropsRoute::Sees)
+            .declares(Declares {
+                window: Some(16_384),
+                build: Some("b1".to_owned()),
+                slots: Some(1),
+                caps: Some(Caps {
+                    tools: true,
+                    parallel: false,
+                }),
+                thinking_off: None,
+                reasoning_budget: word.map(str::to_owned),
+            })
+            .replies(replies)
+    })?;
+    let pair = Pair {
+        dir,
+        one,
+        two,
+        _runtimes: (first_runtime, second_runtime),
+    };
+    fs::write(
+        pair.config_path(),
+        format!(
+            r#"{{"default": "first", "engines": {{"first": {{"endpoint": "{}", "model": "m-one", "effort_field": "reasoning_budget"}}, "second": {{"endpoint": "{}", "model": "m-two"}}}}}}"#,
+            pair.one.url(),
+            pair.two.url()
+        ),
+    )?;
+    Ok(pair)
+}
+
+// 2026-12-13: a chat on an engine whose entry declares nothing reads the budget its server declares at `/props` as the fact,
+// at a start and at a move, with nothing saved by the doctor, and says whose word the default rests on. Red line before
+// the change: no budget was asked of the second server (`[(None, false)]`) and no row was drawn.
+#[test]
+fn a_chat_on_an_engine_whose_entry_declares_nothing_takes_the_default_from_the_servers_own_declaration_at_a_start_and_at_a_move()
+-> Res<()> {
+    let pair = pair_declaring("budget-declared", Some("request"))?;
+    let mut chat = pair.chat(&[])?;
+    chat.keys(b"hello\r")?;
+    chat.expect("One says.")?;
+    chat.until_turn_over("start › hello")?;
+    chat.keys(b"/model second\r")?;
+    chat.until("the move drawn with whose word the default rests on", |text| {
+        one_line(text).contains(
+            "second: thinking capped at 4096 tokens (effort medium, as this server's /props declares that it takes a budget); --effort max lifts it",
+        )
+    })?;
+    chat.keys(b"and you?\r")?;
+    chat.expect("Two says.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        budgets_asked(&pair.two),
+        [(Some(4096), false)],
+        "the move's turn asked the second engine for medium with nothing saved"
+    );
+    drop(chat);
+
+    let mut chat = pair.chat(&["--engine", "second"])?;
+    assert!(
+        one_line(&chat.text()).contains(
+            "thinking capped at 4096 tokens (effort medium, as this server's /props declares that it takes a budget); --effort max lifts it"
+        ),
+        "the first screen says what the engine is asked for, and whose word it is:\n{}",
+        chat.text()
+    );
+    chat.keys(b"again\r")?;
+    chat.expect("Two again.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        budgets_asked(&pair.two),
+        [(Some(4096), false), (Some(4096), false)],
+        "the start's turn asked for medium too"
+    );
+    Ok(())
+}
+
+// 2026-12-13: a chat on an engine nothing declares a budget for asks its server once, at a start; the first screen says it
+// asked, the turn carries the default, and a later chat finds the answer kept and asks nothing.
+#[test]
+fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_and_asks_nothing_the_next_time()
+-> Res<()> {
+    let pair = pair_replying(
+        "budget-asked",
+        None,
+        vec![
+            Reply::text("ok"),
+            Reply::text("Two says."),
+            Reply::text("Two again."),
+        ],
+    )?;
+    let mut chat = pair.chat_asking(&["--engine", "second"])?;
+    assert!(
+        one_line(&chat.text()).contains("thinking_budget_asked: one request asked this server whether it takes a thinking budget and it did not refuse the field"),
+        "the first screen says that one request was made, once:\n{}",
+        chat.text()
+    );
+    chat.keys(b"hello\r")?;
+    chat.expect("Two says.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        budgets_asked(&pair.two),
+        [(Some(4096), false), (Some(4096), false)],
+        "the question carried the default, and so did the turn"
+    );
+    drop(chat);
+
+    let mut chat = pair.chat_asking(&["--engine", "second"])?;
+    assert!(
+        one_line(&chat.text()).contains(
+            "as this engine's saved facts say the server did not refuse the field when it was asked"
+        ) && !chat.text().contains("thinking_budget_asked"),
+        "the second chat says where the budget comes from, and asks nothing:\n{}",
+        chat.text()
+    );
+    chat.keys(b"again\r")?;
+    chat.expect("Two again.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        budgets_asked(&pair.two).len(),
+        3,
+        "one question in all, and a turn each chat"
+    );
+    Ok(())
+}
+
+// A move onto an engine whose entry declares nothing asks it as a start does, and a refusal is said at the move, once.
+#[test]
+fn a_move_onto_an_engine_nothing_says_takes_a_budget_asks_it_and_a_refusal_is_said_at_the_move_and_none_is_sent()
+-> Res<()> {
+    let pair = pair_replying(
+        "budget-refused-move",
+        None,
+        vec![
+            Reply::error(StatusCode::BAD_REQUEST, "unknown field reasoning_budget"),
+            Reply::text("Two says."),
+        ],
+    )?;
+    let mut chat = pair.chat_asking(&[])?;
+    chat.keys(b"/model second\r")?;
+    chat.until("the move drawn with the refusal", |text| {
+        one_line(text).contains("second: thinking_budget_refused: one request asked this server whether it takes a thinking budget and it refused the field with 400")
+    })?;
+    chat.keys(b"and you?\r")?;
+    chat.expect("Two says.")?;
+    chat.turn_over()?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    assert_eq!(
+        budgets_asked(&pair.two),
+        [(Some(4096), false), (None, false)],
+        "the question carried the default; the turn after the refusal carries none"
+    );
+    Ok(())
+}
+
 #[test]
 fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doctor_kept_at_a_start_and_at_a_move()
 -> Res<()> {
@@ -6265,6 +6477,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     )?;
     let saved = Command::new(env!("CARGO_BIN_EXE_tongs"))
         .env_clear()
+        .env("TONGS_ASK_BUDGET", "off")
         .args([
             "doctor",
             "--endpoint",

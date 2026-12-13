@@ -698,6 +698,32 @@ fn bound(session: &Session, upkeep: Upkeep, timed: Option<Timed>) -> Result<(), 
 }
 
 impl Driver<'_> {
+    /// What the run says before its prompt goes: `--json`'s session line (`session_line`), the rows `always` says in every
+    /// output, a quiet run's too, and the opening `notes`. A sandbox this machine could not give is said so, since what the
+    /// commands run under is not progress and a run that hid it would be the silent downgrade the sandbox rules out; so is a
+    /// shell name asked for that is not set, a fact about what the commands get, as the sandbox's state is.
+    ///
+    /// # Errors
+    ///
+    /// A [`PlayError`] when an output cannot be written.
+    fn say_opening(
+        &mut self,
+        session_line: Option<&str>,
+        always: [&Option<String>; 2],
+        notes: &[String],
+    ) -> Result<(), PlayError> {
+        if let Some(line) = session_line {
+            self.sink.stdout_line(line)?;
+        }
+        for row in always.into_iter().flatten() {
+            self.sink.stderr_always(row)?;
+        }
+        for note in notes {
+            self.sink.stderr_line(note)?;
+        }
+        Ok(())
+    }
+
     /// Runs `task` (a prompt or a compaction of the session whose events are read) to its end while its events are read, the first signal and
     /// `--timeout` cancel it, and a second signal drops it. The events still in the ring when it ends are read too.
     ///
@@ -851,6 +877,7 @@ impl Afloat<'_> {
         let agent = self.agent;
         let unlisted = self.unlisted_row(&engine);
         let context = context_of(&self.basis.settings, &engine);
+        let asker = effort::handle(&engine);
         let (harness, names, engine_id) = self.harness(tools, engine, servers)?;
         if let Some(unplaced) = self
             .basis
@@ -860,11 +887,14 @@ impl Afloat<'_> {
         }
         let mut notes = self.opening_notes(unlisted, servers, &names);
         let placed = Placed::started(self.basis, engine_id.clone());
-        // The effort is settled with the facts kept for the engine, read by the id the connect made known: an ask that no
-        // entry field takes is refused here, before the first request, unless a kept fact says the engine takes a budget.
-        let effort = self
+        // The effort is settled with the facts kept for the engine, which the id the connect made known reads, with what the
+        // server declared and, when neither says, one request to it: an ask that nothing learned takes is refused here, before
+        // the first turn.
+        let (effort, not_kept) = self
             .basis
-            .effort_with(&harness.facts(&engine_id).await.map_err(Failure::Open)?)?;
+            .effort_learned(&asker, &harness, &engine_id)
+            .await?;
+        notes.extend(not_kept);
         let asks = Asks {
             reasoning: self.basis.settings.reasoning,
             effort,
@@ -892,24 +922,15 @@ impl Afloat<'_> {
             cause: None,
         };
         let play = |error: PlayError| Failure::Play(Box::new(error));
-        if agent.output == Output::Json {
-            driver
-                .sink
-                .stdout_line(&eventlog::session_line(&id, &self.journal))
-                .map_err(play)?;
-        }
-        // A sandbox this machine could not give is said in every output, a quiet run's too: what the commands run under is
-        // not progress, and a run that hid it would be the silent downgrade the sandbox rules out.
-        if let Some(row) = &self.sandbox_row {
-            driver.sink.stderr_always(row).map_err(play)?;
-        }
-        // A name asked for that is not set is a fact about what the commands get, as the sandbox's state is.
-        if let Some(row) = &self.shell_row {
-            driver.sink.stderr_always(row).map_err(play)?;
-        }
-        for note in &notes {
-            driver.sink.stderr_line(note).map_err(play)?;
-        }
+        let session_line =
+            (agent.output == Output::Json).then(|| eventlog::session_line(&id, &self.journal));
+        driver
+            .say_opening(
+                session_line.as_deref(),
+                [&self.sandbox_row, &self.shell_row],
+                &notes,
+            )
+            .map_err(play)?;
         let prompt = {
             let (session, cancel) = (session.clone(), driver.cancel.clone());
             let (prompt, place, timed) = (self.prompt, self.place, driver.deadline);

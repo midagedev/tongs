@@ -2,9 +2,10 @@
 //! combined by one rule that [`crate::help`] prints and `tongs config` shows the result of.
 //!
 //! For each setting the command line wins over the chosen engine's field (and a field of the file's top level wins over its
-//! default); three settings have an environment variable,
+//! default); four settings have an environment variable,
 //! which comes between the command line and the file: the server's address (`$TONGS_ENDPOINT`), reduced motion
-//! (`$TONGS_REDUCED_MOTION`: on, off or not given by [`Wish`]'s words, and any other value refused by name) and the
+//! (`$TONGS_REDUCED_MOTION`: on, off or not given by [`Wish`]'s words, and any other value refused by name), whether a
+//! start may ask its server about a thinking budget (`$TONGS_ASK_BUDGET`, read as that one is) and the
 //! browser pages open in (`$TONGS_BROWSER`, a path; empty is unset). Which
 //! engine is chosen: `--engine NAME`; else the file's `default`, unless
 //! a server is given by hand (`--endpoint` or `$TONGS_ENDPOINT`), which is a server of its own: no engine's model or
@@ -21,6 +22,7 @@ use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, StopChecks};
 use tongs_core::wire::{ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
+use super::ask_budget::AskBudget;
 use super::error::Error;
 use super::file::{CompactAt, Engine, File, McpServer, Name};
 use super::history::History;
@@ -45,6 +47,10 @@ pub(crate) const BROWSER_VAR: &str = "TONGS_BROWSER";
 /// The variable that turns reduced motion on or off by [`Wish`]'s words when `--reduced-motion` is not given; empty is
 /// as if unset.
 pub(crate) const REDUCED_MOTION_VAR: &str = "TONGS_REDUCED_MOTION";
+
+/// The variable that turns the one request that asks a server whether it takes a thinking budget off or on, by [`Wish`]'s
+/// words; it wins over the file's `ask_budget`, on is the default, and empty is as if unset.
+pub(crate) const ASK_BUDGET_VAR: &str = "TONGS_ASK_BUDGET";
 
 /// The words of `$TONGS_REDUCED_MOTION` that mean on, ASCII case-insensitive.
 const ON_WORDS: [&str; 4] = ["1", "true", "on", "yes"];
@@ -95,6 +101,8 @@ pub(crate) enum Var {
     ReducedMotion,
     /// `$TONGS_BROWSER`.
     Browser,
+    /// `$TONGS_ASK_BUDGET`.
+    AskBudget,
 }
 
 impl Var {
@@ -104,6 +112,7 @@ impl Var {
             Self::Endpoint => ENDPOINT_VAR,
             Self::ReducedMotion => REDUCED_MOTION_VAR,
             Self::Browser => BROWSER_VAR,
+            Self::AskBudget => ASK_BUDGET_VAR,
         }
     }
 }
@@ -239,6 +248,15 @@ impl Origins {
         origins
     }
 
+    /// What the environment set of the settings recorded here (`asking`: `$TONGS_ASK_BUDGET`), after the command line's: the
+    /// file's, recorded last, never replaces it.
+    fn of_env(mut self, asking: Option<AskBudget>) -> Self {
+        if asking.is_some() {
+            self.set("ask_budget", Origin::Env(Var::AskBudget));
+        }
+        self
+    }
+
     /// What the file's top-level keys set, each recorded with its key, and the choices of `show` they make.
     fn of_file(&mut self, file: &File, path: &Path) -> Show {
         for (key, set) in [
@@ -247,6 +265,7 @@ impl Origins {
             ("memory", file.memory.is_some()),
             ("overview", file.overview.is_some()),
             ("page_check", file.page_check.is_some()),
+            ("ask_budget", file.ask_budget.is_some()),
             ("max_turns", file.max_turns.is_some()),
             ("timeout", file.timeout.is_some()),
             ("idle_timeout", file.idle_timeout.is_some()),
@@ -455,6 +474,9 @@ pub(crate) struct Resolved {
     /// Whether the harness opens changed pages before a turn ends: off for `--no-page-check`, else the file's
     /// `page_check`, else on.
     pub(crate) page_check: PageCheck,
+    /// Whether a start may ask its server once whether it takes a thinking budget: `$TONGS_ASK_BUDGET`, else the file's
+    /// `ask_budget`, else on. What set it is [`Resolved::origins`]' `ask_budget`.
+    pub(crate) ask_budget: AskBudget,
     /// The browser program pages open in: `$TONGS_BROWSER`, else the file's `browser`; `None` when neither names one,
     /// and tongs looks for one.
     pub(crate) browser: Option<Given<PathBuf>>,
@@ -684,6 +706,45 @@ fn reduced_motion_var(env: Env<'_>) -> Result<Option<bool>, Error> {
     }
 }
 
+/// [`reduced_motion_var`] unless `--reduced-motion` is given: the flag wins over the variable, so with it the variable is not
+/// read, and a value that is no word is no error then.
+///
+/// # Errors
+///
+/// [`Error::BadReducedMotion`], as [`reduced_motion_var`] refuses.
+fn reduced_motion_unless_flagged(flags: &Flags<'_>, env: Env<'_>) -> Result<Option<bool>, Error> {
+    if flags.reduced_motion {
+        Ok(None)
+    } else {
+        reduced_motion_var(env)
+    }
+}
+
+/// `$TONGS_ASK_BUDGET` as a setting: `None` when it is unset or empty, else what the words of [`Wish`] say.
+///
+/// # Errors
+///
+/// [`Error::BadAskBudget`] for any other value: a mistyped word is not guessed at.
+fn ask_budget_var(env: Env<'_>) -> Result<Option<AskBudget>, Error> {
+    let Some(value) = env(ASK_BUDGET_VAR) else {
+        return Ok(None);
+    };
+    match Wish::read(&value) {
+        Some(Wish::NotGiven) => Ok(None),
+        Some(Wish::On) => Ok(Some(AskBudget::On)),
+        Some(Wish::Off) => Ok(Some(AskBudget::Off)),
+        None => Err(Error::BadAskBudget { value }),
+    }
+}
+
+/// Whether a start may ask its server about a thinking budget: `$TONGS_ASK_BUDGET` (`asking`), else the file's `ask_budget`,
+/// else on.
+fn ask_budget_of(loaded: &Loaded, asking: Option<AskBudget>) -> AskBudget {
+    asking
+        .or_else(|| loaded.found().and_then(|(_, file)| file.ask_budget))
+        .unwrap_or_default()
+}
+
 /// `$TONGS_ENDPOINT`, when it is set and not empty.
 fn endpoint_var(env: Env<'_>) -> Option<OsString> {
     env(ENDPOINT_VAR).filter(|value| !value.is_empty())
@@ -816,7 +877,7 @@ fn browser_of(loaded: &Loaded, env: Env<'_>) -> Option<Given<PathBuf>> {
 /// # Errors
 ///
 /// [`Error::EndpointNotUnicode`] when `$TONGS_ENDPOINT` is applied and is not text; [`Error::BadReducedMotion`] when
-/// `$TONGS_REDUCED_MOTION` is read and is no word of [`Wish`]; [`Error::UnknownEngine`] when `--engine` names an engine
+/// `$TONGS_REDUCED_MOTION` or `$TONGS_ASK_BUDGET` is read and is no word of [`Wish`]; [`Error::UnknownEngine`] when `--engine` names an engine
 /// the file lacks, and [`Error::NoFile`] when there is no file to hold one.
 pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Result<Resolved, Error> {
     // A named engine is asked for by name, and an address that was only exported does not go with its key.
@@ -832,12 +893,8 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     };
     let by_hand = flags.endpoint.is_some() || from_env.is_some();
     let chosen = choose(loaded, flags, by_hand)?;
-    // The flag wins over the variable, so with it the variable is not read: a value that is no word is no error then.
-    let motion = if flags.reduced_motion {
-        None
-    } else {
-        reduced_motion_var(env)?
-    };
+    let motion = reduced_motion_unless_flagged(flags, env)?;
+    let asking = ask_budget_var(env)?;
     let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, motion));
     let mut mcp_servers = Vec::new();
     let mut rules = Rules::none();
@@ -855,7 +912,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut history = History::default();
     let mut memory = Memory::default();
     let mut show = Show::default();
-    let mut origins = Origins::of_flags(flags);
+    let mut origins = Origins::of_flags(flags).of_env(asking);
     let bounds = Bounds::of(flags, loaded.found());
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
@@ -930,6 +987,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         memory: if flags.no_memory { Memory::Off } else { memory },
         overview: overview_of(loaded),
         page_check: page_check_of(loaded, flags),
+        ask_budget: ask_budget_of(loaded, asking),
         browser: browser_of(loaded, env),
         show,
         max_turns: bounds.max_turns,

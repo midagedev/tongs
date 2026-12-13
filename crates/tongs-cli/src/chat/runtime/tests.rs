@@ -702,6 +702,41 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
     assert_eq!(default_row(&asked, low).unwrap(), None);
 }
 
+// 2026-12-13: an engine nothing says takes a thinking budget is sent none, and the row that says so is said of a session that
+// carries none; a session that carries a budget of its own is not told it, and a run that reopens it is refused by name.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_nothing_says_takes_a_budget_is_sent_none_and_the_row_is_said_of_a_session_that_carries_none()
+ {
+    use crate::config::Resolved;
+    use crate::effort::{Ask, Learned, Silence, apply, carry, default_row};
+    use tongs_core::wire::Reasoning;
+
+    let none = Ask::of(&Resolved::default())
+        .settle(Learned::Unknown(Silence::OtherWord))
+        .unwrap();
+    let (_alive, bare) = opened_asking("unknown-bare", Reasoning::default(), false).await;
+    assert_eq!(carry(&bare, none).unwrap(), None);
+    assert_eq!(bare.reasoning().unwrap(), Reasoning::default());
+    let row = default_row(&bare, none).unwrap();
+    assert!(
+        row.as_deref().is_some_and(
+            |row| row.starts_with("thinking_budget_unknown: no thinking budget is sent — ")
+        ),
+        "{row:?}"
+    );
+
+    let (_alive, held) = opened_asking("unknown-held", capped(16_384), false).await;
+    assert_eq!(
+        default_row(&held, none).unwrap(),
+        None,
+        "the row is not said of a session whose requests carry a budget of their own"
+    );
+    assert!(
+        apply(&held, none).is_err(),
+        "a run reopening it on an engine nothing says takes a budget is refused by name, as before"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_started_with_thinking_off_is_given_no_default_and_no_budget() {
     use crate::effort::{Effort, apply, carry, default_row};

@@ -64,6 +64,7 @@ impl Rig {
             .env_remove("HOME")
             .env_remove("TONGS_ENDPOINT")
             .env_remove("TONGS_CONFIG")
+            .env("TONGS_ASK_BUDGET", "off")
             .envs(vars.iter().copied())
             .current_dir(self.tmp.path().join("work"))
             .stdin(Stdio::null())

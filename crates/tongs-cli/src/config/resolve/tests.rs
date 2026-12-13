@@ -627,6 +627,108 @@ fn a_motion_variable_that_is_not_text_is_refused_like_any_other_value_that_is_no
     );
 }
 
+/// `vars` and a file whose `ask_budget` is `file` (absent when `None`), resolved.
+fn asking(vars: &[(&str, &str)], file: Option<&str>) -> Result<Resolved, Error> {
+    let text = match file {
+        None => "{}".to_owned(),
+        Some(word) => format!(r#"{{ "ask_budget": "{word}" }}"#),
+    };
+    resolve(&loaded(&text), &Flags::default(), &env(vars))
+}
+
+#[test]
+fn a_start_asks_unless_the_variable_or_the_file_says_off_and_the_variable_wins() {
+    let origin_of = |set_by: &str| match set_by {
+        "variable" => Some(Origin::Env(Var::AskBudget)),
+        "file" => Some(in_file("ask_budget")),
+        _ => None,
+    };
+    for (var, file, asks, set_by, what) in [
+        (None, None, true, "nothing", "nothing says: it asks"),
+        (
+            Some(""),
+            None,
+            true,
+            "nothing",
+            "an empty variable is unset",
+        ),
+        (None, Some("on"), true, "file", "the file says on"),
+        (None, Some("off"), false, "file", "the file says off"),
+        (
+            Some("off"),
+            None,
+            false,
+            "variable",
+            "the variable says off",
+        ),
+        (Some("on"), None, true, "variable", "the variable says on"),
+        (
+            Some("off"),
+            Some("on"),
+            false,
+            "variable",
+            "the variable wins over on",
+        ),
+        (
+            Some("on"),
+            Some("off"),
+            true,
+            "variable",
+            "the variable wins over off",
+        ),
+        (
+            Some(""),
+            Some("off"),
+            false,
+            "file",
+            "an empty variable leaves the file's word",
+        ),
+    ] {
+        let vars: Vec<(&str, &str)> = var
+            .map(|value| ("TONGS_ASK_BUDGET", value))
+            .into_iter()
+            .collect();
+        let got = asking(&vars, file).unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(got.ask_budget.may_ask(), asks, "{what}");
+        assert_eq!(
+            got.origins.of("ask_budget"),
+            origin_of(set_by).as_ref(),
+            "{what}: what set it"
+        );
+    }
+    for word in ["0", "false", "no", "OFF", "Off"] {
+        let got = asking(&[("TONGS_ASK_BUDGET", word)], None)
+            .unwrap_or_else(|error| panic!("{word}: {error}"));
+        assert!(!got.ask_budget.may_ask(), "{word} is one of the off words");
+    }
+    for word in ["1", "true", "yes", "ON"] {
+        let got = asking(&[("TONGS_ASK_BUDGET", word)], Some("off"))
+            .unwrap_or_else(|error| panic!("{word}: {error}"));
+        assert!(
+            got.ask_budget.may_ask(),
+            "{word} is one of the on words, and wins over the file's off"
+        );
+    }
+}
+
+#[test]
+fn an_ask_variable_that_is_no_word_is_refused_by_name_with_what_it_held() {
+    for value in ["maybe", "2", "disable"] {
+        let error = asking(&[("TONGS_ASK_BUDGET", value)], None).unwrap_err();
+        let Error::BadAskBudget { value: held } = &error else {
+            panic!("{value:?}: not the refusal that names the variable: {error:?}");
+        };
+        assert_eq!(held, value, "the refusal carries the value");
+        let text = error.to_string();
+        assert!(
+            text.starts_with("bad_ask_budget: $TONGS_ASK_BUDGET is ")
+                && text.contains(&format!("{value:?}"))
+                && text.contains(super::MOTION_WORDS),
+            "names the variable, the value and the accepted words: {text}"
+        );
+    }
+}
+
 #[test]
 fn the_look_comes_from_the_flag_then_the_file() {
     assert_eq!(

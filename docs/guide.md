@@ -179,9 +179,11 @@ an empty string is one of those parts.
 the chat.
 
 **How long the model thinks.** `--effort off|low|medium|high|xhigh|max` asks for less or more thinking, in the way the
-engine's entry in the config file says it takes one (`effort_field`, `docs/config.md`, "Keys of an engine"). `tongs doctor` cannot read
-that from the server, so tongs sends nothing until the entry says it, or until `tongs doctor --save` has kept a server's own
-declaration of it (`reasoning_budget` as `request` in `/props`), which an entry that declares no field is then read as. One way, `"effort_field": "reasoning_budget"`, sends a
+engine's entry in the config file says it takes one (`effort_field`, `docs/config.md`, "Keys of an engine"). tongs sends nothing
+until the entry says it, or until the server itself declares a thinking budget (`reasoning_budget` as `request` in its `/props`,
+which a start reads, and `tongs doctor --save` can keep), which an entry that declares no field is then read as; where nothing
+says the server takes one, the first start asks it once, by one tiny request that carries the field, and keeps the answer
+(a server that refuses the field is sent none, and the start says so; `TONGS_ASK_BUDGET=off` turns the question off). One way, `"effort_field": "reasoning_budget"`, sends a
 cap on the thinking in tokens: low 1024, medium 4096, high 16384, xhigh 32768, max -1 (no cap), and
 `engines.NAME.effort_budgets` changes any of them (the table must rise with the level). `--effort off` there is the
 template's own switch, `enable_thinking: false` in the session's first header, as `template_kwargs` is, so a session that

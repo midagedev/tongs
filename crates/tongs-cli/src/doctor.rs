@@ -29,6 +29,7 @@ use self::report::{Kept, Seen};
 use crate::app::{self, Env, Process, SESSIONS};
 use crate::args::{self, DoctorArgs};
 use crate::config;
+use crate::effort::{Ask, Declaring, Learned};
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::state_dir;
@@ -60,6 +61,7 @@ pub(crate) fn run(
         return Err(Failure::Args(args::missing_endpoint()));
     }
     let (_, config) = app::engine_config(&settings, env)?;
+    let may_ask = settings.ask_budget.may_ask();
     let state = if args.save {
         Some(state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?)
     } else {
@@ -91,18 +93,27 @@ pub(crate) fn run(
             timer: &TokioTimer,
         };
         let found = probe::run(&engine, &seats, began, settings.reasoning).await;
-        let mut measured = found.facts(
-            engine
-                .declared()
-                .and_then(|declared| declared.build.as_deref())
-                .unwrap_or(UNKNOWN_BUILD),
-        );
-        // How a server takes a thinking budget is declared, not measured: it is kept when the server says it in the one word
-        // read, so that a run on an entry that says nothing of it can read what this saved.
-        measured.budget = engine
+        let build = engine
             .declared()
-            .filter(|declared| declared.budget_per_request())
-            .map(|_| Fact::declared(ThinkingBudget::PerRequest, PROPS));
+            .and_then(|declared| declared.build.as_deref())
+            .unwrap_or(UNKNOWN_BUILD);
+        let mut measured = found.facts(build);
+        // How a server takes a thinking budget is declared when it says so in the one word read, and else shown by one request
+        // that carries the field, which a start makes too and asks only what it has no other answer to. The doctor asks again
+        // whatever is kept: it is how a refusal that was kept is undone.
+        let asked = if may_ask && Learned::of(None, Declaring::of(engine.declared())).may_be_asked()
+        {
+            Some(probe::ask_budget(&engine, &TokioTimer, Ask::of(&settings).default_budget()).await)
+        } else {
+            None
+        };
+        measured.budget = match asked {
+            Some(asked) => asked.fact(build),
+            None => engine
+                .declared()
+                .filter(|declared| declared.budget_per_request())
+                .map(|_| Fact::declared(ThinkingBudget::PerRequest, PROPS)),
+        };
         let (reuse, rate, budget) = (
             measured.reuse.as_ref().map(|fact| fact.value),
             measured.prefill.as_ref().map(|fact| fact.value.get()),
@@ -129,6 +140,7 @@ pub(crate) fn run(
             id: engine.id(),
             declared: engine.declared(),
             found: &found,
+            budget: asked,
         };
         let text = if args.json {
             format!("{}\n", report::json(&seen, &kept))

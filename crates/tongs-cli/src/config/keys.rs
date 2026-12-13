@@ -44,6 +44,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("timeout", Kind::Session),
     ("idle_timeout", Kind::Session),
     ("effort", Kind::Session),
+    ("ask_budget", Kind::Session),
     ("shell_env", Kind::Structured),
     ("add_dirs", Kind::Structured),
     ("checks", Kind::Structured),
@@ -151,6 +152,29 @@ fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 2]
     ]
 }
 
+/// The `system` and `language` rows: the system text's choice and the reply language, each with where it came from.
+fn system_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 2] {
+    let system = resolved.system.as_ref();
+    let language = resolved.language.as_ref();
+    [
+        (
+            "system",
+            system.map_or_else(
+                || crate::system::Source::Default.to_string(),
+                |setting| setting.value.to_string(),
+            ),
+            system.map(|setting| source_of(&setting.origin)),
+        ),
+        (
+            "language",
+            resolved
+                .language()
+                .map_or_else(|| "-".to_owned(), ToString::to_string),
+            language.map(|setting| source_of(&setting.origin)),
+        ),
+    ]
+}
+
 /// The rows of the bounds of `tongs run PROMPT`: the turn bound, the time bound and the idle limit of a stream, each with the
 /// value that is in force and where it came from.
 fn bound_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 3] {
@@ -231,21 +255,9 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
             .map_or_else(|| "-".to_owned(), |vision| vision.to_string()),
         set("vision"),
     );
-    add(
-        "system",
-        resolved.system.as_ref().map_or_else(
-            || crate::system::Source::Default.to_string(),
-            |setting| setting.value.to_string(),
-        ),
-        from(resolved.system.as_ref().map(|setting| &setting.origin)),
-    );
-    add(
-        "language",
-        resolved
-            .language()
-            .map_or_else(|| "-".to_owned(), ToString::to_string),
-        from(resolved.language.as_ref().map(|setting| &setting.origin)),
-    );
+    for (key, value, source) in system_rows(resolved) {
+        add(key, value, source);
+    }
     add(
         "theme",
         resolved
@@ -289,6 +301,11 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
             .as_ref()
             .map_or_else(|| "-".to_owned(), |(level, _)| level.word().to_owned()),
         from(resolved.effort.as_ref().map(|(_, origin)| origin)),
+    );
+    add(
+        "ask_budget",
+        resolved.ask_budget.name().to_owned(),
+        set("ask_budget"),
     );
     for choice in ShowKey::ALL {
         add(

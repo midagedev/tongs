@@ -110,6 +110,10 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // until the flag or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens not
 // yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set`, `the_example_of_the_design_is_shown_line_by_line`
 // and tests/cli.rs `tongs_config_prints_the_resolved_settings_as_key_value_lines` were red.
+// RE-PIN(2026-12-13): and two lines, `ask_budget` and `ask_budget_source`, after `effort_budgets`: the key is new (on until
+// `$TONGS_ASK_BUDGET` or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens
+// not yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` and `the_example_of_the_design_is_shown_line_by_line`
+// were red.
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
     let turns = tongs_core::run::Limits::default().turns;
@@ -190,6 +194,8 @@ effort_source -
 effort_field -
 effort_levels -
 effort_budgets -
+ask_budget on
+ask_budget_source -
 add_dirs -
 allow_rules 1
 allow.0 read
@@ -201,6 +207,29 @@ mcp.files.args 2
 mcp.files.env TOKEN_ENV
 "
         )
+    );
+}
+
+#[test]
+fn ask_budget_shows_what_set_it_as_the_address_does() {
+    let by_variable = shown("{}", &Flags::default(), &[("TONGS_ASK_BUDGET", "0")]);
+    assert!(
+        by_variable.contains("ask_budget off\nask_budget_source $TONGS_ASK_BUDGET\n"),
+        "{by_variable}"
+    );
+    let by_file = shown(r#"{"ask_budget": "off"}"#, &Flags::default(), &[]);
+    assert!(
+        by_file.contains("ask_budget off\nask_budget_source ask_budget\n"),
+        "{by_file}"
+    );
+    let over_file = shown(
+        r#"{"ask_budget": "off"}"#,
+        &Flags::default(),
+        &[("TONGS_ASK_BUDGET", "on")],
+    );
+    assert!(
+        over_file.contains("ask_budget on\nask_budget_source $TONGS_ASK_BUDGET\n"),
+        "{over_file}"
     );
 }
 
@@ -448,6 +477,8 @@ effort_source -
 effort_field -
 effort_levels -
 effort_budgets -
+ask_budget on
+ask_budget_source -
 add_dirs -
 allow_rules 0
 deny_rules 0

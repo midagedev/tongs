@@ -70,7 +70,13 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
         id,
         declared,
         found,
+        budget: None,
     }
+}
+
+/// The closing line where the budget, if one is kept, was declared by the server, which is what these tests keep.
+fn closing(kept: &Kept<'_>) -> String {
+    closing_of(kept, true)
 }
 
 fn refused(status: u16) -> OpenAiError {
@@ -390,10 +396,14 @@ fn a_server_that_declares_a_budget_per_request_has_a_passing_row_and_a_line_of_w
         "no entry line to write: {printed}"
     );
     let will = will(&asked, &NOT_ASKED).join("\n");
+    // RE-PIN(2026-12-13): was "with --save, ask for a thinking budget of tokens by level …": the line waited for `--save`.
+    // A start now reads the server's own declaration, so the line holds before --save, and says so.
     assert!(
-        will.contains("with --save, ask for a thinking budget of tokens by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1)")
-            && will.contains("medium (4096 tokens) when no effort is set"),
-        "before --save the line says what it waits for, with the table and the default: {will}"
+        will.contains("ask for a thinking budget of tokens by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1)")
+            && will.contains("medium (4096 tokens) when no effort is set")
+            && will.contains("the server's /props declares it, so no --save is needed")
+            && !will.contains("with --save, ask for a thinking budget"),
+        "the line says what a start does with the declaration, with the table and the default, and that --save is not what turns it on: {will}"
     );
     let kept = Kept::Written {
         reuse: None,

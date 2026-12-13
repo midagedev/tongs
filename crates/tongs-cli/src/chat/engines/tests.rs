@@ -12,6 +12,7 @@ use tongs_fake::{FakeServer, ModelsRoute, Profile, Reply};
 use super::*;
 use crate::app::tests::dir::TempDir;
 use crate::args::{Attached, Command, parse};
+use crate::effort::{Declaring, Learned};
 
 /// The chat's arguments for `line`.
 fn chat_args(line: &str) -> ChatArgs {
@@ -22,9 +23,10 @@ fn chat_args(line: &str) -> ChatArgs {
     }
 }
 
-/// No variable is set: the environment these tests run in is the file's alone.
-fn no_env(_name: &str) -> Option<OsString> {
-    None
+/// No variable is set but the one that stops a move from asking a server whether it takes a thinking budget: the environment
+/// these tests run in is the file's alone, and a move sends the requests its test scripts and no other.
+fn no_env(name: &str) -> Option<OsString> {
+    (name == "TONGS_ASK_BUDGET").then(|| OsString::from("off"))
 }
 
 /// A config file of `engines` (name, endpoint) in `dir`, the first of them the default.
@@ -119,7 +121,7 @@ fn an_effort_of_an_entry_with_no_field_waits_for_the_connect_and_is_taken_by_a_k
         ..EngineFacts::default()
     };
     let settled = basis
-        .effort_with(&kept)
+        .effort_with(Learned::of(kept.budget.as_ref(), Declaring::Nothing))
         .expect("a kept budget takes a level");
     assert_eq!(
         settled.reasoning.budget,
@@ -128,7 +130,7 @@ fn an_effort_of_an_entry_with_no_field_waits_for_the_connect_and_is_taken_by_a_k
         ReasoningEffort::High
     );
     let refused = basis
-        .effort_with(&EngineFacts::default())
+        .effort_with(Learned::of(None, Declaring::Nothing))
         .expect_err("with no fact the same ask is refused by name");
     assert!(
         refused.to_string().contains("declares no `effort_field`"),

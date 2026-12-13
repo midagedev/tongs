@@ -350,8 +350,13 @@ impl fmt::Display for ReuseModel {
 /// How an engine takes a cap on the model's thinking.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ThinkingBudget {
-    /// An integer `reasoning_budget` in each request, `-1` for no cap: what a server declares as `request`.
+    /// An integer `reasoning_budget` in each request, `-1` for no cap: what a server declares as `request`, or what a
+    /// request that carried it was not refused for (source [`FactSource::Probed`], one request).
     PerRequest,
+    /// The server refused a request that carried `reasoning_budget` (400 or 422), when it was asked once: kept so that it is
+    /// not asked again, and no budget is sent. A fact the person's entry (`effort_field`) and a declaration of the server
+    /// both stand over.
+    Refused,
 }
 
 impl ThinkingBudget {
@@ -360,13 +365,14 @@ impl ThinkingBudget {
     pub const fn word(self) -> &'static str {
         match self {
             Self::PerRequest => "request",
+            Self::Refused => "refused",
         }
     }
 
     /// The budget a word names, when it names one.
     #[must_use]
     pub fn named(word: &str) -> Option<Self> {
-        [Self::PerRequest]
+        [Self::PerRequest, Self::Refused]
             .into_iter()
             .find(|budget| budget.word() == word)
     }
@@ -510,8 +516,10 @@ pub struct EngineFacts {
     /// (`run::turn::PROBED_READ_MARGIN`) so that it never cuts off a long prompt the engine is still reading. A writer
     /// that sees a slower read replaces it.
     pub prefill: Option<Fact<PrefillRate>>,
-    /// How the engine takes a cap on the model's thinking, when its `/props` declared one and `tongs doctor --save` kept
-    /// it (source [`FactSource::Declared`]); `None` when nothing was kept, which is not a statement that it takes none.
+    /// How the engine takes a cap on the model's thinking: what its `/props` declared when `tongs doctor --save` kept it
+    /// (source [`FactSource::Declared`]), or what one request that carried the field came to, kept by a start or by the
+    /// doctor (source [`FactSource::Probed`], [`ThinkingBudget::PerRequest`] when the server did not refuse it,
+    /// [`ThinkingBudget::Refused`] when it did); `None` when nothing was kept: it was not asked yet, or the ask got no answer.
     pub budget: Option<Fact<ThinkingBudget>>,
 }
 

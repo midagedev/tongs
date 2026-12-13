@@ -9,12 +9,12 @@ use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
 use tongs_core::entry::FactSource;
 use tongs_core::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use tongs_core::probe::{
-    BOUND, CachedSeen, Check, CountSource, Failure, Findings, Measured, Parallel, RATE_FLOOR,
-    Seats, Skipped, run,
+    BOUND, BUDGET_ASK_LIMIT, BudgetAsked, CachedSeen, Check, CountSource, Failure, Findings,
+    Measured, NoAnswer, Parallel, RATE_FLOOR, Seats, Skipped, ask_budget, run,
 };
 use tongs_core::run::{FixedTimer, TokioTimer};
 use tongs_core::units::{Tokens, UnixMillis};
-use tongs_core::wire::ReasoningRule;
+use tongs_core::wire::{ReasoningBudget, ReasoningRule};
 use tongs_fake::{
     Answer, Caps, CountsMode, Declares, FakeServer, Profile, PropsRoute, Reply, StatusCode,
     ToolCallReply,
@@ -505,5 +505,137 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
         stored,
         "nothing measured, nothing changed"
     );
+    Ok(())
+}
+
+/// The budget question to `server`, on the real timer, and every request the server saw.
+async fn ask(server: &FakeServer) -> Res<BudgetAsked> {
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    Ok(ask_budget(&engine, &TokioTimer, ReasoningBudget::Tokens(4096)).await)
+}
+
+#[tokio::test]
+async fn a_server_that_answers_the_budget_question_did_not_refuse_the_field_and_one_small_request_carried_it()
+-> Res<()> {
+    let server = llama([Reply::text("ok")], false).await?;
+    let asked = ask(&server).await?;
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .collect();
+    server.shutdown().await?;
+    assert_eq!(asked, BudgetAsked::Taken);
+    assert_eq!(chats.len(), 1, "one request, and no other");
+    let body: serde_json::Value = serde_json::from_str(&chats[0].body)?;
+    assert_eq!(body["reasoning_budget"], 4096, "{body}");
+    assert_eq!(body["max_tokens"], 1, "one answer token: {body}");
+    assert_eq!(
+        body["messages"].as_array().map(Vec::len),
+        Some(1),
+        "one short message: {body}"
+    );
+    assert!(
+        body.get("tools")
+            .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)),
+        "no tools: {body}"
+    );
+    // 2026-12-13: the bytes of the question, whole. The model is the one the engine serves; the rest is the question: no system
+    // message, one user message, one answer token, the field, then the streaming fields every request of the adapter carries.
+    let model = body["model"].as_str().ok_or("the model")?;
+    assert_eq!(
+        chats[0].body,
+        format!(
+            r#"{{"model":"{model}","max_tokens":1,"reasoning_budget":4096,"stream":true,"stream_options":{{"include_usage":true}},"messages":[{{"role":"user","content":"Say ok."}}]}}"#
+        ),
+        "the one request that asks whether a server takes a thinking budget is these bytes and no others"
+    );
+    let fact = asked.fact("b13129-79fb30779").ok_or("a fact")?;
+    assert_eq!(fact.value, ThinkingBudget::PerRequest);
+    assert_eq!(
+        fact.source,
+        FactSource::Probed {
+            requests: 1,
+            server_version: "b13129-79fb30779".to_owned()
+        },
+        "what the ask settled is a probed fact of one request, not a declared one"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_400_or_a_422_is_a_refusal_of_the_field_and_it_is_kept_as_one() -> Res<()> {
+    for status in [StatusCode::BAD_REQUEST, StatusCode::UNPROCESSABLE_ENTITY] {
+        let server = llama(
+            [Reply::error(status, "unknown field: reasoning_budget")],
+            false,
+        )
+        .await?;
+        let asked = ask(&server).await?;
+        server.shutdown().await?;
+        assert_eq!(
+            asked,
+            BudgetAsked::Refused {
+                status: status.as_u16()
+            }
+        );
+        let fact = asked.fact("unknown").ok_or("a fact")?;
+        assert_eq!(fact.value, ThinkingBudget::Refused, "{status}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_answer_that_says_nothing_of_the_field_settles_nothing_and_keeps_nothing() -> Res<()> {
+    for status in [
+        StatusCode::UNAUTHORIZED,
+        StatusCode::FORBIDDEN,
+        StatusCode::NOT_FOUND,
+        StatusCode::REQUEST_TIMEOUT,
+        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::INTERNAL_SERVER_ERROR,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ] {
+        let server = llama(
+            [Reply::error(
+                status,
+                "a refusal that is not about the field",
+            )],
+            false,
+        )
+        .await?;
+        let asked = ask(&server).await?;
+        server.shutdown().await?;
+        assert_eq!(
+            asked,
+            BudgetAsked::NoAnswer(NoAnswer::Status(status.as_u16())),
+            "{status}: a wrong key, a missing route and a busy server are not a server that refuses a budget"
+        );
+        assert!(asked.fact("unknown").is_none(), "{status}: nothing is kept");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_stays_silent_is_given_the_limit_and_no_more_and_nothing_is_kept() -> Res<()>
+{
+    let server = llama([Reply::Stall(Answer::text("ok"))], false).await?;
+    let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
+    let timer = FixedTimer::new(Arc::clone(&clock));
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let asked = ask_budget(&engine, &timer, ReasoningBudget::Tokens(4096)).await;
+    server.shutdown().await?;
+    assert_eq!(asked, BudgetAsked::NoAnswer(NoAnswer::TimedOut));
+    assert_eq!(BUDGET_ASK_LIMIT.get(), 10_000);
+    assert_eq!(
+        timer
+            .slept()
+            .iter()
+            .map(|slept| slept.get())
+            .collect::<Vec<_>>(),
+        [BUDGET_ASK_LIMIT.get()],
+        "the request raced the limit, once"
+    );
+    assert!(asked.fact("unknown").is_none());
     Ok(())
 }

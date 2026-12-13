@@ -12,7 +12,7 @@ use super::tools::SessionTools;
 use crate::clock::{Clock, SystemClock};
 use crate::engine::{Engine, EngineId};
 use crate::entry::{ApproverKind, EnvName, Folder, HeaderEntry, PolicyEvent, Why};
-use crate::facts::{EngineFacts, Facts};
+use crate::facts::{EngineFacts, Fact, Facts, ThinkingBudget};
 use crate::ids::{Ids, SessionId};
 use crate::journal::{Journal, JournalError};
 use crate::sight::Sight;
@@ -800,6 +800,39 @@ impl Harness {
                 engine: engine.clone(),
             })?;
         engines.first = held;
+        Ok(())
+    }
+
+    /// Keeps `budget`, how `engine` takes a thinking budget, in its stored facts, over what is stored there: every other stored
+    /// fact stays as it was, and the facts the host configured for the run are not written (a flag given for one run is not
+    /// what the server is). A stored budget is replaced.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::NoFactStore`] when the harness has no fact store; [`SessionError::Journal`] when the store's file does
+    /// not read or cannot be written.
+    ///
+    /// # Cancel safety
+    ///
+    /// Dropped, the file was replaced whole or not at all.
+    pub async fn record_budget(
+        &self,
+        engine: &EngineId,
+        budget: Fact<ThinkingBudget>,
+    ) -> Result<(), SessionError> {
+        let Some(store) = &self.seats.fact_store else {
+            return Err(SessionError::NoFactStore);
+        };
+        let mut stored = store
+            .read_facts(engine)
+            .await
+            .map_err(JournalError::from)?
+            .unwrap_or_default();
+        stored.budget = Some(budget);
+        store
+            .write_facts(engine, &stored)
+            .await
+            .map_err(JournalError::from)?;
         Ok(())
     }
 

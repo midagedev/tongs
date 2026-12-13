@@ -35,8 +35,12 @@ What is different, and where to check it:
   two problems, both fixed, and lists what it did not test ([Security](#security)).
 - **A thinking budget, on by default where a server takes one.** `--effort` sends `reasoning_budget`, a cap on thinking in
   tokens: low 1024, medium 4096, high 16384, xhigh 32768, max -1 (no cap). `--effort off` turns thinking off. A server that
-  declares `reasoning_budget: "request"` in `/props` takes it with no config after `tongs doctor --save` and gets `medium`
-  when no effort is set; tongs says so at the start. Why: replaying one saved first request of an agent task 8 times per
+  declares `reasoning_budget: "request"` in `/props` takes it with no config and nothing to save, even from a start by
+  `--endpoint` alone, and gets `medium` when no effort is set; tongs says so at the start. A server that declares nothing
+  (neither `bloomery-serve` 0.4.6 nor `llama-server` does) is asked once at its first start, by one request of one answer
+  token that carries the field: it is kept and the budget sent when the server does not refuse it (a server may accept the
+  field and ignore it), and not sent when it does or when no answer comes, and the start says which in one row.
+  `TONGS_ASK_BUDGET=off` makes no such request; naming an engine with `"effort_field": "reasoning_budget"` needs none. Why: replaying one saved first request of an agent task 8 times per
   setting on Qwen4-35B-A3B (`bloomery-serve`), the first answer was anomalous (no call, a short or cut file, or a script
   that does not parse) in 6 of 8 with no budget, 1 of 8 at 4096 and 0 of 8 with thinking off; on a hosted copy, 4 of 7
   writes were broken. It is one request and one model; syntax and completeness were judged, not quality, and no effect on

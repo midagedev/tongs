@@ -15,7 +15,7 @@
 //! | the slots | `total_slots` | `total_slots` |
 //! | what the template supports | `chat_template_caps` (`supports_tools`, `supports_parallel_tool_calls`) | `chat_template_caps` (the same, and `supports_preserve_reasoning`, `reasoning_effort_levels`) |
 //! | how thinking is switched off | `thinking_off` | not declared |
-//! | how a thinking budget is taken | `reasoning_budget` (`request`: an integer field of each request) | not declared |
+//! | how a thinking budget is taken | the key tongs reads is `reasoning_budget` (`request`: an integer field of each request); neither captured document has it | not declared |
 //!
 //! `modalities.vision` is not part of the identity: it says whether this run has an image encoder, which a restart of
 //! the same model may change. It is read as a declaration ([`Props::vision`]) and never fingerprinted.

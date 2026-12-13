@@ -38,6 +38,7 @@ const PRETTY: &str = r#"{
 fn a_value_is_written_as_the_json_it_is_typed_as() {
     for (path, typed, written) in [
         ("memory", "off", "\"off\""),
+        ("ask_budget", "off", "\"off\""),
         ("reduced_motion", "true", "true"),
         ("max_turns", "40", "40"),
         ("system", "./notes.txt", "\"./notes.txt\""),

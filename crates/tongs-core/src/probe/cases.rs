@@ -4,8 +4,8 @@
 use crate::engine::{Answer, ModelName};
 use crate::units::Tokens;
 use crate::wire::{
-    ChatRequest, ReasoningRule, RequestFields, Temperature, ToolSpecs, UserPart, WireError,
-    WireHeader, WireMessage, WireVersion,
+    ChatRequest, ReasoningBudget, ReasoningRule, RequestFields, Temperature, ToolSpecs, UserPart,
+    WireError, WireHeader, WireMessage, WireVersion,
 };
 
 /// The one tool the tool question offers.
@@ -54,6 +54,27 @@ pub(super) const PLAIN_ANSWER: Tokens = Tokens::new(32);
 // writes under about 11 tokens a second [derived: 512 + 3 x 32 tokens in the 55 s the run has after its prompt reads, 5 s
 // being a design value] ends the run as "bound spent" (75), as one that is stuck.
 pub(super) const TOOL_ANSWER: Tokens = Tokens::new(512);
+
+/// What the budget question says: one short user message, so that the prompt is a few tokens.
+const ASK_BUDGET: &str = "Say ok.";
+
+/// The answer tokens the budget question may take: the question is whether the field is refused, not what is answered.
+pub(super) const BUDGET_ANSWER: Tokens = Tokens::new(1);
+
+/// The question whether a server takes `reasoning_budget`: the smallest chat request there is (one short user message, no
+/// tools, one answer token) carrying `budget`, built from the wire's own pieces so that the field is written as a session
+/// writes it. It is streamed, as every request of the adapter is.
+pub(super) fn budget_question(model: ModelName, budget: ReasoningBudget) -> ChatRequest {
+    let mut fields = RequestFields::model(model);
+    fields.max_tokens = Some(BUDGET_ANSWER);
+    fields.reasoning_budget = Some(budget);
+    ChatRequest::new(
+        WireVersion::CURRENT,
+        WireHeader::new(None, None),
+        vec![WireMessage::user(&[UserPart::Text(ASK_BUDGET)])],
+        fields,
+    )
+}
 
 /// What the questions are made from: the model asked and a mark that makes this run's prompt one no earlier run left in
 /// the server's cache, so the first request reads every token of it.

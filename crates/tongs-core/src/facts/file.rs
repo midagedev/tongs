@@ -9,8 +9,9 @@
 //! ```
 //!
 //! `reuse` is written in `--reuse`'s grammar and `prefill` in tokens a second; either is absent when unknown. `budget` is
-//! how the server takes a cap on thinking (`"request"`), written only when its `/props` declared one and `tongs doctor
-//! --save` kept it. A file that does not read, is of another version or is about another engine is refused by name, never
+//! how the server takes a cap on thinking (`"request"`, or `"refused"` for a server that refused the field when asked),
+//! written only when its `/props` declared one and `tongs doctor --save` kept it, or when a request that carried the
+//! field was answered or refused and the start (or the doctor) kept what came of it. A file that does not read, is of another version or is about another engine is refused by name, never
 //! read as defaults.
 
 use serde::{Deserialize, Serialize};
@@ -65,7 +66,7 @@ pub enum FactFileError {
     ZeroRate,
     /// The thinking budget is a word this build does not read.
     #[error(
-        "fact_budget: the stored thinking budget `{found}` is not one this build reads (request) — probe the engine again"
+        "fact_budget: the stored thinking budget `{found}` is not one this build reads (request, refused) — probe the engine again"
     )]
     Budget {
         /// The word written.

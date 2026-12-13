@@ -40,6 +40,7 @@ fn tongs(url: &str, tmp: &Tmp, json: bool) -> Command {
         .env_remove("HOME")
         .env_remove("TONGS_ENDPOINT")
         .env_remove("TONGS_CONFIG")
+        .env("TONGS_ASK_BUDGET", "off")
         .current_dir(tmp.path().join("work"))
         .stdin(Stdio::null())
         .kill_on_drop(true);

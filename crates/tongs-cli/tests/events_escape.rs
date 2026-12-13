@@ -85,6 +85,7 @@ fn tongs(url: &str, state: &Path, work: &Path) -> Command {
         .env_remove("TERM")
         .env_remove("NO_COLOR")
         .env_remove("COLORTERM")
+        .env("TONGS_ASK_BUDGET", "off")
         .current_dir(work)
         .stdin(Stdio::null())
         .kill_on_drop(true);

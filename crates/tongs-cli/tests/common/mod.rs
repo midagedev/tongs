@@ -120,7 +120,10 @@ pub(crate) async fn tongs_with(
         }
         None => Stdio::null(),
     };
+    // The one request that asks a server whether it takes a thinking budget is off in every run but the one that is about it
+    // (`vars` may set it): a start under test sends the requests its test scripts, and nothing before them.
     command
+        .env("TONGS_ASK_BUDGET", "off")
         .envs(vars.iter().copied())
         .stdin(stdin)
         .stdout(Stdio::piped())

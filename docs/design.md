@@ -412,11 +412,25 @@ in the digest, only a session's start can ask for them, and a reopen or a `/mode
 name. A server may refuse a field or take and ignore it, which no wire says, so tongs sends only what the entry declares:
 a value it does not declare is refused by name before the first request, and the file's top-level `effort` applies to an
 engine that declares it and to no other. A `/model` move leaves the old engine's ask behind and asks the new engine's own
-(its `effort`, else the file's). An engine's entry is the first declaration; where it declares no field, the engine's kept
-facts may: a server whose `/props` declares `reasoning_budget` as `request` (the one word read; any other is shown as written
-and read as not declared) is kept by `tongs doctor --save` as the fact `budget`, source declared at `/props`, and an ask of
-an entry with no field then takes `reasoning_budget`, the entry's own field always winning. A fact is read by the engine's id,
-which the connect makes known, so an ask no entry field takes is refused after the connect and before the first request.
+(its `effort`, else the file's). An engine's entry is the first declaration; where it declares no field (every start by
+`--endpoint` alone), a fact may: a server whose `/props` declares `reasoning_budget` as `request` (the one word read; any
+other is shown as written and read as not declared) says it at the connect, which a start reads itself, and `tongs doctor
+--save` keeps the same declaration as the fact `budget`, source declared at `/props`, for a later start of a build that does
+not say it. Either way an ask of an entry with no field then takes `reasoning_budget`, the entry's own field always winning, and
+the start's default row says whose word it rests on. Where neither is there, a start of the chat or of `tongs run PROMPT`
+asks the server once (`effort::learn`, `probe::ask_budget`): one streamed request of one answer token, `Say ok.`, no tools,
+carrying `reasoning_budget` 4096, within 10 seconds, before the first turn and never journaled. The question is not whether
+the server shortens its thinking, which no request shows (a field a server ignores costs nothing), but whether it refuses the
+field, which would fail a start: 2xx is kept as `request` with source probed and one request, and a server that took the field
+and ignored it is told so in the start's row; 400 and 422, the statuses that say the request itself is wrong, are kept as the
+fact `refused` and send nothing; every other answer (a wrong key, a missing route, 408, 429, 5xx, a timeout, no connection, a
+cut stream) settles nothing, keeps nothing, sends no budget and is asked again at the next start, and never fails it. It is
+not asked where the entry names a field, for `--effort off`, by `tongs run -p`, `--script` or `tongs config`, or where
+`TONGS_ASK_BUDGET` or the file's `ask_budget` says off; with it off, or with no answer, the start says so once
+(`thinking_budget_unknown`) and an ask for an effort is refused naming why and the way out. `tongs doctor` makes the same
+request by the same function and shows what it came to, and `--save` keeps it (and undoes a kept refusal). The one function
+that decides what the facts mean is `effort::Learned::of`. A kept fact is read by the engine's id, which the connect makes
+known, so an ask no entry field takes is refused after the connect and before the first turn.
 One engine is asked for something unasked: a `reasoning_budget` engine with no effort set
 anywhere is sent `medium`, as a state of its own that is not an asked effort, so a reopened session that carries a budget keeps
 it and the line that says the default is derived from what the session sends.

@@ -960,6 +960,60 @@ async fn run_in(url: &str, state: &Tmp, more: &[&str]) -> Res<Ran> {
     tongs(DEADLINE, &args, &[]).await
 }
 
+/// `tongs run hello` as [`run_in`], with the one request that asks a server whether it takes a thinking budget turned on, which
+/// the other runs of these tests leave off so that a scripted reply goes to the turn it was written for.
+async fn asking_in(url: &str, state: &Tmp, more: &[&str]) -> Res<Ran> {
+    let state = state.path().join("state");
+    let mut args: Vec<&OsStr> = vec![
+        OsStr::new("run"),
+        OsStr::new("--endpoint"),
+        OsStr::new(url),
+        OsStr::new("--state-dir"),
+        state.as_os_str(),
+    ];
+    args.extend(more.iter().map(OsStr::new));
+    args.push(OsStr::new("hello"));
+    tongs(DEADLINE, &args, &[("TONGS_ASK_BUDGET", "on")]).await
+}
+
+/// How many POSTs `server` has seen.
+fn posts(server: &FakeServer) -> usize {
+    server
+        .requests()
+        .iter()
+        .filter(|request| request.method == "POST")
+        .count()
+}
+
+/// The `reasoning_budget` each chat request of `server` carried.
+fn budgets_of(server: &FakeServer) -> Res<Vec<Option<i64>>> {
+    Ok(bodies(server)?
+        .iter()
+        .map(|body| body["reasoning_budget"].as_i64())
+        .collect())
+}
+
+/// The rows of `stderr` that start with `name`.
+fn rows_named<'a>(stderr: &'a str, name: &str) -> Vec<&'a str> {
+    stderr
+        .lines()
+        .filter(|line| line.starts_with(name))
+        .collect()
+}
+
+/// The text of the one fact file under `state`, or `None` where there is none.
+fn fact_file(state: &Tmp) -> Res<Option<String>> {
+    let dir = state.path().join("state").join("sessions").join("facts");
+    if !dir.exists() {
+        return Ok(None);
+    }
+    let files: Vec<_> = std::fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
+    let [file] = files.as_slice() else {
+        return Err(format!("one fact file, not {files:?}").into());
+    };
+    Ok(Some(std::fs::read_to_string(file.path())?))
+}
+
 /// The bodies of the chat requests `server` saw.
 fn bodies(server: &FakeServer) -> Res<Vec<Value>> {
     server
@@ -997,9 +1051,12 @@ async fn a_server_that_declares_a_budget_per_request_is_shown_as_taking_one_and_
         ran.stdout
     );
     let flat = joined(&ran.stdout);
+    // RE-PIN(2026-12-13): was "with --save, ask for a thinking budget …": the line waited for `--save`. A start reads the
+    // server's own declaration, so the line holds without it, and says so.
     assert!(
-        flat.contains("with --save, ask for a thinking budget of tokens by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1) with --effort, and for medium (4096 tokens) when no effort is set"),
-        "what tongs will do, with the table and the default: {}",
+        flat.contains("ask for a thinking budget of tokens by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1) with --effort, and for medium (4096 tokens) when no effort is set, in a start whose engine's entry declares no `effort_field`: the server's /props declares it, so no --save is needed")
+            && !flat.contains("with --save, ask for a thinking budget"),
+        "what tongs will do, with the table and the default, and that --save is not what turns it on: {}",
         ran.stdout
     );
     assert!(
@@ -1140,39 +1197,654 @@ async fn after_save_a_run_on_an_entry_that_declares_nothing_takes_its_effort_as_
     Ok(())
 }
 
+// RE-PIN(2026-12-13): this was `without_the_save_an_effort_of_an_entry_that_declares_nothing_is_refused_after_the_connect_and_before_any_request`,
+// which held that "the live declaration alone is not the fact": a start on a server whose `/props` declares `request`, with
+// no saved fact, sent no budget, and `--effort high` was refused. The defect it pinned: a start by `--endpoint` alone, what
+// a first run and an adapter type, ran without the budget the product holds as its default (4,096 tokens, `effort.rs`
+// PIN 2026-12-12: an abnormal first answer 6 of 8 times without a budget, 1 of 8 with one) even on a server that said it
+// takes one. A start now reads that declaration as a fact of its own ("declared"), with nothing to save and no request
+// beyond the connect's. Red line of the test below before the change: `["reasoning_budget"]` of the first request was
+// null, not 4096. It runs with the request that asks turned on, so that it also holds that a declaration comes first.
 #[tokio::test]
-async fn without_the_save_an_effort_of_an_entry_that_declares_nothing_is_refused_after_the_connect_and_before_any_request()
+async fn a_start_by_an_endpoint_alone_sends_the_budget_the_server_declares_and_asks_nothing_though_asking_is_on()
+-> Res<()> {
+    let server = budgeted(Some("request"), (0..4).map(|_| Reply::text("ok")).collect()).await?;
+    let state = Tmp::new()?;
+    let by_default = asking_in(&server.url(), &state, &[]).await?;
+    assert_eq!(by_default.code, Some(0), "stderr: {}", by_default.stderr);
+    let high = asking_in(&server.url(), &state, &["--effort", "high"]).await?;
+    assert_eq!(high.code, Some(0), "stderr: {}", high.stderr);
+    let off = asking_in(&server.url(), &state, &["--effort", "off"]).await?;
+    assert_eq!(off.code, Some(0), "stderr: {}", off.stderr);
+    let sent = bodies(&server)?;
+    let budgets: Vec<Option<i64>> = sent
+        .iter()
+        .map(|body| body["reasoning_budget"].as_i64())
+        .collect();
+    assert_eq!(
+        budgets,
+        [Some(4_096), Some(16_384), None],
+        "no effort is the default medium, a level is its tokens, and off is the first header's switch"
+    );
+    assert_eq!(
+        sent[2]["chat_template_kwargs"],
+        serde_json::json!({"enable_thinking": false}),
+        "off is the template's switch, as the entry's reasoning_budget takes it"
+    );
+    assert!(
+        by_default.stderr.contains(
+            "thinking capped at 4096 tokens (effort medium, as this server's /props declares that it takes a budget); --effort max lifts it"
+        ),
+        "the default says whose word it rests on: {}",
+        by_default.stderr
+    );
+    assert!(
+        !by_default.stderr.contains("thinking_budget_unknown")
+            && !high.stderr.contains("thinking capped"),
+        "{} / {}",
+        by_default.stderr,
+        high.stderr
+    );
+    let posts = server
+        .requests()
+        .iter()
+        .filter(|request| request.method == "POST")
+        .count();
+    assert_eq!(
+        posts, 3,
+        "the declaration is read at the connect, with the asking turned on: no request is sent to find out, one POST a run"
+    );
+    assert!(
+        !state
+            .path()
+            .join("state")
+            .join("sessions")
+            .join("facts")
+            .exists(),
+        "and nothing is saved for it: the declaration is read at every start"
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entry_of_the_config_file_that_declares_no_field_takes_the_servers_declared_budget_too()
 -> Res<()> {
     let server = budgeted(Some("request"), vec![Reply::text("ok")]).await?;
+    let state = Tmp::new()?;
+    let config = state.path().join("c.json");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"engines":{{"e":{{"endpoint":"{}"}}}},"default":"e"}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let ran = run_in(
+        &server.url(),
+        &state,
+        &["--config", &config, "--engine", "e"],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(bodies(&server)?[0]["reasoning_budget"], 4_096);
+    server.shutdown().await?;
+    Ok(())
+}
+
+// 2026-12-13: a server that declares nothing of a budget is asked once, by the smallest legal request, whether it refuses the
+// field; the answer is kept for the engine, and a start that finds it asks nothing and carries no extra row.
+#[tokio::test]
+async fn a_start_by_an_endpoint_alone_asks_once_whether_the_field_is_refused_keeps_the_answer_and_asks_nothing_the_next_time()
+-> Res<()> {
+    let server = budgeted(None, (0..6).map(|_| Reply::text("ok")).collect()).await?;
+    let state = Tmp::new()?;
+    let first = asking_in(&server.url(), &state, &[]).await?;
+    assert_eq!(first.code, Some(0), "stderr: {}", first.stderr);
+    assert_eq!(
+        posts(&server),
+        2,
+        "the first start is the question and the turn"
+    );
+    let sent = bodies(&server)?;
+    assert_eq!(
+        sent[0]["max_tokens"], 1,
+        "the question is the smallest legal request: {}",
+        sent[0]
+    );
+    assert!(
+        sent[0].get("tools").is_none_or(Value::is_null),
+        "it offers no tool: {}",
+        sent[0]
+    );
+    assert_eq!(sent[0]["messages"].as_array().map(Vec::len), Some(1));
+    assert_eq!(
+        budgets_of(&server)?,
+        [Some(4_096), Some(4_096)],
+        "the question carries the default and so does the turn it was asked for"
+    );
+    let rows = rows_named(&first.stderr, "thinking_budget_asked:");
+    let [row] = rows.as_slice() else {
+        return Err(format!("the first start says once that it asked: {rows:?}").into());
+    };
+    assert!(
+        row.contains("it did not refuse the field")
+            && row.contains("may take the field and ignore it")
+            && row.contains("a budget of 4096 tokens (effort medium)"),
+        "{row}"
+    );
+    let kept = fact_file(&state)?.ok_or("the answer is kept for the engine")?;
+    assert!(
+        kept.contains("\"request\"") && kept.contains("probed"),
+        "kept as a probed fact: {kept}"
+    );
+
+    let second = asking_in(&server.url(), &state, &[]).await?;
+    assert_eq!(second.code, Some(0), "stderr: {}", second.stderr);
+    assert_eq!(
+        posts(&server),
+        3,
+        "the second start is the turn alone: the answer is read from the engine's facts"
+    );
+    assert_eq!(budgets_of(&server)?[2], Some(4_096));
+    assert!(
+        !second.stderr.contains("thinking_budget_asked")
+            && second.stderr.contains(
+                "a budget of 4096 tokens (effort medium) is sent with each request, as this engine's saved facts say the server did not refuse the field when it was asked"
+            ),
+        "the second start says where the budget comes from and that nothing was asked: {}",
+        second.stderr
+    );
+    let high = asking_in(&server.url(), &state, &["--effort", "high"]).await?;
+    assert_eq!(high.code, Some(0), "stderr: {}", high.stderr);
+    assert_eq!(budgets_of(&server)?[3], Some(16_384));
+    assert_eq!(posts(&server), 4, "a level is taken on the kept fact too");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_level_asked_on_a_first_start_is_carried_by_the_question_too_and_the_start_still_says_it_asked()
+-> Res<()> {
+    let server = budgeted(None, (0..3).map(|_| Reply::text("ok")).collect()).await?;
+    let state = Tmp::new()?;
+    let ran = asking_in(&server.url(), &state, &["--effort", "high"]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(posts(&server), 2);
+    assert_eq!(
+        budgets_of(&server)?,
+        [Some(4_096), Some(16_384)],
+        "the question carries the default, the turn the level asked for"
+    );
+    assert_eq!(
+        rows_named(&ran.stderr, "thinking_budget_asked:").len(),
+        1,
+        "{}",
+        ran.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+// A refusal is a 400 or a 422: the server read the field and said no. It is kept, so it is not asked again, and what it
+// costs the person is one row, once.
+#[tokio::test]
+async fn a_server_that_refuses_the_field_is_sent_no_budget_and_the_refusal_is_said_once_and_kept()
+-> Res<()> {
+    for status in [400, 422] {
+        let server = budgeted(
+            None,
+            vec![
+                Reply::error(
+                    StatusCode::from_u16(status)?,
+                    "unknown field reasoning_budget",
+                ),
+                Reply::text("ok"),
+                Reply::text("ok"),
+                Reply::text("ok"),
+            ],
+        )
+        .await?;
+        let state = Tmp::new()?;
+        let first = asking_in(&server.url(), &state, &[]).await?;
+        assert_eq!(first.code, Some(0), "{status}: stderr: {}", first.stderr);
+        assert_eq!(posts(&server), 2, "{status}: the question and the turn");
+        assert_eq!(
+            budgets_of(&server)?,
+            [Some(4_096), None],
+            "{status}: the turn carries no budget"
+        );
+        let rows = rows_named(&first.stderr, "thinking_budget_refused:");
+        let [row] = rows.as_slice() else {
+            return Err(format!("{status}: said once: {rows:?}").into());
+        };
+        assert!(
+            row.contains(&format!("refused the field with {status}"))
+                && row.contains("so that it is not asked again")
+                && row.contains("`effort_field`"),
+            "{status}: {row}"
+        );
+        let kept = fact_file(&state)?.ok_or("the refusal is kept")?;
+        assert!(kept.contains("refused"), "{status}: {kept}");
+
+        let second = asking_in(&server.url(), &state, &[]).await?;
+        assert_eq!(second.code, Some(0), "{status}: stderr: {}", second.stderr);
+        assert_eq!(posts(&server), 3, "{status}: not asked again");
+        assert_eq!(budgets_of(&server)?[2], None);
+        assert!(
+            !second.stderr.contains("thinking_budget"),
+            "{status}: a kept refusal stands quietly: {}",
+            second.stderr
+        );
+        let high = asking_in(&server.url(), &state, &["--effort", "high"]).await?;
+        assert_eq!(high.code, Some(64), "{status}: stderr: {}", high.stderr);
+        assert!(
+            high.stderr.contains("declares no `effort_field`")
+                && high
+                    .stderr
+                    .contains("the server refused a request that carried a thinking budget")
+                && high.stderr.contains("tongs doctor --save"),
+            "{status}: an effort asked of a refusing server is refused by name: {}",
+            high.stderr
+        );
+        assert_eq!(posts(&server), 3, "{status}: refused before any request");
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+// Only a refusal of the field settles it. A server that answers 401 or 404 or 429 or 5xx said nothing of the field, and a
+// start that gets such an answer sends no budget, keeps nothing and asks again at its next start.
+#[tokio::test]
+async fn an_answer_that_says_nothing_of_the_field_sends_no_budget_keeps_nothing_and_is_asked_again()
+-> Res<()> {
+    for status in [401, 404, 429, 503] {
+        let server = budgeted(
+            None,
+            vec![
+                Reply::error(StatusCode::from_u16(status)?, "not now"),
+                Reply::text("ok"),
+                Reply::text("ok"),
+                Reply::text("ok"),
+            ],
+        )
+        .await?;
+        let state = Tmp::new()?;
+        let first = asking_in(&server.url(), &state, &[]).await?;
+        assert_eq!(first.code, Some(0), "{status}: stderr: {}", first.stderr);
+        assert_eq!(budgets_of(&server)?, [Some(4_096), None], "{status}");
+        let rows = rows_named(&first.stderr, "thinking_budget_unknown:");
+        let [row] = rows.as_slice() else {
+            return Err(format!("{status}: said once: {rows:?}").into());
+        };
+        assert!(
+            row.contains("no thinking budget is sent")
+                && row.contains(&format!("{status}"))
+                && row.contains("asked again at the next start"),
+            "{status}: {row}"
+        );
+        assert!(
+            fact_file(&state)?.is_none(),
+            "{status}: nothing is kept of an answer that said nothing of the field"
+        );
+        let second = asking_in(&server.url(), &state, &[]).await?;
+        assert_eq!(second.code, Some(0), "{status}: stderr: {}", second.stderr);
+        assert_eq!(
+            posts(&server),
+            4,
+            "{status}: the second start asks again, and its question is answered now"
+        );
+        assert_eq!(
+            budgets_of(&server)?[2..],
+            [Some(4_096), Some(4_096)],
+            "{status}"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+// A hosted API has no `/props`; it is asked as any server is, once, and a refusal kept leaves its later starts quiet.
+#[tokio::test]
+async fn a_server_that_answers_no_props_is_asked_once_too_and_a_kept_refusal_leaves_a_clean_run_silent()
+-> Res<()> {
+    let server = FakeServer::builder(Profile::Slot)
+        .replies(vec![
+            Reply::error(
+                StatusCode::BAD_REQUEST,
+                "Unrecognized request argument: reasoning_budget",
+            ),
+            Reply::text("ok"),
+            Reply::text("ok"),
+        ])
+        .start()
+        .await?;
+    let state = Tmp::new()?;
+    let first = asking_in(&server.url(), &state, &[]).await?;
+    assert_eq!(first.code, Some(0), "stderr: {}", first.stderr);
+    assert_eq!(
+        rows_named(&first.stderr, "thinking_budget_refused:").len(),
+        1,
+        "{}",
+        first.stderr
+    );
+    assert!(bodies(&server)?[1].get("reasoning_budget").is_none());
+    let quiet = asking_in(&server.url(), &state, &[]).await?;
+    assert_eq!(quiet.code, Some(0), "stderr: {}", quiet.stderr);
+    assert!(
+        !quiet.stderr.contains("thinking"),
+        "a hosted API that refused once is not asked again and says nothing: {}",
+        quiet.stderr
+    );
+    assert_eq!(posts(&server), 3);
+    server.shutdown().await?;
+    Ok(())
+}
+
+// `--effort off` sends no budget, so there is nothing to ask; an entry that names `effort_field` says how the server takes
+// one, so there is nothing to ask either; and `$TONGS_ASK_BUDGET=off` is the person's word that nothing is asked.
+#[tokio::test]
+async fn effort_off_an_entry_field_and_the_variable_each_stop_the_question() -> Res<()> {
+    let server = budgeted(None, (0..4).map(|_| Reply::text("ok")).collect()).await?;
+    let state = Tmp::new()?;
+    let off = asking_in(&server.url(), &state, &["--effort", "off"]).await?;
+    assert_eq!(off.code, Some(64), "stderr: {}", off.stderr);
+    assert!(
+        off.stderr
+            .contains("it was not asked: `--effort off` has no budget to ask about"),
+        "--effort off has no budget to send, so none is asked about, and it is refused naming why: {}",
+        off.stderr
+    );
+    assert_eq!(posts(&server), 0, "refused before any request");
+    assert!(fact_file(&state)?.is_none());
+
+    let config = state.path().join("c.json");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"engines":{{"e":{{"endpoint":"{}","effort_field":"reasoning_budget"}}}},"default":"e"}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let entry = asking_in(
+        &server.url(),
+        &state,
+        &["--config", &config, "--engine", "e"],
+    )
+    .await?;
+    assert_eq!(entry.code, Some(0), "stderr: {}", entry.stderr);
+    assert_eq!(posts(&server), 1, "an entry's field is never asked about");
+    assert_eq!(budgets_of(&server)?[0], Some(4_096));
+    assert!(fact_file(&state)?.is_none());
+
+    let mut args: Vec<&OsStr> = vec![OsStr::new("run"), OsStr::new("--endpoint")];
+    let url = server.url();
+    args.push(OsStr::new(&url));
+    let state_dir = state.path().join("state");
+    args.extend([
+        OsStr::new("--state-dir"),
+        state_dir.as_os_str(),
+        OsStr::new("hello"),
+    ]);
+    let variable = tongs(DEADLINE, &args, &[("TONGS_ASK_BUDGET", "off")]).await?;
+    assert_eq!(variable.code, Some(0), "stderr: {}", variable.stderr);
+    assert_eq!(posts(&server), 2, "TONGS_ASK_BUDGET=off asks nothing");
+    assert_eq!(budgets_of(&server)?[1], None);
+    assert!(
+        !variable.stderr.contains("thinking"),
+        "and says nothing of it: {}",
+        variable.stderr
+    );
+
+    let bad = tongs(DEADLINE, &args, &[("TONGS_ASK_BUDGET", "maybe")]).await?;
+    assert_eq!(bad.code, Some(78), "stderr: {}", bad.stderr);
+    assert!(bad.stderr.contains("bad_ask_budget:"), "{}", bad.stderr);
+    assert_eq!(posts(&server), 2, "refused before any request");
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_effort_asked_where_the_question_is_off_is_refused_naming_why_and_the_way_out() -> Res<()>
+{
+    let server = budgeted(None, vec![Reply::text("ok")]).await?;
     let state = Tmp::new()?;
     let ran = run_in(&server.url(), &state, &["--effort", "high"]).await?;
     assert_eq!(ran.code, Some(64), "stderr: {}", ran.stderr);
     assert!(
-        ran.stderr.contains("declares no `effort_field`"),
-        "refused by name: {}",
+        ran.stderr.contains("declares no `effort_field`")
+            && ran
+                .stderr
+                .contains("it was not asked: `--effort off` has no budget to ask about, or `$TONGS_ASK_BUDGET` is off")
+            && ran.stderr.contains("`tongs doctor`"),
+        "refused by name, with why and the way out: {}",
         ran.stderr
     );
     assert!(
-        ran.stderr.contains("tongs doctor --save"),
-        "and the refusal names the other way to declare it: {}",
+        !ran.stderr.contains("a start by --endpoint alone has none"),
+        "the old words, which said what a start could not do and not why: {}",
         ran.stderr
     );
     assert!(
-        bodies(&server)?.is_empty(),
-        "the server declares a budget, and only a kept fact or the entry makes tongs send one: no chat request"
+        server
+            .requests()
+            .iter()
+            .all(|request| request.method != "POST"),
+        "refused before the first request"
     );
-    // With no effort set, nothing is sent either.
-    let plain = run_in(&server.url(), &state, &[]).await?;
-    assert_eq!(plain.code, Some(0), "stderr: {}", plain.stderr);
+    server.shutdown().await?;
+    Ok(())
+}
+
+/// What `tongs doctor` asks of a server that declares nothing of a budget, besides its four questions: the one request a
+/// start makes, through the same function.
+fn then_asked(answer: Reply) -> Vec<Reply> {
+    let mut replies = then(two_calls());
+    replies.push(answer);
+    replies
+}
+
+// 2026-12-13: the doctor asks the question a start asks, by the same function, and shows what it came to in the `budget` row;
+// the four questions are as many as they were.
+#[tokio::test]
+async fn the_doctor_asks_the_one_question_a_start_asks_shows_the_answer_and_save_keeps_it()
+-> Res<()> {
+    let on = [("TONGS_ASK_BUDGET", "on")];
+    let server = budgeted(None, then_asked(Reply::text("ok"))).await?;
+    let state = Tmp::new()?;
+    let ran = doctor_in(&server.url(), &state, &[], &on).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    fits(&ran.stdout);
+    assert_eq!(
+        bodies(&server)?.len(),
+        5,
+        "the four questions, then the one that asks about the budget"
+    );
+    let asked = &bodies(&server)?[4];
+    assert_eq!(asked["max_tokens"], 1, "{asked}");
+    assert_eq!(asked["reasoning_budget"], 4_096, "{asked}");
+    assert!(
+        joined(&ran.stdout).contains("✓ budget asked: a request that carried a thinking budget was not refused (a server may take the field and ignore it)"),
+        "the row says what the question came to: {}",
+        ran.stdout
+    );
+    assert!(
+        joined(&ran.stdout).contains("the server did not refuse the field when asked, which a start asks and keeps by itself, so no --save is needed"),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        fact_file(&state)?.is_none(),
+        "nothing is written without --save"
+    );
+    server.shutdown().await?;
+
+    let server = budgeted(None, then_asked(Reply::text("ok"))).await?;
+    let ran = doctor_in(&server.url(), &state, &["--save", "--json"], &on).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let object: Value = serde_json::from_str(ran.stdout.trim())?;
+    assert_eq!(object["budget_ask"], serde_json::json!({"status": "taken"}));
+    assert_eq!(object["kept"]["thinking_budget"], "request");
+    assert_eq!(object["requests"], 4, "the four questions are still four");
+    let kept: Value = serde_json::from_str(fact_file(&state)?.ok_or("the answer is kept")?.trim())?;
+    assert_eq!(kept["budget"]["value"], "request");
+    assert!(
+        kept["budget"]["source"].get("probed").is_some(),
+        "kept as a fact a request showed, not as one the server declared: {kept}"
+    );
+    server.shutdown().await?;
+
+    // A start now finds the fact and asks nothing.
+    let server = budgeted(None, vec![Reply::text("ok")]).await?;
+    let start = asking_in(&server.url(), &state, &[]).await?;
+    assert_eq!(start.code, Some(0), "stderr: {}", start.stderr);
+    assert_eq!(posts(&server), 1, "the doctor's answer is the start's");
+    assert_eq!(budgets_of(&server)?, [Some(4_096)]);
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_the_doctor_sees_is_shown_with_its_status_and_save_undoes_a_refusal_a_start_kept()
+-> Res<()> {
+    let on = [("TONGS_ASK_BUDGET", "on")];
+    let state = Tmp::new()?;
+    let server = budgeted(
+        None,
+        vec![
+            Reply::error(StatusCode::UNPROCESSABLE_ENTITY, "no such field"),
+            Reply::text("ok"),
+        ],
+    )
+    .await?;
+    let kept = asking_in(&server.url(), &state, &[]).await?;
+    assert_eq!(kept.code, Some(0), "stderr: {}", kept.stderr);
+    assert!(fact_file(&state)?.is_some_and(|text| text.contains("refused")));
+    server.shutdown().await?;
+
+    let server = budgeted(None, then_asked(Reply::text("ok"))).await?;
+    let ran = doctor_in(&server.url(), &state, &["--save"], &on).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        bodies(&server)?.len(),
+        5,
+        "the doctor asks again whatever is kept: it is how a refusal is undone"
+    );
+    assert!(
+        fact_file(&state)?
+            .is_some_and(|text| text.contains("request") && !text.contains("refused")),
+        "the fact now says the field was not refused"
+    );
+    server.shutdown().await?;
+
+    let server = budgeted(
+        None,
+        then_asked(Reply::error(
+            StatusCode::BAD_REQUEST,
+            "unsupported parameter",
+        )),
+    )
+    .await?;
+    let ran = doctor_in(&server.url(), &Tmp::new()?, &["--json"], &on).await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "refusing the field is not a failed engine: {}",
+        ran.stderr
+    );
+    let object: Value = serde_json::from_str(ran.stdout.trim())?;
+    assert_eq!(
+        object["budget_ask"],
+        serde_json::json!({"status": "refused", "http": 400})
+    );
+    server.shutdown().await?;
+
+    let server = budgeted(
+        None,
+        then_asked(Reply::error(
+            StatusCode::BAD_REQUEST,
+            "unsupported parameter",
+        )),
+    )
+    .await?;
+    let ran = doctor_in(&server.url(), &Tmp::new()?, &[], &on).await?;
+    assert!(
+        joined(&ran.stdout).contains(
+            "– budget refused: the server refused a request that carried a thinking budget with 400"
+        ),
+        "{}",
+        ran.stdout
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+// What the doctor does not do: ask a server that declares a budget, or ask where `$TONGS_ASK_BUDGET` is off.
+#[tokio::test]
+async fn the_doctor_asks_nothing_of_a_server_that_declares_a_budget_or_where_asking_is_off()
+-> Res<()> {
+    let server = budgeted(Some("request"), then(two_calls())).await?;
+    let declared = doctor_in(
+        &server.url(),
+        &Tmp::new()?,
+        &["--json"],
+        &[("TONGS_ASK_BUDGET", "on")],
+    )
+    .await?;
+    assert_eq!(declared.code, Some(0), "stderr: {}", declared.stderr);
+    assert_eq!(bodies(&server)?.len(), 4, "a declaration comes first");
+    let object: Value = serde_json::from_str(declared.stdout.trim())?;
+    assert!(object["budget_ask"].is_null());
+    server.shutdown().await?;
+
+    let server = budgeted(None, then(two_calls())).await?;
+    let off = doctor_in(&server.url(), &Tmp::new()?, &[], &[]).await?;
+    assert_eq!(off.code, Some(0), "stderr: {}", off.stderr);
+    assert_eq!(bodies(&server)?.len(), 4);
+    assert!(
+        joined(&off.stdout).contains(
+            "– budget not declared: set \"effort_field\": \"reasoning_budget\" in the entry"
+        ),
+        "{}",
+        off.stdout
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_p_run_and_a_script_send_the_bytes_they_always_sent_whatever_the_server_declares()
+-> Res<()> {
+    let server = budgeted(None, (0..2).map(|_| Reply::text("ok")).collect()).await?;
+    let state = Tmp::new()?;
+    let state_dir = state.path().join("state");
+    let ran = tongs(
+        DEADLINE,
+        &[
+            OsStr::new("run"),
+            OsStr::new("--endpoint"),
+            OsStr::new(&server.url()),
+            OsStr::new("--state-dir"),
+            state_dir.as_os_str(),
+            OsStr::new("-p"),
+            OsStr::new("hello"),
+        ],
+        &[("TONGS_ASK_BUDGET", "on")],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(posts(&server), 1, "-p asks nothing, though asking is on");
     assert!(
         bodies(&server)?[0].get("reasoning_budget").is_none(),
-        "the live declaration alone is not the fact: {}",
+        "-p is the byte-fixed check of an address: {}",
         bodies(&server)?[0]
     );
     assert!(
-        !plain.stderr.contains("thinking capped"),
-        "{}",
-        plain.stderr
+        !ran.stderr.contains("thinking capped") && !ran.stderr.contains("thinking_budget_unknown"),
+        "and it says nothing of a budget it does not send: {}",
+        ran.stderr
     );
     server.shutdown().await?;
     Ok(())

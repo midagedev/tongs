@@ -1191,6 +1191,10 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // RE-PIN(2026-12-13): and two lines, `language -` and `language_source -`, after `system_source`: the reply language's key is
 // new, none moved. FAIL-first, observed: this test was red (`tongs_config_prints_the_resolved_settings_as_key_value_lines`)
 // with the lines written and this golden not yet edited.
+// RE-PIN(2026-12-13): and two lines, `ask_budget` and `ask_budget_source`, after `effort_budgets`: the key is new (on until
+// `$TONGS_ASK_BUDGET` or the file says otherwise), none moved. FAIL-first, observed: `tongs_config_prints_the_resolved_settings_as_key_value_lines`
+// was red at tests/cli.rs:1335 with the lines written and this golden not yet edited (and again, when the spawner's own
+// `TONGS_ASK_BUDGET=off` showed as `ask_budget off`: the test now gives the variable empty).
 fn example_report(config: &str, project: &str) -> String {
     let turns = tongs_core::run::Limits::default().turns;
     format!(
@@ -1266,6 +1270,8 @@ effort_source -
 effort_field -
 effort_levels -
 effort_budgets -
+ask_budget on
+ask_budget_source -
 add_dirs -
 allow_rules 0
 deny_rules 0
@@ -1305,7 +1311,9 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
             OsStr::new("--config"),
             OsStr::new(&config),
         ],
-        &[],
+        // The spawner turns the one request about a thinking budget off for every run; empty is `$TONGS_ASK_BUDGET` not given,
+        // so that the report shows the default.
+        &[("TONGS_ASK_BUDGET", "")],
         common::Setup {
             dir: Some(&folder),
             ..common::Setup::default()

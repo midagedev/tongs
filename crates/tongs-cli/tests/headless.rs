@@ -148,6 +148,7 @@ impl Rig {
             .env_remove("HOME")
             .env_remove("TONGS_ENDPOINT")
             .env_remove("TONGS_CONFIG")
+            .env("TONGS_ASK_BUDGET", "off")
             .current_dir(self.work())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

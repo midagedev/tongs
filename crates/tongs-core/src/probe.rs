@@ -13,6 +13,9 @@
 //!    server declares parallel calls, whether two come back in one turn. Its prompt is one the server has not read, so
 //!    its read is a second prompt rate, which stands where the first request's was a server's start-up.
 //!
+//! The question whether a server takes a thinking budget is a request of its own ([`ask_budget`]), asked by a start that
+//! nothing else tells, and by the doctor when the server declares none: it is not counted among these four.
+//!
 //! A model that spends its tokens reasoning can reach a request's limit before it writes what the check reads: the tool
 //! answer that happens to is [`Skipped::CutByLimit`], neither a pass nor a failure. A plain answer the limit cut before
 //! any text goes back in the extension as it is, as a session would replay it; a rule that fits is read from it and the
@@ -37,7 +40,7 @@ use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused, 
 use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use crate::run::Timer;
 use crate::units::{Millis, Tokens, UnixMillis};
-use crate::wire::{ChatRequest, ReasoningRule, WireError};
+use crate::wire::{ChatRequest, ReasoningBudget, ReasoningRule, WireError};
 
 use cases::Cases;
 
@@ -69,6 +72,13 @@ pub const STARTUP_FACTOR: u64 = 2;
 
 /// How many requests a run sends at most.
 pub const MOST_REQUESTS: u32 = 4;
+
+/// How long the one request that asks whether a server takes `reasoning_budget` may take, from its start to the end of
+/// its answer.
+// PIN(2026-12-13): design value [u], not measured here: the request is one short message and one answer token, which a
+// server that is up answers in well under a second. Ten seconds is a server that is loading or stuck, and a start does not
+// wait longer than that for a default it can go without; the answer that did not come is asked again at the next start.
+pub const BUDGET_ASK_LIMIT: Millis = Millis::new(10_000);
 
 /// What a prompt's counts were: the whole prompt and the part the server did not read again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -481,6 +491,106 @@ impl Measured {
             budget: self.budget.or(stored.budget),
             ..stored
         }
+    }
+}
+
+/// Why a request that asked whether a server takes `reasoning_budget` settled nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// No answer within [`BUDGET_ASK_LIMIT`].
+    TimedOut,
+    /// A refusal that says nothing of the field: the key, the route, the model, a rate limit, a server that is busy or has
+    /// failed (every status but 400 and 422).
+    Status(u16),
+    /// The server could not be reached.
+    Connect,
+    /// The server answered, and its stream was cut, errored or was not the protocol.
+    Stream,
+}
+
+impl fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TimedOut => write!(f, "no answer in {}", BUDGET_ASK_LIMIT.words()),
+            Self::Status(status) => write!(f, "the server answered {status}"),
+            Self::Connect => f.write_str("the server could not be reached"),
+            Self::Stream => f.write_str("the answer was cut or was not the protocol"),
+        }
+    }
+}
+
+/// What asking a server for a thinking budget came to ([`ask_budget`]). The question is not whether the server shortens its
+/// thinking, which a request cannot show, but whether it refuses the field: a field a server ignores costs nothing, and a
+/// field it refuses would fail a start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BudgetAsked {
+    /// The request that carried `reasoning_budget` was answered: the server did not refuse the field.
+    Taken,
+    /// The server refused the request with 400 or 422, the statuses that say the request itself is wrong.
+    Refused {
+        /// The status.
+        status: u16,
+    },
+    /// Nothing was settled.
+    NoAnswer(NoAnswer),
+}
+
+impl BudgetAsked {
+    /// The outcome of a request that failed with `error`. Only 400 and 422 say the request is wrong, so only they are a
+    /// refusal of the field: a 401, 403, 404, 408 or 429, a 5xx, a cut stream and a connection that failed say nothing of it,
+    /// and a wrong key must not be kept as a server that refuses a budget.
+    #[must_use]
+    pub const fn of_failure(error: &OpenAiError) -> Self {
+        match error {
+            OpenAiError::Http {
+                status: status @ (400 | 422),
+                ..
+            } => Self::Refused { status: *status },
+            OpenAiError::Http { status, .. } => Self::NoAnswer(NoAnswer::Status(*status)),
+            OpenAiError::Connect { .. } => Self::NoAnswer(NoAnswer::Connect),
+            OpenAiError::FirstTokenTimeout { .. } => Self::NoAnswer(NoAnswer::TimedOut),
+            OpenAiError::StreamError { .. }
+            | OpenAiError::StreamCut { .. }
+            | OpenAiError::Malformed { .. } => Self::NoAnswer(NoAnswer::Stream),
+        }
+    }
+
+    /// The fact this outcome keeps for the engine, when it settles one: `server_version` is the build the server declared, or
+    /// `unknown`. An answer that settled nothing keeps nothing, so that it is asked again.
+    #[must_use]
+    pub fn fact(self, server_version: &str) -> Option<Fact<ThinkingBudget>> {
+        match self {
+            Self::Taken => Some(Fact::probed(ThinkingBudget::PerRequest, 1, server_version)),
+            Self::Refused { .. } => Some(Fact::probed(ThinkingBudget::Refused, 1, server_version)),
+            Self::NoAnswer(_) => None,
+        }
+    }
+}
+
+/// Asks the server once whether it takes `reasoning_budget`: the smallest chat request there is (one short message, one
+/// answer token, no tools, streamed as every request of the adapter is) carrying `budget`, sent as `engine`'s model, within
+/// [`BUDGET_ASK_LIMIT`]. Nothing is journaled and no session sees it. It never fails: what does not settle the question is
+/// [`BudgetAsked::NoAnswer`].
+///
+/// # Cancel safety
+///
+/// Cancel safe: dropped at an await, the request in flight is cancelled and nothing is kept.
+pub async fn ask_budget(
+    engine: &OpenAi,
+    timer: &dyn Timer,
+    budget: ReasoningBudget,
+) -> BudgetAsked {
+    let request = cases::budget_question(engine.id().served_model.clone(), budget);
+    let engine = engine.with_first_byte(Duration::from_millis(BUDGET_ASK_LIMIT.get()));
+    // Biased: a request that is ready wins over a timer that is too (a fixed timer in a test fires at once). The first-byte
+    // limit bounds a server that sends nothing; the timer bounds one that sends its head and then trickles.
+    tokio::select! {
+        biased;
+        done = engine.sample(&request) => match done {
+            Ok(_) => BudgetAsked::Taken,
+            Err(error) => BudgetAsked::of_failure(&error),
+        },
+        () = timer.sleep(BUDGET_ASK_LIMIT) => BudgetAsked::NoAnswer(NoAnswer::TimedOut),
     }
 }
 

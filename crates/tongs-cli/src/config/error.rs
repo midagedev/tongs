@@ -12,7 +12,7 @@ use tongs_core::tools::RuleError;
 use super::file::{Name, Shape};
 use super::keys::{self, Kind};
 use super::path::{Named, NoPlace, VARIABLE};
-use super::resolve::{ENDPOINT_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR};
+use super::resolve::{ASK_BUDGET_VAR, ENDPOINT_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR};
 use crate::effort::NotIncreasing;
 use crate::exit::Exit;
 
@@ -88,6 +88,8 @@ pub(crate) enum Error {
     EndpointNotUnicode,
     /// `$TONGS_REDUCED_MOTION` holds a value that is none of the words it accepts.
     BadReducedMotion { value: OsString },
+    /// `$TONGS_ASK_BUDGET` holds a value that is none of the words it accepts.
+    BadAskBudget { value: OsString },
     /// `tongs config get`, `set` or `unset` could not do what it was asked.
     EditRefused(EditRefused),
 }
@@ -134,7 +136,8 @@ impl Error {
             | Self::NoFile { .. }
             | Self::Exists { .. }
             | Self::EditRefused(_)
-            | Self::BadReducedMotion { .. } => Exit::Config,
+            | Self::BadReducedMotion { .. }
+            | Self::BadAskBudget { .. } => Exit::Config,
         }
     }
 }
@@ -280,6 +283,11 @@ impl fmt::Display for Error {
             Self::BadReducedMotion { value } => write!(
                 f,
                 "bad_reduced_motion: ${REDUCED_MOTION_VAR} is {}, which is not a word it accepts — use {MOTION_WORDS}, or unset it",
+                escaped(value)
+            ),
+            Self::BadAskBudget { value } => write!(
+                f,
+                "bad_ask_budget: ${ASK_BUDGET_VAR} is {}, which is not a word it accepts — use {MOTION_WORDS}, or unset it",
                 escaped(value)
             ),
             Self::EditRefused(refused) => fmt::Display::fmt(refused, f),

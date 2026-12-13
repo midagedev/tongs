@@ -77,9 +77,32 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   effort is set anywhere, and tongs says so once (`thinking capped at 4096 tokens (effort medium); --effort max lifts it`); the other three ways
   send nothing unasked. `tongs doctor` has a `budget` row: it passes when `/props` declares `reasoning_budget` as `request` (the
   server takes an integer `reasoning_budget` in each request) and `--save` keeps that as a declared fact, so that an entry that
-  declares no `effort_field` takes `reasoning_budget` (the entry's own field wins); with no such declaration the row says not
-  declared and names the entry line to write, and any other word is shown as written and read as nothing declared. The
+  declares no `effort_field` takes `reasoning_budget` (the entry's own field wins); with no such declaration the doctor asks the
+  server once (the next entry) and the row says what came of it, or says not declared and names the entry line to write
+  where it asked nothing, and any other word is shown as written and read as nothing declared. The
   fact file's optional `budget` is a new key of fact file version 1, as `prefill` was.
+- A start by `--endpoint` alone, or on an engine whose entry declares no `effort_field`, now asks for the default thinking
+  budget (`medium`, 4096 tokens) when something says its server takes one, and finds out when nothing does. In order: a
+  fact kept for the engine; the server's own `/props` (`"reasoning_budget": "request"` in it, read at each start, no request of
+  its own); else the first `tongs chat` or `tongs run PROMPT` start asks the server once, before its first turn, by one streamed
+  request of one answer token (`"max_tokens":1`, the message `Say ok.`, no tools, `"reasoning_budget":4096`; at most 10
+  seconds, not journaled). A 2xx is kept as a fact in the state directory, where `tongs doctor --save` keeps its facts, so no
+  later start asks, the budget is sent with each request, and the start says so in one row (`thinking_budget_asked: …`); a server
+  that accepts the field and ignores it gets the field with no effect, which one request cannot tell from a cap that works,
+  and the row says so, where it does not claim `thinking capped`. A 400 or 422 is kept as a new fact word, `refused`
+  (`budget` in the fact file), nothing is sent, and one row says so (`thinking_budget_refused: …`); `tongs doctor --save` asks
+  again and undoes it. Any other answer (401, 403, 404, 408, 429, a 5xx, no answer, no connection, a cut stream) keeps
+  nothing, sends no budget, says `thinking_budget_unknown: …` and is asked again at the next start; it never fails a start.
+  `--effort` where no budget is sent is refused naming why and the way out (`tongs doctor`, `effort_field` in the engine's
+  entry), where it was refused with "a start by --endpoint alone has none". To turn the one extra request off, set
+  `TONGS_ASK_BUDGET=off` (or `0`, `false`, `no`) or `"ask_budget": "off"` in the config file (the variable wins; `tongs config`
+  shows both as `ask_budget` and `ask_budget_source`). It is not made where the entry names `effort_field`, for `--effort off`,
+  by `tongs run -p`, `--script` or `tongs config`; `tongs doctor` makes the same request and shows it in its `budget` row.
+  Before, only the entry's field or a kept fact turned the budget on, so a first run on a server that took it ran without it
+  (neither captured server, `bloomery-serve` 0.4.6 and `llama-server`, declares one in its `/props`; a hosted API has no
+  `/props`). `-p` and `--script` send what they always sent. A request on a start that has the budget now carries
+  `reasoning_budget` where it carried none; any other request is byte for byte what it was, so no `PREFIX_MOVES` entry (the
+  field is in no digest).
 - The model a response names is on each `turn_ended` event and the journal's `assistant` entry (optional fields), and one
   `model_served_differs` line a session says when it is not the model asked for.
 - `--json-deltas off` writes one event a finished text or reasoning block.
