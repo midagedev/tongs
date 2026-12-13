@@ -23,8 +23,9 @@ pub enum Said {
     /// The last line a command wrote, trimmed and cut to a bound: stdout and stderr come through one pipe in arrival
     /// order, so this is the last of the two together, and an error comes last in nearly every command.
     Line(Arc<str>),
-    /// The sandbox may have refused the command: the short form of its hint ([`super::Sandbox::short_hint`]).
-    Sandbox(&'static str),
+    /// The sandbox may have refused the command: the forms of its hint a person's screen has, the longer first
+    /// ([`super::Sandbox::hint_forms`]).
+    Sandbox([&'static str; 2]),
 }
 
 impl Said {

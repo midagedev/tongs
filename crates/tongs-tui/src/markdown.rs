@@ -1181,7 +1181,127 @@ fn wrap_highlighted(runs: &[(&str, Role)], avail: u16, palette: Palette) -> Vec<
     rows
 }
 
-/// Wraps one styled table cell into visual sub-lines of at most `width` cells, preserving inline styles and links.
+/// A stretch of one span of a table cell: a word's piece in that span's style, or the spaces before a word.
+struct CellRun<'a> {
+    text: &'a str,
+    style: Style,
+    href: Option<&'a Arc<str>>,
+}
+
+impl CellRun<'_> {
+    /// The run's width in cells.
+    fn width(&self) -> u16 {
+        display_width(self.text)
+    }
+
+    /// Adds `take`, a piece of the run's text, to `row` in the run's style, with its link.
+    fn push_to(&self, row: &mut Line, take: &str) {
+        row.push(Span::known(take.to_owned(), self.style).with_arc_href(self.href.cloned()));
+    }
+}
+
+/// The state of wrapping one table cell by its words: the row being filled, the word being read and the spaces before it.
+struct CellWrap<'a> {
+    /// The cells a row may hold.
+    width: u16,
+    /// The rows that are done.
+    rows: Vec<Line>,
+    /// The row being filled.
+    row: Line,
+    /// The cells left in the row being filled.
+    room: u16,
+    /// Whether the row being filled holds a word.
+    filled: bool,
+    /// The spaces read since the last word: they are drawn before the next word when it stays on this row.
+    spaces: Vec<CellRun<'a>>,
+    /// The word being read, a run for each span it crosses.
+    word: Vec<CellRun<'a>>,
+}
+
+impl<'a> CellWrap<'a> {
+    fn new(width: u16) -> Self {
+        Self {
+            width,
+            rows: Vec::new(),
+            row: Line::new(),
+            room: width,
+            filled: false,
+            spaces: Vec::new(),
+            word: Vec::new(),
+        }
+    }
+
+    /// Adds a stretch of the word being read.
+    fn word(&mut self, word: CellRun<'a>) {
+        self.word.push(word);
+    }
+
+    /// Adds the spaces before the next word, after putting the word read so far on the rows.
+    fn space(&mut self, space: CellRun<'a>) {
+        self.place_word();
+        self.spaces.push(space);
+    }
+
+    /// Ends the row being filled and starts the next.
+    fn break_row(&mut self) {
+        self.rows.push(std::mem::take(&mut self.row));
+        self.room = self.width;
+        self.filled = false;
+    }
+
+    /// Puts the word read since the last space on the rows: after the spaces before it when both stay on the row being
+    /// filled, and on a row of its own when they would not (the spaces are then not drawn). A word wider than a row is
+    /// cut by cells and goes on from the next row.
+    fn place_word(&mut self) {
+        if self.word.is_empty() {
+            return;
+        }
+        let cells = |runs: &[CellRun<'a>]| {
+            runs.iter()
+                .fold(0u16, |sum, run| sum.saturating_add(run.width()))
+        };
+        let need = cells(&self.spaces).saturating_add(cells(&self.word));
+        if self.filled && self.room < need {
+            self.break_row();
+        }
+        for space in std::mem::take(&mut self.spaces) {
+            if self.filled {
+                space.push_to(&mut self.row, space.text);
+                self.room = self.room.saturating_sub(space.width());
+            }
+        }
+        for run in std::mem::take(&mut self.word) {
+            let mut rest = run.text;
+            while !rest.is_empty() {
+                let mut take = prefix_within(rest, self.room);
+                if take.is_empty() {
+                    if self.room < self.width {
+                        self.break_row();
+                        continue;
+                    }
+                    // A single grapheme wider than a whole row: draw it anyway, alone.
+                    take = rest.graphemes(true).next().unwrap_or("");
+                }
+                run.push_to(&mut self.row, take);
+                self.room = self.room.saturating_sub(display_width(take));
+                rest = rest.get(take.len()..).unwrap_or("");
+            }
+        }
+        self.filled = true;
+    }
+
+    /// The rows, the one being filled last.
+    fn finish(mut self) -> Vec<Line> {
+        self.place_word();
+        self.rows.push(self.row);
+        self.rows
+    }
+}
+
+/// Wraps one styled table cell into visual sub-lines of at most `width` cells, preserving inline styles and links. A row
+/// breaks at the spaces before a word that would not fit it, and a word is cut by cells only where the word alone is
+/// wider than the cell; the spaces a break leaves are not drawn. A width is in cells, so a two-column grapheme is never
+/// split: a cell narrower than one leaves a cell empty and draws it alone.
 fn wrap_cell_line(cell: &Line, width: u16) -> Vec<Line> {
     let width = width.max(1);
     if cell.is_empty() {
@@ -1190,31 +1310,25 @@ fn wrap_cell_line(cell: &Line, width: u16) -> Vec<Line> {
     if cell.width() <= width {
         return vec![cell.clone()];
     }
-    let mut rows = vec![Line::new()];
-    let mut room = width;
+    let mut wrap = CellWrap::new(width);
     for span in cell.spans() {
-        let mut rest = span.text();
-        while !rest.is_empty() {
-            let mut take = prefix_within(rest, room);
-            if take.is_empty() {
-                if room < width {
-                    rows.push(Line::new());
-                    room = width;
-                    continue;
-                }
-                take = rest.graphemes(true).next().unwrap_or("");
+        // A piece is a word's stretch in this span and at most one space after it; a run of spaces is a piece each.
+        for piece in span.text().split_inclusive(char::is_whitespace) {
+            let run = |text| CellRun {
+                text,
+                style: span.style(),
+                href: span.href_arc(),
+            };
+            let word = piece.trim_end_matches(char::is_whitespace);
+            if !word.is_empty() {
+                wrap.word(run(word));
             }
-            if let Some(row) = rows.last_mut() {
-                row.push(
-                    Span::known(take.to_owned(), span.style())
-                        .with_arc_href(span.href_arc().cloned()),
-                );
+            if let Some(space) = piece.get(word.len()..).filter(|space| !space.is_empty()) {
+                wrap.space(run(space));
             }
-            room = room.saturating_sub(display_width(take));
-            rest = rest.get(take.len()..).unwrap_or("");
         }
     }
-    rows
+    wrap.finish()
 }
 
 /// Formats one table row (header or body) across `col_widths` with `alignments` and two-space column gutters.
@@ -1411,6 +1525,140 @@ mod tests {
             narrow.iter().all(|r| display_width(r) <= 14)
                 && narrow.iter().any(|r| r.contains("Model: qwen")),
             "narrow table folds to readable stacked cards: {narrow:?}"
+        );
+    }
+
+    /// The rows one table cell wraps into at `width`, as plain text.
+    fn cell_rows(cell: &Line, width: u16) -> Vec<String> {
+        wrap_cell_line(cell, width)
+            .iter()
+            .map(Line::plain)
+            .collect()
+    }
+
+    #[test]
+    fn a_table_cell_wraps_at_its_spaces_and_cuts_only_a_word_wider_than_the_cell() {
+        let cell = |text: &str| Line::styled(text, Style::DEFAULT);
+        assert_eq!(
+            cell_rows(&cell("never drew it yourself"), 8),
+            ["never", "drew it", "yourself"],
+            "a row breaks at the space before a word that would not fit it; a word is whole where it fits the cell"
+        );
+        assert_eq!(
+            cell_rows(&cell("abcdefghij"), 4),
+            ["abcd", "efgh", "ij"],
+            "a word wider than the cell is cut by cells and goes on from the next row"
+        );
+        assert_eq!(
+            cell_rows(&cell("it abcdefgh"), 4),
+            ["it", "abcd", "efgh"],
+            "a word wider than the cell starts a row of its own before it is cut"
+        );
+        assert_eq!(
+            cell_rows(&cell("one two  three"), 7),
+            ["one two", "three"],
+            "the spaces before a word that moves to the next row are not drawn: no row ends or starts with one"
+        );
+    }
+
+    #[test]
+    fn a_table_cell_counts_cells_and_never_splits_a_wide_syllable() {
+        let cell = |text: &str| Line::styled(text, Style::DEFAULT);
+        assert_eq!(
+            cell_rows(&cell("한글로 된 긴 문장입니다"), 7),
+            ["한글로", "된 긴", "문장입", "니다"],
+            "three syllables are six cells, so the next word does not fit the seventh; a word wider than the cell is cut between syllables"
+        );
+        assert_eq!(
+            cell_rows(&cell("한글한글한"), 5),
+            ["한글", "한글", "한"],
+            "a syllable takes two cells and is never split to fill the fifth"
+        );
+        assert_eq!(
+            cell_rows(&cell("ab한글"), 5),
+            ["ab한", "글"],
+            "six cells in four characters: counted in characters it would fit whole"
+        );
+        assert_eq!(
+            cell_rows(&cell("ab한글"), 6),
+            ["ab한글"],
+            "six cells in eight bytes: counted in bytes it would be cut"
+        );
+        for (text, width) in [
+            ("한글로 된 긴 문장입니다", 7),
+            ("한글한글한", 5),
+            ("ab한글", 5),
+        ] {
+            for row in cell_rows(&cell(text), width) {
+                assert!(
+                    display_width(&row) <= width,
+                    "{text:?} at {width}: {row:?} is no wider than the cell"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_table_cell_with_inline_code_and_a_link_keeps_each_words_style_and_target_over_its_rows() {
+        let code = palette().style(Role::Code);
+        let mut cell = Line::styled("run ", Style::DEFAULT);
+        cell.push_text("cargo test --workspace", code);
+        cell.push_text(" now", Style::DEFAULT);
+        let wrapped = wrap_cell_line(&cell, 12);
+        assert_eq!(
+            wrapped.iter().map(Line::plain).collect::<Vec<_>>(),
+            ["run cargo", "test", "--workspace", "now"],
+            "the words wrap at their spaces, inside the code and out of it"
+        );
+        let styled = |word: &str| {
+            wrapped
+                .iter()
+                .flat_map(Line::spans)
+                .find(|span| span.text() == word)
+                .map(|span| (span.text(), span.style()))
+        };
+        for word in ["cargo", "test", "--workspace"] {
+            assert_eq!(
+                styled(word),
+                Some((word, code)),
+                "{word} is the code's on whatever row it lands"
+            );
+        }
+        assert_eq!(
+            styled("run"),
+            Some(("run", Style::DEFAULT)),
+            "the words around the code keep their style"
+        );
+        let link = Span::new("read the guide", palette().style(Role::Link))
+            .with_href("https://example.com/guide");
+        let wrapped = wrap_cell_line(&Line::from(link), 6);
+        assert_eq!(
+            wrapped.iter().map(Line::plain).collect::<Vec<_>>(),
+            ["read", "the", "guide"],
+            "a link's words wrap like any other"
+        );
+        assert!(
+            wrapped
+                .iter()
+                .flat_map(Line::spans)
+                .all(|span| span.href() == Some("https://example.com/guide")),
+            "every word of a link keeps its target: {wrapped:?}"
+        );
+    }
+
+    #[test]
+    fn a_narrow_table_column_wraps_a_cells_words_instead_of_cutting_them() {
+        let md = "| Key | Value |\n|---|---|\n| a | the quick brown fox jumps |\n| b | abcdefghijklmno |";
+        assert_eq!(
+            rows(md, 22),
+            [
+                "Key  Value",
+                "──────────────────────",
+                "a    the quick brown",
+                "     fox jumps",
+                "b    abcdefghijklmno",
+            ],
+            "the column is 17 cells: the sentence wraps at its spaces and no word is cut, and the 15-letter word is whole"
         );
     }
 

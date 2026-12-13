@@ -35,6 +35,29 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `why` `called`, `cut`, `marked` or `short`. A written compaction keeps the instruction as asked, so the journal says
   which ask gave the summary; its format is the same.
 
+### Narrow screens
+
+- chat: the reason row under a failed call takes the first of its forms that fits the width, and where none does it cuts
+  the shortest with `…`. The sandbox's hint is the one that has two, both worded by the core: whole with `$TMPDIR` from
+  65 columns, `sandbox: commands can write only in the work folder` from 53, and cut below that. Until now the row was
+  the longer form alone, cut from 64 columns down (`…and $TMPD…`). The call's entry (`Ctrl-X`) still shows the longer
+  one.
+- chat: a narrow table cell wraps at its spaces; a word is cut by cells only when the word alone is wider than the cell,
+  and a two-column character is never split. Until now a cell was cut at the column's width wherever the width fell
+  (`never dr` / `ew it yo` / `urself` for `never drew it yourself` in a column of 8).
+
+### tongs-core
+
+- `Said::Sandbox` carries both forms of the sandbox's hint for a screen, a `[&'static str; 2]` with the longer first,
+  where it carried the one; `Sandbox::hint_forms` is new and `Sandbox::short_hint` is its longer form. The text the model
+  reads and what a request sends do not change.
+
+### Docs
+
+- `README.md` and `docs/servers.md` name the `llama-server` builds the checks ran against, with their dates:
+  `b1-59b7165` for the recorded runs of 2026-12-12, `b13129-79fb30779` for the captured answers of 2026-12-09 that the
+  adapter is read against, and build `12774` for one measurement of 2026-12-11.
+
 ## 0.1.0 — 2026-12-13
 
 The first release. What is in it, from the rows of [`docs/features.md`](docs/features.md) that say `yes` or `partial`:

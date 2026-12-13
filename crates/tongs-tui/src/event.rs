@@ -466,9 +466,14 @@ pub enum Reason {
     },
     /// The sandbox may have refused the command.
     Sandbox {
-        /// The short form of the sandbox's hint, in the core's own words: one sentence that names the sandbox and the
-        /// work folder.
+        /// The short form of the sandbox's hint, in the core's own words: one sentence that names the sandbox, the
+        /// work folder and the temp folder.
         short: String,
+        /// The same sentence shorter, for a screen too narrow for `short`: it names the sandbox and the work folder.
+        /// The row under the call takes the first of the two that fits the width ([`Reason::forms`]). Empty where the
+        /// host sent none: the row has the one form.
+        #[serde(default)]
+        shorter: String,
     },
 }
 
@@ -479,15 +484,28 @@ impl Reason {
         matches!(self, Self::Unsaid)
     }
 
-    /// The line the transcript draws, when there is one: a blank one is none.
+    /// The longest form of what the call has to say, for a place that shows it whole (the call's entry); a blank one is
+    /// none.
     #[must_use]
     pub fn line(&self) -> Option<&str> {
         let line = match self {
             Self::Unsaid => return None,
             Self::Said { line } => line,
-            Self::Sandbox { short } => short,
+            Self::Sandbox { short, .. } => short,
         };
         Some(line.as_str()).filter(|line| !line.trim().is_empty())
+    }
+
+    /// The forms the row under the call may draw, the longest first: a call's own words in their one form, the sandbox's
+    /// hint in its two. The row is the first that fits the width, and where none does the last, cut; one that is blank is
+    /// skipped.
+    #[must_use]
+    pub fn forms(&self) -> [&str; 2] {
+        match self {
+            Self::Unsaid => [""; 2],
+            Self::Said { line } => [line.as_str(), ""],
+            Self::Sandbox { short, shorter } => [short.as_str(), shorter.as_str()],
+        }
     }
 }
 

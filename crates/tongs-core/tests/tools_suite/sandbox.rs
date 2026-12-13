@@ -723,8 +723,8 @@ async fn a_refused_command_says_the_sandbox_in_its_short_form_to_a_person_and_th
         report.said(),
         Said::Sandbox(
             Sandbox::WorkFolder
-                .short_hint()
-                .expect("the work-folder level has a short hint")
+                .hint_forms()
+                .expect("the work-folder level has forms for a screen")
         ),
         "a person is told the sandbox and the work folder, in one line"
     );

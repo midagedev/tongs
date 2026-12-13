@@ -10,7 +10,7 @@ use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
-use crate::text::Line;
+use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width, wrap_words};
 
 /// The wordmark.
@@ -835,12 +835,27 @@ pub(crate) fn tool_done(
 }
 
 /// The row under a failed call's row: why it failed, in one line, dim, indented under the tool's name (the glyph's two
-/// cells in), cut to the width with `…`. The text is the host's, so it is neutralised first (a command can write an escape
-/// sequence). Its colour is the dim tone of a note: the row's glyph above it carries the failure.
-pub(crate) fn tool_reason(line: &str, width: u16, palette: Palette) -> Line {
-    let mut row = Line::styled("  ", Style::DEFAULT);
-    row.push_text(clean(line.trim()).as_str(), palette.style(Role::Dim));
-    row.truncated(width)
+/// cells in). `forms` is what there is to say, the longest first (`Reason::forms`), and one that is blank is none: the
+/// row is the first form that fits `width`, and where none does the shortest, cut to the width with `…`. The text is the
+/// host's, so it is neutralised first (a command can write an escape sequence). Its colour is the dim tone of a note:
+/// the row's glyph above it carries the failure.
+pub(crate) fn tool_reason<'a>(
+    forms: impl IntoIterator<Item = &'a str>,
+    width: u16,
+    palette: Palette,
+) -> Line {
+    let dim = palette.style(Role::Dim);
+    first_fitting(
+        forms
+            .into_iter()
+            .filter(|form| !form.trim().is_empty())
+            .map(|form| {
+                let mut row = Line::styled("  ", Style::DEFAULT);
+                row.push_text(&clean(form.trim()), dim);
+                row
+            }),
+        width,
+    )
 }
 
 /// Reasoning, collapsed to its last line when it is done: `· thought for 3s: <last line> (+2 more)`.
@@ -982,7 +997,7 @@ mod tests {
 
     #[test]
     fn a_reason_row_is_dim_indented_under_the_tools_name_and_cut_to_the_width_with_an_ellipsis() {
-        let row = tool_reason("cp: cannot stat 'a'", 40, palette());
+        let row = tool_reason(["cp: cannot stat 'a'"], 40, palette());
         assert_eq!(
             row.plain(),
             "  cp: cannot stat 'a'",
@@ -996,19 +1011,59 @@ mod tests {
             "dim, and on no surface: {row:?}"
         );
         let cut = tool_reason(
-            "cp: cannot stat 'a': No such file or directory",
+            ["cp: cannot stat 'a': No such file or directory"],
             20,
             palette(),
         );
         assert_eq!(cut.plain(), "  cp: cannot stat '…", "cut with an ellipsis");
         assert_eq!(cut.width(), 20, "to the width and no further");
-        let padded = tool_reason("  spaced out \t", 40, palette());
+        let padded = tool_reason(["  spaced out \t"], 40, palette());
         assert_eq!(padded.plain(), "  spaced out", "the line is trimmed");
-        let escape = tool_reason("bad \u{1b}]52;c;ZWNobw==\u{7} write", 60, palette());
+        let escape = tool_reason(["bad \u{1b}]52;c;ZWNobw==\u{7} write"], 60, palette());
         assert!(
             !escape.plain().contains('\u{1b}') && !escape.plain().contains('\u{7}'),
             "no control byte reaches the terminal: {:?}",
             escape.plain()
+        );
+    }
+
+    #[test]
+    fn a_reason_with_a_shorter_form_is_the_one_that_fits_and_the_shortest_cut_below() {
+        // Two cells of indent, then the form: the short hint is 63 characters, the shorter one 51.
+        let short = "sandbox: commands can write only in the work folder and $TMPDIR";
+        let shorter = "sandbox: commands can write only in the work folder";
+        let forms = [short, shorter];
+        for (width, row) in [
+            (80, format!("  {short}")),
+            (65, format!("  {short}")),
+            (64, format!("  {shorter}")),
+            (53, format!("  {shorter}")),
+            (
+                50,
+                "  sandbox: commands can write only in the work fo…".to_owned(),
+            ),
+            (30, "  sandbox: commands can write…".to_owned()),
+        ] {
+            assert_eq!(
+                tool_reason(forms, width, palette()).plain(),
+                row,
+                "{width} columns: the longer form where it fits, else the shorter one where it fits, else the shorter one cut with an ellipsis"
+            );
+        }
+        for width in [80u16, 64, 30] {
+            let row = tool_reason(forms, width, palette());
+            assert!(
+                row.spans()
+                    .iter()
+                    .filter(|span| !span.text().trim().is_empty())
+                    .all(|span| span.style() == palette().style(Role::Dim)),
+                "{width} columns: dim, on no surface, whichever form: {row:?}"
+            );
+        }
+        assert_eq!(
+            tool_reason([short, ""], 64, palette()).plain(),
+            "  sandbox: commands can write only in the work folder and $TMPD…",
+            "a blank form is none: the one there is is cut"
         );
     }
 

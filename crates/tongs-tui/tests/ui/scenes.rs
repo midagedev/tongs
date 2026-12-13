@@ -1259,6 +1259,8 @@ fn finished_saying(
 
 /// The core's short form of the sandbox hint, as the bridge hands it over (`Sandbox::short_hint`).
 const SANDBOX_SHORT: &str = "sandbox: commands can write only in the work folder and $TMPDIR";
+/// The core's form of it for a narrower screen, as the bridge hands it over (`Sandbox::hint_forms`).
+const SANDBOX_SHORTER: &str = "sandbox: commands can write only in the work folder";
 
 /// A shell command that exited 1 and wrote a line saying why: the finished row, then one dim row under the tool's name with
 /// that line, cut with `…` where the width ends; a call that passed has none.
@@ -1285,7 +1287,7 @@ pub(crate) fn tool_failed_reason() -> Vec<Msg> {
 }
 
 /// A shell command the sandbox stopped: the row says it exited 1 and the dim row under it says the sandbox's rule, in the
-/// core's short form, not the last line the command wrote.
+/// core's words (the form that fits the width), not the last line the command wrote.
 pub(crate) fn tool_sandbox_refusal() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("save to home").enter().wait(160);
@@ -1297,6 +1299,7 @@ pub(crate) fn tool_sandbox_refusal() -> Vec<Msg> {
         Some(30),
         Reason::Sandbox {
             short: SANDBOX_SHORT.to_owned(),
+            shorter: SANDBOX_SHORTER.to_owned(),
         },
     )
     .wait(160);

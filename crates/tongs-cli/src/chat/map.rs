@@ -919,15 +919,17 @@ fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
 }
 
 /// What a screen says under the row of a command that failed: the core's [`Said`] as the UI's [`Reason`]. The words are
-/// the core's (the last line the command wrote, the sandbox's short hint); nothing is worded here.
+/// the core's (the last line the command wrote, the sandbox's hint in both of its forms for a screen); nothing is worded
+/// here.
 pub(crate) fn reason_of_said(said: &Said) -> Reason {
     match said {
         Said::Nothing => Reason::Unsaid,
         Said::Line(line) => Reason::Said {
             line: line.to_string(),
         },
-        Said::Sandbox(short) => Reason::Sandbox {
+        Said::Sandbox([short, shorter]) => Reason::Sandbox {
             short: (*short).to_owned(),
+            shorter: (*shorter).to_owned(),
         },
     }
 }

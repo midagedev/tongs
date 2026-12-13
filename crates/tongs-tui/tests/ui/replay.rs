@@ -2,7 +2,9 @@
 
 use super::scenes;
 use super::snapshots::{play, play_with, style_plane};
-use tongs_tui::{Config, Depth, Effect, Keys, Motion, Msg, Theme, Ui, UiEvent, decode, encode};
+use tongs_tui::{
+    Config, Depth, Effect, Keys, Motion, Msg, Reason, Theme, Ui, UiEvent, decode, encode,
+};
 
 const DEMO: &str = include_str!("../../demo/session.jsonl");
 
@@ -51,6 +53,55 @@ fn the_scripted_scenes_render_byte_identical_twice() {
             "{name}: replay must be deterministic"
         );
     }
+}
+
+/// The reason of the first tool call a log closes, when it has one.
+fn first_reason(msgs: &[Msg]) -> Option<Reason> {
+    msgs.iter().find_map(|msg| {
+        if let Msg::Event(UiEvent::ToolFinished { reason, .. }) = msg {
+            Some(reason.clone())
+        } else {
+            None
+        }
+    })
+}
+
+#[test]
+fn a_sandbox_reason_is_logged_with_both_of_its_forms_and_reads_with_one() {
+    const SHORT: &str = "sandbox: commands can write only in the work folder and $TMPDIR";
+    const SHORTER: &str = "sandbox: commands can write only in the work folder";
+    let log = encode(&scenes::tool_sandbox_refusal()).expect("the scene encodes");
+    let written = log
+        .lines()
+        .find(|line| line.contains("\"says\":\"sandbox\""))
+        .unwrap_or_default();
+    assert!(
+        written.contains(&format!("\"short\":\"{SHORT}\""))
+            && written.contains(&format!("\"shorter\":\"{SHORTER}\"")),
+        "the line holds both forms: {written}"
+    );
+    assert_eq!(
+        first_reason(&decode(&log).expect("it decodes")),
+        Some(Reason::Sandbox {
+            short: SHORT.to_owned(),
+            shorter: SHORTER.to_owned()
+        }),
+        "and reads back with both"
+    );
+    // A log written before the shorter form existed holds the one form and no `shorter` field.
+    let earlier = log.replace(&format!(",\"shorter\":\"{SHORTER}\""), "");
+    assert!(
+        earlier.len() < log.len() && earlier.contains("\"says\":\"sandbox\""),
+        "the field is out and the reason is still there"
+    );
+    assert_eq!(
+        first_reason(&decode(&earlier).expect("a log with the one form decodes")),
+        Some(Reason::Sandbox {
+            short: SHORT.to_owned(),
+            shorter: String::new()
+        }),
+        "it reads: the row then has the one form, cut where it does not fit"
+    );
 }
 
 #[test]

@@ -31,8 +31,9 @@ says; tongs does not start or stop one.
 
 - **`llama-server` and `bloomery-serve`.** The repository keeps what both answered to the same requests, and the
   adapter is read against those answers: `bloomery-serve` 0.4.6 and `llama-server` at llama.cpp commit `79fb30779`
-  (`tests/shapes/README.md` names the builds, the model and the flags). `tongs run --help` gives both the same reuse
-  rule, which an engine of the config file writes as:
+  (`/props` `build_info` `b13129-79fb30779`), both captured on 2026-12-09 (`tests/shapes/README.md` names the builds,
+  the model and the flags). `tongs run --help` gives both the same reuse rule, which an engine of the config file writes
+  as:
 
   ```
   "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true }
@@ -150,6 +151,24 @@ with tongs 0.1.0 (commit `637b712172e9`, built from source on aarch64 Linux), R6
 (32 GB) on another machine, reached over a TCP forwarder; the model is Qwen4-35B-A3B in the `UD-Q4_K_XL` quantization; one
 server at a time, one request at a time. A request is judged only where a reuse floor exists, so the first request of a
 session is not.
+
+The server builds, as the records in this repository name them. `llama-server` is three builds, and no other is recorded:
+
+- **`b1-59b7165`: the runs.** llama.cpp master at commit `59b716523f1ba73be12a9f0f51eb4c072b7fa523` (2026-12-03), a CUDA
+  build that was already installed on the GPU machine and was not built for these runs. R1 to R4 ran against it on
+  2026-12-12: `tongs doctor`, the chat with tools under `--reuse live-append:1 --exclusive`, and the
+  `--no-reasoning-preserve` sessions (`records/2026-12-12-servers.md`). The thinking-budget replays of
+  `records/2026-12-12-thinking-budget.md` sent it a saved request the same day, with a script and not tongs as the
+  client. tongs was not run against it again after commit `b48cb2c`.
+- **`b13129-79fb30779`: the captured answers.** llama.cpp commit `79fb307792c43ed312ca512b27d16d77305c3a5f`, built from
+  that commit as a CUDA build. `tests/shapes/llama` is what it answered on 2026-12-09 (the day of the `created` stamps in
+  its bodies), and the adapter is read against it (`tests/shapes/README.md`).
+- **Build `12774`: one measurement.** llama-server 1.1.0 at commit `171527522`: what it answers to an `image_url` part
+  on a text-only model, measured on 2026-12-11 (`crates/tongs-core/src/engine/image_words.rs`). Nothing else is recorded
+  of it.
+
+`bloomery-serve` is 0.4.6 in the runs (`abc85f3b6ee7`) and in the capture (`9572620802ce`), and 0.4.7 (`648b5ef5-dirty`)
+in R6.
 
 | | `bloomery-serve` 0.4.6 (abc85f3b6ee7), MTP draft, 4 slots | `llama-server` b1-59b7165, 1 slot |
 |---|---|---|

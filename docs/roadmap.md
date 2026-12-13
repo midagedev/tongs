@@ -36,12 +36,10 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 
 **Known defects of 0.1.0** (from the changelog):
 
-- Under 65 columns the sandbox's reason row is cut in the middle of `$TMPDIR`; it should switch to the short form.
-- A narrow table cell can split a word; cells should wrap at spaces first.
 - On Windows, a path that starts with `~` is refused as `no_home` unless `HOME` is set.
 - A reopened session shows no reason rows and no wrapped check lines.
 
-**Docs:** name the `llama-server` build the server checks ran against; shorten the longest table cells.
+**Docs:** shorten the longest table cells.
 
 ## Measurements next
 

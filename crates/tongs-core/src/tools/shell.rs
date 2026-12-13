@@ -203,17 +203,17 @@ impl ShellReport {
         out
     }
 
-    /// What a person is told beside a failed command's row: the sandbox's short hint when the result carries its hint,
-    /// else the last non-empty line the command wrote; nothing for a command that exited 0, ran out of time or was
-    /// cancelled (the row says so). The model's text ([`ShellReport::render`]) is not made from this.
+    /// What a person is told beside a failed command's row: the sandbox's hint in the forms a screen has of it when the
+    /// result carries its hint, else the last non-empty line the command wrote; nothing for a command that exited 0, ran
+    /// out of time or was cancelled (the row says so). The model's text ([`ShellReport::render`]) is not made from this.
     #[must_use]
     pub fn said(&self) -> Said {
         match self.ended {
             Ended::Exited { code: 0 } | Ended::TimedOut | Ended::Cancelled => return Said::Nothing,
             Ended::Exited { .. } | Ended::Signaled { .. } => {}
         }
-        if let Some(short) = self.denial_hint.and_then(Sandbox::short_hint) {
-            return Said::Sandbox(short);
+        if let Some(forms) = self.denial_hint.and_then(Sandbox::hint_forms) {
+            return Said::Sandbox(forms);
         }
         // What was kept ends in the tail when the cap cut the middle out, else in the head.
         [&self.output.tail, &self.output.head]
@@ -1470,7 +1470,7 @@ mod tests {
     }
 
     #[test]
-    fn a_result_that_carries_the_sandbox_hint_says_its_short_form_and_not_the_last_line() {
+    fn a_result_that_carries_the_sandbox_hint_says_its_forms_for_a_screen_and_not_the_last_line() {
         let mut refused = ended(
             Ended::Exited { code: 1 },
             captured("cp: x: Permission denied\n", 0),
@@ -1480,10 +1480,10 @@ mod tests {
             refused.said(),
             Said::Sandbox(
                 Sandbox::WorkFolder
-                    .short_hint()
-                    .expect("the work-folder level has a short hint")
+                    .hint_forms()
+                    .expect("the work-folder level has forms for a screen")
             ),
-            "the sandbox's own short form, in the core's words"
+            "the sandbox's own forms for a person, in the core's words, the longer first"
         );
         let model_text = refused.render();
         assert!(

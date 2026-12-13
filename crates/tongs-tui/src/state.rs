@@ -950,7 +950,7 @@ impl State {
                 self.cols,
                 self.palette,
             );
-            let why = said.map(|line| tool_reason(line, self.cols, self.palette));
+            let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
             std::iter::once(row).chain(why).collect()
         } else {
             let name = format!("tool #{id}");
@@ -2946,6 +2946,11 @@ mod tests {
         );
     }
 
+    /// The sandbox's hint for a person as the core words it, in both of its forms (`Sandbox::hint_forms`): the short one,
+    /// and the one for a screen too narrow for it.
+    const SANDBOX_HINT: &str = "sandbox: commands can write only in the work folder and $TMPDIR";
+    const SANDBOX_HINT_SHORTER: &str = "sandbox: commands can write only in the work folder";
+
     /// A turn with the tool `name` running as call `id`, then finished as `outcome` with `reason`: the rows that became final.
     fn finished_rows(
         s: &mut State,
@@ -3010,14 +3015,15 @@ mod tests {
                 "cp a ~/www/",
                 failed.clone(),
                 Reason::Sandbox {
-                    short: "sandbox: commands can write only in the work folder".to_owned()
+                    short: SANDBOX_HINT.to_owned(),
+                    shorter: SANDBOX_HINT_SHORTER.to_owned(),
                 }
             ),
             [
                 "✗ shell cp a ~/www/  exit 1  1s",
                 "  sandbox: commands can write only in the work folder"
             ],
-            "a sandbox refusal says the sandbox's short form"
+            "a sandbox refusal says the form of its hint that fits: at 60 columns the shorter one"
         );
         assert_eq!(
             finished_rows(
@@ -3093,6 +3099,38 @@ mod tests {
             ["✗ shell  exit 2  1s", "  make: *** No rule…"],
             "the reason row is the width, ellipsis last, and the finished row is as it was"
         );
+    }
+
+    #[test]
+    fn a_sandbox_reason_row_takes_the_first_form_that_fits_and_cuts_the_shortest_below_that() {
+        // Two cells of indent, then the form: the short hint is 63 characters, the shorter one 51.
+        for (cols, row) in [
+            (80, SANDBOX_HINT),
+            (64, SANDBOX_HINT_SHORTER),
+            (50, "sandbox: commands can write only in the work fo…"),
+            (30, "sandbox: commands can write…"),
+        ] {
+            let mut s = state(cols, 6);
+            type_text(&mut s, "q");
+            enter(&mut s);
+            committed(&mut s);
+            let rows = finished_rows(
+                &mut s,
+                1,
+                "shell",
+                "cp a ~/",
+                ToolOutcome::Done { exit: Some(1) },
+                Reason::Sandbox {
+                    short: SANDBOX_HINT.to_owned(),
+                    shorter: SANDBOX_HINT_SHORTER.to_owned(),
+                },
+            );
+            assert_eq!(
+                rows,
+                ["✗ shell cp a ~/  exit 1  1s".to_owned(), format!("  {row}")],
+                "{cols} columns: the longer form where it fits, else the shorter one where it fits, else the shorter one cut with an ellipsis"
+            );
+        }
     }
 
     #[test]

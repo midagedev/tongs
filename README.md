@@ -72,8 +72,11 @@ and [`docs/records`](docs/records/) name the servers and models it was run again
 ## Status
 
 The first release is 0.1.0. Before 1.0 a minor version may change the journal format, the bytes a request sends and the
-API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)). tongs is checked against `llama-server` and `bloomery-serve`, was
-run on five hosted models through OpenRouter, and is used for its own development against a hosted GLM-5.4
+API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)). tongs is checked against `llama-server` and `bloomery-serve`: the
+answers of `llama-server` at llama.cpp commit `79fb3077` (`b13129-79fb30779`) and of `bloomery-serve` 0.4.6, captured on
+2026-12-09, are what its adapter is read against, and it was run against `llama-server` at commit `59b7165`
+(`b1-59b7165`) and `bloomery-serve` 0.4.6 on 2026-12-12. It was run on five hosted models through OpenRouter, and is
+used for its own development against a hosted GLM-5.4
 ([`docs/servers.md`](docs/servers.md#which-servers-and-models-it-was-run-against)); another server that speaks the
 OpenAI chat protocol may work and is not tested here.
 

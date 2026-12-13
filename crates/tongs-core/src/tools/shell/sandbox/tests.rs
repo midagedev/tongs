@@ -281,6 +281,41 @@ fn the_short_hint_says_the_long_ones_facts_in_one_row_and_only_a_confining_level
 }
 
 #[test]
+fn the_hint_has_a_shorter_form_for_a_narrow_row_and_it_names_the_sandbox_and_the_work_folder() {
+    assert_eq!(
+        Sandbox::Off.hint_forms(),
+        None,
+        "nothing confined, nothing to say in any form"
+    );
+    let [short, shorter] = Sandbox::WorkFolder.hint_forms().unwrap_or_default();
+    assert_eq!(
+        Some(short),
+        Sandbox::WorkFolder.short_hint(),
+        "the longer form is the short hint: one sentence, not two that could drift apart"
+    );
+    assert!(
+        shorter.len() < short.len() && short.starts_with(shorter),
+        "the shorter form is the short one's beginning: {shorter} in {short}"
+    );
+    for fact in ["sandbox", "work folder"] {
+        assert!(
+            shorter.contains(fact),
+            "the shorter form names {fact}: {shorter}"
+        );
+    }
+    assert!(
+        !shorter.contains("$TMPDIR"),
+        "the temp folder is the one fact it leaves out: {shorter}"
+    );
+    assert!(!shorter.contains('\n'), "one line: {shorter}");
+    assert!(
+        shorter.chars().count() <= 62,
+        "a row of 64 columns with a two-column indent shows it whole: {} cells",
+        shorter.chars().count()
+    );
+}
+
+#[test]
 fn the_three_denial_phrases_are_found_and_nothing_else() {
     assert!(Sandbox::may_be_denial("rm: x: Operation not permitted"));
     assert!(Sandbox::may_be_denial("touch: y: Permission denied\n"));

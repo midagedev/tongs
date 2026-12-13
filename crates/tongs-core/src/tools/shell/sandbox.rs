@@ -78,6 +78,12 @@ const WORK_FOLDER_HINT: &str = "[sandbox: a command here can write only in the w
 const WORK_FOLDER_HINT_SHORT: &str =
     "sandbox: commands can write only in the work folder and $TMPDIR";
 
+/// The short form for a screen too narrow for it: the same sentence to the work folder, so it leaves out the temp
+/// folder and nothing else.
+// PIN(2026-12-13): design value, the short form without ` and $TMPDIR`: under 53 cells, so that a row of 64 columns
+// (two of them the indent) shows it whole where the short form is cut.
+const WORK_FOLDER_HINT_SHORTER: &str = "sandbox: commands can write only in the work folder";
+
 impl Sandbox {
     /// The levels, in the order `--help` lists them.
     pub const ALL: [Self; 2] = [Self::WorkFolder, Self::Off];
@@ -114,9 +120,20 @@ impl Sandbox {
     /// model is told to do; `None` for a level that confines nothing.
     #[must_use]
     pub const fn short_hint(self) -> Option<&'static str> {
+        match self.hint_forms() {
+            Some([short, _]) => Some(short),
+            None => None,
+        }
+    }
+
+    /// The forms of the hint a person's screen has, the longer first: [`Sandbox::short_hint`], then the same sentence
+    /// shorter for a screen too narrow for it. A screen draws the first form that fits its width and cuts the last;
+    /// `None` for a level that confines nothing.
+    #[must_use]
+    pub const fn hint_forms(self) -> Option<[&'static str; 2]> {
         match self {
             Self::Off => None,
-            Self::WorkFolder => Some(WORK_FOLDER_HINT_SHORT),
+            Self::WorkFolder => Some([WORK_FOLDER_HINT_SHORT, WORK_FOLDER_HINT_SHORTER]),
         }
     }
 

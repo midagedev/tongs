@@ -1918,7 +1918,7 @@ fn shell_result(output: &str, denial_hint: Option<Sandbox>) -> (ShellReport, Cal
 }
 
 #[test]
-fn a_shell_result_with_the_sandbox_hint_closes_its_row_with_the_hints_short_form() {
+fn a_shell_result_with_the_sandbox_hint_closes_its_row_with_the_hints_forms_for_a_screen() {
     let (report, outcome) = shell_result(
         "cp: cannot create regular file '/home/u/www/a': Permission denied\n",
         Some(Sandbox::WorkFolder),
@@ -1932,23 +1932,30 @@ fn a_shell_result_with_the_sandbox_hint_closes_its_row_with_the_hints_short_form
         "the model reads the long hint in the same result"
     );
     let events = row_events(outcome);
+    let [short, shorter] = Sandbox::WorkFolder
+        .hint_forms()
+        .expect("a confining level has forms for a screen");
     assert_eq!(
         reason_of(&events),
         &Reason::Sandbox {
-            short: Sandbox::WorkFolder
-                .short_hint()
-                .expect("a confining level has a short hint")
-                .to_owned()
+            short: short.to_owned(),
+            shorter: shorter.to_owned(),
         },
-        "a person reads the core's short form, in the core's words, not the last line"
+        "a person reads the core's forms, in the core's words, not the last line"
     );
-    let screen = drawn(events, 100, 12);
+    let screen = drawn(events.clone(), 100, 12);
     assert!(
         screen.contains("✗ shell cp a ~/www/  exit 1")
-            && screen.lines().any(|row| row
-                .trim_start()
-                .starts_with("sandbox: commands can write only in")),
-        "the row and, under it, the reason:\n{screen}"
+            && screen.lines().any(|row| row.trim_start() == short),
+        "the row and, under it, the short form whole:\n{screen}"
+    );
+    // Two cells of indent and the short form do not fit 64 columns, and the shorter one does: the row says that one.
+    let narrow = drawn(events, 64, 12);
+    assert!(
+        narrow
+            .lines()
+            .any(|row| row.trim_start() == shorter && !row.contains("$TMPDIR")),
+        "at 64 columns the row under it is the shorter form, whole:\n{narrow}"
     );
 }
 
