@@ -127,7 +127,7 @@ state, with the pool as the last workers held it (`kv`: the limit, the estimate,
 
 ## What is checked, and what is not
 
-`--self-test` is offline, deterministic and runs under a second `[m: 10 tests, 0.65 s on macOS aarch64]`: the noise floor from unmeasured to the exact bound and the 1 % floor; tau with
+`--self-test` is offline, deterministic and runs under a second `[m: 11 tests, 0.31 s on macOS aarch64]`: the noise floor from unmeasured to the exact bound and the 1 % floor; tau with
 the exact and Monte Carlo tests over concordant, noisy, anti-correlated, sub-noise and tied pairs; a yardstick's
 `untested -> validated -> invalidated` drift; Amdahl's bound; the LCB winner over a lucky peak; a ledger written and
 replayed through `check`; the coordinator against mock workers, where all five actions run and the worker command

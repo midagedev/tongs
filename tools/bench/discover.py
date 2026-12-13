@@ -58,37 +58,48 @@ from enum import Enum
 from pathlib import Path
 from statistics import NormalDist
 
+# Standalone zero-dependency stdlib mirror of `tongs-core::fidelity` (`arXiv:2610.17184`) so `discover.py` runs
+# anywhere without compiling Rust or installing packages. Statistical tables match `crates/tongs-core/src/fidelity/stats.rs`.
+# PIN(2026-12-14): fidelity thresholds from DuoDiscover [r: arXiv:2610.17184, §2.4, Appendix A.1, Appendix D].
 TAU_MIN = 0.5
 ALPHA = 0.05
 MIN_STATES = 6
 MIN_STATES_CASE_STUDY = 2
+MIN_SEPARATION = 0.01
+# PIN(2026-12-14): design values [d]; 7! = 5,040 exact permutations, 2,000 seeded MC shuffles beyond.
 EXACT_MAX_STATES = 7
 MC_SAMPLES = 2000
 MC_SEED = 20261213
-MIN_SEPARATION = 0.01
+# PIN(2026-12-14): fleet defaults [d]; exit codes mirror `docs/cli.md` (0 ok, 79 incomplete, 80 refused).
 ORCHESTRATOR = "orchestrator"
 BRIEF_YARDSTICKS = 6
 INITIAL_KV_ESTIMATE = 4096
 MAX_SLIP_RESUMES = 1
+DEFAULT_STALL_SECONDS = 600.0
+DEFAULT_POLL_SECONDS = 2.0
+DEFAULT_MAX_TURNS = 200
 EXIT_OK = 0
 EXIT_INCOMPLETE = 79
 EXIT_REFUSED = 80
 
-# chi2_0.05(df): the value a chi-square variable with df degrees of freedom is under with probability 0.05 [d: the
-# standard table]. df 31 and beyond use the Wilson-Hilferty approximation below.
+# chi2_0.05(df): the value a chi-square variable with df degrees of freedom is under with probability 0.05
+# [r: NIST / Abramowitz & Stegun §26.4]. df 31 and beyond use the Wilson-Hilferty approximation below.
 CHI2_LOWER_05 = {
-    1: 0.0039321, 2: 0.102587, 3: 0.351846, 4: 0.710721, 5: 1.145476, 6: 1.63539, 7: 2.16735, 8: 2.73264,
-    9: 3.32511, 10: 3.94030, 11: 4.57481, 12: 5.22635, 13: 5.89186, 14: 6.57063, 15: 7.26094, 16: 7.96165,
-    17: 8.67176, 18: 9.39046, 19: 10.1170, 20: 10.8508, 21: 11.5913, 22: 12.3380, 23: 13.0905, 24: 13.8484,
-    25: 14.6114, 26: 15.3792, 27: 16.1514, 28: 16.9279, 29: 17.7084, 30: 18.4927,
+    1: 0.00393214, 2: 0.10258659, 3: 0.35184632, 4: 0.71072302, 5: 1.14547623, 6: 1.63538289,
+    7: 2.16734991, 8: 2.73263679, 9: 3.32511284, 10: 3.94029914, 11: 4.57481308, 12: 5.22602949,
+    13: 5.89186434, 14: 6.57063138, 15: 7.26094393, 16: 7.96164557, 17: 8.67176020, 18: 9.39045508,
+    19: 10.11701306, 20: 10.85081139, 21: 11.59130521, 22: 12.33801458, 23: 13.09051419, 24: 13.84842503,
+    25: 14.61140764, 26: 15.37915658, 27: 16.15139589, 28: 16.92787753, 29: 17.70836618, 30: 18.49266098,
 }
 
-# t_0.95(df): the value Student's t with df degrees of freedom is under with probability 0.95 [d: the standard
-# table]. df 31 and beyond use the Cornish-Fisher expansion below.
+# t_0.95(df): the value Student's t with df degrees of freedom is under with probability 0.95
+# [r: NIST / Abramowitz & Stegun §26.7]. df 31 and beyond use the Cornish-Fisher expansion below.
 T_LOWER_05 = {
-    1: 6.314, 2: 2.920, 3: 2.353, 4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895, 8: 1.860, 9: 1.833, 10: 1.812,
-    11: 1.796, 12: 1.782, 13: 1.771, 14: 1.761, 15: 1.753, 16: 1.746, 17: 1.740, 18: 1.734, 19: 1.729, 20: 1.725,
-    21: 1.721, 22: 1.717, 23: 1.714, 24: 1.711, 25: 1.708, 26: 1.706, 27: 1.703, 28: 1.701, 29: 1.699, 30: 1.697,
+    1: 6.31375151, 2: 2.91998558, 3: 2.35336343, 4: 2.13184679, 5: 2.01504837, 6: 1.94318028,
+    7: 1.89457861, 8: 1.85954804, 9: 1.83311293, 10: 1.81246112, 11: 1.79588482, 12: 1.78228756,
+    13: 1.77093340, 14: 1.76131014, 15: 1.75305036, 16: 1.74588368, 17: 1.73960673, 18: 1.73406361,
+    19: 1.72913281, 20: 1.72471824, 21: 1.72074290, 22: 1.71714437, 23: 1.71387153, 24: 1.71088208,
+    25: 1.70814076, 26: 1.70561792, 27: 1.70328845, 28: 1.70113093, 29: 1.69912703, 30: 1.69726089,
 }
 
 
@@ -458,12 +469,14 @@ class State:
             self.yard_seconds.setdefault((hash_, yid), []).append(seconds)
 
     def apply(self, event):
-        """Fold one ledger event in."""
+        """Fold one ledger event in, skipping failed or unusable evaluation records (R4)."""
         kind = event.get("event")
         if kind == "true_eval":
-            self.add_true_eval(event["hash"], event.get("score"), event.get("seconds", 0.0))
+            if event.get("usable", True) and event.get("exit", 0) == 0:
+                self.add_true_eval(event["hash"], event.get("score"), event.get("seconds", 0.0))
         elif kind == "yardstick_eval":
-            self.add_yard_eval(event["hash"], event["yardstick"], event.get("score"), event.get("seconds", 0.0))
+            if event.get("usable", True) and event.get("exit", 0) == 0:
+                self.add_yard_eval(event["hash"], event["yardstick"], event.get("score"), event.get("seconds", 0.0))
         elif kind == "yardstick":
             self.yards[event["id"]] = {k: event.get(k) for k in ("kind", "cmd", "target", "worker")}
         elif kind == "target":
@@ -525,9 +538,10 @@ def replay(path, min_states=MIN_STATES, alpha=ALPHA, tau_min=TAU_MIN, seed=MC_SE
     noise, verdicts = retest(state, min_states, alpha, tau_min, seed)
     durations = {}
     for (hash_, yid), seconds in state.yard_seconds.items():
-        if state.eval_seconds.get(hash_):
-            durations.setdefault(yid, []).append((statistics.median(state.eval_seconds[hash_]),
-                                                  statistics.median(seconds)))
+        eval_pos = [s for s in state.eval_seconds.get(hash_, ()) if isinstance(s, (int, float)) and not isinstance(s, bool) and s > 0.0]
+        yard_pos = [s for s in seconds if isinstance(s, (int, float)) and not isinstance(s, bool) and s > 0.0]
+        if eval_pos and yard_pos:
+            durations.setdefault(yid, []).append((statistics.median(eval_pos), statistics.median(yard_pos)))
     speeds = {yid: SpeedRatio(statistics.median([c_f for c_f, _ in rows]),
                               statistics.median([c_g for _, c_g in rows])).r for yid, rows in durations.items()}
     return {"noise": noise.as_dict(), "yardsticks": {y: v.as_dict() for y, v in verdicts.items()},
@@ -585,6 +599,14 @@ RESUME_PROMPT = ("The last run stopped at slip_limit: twice in a row your tool c
                  "keep reporting TARGET, YARDSTICK and CANDIDATE with `tell`.")
 
 
+class WorkerPhase(Enum):
+    """Explicit lifecycle phase of a fleet worker so running, waiting-to-resume, and retired states cannot overlap (R40)."""
+
+    RUNNING = "running"
+    RESUME_PENDING = "resume_pending"
+    RETIRED = "retired"
+
+
 @dataclass
 class Worker:
     """One `tongs run` and what it has told."""
@@ -605,14 +627,35 @@ class Worker:
     read: int = 0
     last_heard: float = 0.0
     briefed: tuple = ()
-    retired: bool = False
+    phase: WorkerPhase = WorkerPhase.RUNNING
     kv_tokens: int | None = None
     result: dict | None = None
     log_read: int = 0
     resumes: int = 0
-    resume_pending: bool = False
     resume_session: str | None = None
     deferred: bool = False
+
+    @property
+    def retired(self):
+        return self.phase is WorkerPhase.RETIRED
+
+    @property
+    def resume_pending(self):
+        return self.phase is WorkerPhase.RESUME_PENDING
+
+    def retire(self):
+        self.phase = WorkerPhase.RETIRED
+        self.resume_session = None
+        self.deferred = False
+
+    def queue_resume(self, session):
+        self.phase = WorkerPhase.RESUME_PENDING
+        self.resume_session = session
+
+    def mark_resumed(self):
+        self.phase = WorkerPhase.RUNNING
+        self.resume_session = None
+        self.deferred = False
 
 
 @dataclass
@@ -626,6 +669,7 @@ class SpawnRequest:
     hint: str = ""
     combine: bool = False
     deferred: bool = False
+    started_worker: Worker | None = None
 
     @property
     def label(self):
@@ -777,12 +821,13 @@ class RealBackend:
         return done.returncode == 0, (done.stderr or done.stdout).strip()[:200]
 
     def launch(self, cmd, cwd, log):
-        return subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=open(log, "ab"),
-                                stderr=subprocess.STDOUT)
+        with open(log, "ab") as handle:
+            return subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=handle, stderr=subprocess.STDOUT)
 
     def start_eval(self, cmd, cwd, log):
-        proc = subprocess.Popen(["sh", "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=open(log, "ab"),
-                                stderr=subprocess.STDOUT)
+        with open(log, "ab") as handle:
+            proc = subprocess.Popen(["sh", "-c", cmd], cwd=cwd, stdin=subprocess.DEVNULL, stdout=handle,
+                                    stderr=subprocess.STDOUT)
         return {"proc": proc, "log": str(log), "started": time.perf_counter()}
 
     def poll(self, job):
@@ -1015,9 +1060,11 @@ class Coordinator:
                 job = self.backend.start_eval(yard["cmd"], self.eval_dirs[hash_],
                                               self.out / "evals" / f"{hash_}-{yid}.yard.log")
                 score, seconds, code = self.backend.wait(job)
-                self.state.add_yard_eval(hash_, yid, score, seconds)
+                usable = usable_score(score) and code == 0
+                if usable:
+                    self.state.add_yard_eval(hash_, yid, score, seconds)
                 self.ledger.append({"event": "yardstick_eval", "hash": hash_, "yardstick": yid, "score": score,
-                                    "seconds": seconds, "exit": code, "usable": usable_score(score) and code == 0})
+                                    "seconds": seconds, "exit": code, "usable": usable})
         noise, verdicts = retest(self.state, self.min_states, self.args.alpha, self.args.tau_min)
         for yid, verdict in verdicts.items():
             if self.last_verdicts.get(yid) != (verdict.status, verdict.cause):
@@ -1041,7 +1088,7 @@ class Coordinator:
         request = SpawnRequest(role, tuple(targets), tuple(patches), tuple(from_hashes), hint, combine)
         self.pending_spawns.append(request)
         self.admit_waiting()
-        return None if request.deferred else self.workers[-1]
+        return request.started_worker
 
     def admit_waiting(self):
         """The resumes first (their session is warm, and a server's prefix cache will not hold it for long), then the
@@ -1096,6 +1143,7 @@ class Coordinator:
             self.workers[-1].targets.append(request.hint)
             self.action("combine", wid, detail={"targets": list(request.targets),
                                                 "hashes": [h[:12] for h in request.from_hashes]})
+        request.started_worker = self.workers[-1]
         return self.workers[-1]
 
     def brief_of(self, wid, role, targets, hint):
@@ -1154,22 +1202,21 @@ class Coordinator:
         self.watch(w)
         outcome = classify_worker_exit(w.proc.poll(), w.result, w.resumes)
         if outcome.cls is ExitClass.RESUME:
-            w.resume_session = outcome.session
+            w.queue_resume(outcome.session)
             self.admit_resume(w)
             return False
-        w.retired = True
+        w.retire()
         self.action("exit", w.id, f"exit {outcome.code} {outcome.cls.value}", target=w.target,
                     detail={"stop": outcome.stop, "session": outcome.session, "refusals": outcome.refusals,
                             "resumes": w.resumes, "kv_tokens": w.kv_tokens})
         return True
 
     def admit_resume(self, w):
-        """Start a worker again in its saved session when the budget admits it; else it waits, `resume_pending`, for
+        """Start a worker again in its saved session when the budget admits it; else it waits, `RESUME_PENDING`, for
         the next tick. Its demand is its latest prompt count: the prefix the resumed run sends again."""
         verdict = self.kv.admit([o.kv_tokens for o in self.live() if o is not w], w.kv_tokens)
         if not verdict.admitted:
             self.note_deferral(w, w.target or w.id, self.kv.demand_of(w.kv_tokens), verdict)
-            w.resume_pending = True
             return
         self.relaunch(w)
 
@@ -1181,13 +1228,13 @@ class Coordinator:
         cmd = self.worker_command(RESUME_PROMPT, w.worktree, w.inbox, w.outbox, state_dir, session=session)
         w.proc = self.backend.launch(cmd, w.worktree, w.log)
         w.resumes, w.started, w.result = w.resumes + 1, self.clock(), None
-        w.resume_pending, w.resume_session, w.deferred = False, None, False
+        w.mark_resumed()
         self.action("resume", w.id, "exit 79 slip_limit", target=w.target,
                     detail={"session": session, "resumes": w.resumes, "kv_tokens": w.kv_tokens})
 
     def terminate(self, worker, reason):
         """Action 1: stop a worker; its worktree goes with the fleet's at exit."""
-        worker.retired = True
+        worker.retire()
         try:
             worker.proc.terminate()
             worker.proc.wait(timeout=10)
@@ -1287,6 +1334,12 @@ class Coordinator:
         self.brief()
         self.combine()
 
+    def drain(self):
+        """Final shutdown pass: fold completed worker mail, logs, and evaluations without spawning or launching (R40)."""
+        self.collect()
+        self.watch()
+        self.poll_evals()
+
     def summary(self):
         noise = self.last_noise or NoiseFloor("unmeasured", None, MIN_SEPARATION, 0, 0, 0.0)
         return {"budget_seconds": self.args.budget, "elapsed_seconds": round(self.clock() - self.started, 3),
@@ -1308,7 +1361,7 @@ class Coordinator:
         before the stop: the pool as the last workers held it, not an empty fleet)."""
         summary = self.summary()
         for w in self.live():
-            w.retired = True
+            w.retire()
             try:
                 w.proc.terminate()
             except OSError:
@@ -1345,7 +1398,7 @@ def cmd_run(args):
             coordinator.tick()
             time.sleep(args.poll_seconds)
     finally:
-        coordinator.tick()
+        coordinator.drain()
         coordinator.finish()
     report = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     print(f"discover: done in {report['elapsed_seconds']}s; ledger {out / 'ledger.jsonl'}, summary {out / 'summary.json'}")
@@ -1571,7 +1624,8 @@ def test_lcb_winner():
     pair = candidate_stats([1.0, 2.0])
     expect(abs(pair["std"] - math.sqrt(0.5)) < 1e-12, "the sample standard deviation")
     expect(abs(pair["lcb"] - (1.5 - T_LOWER_05[1] * math.sqrt(0.5) / math.sqrt(2))) < 1e-12, "mean - t_0.95(df) * se")
-    expect(abs(t_lower_05(30) - 1.697) < 1e-12 and abs(t_lower_05(31) - 1.696) < 1e-3, "Cornish-Fisher continues the table")
+    expect(abs(t_lower_05(30) - 1.69726089) < 1e-12 and abs(t_lower_05(31) - 1.6955) < 1e-3,
+           "Cornish-Fisher continues the table")
     expect(candidate_stats([1.0 + 0.01 * (i % 3) for i in range(40)])["lcb"] < 1.01, "df 39 takes the Cornish-Fisher tail")
     fallback = select_winner({"a": [1.1], "b": [1.2]})
     expect(fallback["single_eval_fallback"] and fallback["winner"]["id"] == "b"
@@ -1875,9 +1929,51 @@ def test_coordinator_kv_and_resume():
                f"summary.json holds the pool and the resumes: {summary['kv']}")
 
 
+def test_replay_and_shutdown_guards():
+    with tempfile.TemporaryDirectory() as tmp:
+        ledger_path = Path(tmp) / "ledger.jsonl"
+        ledger = Ledger(ledger_path)
+        ledger.append({"event": "target", "id": "t1", "kind": "reduced_inputs", "w_T": 0.5, "desc": "hot", "worker": "w1", "ceiling": 2.0})
+        ledger.append({"event": "yardstick", "id": "y1", "kind": "reduced_inputs", "cmd": "cat y", "target": "t1", "worker": "w1"})
+        # Usable record with omitted/zero seconds must not crash replay SpeedRatio.
+        ledger.append({"event": "true_eval", "hash": "h1", "score": 2.0, "seconds": 0.0, "exit": 0, "usable": True})
+        ledger.append({"event": "yardstick_eval", "hash": "h1", "yardstick": "y1", "score": 2.0, "exit": 0, "usable": True})
+        # Failed record carrying a numeric score must NOT be pooled during replay (R4).
+        ledger.append({"event": "true_eval", "hash": "h2", "score": 99.0, "seconds": 1.0, "exit": 1, "usable": False})
+        ledger.append({"event": "yardstick_eval", "hash": "h2", "yardstick": "y1", "score": 99.0, "seconds": 0.1, "exit": 1, "usable": False})
+        report = replay(ledger_path)
+        expect(report["leaderboard"]["winner"]["id"] == "h1" and len(report["leaderboard"]["board"]) == 1,
+               f"failed true_eval must be excluded on replay: {report['leaderboard']}")
+        expect(report["speed_ratios"] == {}, f"zero-duration records omit speed_ratio instead of crashing: {report['speed_ratios']}")
+
+        # Queued second request_spawn behind an already-deferred spawn returns None (never an older worker),
+        # and drain() folds completed state without spawning replacements.
+        out = Path(tmp) / "out"
+        for part in ("mail", "state", "workers", "evals", "worktrees", "snapshots"):
+            (out / part).mkdir(parents=True)
+        args = argparse.Namespace(work=tmp, true_eval="cat score.txt", workers=1, budget=60, tongs="tongs", config=None,
+                                  endpoint=None, model=None, case_study=False, max_concurrent_evals=1, stall_seconds=1000.0,
+                                  alpha=ALPHA, tau_min=TAU_MIN, max_turns=50, commit="HEAD", max_kv_tokens=5000,
+                                  initial_kv_estimate=4096, with_skills=False)
+        fleet = Coordinator(args, MockBackend(), out, clock=lambda: 0.0)
+        w1 = fleet.request_spawn()
+        expect(w1 is not None and w1.id == "w1", "first worker admitted")
+        w2 = fleet.request_spawn(hint="second")
+        w3 = fleet.request_spawn(hint="third")
+        expect(w2 is None and w3 is None and len(fleet.pending_spawns) == 2,
+               f"both queued spawns return None when waiting behind the KV limit: {w2}, {w3}")
+        w1.proc.code = EXIT_OK
+        log_event(w1, event="result", stop="end_turn", code=EXIT_OK, session="s1", refusals={"total": 0}, tokens={"prompt": 1000})
+        fleet.drain()
+        expect(len(fleet.workers) == 1 and w1.result is not None and w1.kv_tokens == 1000,
+               "drain() reads logs without spawning new workers during shutdown")
+        fleet.finish()
+
+
 def run_self_tests():
     tests = (test_noise_floor, test_tau_and_permutation, test_drift_lifecycle, test_amdahl, test_lcb_winner,
-             test_ledger_roundtrip, test_coordinator, test_kv_admission, test_worker_exit, test_coordinator_kv_and_resume)
+             test_ledger_roundtrip, test_coordinator, test_kv_admission, test_worker_exit,
+             test_coordinator_kv_and_resume, test_replay_and_shutdown_guards)
     failed, started = 0, time.perf_counter()
     for test in tests:
         try:
@@ -1906,9 +2002,9 @@ def main():
     run.add_argument("--out", default=os.path.join("out", f"discover-{time.strftime('%Y%m%d-%H%M%S')}"))
     run.add_argument("--case-study", action="store_true", help=f"m = {MIN_STATES_CASE_STUDY} states (long evaluations) instead of {MIN_STATES}")
     run.add_argument("--max-concurrent-evals", type=int, default=1)
-    run.add_argument("--max-turns", type=int, default=200)
-    run.add_argument("--stall-seconds", type=float, default=600.0, help="a worker silent this long is terminated and replaced")
-    run.add_argument("--poll-seconds", type=float, default=2.0)
+    run.add_argument("--max-turns", type=int, default=DEFAULT_MAX_TURNS)
+    run.add_argument("--stall-seconds", type=float, default=DEFAULT_STALL_SECONDS, help="a worker silent this long is terminated and replaced")
+    run.add_argument("--poll-seconds", type=float, default=DEFAULT_POLL_SECONDS)
     run.add_argument("--alpha", type=float, default=ALPHA)
     run.add_argument("--tau-min", type=float, default=TAU_MIN)
     run.add_argument("--max-kv-tokens", type=int, default=0,
