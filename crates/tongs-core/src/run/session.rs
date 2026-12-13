@@ -531,15 +531,16 @@ impl Session {
     /// ([`crate::compaction::Cut::request`]). After it the path ends in the compaction header, and the next prompt
     /// goes on from there. The request is a run of no model turn: [`Event::RunStarted`] with [`RunStart::Compaction`], a
     /// [`crate::events::Wait::Summary`], [`Event::Compacted`], then [`Event::RunEnded`] with [`super::Stop::Compacted`];
-    /// a first answer that was a call with no text, or was cut at its length limit, adds [`Event::SummaryAgain`] and a
-    /// second `Summary` wait ([`crate::compaction::SummaryTry`]).
+    /// a first answer that was a call with no text, a call written as text, a text too short, or was cut at its length
+    /// limit, adds [`Event::SummaryAgain`] and a second `Summary` wait ([`crate::compaction::SummaryTry`]).
     ///
     /// # Errors
     ///
     /// [`RunError::Busy`] while another run is on; [`RunError::NothingToCompact`] and [`RunError::LastTurnAlone`]
     /// before anything is sent; [`RunError::SummaryFailed`], [`RunError::SummaryTooLong`],
-    /// [`RunError::SummaryCalled`], [`RunError::SummaryEmpty`] and [`RunError::SummaryCut`] when the summary request
-    /// gives no summary, the second ask's answer being the one that is named (nothing is written); [`RunError::Journal`] when the journal fails.
+    /// [`RunError::SummaryCalled`], [`RunError::SummaryEmpty`], [`RunError::SummaryShort`] and [`RunError::SummaryCut`]
+    /// when the summary request gives no summary, the second ask's answer being the one that is named (nothing is
+    /// written); [`RunError::Journal`] when the journal fails.
     ///
     /// # Cancel safety
     ///

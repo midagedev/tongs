@@ -16,10 +16,13 @@ use tongs_core::outcome::Reused;
 use tongs_core::run::{
     Limits, RunEnd, RunError, Session, SessionSpec, Stop, UnreadableMark, UserInput,
 };
+use tongs_core::tools::AllowAll;
 use tongs_core::units::Tokens;
+use tongs_core::wire::{Reasoning, ReasoningBudget};
 
 use super::support::{
-    End, Rig, Step, connect, drain, http, kinds, rig, server_error, wait_for, within,
+    End, Rig, Step, TempDir, connect, drain, http, kinds, rig, server_error, tool_spec, wait_for,
+    within,
 };
 
 fn typed(text: &str) -> UserInput {
@@ -30,8 +33,21 @@ fn token() -> CancellationToken {
     CancellationToken::new()
 }
 
-/// The summary the scripted engine answers a compaction with.
-const SUMMARY: &str = "The user asked about alpha, beta and gamma.";
+/// The summary the scripted engine answers a compaction with, in the two pieces the stream delivers it in.
+// Re-pinned 2026-12-13 (design §8 "The second ask"): a summary of fewer than 40 characters other than white space
+// is no summary, and this one held 36, so it was asked again and its test failed. Red lines with the rule in and the
+// fixtures as they were: 34 existing tests, 25 of `run_api` (among them
+// `a_compaction_writes_one_header_and_the_next_request_sends_the_summary_and_the_kept_turn`: `called `Result::unwrap()` on
+// an `Err` value: SummaryShort { chars: 6 }`, the script's next step being asked after this one), 1 of `vision`, 5 unit
+// tests of the CLI and 3 of its integration tests, each on a short summary. The text is longer now; no assertion was
+// loosened, each still compares the stored text with this one.
+const SUMMARY: &str =
+    "The user asked about alpha, beta and gamma. All three were answered and nothing is open.";
+/// The summary of the second compaction of a session (the first one's [`SUMMARY`] is in its history), of the same length rule.
+const SECOND_SUMMARY: &str =
+    "The second summary: the first four questions are answered and nothing is open.";
+/// Where [`SUMMARY`] is cut in two chunks: the engine streams it in pieces.
+const SUMMARY_SPLIT: usize = 28;
 
 /// The first three turns every test starts from: a prompt each, answered, with counts.
 fn three_turns() -> Vec<Step> {
@@ -58,7 +74,8 @@ async fn after_three_turns(rig: &Rig) -> Session {
 
 /// The summary step: the answer a compaction request gets.
 fn summary() -> Step {
-    Step::reply(&["The user asked about alpha, ", "beta and gamma."]).usage(900, 800)
+    let (head, tail) = SUMMARY.split_at(SUMMARY_SPLIT);
+    Step::reply(&[head, tail]).usage(900, 800)
 }
 
 /// The body of the last request the engine saw, as text.
@@ -482,10 +499,7 @@ async fn a_summary_that_is_a_call_alone_is_asked_once_more_and_the_second_answer
         format!("{INSTRUCTION}\n{ASK_AGAIN_CALLED}"),
         "the header keeps the instruction as the answering request carried it"
     );
-    assert_eq!(
-        compaction.summary,
-        marked("The user asked about alpha, beta and gamma.")
-    );
+    assert_eq!(compaction.summary, marked(SUMMARY));
     assert_eq!(
         compaction.usage.reused,
         Reused::Reported {
@@ -700,6 +714,281 @@ async fn the_second_ask_is_the_last_whatever_the_first_was() {
     }
 }
 
+// ---- the rule: a text that is no summary (design §8, "The second ask") -------------------------------------------------
+
+/// A summary request answered with a tool call written as text: one tagged call and nothing else.
+fn marked_alone() -> Step {
+    Step::reply(&[
+        "<tool_call>\n<function=read>\n<parameter=path>\nsrc/lib.rs\n</parameter>\n</function>\n</tool_call>",
+    ])
+    .usage(900, 880)
+}
+
+/// A summary request answered with a text too short to stand for a conversation: five characters.
+fn too_short() -> Step {
+    Step::reply(&["Done."]).usage(900, 880)
+}
+
+/// A first answer that is no summary, asked once more, and a second that is the summary: what the run did.
+async fn mended(first: Step) -> (Rig, Session, Vec<String>) {
+    let mut steps = three_turns();
+    steps.push(first);
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    let mut events = session.events();
+    drain(&mut events);
+    let end = session
+        .compact(None, token())
+        .await
+        .expect("the second ask gave a summary");
+    assert_eq!(end.stop, Stop::Compacted, "the second answer is written");
+    let rest = shape(&drain(&mut events));
+    (rig, session, rest)
+}
+
+#[tokio::test]
+async fn a_summary_that_is_a_call_written_as_text_is_asked_once_more_and_never_stored() {
+    let (rig, session, rest) = mended(marked_alone()).await;
+    assert_eq!(
+        rest,
+        [
+            "run_started compaction",
+            "waiting summary",
+            "summary_again marked",
+            "waiting summary",
+            "compacted 2",
+            "run_ended compacted 0"
+        ],
+        "the first answer is named as a call written as text, and asked again once"
+    );
+    assert_eq!(
+        rig.engine.seen().len(),
+        5,
+        "three turns and two summary requests"
+    );
+    assert_eq!(
+        request_at(&rig, 4),
+        with_last_text(
+            request_at(&rig, 3),
+            &format!("{INSTRUCTION}\n{ASK_AGAIN_CALLED}")
+        ),
+        "a session that lists no tool has none to withhold: the second ask is the first with the one line, as for a call"
+    );
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        compaction_of(&entries).summary,
+        marked(SUMMARY),
+        "the stored summary is the second answer's"
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| !format!("{:?}", entry.body).contains("src/lib.rs")),
+        "the markup the first answer was is stored nowhere"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_that_is_too_short_is_asked_once_more_and_never_stored() {
+    let (rig, session, rest) = mended(too_short()).await;
+    assert!(
+        rest.contains(&"summary_again short".to_owned()),
+        "the first answer is named too short: {rest:?}"
+    );
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(compaction_of(&entries).summary, marked(SUMMARY));
+    assert!(
+        entries
+            .iter()
+            .all(|entry| !format!("{:?}", entry.body).contains("Done.")),
+        "the short answer is stored nowhere"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_that_only_names_a_tool_is_a_summary_and_is_not_asked_again() {
+    let text = "The user asked to fix the read tool; the tests pass now and the next step is the changelog.";
+    let (result, kinds_after, _, sent) = attempted_steps(
+        vec![Step::reply(&[text]).usage(900, 880)],
+        async |session| session.compact(None, token()).await,
+    )
+    .await;
+    assert_eq!(
+        sent, 1,
+        "one request: the rule reads what is left, not whether a tool is named"
+    );
+    assert!(result.unwrap().is_ok(), "written as the summary");
+    assert_eq!(kinds_after.last(), Some(&"header"), "{kinds_after:?}");
+}
+
+#[tokio::test]
+async fn the_second_ask_is_final_for_the_rule_too() {
+    let table: [Row; 7] = [
+        (
+            "marked, marked",
+            marked_alone(),
+            marked_alone(),
+            |error| matches!(error, RunError::SummaryCalled { tools } if tools == "written as text"),
+        ),
+        ("marked, short", marked_alone(), too_short(), |error| {
+            matches!(error, RunError::SummaryShort { chars: 5 })
+        }),
+        ("short, short", too_short(), too_short(), |error| {
+            matches!(error, RunError::SummaryShort { chars: 5 })
+        }),
+        (
+            "short, call",
+            too_short(),
+            call_alone(),
+            |error| matches!(error, RunError::SummaryCalled { tools } if tools == "read"),
+        ),
+        (
+            "call, marked",
+            call_alone(),
+            marked_alone(),
+            |error| matches!(error, RunError::SummaryCalled { tools } if tools == "written as text"),
+        ),
+        ("cut, short", cut_summary(), too_short(), |error| {
+            matches!(error, RunError::SummaryShort { chars: 5 })
+        }),
+        ("marked, empty", marked_alone(), Step::reply(&[]), |error| {
+            matches!(error, RunError::SummaryEmpty)
+        }),
+    ];
+    for (name, first, second, expected) in table {
+        let (error, sent) = refused_steps(vec![first, second]).await;
+        assert!(expected(&error), "{name}: {error:?}");
+        assert_eq!(
+            sent, 2,
+            "{name}: one ask and one more, never a third; the error is the second answer's, and nothing is written"
+        );
+    }
+    let error = refused_steps(vec![too_short(), too_short()]).await.0;
+    assert!(
+        error.to_string().starts_with("summary_short: "),
+        "the refusal is named for the person: {error}"
+    );
+}
+
+/// The two summary requests' bodies of a session that lists the built-in tools, whose engine answers the first with `first`
+/// and the second with the summary.
+async fn two_asks_with_tools(first: Step) -> (Value, Value) {
+    let dir = TempDir::new("summary-asks");
+    let mut steps = three_turns();
+    steps.push(first);
+    steps.push(summary());
+    let rig = rig().tools(Arc::new(AllowAll)).build(steps);
+    let session = rig
+        .harness
+        .new_session(tool_spec(&dir).system("You are terse."))
+        .await
+        .unwrap();
+    for text in ["<q1> alpha", "<q2> beta", "<q3> gamma"] {
+        session.prompt(typed(text), token()).await.unwrap();
+    }
+    session.compact(None, token()).await.unwrap();
+    assert_eq!(
+        rig.engine.seen().len(),
+        5,
+        "three turns and two summary requests"
+    );
+    (request_at(&rig, 3), request_at(&rig, 4))
+}
+
+#[tokio::test]
+async fn the_second_ask_withholds_the_tools_after_a_call_or_a_rejected_text_and_not_after_a_cut() {
+    for (name, first) in [
+        ("call", call_alone()),
+        ("call written as text", marked_alone()),
+        ("too short", too_short()),
+    ] {
+        let (first, second) = two_asks_with_tools(first).await;
+        assert!(
+            first.get("tool_choice").is_none() && first.get("tools").is_some(),
+            "{name}: the first ask lists the tools and sends no tool_choice"
+        );
+        let mut expected = with_last_text(first, &format!("{INSTRUCTION}\n{ASK_AGAIN_CALLED}"));
+        expected["tool_choice"] = Value::String("none".to_owned());
+        assert_eq!(
+            second, expected,
+            "{name}: the second ask is the first with one line and tool_choice none, and nothing else"
+        );
+    }
+    let (first, second) = two_asks_with_tools(cut_summary()).await;
+    assert_eq!(
+        second,
+        with_last_text(first, &format!("{INSTRUCTION}\n{ASK_AGAIN_CUT}")),
+        "a cut summary was no call: its second ask asks for a shorter one and withholds nothing"
+    );
+}
+
+/// The `reasoning_budget` each request the engine saw carried, in order.
+fn budgets(rig: &Rig) -> Vec<Option<i64>> {
+    (0..rig.engine.seen().len())
+        .map(|at| {
+            request_at(rig, at)
+                .get("reasoning_budget")
+                .map(|v| v.as_i64().unwrap())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_summary_request_carries_the_sessions_thinking_budget_like_any_request() {
+    let mut steps = three_turns();
+    steps.push(call_alone());
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let session = rig
+        .harness
+        .new_session(
+            SessionSpec::new()
+                .system("You are terse.")
+                .reasoning(Reasoning {
+                    effort: None,
+                    thinking: None,
+                    budget: Some(ReasoningBudget::Tokens(4096)),
+                }),
+        )
+        .await
+        .unwrap();
+    for text in ["<q1> alpha", "<q2> beta", "<q3> gamma"] {
+        session.prompt(typed(text), token()).await.unwrap();
+    }
+    session.compact(None, token()).await.unwrap();
+    assert_eq!(
+        budgets(&rig),
+        [Some(4096); 5],
+        "the three turns, the summary request and the second ask all carry the session's budget: a summary cannot think without it"
+    );
+    let body = String::from_utf8_lossy(&rig.engine.seen()[3].body).into_owned();
+    let turn = String::from_utf8_lossy(&rig.engine.seen()[2].body).into_owned();
+    let place = |body: &str| {
+        body.find("\"reasoning_budget\":4096")
+            .map(|at| body[..at].matches(',').count())
+    };
+    assert_eq!(
+        place(&body),
+        place(&turn),
+        "and in the same place among the request's own fields, so the request differs from an ordinary one by its messages alone"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_request_of_a_session_with_no_budget_carries_none() {
+    let mut steps = three_turns();
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    session.compact(None, token()).await.unwrap();
+    assert_eq!(
+        budgets(&rig),
+        [None; 4],
+        "no field is added to a summary request that no request of the session carries"
+    );
+}
+
 #[tokio::test]
 async fn a_summary_cut_at_the_length_limit_is_named_and_changes_nothing() {
     // Two cuts: the first is asked again for a shorter summary, and the second ends it.
@@ -820,7 +1109,7 @@ async fn a_second_compaction_counts_the_turns_the_projection_sends_and_cuts_afte
     steps.push(summary());
     steps.push(Step::reply(&["<a4> ok"]).usage(80, 0));
     steps.push(Step::reply(&["<a5> ok"]).usage(90, 0));
-    steps.push(Step::reply(&["The second summary."]).usage(700, 0));
+    steps.push(Step::reply(&[SECOND_SUMMARY]).usage(700, 0));
     steps.push(Step::reply(&["<a6> ok"]).usage(50, 0));
     let rig = rig().build(steps);
     let session = after_three_turns(&rig).await;
@@ -865,7 +1154,7 @@ async fn a_second_compaction_counts_the_turns_the_projection_sends_and_cuts_afte
     assert!(!request.contains("<q1>") && !request.contains("<q2>") && !request.contains("<q5>"));
     session.prompt(typed("<q6> zeta"), token()).await.unwrap();
     let body = last_body(&rig);
-    assert!(body.contains("The second summary.") && body.contains("<q5> epsilon"));
+    assert!(body.contains(SECOND_SUMMARY) && body.contains("<q5> epsilon"));
     assert!(
         !body.contains(SUMMARY) && !body.contains("<q3>") && !body.contains("<q4>"),
         "the first summary and the turns the second one covers are not sent: {body}"

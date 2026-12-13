@@ -34,7 +34,10 @@ fn round(id: &'static str, prompt: u64) -> Step {
 
 /// The summary a compaction request is answered with.
 fn summary() -> Step {
-    Step::reply(&["Read r1 and r2; both said hello."]).usage(6500, 6400)
+    // 2026-12-13: lengthened from "Read r1 and r2; both said hello." (26 characters other than white space) to pass
+    // the rule that a summary holds at least 40; the red lines are in `run_api/compaction.rs`'s `SUMMARY`.
+    Step::reply(&["Read r1 and r2; both said hello. Nothing else was asked and nothing is open."])
+        .usage(6500, 6400)
 }
 
 /// A folder with the files the rounds read, and a session in it with the tools, its runs compacting at [`armed`].
@@ -205,7 +208,8 @@ async fn a_reopened_session_sends_what_the_compacted_run_sent_and_a_later_compac
         summary(),
         Step::reply(&["Both say hello."]).usage(3000, 0),
         Step::reply(&["Fine."]).usage(4000, 3000),
-        Step::reply(&["The task was done; then the user said thanks."]).usage(5000, 4000),
+        Step::reply(&["The task was done; then the user said thanks. Nothing is open."])
+            .usage(5000, 4000),
     ]);
     let session = session(&rig, &dir).await;
     let id = session.id();
@@ -327,6 +331,68 @@ async fn a_summary_cut_once_is_asked_again_and_the_run_compacts() {
         })
         .collect();
     assert_eq!(seen, ["compacted"], "the second ask gave the summary");
+}
+
+#[tokio::test]
+async fn a_summary_that_is_a_call_is_asked_again_without_tools_inside_a_run_and_the_run_compacts() {
+    let dir = TempDir::new("rounds-call-once");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1000),
+        round("r2", 8000),
+        // The summary request lists the tools, and the model calls one: never run, asked again without them.
+        Step::reply(&[]).calls(&[("c9", "read")]).usage(8100, 8000),
+        summary(),
+        Step::reply(&["Both say hello."]).usage(3000, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    let mut events = session.events();
+    let end = session
+        .prompt(
+            UserInput::typed("<task> read them"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::EndTurn, 3),
+        "the two summary requests are not model turns"
+    );
+    let body =
+        |at: usize| -> Value { serde_json::from_slice(&rig.engine.seen()[at].body).unwrap() };
+    let (first, second) = (body(2), body(3));
+    assert!(
+        first.get("tool_choice").is_none() && first.get("tools").is_some(),
+        "the first summary request of the run lists the tools and sends no tool_choice"
+    );
+    assert_eq!(
+        second["tool_choice"], "none",
+        "the second ask withholds them: the run's own compaction asks as a compaction does"
+    );
+    let (asked, again) = (
+        after_system(&messages(&rig, 2)),
+        after_system(&messages(&rig, 3)),
+    );
+    let (_, before_first) = asked.split_last().unwrap();
+    let (_, before_second) = again.split_last().unwrap();
+    assert_eq!(
+        before_second, before_first,
+        "and the messages before the instruction are the first ask's"
+    );
+    let seen: Vec<&'static str> = drain(&mut events)
+        .iter()
+        .filter_map(|event| match event {
+            Event::SummaryAgain { .. } => Some("again"),
+            Event::Compacted { .. } => Some("compacted"),
+            Event::CompactionStopped { .. } => Some("stopped"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        ["again", "compacted"],
+        "the second ask gave the summary"
+    );
 }
 
 #[tokio::test]

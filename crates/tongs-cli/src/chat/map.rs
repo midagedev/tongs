@@ -615,8 +615,9 @@ pub(crate) fn compacted_event(turns: u32, kept: Kept, usage: &Usage) -> UiEvent 
     }
 }
 
-/// The row a compaction's event draws: the written summary's, or, for a summary request asked once more, a note in
-/// tongs's own words (what the first answer was, and that the second ask follows), since the wait is longer.
+/// The row a compaction's event draws: the written summary's, or, for a summary request asked once more, one dim note
+/// in tongs's own words (that it was asked again, without tools unless the first answer was cut, and what the first
+/// answer was), since the wait is longer.
 fn compaction_row(event: &Event) -> Option<UiEvent> {
     if let Event::Compacted {
         summarized,
@@ -632,7 +633,13 @@ fn compaction_row(event: &Event) -> Option<UiEvent> {
     };
     let text = match why {
         Again::Called => {
-            "the model answered the summary request with a tool call, not a summary: asking once more"
+            "the summary was asked again without tools: the first answer was a tool call"
+        }
+        Again::Marked => {
+            "the summary was asked again without tools: the first answer was a tool call written as text"
+        }
+        Again::Short => {
+            "the summary was asked again without tools: the first answer was too short to be a summary"
         }
         Again::Cut => {
             "the summary hit the length limit before it ended: asking once more for a shorter one"

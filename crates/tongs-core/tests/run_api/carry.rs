@@ -661,7 +661,10 @@ async fn a_prompt_that_wrote_the_cut_and_not_its_message_leaves_one_cut_for_the_
 async fn a_compaction_between_the_stop_and_the_message_leaves_the_stop_uncarried() {
     let rig = rig().build({
         let mut steps = colours();
-        steps.push(Step::reply(&["The user asked for a colour."]).usage(70, 0));
+        steps.push(
+            Step::reply(&["The user asked for a colour and it was named. Nothing else is open."])
+                .usage(70, 0),
+        );
         steps.push(Step::reply(&["Ok."]).usage(90, 0));
         steps
     });
@@ -742,7 +745,7 @@ async fn a_path_that_ends_at_a_cut_answer_is_not_resumable_and_compacts_as_an_un
     let rig = rig().build({
         let mut steps = colours();
         steps.push(Step::reply(&["Blue."]).usage(60, 30));
-        steps.push(Step::reply(&["The user asked for a colour and a description."]).usage(70, 0));
+        steps.push(Step::reply(&["The user asked for a colour and a description. Both were given and nothing is open."]).usage(70, 0));
         steps.push(Step::reply(&["Ok."]).usage(90, 0));
         steps
     });

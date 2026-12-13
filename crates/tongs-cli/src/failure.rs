@@ -504,6 +504,7 @@ fn of_run(error: &RunError) -> Exit {
         | RunError::SummaryTooLong { .. }
         | RunError::SummaryCalled { .. }
         | RunError::SummaryEmpty
+        | RunError::SummaryShort { .. }
         | RunError::SummaryCut => Exit::Internal,
     }
 }

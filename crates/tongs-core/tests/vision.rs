@@ -1463,7 +1463,7 @@ async fn after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one
         Reply::tool_call(read_call("c20", "r20.png")),
         Reply::text("It was refused."),
         // The compaction's summary, then turn 3's read and its answer.
-        Reply::text("Summary of the first turn."),
+        Reply::text("Summary of the first turn: twenty pictures were read, one was refused, and nothing else is open."),
         Reply::tool_call(read_call("c21", "r20.png")),
         Reply::text("Seen."),
     ]);

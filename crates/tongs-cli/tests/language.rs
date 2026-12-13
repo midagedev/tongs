@@ -583,9 +583,11 @@ async fn a_compacted_session_s_next_request_still_carries_the_sentence() -> Res<
     let server = FakeServer::start(vec![
         Reply::text("First."),
         Reply::text("Second."),
-        Reply::text("A summary of the talk."),
+        // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "A summary of the talk." and "A second summary."
+        // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
+        Reply::text("A summary of the talk: two turns were answered and nothing is open."),
         Reply::text("Third."),
-        Reply::text("A second summary."),
+        Reply::text("A second summary of the talk: three turns were answered and nothing is open."),
     ])
     .await?;
     let config = rig.tmp.path().join("config.json");
@@ -603,7 +605,9 @@ async fn a_compacted_session_s_next_request_still_carries_the_sentence() -> Res<
     assert!(all.len() >= 4, "{} requests", all.len());
     let after = &all[3];
     assert!(
-        after.body.contains("A summary of the talk."),
+        after
+            .body
+            .contains("A summary of the talk: two turns were answered and nothing is open."),
         "the request after the compaction holds the summary: {}",
         after.body
     );

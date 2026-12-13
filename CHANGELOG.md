@@ -12,6 +12,29 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## 0.1.1 — unreleased
+
+### Summaries that are no summary
+
+- A compaction whose summary request comes back as a tool call now asks again without tools. The second ask (still once,
+  and its answer still final) sends `tool_choice: "none"` where the session lists tools, after the line it already
+  appended; the messages before the instruction and every other field are the first ask's, so the server's cache of the
+  first holds. Measured on one local model, 2026-12-13, at the cut that had failed: the first request was a tool call
+  6 of 10 times and the second ask 0 of 6, with a median 0.996 of the prompt reused. A cut summary is asked again as
+  before, with no `tool_choice`. Ordinary requests and the first summary request send the bytes they did.
+- A tool call the model writes as text is no longer stored as the summary. After blocks of tool-call markup
+  (`<tool_call>…</tool_call>`, `<function=NAME>…</function>`, `<|tool_call|>…<|/tool_call|>`, `[TOOL_CALL]…[/TOOL_CALL]`; an
+  unclosed block runs to the end) are removed, an answer with fewer than 40 characters other than white space left, or
+  one that opens with such a block, is asked again like a call; so is a text with no markup and fewer than 40 such
+  characters. In the same measurement, `tool_choice` `none` on the first request gave markup as text in 2 of 10
+  answers; the rule rejects those 2 of its 36 text answers and no other. A text that only names a tool is a summary.
+- A second answer that is still no summary ends the compaction by name and writes nothing, as before: `summary_called`
+  (also for a call written as text), or the new `summary_short` with how many characters other than white space the
+  answer held. When a summary was asked again the chat draws one dim row (`the summary was asked again without tools: …`,
+  or after a cut summary `the summary hit the length limit before it ended: …`) and `--events` has `summary_again` with
+  `why` `called`, `cut`, `marked` or `short`. A written compaction keeps the instruction as asked, so the journal says
+  which ask gave the summary; its format is the same.
+
 ## 0.1.0 — 2026-12-13
 
 The first release. What is in it, from the rows of [`docs/features.md`](docs/features.md) that say `yes` or `partial`:

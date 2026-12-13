@@ -285,12 +285,13 @@ pub enum RunError {
         /// The engine's error as a person reads it: its name and what happened.
         said: String,
     },
-    /// The model answered the summary request with a tool call; nothing was written.
+    /// The model answered the summary request with a tool call, or wrote one as text; nothing was written.
     #[error(
         "summary_called: the model answered the summary request with a tool call ({tools}), not a summary — nothing was changed; send /compact again, or try another model"
     )]
     SummaryCalled {
-        /// The tools it named, `, `-joined, as the model wrote them (bounded).
+        /// The tools it named, `, `-joined, as the model wrote them (bounded); `written as text` for a call the model wrote
+        /// in its text ([`crate::compaction::NotASummary::Marked`]).
         tools: String,
     },
     /// The model answered the summary request with no text; nothing was written.
@@ -298,6 +299,15 @@ pub enum RunError {
         "summary_empty: the model answered the summary request with no text — nothing was changed; send /compact again, or try another model"
     )]
     SummaryEmpty,
+    /// The model answered the summary request with a text too short to stand for the conversation, twice (the second
+    /// ask has no successor); nothing was written. A call written as text is [`RunError::SummaryCalled`].
+    #[error(
+        "summary_short: the model answered the summary request with {chars} characters other than white space, too short to stand for the conversation — nothing was changed; send /compact again, or try another model"
+    )]
+    SummaryShort {
+        /// How many characters other than white space the answer held (fewer than [`crate::compaction::MIN_SUMMARY_CHARS`]).
+        chars: usize,
+    },
     /// The summary hit the request's length limit before it ended; nothing was written.
     #[error(
         "summary_cut: the summary hit the length limit before it ended — nothing was changed; branch from an earlier turn, or compact sooner"

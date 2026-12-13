@@ -2764,7 +2764,9 @@ async fn after_a_whole_answer_the_policy_compacts_as_the_chat_does_and_one_turn_
     let server = fake(vec![
         Reply::text("First."),
         Reply::text("Second."),
-        Reply::text("A summary of the talk."),
+        // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "A summary of the talk."
+        // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
+        Reply::text("A summary of the talk: two turns were answered and nothing is open."),
     ])
     .await?;
     // A window the first request already fills past the share: 1 percent of 1000 tokens.

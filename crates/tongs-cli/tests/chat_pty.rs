@@ -6672,7 +6672,12 @@ fn a_compaction_asked_first_in_a_session_left_on_another_engine_records_the_engi
 -> Res<()> {
     let pair = Pair::new(
         "model-compact",
-        vec![Reply::text("One says."), Reply::text("The summary.")],
+        vec![
+            Reply::text("One says."),
+            // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "The summary."
+            // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
+            Reply::text("The summary of the talk: two turns were answered and nothing is open."),
+        ],
         vec![Reply::text("Two says.")],
     )?;
     // Two turns, the second on the second engine: the last `engine` entry says so.

@@ -367,6 +367,7 @@ impl Unworked {
                 RunError::SummaryTooLong { .. }
                 | RunError::SummaryCalled { .. }
                 | RunError::SummaryEmpty
+                | RunError::SummaryShort { .. }
                 | RunError::SummaryCut
                 | RunError::Journal(_)
                 | RunError::Memory(_)

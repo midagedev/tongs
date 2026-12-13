@@ -1350,13 +1350,13 @@ instruction, a prefix hit on any engine that reuses. Its result is one `header` 
 `why: compaction` holding the summary, `tail_start` (the first entry of the last whole turns kept, tool pairs
 unbroken), the instruction as sent and the request's usage; the projection (§3.4) then sends the summary and the tail.
 The cost is shown first, as a `break` event: the new series is read once, whole. A summary request that is cancelled,
-fails, is cut by its length limit or comes back empty or with a tool call writes nothing (2026-12-11: this replaces the earlier "a cancelled summary request leaves a `partial`"; 2026-12-13: a call with no text and a cut summary are asked once more first, below). Nothing else
+fails, is cut by its length limit or comes back empty, with a tool call or with a text that is no summary writes nothing (2026-12-11: this replaces the earlier "a cancelled summary request leaves a `partial`"; 2026-12-13: a call with no text, a cut summary, a call written as text and a text too short are asked once more first, below). Nothing else
 rewrites history: a long tool output is bounded when the tool writes it, never cut later.
 
 What is built (`Session::compact`, `/compact` in `tongs chat`): a run with no model turn, so its events are
 `run_started { how: compaction }`, `waiting { wait: summary }`, then `compacted { entry, summarized, kept, usage }` and
 `run_ended { stop: compacted, turns: 0 }`, or `run_failed` with one of `summary_failed`, `summary_too_long`,
-`summary_called`, `summary_empty`, `summary_cut`; `nothing_to_compact` is refused before the run begins (no event). The cut
+`summary_called`, `summary_empty`, `summary_short`, `summary_cut`; `nothing_to_compact` is refused before the run begins (no event). The cut
 is before the last turn start at or after the previous compaction's `tail_start` (a turn starts at a `user` entry that is
 not a note and does not follow another `user` entry), so a call and its result are never split. The last turn is kept
 whole whether or not it has its answer: a path that ends in a `user` entry, a `cut` entry or `tool` results (what a refused
@@ -1407,15 +1407,58 @@ tokens would cut about 95 % of its summaries, one of 16,384 about 40 % and one o
 
 So the first answer to a summary request that is a call with no text, or is cut at its length limit, is asked once more:
 the same request, with one line after the instruction (`Answer with the summary as text; call no tool.`; for a cut
-summary `Keep the summary to 300 words at most.` before it). The messages before the instruction, the tools and every
-field are the same bytes, so the server's cache of the first request holds. The call is never run and never journaled,
+summary `Keep the summary to 300 words at most.` before it). The messages before the instruction and the tools are the
+same bytes, and so is every field but one (below), so the server's cache of the first request holds. The call is never run and never journaled,
 the cut text is dropped, and the compaction header keeps the instruction as the answering request carried it. The second
 answer's verdict is final, whatever the first was: another call, a cut or an empty answer is the refusal of its kind, as
 before. The state is `compaction::SummaryTry::{First, Again(Again)}`, an enum with no successor of `Again`, so a
 compaction sends two summary requests at most, whichever the cause. A call beside a usable text is not asked again (it
 is refused as it was), and neither is an empty answer. `Event::SummaryAgain { why, usage }` says it happened and carries
-the first request's counts (a host that adds up tokens adds them to the `compacted` event's). Whether a shorter ask
-shortens a model's thinking was not measured [u]; the second ask costs at most one more request of the same cap.
+the first request's counts (a host that adds up tokens adds them to the `compacted` event's); `why` is `called`, `cut`,
+`marked` or `short` (below). Whether a shorter ask shortens a model's thinking was not measured [u]; the second ask costs
+at most one more request of the same cap.
+
+**The second ask withholds the tools, and a text can be no summary** (2026-12-13). A later record, of one cut that had
+failed (46,433 prompt tokens, one local reasoning model) [m: a run record that is not public, 2026-12-13], has the first
+summary request come back as a tool call 6 of 10 times. A second ask that appended the note and sent `tool_choice` `none`
+gave no tool call in 6 of 6, and the server reused a median 0.996 of its prompt. `tool_choice` `none` on the first
+request instead gave tool-call markup as plain text in 2 of 10 answers: text that the rule so far (a text with no call is
+a summary) would have stored as one. So:
+
+- **The second ask sends `tool_choice` `none`** after a call, a call written as text and a text too short, and only where
+  the request lists tools (`ChatRequest::without_calls`: OpenAI's chat protocol refuses `tool_choice` on a request with
+  no `tools`, and with none there is no call to refuse; there is no per-engine gate, the one adapter is that protocol's).
+  A cut summary was no call, so its second ask is the line and nothing else. It is a request field, outside the digest
+  (§3.2): the ordinary requests, the first summary request and every digest keep their bytes, and no wire version
+  moves. The compaction header still stores the instruction as the answering request carried it, so a header whose
+  instruction ends with the call line says the ask was made, and with which line; the journal format is unchanged and
+  a failed compaction still writes nothing.
+- **A text is no summary** when, after every block of tool-call markup is removed, fewer than 40 characters other than
+  white space remain, or when it opens with such a block (`compaction::not_a_summary`, owner of the rule). The forms are
+  protocol text forms: `<tool_call>…</tool_call>`, `<function=NAME>…</function>`, `<|tool_call|>…<|/tool_call|>` and
+  `[TOOL_CALL]…[/TOOL_CALL]`; an unclosed block runs to the end of the text. A text that only names a tool, or quotes a tag
+  in a longer answer, is a summary. Over the 36 text answers of that record that carried no call [m: the same record], it
+  rejected the 2 that were markup alone (111 and 169 characters whole) and accepted the other 34, the shortest 257
+  characters: 0 false rejects. A fit on one model's answers, not a proof for another template [u]. `Again::Marked` is
+  a text of that rule that holds markup, and `Again::Short` a text with none: both are asked once more as a call is.
+  An empty answer keeps its own refusal (`summary_empty`) and is not asked again.
+- **Its refusals.** A second answer that is still no summary ends the compaction with a named refusal and writes
+  nothing: a call, or a call written as text, is `summary_called` (`written as text` where there is no tool name to
+  read), and a text too short is `summary_short` with its character count.
+- **Seen.** The chat draws one dim note row: `the summary was asked again without tools: the first answer was a tool call`
+  (`… a tool call written as text`, `… too short to be a summary`), and for a cut summary `the summary hit the length limit
+  before it ended: asking once more for a shorter one`. `--events` carries `summary_again` with `why`.
+- **Thinking.** A summary request carries the session's `reasoning_effort`, `thinking` and `reasoning_budget` as every
+  request of the session does, so the same rule gives it a budget where the server takes one and none where it does not;
+  there is no setting of its own. With `reasoning_budget` 4096, 16 summary requests over 4 cuts (46K to 68K prompt
+  tokens) all ended on their own: 0 cut, 0 calls, median 1,224.5 generated tokens, at most 2,905 [m: the same record;
+  that arm also sent `tool_choice` `none`]. The cap above is the window's and stays sized for the earlier totals.
+
+**State restated after a summary** (2026-12-13, a seam, nothing restated yet). A summary stands for turns whose
+details the run holds state about (a list the run keeps, for one) that the model should not have to rewrite. The stored
+summary is assembled in one place, `compaction::marked_restating(text, restated)`: the record line, the model's text,
+each block of `restated` a blank line apart, the end line. The run's `Run::restated` fills it and returns no block
+today, so the stored summary is `marked`'s, byte for byte.
 
 The cap is `Line::limit`, from the window `W` and the line `L = W * share / 100`: `max(W / 8, min(4096, L / 2,
 W - L - I - W / 16))`, at least 1, with `I` the longest last message a try sends (705 bytes, a token being at least a
@@ -1455,7 +1498,7 @@ and the projection sends the opening, the summary (one user message with the ope
 reads such a journal and sends the summary without the opening: no refusal, a different list. The run's own state is
 one enum (`Rounds`: `Armed`, `Compacted`, `Off`) moved once a round: nothing to summarize yet (the turn's first round,
 with no earlier turn sent) leaves it armed; a summary that cannot be had (`summary_failed`, `summary_too_long`,
-`summary_called`, `summary_empty`, `summary_cut`), a window that leaves it no room (`summary_no_room`), or a compaction
+`summary_called`, `summary_empty`, `summary_short`, `summary_cut`), a window that leaves it no room (`summary_no_room`), or a compaction
 after which the next request is still at the line (`compaction_short`) puts it `Off` for the rest of the run, with one
 `compaction_stopped` event, and the run goes on. A request then too long for the context is refused by the engine as
 before (`context_full`); a compaction and a retry on that refusal is not built. Its cost [d]: the summary request
@@ -1689,7 +1732,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   cannot be had for a request: `missing` (the store looked and found none), `damaged`, `not_loaded` (this process has not
   read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
-  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `summary_again { why, usage }`, `compacted { entry, summarized, kept, usage }`,
+  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `summary_again { why, usage }` (`why`: `called`, `cut`, `marked`, `short`), `compacted { entry, summarized, kept, usage }`,
   `compaction_stopped { refusal }` (§8); `call_planned`, `slip`, `repeat_blocked`; `checked
   { entry, check }` (§7.10); `received { entry, from, offset, text }`, `inbox_refused { offset, bytes, cause, name }` and
   `posted { call, turn, text }` (§7.8, §7.9); `fast_path_refused

@@ -738,6 +738,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 | RunError::SummaryTooLong { .. }
                 | RunError::SummaryCalled { .. }
                 | RunError::SummaryEmpty
+                | RunError::SummaryShort { .. }
                 | RunError::SummaryCut),
             ) => stopped(self, Refusal::of_run(&error)),
             Err(error) => Err(error),

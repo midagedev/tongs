@@ -94,7 +94,7 @@ pub(crate) const EVENTS: [(&str, &str); 31] = [
     ("repeat_blocked", "call, tool"),
     (
         "summary_again",
-        "why (called: the first answer to the summary request was a tool call with no text, never run; cut: it stopped at the length limit and its text was dropped), usage (the first request's counts, as in turn_ended); the same request goes once more with one line after the instruction",
+        "why (called: the first answer to the summary request was a tool call with no text, never run; marked: a tool call written as text, never kept; short: a text too short to be a summary, never kept; cut: it stopped at the length limit and its text was dropped), usage (the first request's counts, as in turn_ended); the same request goes once more with one line after the instruction and, but after a cut, `tool_choice` none where the request lists tools",
     ),
     (
         "compacted",

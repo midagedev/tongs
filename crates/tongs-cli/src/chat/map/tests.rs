@@ -1624,6 +1624,49 @@ fn a_compaction_that_kept_an_unfinished_turn_says_so_in_its_event() {
     );
 }
 
+#[test]
+fn a_summary_asked_again_is_one_dim_note_row_that_says_without_tools_when_the_ask_sent_none() {
+    use tongs_core::compaction::Again;
+    let usage = Usage {
+        reused: Reused::NotReported,
+        completion: None,
+    };
+    let row = |why| {
+        map_in(
+            &mut Mapper::new(None),
+            Running::Compaction,
+            &Event::SummaryAgain { why, usage },
+        )
+    };
+    for (why, text) in [
+        (
+            Again::Called,
+            "the summary was asked again without tools: the first answer was a tool call",
+        ),
+        (
+            Again::Marked,
+            "the summary was asked again without tools: the first answer was a tool call written as text",
+        ),
+        (
+            Again::Short,
+            "the summary was asked again without tools: the first answer was too short to be a summary",
+        ),
+        (
+            Again::Cut,
+            "the summary hit the length limit before it ended: asking once more for a shorter one",
+        ),
+    ] {
+        assert_eq!(
+            row(why),
+            [UiEvent::Noted {
+                text: text.to_owned()
+            }],
+            "{}: one note row in tongs's own words, and no word of the model's",
+            why.name()
+        );
+    }
+}
+
 // RE-PIN 2026-12-11: the chat's words for a refusal as too long follow the refusal's typed [`Relief`], not its
 // name. The report's session sent another message after `context_full` and was told `/compact` again, which then failed
 // with `summary_too_long`: the old words were chosen by the name alone. FAIL-first: the `Alone` row below read `/compact

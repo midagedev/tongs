@@ -568,8 +568,17 @@ fn last_counts(view: &tongs_core::tree::TreeView) -> (u64, u64) {
 async fn the_context_in_use_is_the_last_requests_prompt_alone_and_nothing_after_a_compaction_until_one_reports()
  {
     let dir = Dir::new("meter");
-    let (session, _fake) =
-        two_turns(&dir, Some("live-append:1"), &["The summary.", "Third."]).await;
+    let (session, _fake) = two_turns(
+        &dir,
+        Some("live-append:1"),
+        &[
+            // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "The summary."
+            // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
+            "The summary of the talk: two turns were answered and nothing is open.",
+            "Third.",
+        ],
+    )
+    .await;
     let view = session.tree().unwrap();
     let (prompt, completion) = last_counts(&view);
     assert!(
@@ -609,7 +618,12 @@ async fn the_context_in_use_is_the_last_requests_prompt_alone_and_nothing_after_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_branch_from_before_the_compaction_has_its_own_count_and_the_compacted_one_has_none() {
     let dir = Dir::new("meter-branch");
-    let (session, _fake) = two_turns(&dir, Some("live-append:1"), &["The summary."]).await;
+    let (session, _fake) = two_turns(
+        &dir,
+        Some("live-append:1"),
+        &["The summary of the talk: two turns were answered and nothing is open."],
+    )
+    .await;
     session
         .compact(None, CancellationToken::new())
         .await

@@ -944,7 +944,9 @@ async fn compacted(dir: &Dir) -> tongs_core::tree::Tree {
             Reply::text("First."),
             Reply::text("Second."),
             Reply::text("Third."),
-            Reply::text("The summary."),
+            // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "The summary."
+            // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
+            Reply::text("The summary of the talk: two turns were answered and nothing is open."),
             Reply::text("Fourth."),
         ])
         .start()
@@ -1032,7 +1034,9 @@ async fn compacted_unfinished(dir: &Dir) -> tongs_core::tree::Tree {
                 ),
                 retry_after: None,
             },
-            Reply::text("The summary."),
+            // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "The summary."
+            // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
+            Reply::text("The summary of the talk: two turns were answered and nothing is open."),
         ])
         .start()
         .await

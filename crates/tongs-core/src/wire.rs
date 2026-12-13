@@ -405,12 +405,25 @@ raw_json_type!(
 /// What a template renders before the first message: `"tools":[…]`, then `,"chat_template_kwargs":{…}`, each only
 /// when set; empty when neither is. It enters the digest's `d₀` exactly as [`ChatRequest::body`] writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WireHeader(Arc<[u8]>);
+pub struct WireHeader {
+    /// The bytes the digest and the body hold.
+    bytes: Arc<[u8]>,
+    /// Whether the tool list holds a tool.
+    lists_tools: bool,
+}
 
 impl WireHeader {
     /// The header for these tool specs and render settings.
     #[must_use]
     pub fn new(tools: Option<&ToolSpecs>, settings: Option<&RenderSettings>) -> Self {
+        // The host's bytes are kept as given, so an empty list may be `[]` or `[ ]`: a list holds a tool when more than
+        // brackets and white space is in it.
+        let lists_tools = tools.is_some_and(|tools| {
+            !tools
+                .as_json()
+                .trim_matches(|c: char| matches!(c, '[' | ']') || c.is_whitespace())
+                .is_empty()
+        });
         let mut out = Vec::new();
         if let Some(tools) = tools {
             out.extend_from_slice(b"\"tools\":");
@@ -423,13 +436,22 @@ impl WireHeader {
             out.extend_from_slice(b"\"chat_template_kwargs\":");
             out.extend_from_slice(settings.as_json().as_bytes());
         }
-        Self(Arc::from(out))
+        Self {
+            bytes: Arc::from(out),
+            lists_tools,
+        }
     }
 
     /// The header's bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        &self.0
+        &self.bytes
+    }
+
+    /// Whether the header lists a tool: a request with this header can be answered with a call.
+    #[must_use]
+    pub const fn lists_tools(&self) -> bool {
+        self.lists_tools
     }
 }
 
@@ -894,6 +916,28 @@ impl ChatRequest {
         Self { fields, ..self }
     }
 
+    /// This request with `tool_choice` `none`, when its header lists tools: the server is asked to answer with text and
+    /// no call, and nothing else moves (the digest and the messages are the same, and so is every other field). A
+    /// request that lists none is returned as it is: OpenAI's chat protocol refuses `tool_choice` on a request with no
+    /// `tools`, and there is no call to refuse.
+    #[must_use]
+    pub fn without_calls(self) -> Self {
+        if !self.header.lists_tools() {
+            return self;
+        }
+        let Self {
+            header,
+            messages,
+            fields,
+            digest,
+        } = self;
+        let fields = RequestFields {
+            tool_choice: Some(ToolChoice::None),
+            ..fields
+        };
+        Self::from_parts(header, messages, fields, digest)
+    }
+
     /// The header.
     #[must_use]
     pub fn header(&self) -> &WireHeader {
@@ -1291,6 +1335,58 @@ mod tests {
             request.body().capacity(),
             "the body is allocated once at its exact size"
         );
+    }
+
+    /// A request of model `m` with `max_tokens` 64 and the tool list `tools`.
+    fn request_listing(tools: Option<&str>) -> ChatRequest {
+        let tools = tools.map(|tools| ToolSpecs::from_json(tools).unwrap());
+        ChatRequest::new(
+            WireVersion::V1,
+            WireHeader::new(tools.as_ref(), None),
+            vec![
+                WireMessage::system("s"),
+                WireMessage::user(&[UserPart::Text("u")]),
+            ],
+            RequestFields {
+                max_tokens: Some(Tokens::new(64)),
+                ..RequestFields::model(ModelName::new("m"))
+            },
+        )
+    }
+
+    #[test]
+    fn a_request_that_lists_a_tool_can_refuse_every_call_and_nothing_else_moves() {
+        let listing = request_listing(Some(r#"[{"type":"function"}]"#));
+        let refusing = listing.clone().without_calls();
+        assert_eq!(
+            std::str::from_utf8(&listing.body()).unwrap(),
+            r#"{"model":"m","max_tokens":64,"stream":true,"stream_options":{"include_usage":true},"tools":[{"type":"function"}],"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}]}"#,
+            "the request as it was"
+        );
+        assert_eq!(
+            std::str::from_utf8(&refusing.body()).unwrap(),
+            r#"{"model":"m","max_tokens":64,"tool_choice":"none","stream":true,"stream_options":{"include_usage":true},"tools":[{"type":"function"}],"messages":[{"role":"system","content":"s"},{"role":"user","content":"u"}]}"#,
+            "tool_choice none stands among the request's own fields, after max_tokens, and no other byte moved"
+        );
+        assert_eq!(
+            refusing.digest(),
+            listing.digest(),
+            "a field enters no digest, so the series the server cached is the same"
+        );
+    }
+
+    #[test]
+    fn a_request_that_lists_no_tool_is_returned_as_it_is() {
+        for tools in [None, Some("[]"), Some("[ ]")] {
+            let request = request_listing(tools);
+            assert!(!request.header().lists_tools(), "{tools:?} lists no tool");
+            let same = request.clone().without_calls();
+            assert_eq!(
+                same.body(),
+                request.body(),
+                "{tools:?}: OpenAI's chat protocol refuses tool_choice on a request with no tools, and there is no call to refuse"
+            );
+        }
     }
 
     #[test]

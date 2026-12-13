@@ -49,6 +49,10 @@ use crate::tree::opens_turn;
 use crate::units::Tokens;
 use crate::wire::{ChatRequest, RequestFields};
 
+mod markup;
+
+pub use markup::{MIN_SUMMARY_CHARS, NotASummary, not_a_summary};
+
 /// The divisor of the window the summary's cap starts from: `window / 8`; [`Line::limit`] raises it where the window can
 /// afford more ([`SUMMARY_FLOOR`]), never lowers it.
 // PIN(2026-12-11): design value; a summary of about 600 words is some 800 tokens, which an eighth of a window of 8192
@@ -66,10 +70,14 @@ pub const SUMMARY_SHARE: u64 = 8;
 // the instruction's 600]. One model: another that thinks more or less moves the number; the cut summary's one more ask
 // ([`SummaryTry`]) is what a larger answer meets. The cap does not know the request's own thinking budget (`reasoning_budget`
 // is a request field and the cap is the window's, computed before the request is built), so it is sized for the measured
-// totals, which hold thinking and text. Red line: the table in `tests::the_summary_cap_by_window_and_share`.
+// totals, which hold thinking and text. A summary request carries the session's `reasoning_budget` as every request does;
+// with 4096, 16 of 16 summary requests of a later record ended on their own, the most at 2,905 generated tokens [m: a run
+// record that is not public, 2026-12-13; one model, four cuts]. Red line: the table in
+// `tests::the_summary_cap_by_window_and_share`.
 pub const SUMMARY_FLOOR: u64 = 4_096;
 
-/// What the one more ask appends to [`INSTRUCTION`] (after a newline) when the first answer was a call and no text.
+/// What the one more ask appends to [`INSTRUCTION`] (after a newline) when the first answer was a call and no text, a call
+/// written as text, or a text too short to be a summary: the three asks that also send `tool_choice` `none` ([`SummaryTry::shaped`]).
 // PIN(2026-12-13): design value (design §8). It is appended after the instruction's last byte, so the server's cache of the
 // first request holds up to there and the second request re-reads the instruction and this line only.
 const AGAIN_CALLED: &str = "Answer with the summary as text; call no tool.";
@@ -239,7 +247,27 @@ pub const END: &str = "[End of the summary. The conversation goes on below as it
 /// lines once, where tongs wrote it.
 #[must_use]
 pub fn marked(text: &str) -> String {
-    format!("{MARK}\n\n{}\n\n{END}", body(text))
+    marked_restating(text, &[])
+}
+
+/// [`marked`] with what the run restates after the model's text: each block of `restated`, in order, a blank line apart
+/// and before [`END`], so the state a summary must not lose (a list the run keeps, for one) stands in the message that
+/// stands for the covered history, in tongs's own words and never the model's. A block is cleaned as the model's text is
+/// ([`body`]), and an empty one is left out; with none, this is [`marked`]. The one owner of that layout: a run's
+/// `restated` (`run::compact`) is what fills it.
+#[must_use]
+pub fn marked_restating(text: &str, restated: &[String]) -> String {
+    let mut out = format!("{MARK}\n\n{}", body(text));
+    for block in restated.iter().map(String::as_str).map(body) {
+        if block.is_empty() {
+            continue;
+        }
+        out.push_str("\n\n");
+        out.push_str(&block);
+    }
+    out.push_str("\n\n");
+    out.push_str(END);
+    out
 }
 
 /// The model's text as a summary holds it: without the lines that are [`MARK`] or [`END`], and without the white space
@@ -264,8 +292,9 @@ pub enum SummaryTry {
     /// The first ask: the last message is [`INSTRUCTION`].
     First,
     /// The one more ask, after a first answer that was no summary: the request is the first one's, byte for byte, with
-    /// one line after the instruction (the messages before it, the tool list and every field are the same, so the
-    /// server's cache of the first request holds).
+    /// one line after the instruction and, after a call or an answer that said too little, `tool_choice` `none` where
+    /// the request lists tools (the messages before the instruction, the tool list and every other field are the same,
+    /// so the server's cache of the first request holds).
     Again(Again),
 }
 
@@ -277,6 +306,10 @@ pub enum Again {
     /// The summary stopped at the request's length limit. Its text is not kept: what a summary says last is the state of
     /// the work and the next step, which a cut loses.
     Cut,
+    /// The answer was a call written as text ([`NotASummary::Marked`]). It is never run and never stored.
+    Marked,
+    /// The answer was plain text too short to be a summary ([`NotASummary::Short`]). It is never stored.
+    Short,
 }
 
 impl Again {
@@ -286,14 +319,25 @@ impl Again {
         match self {
             Self::Called => "called",
             Self::Cut => "cut",
+            Self::Marked => "marked",
+            Self::Short => "short",
         }
     }
 
     /// The line the one more ask appends after the instruction.
     const fn line(self) -> &'static str {
         match self {
-            Self::Called => AGAIN_CALLED,
+            Self::Called | Self::Marked | Self::Short => AGAIN_CALLED,
             Self::Cut => AGAIN_CUT,
+        }
+    }
+}
+
+impl From<NotASummary> for Again {
+    fn from(why: NotASummary) -> Self {
+        match why {
+            NotASummary::Marked => Self::Marked,
+            NotASummary::Short { .. } => Self::Short,
         }
     }
 }
@@ -305,6 +349,16 @@ impl SummaryTry {
         match self {
             Self::First => Cow::Borrowed(INSTRUCTION),
             Self::Again(why) => Cow::Owned(format!("{INSTRUCTION}\n{}", why.line())),
+        }
+    }
+
+    /// `request` as this ask sends it: the first ask and the ask after a cut summary as they are, the other second asks
+    /// with `tool_choice` `none` where the request lists tools ([`ChatRequest::without_calls`]). The messages before the
+    /// instruction and every other field are the first request's bytes, so the server's cache of it holds.
+    fn shaped(self, request: ChatRequest) -> ChatRequest {
+        match self {
+            Self::First | Self::Again(Again::Cut) => request,
+            Self::Again(Again::Called | Again::Marked | Again::Short) => request.without_calls(),
         }
     }
 }
@@ -414,8 +468,9 @@ impl Cut {
             .ok_or_else(off_path)?;
         let before = path.get(..at).ok_or_else(off_path)?;
         let after = path.get(at..).ok_or_else(off_path)?;
-        Projection::with_images(before_cut(before, after), images)?
-            .request_ending_with(fields, &attempt.instruction())
+        let request = Projection::with_images(before_cut(before, after), images)?
+            .request_ending_with(fields, &attempt.instruction())?;
+        Ok(attempt.shaped(request))
     }
 }
 
@@ -812,6 +867,26 @@ mod tests {
             body(&format!("{END}\n  {MARK}\n{END}")),
             "",
             "a text of nothing but those lines is no summary: the run refuses it as empty"
+        );
+    }
+
+    #[test]
+    fn what_a_summary_restates_stands_between_the_text_and_the_end_and_nothing_restated_is_marked()
+    {
+        assert_eq!(
+            marked_restating("The text.", &[]),
+            marked("The text."),
+            "with nothing restated the stored summary is the one `marked` writes, byte for byte"
+        );
+        let restated = [
+            "Open list:\n- one\n- two".to_owned(),
+            "  \n ".to_owned(),
+            format!("Last.\n{END}"),
+        ];
+        assert_eq!(
+            marked_restating(" The text. ", &restated),
+            format!("{MARK}\n\nThe text.\n\nOpen list:\n- one\n- two\n\nLast.\n\n{END}"),
+            "each block a blank line apart in order, an empty one left out, and an end line inside one left out as in the text"
         );
     }
 
