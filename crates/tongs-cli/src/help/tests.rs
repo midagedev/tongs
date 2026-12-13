@@ -5,9 +5,14 @@ use std::str::FromStr;
 use tongs_core::facts::ReuseModel;
 use tongs_core::run::Limits;
 
-use super::{REUSE_FORMS, WIDTH, chat, config, memory, paragraph, run, send, sessions, top};
+use super::{
+    REUSE_FORMS, WIDTH, chat, completions, config, memory, paragraph, run, send, sessions, top,
+};
 use crate::args::tests::{literals, sources_of_the_crates};
-use crate::args::{CHAT_FLAGS, CONFIG_FLAGS, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS, SESSIONS_FLAGS};
+use crate::args::{
+    CHAT_FLAGS, COMPLETIONS_FLAGS, CONFIG_FLAGS, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS,
+    SESSIONS_FLAGS,
+};
 use crate::exit::Exit;
 
 mod docs;
@@ -383,6 +388,7 @@ fn the_top_help_s_usage_rows_name_only_flags_of_their_command_and_every_command_
         ("sessions", SESSIONS_FLAGS.as_slice()),
         ("memory", MEMORY_FLAGS.as_slice()),
         ("send", SEND_FLAGS.as_slice()),
+        ("completions", COMPLETIONS_FLAGS.as_slice()),
         ("config", CONFIG_FLAGS.as_slice()),
     ];
     let rows: Vec<&str> = text
@@ -978,6 +984,11 @@ fn the_usage_block_of_each_help_names_every_flag_of_its_command_and_no_other() {
             MEMORY_FLAGS.as_slice(),
         ),
         ("tongs send --help", send("0.0.0"), SEND_FLAGS.as_slice()),
+        (
+            "tongs completions --help",
+            completions("0.0.0"),
+            COMPLETIONS_FLAGS.as_slice(),
+        ),
         (
             "tongs config --help",
             config("0.0.0"),

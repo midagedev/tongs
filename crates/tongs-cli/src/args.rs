@@ -36,6 +36,7 @@ use tongs_core::entry::EnvName;
 use tongs_core::tools::{AllPermit, ApprovalMode};
 
 use crate::adddir::{AddDir, Empty};
+use crate::completions::Shell;
 
 use crate::config::{Flags, PageCheck, Skills};
 use crate::effort::Effort;
@@ -59,6 +60,8 @@ pub(crate) enum Verb {
     Doctor,
     /// `tongs send`.
     Send,
+    /// `tongs completions`.
+    Completions,
 }
 
 /// Where the person who typed the command is: at a terminal, or not. Read once where the process is built (R18), and the
@@ -75,7 +78,7 @@ pub(crate) enum Attached {
 impl Verb {
     /// Every command that takes flags, in the order the texts list them: the one table the parser, `tongs help
     /// COMMAND`, the refusal of an unknown command and the top help read.
-    pub(crate) const ALL: [Self; 7] = [
+    pub(crate) const ALL: [Self; 8] = [
         Self::Run,
         Self::Chat,
         Self::Sessions,
@@ -83,6 +86,7 @@ impl Verb {
         Self::Config,
         Self::Doctor,
         Self::Send,
+        Self::Completions,
     ];
 
     /// The command typed as `word`, if there is one.
@@ -100,6 +104,7 @@ impl Verb {
             Self::Config => Topic::Config,
             Self::Doctor => Topic::Doctor,
             Self::Send => Topic::Send,
+            Self::Completions => Topic::Completions,
         }
     }
 
@@ -113,11 +118,12 @@ impl Verb {
             Self::Config => "config",
             Self::Doctor => "doctor",
             Self::Send => "send",
+            Self::Completions => "completions",
         }
     }
 
     /// The command's flags, in the order `--help` lists them.
-    const fn flags(self) -> &'static [Flag] {
+    pub(crate) const fn flags(self) -> &'static [Flag] {
         match self {
             Self::Run => &RUN_FLAGS,
             Self::Chat => &CHAT_FLAGS,
@@ -126,6 +132,7 @@ impl Verb {
             Self::Config => &CONFIG_FLAGS,
             Self::Doctor => &DOCTOR_FLAGS,
             Self::Send => &SEND_FLAGS,
+            Self::Completions => &COMPLETIONS_FLAGS,
         }
     }
 }
@@ -615,6 +622,9 @@ pub(crate) const SEND_FLAGS: [Flag; 4] = [
         about: "with --to: where the journals live (default as for tongs run)",
     },
 ];
+
+/// The flags of `tongs completions`.
+pub(crate) const COMPLETIONS_FLAGS: [Flag; 0] = [];
 
 /// The flags of `tongs config`.
 pub(crate) const CONFIG_FLAGS: [Flag; 5] = [
@@ -1224,6 +1234,8 @@ pub(crate) enum Topic {
     Doctor,
     /// `tongs send --help`.
     Send,
+    /// `tongs completions --help`.
+    Completions,
 }
 
 /// What the command line asks for.
@@ -1249,6 +1261,8 @@ pub(crate) enum Command {
     Doctor(DoctorArgs),
     /// Append one message to an inbox.
     Send(SendArgs),
+    /// Print a shell completion script.
+    Completions(Shell),
 }
 
 /// Why a command line is not accepted; every variant names the flag or word it is about.
@@ -1317,6 +1331,10 @@ pub(crate) enum ArgError {
     TooManyArguments { count: usize },
     /// An argument or a value that is not UTF-8 where text is needed.
     NotUnicode { what: String },
+    /// `tongs completions` was given no shell name.
+    MissingShell,
+    /// `tongs completions` was given a shell name other than `bash`, `zsh`, or `fish`.
+    UnknownShell { given: String },
 }
 
 impl ArgError {
@@ -1342,6 +1360,8 @@ impl ArgError {
             Self::NeedsFlag { .. } => "needs_flag",
             Self::TooManyArguments { .. } => "too_many_arguments",
             Self::NotUnicode { .. } => "not_unicode",
+            Self::MissingShell => "missing_shell",
+            Self::UnknownShell { .. } => "unknown_shell",
         }
     }
 }
@@ -1388,6 +1408,10 @@ fn unexpected_argument(verb: Verb, given: &str) -> String {
         ),
         Verb::Send => format!(
             "`{}` is not a flag — `tongs send` takes flags and one message",
+            quoted(given)
+        ),
+        Verb::Completions => format!(
+            "`{}` is not expected here — `tongs completions` takes one shell name: `bash`, `zsh` or `fish`",
             quoted(given)
         ),
     }
@@ -1530,6 +1554,14 @@ impl fmt::Display for ArgError {
             Self::NotUnicode { what } => write!(
                 f,
                 "{what} is not valid UTF-8 — write it in UTF-8 (a file path may be anything, but a URL, a name and a spec may not)"
+            ),
+            Self::MissingShell => f.write_str(
+                "`tongs completions` needs a shell name — pass `bash`, `zsh` or `fish` (for example `tongs completions zsh`)",
+            ),
+            Self::UnknownShell { given } => write!(
+                f,
+                "`{}` is not a supported shell — pass `bash`, `zsh` or `fish`",
+                quoted(given)
             ),
         }
     }
@@ -2070,6 +2102,38 @@ fn parse_send(args: &[OsString]) -> Result<SendArgs, ArgError> {
     })
 }
 
+/// Parses `tongs completions (bash | zsh | fish)`.
+fn parse_completions(args: &[OsString]) -> Result<Shell, ArgError> {
+    let Some((first, rest)) = args.split_first() else {
+        return Err(ArgError::MissingShell);
+    };
+    let word = first.to_str().ok_or_else(|| ArgError::NotUnicode {
+        what: "shell name".to_owned(),
+    })?;
+    if word.starts_with('-') {
+        return Err(ArgError::UnknownFlag {
+            verb: Verb::Completions,
+            flag: word.to_owned(),
+        });
+    }
+    if let Some(extra) = rest.first() {
+        let extra = extra.to_string_lossy().into_owned();
+        if extra.starts_with('-') {
+            return Err(ArgError::UnknownFlag {
+                verb: Verb::Completions,
+                flag: extra,
+            });
+        }
+        return Err(ArgError::UnexpectedArgument {
+            verb: Verb::Completions,
+            given: extra,
+        });
+    }
+    Shell::parse(word).ok_or_else(|| ArgError::UnknownShell {
+        given: word.to_owned(),
+    })
+}
+
 /// The `--system` flag's value as a choice, when given.
 ///
 /// # Errors
@@ -2316,6 +2380,10 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
             Ok(Command::Help(Topic::Send))
         }
         "send" => parse_send(rest).map(Command::Send),
+        "completions" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
+            Ok(Command::Help(Topic::Completions))
+        }
+        "completions" => parse_completions(rest).map(Command::Completions),
         other => Err(ArgError::UnknownCommand {
             given: other.to_owned(),
         }),

@@ -16,6 +16,7 @@ mod app;
 mod args;
 mod chat;
 mod civil;
+mod completions;
 mod config;
 mod doctor;
 mod effort;

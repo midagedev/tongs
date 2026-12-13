@@ -4,8 +4,8 @@
 //! tests read `docs/chat.md` and `docs/commands.md`).
 
 use crate::args::{
-    CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS,
-    SESSIONS_FLAGS, Verb,
+    CHAT_FLAGS, COMPLETIONS_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS,
+    SEND_FLAGS, SESSIONS_FLAGS, Verb,
 };
 use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, SHOW, STOP_CHECK, Shape, TOP};
 use crate::exit::Exit;
@@ -137,7 +137,7 @@ const FOREIGN: [(&str, &str); 21] = [
     ),
 ];
 
-const VERBS: [Verb; 7] = [
+const VERBS: [Verb; 8] = [
     Verb::Run,
     Verb::Chat,
     Verb::Sessions,
@@ -145,6 +145,7 @@ const VERBS: [Verb; 7] = [
     Verb::Config,
     Verb::Doctor,
     Verb::Send,
+    Verb::Completions,
 ];
 
 /// The flags of a command, in the table `--help` is written from. No wildcard: a new command is a compile error here.
@@ -157,6 +158,7 @@ fn flags_of(verb: Verb) -> &'static [Flag] {
         Verb::Config => &CONFIG_FLAGS,
         Verb::Doctor => &DOCTOR_FLAGS,
         Verb::Send => &SEND_FLAGS,
+        Verb::Completions => &COMPLETIONS_FLAGS,
     }
 }
 
@@ -663,6 +665,7 @@ fn every_flag_is_a_key_of_the_config_file_or_belongs_to_one_command_and_the_doc_
         CONFIG_FLAGS.as_slice(),
         DOCTOR_FLAGS.as_slice(),
         SEND_FLAGS.as_slice(),
+        COMPLETIONS_FLAGS.as_slice(),
     ]
     .into_iter()
     .flatten()

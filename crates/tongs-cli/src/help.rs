@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 use crate::app::input::STDIN_LIMIT;
 use crate::app::project;
 use crate::args::{
-    CHAT_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS, SEND_FLAGS,
-    SESSIONS_FLAGS,
+    CHAT_FLAGS, COMPLETIONS_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS,
+    SEND_FLAGS, SESSIONS_FLAGS,
 };
 use crate::chat::KEYS;
 use crate::config::{ENGINE, MCP_SERVER, MOTION_WORDS, PERMISSIONS, SHOW, Shape, TOP, lines};
@@ -314,6 +314,10 @@ pub(crate) fn top(version: &str) -> String {
             "ask a server what it can do, and see what tongs will do about each gap (tongs doctor --help)",
         ),
         (
+            "tongs completions (bash | zsh | fish)",
+            "print a shell completion script generated from tongs's commands and flags (tongs completions --help)",
+        ),
+        (
             "tongs",
             "typed alone in a terminal: the same as `tongs chat`; with input or output piped it is refused as no_command",
         ),
@@ -606,6 +610,23 @@ pub(crate) fn send(version: &str) -> String {
     paragraph(
         &mut out,
         "output: `sent: N bytes to FILE` on stdout, exit 0, when the whole line was written. A refusal is its named line on stderr and a non-zero exit (64 for the command line, the message and the session; 73 when the file cannot be written).",
+    );
+    exit_codes(&mut out);
+    out
+}
+
+/// `tongs completions --help`.
+pub(crate) fn completions(version: &str) -> String {
+    let mut out = format!(
+        "tongs {version} completions: print a shell completion script for bash, zsh or fish\n\n"
+    );
+    out.push_str("usage: tongs completions (bash | zsh | fish)\n\n");
+    out.push_str("flags:\n");
+    flag_rows(&mut out, &COMPLETIONS_FLAGS);
+    out.push('\n');
+    paragraph(
+        &mut out,
+        "output: the completion script on stdout, built directly from tongs's own command and flag tables. For bash: `source <(tongs completions bash)`. For zsh: `tongs completions zsh > ~/.zfunc/_tongs`. For fish: `tongs completions fish > ~/.config/fish/completions/tongs.fish`.",
     );
     exit_codes(&mut out);
     out

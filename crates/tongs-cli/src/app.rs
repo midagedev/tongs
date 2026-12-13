@@ -173,6 +173,8 @@ fn command(
         Command::Help(Topic::Config) => help::config(VERSION),
         Command::Help(Topic::Doctor) => help::doctor(VERSION),
         Command::Help(Topic::Send) => help::send(VERSION),
+        Command::Help(Topic::Completions) => help::completions(VERSION),
+        Command::Completions(shell) => crate::completions::render(shell),
         Command::Run(args) => {
             return run(&args, env, here, process, input, out, err).map(|()| Exit::Ok);
         }

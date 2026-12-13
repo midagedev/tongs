@@ -16,6 +16,7 @@ argument or after `=`.
 | `tongs config` | the config file and the settings it gives; `--init` writes a starter file |
 | `tongs doctor` | ask a server what it can do, in at most four small requests, and say what tongs will do about each gap; `--save` keeps what it measured |
 | `tongs send` | one message to the inbox of a run or a chat that was started with `--inbox` |
+| `tongs completions` | print a shell completion script for `bash`, `zsh` or `fish` |
 | `tongs --help` | the help text (`-h` and `tongs help` print it too) |
 | `tongs --version` | the version (`-V`) |
 
@@ -156,3 +157,11 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--json` | print one JSON object with the same facts instead of the rows |
 | `--save` | keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed, and the thinking budget the server declares at `/props`, source declared; without it nothing is written |
 | `-h, --help` | the help text |
+
+### `tongs completions`
+
+| flag | what it does |
+|---|---|
+| `-h, --help` | the help text |
+
+`tongs completions bash`, `tongs completions zsh` and `tongs completions fish` print a completion script generated directly from the parser's command and flag tables.
