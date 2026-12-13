@@ -16,8 +16,8 @@ use tongs_core::run::{FixedTimer, TokioTimer};
 use tongs_core::units::{Tokens, UnixMillis};
 use tongs_core::wire::{ReasoningBudget, ReasoningRule};
 use tongs_fake::{
-    Answer, Caps, CountsMode, Declares, FakeServer, Profile, PropsRoute, Reply, StatusCode,
-    ToolCallReply,
+    Answer, Caps, CountsMode, Declares, Echo, FakeServer, Finish, Profile, PropsRoute, Reply,
+    ReuseModel as FakeReuse, StatusCode, ToolCallReply,
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -637,5 +637,140 @@ async fn a_server_that_stays_silent_is_given_the_limit_and_no_more_and_nothing_i
         "the request raced the limit, once"
     );
     assert!(asked.fact("unknown").is_none());
+    Ok(())
+}
+
+// 2026-12-13 (issue #23): a server that holds the whole sequence (re-reading the exact repeat, reusing the extension)
+// passes as `whole` in every count shape tongs reads (usage, timings, usage totals + timings, and usage-on-hit).
+#[tokio::test]
+async fn a_whole_sequence_server_passes_reuse_in_every_count_shape_tongs_reads() -> Res<()> {
+    let shapes = [
+        ("usage", CountsMode::Usage, CountSource::Usage),
+        (
+            "usage+timings",
+            CountsMode::UsageAndTimings,
+            CountSource::Usage,
+        ),
+        ("timings", CountsMode::TimingsOnly, CountSource::Timings),
+        (
+            "usage totals + timings",
+            CountsMode::UsageTotalsAndTimings,
+            CountSource::Timings,
+        ),
+        ("usage on hit", CountsMode::UsageOnHit, CountSource::Usage),
+    ];
+    for (name, mode, source) in shapes {
+        let server = FakeServer::builder(Profile::Slot)
+            .props(PropsRoute::Sees)
+            .declares(llama_declares(true))
+            .reuse(FakeReuse::Whole)
+            .echo(Echo::default())
+            .counts(mode)
+            .prompt_rate(324)
+            .replies(four(two_calls()))
+            .start()
+            .await?;
+        let found = probe(&server).await?;
+        server.shutdown().await?;
+        let Check::Passed(reuse) = found.reuse else {
+            return Err(format!(
+                "{name}: expected reuse to pass as whole, got {:?}",
+                found.reuse
+            )
+            .into());
+        };
+        assert_eq!(
+            reuse.model,
+            ReuseModel::Whole,
+            "{name}: repeat kept {} of {}, extension kept {} of {}",
+            reuse.repeat.cached.get(),
+            reuse.repeat.prompt.get(),
+            reuse.extended.cached.get(),
+            reuse.extended.prompt.get()
+        );
+        assert_eq!(
+            reuse.repeat.cached,
+            Tokens::new(0),
+            "{name}: the exact repeat re-read all tokens"
+        );
+        assert!(
+            reuse.extended.cached >= reuse.repeat.prompt,
+            "{name}: the extension reused at least the prior prompt"
+        );
+        let Check::Passed(CachedSeen { counts, from }) = found.cached else {
+            return Err(format!("{name}: expected cached to pass, got {:?}", found.cached).into());
+        };
+        assert_eq!(from, source, "{name}: cached source");
+        assert_eq!(
+            counts, reuse.extended,
+            "{name}: when the repeat cached 0 and the extension reused, cached reports the extension"
+        );
+    }
+    Ok(())
+}
+
+// 2026-12-13 (issue #23): a server that reports usage totals without cached_tokens and no timings is not a reuse
+// failure: cached is NotDeclared and reuse is NotChecked(CountsNotReported).
+#[tokio::test]
+async fn a_server_with_usage_totals_and_no_cache_counts_reports_reuse_as_not_reported() -> Res<()> {
+    let server = FakeServer::builder(Profile::Slot)
+        .counts(CountsMode::UsageWithoutCached)
+        .replies(four(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let found = probe(&server).await?;
+    server.shutdown().await?;
+    assert!(
+        matches!(found.usage, Check::Passed(_)),
+        "usage totals passed: {:?}",
+        found.usage
+    );
+    assert_eq!(
+        found.cached,
+        Check::NotDeclared,
+        "no cached count was reported"
+    );
+    assert_eq!(
+        found.reuse,
+        Check::NotChecked(Skipped::CountsNotReported),
+        "no cached count means reuse is not reported, never failed"
+    );
+    assert!(
+        matches!(found.tools, Check::Passed(_)),
+        "tools still checked: {:?}",
+        found.tools
+    );
+    Ok(())
+}
+
+// 2026-12-13 (issue #23): the tool probe allows 2048 tokens for thinking models and marks a cut answer CutByLimit(2048).
+#[tokio::test]
+async fn the_tool_probe_allows_room_for_thinking_and_names_the_cut_limit() -> Res<()> {
+    let cut = Reply::Answer(
+        Answer::text("")
+            .with_reasoning("Reasoning about the weather in Paris and Rome")
+            .with_finish(Finish::Length),
+    );
+    let server = llama(four(cut), true).await?;
+    let found = probe(&server).await?;
+    let tool_body = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .nth(3)
+        .map(|request| request.body)
+        .ok_or("missing tool request")?;
+    server.shutdown().await?;
+    assert!(
+        tool_body.contains(r#""max_tokens":2048"#),
+        "tool request leaves room for thinking models: {tool_body}"
+    );
+    assert_eq!(
+        found.tools,
+        Check::NotChecked(Skipped::CutByLimit {
+            allowed: Tokens::new(2048)
+        }),
+        "a cut answer is not_checked with the 2048 limit, never failed"
+    );
     Ok(())
 }

@@ -101,10 +101,11 @@ fn chain(request: &ChatRequest) -> Vec<PrefixDigest> {
 }
 
 /// The reuse rule the three counts show, if one of tongs' rules fits them: the slack the exact repeat re-read, as
-/// `live-append`, kept only when the extension reused at least what that rule's floor says (the same floor a session's
-/// verdict reads). Anything else is named, with the numbers, and no rule is made up for it. `cut` is the limit the plain
-/// answers were cut at before any text, when the answer the extension sent back was: a rule that fits is then shown with
-/// it, and counts that fit none are [`Skipped::CutNoRule`], where an answer with text would be [`Failure::NoRule`].
+/// `live-append`, or `whole` when the exact repeat reused nothing (it lacked the first answer) and the extension reused
+/// at least what `whole`'s floor says (the same floor a session's verdict reads). Anything else is named, with the
+/// numbers, and no rule is made up for it. `cut` is the limit the plain answers were cut at before any text, when the
+/// answer the extension sent back was: a rule that fits is then shown with it, and counts that fit none are
+/// [`Skipped::CutNoRule`], where an answer with text would be [`Failure::NoRule`].
 pub(super) fn reuse(
     base: &ChatRequest,
     extension: &ChatRequest,
@@ -116,23 +117,18 @@ pub(super) fn reuse(
     if repeat.cached > repeat.prompt || extended.cached > extended.prompt {
         return Check::Failed(Failure::CachedAbovePrompt);
     }
-    if repeat.cached == Tokens::new(0) {
+    if repeat.cached == Tokens::new(0) && extended.cached == Tokens::new(0) {
         return Check::Failed(Failure::NoReuse {
             prompt: repeat.prompt,
         });
     }
-    let slack = repeat.prompt.checked_sub(repeat.cached).unwrap_or_default();
-    let Some(slack) = PositiveTokens::new(slack) else {
-        // R4 reason: an exact repeat that re-reads nothing is no `live-append` (its slack is at least the last token); no
-        // other rule is shown by three counts, so it is named as it is.
-        return Check::Failed(Failure::NoRule { repeat, extended });
-    };
-    let model = ReuseModel::LiveAppend { slack };
     let base_chain = chain(base);
     let extended_chain = chain(extension);
     let Some(base_end) = base_chain.last().copied() else {
         return Check::NotChecked(Skipped::CountsNotReported);
     };
+    let held_len = base.messages().len().saturating_add(1);
+    let held_chain = extended_chain.get(..=held_len).unwrap_or(&base_chain);
     let prior = |counts: PromptCounts| Prior {
         digest: base_end,
         messages: u32::try_from(base.messages().len()).unwrap_or(u32::MAX),
@@ -146,7 +142,18 @@ pub(super) fn reuse(
         messages: u32::try_from(extension.messages().len()).unwrap_or(u32::MAX),
         users: 2,
         sent: &sent,
-        held: &Digests(&base_chain),
+        held: &Digests(held_chain),
+    };
+    let model = if repeat.cached == Tokens::new(0) {
+        ReuseModel::Whole
+    } else {
+        let slack = repeat.prompt.checked_sub(repeat.cached).unwrap_or_default();
+        let Some(slack) = PositiveTokens::new(slack) else {
+            // R4 reason: an exact repeat that re-reads nothing is no `live-append` (its slack is at least the last
+            // token); no other rule is shown by three counts, so it is named as it is.
+            return Check::Failed(Failure::NoRule { repeat, extended });
+        };
+        ReuseModel::LiveAppend { slack }
     };
     let reached = floor(&series, extended.prompt, model, Echo::default());
     match reached {

@@ -34,17 +34,29 @@ nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
 
 The transcript was run against `tongs-fake`, the stand-in server the tests use, so its numbers are the stand-in's and
 yours will differ. A row is `✓` (it held, with the numbers it held on), `✗` (it was tried and failed, with the reason's
-name) or `–` (the server declares nothing of it, or it was not made and why: not tried, or an answer a length limit cut,
-which cannot be judged). Nothing is guessed: a key the server does not declare is `not declared`.
+name) or `–` (the server did not report or declare it, or the check was not made and why: not tried, or an answer a
+length limit cut, which cannot be judged). Nothing is guessed: a `/props` key the server does not declare is `not
+declared`, and a stream count the server does not send is `not reported`.
 
+- **What `not reported` means on each row.** None of these is a failure:
+  - `cached` (`not reported`): the stream carried neither `usage.prompt_tokens_details.cached_tokens` nor
+    `timings.cache_n` (with `timings.prompt_n`). The server may still reuse its cache internally, or it may not; tongs
+    cannot observe it, so sessions record each request's verdict as `not_reported` and show no reuse meter.
+  - `speed` (`not reported`): the stream carried no `timings` object. Tongs keeps no prompt rate, so there is no
+    derived first-token limit (only the transport ceiling) and reopened sessions show no re-read time estimate; decode
+    speed falls back to tongs's own clock (`~tok/s`).
+  - `reuse` (`not reported`): the server reported no cached-token counts, so tongs cannot check prefix reuse or derive a
+    rule from its answers. Session verdicts stay `not_reported` rather than `met` or `missed`.
 - **What it asks.** First nothing: the model list and the server's `/props` (its name and build, its window, its slots,
   whether its template takes tools and parallel calls). Then four streamed requests, never at once, the whole run bound to
   one minute: a plain question (does the stream carry `usage`, does the server count cached tokens or send `timings`,
   how fast did it read the prompt), the same question again and once more with its answer and a follow-up (how much of
-  the prompt it reports it did not read again, which gives the reuse rule), and one question with one tool offered (does
+  the prompt it reports it did not read again, which gives the reuse rule: `live-append` when the repeat reuses and the
+  extension holds up, or `whole` when the repeat re-reads all tokens because it lacks the first answer and the extension
+  reuses the held sequence), and one question with one tool offered (does
   a native call come back with arguments that parse; two are asked for when `/props` declares parallel calls). The tool
-  question may write 512 tokens, room for a model that reasons first; an answer the limit still cut is `not checked`
-  (`cut_by_limit`), never a failed call.
+  question may write 2048 tokens, room for a model that reasons first; an answer the limit still cut is `not checked`
+  (`cut_by_limit`, with retry advice), never a failed call.
 - **The exit.** 0 when the engine can run a tool session. Otherwise the named exit of what stopped it: 69 when the server
   is not there or the model never calls a tool (a model that writes the call out as text is named `call_as_text`), 75 for
   a server that is loading, busy or cut, 77 for a key it refuses, 79 when the tool answer was cut by its limit.

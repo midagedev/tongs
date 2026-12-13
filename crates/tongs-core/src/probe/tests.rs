@@ -590,3 +590,73 @@ fn a_skipped_extension_names_itself_and_says_why() {
         "the reason says what the model did and what a session does instead: {said}"
     );
 }
+
+// 2026-12-13 (issue #23): a server that holds the whole sequence (prompt + answer) re-reads the exact repeat because
+// the repeat lacks the answer, then reuses the whole held sequence on the extension. That is `whole`, not `no_reuse`.
+#[test]
+fn an_extension_that_reuses_the_held_sequence_shows_whole_even_when_the_repeat_re_read_all() {
+    let cases = Cases::new(ModelName::new("m"), 1, ReasoningRule::Send);
+    let (base, extension) = (cases.base(), cases.extension(&replayed("A keeper.", "")));
+    let Check::Passed(seen) = judge::reuse(
+        &base,
+        &extension,
+        counts(239, 0),
+        counts(239, 0),
+        counts(285, 270),
+        None,
+    ) else {
+        panic!("a repeat of 0 cached and an extension keeping 270 of 285 fits whole");
+    };
+    assert_eq!(
+        seen.model.to_string(),
+        "whole",
+        "the rule read from a repeat of 0 and an extension that kept the prior prompt is whole"
+    );
+    // Partial reuse on the extension (below whole's floor) is no_rule_fits, never no_reuse.
+    assert!(
+        matches!(
+            judge::reuse(
+                &base,
+                &extension,
+                counts(239, 0),
+                counts(239, 0),
+                counts(285, 128),
+                None,
+            ),
+            Check::Failed(Failure::NoRule { .. })
+        ),
+        "non-zero extension reuse below whole's floor is no_rule_fits, not no_reuse"
+    );
+    assert!(
+        matches!(
+            judge::reuse(
+                &base,
+                &extension,
+                counts(239, 0),
+                counts(239, 0),
+                counts(285, 128),
+                Some(PLAIN_ANSWER),
+            ),
+            Check::NotChecked(Skipped::CutNoRule { .. })
+        ),
+        "the same after cut answers is cut_by_limit, not no_reuse"
+    );
+}
+
+// 2026-12-13 (issue #23): the tool question leaves room for thinking models (2048 tokens) and a cut answer names the
+// length limit and what to retry with, never blaming the server for failing tool calls.
+#[test]
+fn the_tool_question_leaves_room_to_reason_and_a_cut_answer_says_how_to_retry() {
+    assert!(
+        TOOL_ANSWER >= Tokens::new(2048),
+        "the tool question allows at least 2048 tokens for thinking models, not {TOOL_ANSWER}"
+    );
+    let skipped = Skipped::CutByLimit {
+        allowed: TOOL_ANSWER,
+    };
+    let said = skipped.to_string();
+    assert!(
+        said.contains("cut at the length limit") && said.contains("retry with "),
+        "a cut answer names the length limit and what to retry with: {said}"
+    );
+}

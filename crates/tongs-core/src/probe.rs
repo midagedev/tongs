@@ -7,8 +7,8 @@
 //!    back with `include_usage`, whether the server counts cached tokens or sends `timings`, and how fast it read the prompt;
 //! 2. the same request again: how much of the prompt the server reports it did not read again;
 //! 3. the same request, the answer its repeat got as a session sends it back, and one follow-up: whether that reuse holds
-//!    when a session extends its prompt, which with the second request settles a `live-append` rule (the one rule three
-//!    counts can show);
+//!    when a session extends its prompt, which with the second request settles a `live-append` or `whole` rule (the two
+//!    rules three counts can show);
 //! 4. one tool offered and a weather question: whether a native call comes back with arguments that parse, and, when the
 //!    server declares parallel calls, whether two come back in one turn. Its prompt is one the server has not read, so
 //!    its read is a second prompt rate, which stands where the first request's was a server's start-up.
@@ -155,7 +155,7 @@ impl fmt::Display for Skipped {
         match self {
             Self::PlainRequestFailed => f.write_str("the first request failed"),
             Self::CountsNotReported => {
-                f.write_str("the server reports no counts, so a repeat would show nothing")
+                f.write_str("the server reports no cached tokens, so a repeat would show nothing")
             }
             Self::Bound => write!(f, "the {} bound was spent", BOUND.words()),
             Self::HeldNothing => f.write_str(
@@ -163,7 +163,7 @@ impl fmt::Display for Skipped {
             ),
             Self::CutByLimit { allowed } => write!(
                 f,
-                "the answer was cut at {allowed}, before it was done, so this check could not judge it"
+                "cut at the length limit ({allowed}), retry with thinking capped or off on the server, or run `tongs doctor` again"
             ),
             Self::CutNoRule {
                 allowed,
@@ -309,7 +309,7 @@ impl fmt::Display for Failure {
             ),
             Self::NoReuse { prompt } => write!(
                 f,
-                "{}: the exact repeat re-read all {prompt} of its prompt",
+                "{}: the exact repeat re-read all {prompt} of its prompt, and the extension reused nothing",
                 self.name()
             ),
             Self::CachedAbovePrompt => write!(
@@ -351,7 +351,8 @@ pub struct UsageSeen {
 /// A server that counts the prompt tokens it did not read again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CachedSeen {
-    /// The counts of the request they were read from: the exact repeat when it was sent, else the first.
+    /// The counts of the request they were read from: the exact repeat when it reused, else the extension when that
+    /// reused, else the repeat (or the first when no repeat was sent).
     pub counts: PromptCounts,
     /// Where they came from.
     pub from: CountSource,
@@ -708,7 +709,14 @@ async fn text(ask: &mut Ask<'_>, cases: &Cases, found: &mut Findings) -> Option<
     found.speed = judge::speed(&first.report);
     found.cached = judge::cached(&first);
     found.reuse = Check::NotChecked(Skipped::CountsNotReported);
-    let first_counts = counts_of(&first)?;
+    let first_counts = counts_of(&first);
+    let first_prompt = first_counts.map(|counts| counts.prompt).or_else(|| {
+        first
+            .report
+            .usage_prompt
+            .map(|wire| Tokens::new(wire.get()))
+    });
+    let first_prompt = first_prompt?;
     let repeat = match ask.sample(Ok(cases.base())).await {
         Asked::Answer(done) => done,
         Asked::Failed(failure) => {
@@ -720,13 +728,18 @@ async fn text(ask: &mut Ask<'_>, cases: &Cases, found: &mut Findings) -> Option<
             return Some(Skipped::Bound);
         }
     };
-    // The repeat is where reuse shows, so it is the one whose counts the row reports.
-    found.cached = judge::cached(&repeat);
+    let repeat_counts = counts_of(&repeat);
+    if repeat_counts.is_some() {
+        // The repeat is where reuse shows on a live-append server, so its counts stand unless only the extension reuses.
+        found.cached = judge::cached(&repeat);
+    }
     // A session keeps an answer that held nothing off its path (the model ended its turn, no text, no call) and asks
     // again, so it never sends one back: there is no extension of the kind a session makes to ask for.
     let replay = convert::answer(repeat.answer.clone());
     if replay.held_nothing() {
-        found.reuse = Check::NotChecked(Skipped::HeldNothing);
+        if first_counts.is_some() || repeat_counts.is_some() {
+            found.reuse = Check::NotChecked(Skipped::HeldNothing);
+        }
         return None;
     }
     // The server's slot holds the repeat's answer, so that is the one a session would send back, and it goes back as it is:
@@ -744,10 +757,23 @@ async fn text(ask: &mut Ask<'_>, cases: &Cases, found: &mut Findings) -> Option<
             return Some(Skipped::Bound);
         }
     };
-    let (Some(repeat_counts), Some(extended_counts)) = (counts_of(&repeat), counts_of(&extended))
-    else {
-        return None;
-    };
+    let extended_counts = counts_of(&extended)?;
+    let repeat_counts = repeat_counts.unwrap_or(PromptCounts {
+        prompt: repeat
+            .report
+            .usage_prompt
+            .map_or(first_prompt, |wire| Tokens::new(wire.get())),
+        cached: Tokens::new(0),
+    });
+    let first_counts = first_counts.unwrap_or(PromptCounts {
+        prompt: first_prompt,
+        cached: Tokens::new(0),
+    });
+    if repeat_counts.cached == Tokens::new(0) && extended_counts.cached > Tokens::new(0) {
+        // On a server that only reuses an extension of its held sequence (or only reports cache counts on a hit), the
+        // extension is where reuse shows.
+        found.cached = judge::cached(&extended);
+    }
     found.reuse = judge::reuse(
         &cases.base(),
         &extension,

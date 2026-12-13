@@ -45,6 +45,14 @@ pub enum CountsMode {
     UsageAndTimings,
     /// `timings` only, never `usage`: a server a client must read the second way.
     TimingsOnly,
+    /// `usage` with `prompt_tokens` and `completion_tokens`, no `prompt_tokens_details`, and no `timings`: a server that
+    /// reports token totals and nothing about its cache.
+    UsageWithoutCached,
+    /// `usage` without `prompt_tokens_details` alongside `timings` carrying `prompt_n` and `cache_n`: a server whose
+    /// cached count comes from `timings` while `usage` carries only the totals.
+    UsageTotalsAndTimings,
+    /// `usage` that omits `prompt_tokens_details` when `cached_tokens` is 0 and sends it when a hit occurs.
+    UsageOnHit,
     /// Neither: the server reports no counts.
     Unreported,
 }
@@ -52,12 +60,34 @@ pub enum CountsMode {
 impl CountsMode {
     /// Whether answers carry `usage`.
     pub(crate) fn has_usage(self) -> bool {
-        matches!(self, Self::Usage | Self::UsageAndTimings)
+        matches!(
+            self,
+            Self::Usage
+                | Self::UsageAndTimings
+                | Self::UsageWithoutCached
+                | Self::UsageTotalsAndTimings
+                | Self::UsageOnHit
+        )
+    }
+
+    /// Whether `usage` carries `prompt_tokens_details.cached_tokens` for a request that cached `cached` tokens.
+    pub(crate) fn has_usage_cached(self, cached: Tokens) -> bool {
+        match self {
+            Self::Usage | Self::UsageAndTimings => true,
+            Self::UsageOnHit => cached.get() > 0,
+            Self::TimingsOnly
+            | Self::UsageWithoutCached
+            | Self::UsageTotalsAndTimings
+            | Self::Unreported => false,
+        }
     }
 
     /// Whether answers carry `timings`.
     pub(crate) fn has_timings(self) -> bool {
-        matches!(self, Self::UsageAndTimings | Self::TimingsOnly)
+        matches!(
+            self,
+            Self::UsageAndTimings | Self::TimingsOnly | Self::UsageTotalsAndTimings
+        )
     }
 }
 
@@ -355,15 +385,23 @@ mod tests {
     #[test]
     fn a_counts_mode_says_which_counts_it_carries() {
         let table = [
-            (CountsMode::Usage, true, false),
-            (CountsMode::UsageAndTimings, true, true),
-            (CountsMode::TimingsOnly, false, true),
-            (CountsMode::Unreported, false, false),
+            (CountsMode::Usage, true, false, true, true),
+            (CountsMode::UsageAndTimings, true, true, true, true),
+            (CountsMode::TimingsOnly, false, true, false, false),
+            (CountsMode::UsageWithoutCached, true, false, false, false),
+            (CountsMode::UsageTotalsAndTimings, true, true, false, false),
+            (CountsMode::UsageOnHit, true, false, false, true),
+            (CountsMode::Unreported, false, false, false, false),
         ];
-        for (mode, usage, timings) in table {
+        for (mode, usage, timings, cached_zero, cached_hit) in table {
             assert_eq!(
-                (mode.has_usage(), mode.has_timings()),
-                (usage, timings),
+                (
+                    mode.has_usage(),
+                    mode.has_timings(),
+                    mode.has_usage_cached(Tokens::new(0)),
+                    mode.has_usage_cached(Tokens::new(1)),
+                ),
+                (usage, timings, cached_zero, cached_hit),
                 "{mode:?}"
             );
         }

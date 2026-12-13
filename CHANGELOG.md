@@ -14,6 +14,17 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## 0.1.1 — unreleased
 
+### Doctor reuse and tool checks
+
+- `tongs doctor`: the `reuse` row now reads `whole` when the exact repeat re-read all tokens (because it lacked the
+  first answer, as on hybrid recurrent or whole-sequence slots) while the extension reused the held sequence, and
+  updates the `cached` row to the extension's count; it also checks warm answers when a server omits
+  `prompt_tokens_details` on cold requests. Servers that report no cached tokens now show `not reported` on the
+  `cached`, `speed` and `reuse` rows rather than failing `reuse`, and `docs/doctor.md` explains each `not reported` row.
+  The `tools` probe now asks for an immediate call with up to 2048 tokens (was 512) so thinking models do not get cut
+  mid-thought, and a cut answer reports `cut at the length limit (2048 tokens), retry with …` rather than failing tool
+  calls (#23).
+
 ### The chat has no turn limit
 
 - chat: a run in the chat no longer stops by itself after 100 model turns (`cut short … turn limit, 101 model turns`).

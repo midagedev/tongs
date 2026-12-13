@@ -597,23 +597,25 @@ fn a_first_request_that_failed_ends_the_lines_with_the_one_that_says_nothing_is_
 
 #[test]
 fn a_cut_answer_is_not_called_a_failure_and_the_lines_claim_no_trouble_with_tools() {
+    // RE-PIN(2026-12-13, issue #23): the tool question now allows 2048 tokens (was 512) and reports a cut answer as
+    // "cut at the length limit (...), retry with ...".
     let mut found = passing();
     found.tools = Check::NotChecked(Skipped::CutByLimit {
-        allowed: tokens(512),
+        allowed: tokens(2048),
     });
     let engine = id();
     let shown = text(&seen(&engine, None, &found), &NOT_ASKED);
     assert!(
-        shown.contains(
-            "– tools   not checked: the answer was cut at 512 tokens, before it was done, so\n          this check could not judge it\n"
+        flat(&shown).contains(
+            "– tools not checked: cut at the length limit (2048 tokens), retry with thinking capped or off on the server, or run `tongs doctor` again"
         ),
-        "not a ✗ row, and the reason says how many tokens were allowed: {shown}"
+        "not a ✗ row, and the reason names the length limit and how to retry: {shown}"
     );
     let lines = will(&seen(&engine, None, &found), &NOT_ASKED);
     let first = lines.first().expect("a line about tools comes first");
     assert!(
         first.starts_with(
-            "not know whether the model calls tools: its answer was cut at 512 tokens"
+            "not know whether the model calls tools: its answer was cut at the length limit (2048 tokens)"
         ),
         "{first}"
     );

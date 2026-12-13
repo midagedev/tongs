@@ -110,7 +110,11 @@ fn row<E>(
     let (mark, text) = match check {
         Check::Passed(seen) => (Mark::Passed, passed(seen)),
         Check::Failed(failure) => (Mark::Failed, failure.to_string()),
-        Check::NotDeclared => (Mark::Open, format!("not declared: {none}")),
+        Check::NotDeclared => (Mark::Open, format!("not reported: {none}")),
+        Check::NotChecked(Skipped::CountsNotReported) => (
+            Mark::Open,
+            format!("not reported: {}", Skipped::CountsNotReported),
+        ),
         Check::NotChecked(skipped) => (Mark::Open, format!("not checked: {skipped}")),
     };
     Row { mark, label, text }
@@ -415,7 +419,7 @@ fn about_tools(check: &Check<ToolsSeen>) -> String {
             | Failure::NoRule { .. },
         ) => "not know whether the model calls tools, as the request failed; run doctor again, and start with --no-tools meanwhile".to_owned(),
         Check::NotChecked(Skipped::CutByLimit { allowed }) => format!(
-            "not know whether the model calls tools: its answer was cut at {allowed} while it was still being written, so doctor could not judge it; a chat shows what the model does with the tools, and --no-tools leaves them out"
+            "not know whether the model calls tools: its answer was cut at the length limit ({allowed}) before it finished, so doctor could not judge it; retry with thinking capped or off on the server, or try a chat (--no-tools leaves tools out)"
         ),
         Check::NotDeclared | Check::NotChecked(_) => "not know whether the model calls tools, as that check was not made; run doctor again".to_owned(),
     }

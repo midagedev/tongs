@@ -72,9 +72,12 @@ impl Meta {
             prompt_tokens: self.measured.prompt,
             completion_tokens: self.completion,
             total_tokens: self.measured.prompt + self.completion,
-            prompt_tokens_details: PromptDetails {
-                cached_tokens: self.measured.cached,
-            },
+            prompt_tokens_details: self
+                .counts
+                .has_usage_cached(self.measured.cached)
+                .then_some(PromptDetails {
+                    cached_tokens: self.measured.cached,
+                }),
         })
     }
 
@@ -156,7 +159,8 @@ struct Usage {
     prompt_tokens: Tokens,
     completion_tokens: Tokens,
     total_tokens: Tokens,
-    prompt_tokens_details: PromptDetails,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_tokens_details: Option<PromptDetails>,
 }
 
 #[derive(Serialize, Clone, Copy)]

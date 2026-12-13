@@ -34,7 +34,8 @@ const ASK_FOLLOW_UP: &str = "Now say it again in five words or fewer.";
 const ASK_ONE_CITY: &str = "What is the weather in Paris right now?";
 const ASK_TWO_CITIES: &str =
     "What is the weather in Paris and in Rome right now? Ask for both at once.";
-const TOOL_SYSTEM: &str = "You answer weather questions by calling the get_weather tool.";
+const TOOL_SYSTEM: &str =
+    "You answer weather questions by calling the get_weather tool immediately, with no other text.";
 
 /// The answer tokens a plain question may take.
 // PIN(2026-12-12): short enough that the question ends in about a second on any engine that streams, long enough for a
@@ -42,18 +43,13 @@ const TOOL_SYSTEM: &str = "You answer weather questions by calling the get_weath
 pub(super) const PLAIN_ANSWER: Tokens = Tokens::new(32);
 
 /// The answer tokens the tool question may take.
-// RE-PIN(2026-12-12): was 128 on "a call is about thirty tokens", which holds for a model that does not reason: two
-// calls to the tool came back in 61 generated tokens (measured, two servers). One capture of a thinking model behind a
-// streaming server: at a limit of 64 the answer was 62 tokens of reasoning and the stream ended with finish `length` and
-// a call of `get_weather` with arguments `""`; at 512 the same model sent a whole call, arguments `{"city":"Paris"}`, in
-// 136 completion tokens, 70 of them reasoning, so the call took 66 [derived: 136 - 70] and 128 would have cut it too.
-// The ask for two cities of a model that reasons was not captured: 70 + 2 x 66 = 202 [derived, taking the second call to
-// cost what the first did]. 512 is the one limit seen to work: 3.8 times the one call and 2.5 times the two-call estimate
-// [derived]. A model that reasons longer ends as `cut_by_limit`, never judged. The minute is held by `BOUND`, not by this
-// limit: it is a ceiling, and a model that stops by itself pays only for what it writes. A server that fills it and
-// writes under about 11 tokens a second [derived: 512 + 3 x 32 tokens in the 55 s the run has after its prompt reads, 5 s
-// being a design value] ends the run as "bound spent" (75), as one that is stuck.
-pub(super) const TOOL_ANSWER: Tokens = Tokens::new(512);
+// RE-PIN(2026-12-13): was 512 (raised from 128 on 2026-12-12). Against Strata 0.2.30 serving Qwen3.6-35B-A3B at 46.7
+// tokens a second (`docs/records/2026-12-13-strata.md`, item 4), one run returned two calls within 512 tokens and the
+// next was cut by 512 tokens while reasoning (`cut_by_limit`, exit 79). 2048 is 4 times 512 and 2 times the default
+// `low` thinking budget (1024), while still fitting inside `BOUND` (60 s) at 46.7 tokens a second (2048 / 46.7 ≈ 44 s
+// [derived]). It is a ceiling, so a model that stops after its call pays only for what it writes; one that still fills
+// it ends as `cut_by_limit`, never as a failed tool call.
+pub(super) const TOOL_ANSWER: Tokens = Tokens::new(2048);
 
 /// What the budget question says: one short user message, so that the prompt is a few tokens.
 const ASK_BUDGET: &str = "Say ok.";

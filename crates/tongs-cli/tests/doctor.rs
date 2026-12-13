@@ -296,8 +296,12 @@ async fn a_tool_answer_the_limit_cut_is_not_judged_and_the_report_claims_no_trou
         assert_eq!(ran.stderr, "", "{what}: the report is the explanation");
         fits(&ran.stdout);
         let shown = flat(&ran.stdout);
+        // RE-PIN(2026-12-13, issue #23): the tool question now allows 2048 tokens (was 512) and reports a cut answer
+        // with "cut at the length limit (2048 tokens), retry with ...".
         assert!(
-            shown.contains("– tools not checked: the answer was cut at 512 tokens, before it was done, so this check could not judge it"),
+            shown.contains(
+                "– tools not checked: cut at the length limit (2048 tokens), retry with "
+            ),
             "{what}: {}",
             ran.stdout
         );
@@ -316,7 +320,7 @@ async fn a_tool_answer_the_limit_cut_is_not_judged_and_the_report_claims_no_trou
         }
         assert!(
             shown.contains(
-                "- not know whether the model calls tools: its answer was cut at 512 tokens"
+                "- not know whether the model calls tools: its answer was cut at the length limit (2048 tokens)"
             ),
             "{what}: {}",
             ran.stdout
@@ -325,7 +329,7 @@ async fn a_tool_answer_the_limit_cut_is_not_judged_and_the_report_claims_no_trou
             .requests()
             .iter()
             .filter(|request| request.path == "/v1/chat/completions")
-            .map(|request| request.body.contains(r#""max_tokens":512"#))
+            .map(|request| request.body.contains(r#""max_tokens":2048"#))
             .collect();
         assert_eq!(
             limits,
@@ -598,15 +602,17 @@ async fn a_server_that_has_just_started_is_not_saved_at_the_rate_of_its_first_re
     Ok(())
 }
 
+// RE-PIN(2026-12-13, issue #23): `cached`, `speed` and `reuse` now say `not reported:` when the server's stream
+// reports no cached tokens or timings (only `/props` keys stay `not declared:`).
 /// The engine with no `/props`, no counts and a model that does call tools.
 const BARE: &str = "server not named · model tongs-fake · slots not declared · window not declared
 /props was not answered, so nothing is declared
 
 ✗ usage   no_usage: the stream carried no usage though the request asked for it
-– cached  not declared: the server counts no cached tokens
-– speed   not declared: the stream has no timings
-– reuse   not checked: the server reports no counts, so a repeat would show
-          nothing
+– cached  not reported: the server counts no cached tokens
+– speed   not reported: the stream has no timings
+– reuse   not reported: the server reports no cached tokens, so a repeat would
+          show nothing
 ✓ tools   a native call with arguments that parse · parallel calls not declared,
           one was asked for
 – budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
@@ -2011,5 +2017,139 @@ async fn no_endpoint_is_refused_by_name_before_the_network() -> Res<()> {
         "{}",
         ran.stderr
     );
+    Ok(())
+}
+
+// 2026-12-13 (issue #23): Strata-shaped server (`whole`: exact repeat re-reads all tokens, extension reuses the held
+// prompt + answer) passes the reuse row in every count shape tongs reads (usage, timings, usage totals + timings,
+// usage-on-hit) and `--save` keeps `whole`.
+#[tokio::test]
+async fn a_whole_sequence_server_passes_doctor_reuse_and_saves_whole_in_each_count_shape() -> Res<()>
+{
+    for (name, mode, source) in [
+        ("usage", CountsMode::Usage, "in usage"),
+        ("timings", CountsMode::TimingsOnly, "in timings"),
+        (
+            "usage totals + timings",
+            CountsMode::UsageTotalsAndTimings,
+            "in timings",
+        ),
+        ("usage on hit", CountsMode::UsageOnHit, "in usage"),
+    ] {
+        let server = FakeServer::builder(Profile::Slot)
+            .props(PropsRoute::Sees)
+            .declares(declares(true))
+            .reuse(ReuseModel::Whole)
+            .echo(tongs_fake::Echo::default())
+            .counts(mode)
+            .prompt_rate(324)
+            .replies(then(two_calls()))
+            .start()
+            .await?;
+        let state = Tmp::new()?;
+        let ran = doctor_in(&server.url(), &state, &["--save"], &[]).await?;
+        assert_eq!(ran.code, Some(0), "{name}: stderr: {}", ran.stderr);
+        fits(&ran.stdout);
+        let shown = flat(&ran.stdout);
+        assert!(
+            shown.contains("✓ reuse whole · the repeat kept 0 of 256, the extension 272 of 289"),
+            "{name}: reuse row should pass as whole: {}",
+            ran.stdout
+        );
+        assert!(
+            shown.contains(&format!(
+                "✓ cached 272 of 289 prompt tokens counted cached, {source}"
+            )),
+            "{name}: cached row should show the extension's reuse {source}: {}",
+            ran.stdout
+        );
+        assert!(
+            !shown.contains("no_reuse"),
+            "{name}: never fails as no_reuse when the extension reused: {}",
+            ran.stdout
+        );
+        let kept = fact_file(&state)?.ok_or("saved fact file")?;
+        assert!(
+            kept.contains("\"whole\""),
+            "{name}: saved fact file holds `whole`: {kept}"
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
+// 2026-12-13 (issue #23): when a server reports nothing about its cache (usage totals without cached_tokens, or no
+// counts at all), the reuse row says "not reported", never "failed"; a server that explicitly reports 0 cached on both
+// repeat and extension still fails as `no_reuse`.
+#[tokio::test]
+async fn doctor_reuse_row_says_not_reported_when_cache_is_unreported_and_fails_on_zero_reuse()
+-> Res<()> {
+    let usage_no_cache = FakeServer::builder(Profile::Slot)
+        .counts(CountsMode::UsageWithoutCached)
+        .replies(then(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let ran = doctor(&usage_no_cache, &[]).await?;
+    assert_eq!(ran.code, Some(0), "tools pass: {}", ran.stderr);
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✓ usage prompt 256 · completion 16 tokens")
+            && shown.contains("– cached not reported:")
+            && shown.contains("– reuse not reported:"),
+        "usage passed while cached and reuse say not reported: {}",
+        ran.stdout
+    );
+    assert!(
+        !shown.contains("✗ reuse") && !shown.contains("no_reuse"),
+        "never failed when cache is not reported: {}",
+        ran.stdout
+    );
+    usage_no_cache.shutdown().await?;
+
+    let no_reuse = FakeServer::builder(Profile::Plain)
+        .replies(then(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let ran = doctor(&no_reuse, &[]).await?;
+    assert_eq!(ran.code, Some(0), "tools pass: {}", ran.stderr);
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✗ reuse no_reuse:"),
+        "explicit 0 cached on repeat and extension is no_reuse: {}",
+        ran.stdout
+    );
+    no_reuse.shutdown().await?;
+    Ok(())
+}
+
+// 2026-12-13 (issue #23): a cut tool answer reports "cut at the length limit, retry with ..." at the 2048-token limit,
+// never as the server failing tool calls.
+#[tokio::test]
+async fn doctor_tools_row_reports_cut_at_length_limit_with_retry_advice() -> Res<()> {
+    let server = full(then(cut_thought())).await?;
+    let ran = doctor(&server, &[]).await?;
+    assert_eq!(
+        ran.code,
+        Some(79),
+        "incomplete, not unavailable: {}",
+        ran.stderr
+    );
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("– tools not checked: cut at the length limit (2048 tokens), retry with "),
+        "tools row reports cut at length limit with retry advice: {}",
+        ran.stdout
+    );
+    assert!(
+        !shown.contains("✗ tools")
+            && !shown.contains("no_tool_call")
+            && !shown.contains("bad_tool_call"),
+        "never blames the server for failing tool calls: {}",
+        ran.stdout
+    );
+    server.shutdown().await?;
     Ok(())
 }
