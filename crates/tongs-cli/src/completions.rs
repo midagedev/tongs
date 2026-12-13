@@ -53,6 +53,7 @@ fn flag_choices(flag: &str) -> Option<&'static [&'static str]> {
         "--sandbox" => Some(&["work-folder", "off"]),
         "--theme" => Some(&["dark", "light"]),
         "--json-deltas" => Some(&["on", "off"]),
+        "--format" => Some(&["md", "json"]),
         _ => None,
     }
 }
@@ -60,7 +61,7 @@ fn flag_choices(flag: &str) -> Option<&'static [&'static str]> {
 /// Positional sub-words for commands that accept a small fixed keyword set.
 fn sub_words(verb: Verb) -> &'static [&'static str] {
     match verb {
-        Verb::Sessions => &["list"],
+        Verb::Sessions => &["list", "export"],
         Verb::Config => &["get", "set", "unset"],
         Verb::Completions => &["bash", "zsh", "fish"],
         Verb::Run | Verb::Chat | Verb::Memory | Verb::Doctor | Verb::Send => &[],
@@ -72,7 +73,7 @@ const fn verb_about(verb: Verb) -> &'static str {
     match verb {
         Verb::Run => "Run a script or one headless prompt",
         Verb::Chat => "Start an interactive terminal chat",
-        Verb::Sessions => "List saved sessions",
+        Verb::Sessions => "List or export saved sessions",
         Verb::Memory => "Show or edit cross-session memory notes",
         Verb::Config => "Show or edit the config file",
         Verb::Doctor => "Probe an engine and report its capabilities",
