@@ -15,8 +15,6 @@ categories = ["command-line-interface"]
 publish = false
 
 [dependencies]
-# pulldown-cmark: MIT. The CommonMark parser behind the transcript's markdown-lite renderer (our own renderer, no HTML).
-pulldown-cmark = { version = "0.13", default-features = false }
 # serde: MIT OR Apache-2.0. `Msg` and `UiEvent` are the replay log's records, one JSON object per line.
 serde = { version = "1", default-features = false, features = ["derive", "std"] }
 # serde_json: MIT OR Apache-2.0. Reads and writes that log.

@@ -1,20 +1,23 @@
 //! Markdown renderer: paragraphs, headings, syntax-highlighted fenced code blocks, hairline tables, lists (nested,
 //! ordered or not, with task markers), block quotes, rules, inline emphasis, strong, strike, code, and OSC 8 links.
-//! The parser is `pulldown-cmark`; the layout is ours so every row is final the moment it is built.
+//! Both the compact CommonMark+GFM parser (`parser.rs`) and the layout are ours so every row is final the moment it is
+//! built.
 //!
 //! Each [`Row`] also says where its source text ends, what a continuation of its block would be indented with, and
 //! (inside a fenced code block) the language and highlighter state after that line, so a streaming message can commit
 //! rows incrementally and carry on with byte-identical output (`stream.rs`).
 
+mod parser;
+
 use std::sync::Arc;
 
+use self::parser::{Alignment, CodeBlockKind, Event, HeadingLevel, Tag, TagEnd};
 use crate::esc::safe_href;
 use crate::highlight::{HlState, Lang, highlight_line};
 use crate::layout::CODE_HEADER_MIN_ROWS;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, Span};
 use crate::width::{clean, clean_cow, display_width, prefix_within};
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// Resumes syntax highlighting inside a fenced code block whose opening rows were already committed while streaming.
@@ -218,11 +221,9 @@ pub(crate) fn render_with(
         inline_count: 0,
         leaf_count: 0,
     };
-    let options =
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
-    for (event, range) in Parser::new_ext(src, options).into_offset_iter() {
-        renderer.event(event, range.start, range.end);
-    }
+    parser::parse(src, &mut |event, start, end| {
+        renderer.event(event, start, end);
+    });
     renderer.rows
 }
 
@@ -316,27 +317,6 @@ impl Renderer {
                     self.close_inline();
                 }
             }
-            Event::Html(text)
-            | Event::InlineHtml(text)
-            | Event::InlineMath(text)
-            | Event::DisplayMath(text) => {
-                self.leaf_end = end;
-                if let Some(table) = &mut self.table {
-                    let style = self.styles.last().copied().unwrap_or(Style::DEFAULT);
-                    table.current_cell.push_text(&text, style);
-                } else {
-                    self.words(&text, self.style(), start, end, false);
-                }
-            }
-            Event::FootnoteReference(label) => {
-                let text = format!("[^{label}]");
-                let dim = self.palette.style(Role::Dim);
-                if let Some(table) = &mut self.table {
-                    table.current_cell.push_text(&text, dim);
-                } else {
-                    self.words(&text, dim, start, end, false);
-                }
-            }
             Event::SoftBreak => {
                 if let Some(table) = &mut self.table {
                     table.current_cell.push_text(" ", Style::DEFAULT);
@@ -374,10 +354,6 @@ impl Renderer {
         }
     }
 
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "pulldown-cmark's Tag grows with its option set; markdown-lite enables two options and lets every other tag's text flow through unstyled"
-    )]
     fn start(&mut self, tag: Tag<'_>) {
         let palette = self.palette;
         match tag {
@@ -385,7 +361,7 @@ impl Renderer {
                 kind: TextKind::Paragraph,
                 atoms: Vec::new(),
             }),
-            Tag::Heading { level, .. } => {
+            Tag::Heading(level) => {
                 self.begin_leaf(ActiveLeaf::Text {
                     kind: TextKind::Heading,
                     atoms: Vec::new(),
@@ -401,7 +377,7 @@ impl Renderer {
             }
             Tag::CodeBlock(kind) => {
                 let info = match kind {
-                    CodeBlockKind::Fenced(info) => info.to_string(),
+                    CodeBlockKind::Fenced(info) => info.to_owned(),
                     CodeBlockKind::Indented => String::new(),
                 };
                 self.begin_leaf(ActiveLeaf::Code {
@@ -436,7 +412,7 @@ impl Renderer {
                     table.current_cell = Line::new();
                 }
             }
-            Tag::BlockQuote(_) => {
+            Tag::BlockQuote => {
                 let gutter = Line::styled("▎ ", palette.style(Role::Dim));
                 self.containers.push(Container {
                     first: gutter.clone(),
@@ -480,36 +456,31 @@ impl Renderer {
                 self.open_inline();
                 self.push_style(Style::dim);
             }
-            Tag::Link { dest_url, .. } => {
+            Tag::Link { dest_url } => {
                 self.open_inline();
-                let url = dest_url.to_string();
+                let url = dest_url;
                 let href = safe_href(&url).then(|| Arc::from(url.as_str()));
                 self.link = Some(ActiveLink { url, href });
                 let link = palette.style(Role::Link);
                 self.push_style(|_| link);
             }
-            Tag::Image { .. } => {
+            Tag::Image => {
                 self.open_inline();
                 self.words("[image: ", palette.style(Role::Dim), 0, 0, false);
                 self.push_style(|_| palette.style(Role::Dim));
             }
-            _ => {}
         }
     }
 
-    #[expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "pulldown-cmark's TagEnd grows with its option set; the tags markdown-lite does not enable never open a container here"
-    )]
     fn end(&mut self, tag: TagEnd, end: usize) {
         match tag {
-            TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock => self.flush_leaf(end),
-            TagEnd::BlockQuote(_) => {
+            TagEnd::Paragraph | TagEnd::Heading | TagEnd::CodeBlock => self.flush_leaf(end),
+            TagEnd::BlockQuote => {
                 self.containers.pop();
                 self.quote_depth = self.quote_depth.saturating_sub(1);
                 self.styles.pop();
             }
-            TagEnd::List(_) => {
+            TagEnd::List => {
                 self.lists.pop();
             }
             TagEnd::Item => {
@@ -567,9 +538,8 @@ impl Renderer {
                 self.words("]", self.palette.style(Role::Dim), end, end, false);
                 self.close_inline();
             }
-            _ => {}
         }
-        if matches!(tag, TagEnd::Heading(_)) {
+        if matches!(tag, TagEnd::Heading) {
             self.styles.pop();
         }
     }
