@@ -132,7 +132,7 @@ found two problems, both fixed, and lists what it did not test
 | the system text, notes and memory | [`docs/model-context.md`](docs/model-context.md) |
 | what is kept on disk | [`docs/sessions.md`](docs/sessions.md), [`SECURITY.md`](SECURITY.md) |
 | how it is designed, and the code rules | [`docs/design.md`](docs/design.md), [`docs/rust-quality.md`](docs/rust-quality.md), [`AGENTS.md`](AGENTS.md) |
-| size and the comparison tables | [`docs/size.md`](docs/size.md), [`docs/compared.md`](docs/compared.md) |
+| size, optimization patterns and comparisons | [`docs/size.md`](docs/size.md), [`docs/optimization.md`](docs/optimization.md), [`docs/compared.md`](docs/compared.md) |
 | installing, releasing, what changed | [`docs/install.md`](docs/install.md), [`docs/releasing.md`](docs/releasing.md), [`CHANGELOG.md`](CHANGELOG.md) |
 | what comes next | [`docs/roadmap.md`](docs/roadmap.md), [`docs/ideas.md`](docs/ideas.md) |
 

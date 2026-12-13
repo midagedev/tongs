@@ -1,0 +1,261 @@
+# Optimization and performance guide
+
+How `tongs` stays small (< 10 MB on every release target, R43), fast on interactive and tool paths, and bounded in memory
+over long sessions. This guide records the patterns, traps, and measurement gates established during the `0.1.2`
+diet-and-performance pass (when the `x86_64` Linux release binary dropped from **10,129,248 B** to **6,868,304 B**,
+−32.2 %, while every `ab.py` and `tree_overhead` benchmark got faster `[m: ws x86_64 Linux, 2026-12-13]`).
+
+Read this before adding a dependency, a new `spawn_blocking` site, a sort call, a hot-path parser, or fields to a
+per-turn struct.
+
+---
+
+## 1. Non-negotiable rules before optimizing
+
+Every size, speed, or memory change obeys `AGENTS.md` and `docs/rust-quality.md`:
+
+- **E2E contracts first.** Before refactoring a hot path or replacing a crate, make sure behaviour is pinned by
+  release-binary tests (`crates/tongs-cli/tests/diet_contracts.rs`), recorded wire goldens (`tests/golden/`), and unit
+  tests for edge cases. Never change what a request sends on the wire without a named wire break (R22, R36).
+- **One axis per commit (R37, R38).** Keep mechanical refactors, profile tweaks, algorithmic changes, and behaviour
+  fixes in separate commits so any size or latency movement is attributable to a single change.
+- **Explicit state machines only (R40).** Never trade away type safety for micro-optimizations. When niche-packing a
+  struct for size (for example, `Tree::Slot`), keep fields private behind invariant-enforcing constructors and
+  exhaustive enum views so impossible states stay unrepresentable.
+- **Zero `unsafe` (R1) and zero panics outside tests (R2).** Every optimization stays in safe Rust with checked
+  arithmetic (`checked_add`, `saturating_sub`, `try_from`) and named error variants.
+- **Measure everything.** Never assume an optimization helped; verify with a ruler (`tools/bench/ab.py` compares the
+  candidate against a baseline AND the baseline against a copy of itself). Record measured numbers only.
+
+---
+
+## 2. Release profile and compiler settings (`Cargo.toml`)
+
+The `[profile.release]` configuration in `Cargo.toml` is a measured balance between `.text` size and hot-loop speed:
+
+- **Global defaults:** `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`,
+  `overflow-checks = true`.
+- **Hot byte/JSON crates at `opt-level = 3`:** `memchr` and `serde_json` stay at `3` because SIMD byte scanning and
+  JSON tokenization dominate `grep`, `edit`, and journal replay.
+- **Cold binary crate at `opt-level = "z"`:** `tongs-cli` (argument parsing, help text, config, doctor formatting, chat
+  orchestration) is built at `"z"`.
+  - **Cargo quirk:** any `[profile.release.package.tongs-cli]` override drops the root profile's `strip` setting,
+    leaving symbols in the final binary (+2 MB). Always keep `strip = "symbols"` inside the `tongs-cli` override block.
+
+### Proven profile traps (do not repeat)
+
+- **Do NOT set `opt-level = "z"` on `tongs-tui`.** Measured with `cargo run --release -p tongs-tui --example demo -- --frame-time`
+  (100k tokens): `"z"` regressed frame rendering **3.1×** (view p50 `12 µs -> 37 µs`, frame `17 µs -> 47 µs`) for only
+  53 KB saved `[m: ws x86_64 Linux, 2026-12-13]`. Keep `tongs-tui` inheriting `"s"` (which renders at `12 µs` / `17 µs`,
+  within 1–2 µs of `opt-level = 3`).
+- **Do NOT set `opt-level = "z"` globally or on `tongs-core`.** Measured on `ws`: global `"z"` saved only 195 KB over
+  the tuned `"s"` profile while regressing `open_session` +69 %, `view_session` +76 %, `Session::prices` +61 %, and
+  `grep` +6.8 %.
+
+### `panic = "abort"` cleanup discipline
+
+Switching `[profile.release]` from `panic = "unwind"` to `panic = "abort"` saves roughly **1.0 MB** of `.eh_frame` /
+LSDA unwind tables (`docs/size.md`), while `[profile.test]` remains unwinding so tests still catch panics cleanly.
+
+Because `Drop` guards do **not** run on panic in a release binary under `panic = "abort"`:
+
+- Any external resource that must be restored on crash (terminal raw mode / alternate screen / title stack, child MCP
+  process groups) **must** register cleanup with the process panic hook (`crates/tongs-cli/src/chat/term/hold.rs`,
+  `crates/tongs-core/src/mcp/`).
+- **Never store strong `Arc` handles in a global/panic-hook registry.** In `tongs-core/src/mcp`, `GroupHandle` stores a
+  `Weak<Shared>` (`GroupKill(Weak<Shared>)`) so a registered cleanup handle never retains a closed `Connection` or its
+  background tasks.
+
+---
+
+## 3. De-monomorphization (preventing LLVM code bloat)
+
+In Rust binaries with `lto = "fat"`, generic helpers instantiated at dozens of call sites often cost more `.text` than
+entire crates (`docs/size.md` measured 2,156 `drop_in_place`, 668 async closures, 46 tokio poll harnesses, and 179 sort
+instances).
+
+### 3.1 Type-erase `spawn_blocking`
+
+Do **not** scatter direct `tokio::task::spawn_blocking(move || ...)` calls across distinct closure types. Each closure
+type instantiates a separate tokio `BlockingTask` harness, poll table, and drop glue.
+
+Instead, route blocking work through a single `#[inline(never)]` erased wrapper taking
+`Box<dyn FnOnce() + Send + 'static>` and returning the result via `tokio::sync::oneshot::channel`:
+
+- `DirStore::blocking` -> `spawn_on_runtime` (`crates/tongs-core/src/store/dir.rs`)
+- Tool workers -> `spawn_blocking_erased` (`crates/tongs-core/src/tools/support.rs`)
+- Chat runtime -> `run_blocking` -> `spawn_erased_blocking` (`crates/tongs-cli/src/chat/runtime.rs`)
+
+> **Critical concurrency trap with `oneshot` + mutex guards:**
+> When a type-erased `spawn_blocking` closure captures a lock guard (such as `DirStore`'s per-session `OwnedMutexGuard`),
+> **always `drop(held)` BEFORE calling `tx.send(result)`**. With `JoinHandle::await`, Tokio drops closure captures
+> before waking the caller; with `oneshot`, `tx.send(result)` wakes the caller immediately while the blocking thread is
+> still tearing down its frame. If the guard is dropped after `tx.send`, the next operation on the same session can
+> race and observe the gate still locked.
+
+### 3.2 Type-erase cold `tokio::spawn` tasks
+
+For cold background tasks (MCP servers, chat runtime loops), spawn a boxed future
+(`Pin<Box<dyn Future<Output = ()> + Send + 'static>>`) through one `#[inline(never)]` helper rather than monomorphizing
+`tokio::spawn` per async state machine.
+
+### 3.3 Use `crate::sort::*` instead of `slice::sort*` in production code
+
+Calling `slice::sort`, `slice::sort_unstable`, or `slice::sort_by` across dozens of element/key types instantiates
+`core`'s multi-kilobyte `driftsort` separately for each one.
+
+In `tongs-core` (`crates/tongs-core/src/sort.rs`) and `tongs-tui` (`crates/tongs-tui/src/sort.rs`), use:
+
+- `crate::sort::by(&mut slice, cmp)`
+- `crate::sort::by_key(&mut slice, key)`
+- `crate::sort::ord(&mut slice)`
+
+It is a compact, zero-allocation, checked-arithmetic heapsort (`O(N log N)`) that avoids `driftsort` bloat. Add an
+`if !slice.is_sorted()` fast path first when inputs are usually already ordered (for example, `DirStore::read_ranges`).
+
+---
+
+## 4. Dependency discipline and PIE relocation cost
+
+Before adding or keeping a crate, check three hidden costs:
+
+1. **Static pointer tables in PIE binaries:** Every pointer inside `.rodata` or `.data.rel.ro` adds a **24-byte**
+   entry to `.rela.dyn`. On `0.1.0`, just two third-party tables (`pulldown-cmark`'s HTML entity table and
+   `regex-syntax`'s Unicode name tables) added over 200 KB of relocations alone (`docs/size.md`).
+2. **Duplicate transitives (`cargo tree -d`):** Overlapping crates (such as `ignore` + `globset` pulling a second
+   regex/glob layer on top of `regex`) duplicate matching engines and feature flags.
+3. **Licence & supply-chain rules (R35):** Every dependency must pass `cargo deny check` and have an updated
+   `THIRD-PARTY-LICENSES` (`tools/third-party-licenses.sh --check`).
+
+When `tongs` only needs a focused subset of a heavy crate, prefer a clean, zero-`unsafe`, well-tested internal module:
+
+- **Markdown (`crates/tongs-tui/src/markdown/parser.rs`):** Replaced `pulldown-cmark` with a compact internal
+  CommonMark + GFM table parser with explicit state (`in_code: Option<usize>`, R40).
+- **Glob & `.gitignore` (`crates/tongs-core/src/tools/glob.rs`):** Replaced `ignore` + `globset` with a compact glob
+  and `.gitignore` matcher over `beneath::Dir` directory walks.
+- **TLS (`rustls + ring`):** Kept intentionally embedded so release binaries stay portable across Linux distributions
+  without OpenSSL SONAME breakage.
+
+---
+
+## 5. Hot-path CPU and I/O patterns
+
+### 5.1 Filesystem walking and `grep`
+
+- **Open files from the parent `beneath::Dir` descriptor.** Never re-walk from the workspace root per file; it avoids
+  redundant `openat` path-component lookups *and* satisfies the TOCTOU security rule (design §7.4).
+- **Prefilter before line-by-line regex scanning (`crates/tongs-core/src/tools/files/grep.rs`).** Extract literal
+  substrings or run a whole-text `memchr` / regex prefilter to skip non-matching files quickly.
+  - **Edge case:** Keep patterns containing `$` on the line-by-line path (`LineOnly`) and do not enable `.crlf(true)` on
+    whole-text prefilters unless line semantics match identically.
+- **Batch worker items.** Hand batches of paths to worker threads rather than sending one file at a time across a
+  channel. Combined, these cut `grep` wall time **2.17×** (`0.461×` wall, `0.630×` CPU vs `0.1.1` `[m: ab.py, ws]`).
+
+### 5.2 File `read`, `edit`, and `diff`
+
+- Avoid cloning whole file buffers or splitting an 8 MiB file into `Vec<String>` when `&str` slices and `memchr` line
+  indices suffice.
+- Search for literal `old_string` needles with `memchr::memmem` before scanning line boundaries (`edit8` CPU improved
+  **2.69×**, `0.372×` CPU vs `0.1.1` `[m: ab.py, ws]`).
+
+### 5.3 Algorithmic complexity in session tree and pricing
+
+- **Eliminate `O(N²)` ancestor walks.** `Session::prices` previously walked back to the root for every node; caching
+  the held-chain prefix via `HeldIndex` / `Last::chain` (`crates/tongs-core/src/run/price.rs`) made pricing `O(N)` and
+  cut `Session::prices` on a 500-entry tree from **67.53 ms to 12.81 ms** (**5.27× faster** `[m: tree_overhead, ws]`).
+- Prefer binary search over linear scans when slot indices are monotonic (`materialize_window_with`), and short-circuit
+  sorted inputs (`is_sorted()`).
+
+### 5.4 Journal replay and disk range reads
+
+- **Borrow JSON keys on replay (`crates/tongs-core/src/entry/line.rs`).** Deserialize keys as borrowed `&str` /
+  `Cow<'a, str>` rather than allocating a `String` per field.
+- **Reuse a single pre-sized `FieldBuf`** across lines during journal replay and reload verification instead of
+  allocating fresh buffers for every line.
+- **Skip unused hashes on read-only paths.** `Journal::view` and `Journal::peek` replay with `ReplayBacking::Unbacked`,
+  skipping per-entry SHA-256 verification that is only needed for backed shedding/reloading (`view_session` dropped
+  from `21.85 ms` to `18.49 ms`, −15.4 % `[m: tree_overhead, ws]`).
+- **Coalesce nearby byte-range reads (`DirStore::read_ranges`).** Sort ranges only if `!is_sorted()`, merge ranges
+  separated by at most `READ_RANGES_COALESCE_GAP` (4 KiB, one OS page) into a single `seek` + `read_exact`, and move
+  the read buffer without copying when a span contains a single range.
+
+---
+
+## 6. Memory footprint and struct packing
+
+Long agent sessions must stay bounded in RAM regardless of turn count.
+
+### 6.1 Entry shedding and on-demand reload
+
+`Tree` keeps full `Entry` bodies in memory only for the active window and reloads cold entries on demand by byte range
+from `DirStore::read_ranges` (`crates/tongs-core/src/tree.rs`, `journal.rs`).
+
+- **Preserve every queryable fact on shed slots.** When a new entry kind or policy event must survive shedding (like
+  `PolicyEvent::Always` and `PolicyEvent::GrantDir` for Agent Skills), record a flag on `Slot` so the query path knows
+  which shed slots to reload without scanning the whole journal.
+- **No `O(N)` scratch allocations inside shedding loops.** Avoid `vec![false; self.slots.len()]` per shed pass; check
+  membership against the small active set directly.
+
+### 6.2 Hot struct packing (`Tree::Slot` = 80 bytes)
+
+`Tree::Slot` is allocated once per journal entry and pinned to **80 bytes** (down from 104 B, zero padding) by tests in
+`crates/tongs-core/src/tree.rs`:
+
+- **Niche packing:** Store `Option<Arc<Entry>>` alongside `Option<EntryLocation>` inside a private `Body` struct
+  (40 B instead of a 48 B enum) while enforcing the invariant ("at least one of entry or location is `Some`") through
+  constructors and accessors (R40).
+- **Bitflags and right-sized integers:** Pack boolean/tally metadata into `Slot::flags: u8`, bound pending counts to
+  `waiting: u16`, and map `EntryId -> u32` instead of `usize` in `Tree::index`.
+- **Out-of-line sparse side tables:** Rare fields (such as compaction tails, present on < 1 % of entries) live in
+  `Tree::compaction_tails: Vec<(u32, u32)>` rather than bloating every `Slot`.
+
+Measured on `memory_bound` (`crates/tongs-core/tests/memory_bound.rs`): a 2,000-turn session uses **1.21 MiB** of
+accounted heap (**0.62 KiB/turn**), and a live multi-turn session against `bloomery-serve` peaks at **7.5 MB RSS**
+`[m: ws x86_64 Linux, 2026-12-13]`.
+
+---
+
+## 7. Quick-reference checklist for future changes
+
+| When you are about to… | Do this instead | Why |
+|---|---|---|
+| Call `tokio::task::spawn_blocking` | Use `DirStore::blocking`, `tools::support::blocking`, or `chat::runtime::run_blocking` | Avoids monomorphizing a new tokio task harness per closure; drops guards before `tx.send` |
+| Call `slice::sort*` in `tongs-core` or `tongs-tui` | Call `crate::sort::{by, by_key, ord}` (after `!is_sorted()` if mostly sorted) | Avoids instantiating `driftsort` per type |
+| Add a new `Option<T>` or `bool` to `Tree::Slot` | Pack into `Slot::flags` or a sparse side `Vec<(u32, T)>` | Keeps `Tree::slot_size() <= 80 B` and per-turn heap bounded |
+| Add a new `PolicyEvent` or side entry | Check whether shed slots need a flag in `Tree::Slot` to reload it | Prevents silent data loss after entry shedding |
+| Add a new crate dependency | Audit size (`cargo bloat`), PIE relocations, `cargo tree -d`, `cargo deny`, and consider a small internal module | Keeps release binaries well under 10,000,000 B (R43) |
+| Hold a cleanup handle in a panic hook | Store `Weak<T>` (never strong `Arc<T>`) | Prevents retaining closed connections/tasks under `panic = "abort"` |
+| Tune `[profile.release]` | Leave `tongs-tui` and `tongs-core` at `"s"`, keep `strip = "symbols"` inside binary overrides | `"z"` on `tongs-tui` slows frames 3×; missing `strip` adds ~2 MB |
+| Touch `grep`, `edit`, `journal`, or `tree` | Re-run `ab.py`, `tree_overhead`, `memory_bound`, `diet_contracts`, and `check-size.sh` | Catches regressions before merge |
+
+---
+
+## 8. How to measure
+
+Run release measurements on a quiet Linux host (the same release profile `tools/release/package.sh` builds):
+
+```sh
+# 1. Release binary size gate (must be < 10,000,000 bytes, R43)
+cargo build --release --locked -p tongs-cli
+tools/check-size.sh target/release/tongs
+
+# 2. Release-binary E2E & diet contract suite
+TONGS_BIN=target/release/tongs cargo test -p tongs-cli --test diet_contracts --test prefix --test doctor
+
+# 3. End-to-end A/B timing with ruler (version, help, grep, read8, edit8, https)
+python3 tools/bench/ab.py /path/to/baseline/tongs target/release/tongs
+
+# 4. Core session-tree and pricing budgets (open, view, switch, Session::prices)
+cargo test --release -p tongs-core --test tree_overhead -- --ignored --nocapture
+
+# 5. Bounded session memory gate (2,000-turn heap & Slot size)
+cargo test --release -p tongs-core --test memory_bound -- --nocapture
+
+# 6. TUI frame-time budget (100k tokens: view / frame / reduce p50)
+cargo run --release -p tongs-tui --example demo -- --frame-time
+
+# 7. Binary composition inspection when size jumps unexpectedly
+size -A target/release/tongs
+cargo bloat --release -p tongs-cli --crates -n 25
+cargo tree -d
+```

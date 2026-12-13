@@ -4,7 +4,7 @@ An agent harness in Rust: a library a desktop app links (`tongs-core`), the term
 command (`tongs-cli`) over both. It works with any OpenAI-compatible chat endpoint. This file is the working contract
 for everyone who changes the code, people and their agents alike. What the program does is in `README.md`, which maps the
 files of `docs/`; the design is `docs/design.md` (part of it is not built: `docs/features.md` says which); the code-shape
-rules are `docs/rust-quality.md` (R1–R43).
+rules are `docs/rust-quality.md` (R1–R43); the size, speed and memory patterns are `docs/optimization.md`.
 
 ## Never
 
@@ -98,6 +98,12 @@ workspace's tests in a disposable guest.
   enums. An adapter holds only what its server's protocol forces.
 - **Async is tokio.** A trait a host holds as `dyn` returns `BoxFuture`. Cancellation is by token; every public async
   function has a `# Cancel safety` doc section for the token and for a drop, each tested (R17, design §6.2).
+- **Size, speed and memory discipline** (`docs/optimization.md`). Route blocking pool work through the existing
+  type-erased helpers (`DirStore::blocking`, `tools::support::blocking`, `chat::runtime::run_blocking`) and always drop
+  any captured lock guard before waking a `oneshot` sender. Use `crate::sort::{by, by_key, ord}` instead of
+  `slice::sort*` in `tongs-core` and `tongs-tui`. Keep `Tree::Slot` packed (`<= 80 B`), flag any new policy/side event
+  that must survive entry shedding, hold only `Weak` handles in `panic = "abort"` cleanup hooks, and keep `tongs-tui`
+  and `tongs-core` at `opt-level = "s"` (never `"z"`).
 - **Comments say what is true now.** A constant chosen from a measurement carries `// PIN(YYYY-MM-DD):` and its source
   (R21). No `TODO` without a tracker item.
 - **English** in code, docs and commit messages. A change made with AI help says so in its description.

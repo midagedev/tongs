@@ -1,6 +1,7 @@
 # The size of the binary
 
-What the release binary is made of, what each way of making it smaller would cost, and what was decided.
+What the release binary is made of, what each way of making it smaller would cost, and what was decided. For the
+enduring size, speed, and memory patterns to follow on future changes, see [`docs/optimization.md`](optimization.md).
 
 **The size of the released 0.1.0 is in the next section: the `tongs` file is 7.7 to 9.7 MB by target (7,722,704 bytes
 on aarch64 macOS, signed), read from the published archives of tag `v0.1.0`, commit `2c0b78b`.** The section after it
