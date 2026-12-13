@@ -519,3 +519,192 @@ fn chat_pty_normalizes_nfd_hangul_and_renders_markdown_constructs() -> Res<()> {
     );
     Ok(())
 }
+
+/// Waits up to 3 seconds for the Unix process `pid` to disappear (`kill(pid, 0)` returns `ESRCH`),
+/// yielding to the tokio runtime between polls so its orphan reaper collects killed children.
+async fn wait_pid_gone(pid: u32) -> bool {
+    let Some(raw) = i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return true;
+    };
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if rustix::process::test_kill_process(raw).is_err() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// Reads a single decimal PID from `path`, polling up to 3 seconds for the child process to write it.
+async fn wait_pid_file(path: &Path) -> Res<u32> {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Ok(text) = tokio::fs::read_to_string(path).await
+            && let Ok(pid) = text.trim().parse::<u32>()
+        {
+            return Ok(pid);
+        }
+        if Instant::now() >= deadline {
+            return Err(format!("timed out waiting for pid file {}", path.display()).into());
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[test]
+fn release_profile_keeps_panic_unwind_and_release_binary_carries_unwind_tables() -> Res<()> {
+    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root_toml = fs::read_to_string(manifest_dir.join("../../Cargo.toml"))?;
+    let release_section = root_toml
+        .split("[profile.release]")
+        .nth(1)
+        .and_then(|rest| rest.split("\n[").next())
+        .ok_or("Cargo.toml missing [profile.release] section")?;
+    assert!(
+        release_section
+            .lines()
+            .any(|line| line.trim() == r#"panic = "unwind""#),
+        "[profile.release] must keep panic = \"unwind\" so Drop guards clean up child groups and temp folders:\n{release_section}"
+    );
+
+    let bin = binary();
+    let bytes = fs::read(&bin)?;
+    // Check the LSDA landing-pad section (`.gcc_except_table` / `__gcc_except_tab`), which is only emitted when
+    // unwinding is enabled; `.eh_frame` / `__unwind_info` are also present under `panic = "abort"`.
+    #[cfg(target_os = "linux")]
+    let marker: &[u8] = b".gcc_except_table";
+    #[cfg(target_os = "macos")]
+    let marker: &[u8] = b"__gcc_except_tab";
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    let marker: &[u8] = b"";
+    if !marker.is_empty() {
+        assert!(
+            bytes.windows(marker.len()).any(|window| window == marker),
+            "binary {} lacks LSDA unwind section ({:?}); panic = \"abort\" would skip Drop cleanup",
+            bin.display(),
+            std::str::from_utf8(marker)
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn panic_unwind_kills_shell_and_mcp_child_groups_and_removes_temp_folder() -> Res<()> {
+    use tongs_core::engine::CancellationToken;
+    use tongs_core::mcp::{self, ServerName, ServerSpec};
+    use tongs_core::tools::{
+        Confine, ExecEnv, ExecRequest, Executor as _, LocalExecutor, Millis, ShellEnv,
+    };
+    use tongs_core::workfolder::WorkFolder;
+
+    struct TempGuard(std::path::PathBuf);
+    impl Drop for TempGuard {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).ok();
+        }
+    }
+
+    let tmp = Tmp::new()?;
+    let work_dir = tmp.path().join("work");
+    let scratch_dir = tmp.path().join("tongs-sandbox-unwind-test");
+    fs::create_dir_all(&work_dir)?;
+    fs::create_dir_all(&scratch_dir)?;
+
+    let shell_pid_file = tmp.path().join("shell.pid");
+    let shell_child_file = tmp.path().join("shell.child");
+    let mcp_log = tmp.path().join("fake.log");
+    let mcp_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/mcp/fake-server.sh");
+
+    let work_dir_t = work_dir;
+    let scratch_t = scratch_dir.clone();
+    let shell_pid_t = shell_pid_file.clone();
+    let shell_child_t = shell_child_file.clone();
+    let mcp_log_t = mcp_log.clone();
+
+    let join = tokio::spawn(async move {
+        let _temp_guard = TempGuard(scratch_t);
+        let work = WorkFolder::new([work_dir_t.clone()]).expect("work folder");
+        let cwd = work.resolve(".").expect("resolve root");
+        let shell_env = ShellEnv::new([("PATH".to_owned(), "/usr/bin:/bin".to_owned())]);
+
+        let cmd = format!(
+            "printf '%s\\n' $$ > '{}'; /bin/sleep 60 & printf '%s\\n' $! > '{}'; wait",
+            shell_pid_t.display(),
+            shell_child_t.display()
+        );
+        let req = ExecRequest {
+            argv: vec!["/bin/sh".to_owned(), "-c".to_owned(), cmd],
+            cwd,
+            env: ExecEnv::Only(shell_env.clone()),
+            confine: Confine::Unconfined,
+        };
+        let _shell_running = LocalExecutor::new(Millis::new(200))
+            .spawn(&req)
+            .await
+            .expect("start shell child");
+
+        let spec = ServerSpec::new(ServerName::new("fake").expect("server name"), "/bin/sh")
+            .with_args([
+                mcp_script.display().to_string(),
+                mcp_log_t.display().to_string(),
+            ])
+            .with_env([("FAKE_START".to_owned(), "grandchild".to_owned())].into())
+            .with_cwd(work_dir_t);
+        let _mcp_server = mcp::connect(&spec, &shell_env, &CancellationToken::new())
+            .await
+            .expect("connect fake mcp server");
+
+        // Confirm all four child processes are up before triggering the panic.
+        let _shell_pid = wait_pid_file(&shell_pid_t).await.expect("shell pid");
+        let _shell_child = wait_pid_file(&shell_child_t).await.expect("shell child");
+        let _mcp_pid = wait_pid_file(&mcp_log_t.with_extension("log.pid"))
+            .await
+            .expect("mcp pid");
+        let _mcp_child_pid = wait_pid_file(&mcp_log_t.with_extension("log.child"))
+            .await
+            .expect("mcp child");
+
+        panic!("intentional panic to verify unwind cleanup");
+    })
+    .await;
+
+    let err = join.expect_err("spawned task must panic and unwind cleanly");
+    assert!(
+        err.is_panic(),
+        "task panic must surface as JoinError::is_panic() under panic = \"unwind\""
+    );
+
+    let shell_pid = wait_pid_file(&shell_pid_file).await?;
+    let shell_child_pid = wait_pid_file(&shell_child_file).await?;
+    let mcp_pid = wait_pid_file(&mcp_log.with_extension("log.pid")).await?;
+    let mcp_child_pid = wait_pid_file(&mcp_log.with_extension("log.child")).await?;
+
+    assert!(
+        wait_pid_gone(shell_pid).await,
+        "shell child process {shell_pid} must be killed when its guard drops on panic unwind"
+    );
+    assert!(
+        wait_pid_gone(shell_child_pid).await,
+        "shell grandchild process {shell_child_pid} must be killed with its group on panic unwind"
+    );
+    assert!(
+        wait_pid_gone(mcp_pid).await,
+        "MCP server process {mcp_pid} must be killed when its handle drops on panic unwind"
+    );
+    assert!(
+        wait_pid_gone(mcp_child_pid).await,
+        "MCP grandchild process {mcp_child_pid} must be killed with its group on panic unwind"
+    );
+    assert!(
+        !scratch_dir.exists(),
+        "temp folder {} must be removed on panic unwind",
+        scratch_dir.display()
+    );
+    Ok(())
+}

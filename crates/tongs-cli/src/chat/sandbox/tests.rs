@@ -114,6 +114,41 @@ fn a_machine_that_enforces_gets_a_private_temp_folder_that_goes_with_the_chat() 
 }
 
 #[test]
+fn a_panic_unwinds_and_removes_the_sandbox_temp_folder() {
+    let base = TempDir::new("sandbox_temp_panic");
+    let base_path = base.path().to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = std::thread::spawn(move || {
+        let env = tmpdir(&base_path);
+        let held = Held::with(SandboxChoice::Default, &works(), &env, &[]).expect("made");
+        let SandboxState::Enforced {
+            temp: Some(temp), ..
+        } = held.state()
+        else {
+            panic!(
+                "expected enforced sandbox with temp folder: {:?}",
+                held.state()
+            );
+        };
+        assert!(temp.is_dir(), "temp folder exists before panic");
+        tx.send(temp).expect("send temp path");
+        panic!("intentional panic to verify TempFolder drop on unwind");
+    });
+    assert!(handle.join().is_err(), "thread must panic and unwind");
+    let temp = rx.recv().expect("received temp path before panic");
+    assert!(
+        !temp.exists(),
+        "TempFolder::drop must remove {} when a thread panics",
+        temp.display()
+    );
+    assert_eq!(
+        entries(base.path()),
+        0,
+        "base temp directory must be empty after TempFolder drops on panic unwind"
+    );
+}
+
+#[test]
 fn a_machine_that_cannot_enforce_and_nothing_asked_says_so_on_the_start_line_and_makes_no_folder() {
     let base = TempDir::new("sandbox_default_cannot");
     let env = tmpdir(base.path());

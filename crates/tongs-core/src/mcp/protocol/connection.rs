@@ -15,7 +15,7 @@ mod pipes;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use serde_json::value::RawValue;
@@ -339,11 +339,6 @@ impl Connection {
         }
     }
 
-    /// Returns a weak process-group killer that does not keep `Connection` or its background tasks alive.
-    pub(super) fn group_kill(&self) -> GroupKill {
-        GroupKill(Arc::downgrade(&self.shared))
-    }
-
     /// The server's name.
     pub(super) fn server(&self) -> &ServerName {
         &self.shared.server
@@ -499,19 +494,6 @@ impl Connection {
             return;
         }
         self.shared.kill();
-    }
-}
-
-/// A weak handle to one connection's process group, for panic-hook cleanup without extending [`Connection`]'s lifetime.
-#[derive(Clone)]
-pub(in crate::mcp) struct GroupKill(Weak<Shared>);
-
-impl GroupKill {
-    /// Sends `SIGKILL` to the server's process group if the connection is still alive.
-    pub(in crate::mcp) fn kill(&self) {
-        if let Some(shared) = self.0.upgrade() {
-            shared.kill();
-        }
     }
 }
 

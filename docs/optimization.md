@@ -33,7 +33,7 @@ Every size, speed, or memory change obeys `AGENTS.md` and `docs/rust-quality.md`
 
 The `[profile.release]` configuration in `Cargo.toml` is a measured balance between `.text` size and hot-loop speed:
 
-- **Global defaults:** `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "abort"`,
+- **Global defaults:** `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "unwind"`,
   `overflow-checks = true`.
 - **Hot byte/JSON crates at `opt-level = 3`:** `memchr` and `serde_json` stay at `3` because SIMD byte scanning and
   JSON tokenization dominate `grep`, `edit`, and journal replay.
@@ -52,19 +52,18 @@ The `[profile.release]` configuration in `Cargo.toml` is a measured balance betw
   global `"z"` saved only 195 KB over the tuned `"s"` profile while regressing `open_session` +69 %, `view_session`
   +76 %, `Session::prices` +61 %, and `grep` +6.8 %.
 
-### `panic = "abort"` cleanup discipline
+### Why `[profile.release]` stays on `panic = "unwind"`
 
-Switching `[profile.release]` from `panic = "unwind"` to `panic = "abort"` saves roughly **1.0 MB** of `.eh_frame` /
-LSDA unwind tables (`docs/size.md`), while `[profile.test]` remains unwinding so tests still catch panics cleanly.
+Switching `[profile.release]` to `panic = "abort"` saves about 1.0 MB of `.eh_frame` / LSDA unwind tables
+`[m: docs/size.md]`, but it is **not taken** (`docs/size.md`, `docs/mcp.md`):
 
-Because `Drop` guards do **not** run on panic in a release binary under `panic = "abort"`:
-
-- Any external resource that must be restored on crash (terminal raw mode / alternate screen / title stack, child MCP
-  process groups) **must** register cleanup with the process panic hook (`crates/tongs-cli/src/chat/term/hold.rs`,
-  `crates/tongs-core/src/mcp/`).
-- **Never store strong `Arc` handles in a global/panic-hook registry.** In `tongs-core/src/mcp`, `GroupHandle` stores a
-  `Weak<Shared>` (`GroupKill(Weak<Shared>)`) so a registered cleanup handle never retains a closed `Connection` or its
-  background tasks.
+- Under `panic = "abort"`, `Drop` guards do not run on panic. That skips `killpg` cleanup on running `shell`
+  (`tools/shell/local.rs`) and `page` (`tools/page/wire.rs`) process groups, leaves sandbox temp folders
+  (`chat/sandbox.rs`) and editor lock/scratch files (`chat/editor.rs`) behind, turns `tokio::spawn` task panics from an
+  orderly `ChatError::Task` into `SIGABRT`, and risks deadlocking a panic hook if a panic occurs while a cleanup mutex
+  is held.
+- Keeping `panic = "unwind"` lets every RAII drop guard clean up child process groups and temp directories reliably,
+  while `chat::term::hold`'s panic hook restores the terminal before the unwind message prints.
 
 ---
 
@@ -224,7 +223,7 @@ accounted heap (**0.62 KiB/turn**), and a live multi-turn session against `bloom
 | Add a new `Option<T>` or `bool` to `Tree::Slot` | Pack into `Slot::flags` or a sparse side `Vec<(u32, T)>` | Keeps `Tree::slot_size() <= 80 B` and per-turn heap bounded |
 | Add a new `PolicyEvent` or side entry | Check whether shed slots need a flag in `Tree::Slot` to reload it | Prevents silent data loss after entry shedding |
 | Add a new crate dependency | Audit size (`cargo bloat`), PIE relocations, `cargo tree -d`, `cargo deny`, and consider a small internal module | Keeps release binaries well under 10,000,000 B (R43) |
-| Hold a cleanup handle in a panic hook | Store `Weak<T>` (never strong `Arc<T>`) | Prevents retaining closed connections/tasks under `panic = "abort"` |
+| Consider `panic = "abort"` in `[profile.release]` | Keep `panic = "unwind"` | Drop guards must end `shell`/`page`/MCP process groups, delete temp folders/locks, and keep `ChatError::Task` live |
 | Tune `[profile.release]` | Leave `tongs-tui` and `tongs-core` at `"s"`, keep `strip = "symbols"` inside binary overrides | `"z"` on `tongs-tui` slows frames 3× `[m: ws x86_64 Linux, 2026-12-13]`; missing `strip` adds ~2 MB `[m: docs/size.md]` |
 | Touch `grep`, `edit`, `journal`, or `tree` | Re-run `ab.py`, `tree_overhead`, `memory_bound`, `diet_contracts`, and `check-size.sh` | Catches regressions before merge |
 

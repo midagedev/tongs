@@ -2,15 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::panic::{self, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::mcp::{
-    self, GroupHandle, Lingering, McpError, McpServer, ServerName, ServerSpec, ServerState,
+    self, Lingering, McpError, McpServer, PREFIX, ServerName, ServerSpec, ServerState, is_mcp_tool,
 };
-use tongs_core::mcp::{PREFIX, is_mcp_tool};
 use tongs_core::tools::{Rules, Sense, ShellEnv, Subject, Tool};
 use tongs_tui::{McpCard, McpListing, McpState, SkippedTool};
 
@@ -138,38 +136,6 @@ impl Clash {
     }
 }
 
-/// The panic hook that was in place before [`Servers`] installed its process-group cleanup hook.
-type PanicHook = dyn Fn(&PanicHookInfo<'_>) + Sync + Send + 'static;
-
-/// Keeps a panic hook installed that kills every running MCP server's process group before aborting, and restores the
-/// previous hook when dropped outside a panic.
-struct PanicGuard(Arc<PanicHook>);
-
-impl PanicGuard {
-    fn install(handles: Vec<GroupHandle>) -> Self {
-        let previous: Arc<PanicHook> = Arc::from(panic::take_hook());
-        let guard = Self(Arc::clone(&previous));
-        panic::set_hook(Box::new(move |info| {
-            for handle in &handles {
-                handle.kill();
-            }
-            previous(info);
-        }));
-        guard
-    }
-}
-
-impl Drop for PanicGuard {
-    fn drop(&mut self) {
-        if std::thread::panicking() {
-            return;
-        }
-        drop(panic::take_hook());
-        let previous = Arc::clone(&self.0);
-        panic::set_hook(Box::new(move |info| previous(info)));
-    }
-}
-
 /// The servers of this process.
 pub(crate) struct Servers {
     mode: Mode,
@@ -182,8 +148,6 @@ pub(crate) struct Servers {
     tools: Vec<Offer>,
     /// The tools of running servers left out because their registered name was taken, in the order they were met.
     clashes: Vec<Clash>,
-    /// Panic-hook cleanup for running server process groups so `panic = "abort"` still ends MCP children.
-    panic_guard: Option<PanicGuard>,
 }
 
 impl fmt::Debug for Servers {
@@ -210,7 +174,6 @@ impl Servers {
             file: None,
             tools: Vec::new(),
             clashes: Vec::new(),
-            panic_guard: None,
         }
     }
 
@@ -290,12 +253,7 @@ impl Servers {
         let mut phase = Starting::Under;
         loop {
             match signals.or_exit(start.as_mut()).await {
-                Ok(servers) => {
-                    return servers.map(|mut ready| {
-                        ready.install_panic_cleanup();
-                        Started::Ready(ready)
-                    });
-                }
+                Ok(servers) => return servers.map(Started::Ready),
                 Err(exit) => match (phase, exit) {
                     (Starting::Under, Exit::Interrupted) => {
                         cancel.cancel();
@@ -343,24 +301,6 @@ impl Servers {
             file: None,
             tools,
             clashes,
-            panic_guard: None,
-        }
-    }
-
-    /// Installs a panic hook that kills every running server's process group before the process aborts.
-    fn install_panic_cleanup(&mut self) {
-        let Mode::Listed(entries) = &self.mode else {
-            return;
-        };
-        let handles: Vec<GroupHandle> = entries
-            .iter()
-            .filter_map(|entry| match &entry.outcome {
-                Outcome::Running(server) => Some(server.group_handle()),
-                Outcome::Failed(_) | Outcome::Cancelled => None,
-            })
-            .collect();
-        if !handles.is_empty() {
-            self.panic_guard = Some(PanicGuard::install(handles));
         }
     }
 

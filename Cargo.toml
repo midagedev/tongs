@@ -48,9 +48,9 @@ thiserror = { version = "2", default-features = false }
 # tokio: MIT. The async runtime and TCP listener (AGENTS.md: async is tokio).
 tokio = { version = "1", default-features = false }
 
-# What `release.yml` ships (`cargo build --release --locked`). `panic = "abort"` drops unwind tables (`.eh_frame` + LSDA)
-# and unwind landing pads; terminal restoration (`chat::term::hold`) and MCP server process-group termination
-# (`mcp::Servers` `PanicGuard`) both run inside the panic hook before abort, while `cargo test` keeps `panic = "unwind"`.
+# What `release.yml` ships (`cargo build --release --locked`). `panic` stays `unwind` on purpose: dropped guards end
+# running `shell`, `page` and MCP process groups, remove the sandbox temp folder and editor lock/scratch files, keep
+# `ChatError::Task` live for task panics, and give the terminal back when a thread panics (`docs/mcp.md`, `docs/size.md`).
 # `overflow-checks` keeps arithmetic that wraps a named panic instead of a wrong number (AGENTS.md: no silent failure).
 # PIN(2026-12-11): measured on a 20-core aarch64 Linux host against the default release profile, 30 rounds of
 # the budget tests with the builds interleaved: the binary is 7.2 MB, not 12.5 MB; `--version` starts in the same time
@@ -63,7 +63,7 @@ opt-level = "s"
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-panic = "abort"
+panic = "unwind"
 overflow-checks = true
 
 # Keep SIMD byte/substring scanning (`memchr`) and journal/wire JSON (`serde_json`) at full speed.

@@ -23,11 +23,10 @@ with unchanged KV-cache reuse.
 
 ### Binary size (−3.26 MB on x86_64 Linux)
 
-- Release profile: switched `[profile.release]` to `panic = "abort"` (with terminal restoration in `chat::term::hold`
-  and MCP server process-group `SIGKILL` cleanup via weak `GroupHandle` + LIFO `PanicGuard` inside the panic hook
-  before abort; tests keep `panic = "unwind"`), `opt-level = "s"` globally with `memchr` and `serde_json` pinned to
-  `opt-level = 3`, `tongs-cli` at `opt-level = "z"`, and `tongs-tui` inheriting `"s"` (12 µs `view` p50, 17 µs `frame`
-  p50 over 100k streamed tokens).
+- Release profile: kept `panic = "unwind"` so dropped guards end running `shell`, `page` and MCP process groups and
+  remove sandbox temp folders and editor locks on panic (`docs/mcp.md`, `docs/size.md`), alongside `opt-level = "s"`
+  globally with `memchr` and `serde_json` pinned to `opt-level = 3`, `tongs-cli` at `opt-level = "z"`, and `tongs-tui`
+  inheriting `"s"`.
 - Replaced `pulldown-cmark` in `tongs-tui` with a compact internal CommonMark + GFM parser (removing its 68 KB HTML5
   entity table and ~102 KB of PIE relocations).
 - Replaced `ignore` (and transitive `globset`, `aho-corasick`, `walkdir`, `crossbeam-*`, `bstr`, `same-file`, `log`) in

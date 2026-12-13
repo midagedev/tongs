@@ -2982,6 +2982,82 @@ fn a_panic_with_the_tree_open_leaves_the_alternate_screen_first() -> Res<()> {
     Ok(())
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn a_panic_kills_mcp_server_group_and_removes_sandbox_temp_folder() -> Res<()> {
+    if common::external_binary().is_some() {
+        return Ok(());
+    }
+    let dir = Tmp::new("panic-cleanup")?;
+    let tmpdir = dir.0.join("tmpdir");
+    fs::create_dir_all(&tmpdir)?;
+    let tmpdir_str = tmpdir.display().to_string();
+    let config = mcp_config(&dir.0, &[("fake", &[("FAKE_START", "grandchild")])])?;
+    let (_runtime, server) = fake(vec![Reply::text("never")])?;
+    let (flags, vars) = with_mcp(
+        &config,
+        &[],
+        &[
+            ("TONGS_DEBUG_PANIC_AFTER", "\x1b[?2026h"),
+            ("TMPDIR", &tmpdir_str),
+        ],
+    );
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &flags,
+            env: &vars,
+            ..PLAIN
+        },
+    )?;
+    chat.wrote(FRAME)?;
+    // When this host enforces sandboxing, confirm the sandbox temp folder actually exists before triggering the panic
+    // so the post-panic emptiness check cannot pass vacuously.
+    let sandbox_enforced = matches!(
+        tongs_core::tools::SandboxState::resolve(
+            tongs_core::tools::SandboxChoice::Default,
+            &tongs_core::tools::Probe::detect(),
+            None,
+            &[],
+        ),
+        tongs_core::tools::SandboxState::Enforced { .. }
+    );
+    if sandbox_enforced {
+        let created: Vec<_> = fs::read_dir(&tmpdir)?
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name())
+            .collect();
+        assert_eq!(
+            created.len(),
+            1,
+            "chat must create a sandbox temp folder under TMPDIR before the panic: {created:?}"
+        );
+    }
+    // Trigger the second frame write so the debug seam panics while both the MCP server and sandbox TempFolder are live.
+    chat.keys(b"x")?;
+    let code = chat.exit()?;
+    assert_eq!(
+        code,
+        Some(101),
+        "a panic ends the process with 101:\n{}",
+        chat.text()
+    );
+    handed_back_before_the_message(&mut chat)?;
+    // Unwinding must drop the MCP server (killing both the server and its grandchild) and the sandbox TempFolder.
+    ended(&dir.0.join("fake.log.pid"))?;
+    ended(&dir.0.join("fake.log.child"))?;
+    let leftover: Vec<_> = fs::read_dir(&tmpdir)?
+        .filter_map(Result::ok)
+        .map(|entry| entry.file_name())
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "a panic must unwind TempFolder and leave no tongs-sandbox-* directory behind: {leftover:?}"
+    );
+    Ok(())
+}
+
 #[test]
 fn ctrl_o_in_another_folder_offers_none_of_the_first_folder_s_sessions_and_says_how_many_there_are()
 -> Res<()> {

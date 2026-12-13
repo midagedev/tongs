@@ -46,13 +46,11 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 
 ## 0.1.2
 
-- **Size back under 10 MB & bounded session memory (landed).** Brought the x86_64 Linux release binary from 10,129,248
-  bytes down to 6,868,304 bytes (−32.2 %, 3.13 MB under the 10 MB gate) via `panic = "abort"` with weak panic-hook MCP
-  cleanup, `opt-level = "s"` with `memchr`/`serde_json` at 3 and `tongs-cli` at `"z"`, internal replacements for
-  `pulldown-cmark` and `ignore`/`globset`, de-monomorphized tokio spawns, and type-erased heapsort; added bounded
-  session memory via entry shedding and on-demand byte-range reload (80-byte slots, 1.21 MiB accounted heap over 2,000
-  compacted turns); and sped up `grep` (2.17×), `edit8` CPU (2.69×), and `Session::prices` (5.27×).
-  `tools/check-size.sh` is back to 10,000,000 bytes.
+- **Size back under 10 MB & bounded session memory (landed).** Brought the x86_64 Linux release binary back under the
+  10,000,000-byte gate (`docs/size.md`) while keeping `panic = "unwind"` for RAII cleanup, via internal replacements
+  for `pulldown-cmark` and `ignore`/`globset`, de-monomorphized tokio spawns, and type-erased heapsort; added bounded
+  session memory via entry shedding and on-demand byte-range reload (80-byte slots); and sped up `grep`, `edit`, and
+  `Session::prices`. `tools/check-size.sh` is back to 10,000,000 bytes.
 
 ## Measurements next
 

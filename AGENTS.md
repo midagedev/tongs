@@ -102,8 +102,8 @@ workspace's tests in a disposable guest.
   type-erased helpers (`DirStore::blocking`, `tools::support::blocking`, `chat::runtime::run_blocking`) and always drop
   any captured lock guard before waking a `oneshot` sender. Use `crate::sort::{by, by_key, ord}` instead of
   `slice::sort*` in `tongs-core` and `tongs-tui`. Keep `Tree::Slot` packed (`<= 80 B`), flag any new policy/side event
-  that must survive entry shedding, hold only `Weak` handles in `panic = "abort"` cleanup hooks, and keep `tongs-tui`
-  and `tongs-core` at `opt-level = "s"` (never `"z"`).
+  that must survive entry shedding, and keep `[profile.release]` on `panic = "unwind"` so dropped guards end child
+  process groups and remove temporary files.
 - **Comments say what is true now.** A constant chosen from a measurement carries `// PIN(YYYY-MM-DD):` and its source
   (R21). No `TODO` without a tracker item.
 - **English** in code, docs and commit messages. A change made with AI help says so in its description.
