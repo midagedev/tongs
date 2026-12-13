@@ -560,6 +560,16 @@ impl SandboxState {
         }
     }
 
+    /// The session's temp folder exported to confined commands as `$TMPDIR`, when this state confines commands and has
+    /// one.
+    #[must_use]
+    pub fn temp(&self) -> Option<&Path> {
+        match self {
+            Self::Enforced { temp, .. } => temp.as_deref(),
+            Self::Off | Self::NoSandbox(_) | Self::Refused(_) => None,
+        }
+    }
+
     /// The state in words, short: what `tongs config` prints for it.
     #[must_use]
     pub fn words(&self) -> String {

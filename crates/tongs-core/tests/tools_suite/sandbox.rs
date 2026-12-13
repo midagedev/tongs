@@ -830,6 +830,126 @@ async fn a_remote_permission_denied_in_ssh_output_does_not_get_the_sandbox_hint(
     );
 }
 
+// 2026-12-13 (issue #18): file tools may read, list, and search the session's sandbox temp folder ($TMPDIR) that
+// confined shell commands write to, while file-tool writes there remain refused as read_only.
+#[tokio::test]
+async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write_it() {
+    use tongs_core::tools::{EditTool, GrepTool, ListTool, ReadTool, Tool, ToolError, WriteTool};
+    use tongs_core::workfolder::WorkFolderError;
+
+    let Some(rig) = Rig::confined("sandbox_temp_readable") else {
+        return;
+    };
+    let report = rig
+        .run("printf 'hello from temp\\nsecond line\\n' > \"$TMPDIR/out.diff\"")
+        .await;
+    assert_eq!(
+        exit_code(&report),
+        0,
+        "shell writes $TMPDIR: {}",
+        report.render()
+    );
+
+    let temp_dir = rig.temp().to_str().expect("utf-8 temp path").to_owned();
+    let temp_file = rig
+        .temp()
+        .join("out.diff")
+        .to_str()
+        .expect("utf-8 file path")
+        .to_owned();
+    let cancel = CancellationToken::new();
+
+    // read succeeds on $TMPDIR/out.diff
+    let read = ReadTool::new().expect("read tool");
+    let read_args = serde_json::json!({ "path": temp_file }).to_string();
+    let read_plan = read
+        .plan(&read_args, &rig.cx)
+        .expect("read plans inside $TMPDIR");
+    let read_out = read
+        .run(read_plan, &rig.cx, &cancel)
+        .await
+        .expect("read succeeds inside $TMPDIR");
+    assert!(
+        read_out.text().contains("hello from temp") && read_out.text().contains("second line"),
+        "read returns file content from $TMPDIR: {}",
+        read_out.text()
+    );
+
+    // list succeeds on $TMPDIR
+    let list = ListTool::new().expect("list tool");
+    let list_args = serde_json::json!({ "path": temp_dir }).to_string();
+    let list_plan = list
+        .plan(&list_args, &rig.cx)
+        .expect("list plans inside $TMPDIR");
+    let list_out = list
+        .run(list_plan, &rig.cx, &cancel)
+        .await
+        .expect("list succeeds inside $TMPDIR");
+    assert!(
+        list_out.text().contains("out.diff"),
+        "list shows out.diff in $TMPDIR: {}",
+        list_out.text()
+    );
+
+    // grep succeeds on $TMPDIR
+    let grep = GrepTool::new().expect("grep tool");
+    let grep_args =
+        serde_json::json!({ "pattern": "hello from temp", "path": temp_dir }).to_string();
+    let grep_plan = grep
+        .plan(&grep_args, &rig.cx)
+        .expect("grep plans inside $TMPDIR");
+    let grep_out = grep
+        .run(grep_plan, &rig.cx, &cancel)
+        .await
+        .expect("grep succeeds inside $TMPDIR");
+    assert!(
+        grep_out.text().contains("out.diff") && grep_out.text().contains("hello from temp"),
+        "grep finds match in $TMPDIR: {}",
+        grep_out.text()
+    );
+
+    // write and edit remain refused as read_only
+    let write = WriteTool::new().expect("write tool");
+    let write_args = serde_json::json!({
+        "path": rig.temp().join("nope.txt").to_str().expect("utf-8"),
+        "content": "no"
+    })
+    .to_string();
+    assert!(
+        matches!(
+            write.plan(&write_args, &rig.cx),
+            Err(ToolError::WorkFolder(WorkFolderError::ReadOnly { .. }))
+        ),
+        "write into $TMPDIR stays refused as read_only"
+    );
+
+    let edit = EditTool::new().expect("edit tool");
+    let edit_args = serde_json::json!({
+        "path": temp_file,
+        "old_text": "hello",
+        "new_text": "bye"
+    })
+    .to_string();
+    assert!(
+        matches!(
+            edit.plan(&edit_args, &rig.cx),
+            Err(ToolError::WorkFolder(WorkFolderError::ReadOnly { .. }))
+        ),
+        "edit inside $TMPDIR stays refused as read_only"
+    );
+
+    // WorkFolder::none() still refuses $TMPDIR with NotGranted (temp never becomes root 0).
+    let none_cx = ToolCx::new(WorkFolder::none(), Arc::new(LocalExecutor::new(TEST_GRACE)))
+        .with_shell(rig.cx.shell().clone());
+    assert!(
+        matches!(
+            read.plan(&read_args, &none_cx),
+            Err(ToolError::WorkFolder(WorkFolderError::NotGranted))
+        ),
+        "WorkFolder::none() must not adopt $TMPDIR as its first root"
+    );
+}
+
 #[test]
 fn the_tools_description_and_schema_do_not_mention_the_sandbox() {
     // The request prefix stays what it was: the golden requests under tests/golden pin it byte for byte

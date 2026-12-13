@@ -14,7 +14,7 @@ use super::stop::{StopChecks, Unpaid};
 use crate::ids::SessionId;
 use crate::sight::Sight;
 use crate::units::UnixMillis;
-use crate::workfolder::WorkFolder;
+use crate::workfolder::{GrantOutcome, WorkFolder};
 
 /// The exact environment a command gets: the variables the host lists, with their values, and nothing else (design
 /// §7.5). The host decides the values (the CLI reads its own environment for them); tongs-core reads none.
@@ -282,9 +282,12 @@ impl ToolCx {
         self
     }
 
-    /// This context with `shell` as the shell configuration.
+    /// This context with `shell` as the shell configuration. When the shell's sandbox carries a session temp folder
+    /// (`$TMPDIR`) and this context has a granted work folder, that temp folder is also granted read-only to the file
+    /// tools so they can read, list, and search files commands wrote there without recording it as a persisted root.
     #[must_use]
     pub fn with_shell(mut self, shell: ShellConfig) -> Self {
+        self.work = with_sandbox_temp(self.work, &shell);
         self.shell = shell;
         self
     }
@@ -322,9 +325,11 @@ impl ToolCx {
         &self.unpaid
     }
 
-    /// This context with `work` as the granted folders, keeping every shared seat and session state.
+    /// This context with `work` as the granted folders, keeping every shared seat and session state (including
+    /// read-only access to the sandbox's session temp folder, when present).
     #[must_use]
     pub(crate) fn with_work(&self, work: WorkFolder) -> Self {
+        let work = with_sandbox_temp(work, &self.shell);
         Self {
             work,
             ..self.clone()
@@ -364,5 +369,22 @@ impl ToolCx {
     #[must_use]
     pub const fn sight(&self) -> Sight {
         self.sight
+    }
+}
+
+/// Grants the sandbox's session temp folder (`$TMPDIR`) read-only on `work` when `work` already has at least one
+/// granted root (so `$TMPDIR` never becomes root 0 / the default working directory for `WorkFolder::none()`).
+fn with_sandbox_temp(work: WorkFolder, shell: &ShellConfig) -> WorkFolder {
+    if work.start().is_none() {
+        return work;
+    }
+    let Some(temp) = shell.sandbox.temp() else {
+        return work;
+    };
+    // R4 reason: the sandbox temp folder may not exist in unit tests using synthetic paths, or may already lie under
+    // an existing root (`AlreadyCovered`) or overlap; leave `work` unchanged rather than failing context construction.
+    match work.grant_read_only(temp) {
+        Ok(GrantOutcome::Granted { folder, .. }) => folder,
+        Ok(GrantOutcome::AlreadyCovered) | Err(_) => work,
     }
 }
