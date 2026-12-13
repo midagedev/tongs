@@ -1,0 +1,108 @@
+# Updates `Formula/tongs.rb` in `midagedev/homebrew-tap` from a published GitHub release's `SHA256SUMS` using
+# `tools/release/formula.sh` (docs/releasing.md). Runs automatically after a non-prerelease GitHub release is published,
+# or on demand via `workflow_dispatch`.
+#
+# Secret required in repository settings:
+#   HOMEBREW_TAP_TOKEN — a fine-grained PAT with `contents: write` on `midagedev/homebrew-tap` only.
+# When the secret is absent on an automatic `release.published` run, the job exits with a clear notice instead of
+# failing so manual tap updates remain supported. On `workflow_dispatch`, a missing secret fails by name.
+name: homebrew-tap
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Published release version without leading v (for example 0.1.3)"
+        required: true
+        type: string
+
+concurrency:
+  group: homebrew-tap-${{ github.event.release.tag_name || inputs.version }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  update:
+    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Generate and push Formula/tongs.rb to midagedev/homebrew-tap
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP_REPO: midagedev/homebrew-tap
+        run: |
+          set -euo pipefail
+          if [ -z "${HOMEBREW_TAP_TOKEN:-}" ]; then
+            echo "homebrew-tap: HOMEBREW_TAP_TOKEN is not set; run tools/release/formula.sh manually to update $TAP_REPO" >&2
+            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+              exit 1
+            fi
+            exit 0
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            version="${INPUT_VERSION#v}"
+          else
+            version="${TAG_NAME#v}"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$ ]] || {
+            echo "homebrew-tap: '$version' is not a release version (expected X.Y.Z)" >&2
+            exit 1
+          }
+
+          work="$RUNNER_TEMP/homebrew-tap"
+          rm -rf "$work"
+          mkdir -p "$work"
+
+          gh release download "v$version" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern SHA256SUMS \
+            --dir "$work"
+
+          tools/release/formula.sh "$version" "$work/SHA256SUMS" > "$work/tongs.rb"
+
+          # Pass the PAT via an ephemeral askpass helper so it never appears in a remote URL or command line.
+          askpass="$RUNNER_TEMP/tap-askpass.sh"
+          cat > "$askpass" <<'EOF'
+          #!/bin/sh
+          case "$1" in
+            *Username*) printf '%s\n' "x-access-token" ;;
+            *) printf '%s\n' "$HOMEBREW_TAP_TOKEN" ;;
+          esac
+          EOF
+          chmod 700 "$askpass"
+          trap 'rm -f "$askpass"' EXIT
+
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$askpass" \
+            git clone --depth 1 --branch main "https://github.com/$TAP_REPO.git" "$work/tap"
+
+          mkdir -p "$work/tap/Formula"
+          cp "$work/tongs.rb" "$work/tap/Formula/tongs.rb"
+
+          git -C "$work/tap" config user.name "github-actions[bot]"
+          git -C "$work/tap" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          if [ -z "$(git -C "$work/tap" status --porcelain -- Formula/tongs.rb)" ]; then
+            echo "homebrew-tap: Formula/tongs.rb is already at $version"
+            exit 0
+          fi
+
+          git -C "$work/tap" add Formula/tongs.rb
+          git -C "$work/tap" commit -m "tongs $version"
+          GIT_TERMINAL_PROMPT=0 GIT_ASKPASS="$askpass" \
+            git -C "$work/tap" push origin main
+          echo "homebrew-tap: updated $TAP_REPO Formula/tongs.rb to $version"
