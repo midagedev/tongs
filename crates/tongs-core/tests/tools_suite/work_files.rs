@@ -70,7 +70,7 @@ async fn gitignore_rules_hide_names_and_a_deeper_file_overrides_a_shallower_one(
 async fn a_link_is_not_followed_not_listed_and_counted() {
     let outside = TempDir::new("wf_outside");
     outside.file("secret.txt", "1");
-    let dir = TempDir::new("wf_links");
+    let dir = TempDir::new("wf_links_listing");
     dir.file("real.txt", "1");
     dir.link("to_file", dir.join("real.txt"));
     dir.link("to_dir", outside.path());
