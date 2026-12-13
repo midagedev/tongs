@@ -2,17 +2,33 @@
 
 What the release binary is made of, what each way of making it smaller would cost, and what was decided.
 
-**The size of 0.1.0 is in the next section: the `tongs` file is 8.7 to 10.7 MB by target (9,377,728 bytes on aarch64
-Linux), measured on the release workflow's archives of commit `b32c9e1` on 2026-12-13.** The sections after it are the
+**The size of the released 0.1.0 is in the next section: the `tongs` file is 7.7 to 9.7 MB by target (7,722,704 bytes
+on aarch64 macOS, signed), read from the published archives of tag `v0.1.0`, commit `2c0b78b`.** The section after it
+measures a pre-release build, `b32c9e1`, in more detail (what it links, where the growth came from). The sections after
+those are the
 measurements of 2026-12-11 on `aarch64-unknown-linux-gnu` at earlier commits, where the binary was 7.4 to 7.5 MB; they
 stay as the record of what was cut and what each cut cost, and their sizes are not 0.1.0's. Every number below the next
 section was measured on 2026-12-11 unless it is marked `[derived]`.
 
-## The release build, 2026-12-13
+## The released 0.1.0
+
+Read on 2026-12-13 from the four archives of the published release `v0.1.0` (commit `2c0b78b`, `tongs --version` prints
+`tongs 0.1.0 (2c0b78b8e <target>)`), as a person downloads them: the archive's bytes, and the bytes of the `tongs` file
+unpacked from it. The macOS files are the signed and notarized ones. Smaller than the pre-release build of the next
+section on every target; which commits between the two made the difference was not measured.
+
+| Target | Archive, bytes | `tongs`, bytes |
+|---|---|---|
+| `x86_64-unknown-linux-gnu` | 4,377,564 | 9,728,136 |
+| `aarch64-unknown-linux-gnu` | 4,151,885 | 8,525,760 |
+| `aarch64-apple-darwin` | 3,892,329 | 7,722,704, signed |
+| `x86_64-apple-darwin` | 4,242,309 | 8,830,832, signed |
+
+## A pre-release build, 2026-12-13
 
 Conditions:
 
-- Tree: commit `b32c9e1`, the build the 0.1.0 benchmark ran on. The archives are the release workflow's: the release
+- Tree: commit `b32c9e1`, before the tag, the build the 16-task benchmark ran on. The archives are the release workflow's: the release
   profile of `Cargo.toml` (fat LTO, one codegen unit, stripped symbols, overflow checks, panic unwinds, the fourteen cold
   dependencies at `opt-level = "s"`), built as `tools/release/package.sh` builds it, the Linux targets in the glibc 2.28
   container of `tools/release/in-container.sh`. The 2026-12-11 measurements below were native builds on one machine, so

@@ -55,7 +55,7 @@ a server address to a first useful session, and [`docs/run.md`](docs/run.md) cov
 
 ## Why tongs
 
-- One binary of 9 to 11 MB by target, with no runtime to install ([`docs/size.md`](docs/size.md)).
+- One binary of 7.7 to 9.7 MB by target, with no runtime to install ([`docs/size.md`](docs/size.md)).
 - Keeps the server's prompt cache warm from turn to turn, with a meter of how much was reused ([`docs/chat.md`](docs/chat.md)).
 - `tongs doctor` asks a server what it does before you trust it ([`docs/doctor.md`](docs/doctor.md)).
 - Asks before every change by default; an OS sandbox keeps `shell` writes inside the work folder ([`docs/permissions.md`](docs/permissions.md)).

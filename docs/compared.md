@@ -24,8 +24,8 @@ tongs commit `46991c0`, a GB10 (10 X925 cores at 3.9 GHz and 10 A725 cores at 2.
   the default cargo release profile at that commit, before the repository had a release profile; with the profile of
   0.1.0 the same target was 7,410,680 to 7,476,216 bytes on 2026-12-11 (`docs/size.md`; the result file itself says 7.2
   to 7.4 MB, an older figure that `docs/size.md` does not support, and the file is left as it was written), and is
-  9,377,728 bytes in the 0.1.0 build of commit `b32c9e1`, 2026-12-13, which is the added row below. That commit is also
-  before the workspace version moved from 0.0.0 to 0.1.0, so the version column says `tongs 0.0.0`, which is what that
+  8,525,760 bytes in the released 0.1.0 (tag `v0.1.0`, commit `2c0b78b`, 2026-12-13), which is the added row below. That
+  commit `46991c0` is the workspace version moved from 0.0.0 to 0.1.0, so the version column says `tongs 0.0.0`, which is what that
   binary printed; a build of 0.1.0 prints `tongs 0.1.0`.
 - **--version** and **--help** times are from hyperfine 2.0.0, 3 warm-up runs and 30 runs, the sd over the runs' wall
   time. **Peak RSS** is `/usr/bin/time -v`, median of 5.
@@ -42,7 +42,7 @@ tongs commit `46991c0`, a GB10 (10 X925 cores at 3.9 GHz and 10 A725 cores at 2.
 |---|---|---|---|---|---|---|---|
 | tongs | tongs 0.0.0 | cargo build --release (default profile), unstripped | 12474408 | - | 0.59 ± 0.05 (0.52) | 0.64 ± 0.14 (0.53) | 3.5 |
 | tongs-stripped | tongs 0.0.0 | same binary after strip(1) | 9115856 | - | 0.69 ± 0.15 (0.58) | 0.69 ± 0.11 (0.55) | 4.7 |
-| tongs, 0.1.0 at `b32c9e1`, 2026-12-13 (not in the result file) | tongs 0.1.0 | the `tongs` file of the release archive, `aarch64-unknown-linux-gnu` (release profile, stripped; not an install measured with `du -sb`) | 9377728 | - | n/m | n/m | n/m |
+| tongs, released 0.1.0 at `2c0b78b`, 2026-12-13 (not in the result file) | tongs 0.1.0 | the `tongs` file of the release archive, `aarch64-unknown-linux-gnu` (release profile, stripped; not an install measured with `du -sb`) | 8525760 | - | n/m | n/m | n/m |
 | claude | 2.1.341 (Claude Code) | npm i -g @anthropic-ai/claude-code (one native binary, hard-linked twice, counted once) | 322117665 | - | 8.27 ± 0.74 (7.25) | 44.4 ± 0.8 (43.5) | 33.3 |
 | codex | codex-cli 0.177.0 | GitHub release binary (musl) | 296758304 | - | 2.19 ± 0.14 (1.98) | 3.16 ± 0.56 (2.39) | 14.3 |
 | opencode | opencode v2.5.1 | GitHub release binary (latest release; npm lags) | 267832312 | - | 69.0 ± 15.0 (49.8) | 91.5 ± 4.7 (79.8) | 86.4 |
@@ -81,7 +81,7 @@ a cold start. opencode did not start on this machine and has no version in the f
 | harness | version | installed | counted | wall | CPU | peak memory |
 |---|---|---:|---|---:|---:|---:|
 | tongs | tongs 0.0.0 | 9.2 MB | one binary | 3.5 ms [4] | 2.5 ms | 6.7 MB |
-| tongs, 0.1.0 at `b32c9e1`, 2026-12-13 (not in the result file) | tongs 0.1.0 | 8.7 MB, before signing (8,732,560 bytes) | the `tongs` file of the `aarch64-apple-darwin` archive | n/m | n/m | n/m |
+| tongs, released 0.1.0 at `2c0b78b`, 2026-12-13 (not in the result file) | tongs 0.1.0 | 7.7 MB, signed (7,722,704 bytes) | the `tongs` file of the `aarch64-apple-darwin` archive | n/m | n/m | n/m |
 | codex | codex-cli 0.166.0 | 426.7 MB | release folder | 9.5 ms [11] | 7.2 ms | 19.3 MB |
 | grok | grok 1.0.94 (49fbe53cca3a) | 191.8 MB | one binary | 9.6 ms [11] | 7.8 ms | 21.2 MB |
 | claude | 2.1.341 (Claude Code) | 313.7 MB | one binary | 10.3 ms [11] | 8.9 ms | 26.0 MB |
