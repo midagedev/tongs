@@ -997,7 +997,7 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
         "the title names the tool, the file and the size:\n{text}"
     );
     assert!(
-        text.contains("│  +    b();") && text.contains("│  -fn a() {}"),
+        text.contains("│      2 │ +    b();") && text.contains("│   1    │ -fn a() {}"),
         "and the diff's lines:\n{text}"
     );
     let started = map(

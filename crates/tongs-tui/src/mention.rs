@@ -40,13 +40,16 @@
 //! on them.
 
 use std::borrow::Cow;
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 use unicode_normalization::is_nfc;
 
 use crate::event::{Cut, FileListing};
+use crate::fuzzy::{match_score, push_path_highlighted};
+use crate::layout::{more_row, window_slice};
 use crate::slash::rows::Form;
-use crate::style::{Palette, Role, Style};
+use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
 use crate::width::{clean, display_width, is_invisible_format, is_terminal_hazard, suffix_within};
 
@@ -132,24 +135,6 @@ pub(crate) fn written(path: &str) -> Cow<'_, str> {
     }
 }
 
-/// Whether the lower-cased characters of `wanted` appear in `path`'s, in order.
-fn subsequence(wanted: &[char], path: &str) -> bool {
-    let mut next = wanted.iter();
-    let Some(mut want) = next.next() else {
-        return true;
-    };
-    for c in path.chars().flat_map(char::to_lowercase) {
-        if c == *want {
-            // The path is read no further than the last wanted character: a long path costs what it matched.
-            let Some(after) = next.next() else {
-                return true;
-            };
-            want = after;
-        }
-    }
-    false
-}
-
 impl FileList {
     /// The list the host's walk gives, with the names the composer cannot write counted out ([`writable`]).
     pub(crate) fn vetted(listing: FileListing) -> FileList {
@@ -191,18 +176,24 @@ impl FileList {
 pub(crate) struct Hits(Vec<Arc<str>>);
 
 impl Hits {
-    /// The paths of `list` that match `query`: ordered by the number of characters in the path, fewest first, then by
-    /// the path's bytes, so the order depends on neither the walk nor a hash.
+    /// The paths of `list` that match `query`: ordered by fuzzy match score (highest first), then by the number of
+    /// characters in the path (fewest first), then by the path's bytes, so the order depends on neither the walk nor
+    /// a hash.
     fn of(list: &FileList, query: &str) -> Hits {
-        let wanted: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
-        let mut hits: Vec<(usize, &Arc<str>)> = list
+        let mut hits: Vec<(Reverse<i32>, usize, &Arc<str>)> = list
             .files
             .iter()
-            .filter(|path| subsequence(&wanted, path))
-            .map(|path| (path.chars().count(), path))
+            .filter_map(|path| {
+                let matched = match_score(query, path)?;
+                Some((Reverse(matched.score), path.chars().count(), path))
+            })
             .collect();
         hits.sort_unstable();
-        Hits(hits.into_iter().map(|(_, path)| Arc::clone(path)).collect())
+        Hits(
+            hits.into_iter()
+                .map(|(_, _, path)| Arc::clone(path))
+                .collect(),
+        )
     }
 
     /// The matches of `query` over the list `files` offers now; none while it offers no list.
@@ -590,6 +581,75 @@ pub(crate) fn forms(row: &Row<'_>, width: u16, palette: Palette) -> Vec<Form> {
             out
         }
     }
+}
+
+/// Renders up to `budget` inline popup rows for an open `@` mention, windowed around `picked` so only visible paths
+/// are styled each frame.
+pub(crate) fn popup_rows(
+    files: &Files,
+    word: &Word,
+    picked: usize,
+    hits: &Hits,
+    budget: usize,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    if files.list().is_none() || hits.len() == 0 || budget == 0 {
+        return Vec::new();
+    }
+    let slice = window_slice(hits.len(), picked, budget);
+    let mut rows = Vec::with_capacity(budget);
+    if slice.above > 0 {
+        rows.push(more_row(slice.above, palette));
+    }
+    let room = width.saturating_sub(4);
+    for idx in slice.start..slice.end {
+        let Some(raw) = hits.get(idx) else {
+            continue;
+        };
+        let selected = idx == picked;
+        let shown = clean(raw);
+        let (dir_style, file_style, hit_style, prefix_style) = if selected {
+            (
+                palette.on(Role::Dim, Tint::Selected),
+                palette.on(Role::Text, Tint::Selected),
+                palette.on(Role::Accent, Tint::Selected).bold(),
+                palette.on(Role::Accent, Tint::Selected).bold(),
+            )
+        } else {
+            (
+                palette.style(Role::Dim),
+                palette.style(Role::Text),
+                palette.style(Role::Accent).bold(),
+                Style::DEFAULT,
+            )
+        };
+        let mut line = Line::styled(if selected { "  ▸ " } else { "    " }, prefix_style);
+        let positions = match_score(word.query(), &shown).map_or_else(Vec::new, |m| m.positions);
+        if display_width(&shown) <= room {
+            push_path_highlighted(
+                &mut line, &shown, &positions, dir_style, file_style, hit_style,
+            );
+        } else {
+            let kept = suffix_within(&shown, room.saturating_sub(1));
+            let dropped = shown.chars().count().saturating_sub(kept.chars().count());
+            let shifted: Vec<usize> = positions
+                .into_iter()
+                .filter_map(|pos| pos.checked_sub(dropped))
+                .collect();
+            line.push_text("…", dir_style);
+            push_path_highlighted(&mut line, kept, &shifted, dir_style, file_style, hit_style);
+        }
+        let mut line = line.truncated(width);
+        if selected {
+            line.pad_surface(width, Tint::Selected, palette);
+        }
+        rows.push(line);
+    }
+    if slice.below > 0 {
+        rows.push(more_row(slice.below, palette));
+    }
+    rows
 }
 
 /// `line` with `text` added in `style`.

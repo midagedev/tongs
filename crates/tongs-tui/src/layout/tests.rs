@@ -22,6 +22,7 @@ fn menu(options: u16) -> Wants {
         menu: Some(MenuWant {
             options,
             title: true,
+            footer: 0,
             lead_blank: true,
             trail_blank: true,
         }),
@@ -44,6 +45,7 @@ fn total(shares: &Shares) -> u16 {
         + shares.settle
         + shares.hint
         + shares.menu.rows()
+        + shares.popup
         + shares.tail
 }
 
@@ -177,6 +179,7 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
             settle: 1,
             hint: 1,
             menu: MenuShare::default(),
+            popup: 0,
             tail: 1,
         }
     );
@@ -235,9 +238,11 @@ fn no_height_hands_out_more_rows_than_the_terminal_has() {
             menu: (next(3) > 0).then(|| MenuWant {
                 options: 1 + next(30),
                 title: next(2) == 1,
+                footer: next(2),
                 lead_blank: next(2) == 1,
                 trail_blank: next(2) == 1,
             }),
+            popup: next(8),
             answers: next(2) == 1,
         };
         let shares = share(&wants);

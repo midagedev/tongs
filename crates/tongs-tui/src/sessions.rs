@@ -13,8 +13,9 @@
 
 use crate::buffer::Buffer;
 use crate::event::{Cost, LeftOut, SessionCard, SessionId, Tail};
+use crate::fuzzy::{FilterStep, ListFilter, match_score, push_highlighted};
 use crate::meter::{at_most, format_tokens};
-use crate::style::{Palette, Role, Style};
+use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::clean;
 
@@ -27,6 +28,8 @@ pub(crate) struct SessionsModel {
     sessions: Vec<SessionCard>,
     selected: usize,
     left_out: LeftOut,
+    /// Explicit `/` live fuzzy search state machine (`Off` when browsing normally).
+    filter: ListFilter,
 }
 
 /// `just now`, `4 min ago`, `3 h ago`, `yesterday`, `5 days ago`.
@@ -79,12 +82,20 @@ pub(crate) fn overlay_title(what: &str, palette: Palette) -> Line {
     line
 }
 
+fn score_session_card(query: &str, card: &SessionCard) -> Option<i32> {
+    let title = match_score(query, &card.title).map(|m| m.score);
+    let folder = match_score(query, &card.folder).map(|m| m.score - 5);
+    let model = match_score(query, &card.model).map(|m| m.score - 5);
+    title.into_iter().chain(folder).chain(model).max()
+}
+
 impl SessionsModel {
     pub(crate) fn new(sessions: Vec<SessionCard>) -> SessionsModel {
         SessionsModel {
             sessions,
             selected: 0,
             left_out: LeftOut::default(),
+            filter: ListFilter::Off,
         }
     }
 
@@ -129,11 +140,57 @@ impl SessionsModel {
         ))
     }
 
+    /// Whether the `/` fuzzy search bar is currently open.
+    pub(crate) const fn is_filtering(&self) -> bool {
+        self.filter.is_on()
+    }
+
+    /// Opens the `/` fuzzy search bar.
+    pub(crate) fn start_filter(&mut self) {
+        self.filter.start(self.sessions.len(), self.selected);
+    }
+
+    /// Appends a character to the `/` search query.
+    pub(crate) fn filter_push(&mut self, c: char) {
+        let sessions = &self.sessions;
+        let fallback = self.selected;
+        self.filter.push(c, sessions.len(), fallback, |query, idx| {
+            score_session_card(query, sessions.get(idx)?)
+        });
+    }
+
+    /// Removes the last character from the `/` search query.
+    pub(crate) fn filter_pop(&mut self) {
+        let sessions = &self.sessions;
+        let fallback = self.selected;
+        self.filter.pop(sessions.len(), fallback, |query, idx| {
+            score_session_card(query, sessions.get(idx)?)
+        });
+    }
+
+    /// Closes the `/` search bar, keeping selection on the highlighted card when one exists.
+    pub(crate) fn clear_filter(&mut self) {
+        if let Some(idx) = self.filter.close() {
+            self.selected = idx;
+        }
+    }
+
+    fn active_index(&self) -> Option<usize> {
+        match &self.filter {
+            ListFilter::On(active) => active.selected(),
+            ListFilter::Off => (self.selected < self.sessions.len()).then_some(self.selected),
+        }
+    }
+
     pub(crate) fn selected_id(&self) -> Option<SessionId> {
-        self.sessions.get(self.selected).map(|card| card.id)
+        let idx = self.active_index()?;
+        self.sessions.get(idx).map(|card| card.id)
     }
 
     pub(crate) fn move_selection(&mut self, down: bool) {
+        if self.filter.step(down) == FilterStep::Moved {
+            return;
+        }
         let last = self.sessions.len().saturating_sub(1);
         self.selected = if down {
             (self.selected + 1).min(last)
@@ -142,88 +199,128 @@ impl SessionsModel {
         };
     }
 
-    fn price(card: &SessionCard, palette: Palette) -> Line {
+    fn price(card: &SessionCard, palette: Palette, selected: bool) -> Line {
+        let on = |role: Role| {
+            if selected {
+                palette.on(role, Tint::Selected)
+            } else {
+                palette.style(role)
+            }
+        };
         match card.price.cost() {
             Cost::Unknown => {
-                let mut line = Line::styled("? ", palette.style(Role::Dim));
-                line.push_text("price unknown", palette.style(Role::Dim));
+                let mut line = Line::styled("? ", on(Role::Dim));
+                line.push_text("price unknown", on(Role::Dim));
                 line
             }
             Cost::Warm(tail) => {
-                let mut line = Line::styled("● ", palette.style(Role::Accent));
-                line.push_text("warm", palette.style(Role::Accent).bold());
+                let mut line = Line::styled("● ", on(Role::Accent));
+                line.push_text("warm", on(Role::Accent).bold());
                 // Nothing to re-read resumes at once; an engine that keeps the session and re-reads a tail says what it reads.
                 let rest = match tail {
                     Tail::Nothing => " · resumes at once".to_owned(),
                     Tail::Reads(reread) => format!(" · re-reads {}", at_most(reread.tokens)),
                 };
-                line.push_text(&rest, palette.style(Role::Dim));
+                line.push_text(&rest, on(Role::Dim));
                 line
             }
             Cost::Cold(reread) => {
                 let secs = reread
                     .seconds
                     .map_or(String::new(), |s| format!(" ~ {s} s"));
-                let mut line = Line::styled("○ ", palette.style(Role::Cold));
-                line.push_text("cold", palette.style(Role::Cold).bold());
+                let mut line = Line::styled("○ ", on(Role::Cold));
+                line.push_text("cold", on(Role::Cold).bold());
                 line.push_text(
                     &format!(" · re-reads {}{secs}", at_most(reread.tokens)),
-                    palette.style(Role::Cold),
+                    on(Role::Cold),
                 );
                 line
             }
         }
     }
 
-    fn draw_card(&self, buf: &mut Buffer, y: u16, index: usize, palette: Palette) {
+    fn draw_card(&self, buf: &mut Buffer, y: u16, index: usize, selected: bool, palette: Palette) {
         let Some(card) = self.sessions.get(index) else {
             return;
         };
-        let selected = index == self.selected;
+        let on = |role: Role| {
+            if selected {
+                palette.on(role, Tint::Selected)
+            } else {
+                palette.style(role)
+            }
+        };
+        let space_style = if selected {
+            palette.surface_style(Tint::Selected)
+        } else {
+            Style::DEFAULT
+        };
         let mut title = if selected {
-            Line::styled("▸ ", palette.style(Role::Hot))
+            Line::styled("▸ ", on(Role::Hot))
         } else {
             Line::styled("  ", Style::DEFAULT)
         };
         let title_style = if selected {
-            palette.style(Role::Text).bold()
+            on(Role::Text).bold()
         } else {
-            palette.style(Role::Text)
+            on(Role::Text)
         };
-        title.push_text(&clean(&card.title), title_style);
+        let clean_title = clean(&card.title);
+        if let Some(query) = self.filter.non_empty_query()
+            && let Some(matched) = match_score(query, &clean_title)
+        {
+            push_highlighted(
+                &mut title,
+                &clean_title,
+                &matched.positions,
+                title_style,
+                on(Role::Accent).bold(),
+            );
+        } else {
+            title.push_text(&clean_title, title_style);
+        }
         let mut size = Line::styled(
             &format!(
                 "{} {}",
                 card.turns,
                 if card.turns == 1 { "turn" } else { "turns" }
             ),
-            palette.style(Role::Dim),
+            on(Role::Dim),
         );
-        size.push_text(" · ", palette.style(Role::Faint));
+        size.push_text(" · ", on(Role::Faint));
         size.push_text(
             &card.tokens.map_or_else(|| "?".to_owned(), format_tokens),
-            palette.style(Role::Text),
+            on(Role::Text),
         );
-        put_pair(buf, y, &title, Some(&size));
-        let mut facts = Line::styled("  ", Style::DEFAULT);
-        let dim = palette.style(Role::Dim);
+        put_card_row(buf, y, &title, Some(&size), selected, space_style, palette);
+
+        let mut facts = Line::styled("  ", space_style);
+        let dim = on(Role::Dim);
         for (i, part) in [clean(&card.folder), clean(&card.model), age(card.age_secs)]
             .iter()
             .filter(|part| !part.is_empty())
             .enumerate()
         {
             if i > 0 {
-                facts.push_text(" · ", palette.style(Role::Faint));
+                facts.push_text(" · ", on(Role::Faint));
             }
             facts.push_text(part, dim);
         }
-        let price = Self::price(card, palette);
+        let price = Self::price(card, palette, selected);
         if facts.width() + price.width() + 2 <= buf.width() {
-            put_pair(buf, y + 1, &facts, Some(&price));
+            put_card_row(
+                buf,
+                y + 1,
+                &facts,
+                Some(&price),
+                selected,
+                space_style,
+                palette,
+            );
         } else {
-            let mut alone = Line::styled("  ", Style::DEFAULT);
+            let mut alone = Line::styled("  ", space_style);
             alone.append(&price);
-            put_pair(buf, y + 1, &alone, None);
+            put_card_row(buf, y + 1, &alone, None, selected, space_style, palette);
         }
     }
 
@@ -233,11 +330,35 @@ impl SessionsModel {
         if w == 0 || h == 0 {
             return;
         }
-        let keys = hints(
-            &[("↑↓", "move"), ("⏎", "resume"), ("esc", "close")],
-            palette,
-        );
+        let active_filter = self.filter.active();
+        let keys = if active_filter.is_some() {
+            hints(
+                &[("↑↓", "move"), ("⏎", "resume"), ("esc", "clear")],
+                palette,
+            )
+        } else {
+            hints(
+                &[
+                    ("↑↓", "move"),
+                    ("/", "search"),
+                    ("⏎", "resume"),
+                    ("esc", "close"),
+                ],
+                palette,
+            )
+        };
         put_pair(buf, 0, &overlay_title("sessions", palette), Some(&keys));
+        if let Some(active) = active_filter
+            && h >= 4
+        {
+            let mut bar = Line::styled("  / ", palette.style(Role::Accent).bold());
+            bar.push_text(&clean(active.query()), palette.style(Role::Text));
+            bar.push_text(
+                &format!("  ({}/{})", active.hits().len(), self.sessions.len()),
+                palette.style(Role::Dim),
+            );
+            buf.put_line(0, 1, &bar.truncated(w), w);
+        }
         // The line about what is left out takes the last row, when the screen has a row for it.
         let note = self.left_out_line(w, palette).filter(|_| h >= 4);
         let note_rows = u16::from(note.is_some());
@@ -256,67 +377,120 @@ impl SessionsModel {
             }
             return;
         }
-        let list_top = if h >= 6 { 2 } else { 1 };
+        let list_top = if h >= 6 || (active_filter.is_some() && h >= 4) {
+            2
+        } else {
+            1
+        };
         let footer = u16::from(h >= 6);
         let room = h.saturating_sub(list_top + footer + note_rows);
         let visible = usize::from((room / CARD_ROWS).max(1));
-        let first = (self.selected + 1).saturating_sub(visible);
-        for (slot, index) in (first..self.sessions.len()).take(visible).enumerate() {
+        let (visible_len, cursor) = match active_filter {
+            Some(active) => (active.hits().len(), active.cursor()),
+            None => (self.sessions.len(), self.selected),
+        };
+        if active_filter.is_some_and(|a| a.hits().is_empty()) && list_top < h {
+            let empty = Line::styled("  no matching session", palette.style(Role::Dim));
+            buf.put_line(0, list_top, &empty.truncated(w), w);
+        }
+        let first = (cursor + 1).saturating_sub(visible);
+        for (slot, vis_idx) in (first..visible_len).take(visible).enumerate() {
+            let card_idx = match active_filter {
+                Some(active) => match active.hits().get(vis_idx).copied() {
+                    Some(idx) => idx,
+                    None => continue,
+                },
+                None => vis_idx,
+            };
             let y = list_top + u16::try_from(slot).unwrap_or(0) * CARD_ROWS;
             if y < h {
-                self.draw_card(buf, y, index, palette);
+                self.draw_card(buf, y, card_idx, vis_idx == cursor, palette);
             }
         }
         if footer > 0
-            && let Some(card) = self.sessions.get(self.selected)
+            && let Some(card_idx) = self.active_index()
+            && let Some(card) = self.sessions.get(card_idx)
         {
-            let (long, short, role) = match card.price.cost() {
-                Cost::Warm(Tail::Nothing) => (
-                    "the engine still holds it".to_owned(),
-                    "warm".to_owned(),
-                    Role::Accent,
-                ),
-                Cost::Warm(Tail::Reads(reread)) => {
-                    let tokens = at_most(reread.tokens);
-                    (
-                        format!("the engine keeps it and re-reads {tokens} tokens"),
-                        format!("warm, re-reads {tokens}"),
-                        Role::Accent,
-                    )
-                }
-                Cost::Cold(reread) => {
-                    let tokens = at_most(reread.tokens);
-                    (
-                        format!("the engine re-reads {tokens} tokens first"),
-                        format!("re-reads {tokens}"),
-                        Role::Cold,
-                    )
-                }
-                Cost::Unknown => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
-            };
-            let title = clean(&card.title);
-            let form = |title: Option<&str>, price: &str| {
-                let mut line = Line::styled("⏎ ", palette.style(Role::Text));
-                line.push_text("resumes", palette.style(Role::Dim));
-                if let Some(title) = title {
-                    line.push_text(" ", Style::DEFAULT);
-                    line.push_text(title, palette.style(Role::Text));
-                }
-                line.push_text(" · ", palette.style(Role::Faint));
-                line.push_text(price, palette.style(role));
-                line
-            };
-            let line = first_fitting(
-                [
-                    form(Some(&title), &long),
-                    form(Some(&title), &short),
-                    form(None, &short),
-                ],
-                w,
-            );
-            buf.put_line(0, h - 1 - note_rows, &line, w);
+            draw_session_footer(card, buf, h - 1 - note_rows, w, palette);
         }
     }
+}
+
+fn draw_session_footer(card: &SessionCard, buf: &mut Buffer, y: u16, w: u16, palette: Palette) {
+    let (long, short, role) = match card.price.cost() {
+        Cost::Warm(Tail::Nothing) => (
+            "the engine still holds it".to_owned(),
+            "warm".to_owned(),
+            Role::Accent,
+        ),
+        Cost::Warm(Tail::Reads(reread)) => {
+            let tokens = at_most(reread.tokens);
+            (
+                format!("the engine keeps it and re-reads {tokens} tokens"),
+                format!("warm, re-reads {tokens}"),
+                Role::Accent,
+            )
+        }
+        Cost::Cold(reread) => {
+            let tokens = at_most(reread.tokens);
+            (
+                format!("the engine re-reads {tokens} tokens first"),
+                format!("re-reads {tokens}"),
+                Role::Cold,
+            )
+        }
+        Cost::Unknown => ("price unknown".to_owned(), "price ?".to_owned(), Role::Dim),
+    };
+    let title = clean(&card.title);
+    let form = |title: Option<&str>, price: &str| {
+        let mut line = Line::styled("⏎ ", palette.style(Role::Text));
+        line.push_text("resumes", palette.style(Role::Dim));
+        if let Some(title) = title {
+            line.push_text(" ", Style::DEFAULT);
+            line.push_text(title, palette.style(Role::Text));
+        }
+        line.push_text(" · ", palette.style(Role::Faint));
+        line.push_text(price, palette.style(role));
+        line
+    };
+    let line = first_fitting(
+        [
+            form(Some(&title), &long),
+            form(Some(&title), &short),
+            form(None, &short),
+        ],
+        w,
+    );
+    buf.put_line(0, y, &line, w);
+}
+
+/// Puts a left/right pair on one session card row; when `selected`, paints a continuous `Tint::Selected` surface from
+/// column 0 to `buf.width()` when surfaces are active.
+fn put_card_row(
+    buf: &mut Buffer,
+    y: u16,
+    left: &Line,
+    right: Option<&Line>,
+    selected: bool,
+    space_style: Style,
+    palette: Palette,
+) {
+    if !selected {
+        put_pair(buf, y, left, right);
+        return;
+    }
+    let width = buf.width();
+    let right = right.filter(|r| left.width() + r.width() + 2 <= width);
+    let mut row = left.truncated(width);
+    if let Some(right) = right {
+        let gap = width.saturating_sub(row.width() + right.width());
+        if gap > 0 {
+            row.push_known(" ".repeat(usize::from(gap)), space_style);
+        }
+        row.append(right);
+    }
+    row.pad_surface(width, Tint::Selected, palette);
+    buf.put_line(0, y, &row, width);
 }
 
 #[cfg(test)]

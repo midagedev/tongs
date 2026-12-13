@@ -15,16 +15,17 @@
 
 use std::mem;
 
-use super::{Compose, Last, Mode, Opened, Overlay, Queued, State};
+use super::{Compose, Last, Mode, Opened, Overlay, Queued, State, ThemePulse};
 use crate::cards::refusal_rows;
 use crate::composer::{HISTORY_LIMIT, Pushed};
-use crate::msg::{Effect, Key};
+use crate::msg::{Effect, Key, KeyCode};
 use crate::permission::{
     ApprovalMode, ModeShown, mode_rows, no_modes_refusal, unknown_mode_refusal,
 };
 use crate::slash::rows::{
     busy_refusal, engine_rows, help_rows, malformed_refusal, model_rows, set_bare_refusal,
-    shell_refusal, unknown_engine_refusal, unknown_refusal,
+    shell_refusal, theme_changed_rows, theme_rows, unknown_engine_refusal, unknown_refusal,
+    unknown_theme_refusal,
 };
 use crate::slash::{self, Command, Name, Offer};
 use crate::text::Line;
@@ -132,18 +133,66 @@ impl State {
         }
     }
 
-    /// Tab: writes out the one command the composer's letters offer, and says whether it did. Anything else it leaves
-    /// alone: several names are a choice the person makes by typing, and a near name is a suggestion, never an edit.
+    /// Tab: writes out the picked command from the `/` popup or the one command the composer's letters offer, and says
+    /// whether it did. Bare `/` with no row picked leaves the composer alone so several names remain a choice.
     pub(super) fn complete(&mut self) -> bool {
-        let Some(Offer::Names(_)) = self.offer() else {
+        let Some(Offer::Names(names)) = self.offer() else {
             return false;
         };
-        let Some(written) = slash::completed(self.composer.text()) else {
+        let written = if let Some(idx) =
+            self.slash_pick.index_for(self.composer.text(), names.len())
+            && let Some(&name) = names.get(idx)
+        {
+            let candidate = slash::written_name(name);
+            (candidate != self.composer.text()).then_some(candidate)
+        } else {
+            slash::completed(self.composer.text())
+        };
+        let Some(written) = written else {
             return false;
         };
         self.composer.clear();
         self.composer.insert(&written);
+        self.slash_pick.reset();
         true
+    }
+
+    /// Navigation keys while the `/` command popup lists multiple commands.
+    pub(super) fn slash_popup_key(&mut self, key: Key) -> Option<Vec<Effect>> {
+        if self.menu.is_some() {
+            return None;
+        }
+        let Some(Offer::Names(names)) = self.offer() else {
+            return None;
+        };
+        if names.len() <= 1 {
+            return None;
+        }
+        let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift;
+        let ctrl = key.mods.ctrl && !key.mods.alt && !key.mods.shift;
+        let text = self.composer.text();
+        let single_line = !text.contains('\n');
+        let picked = self.slash_pick.index_for(text, names.len()).is_some();
+        if (ctrl && key.code == KeyCode::Char('n'))
+            || (plain && key.code == KeyCode::Down && single_line)
+        {
+            self.slash_pick.step_next(text, names.len());
+            Some(Vec::new())
+        } else if (ctrl && key.code == KeyCode::Char('p'))
+            || (plain && key.code == KeyCode::Up && single_line && picked)
+        {
+            self.slash_pick.step_prev(text, names.len());
+            Some(Vec::new())
+        } else if plain
+            && key.code == KeyCode::Esc
+            && matches!(self.mode, Mode::Idle { .. })
+            && picked
+        {
+            self.slash_pick.reset();
+            Some(Vec::new())
+        } else {
+            None
+        }
     }
 
     /// Runs `command`. A match on every command: a new one does not compile until it has its arm, and each arm says
@@ -183,6 +232,28 @@ impl State {
                 value: value.as_str().to_owned(),
             }]),
             Command::Set(None) => self.refuse(&set_bare_refusal()),
+            Command::Theme(None) => {
+                if self.mode.run().is_none() {
+                    self.open_theme_menu();
+                } else {
+                    let rows = theme_rows(self.cols, self.palette);
+                    self.put_notice(rows);
+                }
+                Answered::Used(Vec::new())
+            }
+            Command::Theme(Some(word)) => match self.palette.apply_name(word.as_str()) {
+                Some(next) => {
+                    if next != self.palette {
+                        self.palette = next;
+                        self.theme_pulse = ThemePulse::start(self.now, self.motion);
+                    }
+                    let rows = theme_changed_rows(self.cols, self.palette);
+                    self.put_notice(rows);
+                    Answered::Used(Vec::new())
+                }
+                None => self.refuse(&unknown_theme_refusal(word.as_str())),
+            },
+            Command::Inspect => Answered::Used(self.open_inspect()),
             Command::Sessions => match self.sessions_ask() {
                 Some(effect) => Answered::Used(vec![effect]),
                 None => self.refuse(&busy_refusal(Name::Sessions)),
@@ -322,6 +393,7 @@ impl State {
     /// block of the answer is not cut, it finishes below them, so the answer reads whole and the rows sit where they
     /// were asked. A blank row sets them off from prose above and from what comes after.
     pub(super) fn put_notice(&mut self, rows: Vec<Line>) {
+        self.settle_stream();
         let mut lines = Vec::with_capacity(rows.len() + 2);
         if self.last == Last::Prose && self.ends_with_text() {
             lines.push(Line::new());

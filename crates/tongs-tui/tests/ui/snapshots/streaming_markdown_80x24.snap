@@ -10,13 +10,13 @@ The parser fails on the empty input case.
 
 Here is the fix:
 
+▏ rust ─────────────────────────────────────────────────────────────────────────
 ▏ fn parse(src: &str) -> Result<Vec<Item>, Error> {
 ▏     if src.is_empty() {
 ▏         return Ok(Vec::new());
 ▏     }
 ▏     scan(src)
 ▏ }▍
-
 
 
 
@@ -32,17 +32,18 @@ cursor (2, 22)
 TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
- 0: [0..2) accent+bold
+ 0: [0..2) accent+bg:badge+bold [2..32) bg:badge
  2: [24..35) bold
  4: [0..2) accent [2..11) code [20..23) code
  5: [0..2) accent [19..29) code
- 9: [0..2) ash [2..51) code
-10: [0..2) ash [2..25) code
-11: [0..2) ash [2..32) code
-12: [0..2) ash [2..7) code
-13: [0..2) ash [2..15) code
-14: [0..2) ash [2..3) code [3..4) accent
-21: [0..2) ash [3..5) ash [6..8) accent [8..10) Rgb(232, 98, 44) [10..12) Rgb(194, 65, 42) [12..14) Rgb(160, 64, 42) [14..80) faint
+ 9: [0..2) accent+bg:code [2..6) ash+bg:code+bold [6..7) bg:code [7..80) faint+bg:code
+10: [0..2) ash+bg:code [2..4) keyword+bg:code [4..5) bg:code [5..10) code+bg:code [10..17) bg:code [17..20) warn+bg:code [20..25) bg:code [25..31) warn+bg:code [31..32) bg:code [32..35) warn+bg:code [35..36) bg:code [36..40) warn+bg:code [40..43) bg:code [43..48) warn+bg:code [48..80) bg:code
+11: [0..2) ash+bg:code [2..6) bg:code [6..8) keyword+bg:code [8..13) bg:code [13..21) code+bg:code [21..80) bg:code
+12: [0..2) ash+bg:code [2..10) bg:code [10..16) keyword+bg:code [16..17) bg:code [17..19) code+bg:code [19..20) bg:code [20..23) warn+bg:code [23..25) bg:code [25..28) code+bg:code [28..80) bg:code
+13: [0..2) ash+bg:code [2..80) bg:code
+14: [0..2) ash+bg:code [2..6) bg:code [6..10) code+bg:code [10..80) bg:code
+15: [0..2) ash+bg:code [2..3) bg:code [3..4) accent+bg:code [4..80) bg:code
+21: [0..2) ash [3..5) accent+bg:badge [6..8) accent [8..10) Rgb(232, 98, 44) [10..12) Rgb(194, 65, 42) [12..14) Rgb(160, 64, 42) [14..18) faint [18..21) Rgb(160, 64, 42) [21..23) Rgb(194, 65, 42) [23..25) Rgb(232, 98, 44) [25..27) accent [27..28) Rgb(255, 196, 107) [28..29) Rgb(255, 235, 200) [29..30) accent [30..31) Rgb(194, 65, 42) [31..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash
 
@@ -50,16 +51,17 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
- 0: [0..2) accent+bold
+ 0: [0..2) accent+bg:badge+bold [2..32) bg:badge
  2: [24..35) bold
  4: [0..2) accent [2..11) code [20..23) code
  5: [0..2) accent [19..29) code
- 9: [0..2) ash [2..51) code
-10: [0..2) ash [2..25) code
-11: [0..2) ash [2..32) code
-12: [0..2) ash [2..7) code
-13: [0..2) ash [2..15) code
-14: [0..2) ash [2..3) code [3..4) accent
-21: [0..2) ash [3..5) ash [6..8) accent [8..10) Rgb(186, 82, 26) [10..12) Rgb(194, 94, 53) [12..14) Rgb(196, 122, 94) [14..80) faint
+ 9: [0..2) accent+bg:code [2..6) ash+bg:code+bold [6..7) bg:code [7..80) faint+bg:code
+10: [0..2) ash+bg:code [2..4) keyword+bg:code [4..5) bg:code [5..10) function+bg:code [10..17) bg:code [17..20) type+bg:code [20..25) bg:code [25..31) type+bg:code [31..32) bg:code [32..35) type+bg:code [35..36) bg:code [36..40) type+bg:code [40..43) bg:code [43..48) type+bg:code [48..80) bg:code
+11: [0..2) ash+bg:code [2..6) bg:code [6..8) keyword+bg:code [8..13) bg:code [13..21) function+bg:code [21..80) bg:code
+12: [0..2) ash+bg:code [2..10) bg:code [10..16) keyword+bg:code [16..17) bg:code [17..19) function+bg:code [19..20) bg:code [20..23) type+bg:code [23..25) bg:code [25..28) function+bg:code [28..80) bg:code
+13: [0..2) ash+bg:code [2..80) bg:code
+14: [0..2) ash+bg:code [2..6) bg:code [6..10) function+bg:code [10..80) bg:code
+15: [0..2) ash+bg:code [2..3) bg:code [3..4) accent+bg:code [4..80) bg:code
+21: [0..2) ash [3..5) accent+bg:badge [6..8) accent [8..10) Rgb(186, 82, 26) [10..12) Rgb(194, 94, 53) [12..14) Rgb(196, 122, 94) [14..18) faint [18..21) Rgb(196, 122, 94) [21..23) Rgb(194, 94, 53) [23..25) Rgb(186, 82, 26) [25..27) accent [27..28) Rgb(156, 58, 0) [28..29) hot [29..30) accent [30..31) Rgb(194, 94, 53) [31..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash

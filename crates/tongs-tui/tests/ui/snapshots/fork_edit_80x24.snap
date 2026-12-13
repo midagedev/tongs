@@ -34,8 +34,8 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) faint [2..3) accent+bold [3..72) faint
  1: [0..23) accent+bold [23..26) faint [26..44) ash
- 2: [0..2) accent+bold
-21: [0..2) accent [11..15) ash [16..18) Rgb(232, 98, 44) [18..20) Rgb(194, 65, 42) [20..22) Rgb(160, 64, 42) [22..42) faint [43..51) ash [51..78) Rgb(255, 235, 200) [78..80) faint
+ 2: [0..2) accent+bg:badge+bold [2..29) bg:badge
+21: [0..2) accent [3..9) accent [9..10) Rgb(255, 196, 107) [11..15) hot+bg:badge+bold [16..18) Rgb(232, 98, 44) [18..20) Rgb(194, 65, 42) [20..22) Rgb(160, 64, 42) [22..33) faint [33..36) Rgb(160, 64, 42) [36..38) Rgb(194, 65, 42) [38..40) Rgb(232, 98, 44) [40..42) accent [43..51) ash [51..78) Rgb(255, 235, 200) [78..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash
 
@@ -45,7 +45,7 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) faint [2..3) accent+bold [3..72) faint
  1: [0..23) accent+bold [23..26) faint [26..44) ash
- 2: [0..2) accent+bold
-21: [0..2) accent [11..15) ash [16..18) Rgb(186, 82, 26) [18..20) Rgb(194, 94, 53) [20..22) Rgb(196, 122, 94) [22..42) faint [43..51) ash [51..78) hot [78..80) faint
+ 2: [0..2) accent+bg:badge+bold [2..29) bg:badge
+21: [0..2) accent [3..9) accent [9..10) Rgb(156, 58, 0) [11..15) hot+bg:badge+bold [16..18) Rgb(186, 82, 26) [18..20) Rgb(194, 94, 53) [20..22) Rgb(196, 122, 94) [22..33) faint [33..36) Rgb(196, 122, 94) [36..38) Rgb(194, 94, 53) [38..40) Rgb(186, 82, 26) [40..42) accent [43..51) ash [51..78) hot [78..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash

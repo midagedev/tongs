@@ -35,6 +35,7 @@ use crate::approval::{Approval, CardView, Response};
 use crate::cards::MoveRead;
 use crate::event::{Mono, NodeId, Price, Stop, Tokens, WaitKind};
 use crate::gleed::Eyes;
+use crate::inspect::{InspectLog, InspectStep, InspectView};
 use crate::msg::{Effect, Key, KeyCode};
 use crate::sessions::SessionsModel;
 use crate::speed::Figures;
@@ -258,6 +259,8 @@ pub(crate) enum Overlay {
     Tree,
     /// The saved sessions.
     Sessions(SessionsModel),
+    /// The reasoning and tool-activity inspector (`Ctrl-X`, `/inspect`).
+    Inspect(InspectView),
 }
 
 /// What a key did on the overlay up.
@@ -271,46 +274,153 @@ enum Browsed {
 }
 
 impl Overlay {
-    /// A key on the overlay up, and the overlay after it: arrows (and `j`, `k`) move, Enter goes to the selected node
-    /// or session and closes, `e` on the tree asks to edit the selected turn's message, Esc, `q`, Ctrl-C, Ctrl-T and
-    /// Ctrl-O close. With none up the key is the composer's.
-    fn key(self, tree: &mut TreeModel, key: Key) -> (Overlay, Browsed) {
-        let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
-            || (key.mods.ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o')));
-        let (up, down) = (
-            matches!(key.code, KeyCode::Up | KeyCode::Char('k')),
-            matches!(key.code, KeyCode::Down | KeyCode::Char('j')),
-        );
-        let gone = match self {
-            Overlay::Closed => return (Overlay::Closed, Browsed::Composer),
-            Overlay::Tree | Overlay::Sessions(_) if close => Vec::new(),
-            Overlay::Tree if up || down => {
-                tree.move_selection(down);
-                return (Overlay::Tree, Browsed::Effects(Vec::new()));
-            }
-            Overlay::Tree if key.code == KeyCode::Enter => tree
-                .selected_id()
-                .map(|node| Effect::SwitchTo { node })
-                .into_iter()
-                .collect(),
-            Overlay::Tree if key.code == KeyCode::Char('e') => {
-                return (Overlay::Tree, Browsed::Edit);
-            }
-            Overlay::Sessions(mut list) if up || down => {
-                list.move_selection(down);
-                return (Overlay::Sessions(list), Browsed::Effects(Vec::new()));
-            }
-            Overlay::Sessions(list) if key.code == KeyCode::Enter => list
-                .selected_id()
-                .map(|session| Effect::Resume { session })
-                .into_iter()
-                .collect(),
-            open @ (Overlay::Tree | Overlay::Sessions(_)) => {
-                return (open, Browsed::Effects(Vec::new()));
-            }
-        };
-        (Overlay::Closed, Browsed::Effects(gone))
+    /// A key on the overlay up, and the overlay after it: arrows (and `j`, `k`) move, `/` starts live fuzzy filtering
+    /// in the tree and session overlays, Enter goes to the selected node or session and closes, `e` on the tree asks to
+    /// edit the selected turn's message, Esc, `q`, Ctrl-C, Ctrl-T and Ctrl-O close. With none up the key is the
+    /// composer's.
+    fn key(self, tree: &mut TreeModel, inspect: &InspectLog, key: Key) -> (Overlay, Browsed) {
+        let plain = !key.mods.ctrl && !key.mods.alt;
+        let ctrl = key.mods.ctrl && !key.mods.alt;
+        match self {
+            Overlay::Closed => (Overlay::Closed, Browsed::Composer),
+            Overlay::Inspect(mut view) => match view.key(inspect, key) {
+                InspectStep::Stay => (Overlay::Inspect(view), Browsed::Effects(Vec::new())),
+                InspectStep::Close => (Overlay::Closed, Browsed::Effects(Vec::new())),
+            },
+            Overlay::Tree => tree_overlay_key(tree, key, plain, ctrl),
+            Overlay::Sessions(list) => sessions_overlay_key(list, key, plain, ctrl),
+        }
     }
+}
+
+fn tree_overlay_key(tree: &mut TreeModel, key: Key, plain: bool, ctrl: bool) -> (Overlay, Browsed) {
+    if tree.is_filtering() {
+        let force_close = ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o'));
+        if force_close {
+            tree.clear_filter();
+            return (Overlay::Closed, Browsed::Effects(Vec::new()));
+        }
+        match key.code {
+            KeyCode::Esc => tree.clear_filter(),
+            KeyCode::Up => tree.move_selection(false),
+            KeyCode::Down => tree.move_selection(true),
+            KeyCode::Char('p') if ctrl => tree.move_selection(false),
+            KeyCode::Char('n') if ctrl => tree.move_selection(true),
+            KeyCode::Backspace => tree.filter_pop(),
+            KeyCode::Enter => {
+                let effects = tree
+                    .selected_id()
+                    .map(|node| Effect::SwitchTo { node })
+                    .into_iter()
+                    .collect();
+                tree.clear_filter();
+                return (Overlay::Closed, Browsed::Effects(effects));
+            }
+            KeyCode::Char(c) if plain => tree.filter_push(c),
+            KeyCode::Char(_)
+            | KeyCode::Tab
+            | KeyCode::Delete
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageUp
+            | KeyCode::PageDown => {}
+        }
+        return (Overlay::Tree, Browsed::Effects(Vec::new()));
+    }
+    let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+        || (ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o')));
+    if close {
+        return (Overlay::Closed, Browsed::Effects(Vec::new()));
+    }
+    let up = matches!(key.code, KeyCode::Up | KeyCode::Char('k'));
+    let down = matches!(key.code, KeyCode::Down | KeyCode::Char('j'));
+    if up || down {
+        tree.move_selection(down);
+        return (Overlay::Tree, Browsed::Effects(Vec::new()));
+    }
+    if plain && key.code == KeyCode::Char('/') {
+        tree.start_filter();
+        return (Overlay::Tree, Browsed::Effects(Vec::new()));
+    }
+    if key.code == KeyCode::Enter {
+        let effects = tree
+            .selected_id()
+            .map(|node| Effect::SwitchTo { node })
+            .into_iter()
+            .collect();
+        return (Overlay::Closed, Browsed::Effects(effects));
+    }
+    if key.code == KeyCode::Char('e') {
+        return (Overlay::Tree, Browsed::Edit);
+    }
+    (Overlay::Tree, Browsed::Effects(Vec::new()))
+}
+
+fn sessions_overlay_key(
+    mut list: SessionsModel,
+    key: Key,
+    plain: bool,
+    ctrl: bool,
+) -> (Overlay, Browsed) {
+    if list.is_filtering() {
+        let force_close = ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o'));
+        if force_close {
+            return (Overlay::Closed, Browsed::Effects(Vec::new()));
+        }
+        match key.code {
+            KeyCode::Esc => list.clear_filter(),
+            KeyCode::Up => list.move_selection(false),
+            KeyCode::Down => list.move_selection(true),
+            KeyCode::Char('p') if ctrl => list.move_selection(false),
+            KeyCode::Char('n') if ctrl => list.move_selection(true),
+            KeyCode::Backspace => list.filter_pop(),
+            KeyCode::Enter => {
+                let effects = list
+                    .selected_id()
+                    .map(|session| Effect::Resume { session })
+                    .into_iter()
+                    .collect();
+                return (Overlay::Closed, Browsed::Effects(effects));
+            }
+            KeyCode::Char(c) if plain => list.filter_push(c),
+            KeyCode::Char(_)
+            | KeyCode::Tab
+            | KeyCode::Delete
+            | KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Home
+            | KeyCode::End
+            | KeyCode::PageUp
+            | KeyCode::PageDown => {}
+        }
+        return (Overlay::Sessions(list), Browsed::Effects(Vec::new()));
+    }
+    let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
+        || (ctrl && matches!(key.code, KeyCode::Char('c' | 't' | 'o')));
+    if close {
+        return (Overlay::Closed, Browsed::Effects(Vec::new()));
+    }
+    let up = matches!(key.code, KeyCode::Up | KeyCode::Char('k'));
+    let down = matches!(key.code, KeyCode::Down | KeyCode::Char('j'));
+    if up || down {
+        list.move_selection(down);
+        return (Overlay::Sessions(list), Browsed::Effects(Vec::new()));
+    }
+    if plain && key.code == KeyCode::Char('/') {
+        list.start_filter();
+        return (Overlay::Sessions(list), Browsed::Effects(Vec::new()));
+    }
+    if key.code == KeyCode::Enter {
+        let effects = list
+            .selected_id()
+            .map(|session| Effect::Resume { session })
+            .into_iter()
+            .collect();
+        return (Overlay::Closed, Browsed::Effects(effects));
+    }
+    (Overlay::Sessions(list), Browsed::Effects(Vec::new()))
 }
 
 /// Where a key went.
@@ -486,7 +596,7 @@ impl Run {
             Ember::Tool
         } else if self.reasoning.is_some() {
             Ember::Thought
-        } else if !tail.shown().is_empty() {
+        } else if tail.has_shown() {
             Ember::Tail
         } else {
             Ember::Status
@@ -541,7 +651,8 @@ pub(crate) enum Ember {
     Status,
 }
 
-/// Reasoning in progress: only its last line is ever shown.
+/// Reasoning in progress: only its last line is shown inline, while a bounded copy of its full text is retained for
+/// the inspector (`Ctrl-X`, `/inspect`).
 #[derive(Debug)]
 pub(crate) struct Reasoning {
     /// When the first of it arrived.
@@ -552,9 +663,12 @@ pub(crate) struct Reasoning {
     pub(crate) done: usize,
     /// The last of those.
     pub(crate) last_done: String,
+    /// Bounded full text kept for the inspector overlay.
+    full: String,
 }
 
 const REASONING_LINE_CAP: usize = 4096;
+const REASONING_FULL_CAP: usize = 16 * 1024;
 
 impl Reasoning {
     fn new(since: Mono) -> Reasoning {
@@ -563,10 +677,25 @@ impl Reasoning {
             current: String::new(),
             done: 0,
             last_done: String::new(),
+            full: String::new(),
         }
     }
 
     fn push(&mut self, text: &str) {
+        if self.full.len() < REASONING_FULL_CAP {
+            let room = REASONING_FULL_CAP - self.full.len();
+            if text.len() <= room {
+                self.full.push_str(text);
+            } else {
+                let mut cut = room;
+                while cut > 0 && !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                if let Some(head) = text.get(..cut) {
+                    self.full.push_str(head);
+                }
+            }
+        }
         for (index, part) in text.split('\n').enumerate() {
             if index > 0 {
                 if self.current.trim().is_empty() {
@@ -585,6 +714,11 @@ impl Reasoning {
             }
             self.current.drain(..cut);
         }
+    }
+
+    /// Bounded full reasoning text collected so far, for the inspector overlay.
+    pub(crate) fn full(&self) -> &str {
+        &self.full
     }
 
     /// The line to show: the one being written, or the last that ended.
@@ -678,7 +812,8 @@ impl Activity {
         match self {
             Activity::Free {
                 stage: Stage::Working | Stage::Waiting { .. },
-                overlay: Overlay::Closed | Overlay::Tree | Overlay::Sessions(_),
+                overlay:
+                    Overlay::Closed | Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_),
             }
             | Activity::Deciding { .. } => (
                 Activity::Deciding {
@@ -701,13 +836,14 @@ impl Activity {
         self,
         typed: (Key, Mono),
         tree: &mut TreeModel,
+        inspect: &InspectLog,
         screen: (u16, u16),
         palette: Palette,
     ) -> (Activity, Keyed) {
         let (key, _) = typed;
         match self {
             Activity::Free { stage, overlay } => {
-                let (overlay, browsed) = overlay.key(tree, key);
+                let (overlay, browsed) = overlay.key(tree, inspect, key);
                 let keyed = match browsed {
                     Browsed::Composer => Keyed::Composer,
                     Browsed::Effects(effects) => Keyed::Effects(effects),
@@ -1113,12 +1249,13 @@ impl Mode {
         self,
         typed: (Key, Mono),
         tree: &mut TreeModel,
+        inspect: &InspectLog,
         screen: (u16, u16),
         palette: Palette,
     ) -> (Mode, Keyed) {
         let (key, _) = typed;
         match self {
-            Mode::Idle { compose, overlay } => match overlay.key(tree, key) {
+            Mode::Idle { compose, overlay } => match overlay.key(tree, inspect, key) {
                 (overlay, Browsed::Composer) => (Mode::Idle { compose, overlay }, Keyed::Composer),
                 (overlay, Browsed::Effects(effects)) => {
                     (Mode::Idle { compose, overlay }, Keyed::Effects(effects))
@@ -1133,7 +1270,7 @@ impl Mode {
             },
             Mode::Running(mut run) => {
                 let (activity, keyed) =
-                    mem::take(&mut run.activity).key(typed, tree, screen, palette);
+                    mem::take(&mut run.activity).key(typed, tree, inspect, screen, palette);
                 run.activity = activity;
                 (Mode::Running(run), keyed)
             }
@@ -1465,6 +1602,7 @@ mod tests {
         mode.key(
             (key, Mono(ARM_MS)),
             &mut TreeModel::default(),
+            &InspectLog::default(),
             (80, 24),
             palette,
         )
@@ -2122,6 +2260,8 @@ mod tests {
                 &eyes.lead(Mono(tick * TICK_MS), Motion::Full, palette),
                 Awaited::Decision(Shown::OnCard),
                 0,
+                Mono(tick * TICK_MS),
+                Motion::Full,
                 80,
                 palette,
             )

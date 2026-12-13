@@ -39,6 +39,8 @@ fn name_of(command: &Command) -> Name {
         Command::Stats => Name::Stats,
         Command::Config => Name::Config,
         Command::Set(_) => Name::Set,
+        Command::Theme(_) => Name::Theme,
+        Command::Inspect => Name::Inspect,
         Command::Quit => Name::Quit,
     }
 }

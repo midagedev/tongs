@@ -8,8 +8,11 @@ use std::mem;
 use super::{Mode, State};
 use crate::composer::Began;
 use crate::event::FileListing;
-use crate::mention::{Arrival, Ask, FileList, Fresh, Landed, Mention, Row, Step, Word, written};
+use crate::mention::{
+    Arrival, Ask, FileList, Fresh, Landed, Mention, Row, Step, Word, popup_rows, written,
+};
 use crate::msg::{Effect, Key, KeyCode};
+use crate::text::Line;
 
 impl State {
     /// Whether the composer is the one taking keys and is not showing a search: the only time a mention is open.
@@ -69,18 +72,24 @@ impl State {
     /// - Ctrl-N and Ctrl-P move the pick.
     /// - Esc closes the row, leaving the text, while no turn runs; a turn that runs keeps Esc as its stop.
     pub(super) fn mention_key(&mut self, key: Key) -> Option<Vec<Effect>> {
-        let Mention::Open { .. } = self.mention else {
+        let Mention::Open { hits, .. } = &self.mention else {
             return None;
         };
+        let multi = hits.len() > 1 && !self.composer.text().contains('\n');
         let ctrl = key.mods.ctrl && !key.mods.alt && !key.mods.shift;
+        let plain = !key.mods.ctrl && !key.mods.alt && !key.mods.shift;
         if plain_tab(key) {
             let (start, text) = self.mention_inserts()?;
             let caret = self.composer.caret_byte();
             self.composer.replace(start, caret, &text);
             Some(Vec::new())
-        } else if ctrl && key.code == KeyCode::Char('n') {
+        } else if (ctrl && key.code == KeyCode::Char('n'))
+            || (plain && key.code == KeyCode::Down && multi)
+        {
             Some(self.mention_step(Step::Next))
-        } else if ctrl && key.code == KeyCode::Char('p') {
+        } else if (ctrl && key.code == KeyCode::Char('p'))
+            || (plain && key.code == KeyCode::Up && multi)
+        {
             Some(self.mention_step(Step::Previous))
         } else if key.code == KeyCode::Esc
             && !key.mods.ctrl
@@ -111,6 +120,33 @@ impl State {
         match &self.mention {
             Mention::Open { word, picked, hits } => Some(Row::of(&self.files, word, *picked, hits)),
             Mention::Shut | Mention::Dismissed(_) => None,
+        }
+    }
+
+    /// Number of matches offered by an open `@` mention popup (0 when closed, walking, failed, or empty).
+    pub(crate) fn mention_popup_count(&self) -> usize {
+        if self.files.list().is_none() {
+            return 0;
+        }
+        match &self.mention {
+            Mention::Open { hits, .. } => hits.len(),
+            Mention::Shut | Mention::Dismissed(_) => 0,
+        }
+    }
+
+    /// Renders up to `budget` rows of the inline `@` mention popup.
+    pub(crate) fn mention_popup(&self, budget: usize, width: u16) -> Vec<Line> {
+        match &self.mention {
+            Mention::Open { word, picked, hits } => popup_rows(
+                &self.files,
+                word,
+                *picked,
+                hits,
+                budget,
+                width,
+                self.palette,
+            ),
+            Mention::Shut | Mention::Dismissed(_) => Vec::new(),
         }
     }
 

@@ -22,7 +22,7 @@ Updated the docs to say so.
 
 
 
-▗╺ waiting: summary (3s) ───────────────────────────────────────────────────────
+▗╺ waiting: summary (3s) ─────────────────────────────────────────────── ▪▪▫▫▫ ─
 ›
   esc stop  ^T tree      qwen3.8-27b q4 · 44k/131k ctx (33%) · 99% warm · parser
 --
@@ -36,9 +36,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 6: [0..2) accent+bold
+ 6: [0..2) accent+bg:badge+bold [2..15) bg:badge
 10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
-21: [0..2) accent [20..24) ash [25..27) Rgb(232, 98, 44) [27..29) Rgb(194, 65, 42) [29..31) Rgb(160, 64, 42) [31..80) faint
+21: [0..2) accent [3..4) Rgb(255, 196, 107) [4..10) accent [10..12) faint [20..24) hot+bg:badge+bold [25..27) Rgb(232, 98, 44) [27..29) Rgb(194, 65, 42) [29..31) Rgb(160, 64, 42) [31..40) faint [40..43) Rgb(160, 64, 42) [43..45) Rgb(194, 65, 42) [45..47) Rgb(232, 98, 44) [47..49) accent [49..50) Rgb(255, 196, 107) [50..51) Rgb(255, 235, 200) [51..52) accent [52..53) Rgb(194, 65, 42) [53..72) faint [73..75) accent [75..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash [25..39) ash [39..42) faint [45..46) faint [46..60) ash [60..63) faint [63..66) accent [66..71) ash [71..74) faint [74..80) ash
 
@@ -50,8 +50,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 6: [0..2) accent+bold
+ 6: [0..2) accent+bg:badge+bold [2..15) bg:badge
 10: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [36..43) ash [43..46) faint [49..57) ash
-21: [0..2) accent [20..24) ash [25..27) Rgb(186, 82, 26) [27..29) Rgb(194, 94, 53) [29..31) Rgb(196, 122, 94) [31..80) faint
+21: [0..2) accent [3..4) Rgb(156, 58, 0) [4..10) accent [10..12) faint [20..24) hot+bg:badge+bold [25..27) Rgb(186, 82, 26) [27..29) Rgb(194, 94, 53) [29..31) Rgb(196, 122, 94) [31..40) faint [40..43) Rgb(196, 122, 94) [43..45) Rgb(194, 94, 53) [45..47) Rgb(186, 82, 26) [47..49) accent [49..50) Rgb(156, 58, 0) [50..51) hot [51..52) accent [52..53) Rgb(194, 94, 53) [53..72) faint [73..75) accent [75..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash [25..39) ash [39..42) faint [45..46) faint [46..60) ash [60..63) faint [63..66) accent [66..71) ash [71..74) faint [74..80) ash

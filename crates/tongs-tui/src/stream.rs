@@ -9,7 +9,7 @@
 
 use std::mem;
 
-use crate::markdown::{Row, fence_at, render, split_chunks};
+use crate::markdown::{CodeResume, Row, fence_at, render, render_with, split_chunks};
 use crate::style::Palette;
 use crate::text::Line;
 
@@ -31,8 +31,46 @@ pub(crate) struct Stream {
     open: String,
     /// What of the message reached the scrollback: what the open block's source and the next rows follow from.
     committed: Committed,
-    /// The open block as laid out at the last `settle`.
-    tail: Tail,
+    /// Explicit layout cache state of the open block's live tail.
+    tail: TailState,
+}
+
+/// Whether the open block's live tail matches a settled [`Layout`] or has unlaid-out deltas pending.
+#[derive(Debug)]
+enum TailState {
+    /// New text arrived or layout has never run; retains the last shown tail until `relayout` / `finish`.
+    Dirty(Tail),
+    /// Laid out for `layout`; `relayout` with the same `layout` is an O(1) no-op.
+    Settled { layout: Layout, tail: Tail },
+}
+
+impl Default for TailState {
+    fn default() -> TailState {
+        TailState::Dirty(Tail::default())
+    }
+}
+
+impl TailState {
+    fn tail(&self) -> &Tail {
+        match self {
+            TailState::Dirty(tail) | TailState::Settled { tail, .. } => tail,
+        }
+    }
+
+    fn into_tail(self) -> Tail {
+        match self {
+            TailState::Dirty(tail) | TailState::Settled { tail, .. } => tail,
+        }
+    }
+
+    fn is_settled_for(&self, layout: Layout) -> bool {
+        matches!(self, TailState::Settled { layout: settled, .. } if *settled == layout)
+    }
+
+    fn mark_dirty(&mut self) {
+        let tail = mem::take(self).into_tail();
+        *self = TailState::Dirty(tail);
+    }
 }
 
 /// What of a message has reached the scrollback, which decides how the rows still to come follow it.
@@ -53,12 +91,14 @@ enum Resume {
     /// Rows of a paragraph went: the rest hangs under the same indent.
     Hang(Line),
     /// Rows of a code block went: the rest is inside the same fence, whose opening line is not in the source, so
-    /// rendering puts one back.
+    /// rendering puts one back and continues syntax highlighting from `code` without repeating the header.
     Fence {
         /// The fence's character.
         mark: char,
         /// How many of them open it.
         run: usize,
+        /// The fence's language and post-line highlighter state.
+        code: CodeResume,
     },
     /// The cut fell where a block begins that parses the same on its own (a list item, the code block after its
     /// paragraph): the rest is rendered afresh.
@@ -77,7 +117,7 @@ impl Committed {
     /// The fence the open block's source begins inside, if its cut fell in a code block.
     fn fence(&self) -> Option<(char, usize)> {
         match self {
-            Committed::Part(Resume::Fence { mark, run }) => Some((*mark, *run)),
+            Committed::Part(Resume::Fence { mark, run, .. }) => Some((*mark, *run)),
             Committed::Nothing
             | Committed::Blocks
             | Committed::Part(Resume::Hang(_) | Resume::Block) => None,
@@ -143,19 +183,24 @@ fn starts_block(rest: &str) -> bool {
 /// unclosed `**` renders as two asterisks until the closing pair comes): such rows are not committed, because the
 /// one-shot rendering of the finished text would draw them differently.
 fn shows_open_markup(text: &str) -> bool {
-    let chars: Vec<char> = text.chars().collect();
-    chars.iter().enumerate().any(|(i, c)| match c {
-        '*' | '`' | '[' | ']' | '~' | '<' | '\\' | '&' => true,
-        '_' => {
-            let before = i
-                .checked_sub(1)
-                .and_then(|j| chars.get(j))
-                .is_some_and(|b| b.is_alphanumeric());
-            let after = chars.get(i + 1).is_some_and(|a| a.is_alphanumeric());
-            !(before && after)
+    let mut prev: Option<char> = None;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        let hit = match c {
+            '*' | '`' | '[' | ']' | '~' | '<' | '\\' | '&' => true,
+            '_' => {
+                let before = prev.is_some_and(char::is_alphanumeric);
+                let after = chars.peek().copied().is_some_and(char::is_alphanumeric);
+                !(before && after)
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
         }
-        _ => false,
-    })
+        prev = Some(c);
+    }
+    false
 }
 
 /// `src` with the markers of inline markup that has not closed taken out: an unmatched backtick run and the emphasis
@@ -250,7 +295,7 @@ impl Stream {
     /// is hidden, so the text after it reads plain until the closer comes. Such rows are never committed while they
     /// show open markup, so what reaches the scrollback is the one-shot rendering either way.
     pub(crate) fn shown(&self) -> &[Row] {
-        match &self.tail {
+        match self.tail.tail() {
             Tail::Plain(rows) => rows,
             Tail::Masked { shown, .. } => shown,
         }
@@ -259,25 +304,91 @@ impl Stream {
     /// Whether a blank row separates the live tail from what was committed before it: the row the tail will have in
     /// the scrollback, shown while it is still live so that committing it moves nothing.
     pub(crate) fn lead_blank(&self) -> bool {
-        self.committed.blank_before() && !self.tail.rows().is_empty()
+        self.committed.blank_before() && !self.tail.tail().rows().is_empty()
     }
 
-    /// Adds text and returns the lines that became final.
-    pub(crate) fn push(&mut self, text: &str, layout: Layout) -> Vec<Line> {
+    /// Whether nothing is open or committed in this message yet.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.open.is_empty() && matches!(self.committed, Committed::Nothing)
+    }
+
+    /// Whether new text arrived that has not yet been settled into `tail`.
+    pub(crate) fn is_dirty(&self) -> bool {
+        matches!(self.tail, TailState::Dirty(_)) && !self.open.is_empty()
+    }
+
+    /// Whether any visible row is shown, or would be once settled: used by the status rule to decide where the ember
+    /// sits when a caller inspects `view` directly after `reduce` without calling `commit` first.
+    pub(crate) fn has_shown(&self) -> bool {
+        if !self.shown().is_empty() {
+            return true;
+        }
+        if !self.is_dirty() {
+            return false;
+        }
+        !self.open.trim().is_empty()
+    }
+
+    /// Appends streaming text without running markdown layout yet; [`Stream::relayout`] or [`Stream::finish`] settles
+    /// all buffered deltas together once per frame.
+    pub(crate) fn push_delta(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
         self.open.push_str(text);
-        self.settle(layout)
+        self.tail.mark_dirty();
     }
 
-    /// Re-lays out the open block (the terminal changed size or the budget did) and returns the lines that became
-    /// final.
+    /// Read-only preview of the live tail when `is_dirty()` is true (only reached if a caller calls `view` directly
+    /// without calling `commit` first; `Ui::render` always commits first so `is_dirty()` is false there).
+    pub(crate) fn preview_tail(&self, layout: Layout) -> (bool, Vec<Row>) {
+        let mut copy = Stream {
+            open: self.open.clone(),
+            committed: match &self.committed {
+                Committed::Nothing => Committed::Nothing,
+                Committed::Blocks => Committed::Blocks,
+                Committed::Part(Resume::Hang(line)) => Committed::Part(Resume::Hang(line.clone())),
+                Committed::Part(Resume::Fence { mark, run, code }) => {
+                    Committed::Part(Resume::Fence {
+                        mark: *mark,
+                        run: *run,
+                        code: *code,
+                    })
+                }
+                Committed::Part(Resume::Block) => Committed::Part(Resume::Block),
+            },
+            tail: TailState::default(),
+        };
+        drop(copy.settle(layout));
+        let lead = copy.lead_blank();
+        let rows = match copy.tail.into_tail() {
+            Tail::Plain(rows) => rows,
+            Tail::Masked { shown, .. } => shown,
+        };
+        (lead, rows)
+    }
+
+    /// Re-lays out the open block when text arrived or the layout changed, and returns the lines that became final.
     pub(crate) fn relayout(&mut self, layout: Layout) -> Vec<Line> {
+        if self.open.is_empty() && self.tail.tail().rows().is_empty() {
+            let tail = mem::take(&mut self.tail).into_tail();
+            self.tail = TailState::Settled { layout, tail };
+            return Vec::new();
+        }
+        if self.tail.is_settled_for(layout) {
+            return Vec::new();
+        }
         self.settle(layout)
     }
 
     /// The message ended: every row is final. Returns them and empties the stream.
     pub(crate) fn finish(&mut self, layout: Layout) -> Vec<Line> {
-        let mut out = self.settle(layout);
-        let rows = mem::take(&mut self.tail).into_rows();
+        let mut out = if self.tail.is_settled_for(layout) {
+            Vec::new()
+        } else {
+            self.settle(layout)
+        };
+        let rows = mem::take(&mut self.tail).into_tail().into_rows();
         self.append(&mut out, rows.into_iter().map(|row| row.line));
         *self = Stream::default();
         out
@@ -298,13 +409,14 @@ impl Stream {
 
     fn render_open(&self, src: &str, layout: Layout) -> Vec<Row> {
         match &self.committed {
-            Committed::Part(Resume::Fence { mark, run }) => {
+            Committed::Part(Resume::Fence { mark, run, code }) => {
                 let opener = format!("{}\n", mark.to_string().repeat(*run));
-                let mut rows = render(
+                let mut rows = render_with(
                     &format!("{opener}{src}"),
                     layout.width,
                     layout.palette,
                     None,
+                    Some(*code),
                 );
                 for row in &mut rows {
                     row.src_end = row.src_end.and_then(|end| end.checked_sub(opener.len()));
@@ -325,14 +437,16 @@ impl Stream {
     fn settle(&mut self, layout: Layout) -> Vec<Line> {
         let mut out = Vec::new();
         let (closed, _) = split_chunks(&self.open, self.committed.fence());
-        let consumed: usize = closed.iter().map(|chunk| chunk.len()).sum();
-        let chunks: Vec<String> = closed.into_iter().map(str::to_owned).collect();
-        for chunk in &chunks {
-            let rows = self.render_open(chunk, layout);
-            self.append(&mut out, rows.into_iter().map(|row| row.line));
-            self.committed = mem::take(&mut self.committed).ended();
+        if !closed.is_empty() {
+            let consumed: usize = closed.iter().map(|chunk| chunk.len()).sum();
+            let chunks: Vec<String> = closed.into_iter().map(str::to_owned).collect();
+            for chunk in &chunks {
+                let rows = self.render_open(chunk, layout);
+                self.append(&mut out, rows.into_iter().map(|row| row.line));
+                self.committed = mem::take(&mut self.committed).ended();
+            }
+            self.open.drain(..consumed);
         }
-        self.open.drain(..consumed);
         let rows = loop {
             let rows = self.render_open(&self.open, layout);
             let lead = usize::from(self.committed.blank_before() && !rows.is_empty());
@@ -341,13 +455,14 @@ impl Stream {
                 break rows;
             }
         };
-        self.tail = match hide_open_markers(&self.open) {
+        let tail = match hide_open_markers(&self.open) {
             Some(masked) if self.committed.fence().is_none() => Tail::Masked {
                 shown: self.render_open(&masked, layout),
                 rows,
             },
             Some(_) | None => Tail::Plain(rows),
         };
+        self.tail = TailState::Settled { layout, tail };
         out
     }
 
@@ -361,11 +476,13 @@ impl Stream {
         }
         let remainder = self.open.get(end..)?;
         if last.leaf == next.leaf {
-            if next.code {
+            if next.code.is_some()
+                && let Some(code) = last.code
+            {
                 let (mark, run) = fence_at(self.open.get(..end)?, self.committed.fence())?;
                 return Some(Cut {
                     at: end,
-                    resume: Resume::Fence { mark, run },
+                    resume: Resume::Fence { mark, run, code },
                 });
             }
             let rest = remainder.trim_start_matches([' ', '\n']);
@@ -417,11 +534,20 @@ impl Stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::highlight::{HlState, Lang};
+
+    impl Stream {
+        /// Adds text and settles immediately, for stream chunking tests.
+        pub(crate) fn push(&mut self, text: &str, layout: Layout) -> Vec<Line> {
+            self.push_delta(text);
+            self.settle(layout)
+        }
+    }
 
     impl Stream {
         /// The live tail: rows of the open block, at the layout of the last `settle`.
         fn live(&self) -> &[Row] {
-            self.tail.rows()
+            self.tail.tail().rows()
         }
     }
 
@@ -662,7 +788,14 @@ mod tests {
         assert!(
             matches!(
                 code.committed,
-                Committed::Part(Resume::Fence { mark: '`', run: 3 })
+                Committed::Part(Resume::Fence {
+                    mark: '`',
+                    run: 3,
+                    code: CodeResume {
+                        lang: Lang::Rust,
+                        ..
+                    },
+                })
             ),
             "a code block cut mid-way carries its fence: {:?}",
             code.committed
@@ -807,7 +940,16 @@ mod tests {
     #[test]
     fn each_phase_answers_the_questions_the_rows_ask() {
         let hang = || Committed::Part(Resume::Hang(Line::new()));
-        let fence = || Committed::Part(Resume::Fence { mark: '~', run: 4 });
+        let fence = || {
+            Committed::Part(Resume::Fence {
+                mark: '~',
+                run: 4,
+                code: CodeResume {
+                    lang: Lang::Plain,
+                    state: HlState::Normal,
+                },
+            })
+        };
         let block = || Committed::Part(Resume::Block);
         let phases = [
             (Committed::Nothing, false, None),

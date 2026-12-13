@@ -464,7 +464,7 @@ pub(crate) const CHAT_FLAGS: [Flag; 29] = [
         name: "--theme",
         short: None,
         value: Some("NAME"),
-        about: "dark or light; without it, the config file's `theme`, else dark",
+        about: "dark, light, or a curated scheme (forge, tokyo-night, catppuccin, rose-pine, mono, with optional -dark/-light); without it, the config file's `theme`, else dark",
     },
     Flag {
         name: "--reduced-motion",

@@ -1261,6 +1261,8 @@ show.eyes true
 show.eyes_source -
 show.endpoint true
 show.endpoint_source -
+show.surfaces true
+show.surfaces_source -
 shell_env -
 checks -
 stop_checks -

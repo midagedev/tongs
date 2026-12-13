@@ -1,29 +1,32 @@
-//! Colours, attributes and the palette: what a role looks like on a dark or a light terminal.
+//! Colours, attributes, subtle surface tints, and curated palettes for dark and light terminals.
 //!
-//! There is no background colour anywhere in this module, by construction: a [`Style`] holds a foreground and
-//! attributes only, so no screen can paint a background (design §11.4). Body text is the terminal's own foreground.
+//! Body text is always the terminal's own foreground on its own background. High-signal regions (code blocks, diff
+//! lines and changed words, selected rows, compact badges) may carry a subtle adaptive [`Tint`] background at
+//! [`Depth::TrueColor`] when surfaces are enabled (`show.surfaces = true`); every other colour depth (`Ansi256`,
+//! `Ansi16`, `NoColor`) and `show.surfaces = false` resolve every tint to [`Color::Default`], leaving the terminal's
+//! own background untouched.
 //!
-//! # The forge palette
+//! # The curated palettes
 //!
-//! One signature hue and one counterweight. **Ember** (orange) is tongs itself: the prompt mark, the active path, what
-//! the engine kept warm. **Steel** (a cool blue) is code, and **cold** (a greyer steel) is what had to be read again.
-//! Everything secondary is **ash**, a warm grey; rules and tree guides are **faint**, a decoration a step below text.
-//! Green, red and amber keep their usual meanings and nothing else.
+//! Five curated [`Scheme`]s, each with both [`Theme::Dark`] and [`Theme::Light`] variants:
 //!
-//! Motion uses the blacksmith's **heat scale**: cold iron, dull red, cherry, orange, ember, yellow, white heat
-//! ([`Palette::heat`]). The ember spinner breathes along it, a header word heats into place, the reuse meter fills with
-//! a white-hot edge. Heat is colour only: the glyphs of a screen never depend on the palette.
+//! - **Forge** (default): tongs's signature ember (orange) and cool steel (blue) counterweight, warm ash secondary text,
+//!   and the blacksmith's seven-step heat scale.
+//! - **Tokyo Night**: crisp indigo, sky cyan, violet, green, and amber accents.
+//! - **Catppuccin**: Mocha (dark) and Latte (light) soft pastel hues.
+//! - **Rosé Pine**: muted rose, gold, foam, and iris tones (Rosé Pine and Dawn).
+//! - **Mono**: distraction-free grayscale accents with semantic green, amber, and red preserved for safety signals.
 //!
-//! At [`Depth::TrueColor`] every role is RGB, chosen so that each text role has a contrast of at least 4.5:1 against
-//! black, `#171717`, `#1E1E1E` and `#282C34` (dark) and against white, `#FDF6E3` and `#EEEEEE` (light); the 256-colour
-//! fallbacks are checked against the same backgrounds with the standard table. The test `text_roles_meet_contrast`
-//! computes it. At [`Depth::Ansi16`] the terminal's theme owns the colours, so secondary text is SGR faint and the
-//! rest are ANSI entries the theme already adapts.
+//! Every text and syntax role in every scheme is checked by `text_roles_meet_contrast` to meet WCAG 2 contrast of at
+//! least 4.5:1 against black, `#171717`, `#1E1E1E`, and `#282C34` (dark) or white, `#FDF6E3`, and `#EEEEEE` (light) in
+//! both 24-bit and 256-colour depths, and against every surface [`Tint`] on which it is drawn.
 
-/// A foreground colour.
+use serde::{Deserialize, Serialize};
+
+/// A foreground or background colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Color {
-    /// The terminal's own foreground.
+    /// The terminal's own foreground or background.
     #[default]
     Default,
     /// One of the 16 ANSI colours, `0..=15`.
@@ -71,11 +74,13 @@ impl Attrs {
     }
 }
 
-/// A foreground colour and attributes.
+/// A foreground colour, an optional background colour, and text attributes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
     /// The foreground.
     pub fg: Color,
+    /// The background (`Color::Default` leaves the terminal's own background untouched).
+    pub bg: Color,
     /// The attributes.
     pub attrs: Attrs,
 }
@@ -84,6 +89,7 @@ impl Style {
     /// The terminal's default look.
     pub const DEFAULT: Style = Style {
         fg: Color::Default,
+        bg: Color::Default,
         attrs: Attrs::NONE,
     };
 
@@ -92,6 +98,17 @@ impl Style {
     pub const fn fg(self, fg: Color) -> Style {
         Style {
             fg,
+            bg: self.bg,
+            attrs: self.attrs,
+        }
+    }
+
+    /// This style with a background.
+    #[must_use]
+    pub const fn bg(self, bg: Color) -> Style {
+        Style {
+            fg: self.fg,
+            bg,
             attrs: self.attrs,
         }
     }
@@ -101,6 +118,7 @@ impl Style {
     pub const fn add(self, attrs: Attrs) -> Style {
         Style {
             fg: self.fg,
+            bg: self.bg,
             attrs: self.attrs.with(attrs),
         }
     }
@@ -138,6 +156,106 @@ pub enum Theme {
     Dark,
     /// A light background.
     Light,
+}
+
+impl Theme {
+    /// The word this theme is written with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Theme::Dark => "dark",
+            Theme::Light => "light",
+        }
+    }
+}
+
+/// A curated colour scheme; each scheme has both [`Theme::Dark`] and [`Theme::Light`] variants.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Scheme {
+    /// Tongs's signature ember and steel palette (the default).
+    #[default]
+    Forge,
+    /// Tokyo Night (Storm / Day).
+    TokyoNight,
+    /// Catppuccin (Mocha / Latte).
+    Catppuccin,
+    /// Rosé Pine (Main / Dawn).
+    RosePine,
+    /// Minimal monochrome accents with semantic status colours.
+    Mono,
+}
+
+impl Scheme {
+    /// Every built-in scheme, in the order `/theme` lists them.
+    pub const ALL: [Scheme; 5] = [
+        Scheme::Forge,
+        Scheme::TokyoNight,
+        Scheme::Catppuccin,
+        Scheme::RosePine,
+        Scheme::Mono,
+    ];
+
+    /// The canonical word typed after `/theme` or `--theme`.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Scheme::Forge => "forge",
+            Scheme::TokyoNight => "tokyo-night",
+            Scheme::Catppuccin => "catppuccin",
+            Scheme::RosePine => "rose-pine",
+            Scheme::Mono => "mono",
+        }
+    }
+
+    /// A short description for `/theme`.
+    #[must_use]
+    pub const fn about(self) -> &'static str {
+        match self {
+            Scheme::Forge => "warm ember & cool steel (default)",
+            Scheme::TokyoNight => "crisp indigo, cyan & violet",
+            Scheme::Catppuccin => "pastel mocha / latte",
+            Scheme::RosePine => "muted rose, gold & foam",
+            Scheme::Mono => "focused monochrome with semantic status",
+        }
+    }
+
+    /// Parses a scheme name (case-sensitive canonical word).
+    #[must_use]
+    pub fn parse(word: &str) -> Option<Scheme> {
+        match word {
+            "forge" => Some(Scheme::Forge),
+            "tokyo-night" => Some(Scheme::TokyoNight),
+            "catppuccin" => Some(Scheme::Catppuccin),
+            "rose-pine" => Some(Scheme::RosePine),
+            "mono" => Some(Scheme::Mono),
+            _ => None,
+        }
+    }
+}
+
+/// Parses a `--theme` or config `theme` setting into its [`Theme`] and [`Scheme`].
+///
+/// Accepts `dark`, `light`, any [`Scheme::word`] (defaulting to [`Theme::Dark`]), `<scheme>-dark`,
+/// `<scheme>-light`, and the common aliases `tokyo-day`, `catppuccin-mocha`, `catppuccin-latte`, and
+/// `rose-pine-dawn`.
+#[must_use]
+pub fn parse_theme(word: &str) -> Option<(Theme, Scheme)> {
+    match word {
+        "dark" | "forge" | "forge-dark" => Some((Theme::Dark, Scheme::Forge)),
+        "light" | "forge-light" => Some((Theme::Light, Scheme::Forge)),
+        "tokyo-night" | "tokyo-night-dark" => Some((Theme::Dark, Scheme::TokyoNight)),
+        "tokyo-night-light" | "tokyo-day" => Some((Theme::Light, Scheme::TokyoNight)),
+        "catppuccin" | "catppuccin-dark" | "catppuccin-mocha" => {
+            Some((Theme::Dark, Scheme::Catppuccin))
+        }
+        "catppuccin-light" | "catppuccin-latte" => Some((Theme::Light, Scheme::Catppuccin)),
+        "rose-pine" | "rose-pine-dark" => Some((Theme::Dark, Scheme::RosePine)),
+        "rose-pine-light" | "rose-pine-dawn" => Some((Theme::Light, Scheme::RosePine)),
+        "mono" | "mono-dark" => Some((Theme::Dark, Scheme::Mono)),
+        "mono-light" => Some((Theme::Light, Scheme::Mono)),
+        _ => None,
+    }
 }
 
 /// How many colours the terminal shows, down to none: the person asked for none (`NO_COLOR`), or the terminal cannot.
@@ -180,13 +298,49 @@ pub enum Role {
     Code,
     /// A link's text.
     Link,
+    /// Syntax highlight: language keywords (`fn`, `let`, `return`, `import`).
+    Keyword,
+    /// Syntax highlight: types, traits, structs, and classes (`String`, `Option`).
+    Type,
+    /// Syntax highlight: string and character literals.
+    String,
+    /// Syntax highlight: numeric and boolean literals.
+    Number,
+    /// Syntax highlight: comments (rendered italic, always meeting readable text contrast).
+    Comment,
+    /// Syntax highlight: function, method, and macro names.
+    Function,
 }
 
-/// A role-to-style table for one theme and one colour depth.
+/// A subtle adaptive background surface tint for high-signal regions.
+///
+/// Active only at [`Depth::TrueColor`] when surfaces are enabled (`show.surfaces = true`); every other depth and
+/// `show.surfaces = false` resolve every tint to [`Color::Default`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tint {
+    /// Fenced code block canvas.
+    Code,
+    /// Added line of a diff.
+    DiffAdd,
+    /// Changed word or span inside an added diff line.
+    DiffAddWord,
+    /// Removed line of a diff.
+    DiffDel,
+    /// Changed word or span inside a removed diff line.
+    DiffDelWord,
+    /// Selected row in a popup, picker, tree, or session list.
+    Selected,
+    /// Compact chip or badge (language tag, paste chip, key pill).
+    Badge,
+}
+
+/// A role-to-style table for one theme, colour scheme, colour depth, and surface preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     theme: Theme,
+    scheme: Scheme,
     depth: Depth,
+    surfaces: bool,
 }
 
 /// One colour as it is written in each depth: RGB, the nearest 256-colour entry, an ANSI-16 entry.
@@ -199,17 +353,34 @@ struct Tone {
 
 const fn tone(rgb: u32, indexed: u8, ansi: u8) -> Tone {
     Tone {
-        rgb: (
-            ((rgb >> 16) & 0xff) as u8,
-            ((rgb >> 8) & 0xff) as u8,
-            (rgb & 0xff) as u8,
-        ),
+        rgb: rgb_of(rgb),
         indexed,
         ansi,
     }
 }
 
-/// The tones of one theme, by role. The ANSI entry of `ash` and `faint` is unused: at 16 colours they are SGR faint.
+const fn rgb_of(rgb: u32) -> (u8, u8, u8) {
+    (
+        ((rgb >> 16) & 0xff) as u8,
+        ((rgb >> 8) & 0xff) as u8,
+        (rgb & 0xff) as u8,
+    )
+}
+
+/// The subtle `TrueColor` surface tints of one palette variant.
+#[derive(Clone, Copy, Debug)]
+struct Surfaces {
+    code: (u8, u8, u8),
+    diff_add: (u8, u8, u8),
+    diff_add_word: (u8, u8, u8),
+    diff_del: (u8, u8, u8),
+    diff_del_word: (u8, u8, u8),
+    selected: (u8, u8, u8),
+    badge: (u8, u8, u8),
+}
+
+/// The tones of one theme and scheme, by role. The ANSI entry of `ash`, `faint`, and `comment` is unused: at 16
+/// colours they are SGR faint.
 struct Tones {
     ash: Tone,
     faint: Tone,
@@ -220,8 +391,16 @@ struct Tones {
     warn: Tone,
     error: Tone,
     steel: Tone,
+    keyword: Tone,
+    ty: Tone,
+    string: Tone,
+    number: Tone,
+    comment: Tone,
+    function: Tone,
     /// The heat scale, cold iron to white heat; index 4 is the ember itself.
     heat: [Tone; HEAT_LEVELS],
+    /// Adaptive `TrueColor` surface tints.
+    surfaces: Surfaces,
 }
 
 /// The steps of the heat scale ([`Palette::heat`]).
@@ -230,7 +409,7 @@ pub(crate) const HEAT_LEVELS: usize = 7;
 pub(crate) const EMBER_HEAT: u8 = 4;
 
 // PIN(2026-12-09): contrast computed by `text_roles_meet_contrast` (design value: >= 4.5:1).
-const DARK: Tones = Tones {
+const FORGE_DARK: Tones = Tones {
     ash: tone(0xA3_9D_96, 247, 7),
     faint: tone(0x5E_58_53, 240, 8),
     ember: tone(0xFF_8F_40, 208, 11),
@@ -240,6 +419,12 @@ const DARK: Tones = Tones {
     warn: tone(0xE9_C4_6A, 185, 3),
     error: tone(0xFF_7B_72, 203, 1),
     steel: tone(0x82_AE_DB, 110, 6),
+    keyword: tone(0xFF_9B_5E, 209, 11),
+    ty: tone(0xE9_C4_6A, 185, 3),
+    string: tone(0x8C_C6_6E, 113, 2),
+    number: tone(0xD4_A6_FF, 183, 13),
+    comment: tone(0xA3_9D_96, 247, 7),
+    function: tone(0x82_AE_DB, 110, 6),
     heat: [
         tone(0x5E_58_53, 240, 8),
         tone(0xA0_40_2A, 124, 1),
@@ -249,10 +434,19 @@ const DARK: Tones = Tones {
         tone(0xFF_C4_6B, 215, 11),
         tone(0xFF_EB_C8, 230, 15),
     ],
+    surfaces: Surfaces {
+        code: rgb_of(0x16_18_1D),
+        diff_add: rgb_of(0x13_24_19),
+        diff_add_word: rgb_of(0x1C_36_24),
+        diff_del: rgb_of(0x2A_15_18),
+        diff_del_word: rgb_of(0x42_1E_23),
+        selected: rgb_of(0x22_25_2E),
+        badge: rgb_of(0x21_1E_1C),
+    },
 };
 
-// PIN(2026-12-09): as DARK, against the light backgrounds.
-const LIGHT: Tones = Tones {
+// PIN(2026-12-09): as FORGE_DARK, against the light backgrounds.
+const FORGE_LIGHT: Tones = Tones {
     ash: tone(0x6B_65_5F, 241, 8),
     faint: tone(0xA8_A0_98, 247, 7),
     ember: tone(0xB0_45_00, 94, 3),
@@ -262,6 +456,12 @@ const LIGHT: Tones = Tones {
     warn: tone(0x8A_5A_00, 58, 3),
     error: tone(0xB3_26_1E, 124, 1),
     steel: tone(0x2F_67_97, 24, 4),
+    keyword: tone(0xA8_3F_00, 94, 3),
+    ty: tone(0x7A_4F_00, 94, 3),
+    string: tone(0x2E_6B_24, 22, 2),
+    number: tone(0x6B_3F_A0, 54, 5),
+    comment: tone(0x6B_65_5F, 241, 8),
+    function: tone(0x25_5D_8C, 24, 4),
     heat: [
         tone(0xA8_A0_98, 247, 7),
         tone(0xC4_7A_5E, 173, 3),
@@ -271,13 +471,341 @@ const LIGHT: Tones = Tones {
         tone(0x9C_3A_00, 94, 1),
         tone(0x8A_2E_00, 88, 1),
     ],
+    surfaces: Surfaces {
+        code: rgb_of(0xF3_F2_EE),
+        diff_add: rgb_of(0xE8_F5_EC),
+        diff_add_word: rgb_of(0xD3_EC_DA),
+        diff_del: rgb_of(0xFC_E9_E7),
+        diff_del_word: rgb_of(0xF8_D6_D3),
+        selected: rgb_of(0xEA_EE_F4),
+        badge: rgb_of(0xEC_ED_F0),
+    },
+};
+
+// PIN(2026-12-13): contrast computed by `text_roles_meet_contrast` (>= 4.5:1 against base & surfaces).
+const TOKYO_DARK: Tones = Tones {
+    ash: tone(0x9A_A5_CE, 146, 7),
+    faint: tone(0x56_5F_89, 60, 8),
+    ember: tone(0x7A_A2_F7, 111, 12),
+    hot: tone(0xB4_F9_F8, 159, 14),
+    cold: tone(0x9A_AD_D9, 110, 6),
+    ok: tone(0x9E_CE_6A, 149, 2),
+    warn: tone(0xE0_AF_68, 179, 3),
+    error: tone(0xFF_7A_93, 210, 1),
+    steel: tone(0x7D_CF_FF, 117, 6),
+    keyword: tone(0xBB_9A_F7, 141, 13),
+    ty: tone(0x7D_CF_FF, 117, 6),
+    string: tone(0x9E_CE_6A, 149, 2),
+    number: tone(0x00FF_9E64, 215, 11),
+    comment: tone(0x9A_A5_CE, 146, 7),
+    function: tone(0x7A_A2_F7, 111, 12),
+    heat: [
+        tone(0x56_5F_89, 60, 8),
+        tone(0x5B_72_B0, 61, 4),
+        tone(0x64_81_CA, 68, 4),
+        tone(0x6F_91_E2, 74, 12),
+        tone(0x7A_A2_F7, 111, 12),
+        tone(0x99_D8_FF, 117, 14),
+        tone(0xDC_F5_FF, 195, 15),
+    ],
+    surfaces: Surfaces {
+        code: rgb_of(0x16_18_24),
+        diff_add: rgb_of(0x15_26_1E),
+        diff_add_word: rgb_of(0x1E_36_29),
+        diff_del: rgb_of(0x2B_17_20),
+        diff_del_word: rgb_of(0x43_20_2F),
+        selected: rgb_of(0x24_28_3B),
+        badge: rgb_of(0x25_2A_3D),
+    },
+};
+
+// PIN(2026-12-13): Tokyo Night Day, >= 4.5:1 against light base & surfaces.
+const TOKYO_LIGHT: Tones = Tones {
+    ash: tone(0x5A_60_7A, 60, 8),
+    faint: tone(0x9A_A0_B8, 146, 7),
+    ember: tone(0x26_55_B8, 25, 4),
+    hot: tone(0x17_38_85, 18, 4),
+    cold: tone(0x42_5B_7C, 60, 4),
+    ok: tone(0x34_69_28, 22, 2),
+    warn: tone(0x8A_59_08, 94, 3),
+    error: tone(0xB5_20_3D, 125, 1),
+    steel: tone(0x0E_66_8C, 24, 6),
+    keyword: tone(0x6A_39_B8, 54, 5),
+    ty: tone(0x0E_66_8C, 24, 6),
+    string: tone(0x34_69_28, 22, 2),
+    number: tone(0x9E_4A_0B, 94, 3),
+    comment: tone(0x5A_60_7A, 60, 8),
+    function: tone(0x26_55_B8, 25, 4),
+    heat: [
+        tone(0x9A_A0_B8, 146, 7),
+        tone(0x7B_86_B0, 103, 4),
+        tone(0x5E_73_B5, 61, 4),
+        tone(0x41_63_BA, 61, 4),
+        tone(0x26_55_B8, 25, 4),
+        tone(0x1E_45_9E, 19, 4),
+        tone(0x17_38_85, 18, 4),
+    ],
+    surfaces: Surfaces {
+        code: rgb_of(0xF0_F2_F7),
+        diff_add: rgb_of(0xE8_F5_EC),
+        diff_add_word: rgb_of(0xD3_EC_DA),
+        diff_del: rgb_of(0xFC_E9_EE),
+        diff_del_word: rgb_of(0xF8_D5_DE),
+        selected: rgb_of(0xE6_EB_F7),
+        badge: rgb_of(0xEA_ED_F5),
+    },
+};
+
+// PIN(2026-12-13): Catppuccin Mocha, >= 4.5:1 against dark base & surfaces.
+const CATPPUCCIN_DARK: Tones = Tones {
+    ash: tone(0xA6_AD_C8, 146, 7),
+    faint: tone(0x58_5B_70, 60, 8),
+    ember: tone(0xCB_A6_F7, 183, 13),
+    hot: tone(0xF5_E0_DC, 224, 15),
+    cold: tone(0x94_E2_D5, 116, 6),
+    ok: tone(0xA6_E3_A1, 151, 2),
+    warn: tone(0xF9_E2_AF, 223, 3),
+    error: tone(0xF3_8B_A8, 211, 1),
+    steel: tone(0x89_DC_EB, 117, 6),
+    keyword: tone(0xCB_A6_F7, 183, 13),
+    ty: tone(0xF9_E2_AF, 223, 3),
+    string: tone(0xA6_E3_A1, 151, 2),
+    number: tone(0xFA_B3_87, 216, 11),
+    comment: tone(0xA6_AD_C8, 146, 7),
+    function: tone(0x89_B4_FA, 111, 12),
+    heat: [
+        tone(0x58_5B_70, 60, 8),
+        tone(0x78_68_96, 97, 5),
+        tone(0x95_7A_BA, 139, 5),
+        tone(0xB0_90_D9, 140, 13),
+        tone(0xCB_A6_F7, 183, 13),
+        tone(0xE2_C6_F8, 183, 13),
+        tone(0xF5_E0_DC, 224, 15),
+    ],
+    surfaces: Surfaces {
+        code: rgb_of(0x18_18_25),
+        diff_add: rgb_of(0x16_25_1D),
+        diff_add_word: rgb_of(0x21_38_2B),
+        diff_del: rgb_of(0x2B_17_22),
+        diff_del_word: rgb_of(0x45_21_33),
+        selected: rgb_of(0x26_26_38),
+        badge: rgb_of(0x28_29_3B),
+    },
+};
+
+// PIN(2026-12-13): Catppuccin Latte, >= 4.5:1 against light base & surfaces.
+const CATPPUCCIN_LIGHT: Tones = Tones {
+    ash: tone(0x5C_5F_77, 60, 8),
+    faint: tone(0x9C_A0_B0, 146, 7),
+    ember: tone(0x72_2E_B5, 54, 5),
+    hot: tone(0x4E_1A_82, 54, 5),
+    cold: tone(0x12_67_70, 23, 6),
+    ok: tone(0x2A_6B_24, 22, 2),
+    warn: tone(0x96_52_00, 94, 3),
+    error: tone(0xB3_1B_3B, 125, 1),
+    steel: tone(0x1E_54_B5, 25, 4),
+    keyword: tone(0x72_2E_B5, 54, 5),
+    ty: tone(0x8F_57_00, 94, 3),
+    string: tone(0x2A_6B_24, 22, 2),
+    number: tone(0xA6_44_0A, 94, 3),
+    comment: tone(0x5C_5F_77, 60, 8),
+    function: tone(0x1E_54_B5, 25, 4),
+    heat: [
+        tone(0x9C_A0_B0, 146, 7),
+        tone(0x98_82_B8, 139, 5),
+        tone(0x8D_66_BA, 97, 5),
+        tone(0x80_4A_B8, 97, 5),
+        tone(0x72_2E_B5, 97, 5),
+        tone(0x5F_22_9B, 55, 5),
+        tone(0x4E_1A_82, 54, 5),
+    ],
+    surfaces: Surfaces {
+        code: rgb_of(0xF1_F2_F7),
+        diff_add: rgb_of(0xE8_F5_EC),
+        diff_add_word: rgb_of(0xD3_EC_DA),
+        diff_del: rgb_of(0xFC_E9_EE),
+        diff_del_word: rgb_of(0xF8_D5_DE),
+        selected: rgb_of(0xEC_E8_F7),
+        badge: rgb_of(0xED_EC_F4),
+    },
+};
+
+// PIN(2026-12-13): Rosé Pine, >= 4.5:1 against dark base & surfaces.
+const ROSE_PINE_DARK: Tones = Tones {
+    ash: tone(0xA4_9E_BD, 146, 7),
+    faint: tone(0x5A_55_70, 60, 8),
+    ember: tone(0xEB_BC_BA, 217, 13),
+    hot: tone(0xFA_DF_B8, 223, 15),
+    cold: tone(0xC4_A7_E7, 183, 5),
+    ok: tone(0x9C_CF_D8, 116, 6),
+    warn: tone(0xF6_C1_77, 222, 3),
+    error: tone(0xF2_7D_9C, 210, 1),
+    steel: tone(0x9C_CF_D8, 116, 6),
+    keyword: tone(0xC4_A7_E7, 183, 5),
+    ty: tone(0xF6_C1_77, 222, 3),
+    string: tone(0xEB_BC_BA, 217, 13),
+    number: tone(0xF6_C1_77, 222, 11),
+    comment: tone(0xA4_9E_BD, 146, 7),
+    function: tone(0x9C_CF_D8, 116, 6),
+    heat: [
+        tone(0x5A_55_70, 60, 8),
+        tone(0x88_64_73, 95, 5),
+        tone(0xAC_7E_85, 138, 1),
+        tone(0xCE_9D_9F, 181, 13),
+        tone(0xEB_BC_BA, 217, 13),
+        tone(0xF4_D0_B8, 223, 11),
+        tone(0xFA_DF_B8, 223, 15),
+    ],
+    surfaces: Surfaces {
+        code: rgb_of(0x19_17_24),
+        diff_add: rgb_of(0x16_25_27),
+        diff_add_word: rgb_of(0x21_37_3A),
+        diff_del: rgb_of(0x2C_18_22),
+        diff_del_word: rgb_of(0x46_23_34),
+        selected: rgb_of(0x26_23_3A),
+        badge: rgb_of(0x29_26_3D),
+    },
+};
+
+// PIN(2026-12-13): Rosé Pine Dawn, >= 4.5:1 against light base & surfaces.
+const ROSE_PINE_LIGHT: Tones = Tones {
+    ash: tone(0x63_5D_78, 60, 8),
+    faint: tone(0x9D_96_AE, 146, 7),
+    ember: tone(0x9E_36_4D, 125, 1),
+    hot: tone(0x70_1E_33, 89, 1),
+    cold: tone(0x6B_4A_91, 54, 5),
+    ok: tone(0x24_66_7D, 24, 6),
+    warn: tone(0x8F_58_0A, 94, 3),
+    error: tone(0xB4_28_50, 125, 1),
+    steel: tone(0x24_66_7D, 24, 6),
+    keyword: tone(0x6B_4A_91, 54, 5),
+    ty: tone(0x8F_58_0A, 94, 3),
+    string: tone(0x9E_36_4D, 125, 1),
+    number: tone(0x8F_58_0A, 94, 3),
+    comment: tone(0x63_5D_78, 60, 8),
+    function: tone(0x24_66_7D, 24, 6),
+    heat: [
+        tone(0x9D_96_AE, 146, 7),
+        tone(0xAE_7D_8B, 138, 1),
+        tone(0xAE_63_74, 132, 1),
+        tone(0xA8_4C_60, 131, 1),
+        tone(0x9E_36_4D, 125, 1),
+        tone(0x87_2A_40, 89, 1),
+        tone(0x70_1E_33, 89, 1),
+    ],
+    surfaces: Surfaces {
+        code: rgb_of(0xF5_F0_EC),
+        diff_add: rgb_of(0xE8_F3_F4),
+        diff_add_word: rgb_of(0xD2_E8_EA),
+        diff_del: rgb_of(0xFC_EA_EE),
+        diff_del_word: rgb_of(0xF8_D6_DE),
+        selected: rgb_of(0xF1_EA_EE),
+        badge: rgb_of(0xF0_EB_ED),
+    },
+};
+
+// PIN(2026-12-13): Focused monochrome dark, >= 4.5:1 against dark base & surfaces.
+const MONO_DARK: Tones = Tones {
+    ash: tone(0xA2_A2_A2, 247, 7),
+    faint: tone(0x5C_5C_5C, 240, 8),
+    ember: tone(0xE2_E2_E2, 254, 15),
+    hot: tone(0xFF_FF_FF, 231, 15),
+    cold: tone(0xB4_B4_B4, 249, 7),
+    ok: tone(0x8C_C6_6E, 113, 2),
+    warn: tone(0xE9_C4_6A, 185, 3),
+    error: tone(0xFF_7B_72, 203, 1),
+    steel: tone(0xC8_C8_C8, 251, 7),
+    keyword: tone(0xEC_EC_EC, 255, 15),
+    ty: tone(0xD0_D0_D0, 252, 7),
+    string: tone(0xB8_B8_B8, 250, 7),
+    number: tone(0xDC_DC_DC, 253, 15),
+    comment: tone(0xA2_A2_A2, 247, 7),
+    function: tone(0xE2_E2_E2, 254, 15),
+    heat: [
+        tone(0x5C_5C_5C, 240, 8),
+        tone(0x7C_7C_7C, 244, 8),
+        tone(0x9E_9E_9E, 247, 7),
+        tone(0xC0_C0_C0, 250, 7),
+        tone(0xE2_E2_E2, 254, 15),
+        tone(0xF2_F2_F2, 255, 15),
+        tone(0xFF_FF_FF, 231, 15),
+    ],
+    surfaces: Surfaces {
+        code: rgb_of(0x17_17_17),
+        diff_add: rgb_of(0x13_24_19),
+        diff_add_word: rgb_of(0x1C_36_24),
+        diff_del: rgb_of(0x2A_15_18),
+        diff_del_word: rgb_of(0x42_1E_23),
+        selected: rgb_of(0x25_25_25),
+        badge: rgb_of(0x27_27_27),
+    },
+};
+
+// PIN(2026-12-13): Focused monochrome light, >= 4.5:1 against light base & surfaces.
+const MONO_LIGHT: Tones = Tones {
+    ash: tone(0x62_62_62, 241, 8),
+    faint: tone(0xA4_A4_A4, 247, 7),
+    ember: tone(0x22_22_22, 235, 0),
+    hot: tone(0x00_00_00, 16, 0),
+    cold: tone(0x4F_4F_4F, 239, 8),
+    ok: tone(0x35_6E_24, 22, 2),
+    warn: tone(0x8A_5A_00, 58, 3),
+    error: tone(0xB3_26_1E, 124, 1),
+    steel: tone(0x3D_3D_3D, 237, 0),
+    keyword: tone(0x1A_1A_1A, 234, 0),
+    ty: tone(0x36_36_36, 236, 0),
+    string: tone(0x52_52_52, 239, 8),
+    number: tone(0x2B_2B_2B, 235, 0),
+    comment: tone(0x62_62_62, 241, 8),
+    function: tone(0x22_22_22, 235, 0),
+    heat: [
+        tone(0xA4_A4_A4, 247, 7),
+        tone(0x86_86_86, 244, 8),
+        tone(0x66_66_66, 241, 8),
+        tone(0x44_44_44, 238, 8),
+        tone(0x22_22_22, 235, 0),
+        tone(0x11_11_11, 233, 0),
+        tone(0x00_00_00, 16, 0),
+    ],
+    surfaces: Surfaces {
+        code: rgb_of(0xF3_F3_F3),
+        diff_add: rgb_of(0xE8_F5_EC),
+        diff_add_word: rgb_of(0xD3_EC_DA),
+        diff_del: rgb_of(0xFC_E9_E7),
+        diff_del_word: rgb_of(0xF8_D6_D3),
+        selected: rgb_of(0xEA_EA_EA),
+        badge: rgb_of(0xEC_EC_EC),
+    },
 };
 
 impl Palette {
-    /// A palette for a theme at a colour depth.
+    /// A palette for a theme at a colour depth, using the default [`Scheme::Forge`] scheme and surfaces enabled.
     #[must_use]
     pub const fn new(theme: Theme, depth: Depth) -> Palette {
-        Palette { theme, depth }
+        Palette {
+            theme,
+            scheme: Scheme::Forge,
+            depth,
+            surfaces: true,
+        }
+    }
+
+    /// This palette with another theme (dark or light).
+    #[must_use]
+    pub const fn with_theme(self, theme: Theme) -> Palette {
+        Palette { theme, ..self }
+    }
+
+    /// This palette with another colour scheme.
+    #[must_use]
+    pub const fn with_scheme(self, scheme: Scheme) -> Palette {
+        Palette { scheme, ..self }
+    }
+
+    /// This palette with subtle `TrueColor` surface tints turned on or off.
+    #[must_use]
+    pub const fn with_surfaces(self, surfaces: bool) -> Palette {
+        Palette { surfaces, ..self }
     }
 
     /// The theme.
@@ -286,16 +814,55 @@ impl Palette {
         self.theme
     }
 
+    /// The colour scheme.
+    #[must_use]
+    pub const fn scheme(self) -> Scheme {
+        self.scheme
+    }
+
     /// The colour depth.
     #[must_use]
     pub const fn depth(self) -> Depth {
         self.depth
     }
 
+    /// Whether `TrueColor` surface tints are enabled.
+    #[must_use]
+    pub const fn surfaces(self) -> bool {
+        self.surfaces
+    }
+
+    /// Applies a `/theme` argument to this palette: `dark` and `light` flip dark/light keeping the current scheme,
+    /// a bare scheme name (`tokyo-night`, `catppuccin`, ...) switches the scheme keeping dark/light, and explicit
+    /// combinations (`catppuccin-light`, `tokyo-day`, ...) set both.
+    #[must_use]
+    pub fn apply_name(self, word: &str) -> Option<Palette> {
+        match word {
+            "dark" => Some(self.with_theme(Theme::Dark)),
+            "light" => Some(self.with_theme(Theme::Light)),
+            other => {
+                if let Some(scheme) = Scheme::parse(other) {
+                    Some(self.with_scheme(scheme))
+                } else {
+                    let (theme, scheme) = parse_theme(other)?;
+                    Some(self.with_theme(theme).with_scheme(scheme))
+                }
+            }
+        }
+    }
+
     const fn tones(self) -> &'static Tones {
-        match self.theme {
-            Theme::Dark => &DARK,
-            Theme::Light => &LIGHT,
+        match (self.scheme, self.theme) {
+            (Scheme::Forge, Theme::Dark) => &FORGE_DARK,
+            (Scheme::Forge, Theme::Light) => &FORGE_LIGHT,
+            (Scheme::TokyoNight, Theme::Dark) => &TOKYO_DARK,
+            (Scheme::TokyoNight, Theme::Light) => &TOKYO_LIGHT,
+            (Scheme::Catppuccin, Theme::Dark) => &CATPPUCCIN_DARK,
+            (Scheme::Catppuccin, Theme::Light) => &CATPPUCCIN_LIGHT,
+            (Scheme::RosePine, Theme::Dark) => &ROSE_PINE_DARK,
+            (Scheme::RosePine, Theme::Light) => &ROSE_PINE_LIGHT,
+            (Scheme::Mono, Theme::Dark) => &MONO_DARK,
+            (Scheme::Mono, Theme::Light) => &MONO_LIGHT,
         }
     }
 
@@ -319,15 +886,26 @@ impl Palette {
     }
 
     /// The style of a role where there is no colour: the terminal's own text, with bold where the role is what the
-    /// person has to act on or has to notice (the prompt, a key to press, a wait for the person, a failure) and
-    /// underline for a link. The rest is told apart by its glyph and its words, which every screen already carries.
+    /// person has to act on or has to notice (the prompt, a key to press, a wait for the person, a failure, keywords),
+    /// italic for comments, and underline for a link. The rest is told apart by its glyph and its words, which every
+    /// screen already carries.
     const fn marked(role: Role) -> Style {
         match role {
-            Role::Text | Role::Dim | Role::Faint | Role::Cold | Role::Ok | Role::Code => {
-                Style::DEFAULT
+            Role::Text
+            | Role::Dim
+            | Role::Faint
+            | Role::Cold
+            | Role::Ok
+            | Role::Code
+            | Role::Type
+            | Role::String
+            | Role::Number
+            | Role::Function => Style::DEFAULT,
+            Role::Accent | Role::Hot | Role::Warn | Role::Error | Role::Keyword => {
+                Style::DEFAULT.bold()
             }
-            Role::Accent | Role::Hot | Role::Warn | Role::Error => Style::DEFAULT.bold(),
             Role::Link => Style::DEFAULT.underline(),
+            Role::Comment => Style::DEFAULT.italic(),
         }
     }
 
@@ -351,7 +929,46 @@ impl Palette {
             Role::Error => plain(tones.error).bold(),
             Role::Code => plain(tones.steel),
             Role::Link => plain(tones.steel).underline(),
+            Role::Keyword => plain(tones.keyword),
+            Role::Type => plain(tones.ty),
+            Role::String => plain(tones.string),
+            Role::Number => plain(tones.number),
+            Role::Comment => self.quiet(tones.comment).italic(),
+            Role::Function => plain(tones.function),
         }
+    }
+
+    /// The background colour of a surface tint: RGB at [`Depth::TrueColor`] when surfaces are enabled, and
+    /// [`Color::Default`] at every other depth or when `show.surfaces = false`.
+    #[must_use]
+    pub const fn tint(self, tint: Tint) -> Color {
+        if !self.surfaces || !matches!(self.depth, Depth::TrueColor) {
+            return Color::Default;
+        }
+        let s = self.tones().surfaces;
+        let (r, g, b) = match tint {
+            Tint::Code => s.code,
+            Tint::DiffAdd => s.diff_add,
+            Tint::DiffAddWord => s.diff_add_word,
+            Tint::DiffDel => s.diff_del,
+            Tint::DiffDelWord => s.diff_del_word,
+            Tint::Selected => s.selected,
+            Tint::Badge => s.badge,
+        };
+        Color::Rgb(r, g, b)
+    }
+
+    /// A role's style placed on a subtle surface tint (falls back cleanly to foreground-only when surfaces are off or
+    /// the depth is not `TrueColor`).
+    #[must_use]
+    pub fn on(self, role: Role, tint: Tint) -> Style {
+        self.style(role).bg(self.tint(tint))
+    }
+
+    /// A default-foreground style on a subtle surface tint.
+    #[must_use]
+    pub const fn surface_style(self, tint: Tint) -> Style {
+        Style::DEFAULT.bg(self.tint(tint))
     }
 
     /// A step of the heat scale: 0 is cold iron (as faint), [`EMBER_HEAT`] is the ember (as the accent), 6 is white
@@ -436,8 +1053,8 @@ mod tests {
         ("#EEEEEE", (0xee, 0xee, 0xee)),
     ];
 
-    /// The roles a person reads as text, by name, with their tone.
-    fn text_tones(tones: &Tones) -> [(&'static str, Tone); 8] {
+    /// Every role a person reads as text (ordinary + syntax), by name, with its tone.
+    fn text_tones(tones: &Tones) -> [(&'static str, Tone); 14] {
         [
             ("ash", tones.ash),
             ("ember", tones.ember),
@@ -447,33 +1064,48 @@ mod tests {
             ("warn", tones.warn),
             ("error", tones.error),
             ("steel", tones.steel),
+            ("keyword", tones.keyword),
+            ("type", tones.ty),
+            ("string", tones.string),
+            ("number", tones.number),
+            ("comment", tones.comment),
+            ("function", tones.function),
         ]
     }
 
     type Backgrounds = &'static [(&'static str, (u8, u8, u8))];
 
-    fn themes() -> [(&'static str, &'static Tones, Backgrounds); 2] {
-        [
-            ("dark", &DARK, &DARK_BACKGROUNDS),
-            ("light", &LIGHT, &LIGHT_BACKGROUNDS),
-        ]
+    fn all_variants() -> Vec<(String, &'static Tones, Backgrounds)> {
+        let mut out = Vec::new();
+        for scheme in Scheme::ALL {
+            for (theme, bgs) in [
+                (Theme::Dark, &DARK_BACKGROUNDS[..]),
+                (Theme::Light, &LIGHT_BACKGROUNDS[..]),
+            ] {
+                let tones = Palette::new(theme, Depth::TrueColor)
+                    .with_scheme(scheme)
+                    .tones();
+                out.push((format!("{}-{}", scheme.word(), theme.word()), tones, bgs));
+            }
+        }
+        out
     }
 
     #[test]
     fn text_roles_meet_contrast() {
-        for (theme, tones, backgrounds) in themes() {
+        for (variant, tones, backgrounds) in all_variants() {
             for (role, tone) in text_tones(tones) {
                 for (name, bg) in backgrounds {
                     let rgb = contrast(tone.rgb, *bg);
                     assert!(
                         rgb >= 4.5,
-                        "{theme} {role} RGB {:?} on {name}: {rgb:.2} is under 4.5:1",
+                        "{variant} {role} RGB {:?} on {name}: {rgb:.2} is under 4.5:1",
                         tone.rgb
                     );
                     let table = contrast(xterm(tone.indexed), *bg);
                     assert!(
                         table >= 4.5,
-                        "{theme} {role} 256-colour {} on {name}: {table:.2} is under 4.5:1",
+                        "{variant} {role} 256-colour {} on {name}: {table:.2} is under 4.5:1",
                         tone.indexed
                     );
                 }
@@ -482,14 +1114,98 @@ mod tests {
     }
 
     #[test]
+    fn surface_tints_keep_all_text_and_syntax_readable() {
+        for (variant, tones, _) in all_variants() {
+            let s = tones.surfaces;
+            let code_roles = [
+                ("ash", tones.ash),
+                ("steel", tones.steel),
+                ("keyword", tones.keyword),
+                ("type", tones.ty),
+                ("string", tones.string),
+                ("number", tones.number),
+                ("comment", tones.comment),
+                ("function", tones.function),
+            ];
+            for (role, tone) in code_roles {
+                let ratio = contrast(tone.rgb, s.code);
+                assert!(
+                    ratio >= 4.5,
+                    "{variant} {role} on Tint::Code {:?}: {ratio:.2} < 4.5",
+                    s.code
+                );
+            }
+            for (name, fg, bg) in [
+                ("ok on DiffAdd", tones.ok.rgb, s.diff_add),
+                ("ok on DiffAddWord", tones.ok.rgb, s.diff_add_word),
+                ("error on DiffDel", tones.error.rgb, s.diff_del),
+                ("error on DiffDelWord", tones.error.rgb, s.diff_del_word),
+                ("ember on Selected", tones.ember.rgb, s.selected),
+                ("ash on Selected", tones.ash.rgb, s.selected),
+                ("ember on Badge", tones.ember.rgb, s.badge),
+                ("ash on Badge", tones.ash.rgb, s.badge),
+                ("steel on Badge", tones.steel.rgb, s.badge),
+            ] {
+                let ratio = contrast(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "{variant} {name} ({fg:?} on {bg:?}): {ratio:.2} < 4.5"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn surface_tints_only_paint_at_truecolour_when_enabled() {
+        let all_tints = [
+            Tint::Code,
+            Tint::DiffAdd,
+            Tint::DiffAddWord,
+            Tint::DiffDel,
+            Tint::DiffDelWord,
+            Tint::Selected,
+            Tint::Badge,
+        ];
+        for scheme in Scheme::ALL {
+            for theme in [Theme::Dark, Theme::Light] {
+                let enabled = Palette::new(theme, Depth::TrueColor).with_scheme(scheme);
+                for tint in all_tints {
+                    assert!(
+                        matches!(enabled.tint(tint), Color::Rgb(..)),
+                        "{scheme:?} {theme:?} {tint:?} must paint an RGB tint when TrueColor + surfaces=true"
+                    );
+                }
+                let disabled = enabled.with_surfaces(false);
+                for tint in all_tints {
+                    assert_eq!(
+                        disabled.tint(tint),
+                        Color::Default,
+                        "{scheme:?} {theme:?} {tint:?} must be transparent when surfaces=false"
+                    );
+                }
+                for depth in [Depth::Ansi256, Depth::Ansi16, Depth::NoColor] {
+                    let degraded = Palette::new(theme, depth).with_scheme(scheme);
+                    for tint in all_tints {
+                        assert_eq!(
+                            degraded.tint(tint),
+                            Color::Default,
+                            "{scheme:?} {theme:?} {depth:?} {tint:?} must be transparent outside TrueColor"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn decoration_stays_below_text_and_visible() {
-        for (theme, tones, backgrounds) in themes() {
+        for (variant, tones, backgrounds) in all_variants() {
             for (name, bg) in backgrounds {
                 let faint = contrast(tones.faint.rgb, *bg);
                 let ash = contrast(tones.ash.rgb, *bg);
                 assert!(
                     (1.8..ash).contains(&faint),
-                    "{theme} on {name}: faint ({faint:.2}) must be visible and quieter than ash ({ash:.2})"
+                    "{variant} on {name}: faint ({faint:.2}) must be visible and quieter than ash ({ash:.2})"
                 );
             }
         }
@@ -497,21 +1213,21 @@ mod tests {
 
     #[test]
     fn the_heat_scale_rests_on_the_ember_and_climbs() {
-        for (theme, tones, backgrounds) in themes() {
+        for (variant, tones, backgrounds) in all_variants() {
             assert_eq!(
                 tones.heat[usize::from(EMBER_HEAT)].rgb,
                 tones.ember.rgb,
-                "{theme}: the scale's ember step is the accent, so a heated thing settles exactly on it"
+                "{variant}: the scale's ember step is the accent, so a heated thing settles exactly on it"
             );
             assert_eq!(
                 tones.heat[0].rgb, tones.faint.rgb,
-                "{theme}: cold iron is the faint tone"
+                "{variant}: cold iron is the faint tone"
             );
             let (_, bg) = backgrounds[0];
             let rising: Vec<f64> = tones.heat.iter().map(|t| contrast(t.rgb, bg)).collect();
             assert!(
                 rising.windows(2).all(|pair| pair[1] > pair[0]),
-                "{theme}: each step of heat stands out more than the last: {rising:?}"
+                "{variant}: each step of heat stands out more than the last: {rising:?}"
             );
         }
         let palette = Palette::new(Theme::Dark, Depth::TrueColor);
@@ -542,6 +1258,12 @@ mod tests {
             (Role::Error, Style::DEFAULT.bold()),
             (Role::Code, Style::DEFAULT),
             (Role::Link, Style::DEFAULT.underline()),
+            (Role::Keyword, Style::DEFAULT.bold()),
+            (Role::Type, Style::DEFAULT),
+            (Role::String, Style::DEFAULT),
+            (Role::Number, Style::DEFAULT),
+            (Role::Comment, Style::DEFAULT.italic()),
+            (Role::Function, Style::DEFAULT),
         ];
         for theme in [Theme::Dark, Theme::Light] {
             let palette = Palette::new(theme, Depth::NoColor);
@@ -569,6 +1291,41 @@ mod tests {
     }
 
     #[test]
+    fn parse_theme_and_apply_name_handle_all_schemes_and_modes() {
+        assert_eq!(parse_theme("dark"), Some((Theme::Dark, Scheme::Forge)));
+        assert_eq!(parse_theme("light"), Some((Theme::Light, Scheme::Forge)));
+        assert_eq!(
+            parse_theme("tokyo-night"),
+            Some((Theme::Dark, Scheme::TokyoNight))
+        );
+        assert_eq!(
+            parse_theme("tokyo-day"),
+            Some((Theme::Light, Scheme::TokyoNight))
+        );
+        assert_eq!(
+            parse_theme("catppuccin-latte"),
+            Some((Theme::Light, Scheme::Catppuccin))
+        );
+        assert_eq!(
+            parse_theme("rose-pine-dawn"),
+            Some((Theme::Light, Scheme::RosePine))
+        );
+        assert_eq!(
+            parse_theme("mono-light"),
+            Some((Theme::Light, Scheme::Mono))
+        );
+        assert_eq!(parse_theme("pink"), None);
+
+        let base = Palette::new(Theme::Light, Depth::TrueColor);
+        let switched = base.apply_name("tokyo-night").expect("scheme keeps light");
+        assert_eq!(switched.theme(), Theme::Light);
+        assert_eq!(switched.scheme(), Scheme::TokyoNight);
+        let dark = switched.apply_name("dark").expect("dark keeps scheme");
+        assert_eq!(dark.theme(), Theme::Dark);
+        assert_eq!(dark.scheme(), Scheme::TokyoNight);
+    }
+
+    #[test]
     fn a_breath_rises_and_falls() {
         let levels: Vec<u8> = (0..8).map(|tick| breath(tick, 8, 2, 6)).collect();
         assert_eq!(
@@ -582,8 +1339,8 @@ mod tests {
     #[test]
     #[ignore = "prints the contrast table; run by hand"]
     fn palette_table() {
-        for (theme, tones, backgrounds) in themes() {
-            println!("{theme}");
+        for (variant, tones, backgrounds) in all_variants() {
+            println!("{variant}");
             for (role, tone) in text_tones(tones)
                 .into_iter()
                 .chain([("faint", tones.faint)])

@@ -17,12 +17,12 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-
-
-
-
-
-────────────────────────────────────────────────────────────────────────────────
+    /help           list these commands
+    /sessions       the saved sessions of this folder; Enter opens one (Ctrl-O)
+    /tree           the conversation's tree; Enter goes to a node (Ctrl-T)
+    /new            a new session in this folder, here; this one stays saved
+  … 12 more
+──────────────────────────────────────────────────────────────────────── ▪▪▫▫▫ ─
 › /
   /help  /sessions  /tree  /new  …  qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
@@ -36,8 +36,13 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
-21: [0..80) faint
-22: [0..2) accent+bold
+16: [4..5) accent+bold [20..39) ash
+17: [4..5) accent+bold [20..79) ash
+18: [4..5) accent+bold [20..74) ash
+19: [4..5) accent+bold [20..76) ash
+20: [0..11) ash
+21: [0..72) faint [73..75) accent [75..80) faint
+22: [0..2) accent+bold [2..3) accent+bg:badge+bold
 23: [31..34) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
 
 == styles, light ==
@@ -48,6 +53,11 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
-21: [0..80) faint
-22: [0..2) accent+bold
+16: [4..5) accent+bold [20..39) ash
+17: [4..5) accent+bold [20..79) ash
+18: [4..5) accent+bold [20..74) ash
+19: [4..5) accent+bold [20..76) ash
+20: [0..11) ash
+21: [0..72) faint [73..75) accent [75..80) faint
+22: [0..2) accent+bold [2..3) accent+bg:badge+bold
 23: [31..34) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash

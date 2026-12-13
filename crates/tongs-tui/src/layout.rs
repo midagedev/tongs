@@ -38,6 +38,38 @@ pub(crate) const RULE_MIN_ROWS: u16 = 3;
 /// A terminal this tall or taller has the hint row for the answer to what is being typed (a command's completion, a file,
 /// a search), which is worth a row before the key hints are.
 pub(crate) const ANSWER_MIN_ROWS: u16 = 4;
+/// A terminal this tall or taller shows a multi-row inline popup for `/` commands and `@` file mentions above the
+/// status rule.
+pub(crate) const POPUP_MIN_ROWS: u16 = 14;
+/// Maximum rows an inline completion popup may take.
+pub(crate) const POPUP_MAX_ROWS: u16 = 5;
+
+/// An inline picker menu drawn over the status rule (`/mode`, `/theme`): a title, option rows, and the highlighted
+/// option index kept in view when the terminal is short.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Menu {
+    /// Title row shown above the options when room allows.
+    pub(crate) title: Line,
+    /// Option rows, in display order.
+    pub(crate) options: Vec<Line>,
+    /// Index of the highlighted option kept in view by [`window`].
+    pub(crate) selected: usize,
+    /// Optional preview/footer row shown below the options when room allows.
+    pub(crate) footer: Option<Line>,
+}
+
+/// Which slice of `0..count` fits inside `budget` rows around `selected`, and how many rows are hidden on each side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WindowSlice {
+    /// First visible option index.
+    pub(crate) start: usize,
+    /// Exclusive end of visible option indices.
+    pub(crate) end: usize,
+    /// Hidden options before `start` (drawn as one `… N more` row when non-zero).
+    pub(crate) above: usize,
+    /// Hidden options after `end` (drawn as one `… N more` row when non-zero).
+    pub(crate) below: usize,
+}
 
 /// What an open menu wants: its option rows (the selected one among them), a title, and the blank rows around it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +78,8 @@ pub(crate) struct MenuWant {
     pub(crate) options: u16,
     /// Whether it has a title row.
     pub(crate) title: bool,
+    /// Preview/footer rows wanted below the options (0 or 1).
+    pub(crate) footer: u16,
     /// Whether a blank row sets it off from the text above.
     pub(crate) lead_blank: bool,
     /// Whether a blank row follows it.
@@ -73,6 +107,8 @@ pub(crate) struct Wants {
     pub(crate) settle: u16,
     /// An open menu.
     pub(crate) menu: Option<MenuWant>,
+    /// Rows wanted by an inline `/` or `@` popup above the status rule (0 when none).
+    pub(crate) popup: u16,
     /// Whether the hint row would hold the answer to what is being typed, not the key hints.
     pub(crate) answers: bool,
 }
@@ -84,6 +120,8 @@ pub(crate) struct MenuShare {
     pub(crate) options: u16,
     /// The title row is shown.
     pub(crate) title: bool,
+    /// Preview/footer rows shown below the options (0 or 1).
+    pub(crate) footer: u16,
     /// The blank row above.
     pub(crate) lead_blank: bool,
     /// The blank row below.
@@ -95,6 +133,7 @@ impl MenuShare {
     pub(crate) fn rows(self) -> u16 {
         self.options
             + u16::from(self.title)
+            + self.footer
             + u16::from(self.lead_blank)
             + u16::from(self.trail_blank)
     }
@@ -122,6 +161,8 @@ pub(crate) struct Shares {
     pub(crate) hint: u16,
     /// What an open menu gets.
     pub(crate) menu: MenuShare,
+    /// Rows given to an inline `/` or `@` popup above the status rule.
+    pub(crate) popup: u16,
     /// Rows the streaming tail may take.
     pub(crate) tail: u16,
 }
@@ -169,24 +210,91 @@ pub(crate) fn share(wants: &Wants) -> Shares {
         let whole = options == menu.options;
         shares.hint = take(u16::from(rows >= hint_from));
         let title = whole && menu.title && take(1) == 1;
+        let footer = if title && menu.footer > 0 { take(1) } else { 0 };
         let lead_blank = title && menu.lead_blank && take(1) == 1;
         let trail_blank = title && menu.trail_blank && take(1) == 1;
         shares.menu = MenuShare {
             options,
             title,
+            footer,
             lead_blank,
             trail_blank,
         };
     } else {
         shares.hint = take(u16::from(rows >= hint_from));
+        if rows >= POPUP_MIN_ROWS && wants.card == 0 && wants.popup > 0 {
+            shares.popup = take(wants.popup.min(POPUP_MAX_ROWS));
+        }
     }
     shares.tail = free;
     shares
 }
 
 /// `… 3 more`, in the dim tone, indented as the options are.
-fn more(count: usize, palette: Palette) -> Line {
+pub(crate) fn more_row(count: usize, palette: Palette) -> Line {
     Line::styled(&format!("  … {count} more"), palette.style(Role::Dim))
+}
+
+/// Computes the visible index slice of `count` options around `selected` within `budget` rows.
+pub(crate) fn window_slice(count: usize, selected: usize, budget: usize) -> WindowSlice {
+    if budget == 0 || count == 0 {
+        return WindowSlice {
+            start: 0,
+            end: 0,
+            above: 0,
+            below: 0,
+        };
+    }
+    if budget >= count {
+        return WindowSlice {
+            start: 0,
+            end: count,
+            above: 0,
+            below: 0,
+        };
+    }
+    let selected = selected.min(count - 1);
+    let one = budget - 1;
+    if one > 0 && selected < one {
+        return WindowSlice {
+            start: 0,
+            end: one,
+            above: 0,
+            below: count - one,
+        };
+    }
+    if one > 0 && selected >= count - one {
+        return WindowSlice {
+            start: count - one,
+            end: count,
+            above: count - one,
+            below: 0,
+        };
+    }
+    if one == 0 {
+        return WindowSlice {
+            start: selected,
+            end: selected + 1,
+            above: 0,
+            below: 0,
+        };
+    }
+    if budget == 2 {
+        return WindowSlice {
+            start: selected,
+            end: selected + 1,
+            above: 0,
+            below: count - 1,
+        };
+    }
+    let both = budget - 2;
+    let start = selected.saturating_sub(both / 2).min(count - both);
+    WindowSlice {
+        start,
+        end: start + both,
+        above: start,
+        below: count - start - both,
+    }
 }
 
 /// `options` in `budget` rows with the one at `selected` always among them: every option when they fit; otherwise a
@@ -199,39 +307,15 @@ pub(crate) fn window(
     budget: usize,
     palette: Palette,
 ) -> Vec<Line> {
-    let count = options.len();
-    if budget == 0 || count == 0 {
-        return Vec::new();
+    let slice = window_slice(options.len(), selected, budget);
+    let mut lines = Vec::with_capacity(budget);
+    if slice.above > 0 {
+        lines.push(more_row(slice.above, palette));
     }
-    if budget >= count {
-        return options.to_vec();
+    lines.extend_from_slice(options.get(slice.start..slice.end).unwrap_or(&[]));
+    if slice.below > 0 {
+        lines.push(more_row(slice.below, palette));
     }
-    let selected = selected.min(count - 1);
-    let show = |from: usize, to: usize| options.get(from..to).unwrap_or(&[]).to_vec();
-    let one = budget - 1;
-    if one > 0 && selected < one {
-        let mut lines = show(0, one);
-        lines.push(more(count - one, palette));
-        return lines;
-    }
-    if one > 0 && selected >= count - one {
-        let mut lines = vec![more(count - one, palette)];
-        lines.extend(show(count - one, count));
-        return lines;
-    }
-    if one == 0 {
-        return show(selected, selected + 1);
-    }
-    if budget == 2 {
-        let mut lines = show(selected, selected + 1);
-        lines.push(more(count - 1, palette));
-        return lines;
-    }
-    let both = budget - 2;
-    let start = selected.saturating_sub(both / 2).min(count - both);
-    let mut lines = vec![more(start, palette)];
-    lines.extend(show(start, start + both));
-    lines.push(more(count - start - both, palette));
     lines
 }
 

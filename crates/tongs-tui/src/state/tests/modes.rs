@@ -498,3 +498,313 @@ fn the_open_menu_follows_the_mode_in_force_and_keeps_its_option_in_view_on_a_sho
         "the transcript has the whole menu: {written:?}"
     );
 }
+
+#[test]
+fn mode_picker_moves_with_arrows_and_applies_on_enter() {
+    let mut s = opened(80, 24, Some(ApprovalMode::Ask));
+    type_text(&mut s, "/mode");
+    enter(&mut s);
+    press(&mut s, Key::plain(KeyCode::Down));
+    press(&mut s, Key::plain(KeyCode::Down));
+    let rows = screen(&s).0;
+    assert!(
+        rows.iter().any(|row| row.contains("▸ plan")),
+        "Down twice moves selection to plan: {rows:?}"
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("ask") && row.contains("(active)")),
+        "the currently active mode stays marked while browsing: {rows:?}"
+    );
+    assert_eq!(
+        enter(&mut s),
+        [Effect::SetMode {
+            mode: ApprovalMode::Plan
+        }],
+        "Enter applies the highlighted mode"
+    );
+    assert!(s.menu.is_none(), "applying closes the picker");
+}
+
+#[test]
+fn theme_picker_live_previews_reverts_on_esc_and_applies_on_enter() {
+    use crate::style::{Scheme, Theme};
+
+    let mut s = opened(80, 24, Some(ApprovalMode::Ask));
+    let initial = s.palette;
+    type_text(&mut s, "/theme");
+    enter(&mut s);
+    assert!(
+        s.menu.is_some(),
+        "bare /theme opens the interactive picker when idle"
+    );
+    press(&mut s, Key::plain(KeyCode::Down));
+    assert_eq!(
+        s.palette.scheme(),
+        Scheme::TokyoNight,
+        "moving cursor live-previews the next scheme"
+    );
+    press(&mut s, Key::plain(KeyCode::Tab));
+    assert_eq!(s.palette.theme(), Theme::Light, "Tab flips dark/light live");
+    press(&mut s, Key::plain(KeyCode::Esc));
+    assert_eq!(
+        s.palette, initial,
+        "Esc restores the palette before opening"
+    );
+    assert!(s.menu.is_none(), "Esc closes the picker");
+
+    // Reopen, move to Catppuccin, and confirm with Enter.
+    type_text(&mut s, "/theme");
+    enter(&mut s);
+    press(&mut s, Key::plain(KeyCode::Down));
+    press(&mut s, Key::plain(KeyCode::Down));
+    enter(&mut s);
+    assert_eq!(s.palette.scheme(), Scheme::Catppuccin);
+    assert!(s.menu.is_none());
+    let rows = committed(&mut s).join(" ");
+    assert!(
+        rows.contains("catppuccin (dark)"),
+        "Enter confirms the previewed theme in the transcript: {rows:?}"
+    );
+}
+
+#[test]
+fn slash_popup_steps_with_down_and_completes_with_tab() {
+    let mut s = opened(80, 24, Some(ApprovalMode::Ask));
+    type_text(&mut s, "/");
+    // Without stepping in, Tab leaves bare `/` alone.
+    press(&mut s, Key::plain(KeyCode::Tab));
+    assert_eq!(s.composer.text(), "/");
+    // Step down twice: `/help` (0) -> `/sessions` (1), then Tab completes `/sessions`.
+    press(&mut s, Key::plain(KeyCode::Down));
+    press(&mut s, Key::plain(KeyCode::Down));
+    let rows = screen(&s).0;
+    assert!(
+        rows.iter().any(|row| row.contains("▸ /sessions")),
+        "the stepped command is highlighted in the popup: {rows:?}"
+    );
+    press(&mut s, Key::plain(KeyCode::Tab));
+    assert_eq!(s.composer.text(), "/sessions");
+}
+
+#[test]
+fn tree_and_sessions_overlays_support_slash_fuzzy_filtering() {
+    use crate::event::{LeftOut, Price, SessionCard, SessionId, Tokens};
+
+    let mut s = opened(80, 24, Some(ApprovalMode::Ask));
+    event(
+        &mut s,
+        UiEvent::TreeChanged {
+            tree: super::tree_with_prompts(),
+        },
+    );
+    press(&mut s, Key::ctrl('t'));
+    assert!(s.tree_open());
+    press(&mut s, Key::char('/'));
+    for ch in "test".chars() {
+        press(&mut s, Key::char(ch));
+    }
+    let rows = screen(&s).0;
+    assert!(
+        rows.iter().any(|row| row.contains("/ test")),
+        "tree filter bar shows query: {rows:?}"
+    );
+    let effects = enter(&mut s);
+    assert!(
+        matches!(effects.as_slice(), [Effect::SwitchTo { .. }]),
+        "Enter switches to the filtered node: {effects:?}"
+    );
+    assert!(!s.tree_open());
+
+    // Sessions overlay `/` fuzzy search.
+    event(
+        &mut s,
+        UiEvent::SessionsListed {
+            sessions: vec![
+                SessionCard {
+                    id: SessionId(1),
+                    title: "fix parser".to_owned(),
+                    folder: "~/work".to_owned(),
+                    model: "qwen-27b".to_owned(),
+                    age_secs: 60,
+                    turns: 4,
+                    tokens: Some(Tokens(2_000)),
+                    price: Price::default(),
+                },
+                SessionCard {
+                    id: SessionId(2),
+                    title: "upgrade renderer".to_owned(),
+                    folder: "~/work".to_owned(),
+                    model: "qwen-27b".to_owned(),
+                    age_secs: 120,
+                    turns: 6,
+                    tokens: Some(Tokens(4_000)),
+                    price: Price::default(),
+                },
+            ],
+            left_out: LeftOut::default(),
+        },
+    );
+    press(&mut s, Key::char('/'));
+    for ch in "rnd".chars() {
+        press(&mut s, Key::char(ch));
+    }
+    assert_eq!(
+        enter(&mut s),
+        [Effect::Resume {
+            session: SessionId(2)
+        }],
+        "fuzzy search matches `upgrade renderer` and resumes it on Enter"
+    );
+}
+
+#[test]
+fn ctrl_x_and_inspect_command_open_inspector_with_recorded_thoughts() {
+    use crate::event::Stop;
+
+    let mut s = opened(80, 20, Some(ApprovalMode::Ask));
+    type_text(&mut s, "hi");
+    enter(&mut s);
+    event(
+        &mut s,
+        UiEvent::ReasoningDelta {
+            text: "step one\nstep two details".to_owned(),
+        },
+    );
+    event(
+        &mut s,
+        UiEvent::TextDelta {
+            text: "answer".to_owned(),
+        },
+    );
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+
+    press(&mut s, Key::ctrl('x'));
+    assert!(s.holds_keys(), "Ctrl-X opens the inspector overlay");
+    let rows = screen(&s).0;
+    assert!(
+        rows.iter().any(|row| row.contains("step two details")),
+        "inspector shows full recorded reasoning: {rows:?}"
+    );
+    press(&mut s, Key::plain(KeyCode::Esc));
+    assert!(!s.holds_keys(), "Esc closes the inspector overlay");
+
+    type_text(&mut s, "/inspect");
+    enter(&mut s);
+    assert!(s.holds_keys(), "/inspect opens the same overlay");
+}
+
+#[test]
+fn workspace_info_and_context_micro_bar_appear_on_status_rule_when_room_allows() {
+    use crate::event::Tokens;
+
+    let mut s = opened(90, 24, Some(ApprovalMode::Edits));
+    event(
+        &mut s,
+        UiEvent::WorkspaceInfo {
+            git_branch: Some("feat/tui".to_owned()),
+            project_file: Some("AGENTS.md".to_owned()),
+        },
+    );
+    event(
+        &mut s,
+        UiEvent::Context {
+            used: Tokens(80_000),
+            window: Some(Tokens(100_000)),
+            images: 0,
+        },
+    );
+    let rule = rule_row(&s);
+    assert!(
+        rule.contains("git:feat/tui"),
+        "git branch badge appears on wide status rule: {rule:?}"
+    );
+    assert!(
+        rule.contains("▪▪▪▪▫"),
+        "5-cell narrow context micro-bar reflects 80% fill: {rule:?}"
+    );
+    // Narrow terminal drops optional badges so mode word stays intact.
+    let mut narrow = opened(30, 12, Some(ApprovalMode::Edits));
+    event(
+        &mut narrow,
+        UiEvent::WorkspaceInfo {
+            git_branch: Some("feat/tui".to_owned()),
+            project_file: None,
+        },
+    );
+    event(
+        &mut narrow,
+        UiEvent::Context {
+            used: Tokens(80_000),
+            window: Some(Tokens(100_000)),
+            images: 0,
+        },
+    );
+    let narrow_rule = rule_row(&narrow);
+    assert!(
+        narrow_rule.contains("edits") && !narrow_rule.contains("git:"),
+        "narrow status rule drops cockpit badges first: {narrow_rule:?}"
+    );
+}
+
+#[test]
+fn theme_shimmer_runs_a_bounded_sweep_and_returns_idle_clock_to_none() {
+    use crate::state::THEME_PULSE_TICKS;
+    use crate::status::TICK_MS;
+
+    let mut s = opened(90, 24, Some(ApprovalMode::Edits));
+    assert_eq!(s.tick_interval(), None, "idle UI starts with no clock");
+
+    type_text(&mut s, "/theme");
+    enter(&mut s);
+    assert_eq!(s.tick_interval(), None, "opening /theme starts no pulse");
+
+    // Stepping to Tokyo Night triggers a bounded horizon shimmer.
+    press(&mut s, Key::plain(KeyCode::Down));
+    assert_eq!(
+        s.tick_interval(),
+        Some(TICK_MS),
+        "theme preview starts the bounded shimmer clock"
+    );
+    for step in 1..THEME_PULSE_TICKS {
+        reduce(
+            &mut s,
+            Msg::Tick {
+                at: Mono(step * TICK_MS),
+            },
+        );
+        assert_eq!(
+            s.tick_interval(),
+            Some(TICK_MS),
+            "shimmer stays active at tick {step}"
+        );
+    }
+    reduce(
+        &mut s,
+        Msg::Tick {
+            at: Mono(THEME_PULSE_TICKS * TICK_MS),
+        },
+    );
+    assert_eq!(
+        s.tick_interval(),
+        None,
+        "shimmer self-terminates cleanly so idle UI returns to zero wakeups"
+    );
+
+    // Under reduced motion, switching themes never requests a clock.
+    let mut calm = State::new(Config {
+        cols: 90,
+        rows: 24,
+        theme: Theme::Dark,
+        depth: Depth::TrueColor,
+        motion: Motion::Reduced,
+        keys: Keys::Legacy,
+    });
+    type_text(&mut calm, "/theme tokyo-night");
+    enter(&mut calm);
+    assert_eq!(
+        calm.tick_interval(),
+        None,
+        "reduced motion starts no theme shimmer"
+    );
+}

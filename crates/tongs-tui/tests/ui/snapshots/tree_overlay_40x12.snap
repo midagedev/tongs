@@ -11,7 +11,7 @@ tongs · tree
 
 
 
-
+› try nom, please
 ⏎ turn 2 · re-reads up to 14k
 --
 cursor (29, 11) hidden
@@ -24,7 +24,8 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [2..3) accent
  3: [2..5) accent
  4: [2..4) faint [4..6) accent [6..7) hot+bold
- 5: [0..2) hot+bold [2..5) faint [6..13) bold
+ 5: [0..2) hot+bg:selected+bold [2..5) faint+bg:selected [5..6) bg:selected [6..13) bg:selected+bold [13..40) bg:selected
+10: [0..2) accent [2..17) ash
 11: [2..8) ash [8..11) faint [11..29) cold
 
 == styles, light ==
@@ -35,5 +36,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [2..3) accent
  3: [2..5) accent
  4: [2..4) faint [4..6) accent [6..7) hot+bold
- 5: [0..2) hot+bold [2..5) faint [6..13) bold
+ 5: [0..2) hot+bg:selected+bold [2..5) faint+bg:selected [5..6) bg:selected [6..13) bg:selected+bold [13..40) bg:selected
+10: [0..2) accent [2..17) ash
 11: [2..8) ash [8..11) faint [11..29) cold

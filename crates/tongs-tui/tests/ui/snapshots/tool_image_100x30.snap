@@ -28,7 +28,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-╺▗ working (0s) ────────────────────────────────────────────────────────────────────────────────────
+╺▗ working (0s) ──────────────────────────────────────────────────────────────────────────── ▫▫▫▫▫ ─
 ›
   esc stop  ^T tree              qwen3.8-27b q4 · 12k/131k ctx (9%) +1 image (counted by the engine)
 --
@@ -42,9 +42,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 6: [0..2) accent+bold
+ 6: [0..2) accent+bg:badge+bold [2..38) bg:badge
  8: [0..2) ok [2..6) bold [7..15) code [15..44) ash
-27: [0..2) accent [11..15) ash [16..18) Rgb(232, 98, 44) [18..20) Rgb(194, 65, 42) [20..22) Rgb(160, 64, 42) [22..100) faint
+27: [0..2) accent [3..10) accent [11..15) hot+bg:badge+bold [16..18) Rgb(232, 98, 44) [18..20) Rgb(194, 65, 42) [20..22) Rgb(160, 64, 42) [22..75) faint [75..78) Rgb(160, 64, 42) [78..80) Rgb(194, 65, 42) [80..82) Rgb(232, 98, 44) [82..84) accent [84..85) Rgb(255, 196, 107) [85..86) Rgb(255, 235, 200) [86..87) accent [87..88) Rgb(194, 65, 42) [88..92) faint [93..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash [33..47) ash [47..50) faint [53..54) faint [54..100) ash
 
@@ -56,8 +56,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
- 6: [0..2) accent+bold
+ 6: [0..2) accent+bg:badge+bold [2..38) bg:badge
  8: [0..2) ok [2..6) bold [7..15) code [15..44) ash
-27: [0..2) accent [11..15) ash [16..18) Rgb(186, 82, 26) [18..20) Rgb(194, 94, 53) [20..22) Rgb(196, 122, 94) [22..100) faint
+27: [0..2) accent [3..10) accent [11..15) hot+bg:badge+bold [16..18) Rgb(186, 82, 26) [18..20) Rgb(194, 94, 53) [20..22) Rgb(196, 122, 94) [22..75) faint [75..78) Rgb(196, 122, 94) [78..80) Rgb(194, 94, 53) [80..82) Rgb(186, 82, 26) [82..84) accent [84..85) Rgb(156, 58, 0) [85..86) hot [86..87) accent [87..88) Rgb(194, 94, 53) [88..92) faint [93..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash [33..47) ash [47..50) faint [53..54) faint [54..100) ash

@@ -4,8 +4,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::layout::Menu;
 use crate::msg::{Key, KeyCode, Mods};
-use crate::style::{Palette, Role, Style};
+use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
 
 /// How much the chat may do without asking. The words are the ones a person types (`/mode edits`).
@@ -191,20 +192,64 @@ pub(crate) fn mode_fitting(mode: ApprovalMode, room: u16, palette: Palette) -> O
         .find(|form| form.width() <= room)
 }
 
-/// `/mode`'s answer as a menu: a title that names the mode in force, and one option row a mode, each with what it means,
-/// the one in force marked `▸`.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ModeMenu {
-    /// `mode edits`.
-    pub(crate) title: Line,
-    /// One row a mode, in the order of [`ApprovalMode::MODES`].
-    pub(crate) options: Vec<Line>,
-    /// The index of the mode in force among the options.
-    pub(crate) selected: usize,
+/// The index of `mode` in [`ApprovalMode::MODES`].
+pub(crate) fn mode_index(mode: ApprovalMode) -> usize {
+    ApprovalMode::MODES
+        .iter()
+        .position(|candidate| *candidate == mode)
+        .unwrap_or(0)
 }
 
-/// `/mode`'s menu for the mode in force, each row cut to `width`.
-pub(crate) fn mode_menu(shown: ApprovalMode, width: u16, palette: Palette) -> ModeMenu {
+/// `/mode`'s interactive menu for the mode in force, with `cursor` highlighted (`Tint::Selected` when surfaces are on),
+/// each row cut to `width`.
+pub(crate) fn mode_menu(shown: ApprovalMode, cursor: usize, width: u16, palette: Palette) -> Menu {
+    let cursor = cursor.min(ApprovalMode::MODES.len().saturating_sub(1));
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let mut title = Line::styled("  ", Style::DEFAULT);
+    title.push_text("mode", ash);
+    title.push_text(&format!(" {}", shown.word()), text.bold());
+    let title = title.truncated(width);
+    let options = ApprovalMode::MODES
+        .into_iter()
+        .enumerate()
+        .map(|(idx, mode)| {
+            let picked = idx == cursor;
+            let active = mode == shown;
+            let mark = if picked { "▸ " } else { "  " };
+            let (lead_style, word_style, desc_style) = if picked {
+                (
+                    palette.on(Role::Accent, Tint::Selected).bold(),
+                    palette.on(Role::Text, Tint::Selected).bold(),
+                    palette.on(Role::Dim, Tint::Selected),
+                )
+            } else {
+                (Style::DEFAULT, text, ash)
+            };
+            let mut line = Line::styled("  ", if picked { lead_style } else { Style::DEFAULT });
+            line.push_text(mark, lead_style);
+            line.push_text(&format!("{:<5}", mode.word()), word_style);
+            line.push_text(&format!(" {}", mode.means()), desc_style);
+            if active && !picked {
+                line.push_text(" (active)", palette.style(Role::Accent));
+            }
+            let mut line = line.truncated(width);
+            if picked {
+                line.pad_surface(width, Tint::Selected, palette);
+            }
+            line
+        })
+        .collect();
+    Menu {
+        title,
+        options,
+        selected: cursor,
+        footer: None,
+    }
+}
+
+/// `/mode`'s answer as the rows the transcript keeps: the title, then one row a mode (no surface tint).
+pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
     let row = |pieces: &[(String, Style)]| {
@@ -214,36 +259,17 @@ pub(crate) fn mode_menu(shown: ApprovalMode, width: u16, palette: Palette) -> Mo
         }
         line.truncated(width)
     };
-    let title = row(&[
+    let mut rows = vec![row(&[
         ("mode".to_owned(), ash),
         (format!(" {}", shown.word()), text.bold()),
-    ]);
-    let options = ApprovalMode::MODES
-        .into_iter()
-        .map(|mode| {
-            let mark = if mode == shown { "▸ " } else { "  " };
-            row(&[
-                (format!("{mark}{:<5}", mode.word()), text),
-                (format!(" {}", mode.means()), ash),
-            ])
-        })
-        .collect();
-    let selected = ApprovalMode::MODES
-        .iter()
-        .position(|mode| *mode == shown)
-        .unwrap_or(0);
-    ModeMenu {
-        title,
-        options,
-        selected,
+    ])];
+    for mode in ApprovalMode::MODES {
+        let mark = if mode == shown { "▸ " } else { "  " };
+        rows.push(row(&[
+            (format!("{mark}{:<5}", mode.word()), text),
+            (format!(" {}", mode.means()), ash),
+        ]));
     }
-}
-
-/// `/mode`'s answer as the rows the transcript keeps: the title, then one row a mode.
-pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Vec<Line> {
-    let menu = mode_menu(shown, width, palette);
-    let mut rows = vec![menu.title];
-    rows.extend(menu.options);
     rows
 }
 

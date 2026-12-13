@@ -869,7 +869,7 @@ fn a_chat_streams_asks_cancels_and_quits_and_gives_the_terminal_back() -> Res<()
     chat.expect("y allow once")?;
     // The card is the diff of the file as it is (none: a new file, all added) against what the call leaves.
     chat.expect("write wants to change note.txt  +1")?;
-    chat.expect("│  +hi")?;
+    chat.expect("│      1 │ +hi")?;
     // The card ignores its deciding keys for a moment after it shows; the screen says when that is past.
     chat.until("the approval armed", armed)?;
     chat.keys(b"y")?;
