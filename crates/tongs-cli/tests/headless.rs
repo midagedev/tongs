@@ -4299,9 +4299,11 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     // 2026-12-12: memory is on by default, so the tools the model has include `remember` and `forget`, after the
     // built-in ones; `--no-memory` is the list as it was.
+    // 2026-12-13: `todo` is listed in every session with tools, last; `todo: off` in the config file is the list as it was
+    // (`todo_switch.rs` holds the request's bytes).
     assert_eq!(
         tool_result(&server, 1)?,
-        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page, remember, forget. If the task needs something none of these does, say so in your answer instead of looking for another way."
+        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page, remember, forget, todo. If the task needs something none of these does, say so in your answer instead of looking for another way."
     );
     let off = fake(vec![
         call("c1", "rm", &json!({"path": "a.txt"})),
@@ -4314,7 +4316,7 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     assert_eq!(
         tool_result(&off, 1)?,
-        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page. If the task needs something none of these does, say so in your answer instead of looking for another way."
+        "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page, todo. If the task needs something none of these does, say so in your answer instead of looking for another way."
     );
     Ok(())
 }
@@ -4600,7 +4602,7 @@ mod memory {
             tool_names(&server)?,
             [
                 "read", "list", "grep", "write", "edit", "move", "shell", "page", "remember",
-                "forget"
+                "forget", "todo"
             ]
         );
         Ok(())
@@ -4635,7 +4637,7 @@ mod memory {
             assert_eq!(
                 tool_names(&server)?,
                 [
-                    "read", "list", "grep", "write", "edit", "move", "shell", "page"
+                    "read", "list", "grep", "write", "edit", "move", "shell", "page", "todo"
                 ],
                 "{how}: no remember and no forget in the first request"
             );

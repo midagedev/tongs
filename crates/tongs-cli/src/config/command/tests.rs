@@ -135,6 +135,15 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // `the_example_of_the_design_is_shown_line_by_line`, `notify_is_the_files_word_and_the_bell_when_the_file_says_nothing` and
 // `history_is_the_files_word_and_on_when_the_file_says_nothing` were red (and tests/cli.rs
 // `tongs_config_prints_the_resolved_settings_as_key_value_lines`).
+// RE-PIN(2026-12-13): and six lines: after `overview_source`, `todo` with `todo_source` and `todo_nudge` with
+// `todo_nudge_source` (whether a new session with tools lists the todo tool, on until the file says off, and whether a run
+// the model ends with todo items left asks it once more, off until the file says once), and after `show.endpoint_source`,
+// `show.todo` with `show.todo_source` (whether the chat draws the todo checklist). The keys are new, no line moved.
+// FAIL-first, observed: with the lines written and the goldens not yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set`,
+// `the_example_of_the_design_is_shown_line_by_line`, `history_is_the_files_word_and_on_when_the_file_says_nothing`,
+// `notify_is_the_files_word_and_the_bell_when_the_file_says_nothing` and
+// `memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns_it_off` were red (and tests/cli.rs
+// `tongs_config_prints_the_resolved_settings_as_key_value_lines`).
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
     let turns = tongs_core::run::Limits::default().turns;
@@ -180,6 +189,10 @@ memory on
 memory_source -
 overview on
 overview_source -
+todo on
+todo_source -
+todo_nudge off
+todo_nudge_source -
 page_check on
 page_check_source -
 browser -
@@ -212,6 +225,8 @@ show.eyes true
 show.eyes_source -
 show.endpoint true
 show.endpoint_source -
+show.todo true
+show.todo_source -
 show.surfaces true
 show.surfaces_source -
 shell_env -
@@ -311,7 +326,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -328,7 +343,7 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows keyboard_probe's:\n{out}"
         );
@@ -347,7 +362,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "history_source -\nmemory {shown_word}\nmemory_source {source}\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "history_source -\nmemory {shown_word}\nmemory_source {source}\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows history's:\n{out}"
         );
@@ -358,7 +373,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
     };
     let out = shown(r#"{"memory": "on"}"#, &flagged, &[]);
     assert!(
-        out.contains("history_source -\nmemory off\nmemory_source flag\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"),
+        out.contains("history_source -\nmemory off\nmemory_source flag\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"),
         "--no-memory wins over the file, and the source says so:\n{out}"
     );
 }
@@ -494,6 +509,10 @@ memory on
 memory_source -
 overview on
 overview_source -
+todo on
+todo_source -
+todo_nudge off
+todo_nudge_source -
 page_check on
 page_check_source -
 browser -
@@ -526,6 +545,8 @@ show.eyes true
 show.eyes_source -
 show.endpoint true
 show.endpoint_source -
+show.todo true
+show.todo_source -
 show.surfaces true
 show.surfaces_source -
 shell_env -

@@ -306,12 +306,17 @@ pub(crate) async fn notes(
             // The limit, message, empty, length, deadline and check notes are the run's own, written by the harness in
             // the middle of a run, at a turn boundary or at a turn's end (the deadline's start, as the run's input is
             // written: the core owns the text and the clock, so the host gives the session its deadline and no note).
+            // The todo notes are the run's too: the core reads the list off the journal and writes them at the tail of
+            // the run's first message or at its end.
             NoteKind::Limit
             | NoteKind::Message
             | NoteKind::Empty
             | NoteKind::Length
             | NoteKind::Deadline
-            | NoteKind::Check => continue,
+            | NoteKind::Check
+            | NoteKind::TodoCarried
+            | NoteKind::TodoEdited
+            | NoteKind::TodoNudge => continue,
         };
         notes.push(NoteEntry::of(kind, text));
     }

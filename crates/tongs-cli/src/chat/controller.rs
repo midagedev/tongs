@@ -100,12 +100,13 @@ use tongs_core::outcome::Reused;
 use tongs_core::run::{CommandError, RunEnd, RunError, SessionError, Stop as CoreStop};
 use tongs_core::speed::Ledger;
 use tongs_core::store::{Recalled, StoreError};
+use tongs_core::todo::{TodoEdit, TodoList};
 use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, WorkFiles};
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
     NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme, SessionId as CardId, Show, ShowKey,
-    State, Stop, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
+    State, Stop, TodoChange, TodoSwitch, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -128,8 +129,10 @@ use super::map::{
     Chat, Mapper, Now, Running, core_mode, mode_not_recorded, mode_refused, mode_reopened,
     move_read_event, refusal_of, ui_mode,
 };
+
 use super::memory::memory_event;
 use super::restore::{Replay, shell_ran_event};
+use super::todo;
 use super::tree::{Moved, PathImages, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
 use super::workspace::{Branch, Workspace};
 use crate::config::{History, Listed, chat_text, settable, show_key};
@@ -250,6 +253,11 @@ pub(crate) enum Action {
     Files,
     /// Read the two notes files for `/memory`, off the loop's thread; its end is [`Wake::Memory`].
     Memory,
+    /// Record the person's change of the todo list (`Session::edit_todo`); its end is [`Wake::Todo`].
+    EditTodo {
+        /// The change, in the core's words.
+        edit: TodoEdit,
+    },
     /// Read the work folder's git branch again, after a run or a shell line ended, off the loop's thread; its end is
     /// [`Wake::Branch`].
     ReadBranch,
@@ -297,6 +305,7 @@ impl Action {
             | Action::New
             | Action::Files
             | Action::Memory
+            | Action::EditTodo { .. }
             | Action::ReadBranch
             | Action::ReadHistory
             | Action::Remember { .. }
@@ -474,7 +483,7 @@ impl Here {
     /// A session nothing of which is on screen yet; folders on its approval cards are written under `home` as `~`.
     fn new(home: Option<String>) -> Self {
         Self {
-            mapper: Mapper::new(home),
+            mapper: Mapper::new(home).with_todo(todo::TodoCalls::Listed),
             shown: Shown::default(),
             tip: None,
             paying: None,
@@ -526,6 +535,8 @@ pub(crate) enum Wake {
     Files(Result<WorkFiles, ToolError>),
     /// The read of the notes files for `/memory` ended: the text to show, or why a file could not be read.
     Memory(Result<String, MemoryError>),
+    /// The person's change of the todo list: the change and the list after it, or why it was not made.
+    Todo(Result<(TodoEdit, TodoList), SessionError>),
     /// The read of the project's prompt history ended.
     History(Result<Recalled, StoreError>),
     /// A write of prompts to the history ended: how many were not kept for their length, or why the write failed.
@@ -563,6 +574,7 @@ impl Wake {
             | Wake::Made(_)
             | Wake::Files(_)
             | Wake::Memory(_)
+            | Wake::Todo(_)
             | Wake::History(_)
             | Wake::Remembered(_)
             | Wake::Edited { .. }
@@ -603,6 +615,8 @@ pub(crate) struct Controller {
     editor: Editor,
     /// How the person wants to be called back to the window.
     notify: Notify,
+    /// Whether this process lists the `todo` tool in the sessions it makes ([`Controller::todo`]).
+    todo: TodoSwitch,
     /// The notices to write with the next frame, in the order they happened.
     notices: Vec<Notice>,
     /// The MCP servers of this process, which `/mcp` reads as they stand when it is typed.
@@ -645,6 +659,7 @@ impl Controller {
             terminal: Lending::Ours,
             editor: Editor::Unset,
             notify: Notify::default(),
+            todo: TodoSwitch::Off,
             notices: Vec::new(),
             servers: Arc::new(Servers::off(Off::NoMcp)),
             context: Context::Unknown,
@@ -773,6 +788,16 @@ impl Controller {
         self.notify = notify;
     }
 
+    /// Tells the controller whether this process lists the `todo` tool in the sessions it makes (`names`, the frozen
+    /// list): a session that lists it gets its list drawn.
+    pub(crate) fn todo(&mut self, names: &[String]) {
+        self.todo = if names.iter().any(|name| todo::is_todo(name)) {
+            TodoSwitch::On
+        } else {
+            TodoSwitch::Off
+        };
+    }
+
     /// Whether a run begun now compacts its own tool loop: the policy as it stands ([`Context::upkeep`]).
     pub(crate) fn upkeep(&self) -> Upkeep {
         self.context.upkeep()
@@ -857,6 +882,15 @@ impl Controller {
                 held,
             });
         }
+        // Before the transcript: its todo rows are drawn only when the session has the tool.
+        let todo = match &self.here.tools {
+            SessionTools::Made => self.todo,
+            SessionTools::Saved(saved) if saved.offers(tongs_core::todo::TOOL) => self.todo,
+            SessionTools::Saved(_) => TodoSwitch::Off,
+        };
+        self.show(UiEvent::Todo {
+            change: TodoChange::Is { switch: todo },
+        });
         self.play(replay, at);
         self.mode_opened(recorded, entry);
         self.refresh(Request::plain(resumed));
@@ -916,6 +950,7 @@ impl Controller {
     /// bells its replay makes are not acted on (no run is on while one plays, and what the terminal sent meanwhile
     /// waits, so the UI holds no queued message to send), and the clock moves on by its span.
     fn play(&mut self, replay: Replay, at: Mono) {
+        self.list_starts(replay.todo.clone());
         let base = self.local(at).0;
         for message in replay.messages {
             let message = if let Msg::Tick { at } = message {
@@ -929,6 +964,14 @@ impl Controller {
         }
         self.shift = self.shift.saturating_add(replay.end.0.saturating_add(1));
         self.pacer.mark_dirty();
+    }
+
+    /// The screen's todo list is `list`, the one the journal holds where the rows about to play start
+    /// ([`Replay::todo`]): it draws nothing, and the rows set it as they were committed.
+    fn list_starts(&mut self, list: tongs_tui::TodoList) {
+        self.show(UiEvent::Todo {
+            change: TodoChange::Now { list },
+        });
     }
 
     /// The UI's instant of the runtime's `at`.
@@ -991,6 +1034,7 @@ impl Controller {
             Wake::Made(result) => self.made(result),
             Wake::Files(result) => self.told([files_event(result)]),
             Wake::Memory(result) => self.told([memory_event(result)]),
+            Wake::Todo(edited) => self.told([todo::edited_event(edited)]),
             Wake::History(result) => self.told(history_events(result)),
             Wake::Remembered(result) => self.told(kept_event(result)),
             Wake::Branch(branch) => self.branch_read(branch),
@@ -1994,10 +2038,12 @@ impl Controller {
             tree: refreshed.shown.snapshot.clone(),
         });
         self.here.read = TreeRead::Read;
-        if let Some(replay) = refreshed.replay
-            && !replay.messages.is_empty()
-        {
-            self.play(replay, self.last);
+        if let Some(replay) = refreshed.replay {
+            if replay.messages.is_empty() {
+                self.list_starts(replay.todo);
+            } else {
+                self.play(replay, self.last);
+            }
         }
         if !refreshed.title.is_empty() {
             self.show(UiEvent::SessionTitled {
@@ -2623,6 +2669,13 @@ impl Controller {
                 Effect::ListSessions => self.list(),
                 Effect::ListFiles => self.actions.push(Action::Files),
                 Effect::ListMemory => self.actions.push(Action::Memory),
+                Effect::EditTodo { edit } => match todo::core_edit(&edit) {
+                    Some(edit) => self.actions.push(Action::EditTodo { edit }),
+                    None => self.show(UiEvent::TodoRefused {
+                        reason: "todo_no_such_item: items count from 1".to_owned(),
+                        next_step: "type /todo to see the list and its numbers".to_owned(),
+                    }),
+                },
                 Effect::ListMcp => self.show(UiEvent::McpListed {
                     listing: self.servers.listing(&self.here.tools),
                 }),

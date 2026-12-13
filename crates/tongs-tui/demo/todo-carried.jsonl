@@ -1,0 +1,96 @@
+{"msg":"event","event":"opened","model":"qwen3.8-27b q4","engine":"bloomery","folder":"~/src/parser","held":"empty"}
+{"msg":"event","event":"todo","change":{"is":{"switch":"on"}}}
+{"msg":"event","event":"context","used":44000,"window":131072}
+{"msg":"event","event":"session_titled","title":"parser"}
+{"msg":"tick","at":80}
+{"msg":"tick","at":160}
+{"msg":"tick","at":240}
+{"msg":"tick","at":320}
+{"msg":"tick","at":400}
+{"msg":"tick","at":480}
+{"msg":"tick","at":560}
+{"msg":"tick","at":640}
+{"msg":"tick","at":720}
+{"msg":"tick","at":800}
+{"msg":"tick","at":880}
+{"msg":"tick","at":960}
+{"msg":"tick","at":1040}
+{"msg":"tick","at":1120}
+{"msg":"tick","at":1200}
+{"msg":"event","event":"todo","change":{"now":{"list":[{"text":"read the parser","state":"done"},{"text":"fix the bound","state":"doing"},{"text":"run the tests","state":"pending"},{"text":"write the docs","state":"pending"}]}}}
+{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1260}
+{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1320}
+{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1380}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1440}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1500}
+{"msg":"key","code":{"char":"h"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1560}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1620}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1680}
+{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1740}
+{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1800}
+{"msg":"key","code":{"char":"c"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1860}
+{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1920}
+{"msg":"key","code":{"char":"?"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1980}
+{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":2060}
+{"msg":"tick","at":2140}
+{"msg":"tick","at":2180}
+{"msg":"event","event":"turn_started"}
+{"msg":"tick","at":2260}
+{"msg":"tick","at":2340}
+{"msg":"tick","at":2420}
+{"msg":"tick","at":2500}
+{"msg":"tick","at":2580}
+{"msg":"tick","at":2660}
+{"msg":"event","event":"text_delta","text":"The "}
+{"msg":"tick","at":2700}
+{"msg":"event","event":"text_delta","text":"docs "}
+{"msg":"tick","at":2740}
+{"msg":"event","event":"text_delta","text":"already "}
+{"msg":"tick","at":2780}
+{"msg":"event","event":"text_delta","text":"describe "}
+{"msg":"tick","at":2820}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":2860}
+{"msg":"event","event":"text_delta","text":"empty "}
+{"msg":"tick","at":2900}
+{"msg":"event","event":"text_delta","text":"case; "}
+{"msg":"tick","at":2940}
+{"msg":"event","event":"text_delta","text":"I'll "}
+{"msg":"tick","at":2980}
+{"msg":"event","event":"text_delta","text":"add "}
+{"msg":"tick","at":3020}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":3060}
+{"msg":"event","event":"text_delta","text":"test "}
+{"msg":"tick","at":3100}
+{"msg":"event","event":"text_delta","text":"next. "}
+{"msg":"tick","at":3140}
+{"msg":"tick","at":3220}
+{"msg":"tick","at":3300}
+{"msg":"tick","at":3380}
+{"msg":"tick","at":3460}
+{"msg":"tick","at":3540}
+{"msg":"tick","at":3620}
+{"msg":"tick","at":3700}
+{"msg":"tick","at":3780}
+{"msg":"tick","at":3860}
+{"msg":"tick","at":3940}
+{"msg":"tick","at":4020}
+{"msg":"tick","at":4100}
+{"msg":"tick","at":4180}
+{"msg":"tick","at":4260}
+{"msg":"tick","at":4340}

@@ -8,7 +8,9 @@
 //! `CallStarted` opened, the size of an approved file change for that row, and the arguments an answer's MCP calls
 //! streamed in, until the call is planned: an MCP call's row shows them (as [`ShownArguments`] writes them), so a call
 //! that runs after an "always" still has its arguments on the screen. Of those it holds only what the row can show, never
-//! the arguments, and nothing for a built-in tool.
+//! the arguments, and nothing for a built-in tool but `todo`: in the chat ([`TodoCalls::Listed`]) the arguments a `todo`
+//! call streamed are kept, bounded, until the call finishes, and a call that set the list is the list it set
+//! (`UiEvent::Todo` with a `TodoChange::Written`, read by the tool's own parser) in place of a tool row.
 //!
 //! A core turn is one request; a UI turn is the run that answers one message. So each request's end is a `Usage` (the
 //! UI counts them and draws one meter a run), and the run's end is the one `TurnEnded` (or the refusal row that ends
@@ -22,8 +24,9 @@
 //! | `TextDelta`, `ThoughtDelta` | `TextDelta`, `ReasoningDelta` |
 //! | `TurnEnded` | `Usage`, its counts and verdict each absent when the core has none; a refusal row for an answer the engine could not read (the run asks once more); a note row for an answer that held nothing, which ends no turn (the `empty` note that follows it draws nothing: one row for the answer); the request's speed is held for the run's end |
 //! | `ApprovalRequested` | `ApprovalRequested`: the command and its folder; for `write` and `edit`, the file's diff (or why there is none); else what the effects would do; what "always" covers; for a protected write, `protected: .git` (or the config or the state) as the first row |
-//! | `CallStarted` | `ToolStarted` |
-//! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first |
+//! | `CallStarted` | `ToolStarted`; nothing for a `todo` call in the chat, whose end says what it did |
+//! | `CallFinished` | `ToolFinished` with the outcome and the measured time; a call that never started gets its row first. In the chat a `todo` call that set the list is `Todo`/`Written` instead |
+//! | `Noted` | a note row; `Todo`/`Nudged` for the nudge, nothing for the other todo notes (the screen says a carried list at the run's start and an edit at the edit, on its own) or the `empty` note |
 //! | `Compacted` | `Compacted`: the turns summarized, the summary's tokens and the prompt it read, each absent when the engine reported none, and whether the kept turn has its answer |
 //! | `RunEnded` | `Speed` (the run's requests added up, when any was measured), then `TurnEnded`: done (a compaction is done too), cancelled, or cut (the length or the turn limit); a refusal row for the slip and repeat limits; a compaction the person stopped is the row that says nothing was changed |
 //! | `RunFailed`, `Lagged` | a refusal row naming the error (after `Lagged` the run goes on; the controller shows its turn again) |
@@ -49,11 +52,12 @@ use tongs_core::tools::{
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
 use tongs_tui::{
-    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, Reason, RetryWhy, Stop, Tokens,
-    ToolOutcome, UiEvent, UiImage, UiVerdict, WaitKind,
+    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, Reason, RetryWhy, Stop, TodoChange,
+    Tokens, ToolOutcome, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
 use super::change::{self, Change, NoDiff};
+use super::todo::{self, TodoCalls};
 use crate::speed;
 
 /// Reads a file as it is, for a file tool's card: [`change::current`], or a test's own.
@@ -132,6 +136,28 @@ pub(crate) struct Mapper {
     home: Option<String>,
     /// How a file tool's card reads the file.
     read: Reader,
+    /// Whether a `todo` call is drawn as the list it set or as any tool call.
+    todo: TodoCalls,
+    /// The `todo` calls of the answer being streamed, with their arguments so far: kept in the chat only, each bounded at
+    /// [`TODO_ARGS_MAX`] bytes, and emptied as [`Mapper::streaming`] is.
+    todo_args: Vec<TodoArgs>,
+}
+
+/// The most bytes of a `todo` call's arguments kept: twenty items of the longest text, each character escaped, fit
+/// ([`tongs_core::todo::ITEMS_MAX`] × [`tongs_core::todo::TEXT_MAX`] × 6 bytes of a `\uXXXX` escape, plus the keys)
+/// (derived). A call whose arguments pass it is drawn as a tool row, as any call is.
+// PIN(2026-12-13): derived from the two bounds above (20 × 120 × 6 = 14,400 bytes, and 2,048 for the keys and quotes).
+const TODO_ARGS_MAX: usize = 16_448;
+
+/// A `todo` call of the answer that is streaming in, with its arguments so far.
+#[derive(Debug)]
+struct TodoArgs {
+    /// The call's index in the answer, which its pieces name.
+    index: u32,
+    /// The id the server gave it.
+    id: CallId,
+    /// The arguments so far; `None` once they passed [`TODO_ARGS_MAX`].
+    text: Option<String>,
 }
 
 impl Mapper {
@@ -149,7 +175,32 @@ impl Mapper {
             next: 0,
             home,
             read,
+            todo: TodoCalls::AsCalls,
+            todo_args: Vec::new(),
         }
+    }
+
+    /// This mapper, drawing a `todo` call as `calls` says.
+    pub(crate) fn with_todo(self, calls: TodoCalls) -> Self {
+        Self {
+            todo: calls,
+            ..self
+        }
+    }
+
+    /// Whether the call of tool `tool` is drawn as the list it sets.
+    fn lists(&self, tool: &str) -> bool {
+        self.todo == TodoCalls::Listed && todo::is_todo(tool)
+    }
+
+    /// The list the `todo` call `id` set, from the arguments it streamed; the arguments leave the table either way.
+    fn todo_listed(&mut self, id: &CallId) -> Option<tongs_tui::TodoList> {
+        let at = self.todo_args.iter().rposition(|args| &args.id == id)?;
+        self.todo_args
+            .remove(at)
+            .text
+            .as_deref()
+            .and_then(todo::listed)
     }
 
     /// The open call the server named `id`.
@@ -212,9 +263,91 @@ impl Mapper {
         out.push(approval(id, request, preview, self.home.as_deref()));
     }
 
-    /// The planned call `call` has started: its row. A start no plan named shows nothing.
+    /// A turn of the model's answer began: the calls that streamed in the one before are not shown.
+    fn turn_began(&mut self) {
+        self.streaming.clear();
+        self.todo_args.clear();
+    }
+
+    /// The run is over: no call of it is open or streaming.
+    fn run_gone(&mut self) {
+        self.calls.clear();
+        self.streaming.clear();
+        self.todo_args.clear();
+    }
+
+    /// The server began the call `id` (the answer's `index`, the tool `name`): an MCP call's arguments are kept as
+    /// they stream for its row, and in the chat a `todo` call's for the list it sets ([`Mapper::todo_listed`]).
+    fn call_streams(&mut self, index: u32, id: &CallId, name: &str) {
+        if is_mcp_tool(name) {
+            self.streaming.push(Streaming {
+                index,
+                id: id.clone(),
+                arguments: ShowingArguments::default(),
+            });
+        }
+        if self.lists(name) {
+            self.todo_args.push(TodoArgs {
+                index,
+                id: id.clone(),
+                text: Some(String::new()),
+            });
+        }
+    }
+
+    /// A piece of the call `index`'s arguments as the server streamed it.
+    fn call_args(&mut self, index: u32, piece: &str) {
+        if let Some(call) = self
+            .streaming
+            .iter_mut()
+            .rev()
+            .find(|call| call.index == index)
+        {
+            call.arguments.push(piece);
+        }
+        // Past the bound the text is dropped, and the call is drawn as a tool row, as any call is.
+        if let Some(args) = self
+            .todo_args
+            .iter_mut()
+            .rev()
+            .find(|args| args.index == index)
+            && let Some(text) = args.text.as_mut()
+        {
+            text.push_str(piece);
+            if text.len() > TODO_ARGS_MAX {
+                args.text = None;
+            }
+        }
+    }
+
+    /// The call `id` of the tool `tool` ended with `outcome`. In the chat a `todo` call that set the list is the list
+    /// it set ([`TodoChange::Written`]); every other end of a call is its tool row, opened first when it never started.
+    fn call_finished(
+        &mut self,
+        id: &CallId,
+        tool: &str,
+        outcome: &CallOutcome,
+        out: &mut Vec<UiEvent>,
+    ) {
+        let call = self.close_call(id, tool);
+        let listed = self.lists(tool).then(|| self.todo_listed(id)).flatten();
+        if let (Some(list), CallOutcome::Output { .. }) = (listed, outcome) {
+            out.push(UiEvent::Todo {
+                change: TodoChange::Written { list },
+            });
+            return;
+        }
+        finished(&call, outcome, out);
+    }
+
+    /// The planned call `call` has started: its row. A start no plan named shows nothing, and neither does a `todo` call
+    /// in the chat: its end says what it did, as the list it set or, when it failed, as a tool row.
     fn call_started(&mut self, call: &CallId, out: &mut Vec<UiEvent>) {
+        let todo = self.todo;
         if let Some(call) = self.calls.iter_mut().rev().find(|open| &open.core == call) {
+            if todo == TodoCalls::Listed && todo::is_todo(&call.tool) {
+                return;
+            }
             call.started = true;
             out.push(UiEvent::ToolStarted {
                 id: call.ui,
@@ -234,23 +367,11 @@ impl Mapper {
     ) {
         match event {
             Event::TurnStarted { .. } => {
-                self.streaming.clear();
+                self.turn_began();
                 out.push(UiEvent::TurnStarted);
             }
-            Event::CallStart { index, id, name } => {
-                if is_mcp_tool(name.as_str()) {
-                    self.streaming.push(Streaming {
-                        index: *index,
-                        id: id.clone(),
-                        arguments: ShowingArguments::default(),
-                    });
-                }
-            }
-            Event::CallArgs { index, piece } => {
-                if let Some(call) = self.streaming.iter_mut().rev().find(|call| call.index == *index) {
-                    call.arguments.push(piece);
-                }
-            }
+            Event::CallStart { index, id, name } => self.call_streams(*index, id, name.as_str()),
+            Event::CallArgs { index, piece } => self.call_args(*index, piece),
             Event::Waiting { wait, since } => {
                 if let Some(kind) = self.wait_kind(wait) {
                     out.push(UiEvent::Wait {
@@ -297,20 +418,11 @@ impl Mapper {
                 tool,
                 outcome,
                 ..
-            } => {
-                let call = self.close_call(id, tool.as_str());
-                finished(&call, outcome, out);
-            }
+            } => self.call_finished(id, tool.as_str(), outcome, out),
             Event::Compacted { .. } | Event::SummaryAgain { .. } => out.extend(compaction_row(event)),
             // The `empty` note is not drawn: the answer it follows has its row, `empty_row` at its turn's end, which says
             // what the run does next in the person's words, and the note's own words are the model's.
-            Event::Noted { note, text, .. } => {
-                if *note != NoteKind::Empty {
-                    out.push(UiEvent::Noted {
-                        text: note_said(text).to_owned(),
-                    });
-                }
-            }
+            Event::Noted { note, text, .. } => out.extend(note_row(*note, text)),
             Event::Received { from, text, .. } => out.push(message_row(from, text)),
             // The check's own lines, one a page, in place of its note's words, which are the model's. A line is its own
             // kind of row: its verdict is at its end, and the screen wraps it where a note is cut.
@@ -323,8 +435,7 @@ impl Mapper {
                 out.push(note_of(refusal, "write each line as one JSON object, or use `tongs send`"));
             }
             Event::RunEnded { stop, turns } => {
-                self.calls.clear();
-                self.streaming.clear();
+                self.run_gone();
                 // What the run's requests measured goes before its end, which draws the line that says it.
                 let figures = speed::totals_figures(&mem::take(&mut self.speed));
                 if speed::is_measured(&figures) {
@@ -335,8 +446,7 @@ impl Mapper {
             // The run goes on: the refusal row says why it compacts no more, as the chat's own policy's would.
             Event::CompactionStopped { refusal } => out.push(refusal_of(refusal)),
             Event::RunFailed { refusal } => {
-                self.calls.clear();
-                self.streaming.clear();
+                self.run_gone();
                 self.speed = Totals::default();
                 out.push(refusal_of(refusal));
             }
@@ -716,16 +826,20 @@ pub(crate) fn empty_row(reask: Reask) -> UiEvent {
 /// [`Relief`] (what the path allows, so the advice always names a way that can succeed), and a request that did not
 /// finish by its name, which is one of a fixed few ([`UNFINISHED`]).
 pub(crate) fn refusal_of(refusal: &Refusal) -> UiEvent {
-    UiEvent::Refusal {
-        reason: said_of(refusal),
-        next_step: match (refusal.relief(), refusal.name(), refusal.next_step()) {
-            (Some(Relief::Compact), _, _) => COMPACT_NEXT.to_owned(),
-            (Some(Relief::Alone), _, _) => ALONE_NEXT.to_owned(),
-            (None, Some(name), _) if UNFINISHED.contains(&name) => ASK_AGAIN_NEXT.to_owned(),
-            (None, _, Some(next)) => next.to_owned(),
-            (None, _, None) => "the journal holds what happened".to_owned(),
-        },
-    }
+    let (reason, next_step) = refusal_texts(refusal);
+    UiEvent::Refusal { reason, next_step }
+}
+
+/// The two texts of [`refusal_of`]'s row: the reason, and the next step as the chat chooses it there.
+pub(crate) fn refusal_texts(refusal: &Refusal) -> (String, String) {
+    let next_step = match (refusal.relief(), refusal.name(), refusal.next_step()) {
+        (Some(Relief::Compact), _, _) => COMPACT_NEXT.to_owned(),
+        (Some(Relief::Alone), _, _) => ALONE_NEXT.to_owned(),
+        (None, Some(name), _) if UNFINISHED.contains(&name) => ASK_AGAIN_NEXT.to_owned(),
+        (None, _, Some(next)) => next.to_owned(),
+        (None, _, None) => "the journal holds what happened".to_owned(),
+    };
+    (said_of(refusal), next_step)
 }
 
 /// What the chat says after a refusal as too long when a compaction has turns to summarize: `/compact` for what it does
@@ -862,6 +976,30 @@ pub(crate) fn failed(name: &str) -> ToolOutcome {
 
 /// A finished call: its row's end, the row opened first when the call never started (rejected, not run, failed
 /// before it ran), so every call has its one row.
+/// The row a note of kind `note` saying `text` is, live and restored alike: a dim row of its words; the nudge its own
+/// row; none for the carried and the edited todo notes (the screen says a carried list at the run's start, and an edit
+/// at the edit, from the list it holds) or the `empty` note (its answer's row says what the run did next, and the note's
+/// words are the model's).
+pub(crate) fn note_row(note: NoteKind, text: &str) -> Option<UiEvent> {
+    match note {
+        NoteKind::Empty | NoteKind::TodoEdited | NoteKind::TodoCarried => None,
+        NoteKind::TodoNudge => Some(UiEvent::Todo {
+            change: TodoChange::Nudged,
+        }),
+        NoteKind::Place
+        | NoteKind::Memory
+        | NoteKind::Unattended
+        | NoteKind::Attended
+        | NoteKind::Limit
+        | NoteKind::Message
+        | NoteKind::Length
+        | NoteKind::Deadline
+        | NoteKind::Check => Some(UiEvent::Noted {
+            text: note_said(text).to_owned(),
+        }),
+    }
+}
+
 fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
     if !call.started {
         out.push(UiEvent::ToolStarted {

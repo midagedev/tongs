@@ -36,6 +36,7 @@ use crate::engine::CancellationToken;
 use crate::entry::{Entry, EntryBody, NOTE_LEAD, NoteEntry, NoteKind, Origin, ToolResult};
 use crate::events::Event;
 use crate::store::Durability;
+use crate::todo::{self, Nudge, Nudged, Standing};
 use crate::tools::{
     Admission, Browsers, CheckRecord, Effect, Ended, Judgment, Opened, PageCheck, PageReport, Plan,
     ShellTool, StopCheckSpec, StopChecks, Target, ToolError, ToolName, Toolbox, open_page,
@@ -253,7 +254,8 @@ impl Record {
                 | EntryBody::Fact(_)
                 | EntryBody::Policy(_)
                 | EntryBody::Engine(_)
-                | EntryBody::Inbox(_) => {}
+                | EntryBody::Inbox(_)
+                | EntryBody::Todo(_) => {}
             }
         }
         record.person = person;
@@ -480,9 +482,39 @@ impl Run<'_, '_> {
             return Ok(None);
         }
         Ok(match self.stop_check(last, Bounce::May, cancel).await? {
-            Checked::Accepted => Some(Stop::EndTurn),
+            Checked::Accepted => match self.nudge().await? {
+                Some(note) => {
+                    *last = note;
+                    None
+                }
+                None => Some(Stop::EndTurn),
+            },
             Checked::Returned => None,
         })
+    }
+
+    /// The nudge of a run the model ended with todo items left (`todo_nudge: once`): once a run, a `todo_nudge` note with
+    /// the block and [`todo::NUDGE`], and the run goes on from it; `None`, writing nothing, when the session's setting is
+    /// off, the run has nudged already, the session does not list the `todo` tool, or no item is left.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError`] when the journal fails.
+    async fn nudge(&mut self) -> Result<Option<Arc<Entry>>, RunError> {
+        let due = match (self.state.nudge, self.nudged) {
+            (Nudge::Once, Nudged::NotNudged) => self.state.tools.has(todo::TOOL),
+            (Nudge::Off, _) | (Nudge::Once, Nudged::Nudged) => false,
+        };
+        if !due {
+            return Ok(None);
+        }
+        let standing = Standing::on_path(self.state.journal.tree(), self.state.projection.path());
+        if standing.list().counts().left() == 0 {
+            return Ok(None);
+        }
+        self.nudged = Nudged::Nudged;
+        let note = self.append_note(todo::nudge_note(standing.list())).await?;
+        Ok(Some(note))
     }
 
     /// The stop check of an answer that made no call: [`Checked::Returned`] when findings went back to the model and

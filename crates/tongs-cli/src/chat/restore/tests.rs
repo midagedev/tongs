@@ -10,7 +10,7 @@ use tongs_core::entry::{Ended, Entry, EntryBody, HeadName, NoteEntry, NoteKind, 
 use tongs_core::events::{Event, EventStream};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::Journal;
-use tongs_core::run::{SessionSpec, UserInput};
+use tongs_core::run::{Harness, SessionSpec, UserInput};
 use tongs_core::store::{DirStore, Holder, Store as _};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
@@ -98,6 +98,161 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
         screen.feed(&bytes);
     }
     screen.text()
+}
+
+/// A harness over a directory of journals whose tools are the built-in ones and `todo`, allowed without asking.
+async fn todo_harness(dir: &Path, fake: &FakeServer) -> (Harness, Arc<DirStore>) {
+    use tongs_core::engine::Engine as _;
+    use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
+    use tongs_core::facts::EngineFacts;
+    use tongs_core::ids::RandomIds;
+    use tongs_core::run::{HarnessConfig, Toolset};
+    use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, TodoTool, Toolbox};
+    let store = Arc::new(DirStore::new(dir.join("sessions"), Holder::fixed(1)));
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&fake.url()).unwrap()))
+        .await
+        .unwrap();
+    let id = engine.id().clone();
+    let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap();
+    registry
+        .register(Arc::new(TodoTool::new().unwrap()))
+        .unwrap();
+    let tools = Toolset::new(
+        registry,
+        Arc::new(AllowAll),
+        Arc::new(LocalExecutor::default()),
+    );
+    let harness = Harness::new(
+        HarnessConfig::new(Arc::clone(&store) as _, Arc::new(RandomIds::new().unwrap()))
+            .engine(Arc::new(engine))
+            .facts(id, EngineFacts::from_flags(None, None).unwrap())
+            .tools(tools),
+    )
+    .unwrap();
+    (harness, store)
+}
+
+/// A reopened session shows the todo rows it committed (the call's row, the person's edit) and holds the list of its
+/// path; the live region starts empty: a restored run is not one going now.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_session_shows_the_todo_rows_it_committed_and_draws_no_live_checklist() {
+    use tongs_core::todo::{Number, TodoEdit};
+    let dir = Dir::new("reopen-todo");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::tool_call(ToolCallReply::new(
+                "c1",
+                "todo",
+                r#"{"items":[{"text":"read the parser","state":"done"},{"text":"fix the bound","state":"doing"},{"text":"run the tests","state":"pending"}]}"#,
+            )),
+            Reply::text("On it."),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store) = todo_harness(&dir.0, &fake).await;
+    let session = harness
+        .new_session(
+            SessionSpec::new()
+                .tools(["todo"])
+                .work(WorkFolder::new([dir.0.join("work")]).unwrap()),
+        )
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("fix it"), CancellationToken::new())
+        .await
+        .unwrap();
+    session
+        .edit_todo(TodoEdit::Done(Number::new(2).unwrap()))
+        .await
+        .unwrap();
+    let id = session.id();
+    drop(session);
+    let tree = Journal::view(store.as_ref(), id).await.unwrap();
+    let events = events_of(&tree);
+    let written = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                UiEvent::Todo {
+                    change: tongs_tui::TodoChange::Written { .. }
+                }
+            )
+        })
+        .count();
+    let edited = events
+        .iter()
+        .filter(|event| {
+            matches!(
+                event,
+                UiEvent::Todo {
+                    change: tongs_tui::TodoChange::Edited { .. }
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        (written, edited),
+        (1, 1),
+        "the call that set the list is one row, the person's edit is one: {events:?}"
+    );
+    // Drawn as the chat draws a session whose process lists the tool (`todo` on in its config).
+    let mut chat = Controller::new(Config {
+        cols: 80,
+        rows: 24,
+        theme: Theme::Dark,
+        depth: Depth::Ansi16,
+        motion: Motion::Reduced,
+        keys: Keys::Disambiguated,
+    });
+    chat.todo(&["todo".to_owned()]);
+    chat.open(Opening {
+        session: SessionId::from_bytes([0; 16]),
+        header: Header {
+            model: "m".to_owned(),
+            engine: "e".to_owned(),
+            folder: "~/w".to_owned(),
+        },
+        began: Began::New,
+        home: None,
+        replay: replay(&tree),
+        info: Vec::new(),
+        notes: Vec::new(),
+    });
+    let now = Mono(FRAME_MS + 1);
+    chat.wake(
+        Wake::Timer,
+        Now {
+            mono: now,
+            unix: 1_000_000,
+        },
+    );
+    let mut screen = Screen::new(80, 24);
+    if let Some(bytes) = chat.frame(now) {
+        screen.feed(&bytes);
+    }
+    let text = screen.text();
+    assert!(
+        text.contains("✓ todo  1/3 done · doing: fix the bound"),
+        "the call's row as it was committed: {text}"
+    );
+    assert!(
+        text.contains("todo: done \"fix the bound\""),
+        "the edit's row as it was committed: {text}"
+    );
+    // The live region starts empty: a restored run is not one going now, so the checklist's rows are not on screen.
+    for live in ["  ✓ 1 done", "  ● fix the bound", "  · run the tests"] {
+        assert!(
+            !text.contains(live),
+            "no live checklist in a reopened session ({live:?}): {text}"
+        );
+    }
+    assert!(
+        !text.contains("todo from before"),
+        "and no carried row until a run starts: {text}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

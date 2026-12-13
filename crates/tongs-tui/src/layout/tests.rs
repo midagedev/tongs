@@ -182,6 +182,8 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
             hint: 1,
             menu: MenuShare::default(),
             popup: 0,
+            todo: 0,
+            todo_blank: 0,
             tail: 1,
         }
     );
@@ -247,6 +249,8 @@ fn no_height_hands_out_more_rows_than_the_terminal_has() {
             popup: next(8),
             answers: next(2) == 1,
             above: next(3),
+            todo: next(6),
+            answer: next(2),
         };
         let shares = share(&wants);
         assert!(total(&shares) <= rows.max(1), "{wants:?} gave {shares:?}");
@@ -265,6 +269,20 @@ fn no_height_hands_out_more_rows_than_the_terminal_has() {
         if rows < RULE_MIN_ROWS {
             assert_eq!(shares.menu, MenuShare::default(), "{rows} rows: no menu");
         }
+        assert!(
+            shares.todo <= wants.todo,
+            "{wants:?}: no more checklist rows than wanted"
+        );
+        if shares.todo > 0 && wants.answer > 0 {
+            assert!(
+                shares.tail >= 1,
+                "{wants:?}: the checklist never takes the answer's last row: {shares:?}"
+            );
+        }
+        assert!(
+            shares.todo_blank <= u16::from(shares.todo > 0),
+            "{wants:?}: a blank row only above a checklist"
+        );
     }
 }
 

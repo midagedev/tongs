@@ -137,6 +137,7 @@ mod style;
 #[cfg(test)]
 mod testutil;
 mod text;
+mod todo;
 mod tree;
 mod ui;
 mod view;
@@ -166,6 +167,7 @@ pub use status::Motion;
 pub use status::retry_words;
 pub use style::{Attrs, Color, Depth, Palette, Role, Scheme, Style, Theme, Tint, parse_theme};
 pub use text::{Line, Span};
+pub use todo::{Mark, TodoChange, TodoEdit, TodoItem, TodoList, TodoSwitch, TwoDoing};
 pub use ui::Ui;
 pub use view::view;
 pub use width::is_terminal_hazard;

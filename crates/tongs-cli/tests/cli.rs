@@ -1198,6 +1198,10 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // RE-PIN(2026-12-13): and two lines, `keyboard_probe 1000` and `keyboard_probe_source -`, after `notify_source`: the key is new
 // (1000 ms until `$TONGS_KEYBOARD_PROBE` or the file says otherwise), none moved. FAIL-first, observed:
 // `tongs_config_prints_the_resolved_settings_as_key_value_lines` was red with the lines written and this golden not yet edited.
+// RE-PIN(2026-12-13): and six lines: after `overview_source`, `todo on`, `todo_source -`, `todo_nudge off` and
+// `todo_nudge_source -` (the keys are new, on and off until the file says otherwise), and after `show.endpoint_source`,
+// `show.todo true` and `show.todo_source -`; none moved. FAIL-first, observed: the test was red with the lines written and
+// this golden not yet edited.
 fn example_report(config: &str, project: &str) -> String {
     let turns = tongs_core::run::Limits::default().turns;
     format!(
@@ -1240,6 +1244,10 @@ memory on
 memory_source -
 overview on
 overview_source -
+todo on
+todo_source -
+todo_nudge off
+todo_nudge_source -
 page_check on
 page_check_source -
 browser -
@@ -1268,6 +1276,8 @@ show.eyes true
 show.eyes_source -
 show.endpoint true
 show.endpoint_source -
+show.todo true
+show.todo_source -
 show.surfaces true
 show.surfaces_source -
 shell_env -

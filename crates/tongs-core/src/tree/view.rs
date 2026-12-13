@@ -375,6 +375,7 @@ impl Pass {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => {}
         }
     }
@@ -422,6 +423,7 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
         | EntryBody::Policy(_) => (before, 0, None, None),
     };
     Node {
@@ -515,6 +517,7 @@ fn label(entry: &Entry) -> String {
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
         | EntryBody::Policy(_) => String::new(),
     }
 }

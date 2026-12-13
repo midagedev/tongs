@@ -140,6 +140,13 @@ impl SessionTools {
         &self.unavailable
     }
 
+    /// Whether the session lists the tool `name` and the harness has it: a call of it can run.
+    pub(crate) fn has(&self, name: &str) -> bool {
+        self.toolbox
+            .as_ref()
+            .is_some_and(|toolbox| toolbox.registry().get(name).is_ok())
+    }
+
     /// Every name the session's header lists, in its order.
     pub(crate) fn names(&self) -> &[String] {
         &self.names
@@ -259,6 +266,7 @@ fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => None,
         });
     let Some(Some(tools)) = tools else {

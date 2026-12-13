@@ -15,6 +15,8 @@
 //! cargo run --release --example demo -- --log my.jsonl --speed 200 --theme light --depth 16 --reduced-motion
 //! cargo run --release --example demo -- --frame-time      # no terminal: time `view` on a 100k-token transcript,
 //!                                                         # an overlay and a filling meter
+//! cargo run --release --example demo -- --todo live       # the todo list in one state, then type to it: `live`,
+//!                                                         # `stopped`, `left`, `carried`, `all-done`, `slash`
 //! ```
 //!
 //! Keys: type and press Enter to send (Alt-Enter or Ctrl-J adds a line), Esc stops a running answer, Ctrl-T opens the
@@ -35,6 +37,17 @@ use tongs_tui::{
 };
 
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
+
+/// The todo list in each of its states, one recorded session a state (`--todo`): the scripts of the `todo_*` snapshot
+/// scenes (`tests/ui/scenes.rs`), each ending on the state it is named for.
+const TODO_LOGS: [(&str, &str); 6] = [
+    ("live", include_str!("../demo/todo-live.jsonl")),
+    ("stopped", include_str!("../demo/todo-stopped.jsonl")),
+    ("left", include_str!("../demo/todo-left.jsonl")),
+    ("carried", include_str!("../demo/todo-carried.jsonl")),
+    ("all-done", include_str!("../demo/todo-all-done.jsonl")),
+    ("slash", include_str!("../demo/todo-slash.jsonl")),
+];
 const FRAME_MS: u64 = 16;
 
 /// The demo does not ask the terminal whether it speaks the keyboard protocol: it runs as for one that does not, so
@@ -81,6 +94,8 @@ struct Args {
     theme: Theme,
     depth: Depth,
     motion: Motion,
+    /// The recorded session of the todo list in one state to play ([`TODO_LOGS`]) instead of the bundled session.
+    todo: Option<&'static str>,
     frame_time: bool,
 }
 
@@ -91,6 +106,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, DemoError> {
         theme: Theme::Dark,
         depth: Depth::TrueColor,
         motion: Motion::Full,
+        todo: None,
         frame_time: false,
     };
     let mut args = args;
@@ -130,6 +146,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, DemoError> {
                 };
             }
             "--reduced-motion" => parsed.motion = Motion::Reduced,
+            "--todo" => parsed.todo = Some(todo_log(&value("--todo")?)?),
             "--frame-time" => parsed.frame_time = true,
             other => return Err(DemoError::Usage(format!("unknown argument {other}"))),
         }
@@ -310,6 +327,7 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             // The pacer wants a frame after every message it applies, a replayed tick included. The stand-in host has no
             // settings to list or to change.
             Effect::Decide { .. }
+            | Effect::EditTodo { .. }
             | Effect::ListConfig
             | Effect::Set { .. }
             | Effect::SwitchTo { .. }
@@ -321,12 +339,45 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
     Ok(false)
 }
 
+/// The recorded session of the todo list in the state `state` names, one of [`TODO_LOGS`]'s.
+fn todo_log(state: &str) -> Result<&'static str, DemoError> {
+    TODO_LOGS
+        .iter()
+        .find(|(name, _)| *name == state)
+        .map(|(_, log)| *log)
+        .ok_or_else(|| {
+            DemoError::Usage(format!(
+                "--todo is one of {}, not {state}",
+                TODO_LOGS
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))
+        })
+}
+
 fn play(args: &Args) -> Result<(), DemoError> {
-    let log = match &args.log {
-        Some(path) => std::fs::read_to_string(path)?,
-        None => BUNDLED_LOG.to_owned(),
+    let from_path = match &args.log {
+        Some(path) => Some(std::fs::read_to_string(path)?),
+        None => None,
     };
-    let mut script = Script::new(decode(&log)?, args.speed);
+    let log = match (&from_path, args.todo) {
+        (Some(_), Some(_)) => {
+            return Err(DemoError::Usage(
+                "--log and --todo each say which session to play; give one".to_owned(),
+            ));
+        }
+        (Some(text), None) => text.as_str(),
+        (None, Some(log)) => log,
+        (None, None) => BUNDLED_LOG,
+    };
+    play_log(args, log)
+}
+
+/// Plays `log` in the terminal until the person quits.
+fn play_log(args: &Args, log: &str) -> Result<(), DemoError> {
+    let mut script = Script::new(decode(log)?, args.speed);
     let (cols, rows) = crossterm::terminal::size()?;
     let mut ui = Ui::new(Config {
         cols,

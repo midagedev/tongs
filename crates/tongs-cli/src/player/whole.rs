@@ -109,6 +109,7 @@ fn answer_of(entry: &Entry) -> Option<&Answer> {
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
         | EntryBody::Policy(_) => None,
     }
 }

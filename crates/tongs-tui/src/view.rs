@@ -50,6 +50,7 @@ use crate::status::{
 };
 use crate::style::{Color, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
+use crate::todo;
 use crate::width::{clean, display_width};
 
 /// How the rows of the live region are shared out.
@@ -81,6 +82,10 @@ pub(crate) struct Plan {
     pub(crate) note: u16,
     /// Rows given to an inline `/` or `@` popup above the status rule.
     pub(crate) popup: u16,
+    /// Rows given to the todo checklist, above the popup.
+    pub(crate) todo: u16,
+    /// The blank row above the checklist (0 or 1).
+    pub(crate) todo_blank: u16,
 }
 
 impl Plan {
@@ -130,6 +135,10 @@ fn wants(state: &State) -> Wants {
             }),
         above: state.above,
         popup: popup_want(state),
+        todo: state
+            .live_todo()
+            .map_or(0, |list| count(todo::wanted_rows(list, state.rows))),
+        answer: u16::from(tail_len(state) > 0),
         // Only a short terminal asks: from eight rows the hint row is there for every state.
         answers: state.rows < HINT_MIN_ROWS && hint_answers(state),
     }
@@ -183,6 +192,8 @@ pub(crate) fn plan(state: &State) -> Plan {
         menu: shares.menu,
         note: shares.note,
         popup: shares.popup,
+        todo: shares.todo,
+        todo_blank: shares.todo_blank,
     }
 }
 
@@ -287,7 +298,7 @@ fn status_left(state: &State, plan: Plan, width: u16) -> Option<Line> {
             ..
         } => return after_line(state, *after, width),
     };
-    let eyes = run.eyes(&state.stream);
+    let eyes = run.eyes(&state.stream, state.doing_row());
     let mut lead = lead_line(state, eyes);
     Some(match &run.activity {
         Activity::Free {
@@ -1115,9 +1126,10 @@ fn streaming(state: &State) -> bool {
             Activity::Free {
                 stage: Stage::Working,
                 ..
-            } => match run.ember(&state.stream) {
-                // With no text shown the status rule has the ember, and there is no tail row for a cursor.
-                Ember::Tail | Ember::Status => true,
+            } => match run.ember(&state.stream, state.doing_row()) {
+                // With no text shown the status rule (or the todo checklist's doing row) has the ember, and there is no
+                // tail row for a cursor.
+                Ember::Tail | Ember::Todo | Ember::Status => true,
                 Ember::Tool | Ember::Thought => false,
             },
             Activity::Free {
@@ -1167,6 +1179,8 @@ pub(crate) fn needed(state: &State) -> u16 {
                 + plan.approval
                 + plan.menu.rows()
                 + plan.popup
+                + plan.todo
+                + plan.todo_blank
                 + bottom_rows(plan),
         )
         .min(state.rows)
@@ -1514,6 +1528,27 @@ fn cover(mode: &Mode) -> Option<Cover<'_>> {
     }
 }
 
+/// Draws the live todo checklist in `budget` rows from row `y`: the run's list, its doing row's mark the ember when no
+/// other row carries it ([`Run::doing_mark`]).
+fn draw_todo(state: &State, buf: &mut Buffer, y: u16, budget: u16) {
+    let (Some(list), Some(run)) = (state.live_todo(), state.mode.run()) else {
+        return;
+    };
+    let mark = run.doing_mark(&state.stream, state.doing_row());
+    let rows = todo::live_rows(
+        list,
+        usize::from(budget),
+        state.cols,
+        mark,
+        state.now,
+        state.motion,
+        state.palette,
+    );
+    for (slot, line) in (y..).zip(rows.iter()) {
+        buf.put_line(0, slot, line, state.cols);
+    }
+}
+
 /// Draws the screen into `buf` (resized to the terminal) and says which rows are the live region and where the cursor
 /// goes. Nothing here depends on how much text the conversation holds: only the live region is drawn.
 pub fn view(state: &State, buf: &mut Buffer) -> Frame {
@@ -1565,12 +1600,17 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         y += draw_menu(state, buf, y, plan.menu);
     }
     // The rows the region holds and the top stack does not use stay blank here, so the status rule, the composer and
-    // the hint row are the region's last rows: the terminal's last rows. An inline popup docks right above the rule.
-    let status_y =
-        (y + plan.popup).max(state.held.min(state.rows).saturating_sub(bottom_rows(plan)));
+    // the hint row are the region's last rows: the terminal's last rows. An inline popup docks right above the rule, and
+    // the todo checklist right above that, a blank row over it on a tall terminal.
+    let docked = plan.popup + plan.todo + plan.todo_blank;
+    let status_y = (y + docked).max(state.held.min(state.rows).saturating_sub(bottom_rows(plan)));
     if plan.popup > 0 {
         let popup_y = status_y.saturating_sub(plan.popup);
         draw_popup(state, buf, popup_y, plan.popup);
+    }
+    if plan.todo > 0 {
+        let todo_y = status_y.saturating_sub(plan.popup + plan.todo);
+        draw_todo(state, buf, todo_y, plan.todo);
     }
     y = status_y;
     if plan.note > 0 {

@@ -27,10 +27,12 @@ use crate::compaction::{self, Again, Cut, NotASummary, SummaryTry};
 use crate::engine::{Answer, CancellationToken, Completion, EngineError};
 use crate::entry::{Compaction, Entry, EntryBody, Folder, HeaderEntry, Why};
 use crate::events::{Event, Refusal};
+use crate::ids::EntryId;
 use crate::journal::JournalError;
 use crate::outcome::{Reused, Usage};
 use crate::projection::Projection;
 use crate::store::Durability;
+use crate::todo;
 use crate::units::Tokens;
 
 /// What [`RunError::SummaryCalled`] names for a call the model wrote as text: there is no tool name to read from markup, and
@@ -197,14 +199,19 @@ impl Run<'_, '_> {
 
     /// The state tongs holds that the summary restates after the model's text, one block each, in order: what must not be
     /// lost to a cut and is not the model's to remember (design §8, "State restated after a summary"). The one place
-    /// a summary is assembled with it is [`compaction::marked_restating`]; nothing is restated yet, so the stored
-    /// summary is [`compaction::marked`]'s, byte for byte.
-    #[expect(
-        clippy::unused_self,
-        reason = "the seam for state restated after a summary: nothing is restated yet, and a block is read from the run's state when one is"
-    )]
-    fn restated(&self) -> Vec<String> {
-        Vec::new()
+    /// a summary is assembled with it is [`compaction::marked_restating`]. Today that is the todo list, when the session
+    /// lists the tool and the kept tail from `tail_start` would not show the list otherwise ([`todo::restated_block`]).
+    fn restated(&self, tail_start: EntryId) -> Vec<String> {
+        if !self.state.tools.has(todo::TOOL) {
+            return Vec::new();
+        }
+        todo::restated_block(
+            self.state.journal.tree(),
+            self.state.projection.path(),
+            tail_start,
+        )
+        .into_iter()
+        .collect()
     }
 
     /// The compaction header: the series' last header as it stands (its system text, tools, settings and wire profile,
@@ -233,10 +240,11 @@ impl Run<'_, '_> {
                 | EntryBody::Fact(_)
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
+                | EntryBody::Todo(_)
                 | EntryBody::Policy(_) => None,
             });
         let why = Why::Compaction(Compaction {
-            summary: compaction::marked_restating(text, &self.restated()),
+            summary: compaction::marked_restating(text, &self.restated(cut.tail_start)),
             tail_start: cut.tail_start,
             instruction: instruction.to_owned(),
             usage,

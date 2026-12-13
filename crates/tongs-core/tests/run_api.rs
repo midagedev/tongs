@@ -59,6 +59,8 @@ mod speed;
 mod stop_check;
 #[path = "run_api/support.rs"]
 mod support;
+#[path = "run_api/todo.rs"]
+mod todo;
 #[path = "run_api/tools.rs"]
 mod tools;
 #[path = "run_api/tree.rs"]

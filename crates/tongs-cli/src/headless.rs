@@ -53,6 +53,7 @@ use tongs_core::run::{
 };
 use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
+use tongs_core::todo::Nudge;
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
 use tongs_core::units::Millis;
 use tongs_core::wire::ReasoningRule;
@@ -692,10 +693,17 @@ struct Driver<'a> {
     cause: Option<Cause>,
 }
 
-/// What the session is told before its prompt of how the run is bounded: whether it compacts its own tool loop and, when
-/// `--timeout` is set, the limit, which is the instant the run is stopped at (the model's notes and the stop come from one).
-fn bound(session: &Session, upkeep: Upkeep, timed: Option<Timed>) -> Result<(), RunError> {
+/// What the session is told before its prompt of how the run is bounded: whether it compacts its own tool loop, whether
+/// a run the model ends with todo items left asks it once more (`todo_nudge`) and, when `--timeout` is set, the limit,
+/// which is the instant the run is stopped at (the model's notes and the stop come from one).
+fn bound(
+    session: &Session,
+    upkeep: Upkeep,
+    timed: Option<Timed>,
+    nudge: Nudge,
+) -> Result<(), RunError> {
     session.set_upkeep(upkeep)?;
+    session.set_todo_nudge(nudge)?;
     session.set_deadline(timed.map(|timed| timed.deadline))
 }
 
@@ -947,11 +955,12 @@ impl Afloat<'_> {
         let prompt = {
             let (session, cancel) = (session.clone(), driver.cancel.clone());
             let (prompt, place, timed) = (self.prompt, self.place, driver.deadline);
+            let nudge = self.basis.settings.todo_nudge.nudge();
             // The journal is made to name the engine the request goes to first, as the chat's is; one that cannot be
             // written sends nothing and ends the run as any run's journal failure does.
             async move {
                 placed.keep(&session).await?;
-                bound(&session, context.upkeep(), timed)?;
+                bound(&session, context.upkeep(), timed, nudge)?;
                 // Nobody is there to answer: the notes the path is owed (the place of a new session, and that this run is
                 // unattended) go before the prompt.
                 let notes = situation::notes(&session, &place, Attention::Unattended).await?;

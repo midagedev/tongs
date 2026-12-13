@@ -29,6 +29,7 @@ use tongs_core::units::{Millis, Tokens as CoreTokens};
 use tongs_tui::{Held, NodeId, Price as TreePrice, Tokens, TreeNode, TreeSnapshot, UiEvent};
 
 use super::restore::{Replay, replay_entries};
+use super::todo;
 use crate::speed::ledger_of;
 
 /// Where Enter on a node goes.
@@ -193,6 +194,7 @@ fn images_of(entry: &Entry) -> usize {
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
         | EntryBody::Policy(_) => 0,
     }
 }
@@ -228,6 +230,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or(0);
@@ -260,6 +263,7 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => false,
         };
         if stop {
@@ -303,6 +307,7 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
         | EntryBody::Policy(_) => None,
     })?
 }
@@ -431,7 +436,8 @@ const fn listed(node: &Node, continued: bool) -> bool {
         | Kind::Fact
         | Kind::Policy
         | Kind::Engine
-        | Kind::Inbox => false,
+        | Kind::Inbox
+        | Kind::Todo => false,
     }
 }
 
@@ -584,12 +590,16 @@ pub(crate) fn switched(view: &TreeView, moved: &Moved) -> Option<Replay> {
     let new = view.tree().head_path(view.active()).unwrap_or_default();
     let ids: Vec<EntryId> = new.iter().map(|entry| entry.id).collect();
     let at = parting(&old, &ids);
-    let past: Vec<Arc<Entry>> = new
-        .into_iter()
-        .skip_while(|entry| Some(entry.id) != at)
-        .skip(1)
-        .collect();
-    Some(replay_entries(view.tree(), &past))
+    let parted = new
+        .iter()
+        .position(|entry| Some(entry.id) == at)
+        .map_or(0, |at| at + 1);
+    let (shared, past) = new.split_at(parted.min(new.len()));
+    let mut replay = replay_entries(view.tree(), past);
+    // The rows past the parting start from the list the journal holds there, which the screen's own may not be: the
+    // old path may have changed the list after the parting.
+    replay.todo = todo::now_list(view.tree(), shared);
+    Some(replay)
 }
 
 /// The resume card of a reopened session: its turns, and what the next request on the active head keeps warm and

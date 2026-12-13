@@ -53,6 +53,7 @@ use tongs_core::run::{
     CommandError, Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput,
 };
 use tongs_core::store::{Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError};
+use tongs_core::todo::{Nudge, TodoEdit, TodoList};
 use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
@@ -81,7 +82,7 @@ use super::workspace::{Branch, Workspace};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
-use crate::config::{History, KeyboardProbe, Listed, Overview, Resolved, listed};
+use crate::config::{History, KeyboardProbe, Listed, Overview, Resolved, TodoNudge, listed};
 use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::language::Language;
@@ -200,6 +201,8 @@ pub(crate) struct Fixed {
     pub(crate) memory: Option<Arc<Notebook>>,
     /// Whether a new session's place note shows the work folder's top level.
     pub(crate) overview: Overview,
+    /// Whether a run the model ends with todo items left asks it once more.
+    pub(crate) todo_nudge: TodoNudge,
     /// What the chat shows: `show` of the file, or everything.
     pub(crate) show: Show,
     /// The settings in force as `/config` lists them, with where each came from.
@@ -236,6 +239,7 @@ impl Fixed {
             history: settings.history,
             memory,
             overview: settings.overview,
+            todo_nudge: settings.todo_nudge,
             show: settings.show,
             entries: listed(settings),
             also: Also::default(),
@@ -395,6 +399,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         history: _,
         memory: _,
         overview: _,
+        todo_nudge: _,
         show: _,
         entries: _,
         also: _,
@@ -533,6 +538,8 @@ enum Done {
     Files(Result<WorkFiles, ToolError>),
     /// The notes files, read for `/memory`.
     Memory(Result<String, MemoryError>),
+    /// The person's change of the todo list: the change and the list after it, or why it was not made.
+    Todo(Result<(TodoEdit, TodoList), SessionError>),
     /// The work folder's branch, read again after a run or a shell line.
     Branch(Branch),
     /// The project's prompt history, read.
@@ -721,6 +728,7 @@ fn controller_for(
     controller.editor(editing.editor.clone());
     controller.servers(Arc::clone(&saved.servers));
     controller.notify(look.notify);
+    controller.todo(&saved.fixed.tools);
     controller.context(saved.fixed.context);
     controller.history(saved.fixed.history);
     controller.shown(saved.fixed.show, saved.fixed.entries.clone());
@@ -835,6 +843,7 @@ async fn chat(
                     Some(Ok(Done::Listed(result))) => controller.wake(Wake::Listed(result), now),
                     Some(Ok(Done::Files(result))) => controller.wake(Wake::Files(result), now),
                     Some(Ok(Done::Memory(result))) => controller.wake(Wake::Memory(result), now),
+                    Some(Ok(Done::Todo(edited))) => controller.wake(Wake::Todo(edited), now),
                     Some(Ok(Done::Branch(branch))) => controller.wake(Wake::Branch(branch), now),
                     Some(Ok(Done::History(result))) => controller.wake(Wake::History(result), now),
                     Some(Ok(Done::Remembered(result))) => controller.wake(Wake::Remembered(result), now),
@@ -903,14 +912,21 @@ fn first_cause(ended: Result<Exit, ChatError>, tasks: &mut Tasks) -> Result<Exit
     }
 }
 
-/// Carries out the controller's actions.
-/// Readies `session` for a run: on the engine the chat is on, and compacting its own tool loop as the chat's policy says
-/// when the run begins (design §8, "Inside a run").
-async fn ready(placed: &Placed, session: &Session, upkeep: Upkeep) -> Result<(), RunError> {
+/// Readies `session` for a run: on the engine the chat is on, compacting its own tool loop as the chat's policy says
+/// when the run begins (design §8, "Inside a run"), and asking the model once more about todo items left as the file's
+/// `todo_nudge` says.
+async fn ready(
+    placed: &Placed,
+    session: &Session,
+    upkeep: Upkeep,
+    nudge: Nudge,
+) -> Result<(), RunError> {
     placed.keep(session).await?;
-    session.set_upkeep(upkeep)
+    session.set_upkeep(upkeep)?;
+    session.set_todo_nudge(nudge)
 }
 
+/// Carries out the controller's actions.
 fn act(
     controller: &mut Controller,
     terminal: &mut Terminal,
@@ -920,6 +936,7 @@ fn act(
     saved: &Saved,
 ) -> Result<(), ChatError> {
     let upkeep = controller.upkeep();
+    let nudge = saved.fixed.todo_nudge.nudge();
     for action in controller.actions() {
         match action {
             // Every request is preceded by the one rule that keeps the journal's last `engine` entry true: the session is
@@ -930,7 +947,7 @@ fn act(
                 let here = saved.place();
                 tasks.spawn(async move {
                     let run = async {
-                        ready(&placed, &session, upkeep).await?;
+                        ready(&placed, &session, upkeep, nudge).await?;
                         // The notes the path is owed go before the message, written in the same run: the first message of
                         // a new session carries its place, and a message after an unattended run says a person is back.
                         let notes = situation::notes(&session, &here, Attention::Attended).await?;
@@ -948,7 +965,7 @@ fn act(
                 let (session, placed) = (session.clone(), saved.placed.clone());
                 tasks.spawn(async move {
                     let run = async {
-                        ready(&placed, &session, upkeep).await?;
+                        ready(&placed, &session, upkeep, nudge).await?;
                         session.resume_run(cancel.clone()).await
                     };
                     // As the prompt's: the run's state is 16 600 B at the 2026-12-12 merge of the turn limit, over the lint's
@@ -1014,6 +1031,7 @@ fn act(
                 });
             }
             Action::Memory => read_memory(tasks, saved),
+            Action::EditTodo { edit } => edit_todo(tasks, session, edit),
             Action::ReadBranch => read_branch(tasks, saved),
             Action::ReadHistory => {
                 let (store, key) = (Arc::clone(&saved.store), saved.history_key());
@@ -1074,6 +1092,15 @@ fn spawn_connect(
             &cancel,
         );
         Done::Connected(Box::pin(with_grace(run, cancel.clone())).await)
+    });
+}
+
+/// Records the person's change of the todo list in the session's journal; the end is [`Done::Todo`].
+fn edit_todo(tasks: &mut Tasks, session: &Session, edit: TodoEdit) {
+    let session = session.clone();
+    tasks.spawn(async move {
+        let edited = session.edit_todo(edit.clone()).await;
+        Done::Todo(edited.map(|list| (edit, list)))
     });
 }
 

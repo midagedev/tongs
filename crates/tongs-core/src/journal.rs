@@ -299,12 +299,17 @@ impl std::fmt::Debug for Journal {
 /// The durability a kind always gets, whatever the caller asked (design §3.3: every `started`, `head` and `policy`; a
 /// `command`, whose effect has happened already and is not a run's, so no run's last sync follows it; an `engine`, which
 /// is no run's either and which a reopened session reads to know where it was left; an `inbox` record, which is rare and
-/// which a reopened session reads to know how far the file was read).
+/// which a reopened session reads to know how far the file was read; a `todo` record, the person's edit of the list,
+/// which is no run's).
 const fn floor(kind: Kind) -> Durability {
     match kind {
-        Kind::Started | Kind::Head | Kind::Policy | Kind::Command | Kind::Engine | Kind::Inbox => {
-            Durability::Synced
-        }
+        Kind::Started
+        | Kind::Head
+        | Kind::Policy
+        | Kind::Command
+        | Kind::Engine
+        | Kind::Inbox
+        | Kind::Todo => Durability::Synced,
         Kind::Header
         | Kind::User
         | Kind::Assistant
@@ -812,6 +817,7 @@ impl Journal {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => Vec::new(),
         };
         match named

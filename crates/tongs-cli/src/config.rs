@@ -11,6 +11,7 @@
 //! - [`memory`]: the `memory` setting, on or off.
 //! - [`overview`]: the `overview` setting, on or off.
 //! - [`page_check`]: the `page_check` setting, on or off.
+//! - [`mod@todo`]: the `todo` setting (on or off) and the `todo_nudge` setting (off or once).
 //! - [`load`]: the file read from disk, and `--init`'s starter written.
 //! - [`percent`]: the share of the context window at which the chat compacts, checked in one place (pure).
 //! - [`resolve`]: the one rule that combines flags, environment and the chosen engine (pure).
@@ -34,6 +35,7 @@ mod page_check;
 mod path;
 mod percent;
 mod resolve;
+mod todo;
 
 use std::path::Path;
 
@@ -62,6 +64,7 @@ pub(crate) use percent::Percent;
 pub(crate) use resolve::{
     Address, ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Pick, Resolved, Setting, show_key,
 };
+pub(crate) use todo::{TodoListing, TodoNudge};
 // Only the tests of other modules name a variable or build a value with its origin; the code reads them off a setting.
 #[cfg(test)]
 pub(crate) use resolve::{Given, Var};

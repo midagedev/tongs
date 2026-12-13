@@ -196,6 +196,7 @@ impl Rig {
                 | Action::New
                 | Action::Files
                 | Action::Memory
+                | Action::EditTodo { .. }
                 | Action::ReadBranch
                 | Action::ReadHistory
                 | Action::Remember { .. }
@@ -1032,6 +1033,7 @@ fn a_switch_draws_the_uis_switch_line_then_the_path_it_went_to_and_keeps_the_com
         rig.chat.refreshed(Ok(Refreshed {
             shown: at_one(&Target::Switch(head("b1"))),
             replay: Some(Replay {
+                todo: tongs_tui::TodoList::default(),
                 messages: vec![
                     Msg::Event(UiEvent::UserMessage {
                         text: "other two".into(),
@@ -1546,6 +1548,7 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
         "nothing starts while the session opens"
     );
     let transcript = Replay {
+        todo: tongs_tui::TodoList::default(),
         messages: vec![
             Msg::Event(UiEvent::UserMessage {
                 text: "an earlier question".into(),
@@ -1781,6 +1784,7 @@ fn an_edit_outlives_a_switch_whose_path_is_drawn_again_and_enter_still_sends_its
     rig.chat.refreshed(Ok(Refreshed {
         shown: at_one(&Target::Switch(head("b1"))),
         replay: Some(Replay {
+            todo: tongs_tui::TodoList::default(),
             messages: vec![
                 Msg::Event(UiEvent::UserMessage {
                     text: "other two".into(),
@@ -1857,6 +1861,7 @@ fn an_edit_ends_when_another_session_opens_and_a_message_sent_meanwhile_goes_the
     rig.typed(" more");
     rig.key(Key::plain(KeyCode::Enter));
     let transcript = Replay {
+        todo: tongs_tui::TodoList::default(),
         messages: vec![
             Msg::Event(UiEvent::UserMessage {
                 text: "an earlier question".into(),
@@ -1958,6 +1963,7 @@ fn a_message_typed_while_a_switch_is_out_is_drawn_below_the_path_it_went_to_and_
         rig.chat.refreshed(Ok(Refreshed {
             shown: at_one(&Target::Switch(head("b1"))),
             replay: Some(Replay {
+                todo: tongs_tui::TodoList::default(),
                 messages: vec![
                     Msg::Event(UiEvent::UserMessage {
                         text: "other two".into(),
@@ -3360,6 +3366,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Tell(_)
         | Action::Files
         | Action::Memory
+        | Action::EditTodo { .. }
         | Action::ReadBranch
         | Action::ReadHistory
         | Action::Remember { .. }
@@ -4583,6 +4590,7 @@ mod compacting;
 mod queued;
 
 mod composing;
+mod todo;
 
 /// The person's editor: Ctrl-G and `/edit` hand the terminal over and take it back, through the controller alone.
 mod editing {
@@ -4621,6 +4629,7 @@ mod editing {
                 | Action::New
                 | Action::Files
                 | Action::Memory
+                | Action::EditTodo { .. }
                 | Action::ReadBranch
                 | Action::ReadHistory
                 | Action::Remember { .. }
@@ -5104,6 +5113,7 @@ mod held {
             | Action::New
             | Action::Files
             | Action::Memory
+            | Action::EditTodo { .. }
             | Action::ReadBranch
             | Action::ReadHistory
             | Action::Remember { .. }

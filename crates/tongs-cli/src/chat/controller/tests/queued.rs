@@ -27,6 +27,7 @@ fn runtime_asks(rig: &mut Rig) -> Vec<String> {
             | Action::New
             | Action::Files
             | Action::Memory
+            | Action::EditTodo { .. }
             | Action::ReadBranch
             | Action::ReadHistory
             | Action::Remember { .. }

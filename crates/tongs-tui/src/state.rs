@@ -14,11 +14,13 @@ mod lent;
 mod mentions;
 mod menu;
 mod mode;
+mod todo;
 mod window;
 
 use std::mem;
 
 use self::lent::{Lent, Put};
+use self::todo::Todo;
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
@@ -51,6 +53,7 @@ use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
 use crate::style::{Depth, Palette, Theme};
 use crate::text::Line;
+use crate::todo::{End, TodoList};
 use crate::tree::TreeModel;
 use crate::view::{needed, plan};
 pub(crate) use mode::{
@@ -318,6 +321,10 @@ pub struct State {
     pub(crate) keys: Keys,
     /// What the person chose to see ([`UiEvent::ShowIs`]); everything until told otherwise.
     pub(crate) show: Show,
+    /// The todo list as the host told it, and whether the session has the tool ([`UiEvent::Todo`] with a
+    /// [`crate::todo::TodoChange::Is`]). Whether a run is
+    /// working on it is the running turn's ([`Run::todo`]).
+    pub(crate) todo: Todo,
     pub(crate) now: Mono,
     /// Whether the person sees the window, and whether a card has called them since they looked away
     /// ([`Window`]): what the clock's pace and the notices read.
@@ -399,6 +406,7 @@ impl State {
             motion: config.motion,
             keys: config.keys,
             show: Show::default(),
+            todo: Todo::default(),
             now: Mono(0),
             window: Window::Seen,
             lent: Lent::Held,
@@ -1030,8 +1038,11 @@ impl State {
                     requests: _,
                     speed: _,
                     source: _,
+                    todo,
                 } = *finished;
                 self.end_live(reasoning, tools);
+                // A refusal is a run cut off, whatever cut it: the stream, the engine, a limit.
+                self.todo_ended(todo, End::Stopped);
                 self.refusal_rows(read, reason, next_step);
                 self.last_answer = answer;
                 self.return_queue(&queued);
@@ -1117,6 +1128,7 @@ impl State {
             read,
             answer,
             source: _,
+            todo,
         } = *finished;
         self.end_live(reasoning, tools);
         let cut = match stop {
@@ -1131,6 +1143,8 @@ impl State {
             // A blank row between the partial answer's prose and the mark, as before any card.
             self.push_cards([line]);
         }
+        // Every way the run ended, by name ([`End::of`]): the model ended it, or it was cut off (the person, a limit).
+        self.todo_ended(todo, End::of(stop));
         self.last = Last::Spaced;
         // One meter per run, after the answer: the last request's counts, and how many requests there were.
         match (usage, read) {
@@ -1346,6 +1360,7 @@ impl State {
         self.context = None;
         self.uncounted_images = 0;
         self.title = None;
+        self.todo.list = TodoList::default();
         self.step_over_edit(|mode, _| mode.resumed());
         self.crumb = Crumb::Cool;
     }
@@ -1521,25 +1536,27 @@ impl State {
                 git_branch,
                 project_file,
             } => self.apply_workspace(git_branch, project_file),
-            UiEvent::SetRefused { reason, next_step } => self.say_refusal(&(reason, next_step)),
+            // A refused setting or `/todo` change, a host note and a refused mode switch are drawn alike: a row of the
+            // refusal grammar beside whatever runs.
+            UiEvent::SetRefused { reason, next_step }
+            | UiEvent::TodoRefused { reason, next_step }
+            | UiEvent::Note { reason, next_step }
+            | UiEvent::ModeRefused { reason, next_step } => self.say_refusal(&(reason, next_step)),
             UiEvent::MemoryListed { text } => self.memory_listed(&text),
+            UiEvent::Todo { change } => self.todo_changed(change),
             UiEvent::FilesListed { listing } => self.files_listed(listing),
             UiEvent::FilesFailed { reason } => self.files_arrived(Arrival::failed(&reason)),
             UiEvent::HistoryReading => self.earlier = self.earlier.reading(),
             UiEvent::HistoryRead { entries } => self.history_read(entries),
             UiEvent::HistoryFailed => self.earlier = self.earlier.failed(),
-            // A host note and a refused mode switch are drawn alike: a row of the refusal grammar beside whatever runs.
-            UiEvent::Note { reason, next_step } | UiEvent::ModeRefused { reason, next_step } => {
-                self.say_refusal(&(reason, next_step));
-            }
             UiEvent::Info { text } => self.informed(&text),
             UiEvent::SessionsListed { sessions, left_out } => {
                 return self.open_overlay(Overlay::Sessions(
                     SessionsModel::new(sessions).left_out(left_out),
                 ));
             }
-            UiEvent::TurnStarted => self.step_over_edit(Mode::begin),
-            UiEvent::TurnRestored => self.step(Mode::restore),
+            UiEvent::TurnStarted => self.turn_started(),
+            UiEvent::TurnRestored => self.turn_restored(),
             UiEvent::TextDelta { text } => self.text(&text),
             UiEvent::ReasoningDelta { text } => self.reasoned(&text),
             UiEvent::ToolStarted { id, name, command } => self.tool_started(id, name, command),
@@ -2194,7 +2211,7 @@ mod tests {
     /// Whether the screen is inline: no overlay up, no card shown whole.
     /// The row that carries the running turn's ember; `None` while no turn runs.
     fn ember(s: &State) -> Option<Ember> {
-        s.mode.run().map(|run| run.ember(&s.stream))
+        s.mode.run().map(|run| run.ember(&s.stream, s.doing_row()))
     }
 
     fn inline(s: &State) -> bool {

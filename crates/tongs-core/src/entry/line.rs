@@ -15,7 +15,7 @@ use serde_json::value::RawValue;
 use super::{
     AssistantEntry, CommandEntry, CutEntry, EmptyEntry, EngineEntry, Entry, EntryBody, FactEntry,
     HeadEntry, HeaderEntry, InboxEntry, Kind, NoteEntry, NoteKind, Origin, PartialEntry,
-    PolicyEntry, RESERVED_KINDS, RefusedEntry, StartedEntry, ToolEntry, UserEntry,
+    PolicyEntry, RESERVED_KINDS, RefusedEntry, StartedEntry, TodoEntry, ToolEntry, UserEntry,
 };
 use crate::ids::EntryId;
 use crate::units::UnixMillis;
@@ -233,7 +233,8 @@ fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static 
         | EntryBody::Fact(_)
         | EntryBody::Policy(_)
         | EntryBody::Engine(_)
-        | EntryBody::Inbox(_) => Ok(()),
+        | EntryBody::Inbox(_)
+        | EntryBody::Todo(_) => Ok(()),
     }
 }
 
@@ -256,6 +257,7 @@ fn declared_fields(kind: Kind) -> &'static [&'static str] {
         Kind::Policy => fields_of::<PolicyEntry>(),
         Kind::Engine => fields_of::<EngineEntry>(),
         Kind::Inbox => fields_of::<InboxEntry>(),
+        Kind::Todo => fields_of::<TodoEntry>(),
     }
 }
 
@@ -305,6 +307,7 @@ impl<'a> TopFields<'a> {
             Kind::Policy => EntryBody::Policy(self.read_as()?),
             Kind::Engine => EntryBody::Engine(self.read_as()?),
             Kind::Inbox => EntryBody::Inbox(self.read_as()?),
+            Kind::Todo => EntryBody::Todo(self.read_as()?),
         })
     }
 

@@ -36,6 +36,11 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /memory         the notes earlier
                   sessions saved, and
                   the files they are in
+  /todo [change]  the todo list with
+                  numbers; add TEXT,
+                  done N, drop N or
+                  clear change it
+                  between runs
   /stats          last run and session
                   speed: tokens a
                   second, prompt
@@ -61,7 +66,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                   message, not as a
                   command
 
-  ↑ 46 lines above
+  ↑ 51 lines above
 ────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline      qwen3.8-27b q4

@@ -35,6 +35,7 @@ use super::memory::Memory;
 use super::overview::Overview;
 use super::page_check::PageCheck;
 use super::path::Place;
+use super::todo::{TodoListing, TodoNudge};
 use crate::adddir::{self, AddDir};
 use crate::app::Env;
 use crate::effort::{Budgets, Effort, EffortField};
@@ -296,6 +297,8 @@ impl Origins {
             ("history", file.history.is_some()),
             ("memory", file.memory.is_some()),
             ("overview", file.overview.is_some()),
+            ("todo", file.todo.is_some()),
+            ("todo_nudge", file.todo_nudge.is_some()),
             ("page_check", file.page_check.is_some()),
             ("ask_budget", file.ask_budget.is_some()),
             ("browser_gpu", file.browser_gpu.is_some()),
@@ -507,6 +510,11 @@ pub(crate) struct Resolved {
     /// Whether a new session's place note shows the work folder's top level: the file's `overview`, else on. No flag or
     /// variable sets it.
     pub(crate) overview: Overview,
+    /// Whether a new session with tools lists the `todo` tool: the file's `todo`, else on. No flag or variable sets it.
+    pub(crate) todo: TodoListing,
+    /// Whether a run the model ends with todo items left asks it once more: the file's `todo_nudge`, else off. No flag
+    /// or variable sets it.
+    pub(crate) todo_nudge: TodoNudge,
     /// Whether the harness opens changed pages before a turn ends: off for `--no-page-check`, else the file's
     /// `page_check`, else on.
     pub(crate) page_check: PageCheck,
@@ -969,6 +977,22 @@ fn overview_of(loaded: &Loaded) -> Overview {
         .unwrap_or_default()
 }
 
+/// Whether a new session with tools lists the `todo` tool: the file's `todo`, else on.
+fn todo_of(loaded: &Loaded) -> TodoListing {
+    loaded
+        .found()
+        .and_then(|(_, file)| file.todo)
+        .unwrap_or_default()
+}
+
+/// Whether a run the model ends with todo items left asks it once more: the file's `todo_nudge`, else off.
+fn todo_nudge_of(loaded: &Loaded) -> TodoNudge {
+    loaded
+        .found()
+        .and_then(|(_, file)| file.todo_nudge)
+        .unwrap_or_default()
+}
+
 /// The stop checks the harness runs before a turn ends: the file's `stop_checks`; none when it says nothing.
 fn stop_checks_of(loaded: &Loaded) -> StopChecks {
     loaded
@@ -1075,11 +1099,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         }
         mcp_servers.clone_from(&file.mcp_servers);
         rules.clone_from(&file.rules);
-        engines = file
-            .engines
-            .keys()
-            .map(|name| name.as_str().to_owned())
-            .collect();
+        engines = file.engines.keys().map(ToString::to_string).collect();
     }
     let (shell_env, add_dirs, checks) = listed(loaded, flags);
     Ok(Resolved {
@@ -1115,6 +1135,8 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },
         overview: overview_of(loaded),
+        todo: todo_of(loaded),
+        todo_nudge: todo_nudge_of(loaded),
         page_check: page_check_of(loaded, flags),
         ask_budget: ask_budget_of(loaded, vars.asking),
         browser_gpu: browser_gpu_of(loaded, vars.card),

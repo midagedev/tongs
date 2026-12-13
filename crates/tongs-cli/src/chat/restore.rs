@@ -12,6 +12,10 @@
 //!
 //! The first request after a move (a `head` entry) gets its row under the meter again: what it re-read, from its own
 //! counts. The bound the screen quoted for the move is not drawn again, since it depended on what the engine held then.
+//!
+//! The todo list is drawn as it was committed: a `todo` call that set it is the list it set (the UI writes its row when
+//! the list changed), and a person's edit (a `todo` side entry) is its row after the entry it hangs off. A replay never
+//! draws a live checklist: a restored run is not one going now.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -20,22 +24,26 @@ use serde_json::Value;
 use tongs_core::compaction;
 use tongs_core::engine::{Answer, CallId};
 use tongs_core::entry::{
-    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, HeadName, NoteKind, Origin,
-    ToolResult, Why, note_said,
+    Class, CommandEnd, CommandEntry, Ended, Entry, EntryBody, HeadName, Origin, ToolResult, Why,
+    note_said,
 };
 use tongs_core::events::Refusal;
 use tongs_core::ids::EntryId;
 use tongs_core::inbox::text_of;
 use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
+use tongs_core::todo::{Edit, Edits, TodoList};
 use tongs_core::tools::{Recorded, recorded_mode};
 use tongs_core::tree::Tree;
-use tongs_tui::{Mono, MoveKind, Msg, Reason, SETTLE_MS, ShellEnd, Stop, ToolOutcome, UiEvent};
+use tongs_tui::{
+    Mono, MoveKind, Msg, Reason, SETTLE_MS, ShellEnd, Stop, TodoChange, ToolOutcome, UiEvent,
+};
 
 use super::map::{
     IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed, image_refusal, message_row,
-    move_read_event, note_of, refusal_of, ui_image, unreadable, usage_event,
+    move_read_event, note_of, note_row, refusal_of, ui_image, unreadable, usage_event,
 };
+use super::todo;
 use crate::mcp::SessionTools;
 
 /// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
@@ -51,6 +59,10 @@ pub(crate) struct Replay {
     /// What the session's journal records of the mode it was left in ([`recorded_mode`]); [`Recorded::Never`] for a
     /// session that never recorded one, and for a path replayed after a move.
     pub(crate) mode: Recorded,
+    /// The todo list as the journal holds it where these messages start: empty for a transcript played from its first
+    /// entry, and the list at the parting for the rows a move replays past it ([`super::tree::switched`]). The screen's
+    /// list is set to it before the messages play, and the rows set it as they were committed.
+    pub(crate) todo: tongs_tui::TodoList,
 }
 
 impl Replay {
@@ -80,6 +92,8 @@ struct Call {
     tool: String,
     /// What its row shows beside the tool: the command, or the path.
     detail: Option<String>,
+    /// For a `todo` call, the list its arguments set, when they make one.
+    listed: Option<tongs_tui::TodoList>,
 }
 
 /// What a built-in tool's row shows beside its name, as the effect its plan makes says it for the live row: a command is
@@ -113,7 +127,7 @@ impl Shows {
             "list" | "grep" => Some(Self::Path { none: Some(".") }),
             "move" => Some(Self::Source),
             "remember" | "forget" => Some(Self::Note),
-            "tell" => Some(Self::Nothing),
+            "tell" | "todo" => Some(Self::Nothing),
             _ => None,
         }
     }
@@ -209,6 +223,7 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => {}
         }
     }
@@ -290,6 +305,9 @@ impl Player<'_> {
                 id: call.id.clone(),
                 tool: call.name.as_str().to_owned(),
                 detail: call_view(call.name.as_str(), &call.arguments),
+                listed: todo::is_todo(call.name.as_str())
+                    .then(|| todo::listed(&call.arguments))
+                    .flatten(),
             })
             .collect();
     }
@@ -313,6 +331,17 @@ impl Player<'_> {
     /// for a call that ran.
     fn tool(&mut self, call_id: &CallId, result: &ToolResult, at: u64, answer: Option<EntryId>) {
         let call = self.calls.iter().find(|call| &call.id == call_id);
+        // A `todo` call that set the list is the list it set, as it was live.
+        if let (Some(list), ToolResult::Output { .. }) =
+            (call.and_then(|call| call.listed.clone()), result)
+        {
+            self.run();
+            self.at(at);
+            self.event(UiEvent::Todo {
+                change: TodoChange::Written { list },
+            });
+            return;
+        }
         let (tool, detail) = call.map_or_else(
             || (format!("call {}", call_id.as_str()), None),
             |call| (call.tool.clone(), call.detail.clone()),
@@ -457,10 +486,7 @@ impl Player<'_> {
                             text: note_said(&note.text).to_owned(),
                         }),
                     },
-                    None if note.note == NoteKind::Empty => None,
-                    None => Some(UiEvent::Noted {
-                        text: note_said(&note.text).to_owned(),
-                    }),
+                    None => note_row(note.note, &note.text),
                 };
                 if let Some(row) = row {
                     self.event(row);
@@ -491,9 +517,29 @@ impl Player<'_> {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => {}
         }
         self.last = Some(at);
+    }
+
+    /// A person's edit of the todo list, between runs: its row.
+    fn edited(&mut self, edit: Edit<'_>) {
+        // A stored list this build's bounds no longer accept is no change, as the core reads it.
+        let Some(list) = TodoList::from_items(&edit.todo.items)
+            .ok()
+            .as_ref()
+            .and_then(todo::ui_list)
+        else {
+            return;
+        };
+        let change = todo::ui_edit(&edit.todo.edit);
+        self.at(edit.entry.at.get());
+        self.close(Stop::Done);
+        self.event(UiEvent::Todo {
+            change: TodoChange::Edited { edit: change, list },
+        });
+        self.last = Some(edit.entry.at.get());
     }
 }
 
@@ -592,6 +638,7 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
             }
         })
         .collect();
+    let edits = Edits::of(tree);
     let mut answer = None;
     for entry in path {
         player.entry(entry, &mut answer);
@@ -601,6 +648,9 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
                 && !carried.contains(&off.id)
         }) {
             player.entry(off, &mut answer);
+        }
+        for edit in edits.after(entry.id) {
+            player.edited(*edit);
         }
     }
     player.close(Stop::Done);

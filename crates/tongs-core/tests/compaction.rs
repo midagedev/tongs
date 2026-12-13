@@ -129,6 +129,7 @@ fn system_of(path: &[Arc<Entry>]) -> String {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or_default()
@@ -241,6 +242,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or(0)
@@ -279,6 +281,7 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => None,
         })
         .collect()

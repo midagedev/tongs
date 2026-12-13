@@ -42,6 +42,7 @@ use crate::speed::Figures;
 use crate::status::{COOL_TICKS, Motion, Pulse, Said, TICK_MS};
 use crate::stream::Stream;
 use crate::style::Palette;
+use crate::todo::{DoingMark, DoingRow, Liveness, RunTodo};
 use crate::tree::TreeModel;
 
 /// What the UI is doing.
@@ -466,6 +467,9 @@ pub(crate) struct Run {
     pub(crate) source: Source,
     /// What the run is: a model's turn, or a command the person typed with `!`.
     pub(crate) work: Work,
+    /// Whether the model wrote or confirmed the todo list in this run: the list is live while the run lasts, and the run's
+    /// end writes its todo row ([`crate::todo::end_row`]). It ends with the run, so no run is no live list.
+    pub(crate) todo: RunTodo,
 }
 
 /// What a running turn is.
@@ -529,6 +533,7 @@ impl Run {
             answer: String::new(),
             source,
             work: Work::Model,
+            todo: RunTodo::Entering,
         }
     }
 
@@ -589,9 +594,10 @@ impl Run {
         self.activity = mem::take(&mut self.activity).interrupt();
     }
 
-    /// Which live row carries the ember, `tail` being the streaming message: a running tool's, else the thinking
-    /// row, else the tail's cursor, else the status rule's own indicator.
-    pub(crate) fn ember(&self, tail: &Stream) -> Ember {
+    /// Which live row carries the ember, `tail` being the streaming message and `doing` whether the todo checklist's
+    /// doing row is drawn: a running tool's, else the thinking row, else the tail's cursor, else the doing row, else the
+    /// status rule's own indicator.
+    pub(crate) fn ember(&self, tail: &Stream, doing: DoingRow) -> Ember {
         if !self.tools.is_empty() || matches!(self.work, Work::Shell { .. } | Work::Switch { .. }) {
             Ember::Tool
         } else if self.reasoning.is_some() {
@@ -599,7 +605,45 @@ impl Run {
         } else if tail.has_shown() {
             Ember::Tail
         } else {
-            Ember::Status
+            match doing {
+                DoingRow::Drawn => Ember::Todo,
+                DoingRow::NotDrawn => Ember::Status,
+            }
+        }
+    }
+
+    /// Whether the todo checklist's doing row carries the ember now ([`Run::ember`]): only while the machine works,
+    /// with no other row moving. Waiting for a server, stopping or a card's decision hold it still.
+    pub(crate) fn doing_mark(&self, tail: &Stream, doing: DoingRow) -> DoingMark {
+        match (&self.activity, self.ember(tail, doing)) {
+            (
+                Activity::Free {
+                    stage: Stage::Working,
+                    ..
+                },
+                Ember::Todo,
+            ) => DoingMark::Ember,
+            (
+                Activity::Free {
+                    stage: Stage::Working | Stage::Waiting { .. } | Stage::Stopping,
+                    ..
+                }
+                | Activity::Deciding { .. },
+                Ember::Tool | Ember::Thought | Ember::Tail | Ember::Todo | Ember::Status,
+            ) => DoingMark::Still,
+        }
+    }
+
+    /// Whether the list is live in this run: a run going now, in which the model wrote or confirmed it. A turn drawn
+    /// again from the journal never is.
+    pub(crate) const fn todo_live(&self) -> Liveness {
+        match (self.todo, self.source) {
+            (RunTodo::Touched { .. }, Source::Live { .. }) => Liveness::Live,
+            (
+                RunTodo::Entering | RunTodo::Untouched,
+                Source::Live { .. } | Source::Restored { .. },
+            )
+            | (RunTodo::Touched { .. }, Source::Restored { .. }) => Liveness::Resting,
         }
     }
 
@@ -607,7 +651,7 @@ impl Run {
     /// ([`crate::gleed::Eyes`]): shut while the person's stop is on its way, narrowed while a card waits for their
     /// decision, winking while the machine works, and open and still while the turn works and another row carries
     /// the ember ([`Run::ember`]). Every state of the turn is named here, and nothing else says it.
-    pub(crate) fn eyes(&self, tail: &Stream) -> Eyes {
+    pub(crate) fn eyes(&self, tail: &Stream, doing: DoingRow) -> Eyes {
         match &self.activity {
             Activity::Deciding { .. } => Eyes::Waiting,
             Activity::Free {
@@ -621,9 +665,9 @@ impl Run {
             Activity::Free {
                 stage: Stage::Working,
                 ..
-            } => match self.ember(tail) {
+            } => match self.ember(tail, doing) {
                 Ember::Status => Eyes::Working,
-                Ember::Tool | Ember::Thought | Ember::Tail => Eyes::Idle,
+                Ember::Tool | Ember::Thought | Ember::Tail | Ember::Todo => Eyes::Idle,
             },
         }
     }
@@ -646,6 +690,8 @@ pub(crate) enum Ember {
     Thought,
     /// The streaming tail's cursor.
     Tail,
+    /// The todo checklist's doing row: the run works on the list, and nothing above moves.
+    Todo,
     /// The run's own indicator on the status rule: none of the others is up (before the first token, between
     /// requests).
     Status,
@@ -1111,6 +1157,8 @@ pub(crate) struct Finished {
     pub(crate) read: Option<MoveRead>,
     pub(crate) answer: String,
     pub(crate) source: Source,
+    /// What the run did with the todo list, for the row its end writes.
+    pub(crate) todo: RunTodo,
 }
 
 impl Finished {
@@ -1439,6 +1487,7 @@ impl Mode {
                     answer,
                     source,
                     work: _,
+                    todo,
                 } = *run;
                 let wanted = match &activity {
                     Activity::Free {
@@ -1467,6 +1516,7 @@ impl Mode {
                     read,
                     answer,
                     source,
+                    todo,
                 };
                 (idle, Ending::Ran(Box::new(finished)))
             }
@@ -1538,6 +1588,14 @@ impl Mode {
 
     /// The running turn, when one runs.
     pub(crate) fn run(&self) -> Option<&Run> {
+        match self {
+            Mode::Running(run) => Some(run),
+            Mode::Idle { .. } => None,
+        }
+    }
+
+    /// The running turn, to change, when one runs.
+    pub(crate) fn run_mut(&mut self) -> Option<&mut Run> {
         match self {
             Mode::Running(run) => Some(run),
             Mode::Idle { .. } => None,
@@ -2289,7 +2347,8 @@ mod tests {
             Pulse::Breathing,
             "a stop drops the card, and the turn is the machine's again"
         );
-        let waiting = run_of(&running().ask(card(1), Mono(0)).0).eyes(&Stream::default());
+        let waiting =
+            run_of(&running().ask(card(1), Mono(0)).0).eyes(&Stream::default(), DoingRow::NotDrawn);
         assert_eq!(
             waiting,
             Eyes::Waiting,
@@ -2305,7 +2364,7 @@ mod tests {
             "▐▐ waiting: approval (0s)",
             "the eyes narrowed to slits, in ash"
         );
-        let working = run_of(&running()).eyes(&Stream::default());
+        let working = run_of(&running()).eyes(&Stream::default(), DoingRow::NotDrawn);
         assert_eq!(working, Eyes::Working, "the machine's turn: the eyes wink");
         let breathing: Vec<_> = (0..16).map(|tick| line(working, tick)).collect();
         assert!(
@@ -2357,7 +2416,7 @@ mod tests {
         // `Run::eyes` names each in one match with no wildcard, so a state added to the turn does not compile until it
         // has its eyes.
         let eyes = |mode: &Mode, tail: &Stream| match mode {
-            Mode::Running(run) => run.eyes(tail),
+            Mode::Running(run) => run.eyes(tail, DoingRow::NotDrawn),
             Mode::Idle { .. } => panic!("a turn runs in {mode:?}"),
         };
         let empty = Stream::default();

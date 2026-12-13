@@ -620,6 +620,11 @@ pub(crate) struct InSession {
 }
 
 impl InSession {
+    /// Whether the session lists `name` and this process has a tool for it.
+    pub(crate) fn offers(&self, name: &str) -> bool {
+        self.names.contains(name) && !self.unavailable.iter().any(|missing| missing == name)
+    }
+
     /// A session's tools as the core reports them: [`Session::tool_names`](tongs_core::run::Session::tool_names),
     /// [`Session::changed_tools`](tongs_core::run::Session::changed_tools) and
     /// [`Session::unavailable_tools`](tongs_core::run::Session::unavailable_tools).

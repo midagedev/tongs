@@ -53,6 +53,26 @@ removed, and the modes judge it as a file write:
   state`), and the sandbox cannot keep a place there read-only (`sandbox_protected_inside_write_root`, below). The
   notes are read once, when a session is created: a line a model saves reaches the next session, not its own.
 
+## The todo list: `todo`
+
+When the config file's `todo` is on (the default), a session with tools lists one more, `todo`, with which the model keeps
+a short checklist (`docs/chat.md`, "The todo list"). A call changes nothing outside the session: it sends the whole list
+and gets back one line of counts, so its plan lists no effect. It is neither more than a read nor a write.
+
+| mode | a call to `todo` |
+|---|---|
+| `ask` | runs without asking |
+| `edits` | runs without asking |
+| `plan` | runs without asking: writing down what it means to do is what planning is |
+| `all` | runs |
+
+- **No card, no "always".** Nothing is asked, so nothing is remembered for the branch.
+- **No rule.** `todo` is not a name an allow or a deny rule may use; no rule is needed, since the call asks in no mode.
+- **The person's changes** (`/todo add`, `done`, `drop`, `clear`) are yours, as a `!` line is: they are not the model's
+  calls, they ask in no mode, and they are refused while a run is going.
+- **Off.** `"todo": "off"` in the config file: a new session does not list the tool, so there is nothing to judge, and
+  `/todo` says the list is off.
+
 ## Switching
 
 - **Shift-Tab** cycles `ask`, `edits`, `plan`, `ask`. It never enters `all`; from `all` it goes to `ask`. It is the

@@ -63,6 +63,7 @@ use super::overview::Overview;
 use super::page_check::PageCheck;
 use super::percent::Percent;
 use super::resolve::Pick;
+use super::todo::{TodoListing, TodoNudge};
 use crate::language::Language;
 use crate::system;
 
@@ -143,6 +144,14 @@ pub(crate) const TOP: Shape = Shape {
         (
             "overview",
             "on (the default) or off, for tongs chat and tongs run PROMPT: on shows a new session with tools the work folder's top level in its first context note (the entries `list` shows, at most 40 lines and about 1 KB, then how many more), once when its first run starts and never again; off leaves it out, and the model lists the folder itself",
+        ),
+        (
+            "todo",
+            "on (the default) or off, for tongs chat and tongs run PROMPT: on lists the todo tool in a new session with tools, so the model can keep a short checklist of a task's steps (the chat draws it above the status rule while a run works on it, and /todo shows and changes it); off leaves the tool out of the request and draws no part of the list",
+        ),
+        (
+            "todo_nudge",
+            "off (the default) or once, for tongs chat and tongs run PROMPT: once asks the model one more time, in the same run, when it ends the run with todo items left (it is shown the list and asked to go on or say why the task stops); off by default because what it does to a run has not been measured",
         ),
         (
             "page_check",
@@ -492,10 +501,13 @@ impl fmt::Debug for McpServer {
     }
 }
 
-/// What the file's top-level `on` or `off` keys without a flag say; `None` where the file says nothing.
+/// What the file's top-level keys that are one fixed word and have no flag say: `memory`, `overview`, `todo`,
+/// `ask_budget` and `browser_gpu` (`on` or `off`) and `todo_nudge` (`off` or `once`); `None` where the file says nothing.
 struct Switches {
     memory: Option<Memory>,
     overview: Option<Overview>,
+    todo: Option<TodoListing>,
+    todo_nudge: Option<TodoNudge>,
     ask_budget: Option<AskBudget>,
     browser_gpu: Option<BrowserGpu>,
 }
@@ -528,6 +540,11 @@ pub(crate) struct File {
     /// Whether a new session's place note shows the work folder's top level; `None` when the file says nothing, which is
     /// on.
     pub(crate) overview: Option<Overview>,
+    /// Whether a new session lists the `todo` tool; `None` when the file says nothing, which is on.
+    pub(crate) todo: Option<TodoListing>,
+    /// Whether a run the model ends with todo items left asks it once more; `None` when the file says nothing, which is
+    /// off.
+    pub(crate) todo_nudge: Option<TodoNudge>,
     /// Whether the harness opens changed pages before a turn ends; `None` when the file says nothing, which is on.
     pub(crate) page_check: Option<PageCheck>,
     /// The browser program pages open in, as the file wrote it; `None` when it says nothing, and tongs looks for one.
@@ -568,7 +585,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `keyboard_probe`, `history`, `memory`, `overview`, `ask_budget`, `browser_gpu`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `keyboard_probe`, `history`, `memory`, `overview`, `todo`, `todo_nudge`, `ask_budget`, `browser_gpu`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -703,10 +720,21 @@ impl Reader<'_> {
         parent: &Key,
         word: fn(&str) -> Option<T>,
     ) -> Result<Option<T>, Error> {
+        self.worded(map, name, parent, word, "is not on or off")
+    }
+
+    /// The string at top-level `name` as `word` reads it; `None` when the file says nothing, and a word `word` does not
+    /// read refused by key path with `not`.
+    fn worded<T>(
+        &self,
+        map: &Map<String, Value>,
+        name: &str,
+        parent: &Key,
+        word: fn(&str) -> Option<T>,
+        not: &'static str,
+    ) -> Result<Option<T>, Error> {
         self.optional_text(map, name, parent)?
-            .map(|text| {
-                word(&text).ok_or_else(|| self.bad(&parent.child(name), "is not on or off"))
-            })
+            .map(|text| word(&text).ok_or_else(|| self.bad(&parent.child(name), not)))
             .transpose()
     }
 
@@ -839,6 +867,8 @@ impl Reader<'_> {
             history,
             memory: switches.memory,
             overview: switches.overview,
+            todo: switches.todo,
+            todo_nudge: switches.todo_nudge,
             page_check,
             browser,
             ask_budget: switches.ask_budget,
@@ -883,12 +913,20 @@ impl Reader<'_> {
         Ok((system, language))
     }
 
-    /// The top-level keys that are `on` or `off` and have no flag to keep them apart: `memory`, `overview`, `ask_budget` and `browser_gpu`;
-    /// `None` where the file says nothing.
+    /// The top-level keys that are one fixed word and have no flag to keep them apart ([`Switches`]); `None` where the
+    /// file says nothing.
     fn switches(&self, map: &Map<String, Value>, root_key: &Key) -> Result<Switches, Error> {
         Ok(Switches {
             memory: self.on_off(map, "memory", root_key, Memory::word)?,
             overview: self.on_off(map, "overview", root_key, Overview::word)?,
+            todo: self.on_off(map, "todo", root_key, TodoListing::word)?,
+            todo_nudge: self.worded(
+                map,
+                "todo_nudge",
+                root_key,
+                TodoNudge::word,
+                "is not off or once",
+            )?,
             ask_budget: self.on_off(map, "ask_budget", root_key, AskBudget::word)?,
             browser_gpu: self.on_off(map, "browser_gpu", root_key, BrowserGpu::word)?,
         })

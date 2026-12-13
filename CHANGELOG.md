@@ -14,6 +14,33 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## 0.1.1 — unreleased
 
+### The todo list
+
+- todo: the model keeps a short checklist with one tool. A call sends the whole list (at most 20 items of at most 120
+  characters, each `pending`, `doing` or `done`, at most one `doing`) and gets back one line of counts, `unchanged: …`
+  when it sent the list as it was. A call over a bound is a named error that states the limit; nothing is cut. The call
+  changes nothing outside the session, so it asks in no mode, `plan` included. Its definition is 723 bytes in the
+  header's tool list (about 181 tokens), after `tell` and before the servers' tools.
+- chat: while a run is going and the model has written or confirmed the list in it, the checklist stands above the
+  status line, at most five rows (the done items in one row, the item being worked on as the one bright row, the pending
+  items, `… N more`). It gives way first: only the doing row on 12 rows or fewer, nothing on 6 or fewer, and it never
+  takes the streaming answer's last row. When the run ends, for any reason, the checklist leaves in the same frame and at
+  most one row stays: `✓ todo  4/4 done`, `todo: 2 left`, or `todo: stopped at "…" · 2 left` when the run was cut off. A
+  list from an earlier run is never drawn as live: one dim row, `todo from before: 2 left · /todo shows · /todo clear
+  drops`, until the model sends the list again.
+- `/todo` lists the list with its numbers; `/todo add TEXT`, `/todo done N`, `/todo drop N` and `/todo clear` change it
+  between runs, each a `todo` entry in the journal and one dim row. The model is told at the end of your next message.
+- The model sees the list, beside its own calls, only at the tail of a request and once for each change: after your
+  edit, at the first message of a run that carries a list with items left, and after a summary, where the summary's text
+  is assembled.
+- Config: `todo` (`on`, the default; `off` leaves every request as it was, byte for byte), `todo_nudge` (`off`, the
+  default; `once` asks the model once more when it ends a run with items left, never twice: not measured yet) and
+  `show.todo`.
+- Journal: a new side kind, `todo` (your edit and the whole list after it), and three note kinds, `todo_carried`,
+  `todo_edited` and `todo_nudge`. A build before this one refuses a journal that holds a `todo` entry by name
+  (`unknown_kind`), as it does any entry it does not know. No wire version moves.
+- `tongs run`: a `todo` call is a tool call like any other in each output format; there is no checklist.
+
 ### Summaries that are no summary
 
 - A compaction whose summary request comes back as a tool call now asks again without tools. The second ask (still once,

@@ -71,7 +71,7 @@ are never on a path, so no branch reaches one.
 | `user` | path | text parts; `origin`: typed, attachment, note; an attachment may hold one `image` (below) |
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; optional `speed` (the request's measured figures, §4.1 "Speed"); floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
-| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message`, `empty`, `length`, `deadline`, `check` (a closed enum, §7.6), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn; a `message` note, at the turn boundary that read it; the `empty` note, after the answer that held nothing: it joins the user message before it, or is a user message of its own after a tool result) |
+| `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message`, `empty`, `length`, `deadline`, `check`, `todo_carried`, `todo_edited`, `todo_nudge` (a closed enum, §7.6; the last three are §7.11's), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn; a `message` note, at the turn boundary that read it; the `empty` note, after the answer that held nothing: it joins the user message before it, or is a user message of its own after a tool result) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
@@ -83,6 +83,7 @@ are never on a path, so no branch reaches one.
 | `started` | side | `entry`, `call`: an effectful call is about to run (§6.2) |
 | `fact` | side | a copy of an engine fact the session used, with its source (§4.2) |
 | `inbox` | side | `event`: `{"attached": {"path", "offset"}}` when a run attaches an inbox file (the absolute path, and the position it reads from), or `{"refused": {"offset", "bytes", "cause"}}` for a line skipped by name; written only by a run given `--inbox`, so a session that never had one holds none (§7.8) |
+| `todo` | side | a person's edit of the todo list (§7.11): `edit`, one of `{"add": "text"}`, `{"done": n}`, `{"drop": n}` or `"clear"`, and `items`, the whole list after it, each `{"text", "state"}`; written by `/todo` between runs and always synced; the chat refuses a change in a session that does not list the `todo` tool |
 | `policy` | side | the approval policy at session start; a granted "always" and its key; the permission mode in force when it changed (§7.3); the names, never the values, of the variables `shell` gets (§7.5) |
 | `cache` | side | a pin, unpin, eviction, spill, restore or refusal (M3; not built: a reserved kind no build writes) |
 
@@ -207,6 +208,7 @@ sync, and at worst a torn last line, which repair cuts (`journal_repaired`). It 
 | `policy` | Synced | - | at once |
 | `engine` | Synced | - | at once |
 | `inbox` | Synced | - | at once |
+| `todo` | Synced | - | at once |
 
 The run's last sync comes however the run ends, so a text turn is one sync: its `user` and `assistant` lines are
 `Written` and a crash before the run's end loses both, and the session is as it was before the prompt. A session
@@ -1050,6 +1052,14 @@ enum `NoteKind`, never a free text.
 | `message` | at a turn boundary of a run given an inbox (§7.8), once for each line read, before the request that needs it | `Context from tongs, not from the user: a message for this run from {sender}, through the inbox that whoever started it named. Read it as their word and go on from what it says.` then a blank line and the text exactly as the sender wrote it. Not drawn as a `noted` event: the run's event is `received` (§7.8), and the chat draws it as `message from {sender}: {text}` |
 | `check` | by the core, when the stop check (§7.10) ran, before the end of the turn is accepted; one note a stop | clean: `Context from tongs, not from the user: before your turn ended, tongs opened the pages you changed in a headless browser: {line}; {line}.` (a line a page, then a line a file whose last syntax check left findings open), or, for commands alone, `Context from tongs, not from the user: before your turn ended, tongs ran the stop check {name} your config names for what you changed: {line}.`; with findings: `Context from tongs, not from the user: you ended your turn, and tongs opened the pages you changed in a headless browser first. Quoted text comes from the page.` then the page reports, or, for commands, `Context from tongs, not from the user: you ended your turn, and before tongs accepts the end tongs ran the stop check {name} your config names for what you changed. Quoted text is the command's own output.` then a report a command (how it ended, the end of its output, at most 8 KiB, the cut said); with pages and commands, one lead names both; then `Fix what this shows, or say in your answer why it stays.` and `When you end your turn, tongs opens them again.` (or `runs it again.`), or, the second time, `This is the last time tongs hands this back: the next time, the findings go to the user as they are.` |
 
+The todo list's three (§7.11), each at the tail of the message it joins, each once for a change of the list:
+
+| kind | when | text |
+|---|---|---|
+| `todo_carried` | by the core, at the first message of a run whose path carries a list with items left that no note has shown since the list last changed (a session that lists the `todo` tool) | `Context from tongs, not from the user: todo:` then one line an item (`[x]` done, `[>]` doing, `[ ]` pending), then `continue it, or send an empty list if this is a different task` |
+| `todo_edited` | by the core, at the first message after the person changed the list with `/todo` | `Context from tongs, not from the user: the person changed the todo list:` then the block |
+| `todo_nudge` | by the core, with `todo_nudge: once`, when the model ends a turn with no tool call while items are left; once a run, a message of its own after the answer | `Context from tongs, not from the user: todo:` then the block, then `items are left: continue, or say why the task stops here` |
+
 A note a compaction summarised is written again when it is due (the `place` and `memory` notes are not: a session that
 has a summary has a user message, so a summary stands for the memory note and a session is never told the files twice). `tongs run -p` and `--script` write no notes: a script is the measuring tool, and its bytes do not
 depend on the run. The chat shows a note as one dim row, `--json` and `--events` carry a `noted` event with the kind,
@@ -1342,6 +1352,49 @@ draws nothing reads the same as one that draws. tongs opens the page in a real b
   how it ended and how long it took), `{"kind": "not_checked", "pages", "why": {"kind": "off" | "no_browser" |
   "not_permitted" | "failed", "detail"}}` for pages, or `{"kind": "not_checked", "checks", "why"}` for the commands not
   run; the `result` of `--json` has the last one in its `check` key.
+
+### 7.11 The todo list
+
+A local model on a long task loses the thread. A short list it writes itself and sees kept is the cheapest steering
+there is, and the person sees what is planned and what is done. The list is the model's and the person's: no ids, no
+dependencies, and no file of its own.
+
+- **The tool.** `todo {"items": [{"text", "state"}]}`: the whole list each call, which replaces the one before it;
+  `state` is `pending`, `doing` or `done`. A list holds at most 20 items (`ITEMS_MAX`) and a text at most 120 characters
+  (`TEXT_MAX`, after its white space is trimmed, one plain line), and at most one item is `doing`, which the list's type
+  holds (`TodoList`): there is no place in it for a second. A call over a bound is a named tool error that states the
+  limit (`todo_too_many_items`, `todo_text_too_long`, `todo_two_doing`, …) and nothing is cut. An empty list clears. The
+  answer is one line of counts (`3 items: 1 done, 1 doing, 1 pending`), `unchanged:` before it when the call sent the
+  list as it was; never the list. The call has no effect on the work folder or the machine, so its plan lists none: no
+  mode asks about it, `plan` included. The definition is listed after `tell`, before the servers' tools
+  (§7.6; its bytes are in `docs/model-context.md`).
+- **The switch.** The config key `todo`, `on` (the default) or `off`. Off, a new session with tools does not list the
+  tool, so its request is the one a session without the feature sent, byte for byte (`tests/todo_switch.rs` and
+  `tests/golden/tools/`), and the chat draws no part of the list; `/todo` says it is off. A session keeps the tools it
+  was made with (§7.9), and `todo: off` moves no wire version: no byte of a request that existed before the tool moves.
+- **One store.** The list is session state derived from the journal along the current path: the last list-changing
+  entry on the path wins (`todo::Standing::on_path`). Two entry kinds change it: the model's call (its `tool` entry with
+  an output, read through the call's stored arguments; a call refused, rejected or cancelled changed nothing) and a
+  person's edit, a `todo` side entry (§3.1) that holds the edit and the whole list after it. No second store and no
+  file; a reopened session and a branch rebuild the list of their own path. A bound is raised, never lowered: a stored
+  list a later build's bounds no longer accept is read as no change.
+- **The person owns the list.** `/todo add TEXT`, `/todo done N`, `/todo drop N` and `/todo clear`, between runs, under
+  the same bounds and with the same named errors (`todo_no_such_item` for a number the list does not have). Each is one
+  synced `todo` entry and one dim row (`todo: added "…"`).
+- **What the model is shown.** Always at the tail, so the cached prefix holds: a compact block, `todo:` and one line an
+  item (`[x]` done, `[>]` doing, `[ ]` pending). (1) After a person's edit: the block, under `the person changed the
+  todo list:` (a `todo_edited` note). (2) At the first message of a run that carries a list with items left, which no note
+  has shown since its last change: the block once and `continue it, or send an empty list if this is a different task`
+  (a `todo_carried` note). (3) After a summary: where the summary's result is assembled, the list is restated once, at
+  the summary's end, when nothing the request after the compaction sends would show it as it is (its own call or a note
+  in the kept tail would). Each is shown at most once for a change: a tagged shown / not-shown-since-last-change state
+  (`Since`), not a boolean pair.
+- **The nudge, off by default.** `todo_nudge`, `off` (the default) or `once`. With `once`, a run the model ends with no
+  tool call while items are left is asked once more in that run: a `todo_nudge` note with the block and `items are left:
+  continue, or say why the task stops here`. Never twice: whether a run has nudged is a state of the run
+  (`Nudged::NotNudged | Nudged`), so a loop cannot be written. Off until what it does to a run is measured.
+- **The screen.** The rule that keeps a list from sitting on screen as if alive after the work behind it was cut off
+  is §11.4's liveness rule; the rows are in `docs/chat.md`.
 
 ## 8. Compaction (M2b)
 
@@ -1677,6 +1730,18 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   person waits through; the session list and the opening's billet read the same rule).
 - **One grammar for waits and refusals.** Every wait names what is waited for and how long so far; every refusal names
   its reason and the next step (§12). One clock drives all motion, with a reduced-motion setting.
+- **Liveness is a type, never a flag** (the todo checklist, §7.11). A list is *live* only while a run is going and the
+  model wrote or confirmed the list in that run; that is one state of the running turn (`RunTodo`), which ends with the
+  turn, so when no run is going there is no live checklist and no moving mark by construction. The live checklist is
+  plain rows docked above the status rule, below every other part of the live region: it gives way first, takes the
+  streaming answer's last row never, and at most five rows; while a card waits for the person it is not drawn, since the
+  card is the one thing to read, and nothing works on the person's turn. Every way a run ends, in the same frame, takes the checklist
+  away and writes at most one committed row to the transcript: `✓ todo  4/4 done`, `todo: 2 left` (the model ended the
+  run), or `todo: stopped at "…" · 2 left` (anything cut it off: the person, a limit, a failure; the word is `stopped`
+  and the row is dim, with no mark that reads as activity). A list carried into a later run, a reopened session or
+  another branch *rests*: it is never drawn as a checklist; one dim row says it is there when a run starts with items
+  left, and `/todo` draws a resting `doing` item as paused (`(stopped)`). The doing row's mark is the screen's one ember
+  when no other live row holds it, and its still form otherwise.
 - **Terminal manners.** Diff-only output inside one synchronized update a frame, capped near 60 a second; a painted
   background means one of two things: this row is selected, or this is a block of content (the person's message, a code
   card, a diff row and its hunk header). Nothing else is painted, a live row least of all; outside TrueColor, and with

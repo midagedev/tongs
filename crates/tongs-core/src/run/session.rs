@@ -26,7 +26,7 @@ use crate::clock::Clock;
 use crate::compaction::{self, NoCut, Upkeep};
 use crate::engine::{CancellationToken, Engine, EngineId};
 use crate::entry::{
-    Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind, PolicyEntry, PolicyEvent,
+    Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind, PolicyEntry, PolicyEvent, TodoEntry,
 };
 use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
 use crate::facts::{EngineFacts, Facts};
@@ -36,6 +36,7 @@ use crate::journal::{Journal, JournalError, Repair};
 use crate::projection::{PathImages, Projection, ProjectionError};
 use crate::sight::Sight;
 use crate::store::{BlobStore, Durability, FactStore, Store};
+use crate::todo::{Nudge, Standing, TodoEdit, TodoList};
 use crate::tools::{ApprovalMode, Recorded, recorded_mode};
 use crate::tree::{Tree, TreeView};
 use crate::units::{Bytes, Tokens};
@@ -109,6 +110,9 @@ pub(crate) struct State {
     /// The runs' time limit and what the model has been told of it, as the host last said ([`Session::set_deadline`]); not
     /// journaled.
     pub(crate) timing: Timing,
+    /// Whether a run the model ends with todo items left asks it once more, as the host last said
+    /// ([`Session::set_todo_nudge`]); not journaled.
+    pub(crate) nudge: Nudge,
 }
 
 impl State {
@@ -137,6 +141,7 @@ impl State {
             inbox: Wiring::Off,
             upkeep: Upkeep::Off,
             timing: Timing::Open,
+            nudge: Nudge::Off,
         })
     }
 
@@ -423,6 +428,7 @@ impl Session {
                 | EntryBody::Fact(_)
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
+                | EntryBody::Todo(_)
                 | EntryBody::Policy(_) => None,
             });
         let fields = fields(
@@ -795,6 +801,80 @@ impl Session {
         Ok(())
     }
 
+    /// Says whether a run the model ends with todo items left asks it once more ([`Nudge::Once`]) or not
+    /// ([`Nudge::Off`], what a session starts with), from the next run on. Nothing is written: the nudge a run makes is
+    /// its `todo_nudge` note.
+    ///
+    /// # Errors
+    ///
+    /// [`RunError::Busy`] while a call of the session is running.
+    pub fn set_todo_nudge(&self, nudge: Nudge) -> Result<(), RunError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| RunError::Busy { session })?;
+        state.nudge = nudge;
+        Ok(())
+    }
+
+    /// The todo list on the active path: the last list-changing entry on it, a model's call or a person's edit
+    /// ([`Standing::on_path`]). O(entries).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on: the run holds the tree.
+    pub fn todo(&self) -> Result<TodoList, SessionError> {
+        self.inner
+            .door
+            .read(|state| {
+                Standing::on_path(state.journal.tree(), state.projection.path())
+                    .list()
+                    .clone()
+            })
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })
+    }
+
+    /// Applies the person's `edit` to the todo list on the active path and records it as a synced `todo` side entry
+    /// that holds the edit and the whole list after it (design §3.1); the list after it. The model is told at the tail
+    /// of the next message ([`crate::todo::Due::Edited`]).
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on; [`SessionError::Todo`] for a number the list does not have or a list
+    /// over a bound (nothing is written); [`SessionError::Journal`] when the store fails.
+    ///
+    /// # Cancel safety
+    ///
+    /// As [`Session::record_mode`]: dropped while its entry is written, the line lands whole, torn or not at all and the
+    /// session's next call repairs the journal.
+    pub async fn edit_todo(&self, edit: TodoEdit) -> Result<TodoList, SessionError> {
+        let session = self.inner.id;
+        let mut state = self
+            .inner
+            .door
+            .hold()
+            .map_err(|Busy| SessionError::Busy { session })?;
+        self.settle_interrupted(&mut state).await?;
+        let before = Standing::on_path(state.journal.tree(), state.projection.path());
+        let list = before.list().edited(&edit)?;
+        let seats = self.inner.seats.as_ref();
+        let entry = Entry {
+            id: seats.ids.entry(),
+            parent: Some(state.journal.tree().active_entry()),
+            at: seats.clock.now(),
+            body: EntryBody::Todo(TodoEntry {
+                edit,
+                items: list.items(),
+            }),
+        };
+        state.journal.append(entry, Durability::Synced).await?;
+        Ok(list)
+    }
+
     /// Puts the session's runs under a time limit, from the next run on: `Some(deadline)` tells the model the limit in the
     /// run's first note and, once, that a quarter of it is left, by `deadline` notes (design §7.6); `None`, what a session
     /// starts with, tells it nothing. The model has been told nothing of a limit set here, so it is told of each one: set
@@ -1144,7 +1224,8 @@ impl Kind {
             | Self::Fact
             | Self::Policy
             | Self::Engine
-            | Self::Inbox => false,
+            | Self::Inbox
+            | Self::Todo => false,
         }
     }
 }

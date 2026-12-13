@@ -207,6 +207,11 @@ fn every_kind() -> Vec<String> {
             r#""kind":"inbox","event":{"attached":{"path":"/run/inbox.jsonl","offset":0}}"#,
         ),
         line(
+            19,
+            Some(12),
+            r#""kind":"todo","edit":{"done":1},"items":[{"text":"write the docs","state":"done"}]"#,
+        ),
+        line(
             16,
             Some(12),
             &format!(r#""kind":"head","name":"try-2","to":"{}""#, hex(2)),

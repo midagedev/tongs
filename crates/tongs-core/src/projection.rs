@@ -192,6 +192,7 @@ impl OpenCalls {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => {
                 return Err(ProjectionError::NotAPathEntry {
                     id: entry.id,
@@ -247,6 +248,7 @@ fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => None,
         })
 }
@@ -617,6 +619,7 @@ impl Projection {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => {}
         }
 
@@ -665,6 +668,7 @@ impl Projection {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => {}
         }
         Ok(())
@@ -705,6 +709,7 @@ impl Projection {
                     | EntryBody::Fact(_)
                     | EntryBody::Engine(_)
                     | EntryBody::Inbox(_)
+                    | EntryBody::Todo(_)
                     | EntryBody::Policy(_) => None,
                 },
                 Piece::Label(text) | Piece::Note(text) => Some(UserPart::Text(text.as_str())),

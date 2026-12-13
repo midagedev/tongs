@@ -183,6 +183,22 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
+        "todo",
+        "on or off, for tongs chat and tongs run PROMPT: whether a new session with tools lists the todo tool (the file's todo; on when it says nothing)",
+    ),
+    (
+        "todo_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
+        "todo_nudge",
+        "off or once, for tongs chat and tongs run PROMPT: whether a run the model ends with todo items left asks it once more (the file's todo_nudge; off when it says nothing)",
+    ),
+    (
+        "todo_nudge_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "page_check",
         "on or off, for tongs chat and tongs run PROMPT: whether the pages a session wrote or edited are opened in a headless browser before a turn ends (--no-page-check, else the file's page_check; on when neither says)",
     ),
@@ -913,6 +929,10 @@ fn report(
     source_line(&mut out, &rows, "memory");
     line(&mut out, "overview", resolved.overview.name());
     source_line(&mut out, &rows, "overview");
+    line(&mut out, "todo", resolved.todo.name());
+    source_line(&mut out, &rows, "todo");
+    line(&mut out, "todo_nudge", resolved.todo_nudge.name());
+    source_line(&mut out, &rows, "todo_nudge");
     for key in ["page_check", "browser"] {
         pair_lines(&mut out, &rows, key);
     }

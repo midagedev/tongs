@@ -3,9 +3,10 @@
 use std::fmt::Write as _;
 
 use tongs_tui::{
-    ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mono,
-    MoveKind, Msg, NodeId, Price, Reason, SessionCard, SessionId, ShellEnd, Stop, Tokens,
-    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
+    ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mark, Mono,
+    MoveKind, Msg, NodeId, Price, Reason, SessionCard, SessionId, ShellEnd, Stop, TodoChange,
+    TodoItem, TodoList, TodoSwitch, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage,
+    UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -826,7 +827,163 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("shell_hint", shell_hint()),
         ("shell_refused", shell_refused()),
         ("shell_not_recorded", shell_not_recorded()),
+        ("todo_live", todo_live()),
+        ("todo_stopped", todo_stopped()),
+        ("todo_left", todo_left()),
+        ("todo_carried", todo_carried()),
+        ("todo_all_done", todo_all_done()),
+        ("todo_slash", todo_slash()),
     ]
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The todo list in each of its states. The host says the session lists the tool when it opens (`Todo::Is`); the list
+// is the model's four steps of the empty-input fix. The first five are the demo's `--todo` logs (`demo/todo-*.jsonl`).
+
+/// The model's list of the empty-input fix, as it sends it four steps in.
+const TODO_FOUR: [(&str, Mark); 4] = [
+    ("read the parser", Mark::Done),
+    ("fix the bound", Mark::Doing),
+    ("run the tests", Mark::Pending),
+    ("write the docs", Mark::Pending),
+];
+
+fn todo_list(items: &[(&str, Mark)]) -> TodoList {
+    TodoList::try_from(
+        items
+            .iter()
+            .map(|(text, state)| TodoItem {
+                text: (*text).to_owned(),
+                state: *state,
+            })
+            .collect::<Vec<_>>(),
+    )
+    .expect("the model's list holds one doing item at most")
+}
+
+/// A session that lists the `todo` tool, with its status line fed, as [`slash_session`]'s.
+fn todo_session(s: &mut Script) {
+    opened(s);
+    s.ev(UiEvent::Todo {
+        change: TodoChange::Is {
+            switch: TodoSwitch::On,
+        },
+    });
+    s.ev(UiEvent::Context {
+        used: Tokens(44_000),
+        window: Some(Tokens(131_072)),
+        images: 0,
+    });
+    s.ev(UiEvent::SessionTitled {
+        title: "parser".to_owned(),
+    });
+    s.wait(SETTLED_MS);
+}
+
+/// The person asks for the fix step by step, and the model sends the list: the call's row is in the transcript and the
+/// checklist is live above the status rule, its doing row carrying the ember (no tool runs, no text is shown).
+fn todo_run(s: &mut Script) -> &mut Script {
+    s.typing("fix the empty-input case, step by step", 40)
+        .enter()
+        .wait(200);
+    s.ev(UiEvent::TurnStarted).wait(480);
+    s.ev(UiEvent::Todo {
+        change: TodoChange::Written {
+            list: todo_list(&TODO_FOUR),
+        },
+    });
+    s.wait(640)
+}
+
+/// Live: the run works on the list; `✓ 1 done`, the doing row, two pending items, a blank row above at 24 rows and up.
+pub(crate) fn todo_live() -> Vec<Msg> {
+    let mut s = Script::new();
+    todo_session(&mut s);
+    todo_run(&mut s).wait(1_600);
+    s.msgs
+}
+
+/// Stopped: the person pressed Esc while the model worked on the second step. The checklist is gone in the same frame
+/// and one dim row says where it stopped.
+pub(crate) fn todo_stopped() -> Vec<Msg> {
+    let mut s = Script::new();
+    todo_session(&mut s);
+    todo_run(&mut s);
+    s.stream(
+        "The bound check in `scan()` skips the last byte, so an empty input reads past ",
+        40,
+    );
+    s.code(KeyCode::Esc).wait(240);
+    s.ended(Stop::Cancelled).wait(SETTLED_MS);
+    s.msgs
+}
+
+/// Left: the model ended the run with two steps not done; one dim row says how many are left.
+pub(crate) fn todo_left() -> Vec<Msg> {
+    let mut s = Script::new();
+    todo_session(&mut s);
+    todo_run(&mut s);
+    s.stream(
+        "The parser returns `Ok(vec![])` for an empty input now. I'll run the tests and update the docs next.",
+        40,
+    )
+    .usage(41_200, 312, UiVerdict::Met)
+    .ended(Stop::Done)
+    .wait(SETTLED_MS);
+    s.msgs
+}
+
+/// Carried: the person sends another message with two steps left from the run before. The list rests: one dim row says
+/// it is there, and no checklist is drawn until the model sends the list again.
+pub(crate) fn todo_carried() -> Vec<Msg> {
+    let mut s = Script::new();
+    todo_session(&mut s);
+    s.ev(UiEvent::Todo {
+        change: TodoChange::Now {
+            list: todo_list(&TODO_FOUR),
+        },
+    });
+    s.typing("and the docs?", 60)
+        .enter()
+        .wait(200)
+        .ev(UiEvent::TurnStarted)
+        .wait(480);
+    s.stream(
+        "The docs already describe the empty case; I'll add the test next. ",
+        40,
+    );
+    s.wait(1_200);
+    s.msgs
+}
+
+/// All done: the model's last call marks every step done (`✓ todo  4/4 done`), and the run's end says nothing more.
+pub(crate) fn todo_all_done() -> Vec<Msg> {
+    let mut s = Script::new();
+    todo_session(&mut s);
+    todo_run(&mut s);
+    s.stream("Fixed, tested and documented. ", 40).wait(200);
+    s.ev(UiEvent::Todo {
+        change: TodoChange::Written {
+            list: todo_list(&TODO_FOUR.map(|(text, _)| (text, Mark::Done))),
+        },
+    });
+    s.usage(41_200, 312, UiVerdict::Met)
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+    s.msgs
+}
+
+/// `/todo`: the whole list with its numbers; the list rests between runs, so its doing item is drawn paused.
+pub(crate) fn todo_slash() -> Vec<Msg> {
+    let mut s = Script::new();
+    todo_session(&mut s);
+    s.ev(UiEvent::Todo {
+        change: TodoChange::Now {
+            list: todo_list(&TODO_FOUR),
+        },
+    });
+    s.typed("/todo").enter().wait(160);
+    s.msgs
 }
 
 /// A session just opened, with the status line fed, so the hint row has its gauge beside what the commands offer.

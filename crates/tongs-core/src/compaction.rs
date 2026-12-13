@@ -607,6 +607,7 @@ pub fn round_cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
                 | EntryBody::Fact(_)
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
+                | EntryBody::Todo(_)
                 | EntryBody::Policy(_) => false,
             })
     });
@@ -773,6 +774,7 @@ fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
         | EntryBody::Policy(_) => None,
     })
 }
@@ -814,6 +816,7 @@ fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => None,
         })
         .collect()

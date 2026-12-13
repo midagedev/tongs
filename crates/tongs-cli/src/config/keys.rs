@@ -38,6 +38,8 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("history", Kind::Start),
     ("memory", Kind::Session),
     ("overview", Kind::Session),
+    ("todo", Kind::Session),
+    ("todo_nudge", Kind::Session),
     ("page_check", Kind::Session),
     ("browser", Kind::Start),
     ("browser_gpu", Kind::Start),
@@ -293,6 +295,9 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
     add("memory", resolved.memory.name().to_owned(), set("memory"));
     let overview = resolved.overview.name().to_owned();
     add("overview", overview, set("overview"));
+    add("todo", resolved.todo.name().to_owned(), set("todo"));
+    let nudge = resolved.todo_nudge.name().to_owned();
+    add("todo_nudge", nudge, set("todo_nudge"));
     for (key, value, source) in page_rows(resolved) {
         add(key, value, source);
     }

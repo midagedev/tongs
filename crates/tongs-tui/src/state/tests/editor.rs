@@ -368,6 +368,7 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::ListSessions
             | Effect::ListMcp
             | Effect::ListMemory
+            | Effect::EditTodo { .. }
             | Effect::ListStats
             | Effect::ListConfig
             | Effect::Set { .. }

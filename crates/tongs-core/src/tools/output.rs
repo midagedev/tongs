@@ -6,6 +6,7 @@ use super::check::CheckRecord;
 use crate::image::LabeledImage;
 use crate::outbox::Post;
 use crate::sight::Sees;
+use crate::todo::TodoList;
 
 /// The longest line a [`Said::Line`] keeps, in bytes.
 // PIN(2026-12-13): design value, the same bound as a call event's preview (`events::PREVIEW`, 512): a surface shows one
@@ -55,6 +56,9 @@ pub struct ToolOutput {
     check: Option<Box<CheckRecord>>,
     /// What a person is told beside the call's row when it failed.
     said: Said,
+    /// The list a `todo` call set: the run compares it with the list before the call, says `unchanged:` when they are
+    /// the same, and tells the surfaces ([`crate::events::Event::Todo`]).
+    todo: Option<Arc<TodoList>>,
 }
 
 impl ToolOutput {
@@ -68,7 +72,28 @@ impl ToolOutput {
             post: None,
             check: None,
             said: Said::Nothing,
+            todo: None,
         }
+    }
+
+    /// This output with `list` as the list the call set (the `todo` tool).
+    #[must_use]
+    pub fn with_todo(mut self, list: Arc<TodoList>) -> Self {
+        self.todo = Some(list);
+        self
+    }
+
+    /// The list the call set, for a `todo` call.
+    #[must_use]
+    pub fn todo(&self) -> Option<&Arc<TodoList>> {
+        self.todo.as_ref()
+    }
+
+    /// This output with `text` in place of the text the model reads.
+    #[must_use]
+    pub fn with_text(mut self, text: String) -> Self {
+        self.text = text;
+        self
     }
 
     /// This output with `said` as what a person is told beside the call's row; the text the model reads is unchanged.

@@ -83,7 +83,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Project trust | ask before loading project config | 3 | no | S |
 | OS sandbox | the OS limits what a command can touch | 3 | partial (the `shell` tool's writes in `tongs chat` and `tongs run PROMPT`, by Landlock on Linux or `sandbox-exec` on macOS; not the network, reads, MCP servers or `!` lines) | L |
 | Vim mode | vi keys in the composer | 3 | no | M |
-| Todo or task list | visible list of steps | 3 | no | M |
+| Todo or task list | visible list of steps | 3 | yes (the model's `todo` tool sends the whole list each call, at most 20 items and one `doing`; the chat draws it as a checklist above the status line only while the run that wrote it is going, and says `stopped` when a run is cut off; `/todo` lists and edits it between runs; `todo: off` takes it out of every request) | - |
 | Stdin pipe | piped input becomes the prompt or its context | 3 | yes (after the `-p` text; `tongs run -` takes the whole prompt from it) | - |
 | Structured final output | final answer must match a JSON schema | 2 | no | S |
 | ACP | Agent Client Protocol server mode | 2 | no | L |
@@ -101,7 +101,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Event stream size | a smaller `--json` stream for a long run | - | yes (`--json-deltas off` writes one event a finished text or reasoning block; the other events and the `result` are unchanged) | - |
 | Empty answer asked again | a model that thinks and then ends its turn with nothing is asked once more, visibly, instead of ending the run | - | yes (an answer that ends with `stop` and holds no text and no call is kept off the path as an `empty` entry, and the run asks once more after an `empty` note, with the answer and its reasoning in no request; a second empty answer in the turn ends the run, `tongs run` exit 79 saying it was asked twice; the chat shows one row, `tongs run` an outcome line ending `empty:asked`, `empty:twice` or `empty:barred`, `--json` the same word on `turn_ended` and a `noted` event; each request counts in the speed figures; the re-ask counts toward `--max-turns`) | - |
 
-85 rows: 49 yes, 12 partial, 0 in progress, 24 no.
+85 rows: 50 yes, 12 partial, 0 in progress, 23 no.
 
 ## What works, and what does not exist yet
 

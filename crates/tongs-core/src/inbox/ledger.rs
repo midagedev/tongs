@@ -66,7 +66,8 @@ fn placing(entry: &Entry) -> Option<Placing<'_>> {
         | EntryBody::Started(_)
         | EntryBody::Fact(_)
         | EntryBody::Policy(_)
-        | EntryBody::Engine(_) => None,
+        | EntryBody::Engine(_)
+        | EntryBody::Todo(_) => None,
     }
 }
 

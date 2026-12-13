@@ -10,14 +10,15 @@ use tongs_core::entry::{
     CutEntry, EmptyEntry, Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName,
     FactEntry, FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry,
     InboxEntry, InboxEvent, InboxPath, Kind, NoteEntry, NoteKind, Origin, PartialEntry,
-    PolicyEntry, PolicyEvent, Reask, RefusedEntry, Sent, StartedEntry, ToolEntry, ToolResult,
-    UserEntry, Why,
+    PolicyEntry, PolicyEvent, Reask, RefusedEntry, Sent, StartedEntry, TodoEntry, ToolEntry,
+    ToolResult, UserEntry, Why,
 };
 use tongs_core::ids::EntryId;
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
 use tongs_core::inbox::{Cause, Mail, Offset, Sender};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::speed::{Decode, Pace, Prefill, Rate, Speed};
+use tongs_core::todo::{Number, Progress, TodoEdit, TodoItem};
 use tongs_core::tools::{By, CheckRecord, Concluded, ContentDigest};
 use tongs_core::units::{Bytes, Millis, Tokens, UnixMillis};
 use tongs_core::wire::{
@@ -114,6 +115,7 @@ fn goldens() -> Vec<(Entry, &'static str)> {
         off_path_goldens(),
         side_goldens(),
         inbox_goldens(),
+        todo_goldens(),
     ]
     .concat()
 }
@@ -746,6 +748,73 @@ fn inbox_goldens() -> Vec<(Entry, &'static str)> {
                 }),
             ),
             r#"{"v":1,"id":"00000000000000000000000000000009","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"inbox","event":{"refused":{"offset":17,"bytes":17,"cause":"not_a_message"}}}"#,
+        ),
+    ]
+}
+
+/// The `todo` side kind: the person's four changes, each with the whole list after it.
+fn todo_goldens() -> Vec<(Entry, &'static str)> {
+    let items = || {
+        vec![
+            TodoItem {
+                text: "read the parser".into(),
+                state: Progress::Done,
+            },
+            TodoItem {
+                text: "fix the bound".into(),
+                state: Progress::Doing,
+            },
+            TodoItem {
+                text: "write the docs".into(),
+                state: Progress::Pending,
+            },
+        ]
+    };
+    let number = |n: usize| Number::new(n).unwrap();
+    vec![
+        (
+            entry(
+                10,
+                Some(1),
+                EntryBody::Todo(TodoEntry {
+                    edit: TodoEdit::Add("write the docs".into()),
+                    items: items(),
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000a","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"todo","edit":{"add":"write the docs"},"items":[{"text":"read the parser","state":"done"},{"text":"fix the bound","state":"doing"},{"text":"write the docs","state":"pending"}]}"#,
+        ),
+        (
+            entry(
+                11,
+                Some(1),
+                EntryBody::Todo(TodoEntry {
+                    edit: TodoEdit::Done(number(2)),
+                    items: items(),
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000b","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"todo","edit":{"done":2},"items":[{"text":"read the parser","state":"done"},{"text":"fix the bound","state":"doing"},{"text":"write the docs","state":"pending"}]}"#,
+        ),
+        (
+            entry(
+                12,
+                Some(1),
+                EntryBody::Todo(TodoEntry {
+                    edit: TodoEdit::Drop(number(3)),
+                    items: items(),
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000c","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"todo","edit":{"drop":3},"items":[{"text":"read the parser","state":"done"},{"text":"fix the bound","state":"doing"},{"text":"write the docs","state":"pending"}]}"#,
+        ),
+        (
+            entry(
+                13,
+                Some(1),
+                EntryBody::Todo(TodoEntry {
+                    edit: TodoEdit::Clear,
+                    items: Vec::new(),
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000d","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"todo","edit":"clear","items":[]}"#,
         ),
     ]
 }

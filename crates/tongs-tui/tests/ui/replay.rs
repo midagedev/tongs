@@ -202,6 +202,69 @@ fn the_demo_log_is_the_demo_script() {
     );
 }
 
+/// A bundled log of the todo list in one state: its file's name under `demo/` (without `.jsonl`), its bytes, and the
+/// scene whose script writes it.
+type TodoDemo = (&'static str, &'static str, fn() -> Vec<Msg>);
+
+/// The todo list in each of its states, as the demo's `--todo` plays it: a log a state, under `demo/`, each the script of
+/// the snapshot scene of its name.
+fn todo_demos() -> [TodoDemo; 6] {
+    [
+        (
+            "todo-live",
+            include_str!("../../demo/todo-live.jsonl"),
+            scenes::todo_live,
+        ),
+        (
+            "todo-stopped",
+            include_str!("../../demo/todo-stopped.jsonl"),
+            scenes::todo_stopped,
+        ),
+        (
+            "todo-left",
+            include_str!("../../demo/todo-left.jsonl"),
+            scenes::todo_left,
+        ),
+        (
+            "todo-carried",
+            include_str!("../../demo/todo-carried.jsonl"),
+            scenes::todo_carried,
+        ),
+        (
+            "todo-all-done",
+            include_str!("../../demo/todo-all-done.jsonl"),
+            scenes::todo_all_done,
+        ),
+        (
+            "todo-slash",
+            include_str!("../../demo/todo-slash.jsonl"),
+            scenes::todo_slash,
+        ),
+    ]
+}
+
+/// Each log of the todo list is the script of its scene, so the demo's `--todo` plays what the snapshots hold.
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a person re-writes the bundled todo logs on purpose; this test is the one place that asks"
+)]
+fn each_todo_log_is_the_script_of_its_scene() {
+    for (name, log, script) in todo_demos() {
+        let script = encode(&script()).expect("the todo script encodes");
+        if std::env::var_os("TONGS_BLESS_DEMO").is_some() {
+            let path = concat!(env!("CARGO_MANIFEST_DIR"), "/demo/");
+            std::fs::write(format!("{path}{name}.jsonl"), &script)
+                .expect("the todo log is writable");
+            continue;
+        }
+        assert!(
+            log == script,
+            "demo/{name}.jsonl is written from its scene in tests/ui/scenes.rs; re-write it with TONGS_BLESS_DEMO=1"
+        );
+    }
+}
+
 #[test]
 fn reduced_motion_shows_every_animation_in_its_end_state() {
     for (name, msgs) in [

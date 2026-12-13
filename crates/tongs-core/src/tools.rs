@@ -29,6 +29,7 @@ mod spec;
 mod stop;
 mod support;
 mod tell;
+mod todo;
 mod toolbox;
 
 pub use approval::{
@@ -74,4 +75,5 @@ pub(crate) use stop::Unpaid;
 pub use stop::{NAME_MAX, StopCheckError, StopCheckSpec, StopChecks};
 pub(crate) use support::push_fmt;
 pub use tell::TellTool;
+pub use todo::TodoTool;
 pub use toolbox::{Admitted, Executed, Prepared, Toolbox};

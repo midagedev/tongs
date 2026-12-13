@@ -55,6 +55,7 @@ fn remembered(actions: &[Action]) -> Vec<Vec<String>> {
             | Action::New
             | Action::Files
             | Action::Memory
+            | Action::EditTodo { .. }
             | Action::ReadBranch
             | Action::ReadHistory
             | Action::Bytes(_)

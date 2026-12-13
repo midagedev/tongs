@@ -18,6 +18,7 @@ use crate::mcp::McpError;
 use crate::memory::MemoryError;
 use crate::outbox::OutboxError;
 use crate::sight::Sight;
+use crate::todo::TodoError;
 use crate::workfolder::{Special, WorkFolderError};
 
 /// How many line numbers an ambiguous edit names.
@@ -141,6 +142,9 @@ pub enum ToolError {
     /// `page` could not open the page in a browser.
     #[error(transparent)]
     Page(#[from] PageError),
+    /// The `todo` call's list is over a bound (design §7.1).
+    #[error(transparent)]
+    Todo(#[from] TodoError),
     /// The host or the user refused the call.
     #[error(
         "rejected: the call to {tool} was not allowed ({why}) — do not repeat it; ask the user or choose another way"
@@ -359,6 +363,7 @@ impl ToolError {
             Self::Memory(error) => error.name(),
             Self::Outbox(error) => error.name(),
             Self::Page(error) => error.name(),
+            Self::Todo(error) => error.name(),
             Self::Rejected { .. } => "rejected",
             Self::Barred(bar) => bar.name(),
             Self::NotFound { .. } => "not_found",
@@ -417,6 +422,7 @@ impl ToolError {
             Self::Memory(error) => error.for_model(),
             Self::Outbox(error) => error.for_model(),
             Self::Page(error) => error.for_model(),
+            Self::Todo(error) => error.for_model(),
             Self::Rejected { tool, why } => format!(
                 "{name}: the user did not allow this call to {tool} ({why}); do not repeat it, ask the user or choose another way."
             ),

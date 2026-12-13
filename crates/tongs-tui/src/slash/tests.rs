@@ -36,6 +36,7 @@ fn name_of(command: &Command) -> Name {
         Command::Mode(_) => Name::Mode,
         Command::Mcp => Name::Mcp,
         Command::Memory => Name::Memory,
+        Command::Todo(_) => Name::Todo,
         Command::Stats => Name::Stats,
         Command::Config => Name::Config,
         Command::Set(_) => Name::Set,

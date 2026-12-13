@@ -116,6 +116,7 @@ is built.
   | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) |
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/memory` | the notes earlier sessions saved, and the files they are in |
+  | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs |
   | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
   | `/config` | the settings in force, each with where it came from |
   | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
@@ -123,6 +124,30 @@ is built.
   | `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) |
   | `/quit` | leave the chat (Ctrl-D) |
 
+- **The todo list.** For work of three or more steps, or when you ask for a list, the model keeps a short checklist with
+  one tool, `todo`: it sends the whole list each time (at most 20 items of at most 120 characters, one item `doing`) and
+  gets back one line of counts. You own the list too: `/todo` shows it with numbers, and `/todo add TEXT`,
+  `/todo done N`, `/todo drop N` and `/todo clear` change it between runs (the model is told once, at the end of your
+  next message). The tool changes nothing outside the session, so it asks in no mode, `plan` included.
+  - **Live.** While a run is going and the model has written or confirmed the list in that run, the checklist stands
+    just above the status line, at most five rows: `✓ 2 done` (the done items in one row), the item being worked on (the
+    one row in the text tone; its mark is the ember when no other live row holds it, and still otherwise), the pending
+    items, and `… N more` when they do not all fit. The rows are plain: no band, no box. The checklist gives way before
+    everything else in the live region: on a terminal of 12 rows or fewer only the doing row is drawn, of 6 or fewer
+    nothing, and it never takes the streaming answer's last row. While an approval card waits for you the checklist is
+    not drawn (the card is the one thing to read); it comes back with the run. `show.todo: false` hides it.
+  - **Every end.** When the run ends, for any reason, the checklist leaves in the same frame and at most one dim row
+    stays in the transcript: `✓ todo  4/4 done` (unless the tool's own last row said it), `todo: 2 left` when the model
+    ended the run with items not done, or `todo: stopped at "…" · 2 left` when anything cut the run off (your `Esc`, a
+    length or turn limit, a stream or engine failure). The word is `stopped`: no mark that reads as activity. A call
+    that changes the list writes its own row, `✓ todo  1/4 done · doing: …`; the same list again writes none.
+  - **Resting.** A list carried into a later run, a reopened session or another branch is never drawn as a checklist.
+    When a run starts with items left, one dim row says so: `todo from before: 2 left · /todo shows · /todo clear drops`.
+    `/todo` draws the item that was `doing` as paused: `2 ● fix the bound (stopped)`.
+  - **Off, and the nudge.** `"todo": "off"` in the config file takes the tool out of every request, which is then the
+    one a session without the feature sends, and every part of the list off the screen. `"todo_nudge": "once"` asks
+    the model once more when it ends a run with items left (one dim row, `todo: 2 left · asked the model once more`);
+    it is off until what it does to a run is measured.
 - **Compaction and the context meter.** The status line shows the prompt the server counted for the last request
   (`44k ctx`; with the engine's window known, `44k/131k ctx (33%)`). `/compact` asks the engine
   for a summary of the earlier turns and keeps the last turn whole, answered or not: one new journal entry holds the

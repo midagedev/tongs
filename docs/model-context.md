@@ -56,6 +56,35 @@ there is.
   A `tongs` older than this reads a journal with notes as an entry of a kind it does not know and refuses it by name,
   asking for an upgrade.
 
+## The todo list
+
+When the config file's `todo` is on (the default), a session with tools lists one more, `todo`, with which the model keeps
+a short checklist (`docs/chat.md`, "The todo list").
+
+- **The definition.** `{"type":"function","function":{"name":"todo","description":…,"parameters":…}}`: 723 bytes as
+  the wire sends it [m: `tests/todo_switch.rs`, read off the request the fake received], about 181 tokens at four bytes a
+  token [d]. It stands in the header's `tools` array after `tell` (in a session that has it) and before the servers'
+  tools, so it is in the cached prefix of every request of the session: the server reads it once, and its tokens are
+  counted in every prompt. The description is under 70 words [m: `tools_suite`'s `todo_has_one_argument_and_a_description_under_the_word_bound`].
+  `"todo": "off"` leaves it out, and the request is then the one a session without the feature sends, byte for byte
+  (`tests/golden/tools/`).
+- **The answer.** One line of counts (`3 items: 1 done, 1 doing, 1 pending`), `unchanged:` before it when the call sent
+  the list as it was; never the list. A call over a bound (20 items, 120 characters an item, two items `doing`) is a
+  named error that states the limit.
+- **The tail blocks.** Beside its own calls, the model is shown the list only at the tail of a request, never in the
+  header and never before an earlier message, so the cached prefix holds. Each is a compact block, `todo:` and one line an
+  item (`[x]` done, `[>]` doing, `[ ]` pending), and each is shown at most once for a change of the list:
+  - after your edit (`/todo add`, `done`, `drop` or `clear`): a `todo_edited` note at the end of your next message,
+    `the person changed the todo list:` and the block;
+  - at the first message of a run that carries a list with items left, which no note has shown since the list last
+    changed: a `todo_carried` note, the block and `continue it, or send an empty list if this is a different task`;
+  - after a summary: where the summary's text is assembled, the list is restated once at the summary's end when nothing
+    the request after the compaction sends would show it as it is (the model's own call, or a note in the kept tail,
+    would).
+- **The nudge.** With `"todo_nudge": "once"`, a run the model ends with no tool call while items are left asks once
+  more: a `todo_nudge` note with the block and `items are left: continue, or say why the task stops here`, never twice
+  in a run. Off by default, because what it does to a run has not been measured.
+
 ## Memory
 
 What a later session should know, in two plain text files you own. A new session in a folder starts knowing them, so

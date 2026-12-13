@@ -17,22 +17,23 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 - Send the reasoning budget with the summary request too, so the model does not spend the window thinking.
 - A retry shows one row on screen; if both requests fail, the run ends with a named outcome, and no summary is made up.
 
-**A task list the model keeps (`todo`).** Built, not landed:
+**A task list the model keeps (`todo`).** In 0.1.1, on by default:
 
 - One tool, one argument: the whole list each time; three states (`pending`, `doing`, `done`), at most one `doing`, at
-  most 20 items. The model gets back one line of counts, `unchanged: …` for a list it already sent. No approval: it
-  changes nothing outside the session.
+  most 20 items of 120 characters. The model gets back one line of counts, `unchanged: …` for a list it already sent. No
+  approval: it changes nothing outside the session, `plan` included.
 - No file of its own: the list is rebuilt from the session's record, so a reopened or branched session has the list of
-  its own path. After compaction the current list is written back in a short block.
+  its own path. After compaction the current list is written back in a short block, at the summary's end.
 - On screen, the list is drawn only while a run is going and the model has written or confirmed it in this run: at most
-  five rows above the status line, done items folded into one row. When the run ends, the list leaves the screen in the
-  same frame and one record row stays: `✓ todo 4/4 done`, `todo: 2 left`, or, for a run that was stopped,
-  `todo: stopped at "…" · 2 left`. A list from an earlier run is never drawn as live; it shows as one dim row until the
-  model takes it up again.
+  five rows above the status line, done items folded into one row, the doing row the one bright row. When the run ends,
+  the list leaves the screen in the same frame and one record row stays: `✓ todo 4/4 done`, `todo: 2 left`, or, for a
+  run that was stopped, `todo: stopped at "…" · 2 left`. A list from an earlier run is never drawn as live; it shows as
+  one dim row until the model takes it up again.
 - `/todo` shows it; `/todo add`, `done`, `drop` and `clear` change it, and the model is told once. `todo: off` takes the
   tool out of every request, and the request bytes are then the same as without the feature.
-- Whether it helps a local model is not measured. It lands with a run on and off over the same tasks; if it costs
-  requests without passes, it ships off by default.
+- `todo_nudge: once` asks the model once more when it ends a run with items left; off until measured.
+- Whether it helps a local model is not measured. **The todo list on and off** (below) is the run that would turn it
+  off: if it costs requests without passes, a later release ships it off by default.
 
 **Known defects of 0.1.0** (from the changelog):
 
@@ -52,7 +53,8 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 - **Memory over hours of use.** Hours of turns against a scripted server, the chat with and without new sessions and
   left idle, sampling memory, threads and open files every 10 seconds, with the rule for "leak" written before the run.
   A run on the released 0.1.0 started on 2026-12-13.
-- **The todo list on and off**, and a single reminder when a run ends with items left (off until measured).
+- **The todo list on and off** (`todo`), over the same tasks; and the reminder when a run ends with items left
+  (`todo_nudge: once`), the same way.
 
 ## Later
 

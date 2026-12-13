@@ -233,6 +233,7 @@ fn land_records(rig: &mut Rig, result: impl Fn() -> Result<(), SessionError>) ->
                 | Action::New
                 | Action::Files
                 | Action::Memory
+                | Action::EditTodo { .. }
                 | Action::ReadBranch
                 | Action::ReadHistory
                 | Action::Remember { .. }
@@ -465,6 +466,7 @@ fn record_in(actions: &[Action]) -> Option<(ApprovalMode, CancellationToken)> {
         | Action::New
         | Action::Files
         | Action::Memory
+        | Action::EditTodo { .. }
         | Action::ReadBranch
         | Action::ReadHistory
         | Action::Remember { .. }

@@ -37,6 +37,7 @@ mod sandbox;
 mod term;
 #[cfg(test)]
 mod tests;
+mod todo;
 mod tree;
 mod workspace;
 
@@ -66,7 +67,7 @@ use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
     AllPermit, Approver, CheckTable, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PageCheck,
     PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset, ShellConfig,
-    ShellEnv, StopChecks, TellTool, Toolbox,
+    ShellEnv, StopChecks, TellTool, TodoTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -88,7 +89,7 @@ use crate::app::current::Current;
 use crate::app::project::Project;
 use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::{ChatArgs, McpUse, Opening, Placing};
-use crate::config::{self, KeyboardProbe, McpServer, Resolved, Setting};
+use crate::config::{self, KeyboardProbe, McpServer, Resolved, Setting, TodoListing};
 use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
@@ -1092,6 +1093,8 @@ pub(crate) struct Tools {
     memory: Option<Arc<Notebook>>,
     /// The file the `tell` tool appends to; none without `--outbox`, and then the tool is not listed.
     outbox: Option<Arc<Outbox>>,
+    /// Whether the `todo` tool is listed (the file's `todo`).
+    todo: TodoListing,
     /// The person's home folder ([`home`]), which a path whose first component is `~` means to the file tools; none
     /// where the environment names none, and then such a path is refused by name.
     home: Option<String>,
@@ -1158,6 +1161,7 @@ pub(crate) fn tools_of(
         protected,
         memory: None,
         outbox: None,
+        todo: settings.todo,
         home: home(env),
     };
     Ok((
@@ -1298,6 +1302,7 @@ pub(crate) fn with_tools(
         protected,
         memory,
         outbox,
+        todo,
         home,
     } = tools;
     let mut registry =
@@ -1318,6 +1323,15 @@ pub(crate) fn with_tools(
     if let Some(outbox) = &outbox {
         let tell = TellTool::new(Arc::clone(outbox)).map_err(Failure::Tools)?;
         registry.register(Arc::new(tell)).map_err(Failure::Tools)?;
+    }
+    // `todo` follows `tell` for the same reason: with the file's `todo` off, the header's tool order is the one before it
+    // existed, and the tool's definition is not in the request at all.
+    match todo {
+        TodoListing::On => {
+            let tool = TodoTool::new().map_err(Failure::Tools)?;
+            registry.register(Arc::new(tool)).map_err(Failure::Tools)?;
+        }
+        TodoListing::Off => {}
     }
     // The servers' tools have unique registered names ([`Servers`] leaves out the tool of the later server when two make
     // one name, and says so), and no MCP name is a built-in's: a refusal here is a defect in tongs.

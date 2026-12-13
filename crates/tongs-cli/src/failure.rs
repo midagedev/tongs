@@ -601,6 +601,7 @@ impl Failure {
                 | SessionError::HeldHere { .. }
                 | SessionError::UnknownEngine { .. }
                 | SessionError::Tools(_)
+                | SessionError::Todo(_)
                 | SessionError::Busy { .. }
                 | SessionError::NoFactStore,
             ) => Exit::Internal,
@@ -653,6 +654,7 @@ const fn of_open(error: &SessionError) -> Exit {
         // Opening runs nothing, branches nothing and records no facts, so these are defects in tongs.
         SessionError::UnknownEngine { .. }
         | SessionError::Tools(_)
+        | SessionError::Todo(_)
         | SessionError::NoFactStore
         | SessionError::Busy { .. }
         | SessionError::NotABranchPoint { .. }

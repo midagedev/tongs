@@ -16,7 +16,10 @@
 //! 5. the hint row, from [`HINT_MIN_ROWS`] rows up, or from [`ANSWER_MIN_ROWS`] when it holds the answer to what is
 //!    being typed; while a menu has the keys the hint row is the menu's how-to (move, choose, close);
 //! 6. a menu's title, then the blank row that sets it off above and the one below;
-//! 7. the streaming tail, with what is left.
+//! 7. the todo checklist ([`Wants::todo`], docked above the popup and the status rule), then the blank row above it from
+//!    [`crate::todo::BLANK_FROM`] rows: it gives way before every part above, and never takes the streaming answer's
+//!    last row ([`Wants::answer`]);
+//! 8. the streaming tail, with what is left.
 //!
 //! The overlays (the conversation tree and the session list) take the whole screen and share it by the same rule for
 //! their lists: [`span`] says which options show and what is hidden, whatever height an option has.
@@ -26,6 +29,7 @@
 
 use crate::style::{Palette, Role};
 use crate::text::Line;
+use crate::todo::BLANK_FROM;
 
 /// The composer shows this many rows at most; a longer text scrolls to keep the caret's row in view.
 pub(crate) const COMPOSER_MAX_ROWS: u16 = 5;
@@ -112,6 +116,10 @@ pub(crate) struct Wants {
     /// How many rows of the answer the person just asked for are above the top of the screen, 0 when none: the one dim
     /// line `↑ N lines above` is wanted until the next key.
     pub(crate) above: u16,
+    /// Rows the live todo checklist wants (0 when no run works on a list).
+    pub(crate) todo: u16,
+    /// Rows of the streaming answer the checklist leaves it: 1 while an answer streams (its last row), else 0.
+    pub(crate) answer: u16,
 }
 
 /// The rows of a menu that were given room.
@@ -166,6 +174,10 @@ pub(crate) struct Shares {
     pub(crate) menu: MenuShare,
     /// Rows given to an inline `/` or `@` popup above the status rule.
     pub(crate) popup: u16,
+    /// Rows given to the todo checklist, above the popup.
+    pub(crate) todo: u16,
+    /// The blank row above the checklist (0 or 1).
+    pub(crate) todo_blank: u16,
     /// Rows the streaming tail may take.
     pub(crate) tail: u16,
 }
@@ -230,6 +242,12 @@ pub(crate) fn share(wants: &Wants) -> Shares {
             shares.popup = take(wants.popup.min(POPUP_MAX_ROWS));
         }
     }
+    // The todo checklist gives way first: what is left after every part above, less the streaming answer's last row.
+    let keep = wants.answer;
+    shares.todo = wants.todo.min(free.saturating_sub(keep));
+    free -= shares.todo;
+    shares.todo_blank = u16::from(shares.todo > 0 && rows >= BLANK_FROM && free > keep);
+    free -= shares.todo_blank;
     shares.tail = free;
     shares
 }

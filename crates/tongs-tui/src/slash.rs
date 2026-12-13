@@ -65,6 +65,9 @@ pub(crate) enum Shape {
     /// Exactly two words, written as the placeholders in the usage (`/set KEY VALUE`); none at all is the command bare,
     /// which the chat answers by naming what it takes.
     TwoWords(&'static str, &'static str),
+    /// Any words, written as one placeholder in the usage (`/todo [change]`); the command reads them itself, and its
+    /// help names them.
+    Words(&'static str),
 }
 
 /// The table: every command is one row, and a row that lacks a field does not compile. The columns are the variant, the
@@ -160,6 +163,9 @@ table! {
     Memory: "memory", Shape::NoArgument,
         "the notes earlier sessions saved, and the files they are in",
         "the notes files read now: the chat answers with each file's path and lines, in the transcript";
+    Todo: "todo", Shape::Words("change"),
+        "the todo list with numbers; add TEXT, done N, drop N or clear change it between runs",
+        "nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message";
     Stats: "stats", Shape::NoArgument,
         "last run and session speed: tokens a second, prompt processing, first token",
         "the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript";
@@ -191,7 +197,9 @@ impl Name {
     pub(crate) fn usage(self) -> String {
         match self.shape() {
             Shape::NoArgument => format!("/{}", self.word()),
-            Shape::OptionalWord(placeholder) => format!("/{} [{placeholder}]", self.word()),
+            Shape::OptionalWord(placeholder) | Shape::Words(placeholder) => {
+                format!("/{} [{placeholder}]", self.word())
+            }
             Shape::TwoWords(first, second) => format!("/{} {first} {second}", self.word()),
         }
     }
@@ -233,6 +241,8 @@ pub(crate) enum Command {
     Mcp,
     /// `/memory`.
     Memory,
+    /// `/todo` with the words typed after it, when there were any.
+    Todo(Option<Word>),
     /// `/stats`.
     Stats,
     /// `/config`.
@@ -261,6 +271,7 @@ impl Command {
             Name::Mode => Command::Mode(argument.map(|word| Word(word.to_owned()))),
             Name::Mcp => Command::Mcp,
             Name::Memory => Command::Memory,
+            Name::Todo => Command::Todo(argument.map(|words| Word(words.to_owned()))),
             Name::Stats => Command::Stats,
             Name::Config => Command::Config,
             Name::Set => Command::Set(argument.and_then(|rest| {
@@ -323,6 +334,7 @@ impl Shape {
                     Err(Why::TwoWords(first, second))
                 }
             }
+            Shape::Words(_) => Ok(Some(rest)),
         }
     }
 }
@@ -533,7 +545,7 @@ pub(crate) fn offer(text: &str) -> Option<Offer> {
 pub(crate) fn written_name(name: Name) -> String {
     let tail = match name.shape() {
         Shape::NoArgument => "",
-        Shape::OptionalWord(_) | Shape::TwoWords(..) => " ",
+        Shape::OptionalWord(_) | Shape::TwoWords(..) | Shape::Words(_) => " ",
     };
     format!("/{}{tail}", name.word())
 }

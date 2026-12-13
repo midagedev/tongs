@@ -18,6 +18,7 @@ fails by name when one of them disagrees with it.
 | `/mode [NAME]` | how much the chat may do without asking: ask, edits, plan or all (Shift-Tab cycles) | the mode asked for, once the chat has switched to it: the status line shows it, and without a name the modes are listed |
 | `/mcp` | the MCP servers of the config file and how each started | the servers' state, read now: the chat answers with one card a server, which the UI draws in the transcript |
 | `/memory` | the notes earlier sessions saved, and the files they are in | the notes files read now: the chat answers with each file's path and lines, in the transcript |
+| `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs | nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message |
 | `/stats` | last run and session speed: tokens a second, prompt processing, first token | the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript |
 | `/config` | the settings in force, each with where it came from | the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript |
 | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written | the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file |
@@ -25,6 +26,14 @@ fails by name when one of them disagrees with it.
 | `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) | nothing: opens the inspector overlay over this session's recorded thoughts and tool runs |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
+- `/todo` shows the todo list with its numbers; `/todo add TEXT`, `/todo done N`, `/todo drop N` and `/todo clear` change
+  it, once no run is going (while one runs the change is refused by name, and the run goes on). Each change is recorded
+  in the session's journal as a `todo` entry (the change and the whole list after it), drawn as one dim row
+  (`todo: added "write the docs"`), and the model is told once, at the end of your next message: `the person changed the
+  todo list:` and the list. The bounds are the tool's (20 items, 120 characters an item, one plain line each); a number
+  the list does not have is `todo_no_such_item`, whose next step is `/todo shows the numbers`. An empty list is one dim
+  row that says so. With `"todo": "off"` the command says the list is off and changes nothing. `docs/chat.md` has the
+  checklist and its states.
 - `/sessions` and `/tree` are Ctrl-O and Ctrl-T: the same request, by the same rule. With a turn running, Ctrl-O rings
   the bell and `/sessions` says why by name; a card waiting for you keeps the keys, so nothing is typed there. `/tree`
   asks the chat for the key Ctrl-T is and the chat decides, as it does for the key: a tree that could not be read shows

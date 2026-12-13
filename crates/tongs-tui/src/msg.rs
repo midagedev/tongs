@@ -2,6 +2,7 @@
 
 use crate::event::{Mono, NodeId, SessionId, UiEvent};
 use crate::permission::ApprovalMode;
+use crate::todo::TodoEdit;
 use serde::{Deserialize, Serialize};
 
 /// A key, without the modifiers.
@@ -267,6 +268,13 @@ pub enum Effect {
     /// The person asked for the notes earlier sessions saved with `/memory`: the host reads both files and answers with
     /// [`UiEvent::MemoryListed`], which the UI draws.
     ListMemory,
+    /// The person changed the todo list with `/todo add`, `done`, `drop` or `clear` (no turn runs): the host records the
+    /// change in the session's journal and answers with [`UiEvent::Todo`], or with [`UiEvent::TodoRefused`] for a
+    /// number the list does not have or a list over a bound.
+    EditTodo {
+        /// The change.
+        edit: TodoEdit,
+    },
     /// The person asked for the speed figures with `/stats`: the host reads the requests of the last run and of the
     /// session and answers with [`UiEvent::StatsListed`], which the UI draws.
     ListStats,

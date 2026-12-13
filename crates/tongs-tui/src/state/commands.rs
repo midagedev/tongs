@@ -30,7 +30,7 @@ use crate::slash::rows::{
     shell_refusal, theme_changed_rows, theme_rows, unknown_engine_refusal, unknown_refusal,
     unknown_theme_refusal,
 };
-use crate::slash::{self, Command, Name, Offer};
+use crate::slash::{self, Command, Name, Offer, Word};
 use crate::text::Line;
 use crate::view::needed;
 
@@ -227,6 +227,11 @@ impl State {
             // The notes files are the host's to read, off the loop's thread: the command asks, and the answer is drawn when
             // it comes.
             Command::Memory => Answered::Used(vec![Effect::ListMemory]),
+            // The list is the screen's to draw; a change is the host's to record, between runs.
+            Command::Todo(words) => match self.todo_command(words.as_ref().map(Word::as_str)) {
+                Ok(effects) => Answered::Used(effects),
+                Err(refusal) => self.refuse(&refusal),
+            },
             // The speed of the requests is the host's to read, from what it kept and the journal: the command asks.
             Command::Stats => Answered::Used(vec![Effect::ListStats]),
             // The settings in force are the host's to read: the command asks, and the answer is drawn when it comes.

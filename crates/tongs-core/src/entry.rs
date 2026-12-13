@@ -27,6 +27,7 @@
 //! | `policy` | side | [`PolicyEntry`] |
 //! | `engine` | side | [`EngineEntry`] |
 //! | `inbox` | side | [`InboxEntry`] |
+//! | `todo` | side | [`TodoEntry`] |
 //!
 //! `job`, `item` and `cache` (design §3.1, marked M3) are reserved: this build refuses them by name
 //! ([`FormatError::ReservedKind`]) until the milestone that writes them defines their fields.
@@ -46,6 +47,7 @@ use crate::image::ImageRef;
 use crate::inbox::{Cause, Mail, Offset};
 use crate::outcome::{Usage, Verdict};
 use crate::speed::Speed;
+use crate::todo::{TodoEdit, TodoItem};
 use crate::tools::ApprovalMode;
 use crate::units::{Millis, UnixMillis};
 use crate::wire::{RenderSettings, RequestFields, ToolSpecs, WireProfile};
@@ -113,6 +115,8 @@ pub enum EntryBody {
     Engine(EngineEntry),
     /// An `inbox` record: a file attached, or a line of it refused.
     Inbox(InboxEntry),
+    /// A `todo` record: the person changed the todo list.
+    Todo(TodoEntry),
 }
 
 impl EntryBody {
@@ -136,6 +140,7 @@ impl EntryBody {
             Self::Policy(_) => Kind::Policy,
             Self::Engine(_) => Kind::Engine,
             Self::Inbox(_) => Kind::Inbox,
+            Self::Todo(_) => Kind::Todo,
         }
     }
 }
@@ -176,6 +181,8 @@ pub enum Kind {
     Engine,
     /// `inbox`
     Inbox,
+    /// `todo`
+    Todo,
 }
 
 /// The kinds design §3.1 names for a later milestone, refused by name until it defines them.
@@ -183,7 +190,7 @@ pub const RESERVED_KINDS: &[&str] = &["job", "item", "cache"];
 
 impl Kind {
     /// Every kind, in the table's order.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Header,
         Self::User,
         Self::Assistant,
@@ -200,6 +207,7 @@ impl Kind {
         Self::Policy,
         Self::Engine,
         Self::Inbox,
+        Self::Todo,
     ];
 
     /// The name the line's `kind` field carries.
@@ -222,6 +230,7 @@ impl Kind {
             Self::Policy => "policy",
             Self::Engine => "engine",
             Self::Inbox => "inbox",
+            Self::Todo => "todo",
         }
     }
 
@@ -243,9 +252,13 @@ impl Kind {
             | Self::Cut
             | Self::Note => Class::Path,
             Self::Partial | Self::Refused | Self::Empty => Class::OffPath,
-            Self::Head | Self::Started | Self::Fact | Self::Policy | Self::Engine | Self::Inbox => {
-                Class::Side
-            }
+            Self::Head
+            | Self::Started
+            | Self::Fact
+            | Self::Policy
+            | Self::Engine
+            | Self::Inbox
+            | Self::Todo => Class::Side,
         }
     }
 }
@@ -531,11 +544,19 @@ pub enum NoteKind {
     /// what that showed. Written when a check ran, whether it found something or not, so the journal says which pages
     /// were checked and when.
     Check,
+    /// The todo list carried into this run with items left, shown once after the run's first message: the block and
+    /// the line that says to continue it or clear it ([`crate::todo::Due::Carried`]).
+    TodoCarried,
+    /// The person changed the todo list since the model last saw it, shown once after the run's first message
+    /// ([`crate::todo::Due::Edited`]).
+    TodoEdited,
+    /// The model ended its turn with no call while items were left, and the run asks once more (`todo_nudge: once`).
+    TodoNudge,
 }
 
 impl NoteKind {
     /// Every kind, in the order a run writes them.
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 13] = [
         Self::Place,
         Self::Memory,
         Self::Unattended,
@@ -546,6 +567,9 @@ impl NoteKind {
         Self::Length,
         Self::Deadline,
         Self::Check,
+        Self::TodoCarried,
+        Self::TodoEdited,
+        Self::TodoNudge,
     ];
 
     /// The name the entry's `note` field and an event's carry.
@@ -562,6 +586,27 @@ impl NoteKind {
             Self::Length => "length",
             Self::Deadline => "deadline",
             Self::Check => "check",
+            Self::TodoCarried => "todo_carried",
+            Self::TodoEdited => "todo_edited",
+            Self::TodoNudge => "todo_nudge",
+        }
+    }
+
+    /// Whether the note shows the todo list (the carried, edited and nudge blocks).
+    #[must_use]
+    pub const fn is_todo(self) -> bool {
+        match self {
+            Self::TodoCarried | Self::TodoEdited | Self::TodoNudge => true,
+            Self::Place
+            | Self::Memory
+            | Self::Unattended
+            | Self::Attended
+            | Self::Limit
+            | Self::Message
+            | Self::Empty
+            | Self::Length
+            | Self::Deadline
+            | Self::Check => false,
         }
     }
 }
@@ -580,7 +625,10 @@ impl NoteKind {
             | Self::Empty
             | Self::Length
             | Self::Deadline
-            | Self::Check => false,
+            | Self::Check
+            | Self::TodoCarried
+            | Self::TodoEdited
+            | Self::TodoNudge => false,
         }
     }
 }
@@ -1082,6 +1130,19 @@ pub enum PolicyEvent {
         /// The mode.
         mode: ApprovalMode,
     },
+}
+
+/// A `todo` entry: the person changed the todo list (`/todo add`, `done`, `drop`, `clear`). A side entry, so it never
+/// renders and no branch reaches one; it hangs off the active head's entry when it is written, and the list on a path is
+/// the last list-changing entry on it, this one after the entry it hangs off ([`crate::todo::Standing::on_path`]). It
+/// holds what the person did and the whole list after it, so the list never depends on replaying an edit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TodoEntry {
+    /// What the person did.
+    pub edit: TodoEdit,
+    /// The whole list after it, in order.
+    pub items: Vec<TodoItem>,
 }
 
 /// An `inbox` entry: a fact about the session's inbox (design §7.8). A side entry, so it never renders and no branch

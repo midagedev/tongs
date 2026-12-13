@@ -58,6 +58,7 @@ impl Tally {
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
             | EntryBody::Policy(_) => self,
         }
     }
@@ -185,6 +186,7 @@ impl Requests {
                 | EntryBody::Fact(_)
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
+                | EntryBody::Todo(_)
                 | EntryBody::Policy(_) => {}
             }
             if entry.kind().class() == crate::entry::Class::Path {

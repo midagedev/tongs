@@ -11,6 +11,7 @@ use crate::inbox::InboxError;
 use crate::journal::JournalError;
 use crate::memory::MemoryError;
 use crate::sight::Sight;
+use crate::todo::TodoError;
 use crate::tools::ToolError;
 
 /// A [`super::HarnessConfig`] the harness cannot run with.
@@ -84,6 +85,10 @@ pub enum SessionError {
     /// listed twice ([`ToolError::DuplicateTool`]).
     #[error(transparent)]
     Tools(#[from] ToolError),
+    /// A person's edit of the todo list was refused: a number the list does not have, or a bound
+    /// ([`crate::todo::TodoError`]).
+    #[error(transparent)]
+    Todo(#[from] TodoError),
     /// [`crate::run::Harness::record_facts`] on a harness with no fact store.
     #[error(
         "no_fact_store: this harness keeps no facts — configure one with HarnessConfig::fact_store (the CLI uses its \

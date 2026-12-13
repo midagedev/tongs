@@ -1,0 +1,28 @@
+{"msg":"event","event":"opened","model":"qwen3.8-27b q4","engine":"bloomery","folder":"~/src/parser","held":"empty"}
+{"msg":"event","event":"todo","change":{"is":{"switch":"on"}}}
+{"msg":"event","event":"context","used":44000,"window":131072}
+{"msg":"event","event":"session_titled","title":"parser"}
+{"msg":"tick","at":80}
+{"msg":"tick","at":160}
+{"msg":"tick","at":240}
+{"msg":"tick","at":320}
+{"msg":"tick","at":400}
+{"msg":"tick","at":480}
+{"msg":"tick","at":560}
+{"msg":"tick","at":640}
+{"msg":"tick","at":720}
+{"msg":"tick","at":800}
+{"msg":"tick","at":880}
+{"msg":"tick","at":960}
+{"msg":"tick","at":1040}
+{"msg":"tick","at":1120}
+{"msg":"tick","at":1200}
+{"msg":"event","event":"todo","change":{"now":{"list":[{"text":"read the parser","state":"done"},{"text":"fix the bound","state":"doing"},{"text":"run the tests","state":"pending"},{"text":"write the docs","state":"pending"}]}}}
+{"msg":"key","code":{"char":"/"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":1280}
+{"msg":"tick","at":1360}

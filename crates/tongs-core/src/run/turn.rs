@@ -44,6 +44,7 @@ use crate::outcome::{Prior, Reused, Usage, Verdict};
 use crate::projection::ProjectionError;
 use crate::speed::{Arrival, Observed, Speed, Timing};
 use crate::store::Durability;
+use crate::todo::{self, Nudged, Standing};
 use crate::units::{Millis, Tokens};
 use crate::wire::{ChatRequest, RequestFields, ToolChoice};
 
@@ -472,6 +473,7 @@ fn prompt_of(entry: &Entry) -> Option<Tokens> {
         | EntryBody::Fact(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
+        | EntryBody::Todo(_)
         | EntryBody::Policy(_) => None,
     }
 }
@@ -496,6 +498,8 @@ pub(super) struct Run<'s, 'c> {
     pub(super) earlier: Earlier,
     /// The turn it is in and the calls it answered.
     pub(super) made: Made,
+    /// Whether the run has asked the model once more about the todo items left ([`crate::todo::Nudge::Once`]).
+    pub(super) nudged: Nudged,
 }
 
 impl<'s, 'c> Run<'s, 'c> {
@@ -506,6 +510,7 @@ impl<'s, 'c> Run<'s, 'c> {
             ctx,
             earlier: Earlier::NoAnswer,
             made: Made::default(),
+            nudged: Nudged::NotNudged,
         }
     }
 
@@ -806,8 +811,9 @@ impl<'s, 'c> Run<'s, 'c> {
         Err(self.refusal_of(error))
     }
 
-    /// Appends the run's input after `last`: a cut answer carried first, then the notes due, then the person's parts. The
-    /// answer is the last entry written.
+    /// Appends the run's input after `last`: a cut answer carried first, then the notes due, then the person's parts, then
+    /// the todo block when one is due ([`Run::todo_note`]), at the tail of the message. The answer is the last entry
+    /// written.
     async fn enter(
         &mut self,
         input: UserInput,
@@ -823,7 +829,22 @@ impl<'s, 'c> Run<'s, 'c> {
         for part in parts {
             last = self.append_path(EntryBody::User(part)).await?;
         }
-        Ok(last)
+        self.todo_note(last).await
+    }
+
+    /// The todo block due at the tail of the run's first message ([`Standing::due`]): what the person changed since the
+    /// model last saw the list, or a list carried with items left that no note has shown since it changed. Each is
+    /// written once for a change; nothing when the session does not list the `todo` tool (the switch is off, or the
+    /// harness has no such tool). `last` stays the tip when nothing is due.
+    async fn todo_note(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {
+        if !self.state.tools.has(todo::TOOL) {
+            return Ok(last);
+        }
+        let standing = Standing::on_path(self.state.journal.tree(), self.state.projection.path());
+        match standing.due() {
+            Some(due) => self.append_note(due.note(standing.list())).await,
+            None => Ok(last),
+        }
     }
 
     /// Appends the context note the noted retry of an unreadable answer ends with: a `user` entry, which the request

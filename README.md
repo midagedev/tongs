@@ -93,6 +93,7 @@ Works today:
 - Waits and retries when a server is busy
 - Headless runs: bounds, JSON events, exit codes
 - Notes that outlive a session, and compaction
+- A todo list the model keeps and you can edit
 
 Does not exist yet:
 

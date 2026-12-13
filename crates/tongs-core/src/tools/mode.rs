@@ -235,7 +235,8 @@ pub fn recorded_mode(tree: &Tree) -> Recorded {
             | EntryBody::Note(_)
             | EntryBody::Cut(_)
             | EntryBody::Engine(_)
-            | EntryBody::Inbox(_) => None,
+            | EntryBody::Inbox(_)
+            | EntryBody::Todo(_) => None,
         })
         .unwrap_or_default()
 }

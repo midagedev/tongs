@@ -62,6 +62,8 @@ request), and **structured** when it holds several values and is edited in the f
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
 | `overview` | `on` or `off`: whether a new session with tools is shown the work folder's top level in its first note | session |
 | `page_check` | `on` or `off`: whether the pages a session changed are opened in a headless browser before a turn ends | session |
+| `todo` | `on` or `off`: whether a new session with tools lists the `todo` tool, the model's checklist (`docs/chat.md`) | session |
+| `todo_nudge` | `off` or `once`: whether a run the model ends with todo items left asks it once more | session |
 | `browser` | the path of the Chrome, Chromium, Edge or Brave program pages open in | read at start |
 | `browser_gpu` | `off` (the default) or `on`: whether the page tool's browser is asked for the machine's graphics card, and given the graphics device nodes to reach it, with software as the fallback (`$TONGS_BROWSER_GPU` wins) | read at start |
 | `sandbox` | `work-folder` or `off`: what holds a command the model runs | session |
@@ -86,6 +88,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `show.splash` | `true` or `false`: the drawing that opens a chat | shown |
 | `show.eyes` | `true` or `false`: Gleed's eyes at the left of the status rule | shown |
 | `show.endpoint` | `true` or `false`: the line that says the engine is not on this machine | shown |
+| `show.todo` | `true` or `false`: the todo checklist above the status rule, and the `todo from before` row | shown |
 | `show.surfaces` | `true` or `false`: subtle background tints on truecolour terminals | shown |
 | `engines` | the named engines | structured |
 | `mcpServers` | the named MCP servers | structured |
@@ -229,6 +232,7 @@ existed.
 | `eyes` | Gleed's eyes at the left of the status rule: the rule is drawn as a narrow terminal's is, its words from the first cell, at every width | the words, and the rule's own glow |
 | `endpoint` | the line, at the start of a chat or `tongs run PROMPT` and after a move to another engine, that says the engine is not on this machine (`SECURITY.md` says how an address is told) | the engine is still sent the conversation; nothing is said for an engine on this machine either way |
 | `surfaces` | subtle adaptive background tints on truecolour terminals (code blocks, diffs, selected rows and badges): leaves every background transparent | foreground roles, syntax hues, diff marks and selection indicators |
+| `todo` | the todo checklist above the status rule while a run works on the list, and the `todo from before` row when a run starts with a list left (`docs/chat.md`) | the todo rows the transcript keeps: a call's `✓ todo 1/4 done · doing: …`, what `/todo` lists, and the row a run's end writes (`todo: 2 left`, `todo: stopped at "…" · 2 left`) |
 
 No key hides a refusal, an error, an approval card, the warning that the sandbox is off, the wait before a retry, or the
 outcome of a tool call. Those are not choices.
@@ -387,6 +391,8 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 | `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
 | `overview` | `on` (the default) or `off`: whether the first context note of a new session with tools shows the work folder's top level (`tongs chat` and `tongs run PROMPT`; no flag) |
+| `todo` | `on` (the default) or `off`: whether a new session with tools lists the `todo` tool, the model's checklist (`docs/chat.md`); `off` leaves its definition out of every request, so the bytes are those of a session without it, and the chat draws no part of the list (`tongs chat` and `tongs run PROMPT`; no flag; a session lists the tools it was made with) |
+| `todo_nudge` | `off` (the default) or `once`: whether a run the model ends with no tool call while todo items are left is asked once more to go on or to say why the task stops; never twice in a run. Off until the nudge is measured (`tongs chat` and `tongs run PROMPT`; no flag) |
 | `page_check` | `on` (the default; experimental in 0.1.0: its default may change) or `off`: whether each page (`.html`, `.htm`) a session wrote or edited is opened in a headless browser before a turn ends, its findings handed back to the model at most twice in your turn (`tongs chat` and `tongs run PROMPT`; `--no-page-check` wins). It runs where opening a page runs without asking: mode `all`, or an allow rule `page` |
 | `browser` | the path of the Chrome, Chromium, Edge or Brave program the `page` tool and the page check open pages in (`$TONGS_BROWSER` wins); without either, tongs looks on `PATH` for `chromium`, `google-chrome`, `microsoft-edge`, `brave-browser` and the like, and on macOS in `Applications` |
 | `browser_gpu` | `off` (the default) or `on`: for the `page` tool and the page check, whether the browser is asked to draw WebGL on the machine's graphics card (on Linux, once per run: the first look asks, and what it finds is kept for the run); under the sandbox `on` lets the browser open the graphics device nodes it finds at the look's start (`/dev/dri/*`, `/dev/nvidia*`: each node as one file, for writing and truncating only, no folder, nothing that creates, removes or renames a file), which is what it needs to reach the card, and nothing else more than before (`docs/permissions.md`, `SECURITY.md`); where the browser draws on a card the report's `webgl:` line names it; where it draws in software anyway, has no WebGL with the request, does not start with it or crashes with it, or no node was found to open, the look runs in software as it did, the report's `graphics:` line says the card was asked for and not used, and later looks of the run do not ask; `off` never asks and opens no node, so the sandbox rules are the ones the browser had before the key (a machine with no card draws in software either way); `$TONGS_BROWSER_GPU` wins; macOS and Windows are not asked either way |
@@ -407,6 +413,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `eyes` | `true` (the default) or `false`: Gleed's eyes at the left of the status rule; `false` draws the rule as a narrow terminal has it, the words from its first cell |
 | `endpoint` | `true` (the default) or `false`: the line, once at the start and after a move to another engine, that says the engine is not on this machine and gets the whole conversation and every file the model reads; never said for an engine on this machine |
 | `surfaces` | `true` (the default) or `false`: subtle background tints for code blocks, diffs, selected rows and badges on truecolour terminals; `false` leaves every background transparent |
+| `todo` | `true` (the default) or `false`: the todo checklist above the status rule while a run works on the list, and the `todo from before` row when a run starts with a list left; the todo rows the transcript keeps are drawn whatever it says |
 
 No `show` key hides a refusal, an error, an approval, the warning that the sandbox is off, or the wait before a retry.
 

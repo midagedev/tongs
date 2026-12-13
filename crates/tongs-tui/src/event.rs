@@ -10,6 +10,7 @@ use crate::permission::{ApprovalMode, SandboxShown};
 use crate::show::Show;
 pub use crate::speed::{DecodeRate, Figures, RateSource, StatsCard, StatsRequest, StatsSession};
 use crate::style::Scheme;
+use crate::todo::TodoChange;
 
 /// A point on the UI's one monotonic clock, in milliseconds. The runtime counts it from its own start; the core of the
 /// UI never reads a clock (design §11.4 names `Tick(Instant)`: `std`'s `Instant` can be neither stored in a log nor
@@ -742,6 +743,19 @@ pub enum UiEvent {
     McpListed {
         /// What the command lists.
         listing: McpListing,
+    },
+    /// The todo list changed, or the host says how it stands ([`TodoChange`]).
+    Todo {
+        /// What happened.
+        change: TodoChange,
+    },
+    /// A `/todo` change could not be made: the UI draws the reason and the next step as it draws every refusal of a
+    /// command, and ends nothing.
+    TodoRefused {
+        /// What could not be done, by name.
+        reason: String,
+        /// What the person can do instead.
+        next_step: String,
     },
     /// The notes files as they stand now, answering [`crate::Effect::ListMemory`]: the UI draws the lines in the
     /// transcript, as rows nothing else sees. Absent from a log made before the command existed.

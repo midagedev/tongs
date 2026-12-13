@@ -1580,7 +1580,7 @@ mod tests {
     /// (`2500..254B`), `╭ ╰` 1155 (`2550..2573`), `█ ▍ ▎ ▏` 1157 (`2580..258F`), `○` 1177 (`25CB`), `◐ ●` 1179
     /// (`25CE..25D1`). The narrow glyphs the drawings use, all `N`: `∙` 1077 (`2216..2219`), `╸ ╺` 1156 (`2574..257F`),
     /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
-    const STILL_AMBIGUOUS: [(&str, &str); 16] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 17] = [
         ("approval.rs", "·…↑↓─│╭╰"),
         ("cards.rs", "·─┬┴╰○◐"),
         ("esc.rs", "⇧"),
@@ -1601,6 +1601,11 @@ mod tests {
         ("shell.rs", "·…"),
         ("slash/rows.rs", "·—…"),
         ("status.rs", "·—•…─●"),
+        // 2026-12-13: the todo checklist's marks: `·` before a pending item, the one `status.rs` draws between the rule's
+        // parts; `●` for the item being worked on and for `/todo`'s, the one `sessions.rs` and `tree.rs` draw for the
+        // chosen row (the ember's own glyph, in `status.rs`, is the live mark's other form); the ` — ` of the refusal
+        // grammar `/todo` speaks when the list is off; and `…` before the count of the items the checklist cut.
+        ("todo.rs", "·●—…"),
         ("text.rs", "…"),
         ("tree.rs", "·…↑↓─│└├○●"),
         ("view.rs", "·…←↑→▍"),

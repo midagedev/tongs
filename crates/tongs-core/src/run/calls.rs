@@ -31,9 +31,10 @@ use crate::ids::EntryId;
 use crate::image::{CheckedImage, ImagesFull, LabeledImage, ToolImage};
 use crate::journal::JournalError;
 use crate::store::Durability;
+use crate::todo::{self, Standing};
 use crate::tools::{
     Admission, Admitted, Allowance, Answer, ApprovalError, ApprovalRequest, Effect, Judgment,
-    ToolError, Toolbox,
+    ToolError, ToolOutput, Toolbox,
 };
 use crate::units::{Bytes, Millis};
 
@@ -516,6 +517,7 @@ impl Run<'_, '_> {
         let took = Millis::new(self.ctx.seats.clock.now().get().saturating_sub(since.get()));
         match ran {
             Ok(output) => {
+                let output = self.todo_answered(output);
                 let exit = output.exit();
                 if let Some(post) = output.post() {
                     self.ctx.events.send(Event::Posted {
@@ -585,6 +587,16 @@ impl Run<'_, '_> {
                 Ok(Answered::usable(entry))
             }
         }
+    }
+
+    /// The output of a call that set the todo list, answered against the list on the path before it: the counts, or
+    /// `unchanged:` and the counts when the call sent the list as it was ([`todo::answer`]). Any other output as it is.
+    fn todo_answered(&self, output: ToolOutput) -> ToolOutput {
+        let Some(list) = output.todo().map(Arc::clone) else {
+            return output;
+        };
+        let before = Standing::on_path(self.state.journal.tree(), self.state.projection.path());
+        output.with_text(todo::answer(&list, before.list()))
     }
 
     /// Writes the blob of each image a call returned, before the `tool` entry that names it (a crash between the two
@@ -722,6 +734,7 @@ impl ToolError {
             | Self::Memory(_)
             | Self::Outbox(_)
             | Self::Page(_)
+            | Self::Todo(_)
             | Self::Rejected { .. }
             | Self::Barred(_)
             | Self::NotFound { .. }
