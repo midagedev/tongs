@@ -241,15 +241,15 @@ fn spawn(
     cancel: &CancellationToken,
 ) {
     let (session, cancel) = (session.clone(), cancel.clone());
-    match &run.input {
-        Input::User(text) => {
-            let input = UserInput::typed(text.clone());
-            tasks.spawn(async move { session.prompt(input, cancel).await });
-        }
-        Input::Resume => {
-            tasks.spawn(async move { session.resume_run(cancel).await });
-        }
-    }
+    let fut: std::pin::Pin<Box<dyn Future<Output = Result<RunEnd, RunError>> + Send + 'static>> =
+        match &run.input {
+            Input::User(text) => {
+                let input = UserInput::typed(text.clone());
+                Box::pin(async move { session.prompt(input, cancel).await })
+            }
+            Input::Resume => Box::pin(async move { session.resume_run(cancel).await }),
+        };
+    tasks.spawn(fut);
 }
 
 /// One run, with its events read as it goes.

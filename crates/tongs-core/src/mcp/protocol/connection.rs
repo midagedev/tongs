@@ -266,6 +266,11 @@ struct Task(JoinHandle<()>);
 
 impl Task {
     fn spawn(work: impl Future<Output = ()> + Send + 'static) -> Self {
+        Self::spawn_boxed(Box::pin(work))
+    }
+
+    #[inline(never)]
+    fn spawn_boxed(work: std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'static>>) -> Self {
         Self(tokio::spawn(work))
     }
 

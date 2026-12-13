@@ -146,14 +146,24 @@ impl DirStore {
             Some(id) => Some(self.gate(&id).lock_owned().await),
             None => None,
         };
-        runtime
-            .spawn_blocking(move || {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        spawn_on_runtime(
+            &runtime,
+            Box::new(move || {
                 let _held = held;
-                work()
-            })
-            .await
-            .map_err(|_join| StoreError::ShutDown { op })?
+                // R4 reason: the caller dropped its future, so no receiver waits for the result.
+                tx.send(work()).ok();
+            }),
+        );
+        rx.await.map_err(|_join| StoreError::ShutDown { op })?
     }
+}
+
+/// Spawns a type-erased closure on `runtime`'s blocking pool so every [`DirStore::blocking`] call shares one task
+/// harness.
+#[inline(never)]
+fn spawn_on_runtime(runtime: &Handle, work: Box<dyn FnOnce() + Send + 'static>) {
+    drop(runtime.spawn_blocking(work));
 }
 
 /// The error for `op` on `path`, naming the session when the file is missing.

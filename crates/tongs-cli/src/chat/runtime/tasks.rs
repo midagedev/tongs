@@ -1,6 +1,7 @@
 //! The loop's task set, in a module of its own so that the loop reaches the set only through what it offers: no way
 //! to abort a task.
 
+use std::pin::Pin;
 use std::time::Duration;
 
 use tokio::select;
@@ -76,17 +77,35 @@ impl Tasks {
 
     /// Runs `task` beside the loop.
     pub(super) fn spawn(&mut self, task: impl Future<Output = Done> + Send + 'static) {
+        self.spawn_boxed(Box::pin(task));
+    }
+
+    #[inline(never)]
+    fn spawn_boxed(&mut self, task: Pin<Box<dyn Future<Output = Done> + Send + 'static>>) {
         drop(self.set.spawn(task));
     }
 
     /// Runs `task` on the blocking pool.
     pub(super) fn spawn_blocking(&mut self, task: impl FnOnce() -> Done + Send + 'static) {
+        self.spawn_blocking_boxed(Box::new(task));
+    }
+
+    #[inline(never)]
+    fn spawn_blocking_boxed(&mut self, task: Box<dyn FnOnce() -> Done + Send + 'static>) {
         drop(self.set.spawn_blocking(task));
     }
 
     /// Runs the history write `write` beside the loop, once the write spawned before it has ended: the writes reach the
     /// file in the order they were asked, whichever thread each task is given.
     pub(super) fn spawn_write(&mut self, write: impl Future<Output = Written> + Send + 'static) {
+        self.spawn_write_boxed(Box::pin(write));
+    }
+
+    #[inline(never)]
+    fn spawn_write_boxed(
+        &mut self,
+        write: Pin<Box<dyn Future<Output = Written> + Send + 'static>>,
+    ) {
         let before = self.last_write.take();
         let (ended, after) = oneshot::channel();
         self.last_write = Some(after);

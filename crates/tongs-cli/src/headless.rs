@@ -774,6 +774,15 @@ impl Driver<'_> {
         task: impl Future<Output = Result<RunEnd, RunError>> + Send + 'static,
         place: Place,
     ) -> Result<Driven, PlayError> {
+        self.drive_boxed(Box::pin(task), place).await
+    }
+
+    #[inline(never)]
+    async fn drive_boxed(
+        &mut self,
+        task: std::pin::Pin<Box<dyn Future<Output = Result<RunEnd, RunError>> + Send + 'static>>,
+        place: Place,
+    ) -> Result<Driven, PlayError> {
         let mut tasks = JoinSet::new();
         tasks.spawn(task);
         let mut open = true;

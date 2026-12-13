@@ -46,6 +46,12 @@ impl Stop {
     }
 }
 
+/// Spawns a type-erased closure on the blocking pool so every [`blocking`] call shares one tokio task harness.
+#[inline(never)]
+fn spawn_blocking_erased(work: Box<dyn FnOnce() + Send + 'static>) {
+    drop(tokio::task::spawn_blocking(work));
+}
+
 /// Runs `work` on a blocking thread (R19: no `std::fs` on the async runtime) and waits for it.
 ///
 /// `work` gets a [`Stop`]. When `cancel` fires it stops at its next check and returns `Cancelled`; when this future is
@@ -59,7 +65,12 @@ where
     let token = cancel.child_token();
     let guard = token.clone().drop_guard();
     let stop = Stop(token);
-    let joined = tokio::task::spawn_blocking(move || work(&stop)).await;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    spawn_blocking_erased(Box::new(move || {
+        // R4 reason: the caller dropped its future and cancelled `stop`, so no receiver waits for the result.
+        tx.send(work(&stop)).ok();
+    }));
+    let joined = rx.await;
     guard.disarm();
     joined.unwrap_or(Err(ToolError::WorkerLost))
 }
