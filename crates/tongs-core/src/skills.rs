@@ -223,7 +223,7 @@ impl SkillCatalog {
         }
 
         // Sort listed skills by name and apply the 64-skill cap.
-        winning.sort_by(|a, b| a.name.cmp(&b.name));
+        crate::sort::by(&mut winning, |a, b| a.name.cmp(&b.name));
         let mut unlisted = Vec::new();
         if winning.len() > MAX_LISTED_SKILLS {
             for extra in winning.drain(MAX_LISTED_SKILLS..) {
@@ -368,7 +368,7 @@ fn discover_root(
         entries.push((folder_name, entry.path()));
     }
     // Deterministic order within each root (R23).
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    crate::sort::by(&mut entries, |a, b| a.0.cmp(&b.0));
 
     for (folder_name, entry_path) in entries {
         let meta = match fs::symlink_metadata(&entry_path) {

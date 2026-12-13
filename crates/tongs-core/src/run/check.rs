@@ -381,7 +381,9 @@ impl Record {
                 (seen.is_none_or(|seen| changed > seen) && exists(page)).then_some((own, page))
             })
             .collect();
-        due.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.shown().cmp(b.1.shown())));
+        crate::sort::by(&mut due, |a, b| {
+            b.0.cmp(&a.0).then_with(|| a.1.shown().cmp(b.1.shown()))
+        });
         due.into_iter()
             .take(PAGES)
             .map(|(_, page)| Due::Page(Box::new(page.clone())))

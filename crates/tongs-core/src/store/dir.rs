@@ -430,7 +430,7 @@ fn list_sessions(root: &Path) -> Result<Vec<SessionId>, StoreError> {
             sessions.push(id);
         }
     }
-    sessions.sort_unstable();
+    crate::sort::ord(&mut sessions);
     Ok(sessions)
 }
 
@@ -743,7 +743,7 @@ fn list_blob_files(session_dir: &Path) -> Result<Vec<BlobHash>, StoreError> {
             hashes.push(hash);
         }
     }
-    hashes.sort_unstable();
+    crate::sort::ord(&mut hashes);
     Ok(hashes)
 }
 

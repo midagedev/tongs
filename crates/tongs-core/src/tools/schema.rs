@@ -233,7 +233,7 @@ fn check_required(
 /// The keys of `object` in byte order, so the first problem reported does not depend on the map's own order.
 fn sorted_keys(object: &Map<String, Value>) -> Vec<String> {
     let mut keys: Vec<String> = object.keys().cloned().collect();
-    keys.sort();
+    crate::sort::ord(&mut keys);
     keys
 }
 

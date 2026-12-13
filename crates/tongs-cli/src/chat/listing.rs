@@ -63,7 +63,7 @@ pub(crate) fn listing(
             // A session that never asked anything has nothing to go back to: it is not listed.
             Ok(view) if view.card().turns == 0 => {}
             Ok(view) => match Admitted::of(view.card(), work) {
-                Ok(admitted) => views.push((admitted, view)),
+                Ok(admitted) => views.push((views.len(), admitted, view)),
                 // A session started with folders this chat does not grant is left out like one of another folder.
                 Err(Refused::Elsewhere(_) | Refused::Roots(_)) => left_out.other_folders += 1,
                 Err(Refused::Unrecorded) => left_out.unrecorded += 1,
@@ -72,14 +72,16 @@ pub(crate) fn listing(
         }
     }
     // Newest first by the last change; the store's order (the order they were made in) stands among equals.
-    views.sort_by_key(|(_, view)| Reverse(view.card().last_activity));
+    tongs_core::sort::by(&mut views, |a, b| {
+        (Reverse(a.2.card().last_activity), a.0).cmp(&(Reverse(b.2.card().last_activity), b.0))
+    });
     let mut listing = Listing {
         cards: Vec::with_capacity(views.len()),
         ids: Vec::with_capacity(views.len()),
         unreadable,
         left_out,
     };
-    for (place, (admitted, view)) in views.into_iter().enumerate() {
+    for (place, (_, admitted, view)) in views.into_iter().enumerate() {
         let held = held_by_engine(sent, Some(admitted.session()));
         listing
             .cards

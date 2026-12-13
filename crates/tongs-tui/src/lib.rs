@@ -129,6 +129,7 @@ mod settle;
 mod shell;
 mod show;
 mod slash;
+mod sort;
 mod speed;
 mod state;
 mod status;

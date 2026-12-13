@@ -291,7 +291,7 @@ mod tests {
                 took
             })
             .collect();
-        samples.sort_by(f64::total_cmp);
+        crate::sort::by(&mut samples, f64::total_cmp);
         println!(
             "the_parts_of_the_cost: tty_filter() alone, 1000 builds: median {:.1} us, p90 {:.1} us",
             samples[499], samples[899]

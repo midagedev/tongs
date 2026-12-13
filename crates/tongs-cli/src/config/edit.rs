@@ -258,7 +258,7 @@ fn closest_keys(query: &str, candidates: &[(String, &str)], limit: usize) -> Vec
             (score, index, full.as_str())
         })
         .collect();
-    ranked.sort_by_key(|(score, index, _)| (*score, *index));
+    tongs_core::sort::by(&mut ranked, |a, b| (a.0, a.1).cmp(&(b.0, b.1)));
     ranked
         .into_iter()
         .take(limit)

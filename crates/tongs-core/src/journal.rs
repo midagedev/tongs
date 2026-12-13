@@ -628,7 +628,7 @@ impl Journal {
                 }
             }
         }
-        keep.sort_unstable();
+        crate::sort::ord(&mut keep);
         keep.dedup();
         self.tree.images_mut().trim(&keep, budget);
         Ok(())

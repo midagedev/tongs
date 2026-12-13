@@ -93,7 +93,7 @@ pub(super) fn nodes(
         })
         .map(|(path, _)| folder.join(path))
         .collect();
-    nodes.sort();
+    crate::sort::ord(&mut nodes);
     nodes
 }
 

@@ -344,7 +344,7 @@ impl ActiveFilter {
         let mut scored: Vec<(std::cmp::Reverse<i32>, usize)> = (0..len)
             .filter_map(|idx| Some((std::cmp::Reverse(score(&self.query, idx)?), idx)))
             .collect();
-        scored.sort_unstable();
+        crate::sort::ord(&mut scored);
         self.hits = scored.into_iter().map(|(_, idx)| idx).collect();
         self.cursor = 0;
     }

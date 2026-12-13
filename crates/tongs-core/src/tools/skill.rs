@@ -162,7 +162,7 @@ fn read_skill(name: &str, dir: &Path, stop: &Stop) -> Result<String, ToolError> 
     let mut companions = Vec::new();
     let mut truncated = false;
     walk_companions(&held, dir, 0, stop, &mut companions, &mut truncated)?;
-    companions.sort();
+    crate::sort::ord(&mut companions);
 
     let mut out = parsed.body.trim_end_matches(['\r', '\n']).to_owned();
     if !companions.is_empty() {
@@ -216,7 +216,7 @@ fn walk_companions(
         }
         items.push((name.to_owned(), entry.kind));
     }
-    items.sort_by(|a, b| a.0.cmp(&b.0));
+    crate::sort::by(&mut items, |a, b| a.0.cmp(&b.0));
 
     for (name, kind) in items {
         stop.check()?;

@@ -421,7 +421,7 @@ pub fn hashes_of(entries: &[Arc<Entry>]) -> Vec<BlobHash> {
         .into_iter()
         .map(|(hash, _)| hash)
         .collect();
-    hashes.sort_unstable();
+    crate::sort::ord(&mut hashes);
     hashes.dedup();
     hashes
 }

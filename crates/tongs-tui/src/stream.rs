@@ -281,7 +281,7 @@ fn hide_open_markers(src: &str) -> Option<String> {
     if cut.is_empty() {
         return None;
     }
-    cut.sort_unstable();
+    crate::sort::ord(&mut cut);
     let mut out = String::with_capacity(src.len());
     let mut at = 0;
     for (start, end) in cut {

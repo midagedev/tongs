@@ -223,7 +223,7 @@ impl<'a> Walker<'a> {
             Err(error) => return Err(error),
         };
         self.queued = self.queued.saturating_add(entries.len());
-        entries.sort_by(|left, right| left.0.cmp(&right.0));
+        crate::sort::by(&mut entries, |left, right| left.0.cmp(&right.0));
         for (name, kind) in entries {
             self.queued = self.queued.saturating_sub(1);
             if self.visited >= self.budget.entries {

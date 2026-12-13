@@ -97,7 +97,7 @@ impl Summary {
                 waits.push(wait.get());
             }
         }
-        waits.sort_unstable();
+        crate::sort::ord(&mut waits);
         summary.first_token_median = median(&waits).map(Millis::new);
         summary
     }

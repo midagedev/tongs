@@ -71,7 +71,9 @@ pub(super) fn pool(cpus: &[Cpu], count: usize) -> Vec<usize> {
     } else {
         cpus.iter().collect()
     };
-    cores.sort_by_key(|cpu| (std::cmp::Reverse(cpu.speed), cpu.id));
+    crate::sort::by(&mut cores, |a, b| {
+        (std::cmp::Reverse(a.speed), a.id).cmp(&(std::cmp::Reverse(b.speed), b.id))
+    });
     let top = cores.first().map_or(0, |cpu| cpu.speed);
     let fast = cores
         .iter()
@@ -82,7 +84,7 @@ pub(super) fn pool(cpus: &[Cpu], count: usize) -> Vec<usize> {
         .take(fast.max(count))
         .map(|cpu| cpu.id)
         .collect();
-    ids.sort_unstable();
+    crate::sort::ord(&mut ids);
     ids
 }
 

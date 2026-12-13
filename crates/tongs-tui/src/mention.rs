@@ -188,7 +188,7 @@ impl Hits {
                 Some((Reverse(matched.score), path.chars().count(), path))
             })
             .collect();
-        hits.sort_unstable();
+        crate::sort::ord(&mut hits);
         Hits(
             hits.into_iter()
                 .map(|(_, _, path)| Arc::clone(path))

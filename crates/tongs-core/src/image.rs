@@ -787,7 +787,7 @@ impl ImageSource {
                 Slot::Gone(_) => None,
             })
             .collect();
-        candidates.sort_unstable_by_key(|(stamp, ..)| *stamp);
+        crate::sort::by(&mut candidates, |a, b| a.0.cmp(&b.0));
         for (_, hash, size) in candidates {
             if held <= budget.get() {
                 break;
