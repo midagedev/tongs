@@ -189,6 +189,15 @@ ran a newer server build, so it does not say which change mattered. `llama-serve
 no cause for its failure. Only the `--no-reasoning-preserve` row has misses, and the record reads their cause as an
 inference from the journal, not from the server's code.
 
+Strata: [`records/2026-12-13-strata.md`](records/2026-12-13-strata.md). 2026-12-13; the released tongs 0.1.0 (x86_64
+Linux) against Strata 0.2.30 (engine 0.1.73) serving Qwen3.6-35B-A3B `UD-Q4_K_XL` at 32K on one RTX 3060 12 GB under WSL2.
+One tool task with `tongs run` ended with exit 0, six tool calls all parsed and applied, and the tests passing; the chat
+started, answered and quit. Four things did not work as they should, all on tongs's side: the thinking budget goes out as
+`reasoning_budget`, a field Strata does not read, while tongs says it was sent (an engine entry with `"effort_field":
+"reasoning_effort"` sends a level Strata reads; not run); the doctor's `reuse` row fails although the server keeps the
+prefix; a session continued with `-c` re-read about half its prompt; and the doctor's `tools` row passed once and was cut
+by its length limit once.
+
 Hosted models: the same record, run R5. 2026-12-12; tongs 0.1.0 (`9d3702136`, aarch64 macOS, CI release build) against
 `https://openrouter.ai/api`. The task was one prompt, `tongs run "<fix stats.py's median for even lengths, add
 test_stats.py with three asserts, run it>" --mode all`, with the sandbox on. The check ran outside tongs:

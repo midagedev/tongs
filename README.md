@@ -4,7 +4,7 @@
 
 tongs is an agent harness for the terminal, written in Rust: a chat and a headless runner that let a model read and edit
 files, run commands and call MCP tools in a folder you choose.
-It is for people who run a local model server (`llama-server`, `bloomery-serve`), and for anyone with an
+It is for people who run a local model server (`llama-server`, `bloomery-serve`, Strata), and for anyone with an
 OpenAI-compatible endpoint, local or hosted.
 
 <img src="docs/assets/chat.gif" alt="A tongs session in a terminal, at real speed: the question, the model reading a file, the line-numbered diff it asks to apply, and the meter of how much of the server's cache the turn reused" width="820">
@@ -75,7 +75,9 @@ The first release is 0.1.0. Before 1.0 a minor version may change the journal fo
 API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)). tongs is checked against `llama-server` and `bloomery-serve`: the
 answers of `llama-server` at llama.cpp commit `79fb3077` (`b13129-79fb30779`) and of `bloomery-serve` 0.4.6, captured on
 2026-12-09, are what its adapter is read against, and it was run against `llama-server` at commit `59b7165`
-(`b1-59b7165`) and `bloomery-serve` 0.4.6 on 2026-12-12. It was run on five hosted models through OpenRouter, and is
+(`b1-59b7165`) and `bloomery-serve` 0.4.6 on 2026-12-12. It was run against Strata 0.2.30 on 2026-12-13: a tool task and
+the chat worked, and its thinking budget and two `tongs doctor` rows did not
+([record](docs/records/2026-12-13-strata.md)). It was run on five hosted models through OpenRouter, and is
 used for its own development against a hosted GLM-5.4
 ([`docs/servers.md`](docs/servers.md#which-servers-and-models-it-was-run-against)); another server that speaks the
 OpenAI chat protocol may work and is not tested here.
