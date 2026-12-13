@@ -33,6 +33,8 @@
 //! - [`run`]: [`run::Harness`] makes and opens sessions; a [`run::Session`] runs a prompt to its end, journaling each
 //!   answer with its verdict, cancelled by token or by dropping its future.
 //! - [`events`]: the one event stream every surface renders.
+//! - [`fidelity`]: `DuoDiscover` (`arXiv:2610.17184`) yardstick fidelity testing (noise floor, restricted Kendall's tau,
+//!   permutation tests, drift invalidation, Student-t LCB candidate selection, JSONL ledger).
 //! - [`mcp`]: an MCP server's tools as [`tools::Tool`]s, over stdio, frozen at connect.
 //!
 //! The other modules name the subjects later milestones fill (design §16).
@@ -51,6 +53,7 @@ pub mod engine;
 pub mod entry;
 pub mod events;
 pub mod facts;
+pub mod fidelity;
 mod hex;
 pub mod ids;
 pub mod image;
