@@ -13,8 +13,8 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
     Bytes, Confine, EndOutcome, Ended, Event, ExecError, ExecRequest, Executor, ExitReport, Limit,
-    LocalExecutor, Millis, OutputEnd, Plan, RunningCommand, ShellConfig, ShellEnv, ShellReport,
-    ShellTool, Tool, ToolCx, ToolError,
+    LocalExecutor, Millis, OutputEnd, Plan, RunningCommand, Said, ShellConfig, ShellEnv,
+    ShellReport, ShellTool, Tool, ToolCx, ToolError,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -962,6 +962,40 @@ async fn output_that_is_not_utf8_is_replaced_and_the_result_says_so() {
         "exit_code: 0\ncaf\u{e9}\n",
         "a valid multi-byte character is shown as it is and is not flagged"
     );
+}
+
+#[tokio::test]
+async fn a_failed_command_hands_a_person_its_last_line_and_the_model_the_text_it_always_got() {
+    let rig = Rig::new("said");
+    let run = |command: &str| {
+        let plan = rig
+            .plan(&json!({"command": command}))
+            .expect("the call plans");
+        let cancel = CancellationToken::new();
+        let (tool, cx) = (&rig.tool, &rig.cx);
+        async move {
+            tool.run(plan, cx, &cancel)
+                .await
+                .expect("the command ran and returned")
+        }
+    };
+    let failed = run("echo 'making x'; echo 'cp: cannot create x: No such file' >&2; exit 3").await;
+    assert_eq!(
+        failed.said(),
+        &Said::line("cp: cannot create x: No such file"),
+        "a person reads the last line the command wrote"
+    );
+    assert_eq!(
+        failed.text(),
+        "exit_code: 3\nmaking x\ncp: cannot create x: No such file\n",
+        "the model's text is what it was: the whole output, no said line in it"
+    );
+    assert_eq!(failed.exit(), Some(3));
+    let passed = run("echo 'warning: slow' >&2; exit 0").await;
+    assert_eq!(passed.said(), &Said::Nothing, "a success says nothing");
+    let silent = run("exit 1").await;
+    assert_eq!(silent.said(), &Said::Nothing, "no output, no line to say");
+    assert_eq!(silent.text(), "exit_code: 1\n(no output)");
 }
 
 #[tokio::test]

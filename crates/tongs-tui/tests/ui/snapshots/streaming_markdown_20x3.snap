@@ -16,7 +16,6 @@ case.
 
 Here is the fix:
 
-▏ rust ─────────────
 ▏ fn parse(src: &str
 ▏ ) -> Result<Vec<It
 ▏ em>, Error> {

@@ -8,7 +8,7 @@ use crate::chat::context::{Context, Policy};
 use crate::config::{CompactAt, Percent};
 use tongs_core::compaction::Kept;
 use tongs_core::events::Wait;
-use tongs_core::tools::{AllPermit, ApprovalMode, ModeSeat};
+use tongs_core::tools::{AllPermit, ApprovalMode, ModeSeat, Said};
 use tongs_core::units::UnixMillis;
 
 /// A rig whose engine entry names a window of `window` tokens and says `at`.
@@ -964,6 +964,7 @@ fn returned_pictures(call: &str, images: usize) -> Event {
             preview: Arc::from("shot.png"),
             took: Millis::new(3),
             images: vec![picture; images],
+            said: Said::Nothing,
         },
     )
 }

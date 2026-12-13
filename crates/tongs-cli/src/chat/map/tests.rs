@@ -9,11 +9,12 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop;
 use tongs_core::speed::{Decode, Pace, Prefill, Rate, Speed};
 use tongs_core::tools::{
-    AllowAll, Allowance, ApprovalGate, ApprovalPolicy, Effect, Judgment, Plan,
+    AllowAll, Allowance, ApprovalGate, ApprovalPolicy, Captured, Effect, Ended as ShellEnded,
+    Judgment, Limit, OutputEnd, Plan, Said, Sandbox, ShellReport,
 };
 use tongs_core::units::{Millis, Tokens as CoreTokens, UnixMillis};
 use tongs_tui::{
-    Ask, Config, DecodeRate, Depth, Figures, KeptTurn, Keys, Mono, Motion, Msg, RateSource,
+    Ask, Config, DecodeRate, Depth, Figures, KeptTurn, Keys, Mono, Motion, Msg, RateSource, Reason,
     RetryWhy, Stop as UiStop, Theme, Tokens, ToolOutcome, Ui, UiEvent, UiImage, UiVerdict,
     WaitKind,
 };
@@ -270,6 +271,7 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
             outcome: ToolOutcome::Done { exit: Some(0) },
             took_ms: Some(12),
             images: Vec::new(),
+            reason: Reason::Unsaid,
         }],
         "and closes with its exit and the time the core measured"
     );
@@ -324,6 +326,7 @@ fn a_read_that_returned_a_picture_closes_its_row_with_the_files_words_and_no_byt
                 preview: Arc::from("shot.png: png image"),
                 took: Millis::new(4),
                 images: vec![red, jpeg],
+                said: Said::Nothing,
             },
         ),
     );
@@ -431,12 +434,14 @@ fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
         name: "shell".into(),
         command: Some(command.into()),
     };
-    let end = |id, outcome, took_ms| UiEvent::ToolFinished {
+    let end_saying = |id, outcome, took_ms, reason| UiEvent::ToolFinished {
         id,
         outcome,
         took_ms,
         images: Vec::new(),
+        reason,
     };
+    let end = |id, outcome, took_ms| end_saying(id, outcome, took_ms, Reason::Unsaid);
     map(&mut mapper, &planned("c1", "rm -rf x"));
     assert_eq!(
         map(
@@ -469,15 +474,18 @@ fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
         ),
         [
             row(2, "ls"),
-            end(
+            end_saying(
                 2,
                 ToolOutcome::Failed {
                     name: "outside_work_folder".into()
                 },
-                Some(3)
+                Some(3),
+                Reason::Said {
+                    line: "outside_work_folder: /etc is outside the work folder".into()
+                }
             )
         ],
-        "a failure is named by its error"
+        "a failure is named by its error, and says its first sentence under the row"
     );
     map(&mut mapper, &planned("c3", "sleep 9"));
     map(
@@ -1814,5 +1822,239 @@ fn a_run_says_its_requests_added_up_before_its_end_and_a_run_that_measured_none_
         ),
         [UiEvent::TurnEnded { stop: UiStop::Done }],
         "the failed run's requests are not in the next run's totals"
+    );
+}
+
+/// What the bridge makes of a call that ended as `outcome`: its row opened by `ToolStarted` and closed by `ToolFinished`.
+fn row_events(outcome: CallOutcome) -> Vec<UiEvent> {
+    let mut mapper = Mapper::new(None);
+    map(&mut mapper, &planned("c1", "cp a ~/www/"));
+    map(&mut mapper, &finished("c1", outcome))
+}
+
+/// The reason a closed row carries.
+fn reason_of(events: &[UiEvent]) -> &Reason {
+    let [
+        UiEvent::ToolStarted { .. },
+        UiEvent::ToolFinished { reason, .. },
+    ] = events
+    else {
+        panic!("the row opens and closes: {events:?}");
+    };
+    reason
+}
+
+/// A shell result as the core makes it: the report of a command that exited 1 with `output`, and the event the run sends
+/// for it (the text the model reads is `report.render()`, which the journal holds).
+fn shell_result(output: &str, denial_hint: Option<Sandbox>) -> (ShellReport, CallOutcome) {
+    let report = ShellReport {
+        ended: ShellEnded::Exited { code: 1 },
+        output: Captured {
+            head: output.to_owned(),
+            tail: String::new(),
+            total_bytes: u64::try_from(output.len()).expect("a short output"),
+            dropped_bytes: 0,
+            invalid_utf8: false,
+        },
+        output_end: OutputEnd::Closed,
+        timeout: Millis::new(1_000),
+        clamped_from: None,
+        limit: Limit::Ceiling,
+        denial_hint,
+    };
+    let text = report.render();
+    let outcome = CallOutcome::Output {
+        exit: Some(1),
+        bytes: tongs_core::units::Bytes::of_len(text.len()),
+        preview: Arc::from("exit_code: 1"),
+        took: Millis::new(1_000),
+        images: Vec::new(),
+        said: report.said(),
+    };
+    (report, outcome)
+}
+
+#[test]
+fn a_shell_result_with_the_sandbox_hint_closes_its_row_with_the_hints_short_form() {
+    let (report, outcome) = shell_result(
+        "cp: cannot create regular file '/home/u/www/a': Permission denied\n",
+        Some(Sandbox::WorkFolder),
+    );
+    assert!(
+        report.render().contains(
+            Sandbox::WorkFolder
+                .hint()
+                .expect("a confining level has a hint")
+        ),
+        "the model reads the long hint in the same result"
+    );
+    let events = row_events(outcome);
+    assert_eq!(
+        reason_of(&events),
+        &Reason::Sandbox {
+            short: Sandbox::WorkFolder
+                .short_hint()
+                .expect("a confining level has a short hint")
+                .to_owned()
+        },
+        "a person reads the core's short form, in the core's words, not the last line"
+    );
+    let screen = drawn(events, 100, 12);
+    assert!(
+        screen.contains("✗ shell cp a ~/www/  exit 1")
+            && screen.lines().any(|row| row
+                .trim_start()
+                .starts_with("sandbox: commands can write only in")),
+        "the row and, under it, the reason:\n{screen}"
+    );
+}
+
+#[test]
+fn a_shell_result_with_no_hint_closes_its_row_with_the_last_line_it_wrote() {
+    let (_, outcome) = shell_result(
+        "copying a\ncp: cannot stat 'a': No such file or directory\n",
+        None,
+    );
+    let events = row_events(outcome);
+    assert_eq!(
+        reason_of(&events),
+        &Reason::Said {
+            line: "cp: cannot stat 'a': No such file or directory".into()
+        },
+        "the last line of what it wrote"
+    );
+    let (_, silent) = shell_result("", None);
+    assert_eq!(
+        reason_of(&row_events(silent)),
+        &Reason::Unsaid,
+        "a command that wrote nothing has no line to say"
+    );
+}
+
+#[test]
+fn a_tool_error_closes_its_row_with_its_first_sentence_and_without_its_next_step() {
+    let failed_with = |name: &str, text: &str| {
+        row_events(CallOutcome::Failed {
+            error: ErrorName::new(name).unwrap(),
+            refusal: Refusal::of(&text),
+            took: None,
+        })
+    };
+    let events = failed_with(
+        "no_match",
+        "no_match: the text to replace is not in src/a.rs — read the file again and copy the text exactly",
+    );
+    assert_eq!(
+        reason_of(&events),
+        &Reason::Said {
+            line: "no_match: the text to replace is not in src/a.rs".into()
+        },
+        "the name and what happened; the next step is the model's"
+    );
+    let events = failed_with("odd", "something odd happened");
+    assert_eq!(
+        reason_of(&events),
+        &Reason::Said {
+            line: "something odd happened".into()
+        },
+        "a text with no name is said whole"
+    );
+    let events = failed_with("two_rows", "two_rows: first line\nsecond line — next");
+    assert_eq!(
+        reason_of(&events),
+        &Reason::Said {
+            line: "two_rows: first line".into()
+        },
+        "one row, never two"
+    );
+}
+
+#[test]
+fn a_deny_rule_names_its_rule_and_plan_mode_and_every_non_failure_say_nothing_beyond_their_row() {
+    use tongs_core::tools::{Bar, ToolError};
+    let rule = ToolError::Barred(Bar::DeniedByRule {
+        rule: "shell(rm *)".to_owned(),
+    });
+    let denied = row_events(CallOutcome::Failed {
+        error: ErrorName::new(rule.name()).unwrap(),
+        refusal: Refusal::of(&rule),
+        took: None,
+    });
+    let Reason::Said { line } = reason_of(&denied) else {
+        panic!("a deny rule says which rule: {denied:?}");
+    };
+    assert!(
+        line.starts_with("denied_by_rule: ")
+            && line.contains("shell(rm *)")
+            && !line.contains(" — "),
+        "the rule, and not its next step: {line}"
+    );
+    let plan = ToolError::Barred(Bar::PlanMode);
+    let held = row_events(CallOutcome::Failed {
+        error: ErrorName::new(plan.name()).unwrap(),
+        refusal: Refusal::of(&plan),
+        took: None,
+    });
+    assert_eq!(
+        reason_of(&held),
+        &Reason::Unsaid,
+        "the row says `plan mode`: there is nothing to add"
+    );
+    for outcome in [
+        output(Some(0)),
+        CallOutcome::Rejected {
+            why: "no".into(),
+            remembered: false,
+        },
+        CallOutcome::Cancelled { took: None },
+        CallOutcome::NotRun,
+    ] {
+        let events = row_events(outcome);
+        assert_eq!(
+            reason_of(&events),
+            &Reason::Unsaid,
+            "a success, a rejection, a stop and a call never run say nothing under the row"
+        );
+    }
+}
+
+#[test]
+fn a_stop_checks_lines_are_check_rows_one_a_line_and_not_notes() {
+    use tongs_core::run::StopCheck;
+    let mut mapper = Mapper::new(None);
+    let check = |check: StopCheck| Event::Checked {
+        entry: Some(EntryId::from_bytes([3; 16])),
+        check: Arc::new(check),
+    };
+    let said = |line: &str| UiEvent::Checked {
+        line: line.to_owned(),
+    };
+    assert_eq!(
+        map(
+            &mut mapper,
+            &check(StopCheck::Clean {
+                lines: vec![
+                    "a.html opened in Chrome 160 headless: no errors, 240 frames in 4 s".to_owned(),
+                    "b.html opened in Chrome 160 headless: no errors".to_owned(),
+                ],
+            })
+        ),
+        [
+            said("checked: a.html opened in Chrome 160 headless: no errors, 240 frames in 4 s"),
+            said("checked: b.html opened in Chrome 160 headless: no errors"),
+        ],
+        "a passing check: its own words, one row a page"
+    );
+    assert_eq!(
+        map(
+            &mut mapper,
+            &check(StopCheck::Failing {
+                lines: vec!["a.html opened in Chrome 160 headless: 1 console error".to_owned()],
+            })
+        ),
+        [said(
+            "failing: a.html opened in Chrome 160 headless: 1 console error"
+        )],
+        "a failing one"
     );
 }

@@ -22,17 +22,17 @@ use self::lent::{Lent, Put};
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
-    ForkNote, MoveRead, Opening, Took, ToolEnd, compaction_rows, fork_rows, header, info_rows,
-    move_read_row, note_row, opening_form, prompt_echo, reasoning_done, refusal_rows, resume_card,
-    splash, stopped_line, switched_line, tool_done,
+    ForkNote, MoveRead, Opening, Took, ToolEnd, check_rows, compaction_rows, fork_rows, header,
+    info_rows, move_read_row, note_row, opening_form, prompt_echo, reasoning_done, refusal_rows,
+    resume_card, splash, stopped_line, switched_line, tool_done, tool_reason,
 };
 use crate::composer::{
     Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
 };
 use crate::esc::Keys;
 use crate::event::{
-    Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, ShellEnd, Stop, Tokens, ToolOutcome,
-    TreeSnapshot, UiEvent, UiImage, UiVerdict,
+    Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, Reason, ShellEnd, Stop, Tokens,
+    ToolOutcome, TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::inspect::{InspectLog, InspectView};
 use crate::mention::{Arrival, Files, Mention};
@@ -576,6 +576,7 @@ impl State {
     pub(crate) fn stream_layout(&self) -> Layout {
         Layout {
             width: self.cols,
+            rows: self.rows,
             budget: plan(self).tail,
             palette: self.palette,
         }
@@ -906,17 +907,21 @@ impl State {
         self.step_over_edit(|mode, now| mode.tool_started(tool, now));
     }
 
+    /// A tool call ends: its row is final, and a call that failed is followed by one dim row that says why, when the
+    /// host knows. Both rows are transcript rows (they scroll, and no live row gives way to them).
     fn tool_finished(
         &mut self,
         id: u64,
         outcome: ToolOutcome,
         took_ms: Option<u64>,
         images: &[UiImage],
+        reason: &Reason,
     ) {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
         let ran = outcome.ran();
-        let line = if let Some(tool) = started {
+        let said = outcome.says_why().then(|| reason.line()).flatten();
+        let rows = if let Some(tool) = started {
             let time = match took_ms {
                 _ if !ran => Took::None,
                 Some(ms) => Took::Measured(ms),
@@ -931,11 +936,12 @@ impl State {
                 &tool.name,
                 tool.command.as_deref(),
                 &outcome_label,
+                said,
                 recorded_ms,
             );
             let end = ToolEnd::Outcome(outcome);
             let command = tool.command.as_deref();
-            tool_done(
+            let row = tool_done(
                 &tool.name,
                 command,
                 &end,
@@ -943,10 +949,12 @@ impl State {
                 images,
                 self.cols,
                 self.palette,
-            )
+            );
+            let why = said.map(|line| tool_reason(line, self.cols, self.palette));
+            std::iter::once(row).chain(why).collect()
         } else {
             let name = format!("tool #{id}");
-            tool_done(
+            vec![tool_done(
                 &name,
                 None,
                 &ToolEnd::Unknown,
@@ -954,9 +962,9 @@ impl State {
                 &[],
                 self.cols,
                 self.palette,
-            )
+            )]
         };
-        self.push_cards([line]);
+        self.push_cards(rows);
     }
 
     /// The config file's engines, and the one the chat is on, as the host told them.
@@ -1308,6 +1316,18 @@ impl State {
         }
     }
 
+    /// The card that says what a session opened again restored, drawn as [`State::resumed`] does.
+    fn resume_told(
+        &mut self,
+        turns: u32,
+        warm: Option<Tokens>,
+        will_reread: Option<Tokens>,
+        seconds: Option<u32>,
+    ) {
+        let card = resume_card(turns, warm, will_reread, seconds, self.cols, self.palette);
+        self.resumed(card);
+    }
+
     /// Another session: nothing of this one's tree, gauge, edit or owed fork echo carries over, and its first tree is no
     /// move. An edit in progress ends; its text stays in the composer as a plain draft.
     fn resumed(&mut self, mut card: Vec<Line>) {
@@ -1338,6 +1358,17 @@ impl State {
         self.card_follows();
         let row = note_row(text, self.cols, self.palette);
         self.push_lines([row]);
+    }
+
+    /// One line of the stop check: a note, as `noted` places it, wrapped onto up to three rows so the verdict at its end
+    /// is not cut.
+    fn checked(&mut self, line: &str) {
+        if self.show.row(ShowKey::Notes) == Row::Hidden {
+            return;
+        }
+        self.card_follows();
+        let rows = check_rows(line, self.cols, self.palette);
+        self.push_lines(rows);
     }
 
     /// A fact the host tells the person: dim rows beside whatever runs, as a refusal's are placed but with no refusal's
@@ -1517,7 +1548,8 @@ impl State {
                 outcome,
                 took_ms,
                 images,
-            } => self.tool_finished(id, outcome, took_ms, &images),
+                reason,
+            } => self.tool_finished(id, outcome, took_ms, &images, &reason),
             UiEvent::ShellRan {
                 command,
                 end,
@@ -1585,13 +1617,11 @@ impl State {
                 warm,
                 will_reread,
                 seconds,
-            } => {
-                let card = resume_card(turns, warm, will_reread, seconds, self.cols, self.palette);
-                self.resumed(card);
-            }
+            } => self.resume_told(turns, warm, will_reread, seconds),
             UiEvent::TurnEnded { stop } => return self.turn_ended(&stop),
             UiEvent::UserMessage { text } => self.restore_message(&text),
             UiEvent::Noted { text } => self.noted(&text),
+            UiEvent::Checked { line } => self.checked(&line),
         }
         Vec::new()
     }
@@ -2346,6 +2376,7 @@ mod tests {
             outcome: ToolOutcome::Done { exit: Some(0) },
             took_ms: None,
             images: Vec::new(),
+            reason: Reason::Unsaid,
         };
         let ended = UiEvent::TurnEnded { stop: Stop::Done };
         for (what, settling, tool) in [
@@ -2890,6 +2921,7 @@ mod tests {
                 outcome: ToolOutcome::Done { exit: Some(101) },
                 took_ms: None,
                 images: Vec::new(),
+                reason: Reason::Unsaid,
             },
         );
         assert_eq!(
@@ -2904,12 +2936,188 @@ mod tests {
                 outcome: ToolOutcome::Done { exit: None },
                 took_ms: None,
                 images: Vec::new(),
+                reason: Reason::Unsaid,
             },
         );
         assert_eq!(
             committed(&mut s),
             ["? tool #9  not seen starting"],
             "a finish for an unknown call is shown, not dropped"
+        );
+    }
+
+    /// A turn with the tool `name` running as call `id`, then finished as `outcome` with `reason`: the rows that became final.
+    fn finished_rows(
+        s: &mut State,
+        id: u64,
+        name: &str,
+        command: &str,
+        outcome: ToolOutcome,
+        reason: Reason,
+    ) -> Vec<String> {
+        event(
+            s,
+            UiEvent::ToolStarted {
+                id,
+                name: name.to_owned(),
+                command: Some(command.to_owned()),
+            },
+        );
+        committed(s);
+        event(
+            s,
+            UiEvent::ToolFinished {
+                id,
+                outcome,
+                took_ms: Some(1_000),
+                images: Vec::new(),
+                reason,
+            },
+        );
+        committed(s)
+    }
+
+    #[test]
+    fn a_failed_call_is_followed_by_one_dim_row_that_says_why_and_no_other_end_has_one() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let said = |line: &str| Reason::Said {
+            line: line.to_owned(),
+        };
+        let failed = ToolOutcome::Done { exit: Some(1) };
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                1,
+                "shell",
+                "cp a ~/www/",
+                failed.clone(),
+                said("cp: cannot stat 'a': No such file or directory")
+            ),
+            [
+                "✗ shell cp a ~/www/  exit 1  1s",
+                "  cp: cannot stat 'a': No such file or directory"
+            ],
+            "a command that exited non-zero: its line, under the name"
+        );
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                2,
+                "shell",
+                "cp a ~/www/",
+                failed.clone(),
+                Reason::Sandbox {
+                    short: "sandbox: commands can write only in the work folder".to_owned()
+                }
+            ),
+            [
+                "✗ shell cp a ~/www/  exit 1  1s",
+                "  sandbox: commands can write only in the work folder"
+            ],
+            "a sandbox refusal says the sandbox's short form"
+        );
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                3,
+                "edit",
+                "src/a.rs",
+                ToolOutcome::Failed {
+                    name: "no_match".to_owned()
+                },
+                said("no_match: the text to replace is not in src/a.rs")
+            ),
+            [
+                "! edit src/a.rs  failed: no_match  1s",
+                "  no_match: the text to replace is not in src/a.rs"
+            ],
+            "a tool that failed by name says its first sentence"
+        );
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                4,
+                "shell",
+                "rm -rf x",
+                ToolOutcome::DeniedByRule,
+                said("denied_by_rule: rule \"shell(rm *)\" denies this call")
+            ),
+            [
+                "⊘ shell rm -rf x  denied by rule",
+                "  denied_by_rule: rule \"shell(rm *)\" denies this call"
+            ],
+            "a deny rule's refusal names the rule, which its row does not"
+        );
+        // FAIL-first: the rows below must have none, whatever the host sent with them.
+        for (id, outcome, why) in [
+            (5, failed.clone(), Reason::Unsaid),
+            (6, ToolOutcome::Done { exit: Some(0) }, said("stray")),
+            (7, ToolOutcome::Done { exit: None }, said("stray")),
+            (8, ToolOutcome::Rejected, said("stray")),
+            (9, ToolOutcome::PlanMode, said("stray")),
+            (10, ToolOutcome::Cancelled, said("stray")),
+            (11, ToolOutcome::NotRun, said("stray")),
+            (12, ToolOutcome::Interrupted, said("stray")),
+            (13, failed, said("   ")),
+        ] {
+            let rows = finished_rows(&mut s, id, "shell", "ls", outcome.clone(), why);
+            assert_eq!(
+                rows.len(),
+                1,
+                "{outcome:?} has its one row and no reason row: {rows:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reason_row_is_cut_to_a_narrow_width_and_comes_with_the_row_into_the_transcript() {
+        let mut s = state(20, 6);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let rows = finished_rows(
+            &mut s,
+            1,
+            "shell",
+            "make",
+            ToolOutcome::Done { exit: Some(2) },
+            Reason::Said {
+                line: "make: *** No rule to make target 'all'".to_owned(),
+            },
+        );
+        assert_eq!(
+            rows,
+            ["✗ shell  exit 2  1s", "  make: *** No rule…"],
+            "the reason row is the width, ellipsis last, and the finished row is as it was"
+        );
+    }
+
+    #[test]
+    fn the_inspector_entry_of_a_failed_call_shows_the_reason() {
+        let mut s = state(60, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        finished_rows(
+            &mut s,
+            1,
+            "shell",
+            "cp a ~/www/",
+            ToolOutcome::Done { exit: Some(1) },
+            Reason::Said {
+                line: "cp: cannot stat 'a'".to_owned(),
+            },
+        );
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        reduce(&mut s, Msg::Key(Key::ctrl('x')));
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter()
+                .any(|row| row.contains("reason: cp: cannot stat 'a'")),
+            "the entry says the same line: {rows:?}"
         );
     }
 
@@ -3331,6 +3539,7 @@ mod tests {
                 outcome: ToolOutcome::Done { exit: None },
                 took_ms: Some(5),
                 images: Vec::new(),
+                reason: Reason::Unsaid,
             },
         );
         assert_eq!(
@@ -3632,6 +3841,7 @@ mod tests {
                 outcome: ToolOutcome::Done { exit: None },
                 took_ms: Some(12),
                 images: Vec::new(),
+                reason: Reason::Unsaid,
             },
         );
         request(&mut s, Some(9_000), Some(400), Some(UiVerdict::Met));
@@ -3943,6 +4153,7 @@ mod tests {
                     outcome: ToolOutcome::Done { exit: None },
                     took_ms: Some(12),
                     images: Vec::new(),
+                    reason: Reason::Unsaid,
                 },
             );
         }
@@ -4127,6 +4338,75 @@ mod tests {
             "the tree read after the run is no second move"
         );
         assert!(crumb(&s).ends_with("start › fix parser please with nom ─"));
+    }
+
+    #[test]
+    fn a_check_line_keeps_its_verdict_where_a_note_of_the_same_length_loses_it() {
+        let line =
+            "checked: index.html opened in Chrome 160 headless: no errors, 240 frames in 4 s";
+        for cols in [100u16, 72, 60, 40] {
+            let mut s = state(cols, 20);
+            event(
+                &mut s,
+                UiEvent::Checked {
+                    line: line.to_owned(),
+                },
+            );
+            let rows = committed(&mut s);
+            let shown = rows
+                .iter()
+                .flat_map(|row| row.split_whitespace())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                shown.ends_with("no errors, 240 frames in 4 s"),
+                "{cols} columns: the verdict is on screen: {rows:?}"
+            );
+            assert!(
+                rows.iter()
+                    .all(|row| row.chars().count() <= usize::from(cols)),
+                "{cols} columns: every row fits: {rows:?}"
+            );
+        }
+        let mut s = state(60, 20);
+        event(
+            &mut s,
+            UiEvent::Noted {
+                text: line.to_owned(),
+            },
+        );
+        let noted = committed(&mut s).join(" ");
+        assert!(
+            !noted.contains("240 frames"),
+            "a note of that length is cut at 60 columns, which is why a check line is its own kind: {noted:?}"
+        );
+    }
+
+    #[test]
+    fn a_check_line_is_a_note_for_the_notes_setting_and_follows_what_streamed() {
+        let mut s = state(60, 20);
+        event(&mut s, UiEvent::TurnStarted);
+        event(&mut s, delta("Done."));
+        event(
+            &mut s,
+            UiEvent::Checked {
+                line: "failing: a.html opened in Chrome 160 headless: 1 console error".to_owned(),
+            },
+        );
+        let rows = committed(&mut s);
+        let answer = rows.iter().position(|row| row == "Done.");
+        let note = rows
+            .iter()
+            .position(|row| row.starts_with("· note: failing: "));
+        assert!(
+            answer.is_some() && note > answer,
+            "the answer first, then the line: {rows:?}"
+        );
+        assert!(
+            rows.last()
+                .is_some_and(|row| row.ends_with("console error")),
+            "and the end of its verdict on its last row: {rows:?}"
+        );
     }
 
     #[test]
@@ -4858,6 +5138,7 @@ mod tests {
                 outcome: ToolOutcome::Done { exit: Some(0) },
                 took_ms: None,
                 images: Vec::new(),
+                reason: Reason::Unsaid,
             }),
             6 => Msg::Event(UiEvent::ApprovalRequested {
                 id: 1,
@@ -5162,6 +5443,7 @@ mod tests {
                     outcome: ToolOutcome::Interrupted,
                     took_ms: None,
                     images: Vec::new(),
+                    reason: Reason::Unsaid,
                 },
             ),
             ("a wait's end", UiEvent::WaitEnded),

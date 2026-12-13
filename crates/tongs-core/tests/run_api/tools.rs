@@ -13,8 +13,8 @@ use tongs_core::events::{CallOutcome, Event};
 use tongs_core::run::{SessionSpec, Stop, Toolset, UserInput};
 use tongs_core::store::{Durability, Store};
 use tongs_core::tools::{
-    AllowAll, Allowance, BoxFuture, Decision, Effect, LocalExecutor, Plan, Registry, SchemaSubset,
-    Scripted, Tool, ToolCx, ToolError, ToolOutput, ToolSpec, Toolbox,
+    AllowAll, Allowance, BoxFuture, Decision, Effect, LocalExecutor, Plan, Registry, Said,
+    SchemaSubset, Scripted, Tool, ToolCx, ToolError, ToolOutput, ToolSpec, Toolbox,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -511,6 +511,54 @@ async fn an_always_answer_is_a_policy_entry_that_a_reopened_session_keeps() {
         panic!("it ran");
     };
     assert!(text.contains("one"), "{text}");
+}
+
+#[tokio::test]
+async fn a_failed_commands_finish_event_says_its_last_line_and_the_journal_holds_only_the_models_text()
+ {
+    let dir = TempDir::new("said");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&[]).call(
+            "c1",
+            "shell",
+            &json!({"command": "echo 'step one'; echo 'cannot write x: no space left' >&2; exit 4"}),
+        ),
+        Step::reply(&["It failed."]),
+    ]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    let id = session.id();
+    session
+        .prompt(typed("Run it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let outcome = drain(&mut events)
+        .into_iter()
+        .find_map(|event| {
+            if let Event::CallFinished { outcome, .. } = event {
+                Some(outcome)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let CallOutcome::Output { exit, said, .. } = outcome else {
+        panic!("a command that exits non-zero is an output, not an error");
+    };
+    assert_eq!(exit, Some(4));
+    assert_eq!(
+        said,
+        Said::line("cannot write x: no space left"),
+        "the event carries the last line for a screen"
+    );
+    let entries = rig.entries(id).await;
+    let ToolResult::Output { text, .. } = result_of(&entries, "c1") else {
+        panic!("the journal holds an output");
+    };
+    assert_eq!(
+        text, "exit_code: 4\nstep one\ncannot write x: no space left\n",
+        "the journal and the model hold the whole output as before, with no said line"
+    );
 }
 
 #[tokio::test]

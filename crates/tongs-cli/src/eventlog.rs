@@ -325,6 +325,8 @@ fn outcome_json(outcome: &CallOutcome) -> Value {
             preview,
             took,
             images,
+            // What a screen shows beside a failed call's row is not in the log: its format is as it was.
+            said: _,
         } => json!({
             "kind": "output",
             "exit": exit,

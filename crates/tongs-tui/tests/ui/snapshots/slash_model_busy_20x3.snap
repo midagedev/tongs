@@ -24,7 +24,7 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..17) ash
  1: [0..6) accent [6..7) Rgb(255, 196, 107) [8..12) ash [13..17) accent [17..18) Rgb(255, 196, 107) [18..19) Rgb(255, 235, 200) [19..20) accent
- 2: [0..2) faint [2..8) accent+bg:badge+bold
+ 2: [0..2) faint [2..8) accent+bold
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -32,4 +32,4 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..17) ash
  1: [0..6) accent [6..7) Rgb(156, 58, 0) [8..12) ash [13..17) accent [17..18) Rgb(156, 58, 0) [18..19) hot [19..20) accent
- 2: [0..2) faint [2..8) accent+bg:badge+bold
+ 2: [0..2) faint [2..8) accent+bold

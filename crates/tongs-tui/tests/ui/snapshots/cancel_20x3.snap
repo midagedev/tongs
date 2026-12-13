@@ -10,7 +10,6 @@ parse random bytes
 and checks it never
 panics:
 
-▏ rust ─────────────
 ▏ fuzz_target!(|data
 ▏ : &[u8]| {
 ▏     if let Ok(src)

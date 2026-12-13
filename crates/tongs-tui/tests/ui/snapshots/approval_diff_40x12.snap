@@ -5,8 +5,8 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ╭─ edit wants to change src/parse.rs  +3
 │  @@ -12,6 +12,9 @@
-│  12 12 │  fn parse(src: &str) -> Resu…
-│     13 │ +    if src.is_empty() {
+│   fn parse(src: &str) -> Result<Vec<I…
+│  +    if src.is_empty() {
 │  … 4 more lines · v shows all
 ╰─ y allow once   a always   n reject
 
@@ -23,8 +23,8 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bg:badge+bold [2..8) bg:badge
  2: [0..3) accent [3..7) bold [24..36) code [38..40) ok
  3: [0..3) accent [3..20) cold+bg:code [20..40) bg:code
- 4: [0..3) accent [3..8) ash [8..10) faint [10..40) ash
- 5: [0..3) accent [3..8) ash [8..10) faint [10..35) ok+bg:add [35..40) bg:add
+ 4: [0..3) accent [3..40) ash
+ 5: [0..3) accent [3..27) ok+bg:add [27..40) bg:add
  6: [0..3) accent [3..17) ash [17..20) faint [20..21) hot+bold [21..31) ash
  7: [0..3) accent [3..4) hot+bold [5..15) ash [18..19) hot+bg:selected+bold [19..20) bg:selected [20..26) bg:selected+bold+underline [29..30) hot+bold [31..37) ash
  9: [18..22) ash [23..25) Rgb(255, 196, 107) [25..27) accent [27..29) Rgb(232, 98, 44) [29..31) Rgb(194, 65, 42) [31..33) Rgb(160, 64, 42) [33..40) faint
@@ -38,8 +38,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bg:badge+bold [2..8) bg:badge
  2: [0..3) accent [3..7) bold [24..36) code [38..40) ok
  3: [0..3) accent [3..20) cold+bg:code [20..40) bg:code
- 4: [0..3) accent [3..8) ash [8..10) faint [10..40) ash
- 5: [0..3) accent [3..8) ash [8..10) faint [10..35) ok+bg:add [35..40) bg:add
+ 4: [0..3) accent [3..40) ash
+ 5: [0..3) accent [3..27) ok+bg:add [27..40) bg:add
  6: [0..3) accent [3..17) ash [17..20) faint [20..21) hot+bold [21..31) ash
  7: [0..3) accent [3..4) hot+bold [5..15) ash [18..19) hot+bg:selected+bold [19..20) bg:selected [20..26) bg:selected+bold+underline [29..30) hot+bold [31..37) ash
  9: [18..22) ash [23..25) Rgb(156, 58, 0) [25..27) accent [27..29) Rgb(186, 82, 26) [29..31) Rgb(194, 94, 53) [31..33) Rgb(196, 122, 94) [33..40) faint

@@ -178,12 +178,13 @@ impl InspectLog {
         });
     }
 
-    /// Records a finished tool call.
+    /// Records a finished tool call, with the one line that says why it failed when the host gave one.
     pub(crate) fn push_tool(
         &mut self,
         name: &str,
         command: Option<&str>,
         outcome: &str,
+        reason: Option<&str>,
         took_ms: Option<u64>,
     ) {
         let title = match command {
@@ -191,6 +192,10 @@ impl InspectLog {
             _ => name.to_owned(),
         };
         let mut body = format!("tool: {name}\nstatus: {outcome}");
+        if let Some(reason) = reason {
+            body.push_str("\nreason: ");
+            body.push_str(&clean(reason.trim()));
+        }
         if let Some(cmd) = command
             && !cmd.is_empty()
         {
@@ -645,7 +650,7 @@ mod tests {
     fn inspector_records_filters_and_scrolls_bounded_entries() {
         let mut log = InspectLog::default();
         log.push_thought("first line\nsecond line\nthird line", 3, 2_400);
-        log.push_tool("read", Some("src/main.rs"), "ok", Some(12));
+        log.push_tool("read", Some("src/main.rs"), "ok", None, Some(12));
         log.push_shell("cargo test", "exit 0", "ok 42 passed", Some(900));
 
         let mut view = InspectView::default();
@@ -677,5 +682,33 @@ mod tests {
 
         // Esc closes.
         assert_eq!(view.key(&log, Key::plain(KeyCode::Esc)), InspectStep::Close);
+    }
+
+    #[test]
+    fn a_failed_calls_entry_carries_the_reason_line_and_an_ordinary_one_has_none() {
+        let mut log = InspectLog::default();
+        log.push_tool("read", Some("a.rs"), "ok", None, Some(3));
+        log.push_tool(
+            "shell",
+            Some("cp a ~/www/"),
+            "exit 1",
+            Some("cp: x: Permission denied \u{1b}[31m"),
+            Some(900),
+        );
+        let bodies: Vec<&str> = log
+            .entries
+            .iter()
+            .map(|entry| entry.body.as_str())
+            .collect();
+        assert_eq!(
+            bodies[0],
+            "tool: shell\nstatus: exit 1\nreason: cp: x: Permission denied \u{241b}[31m\ncommand:\ncp a ~/www/",
+            "the reason follows the status, neutralised, before the command"
+        );
+        assert!(
+            !bodies[1].contains("reason"),
+            "a call with nothing to say has no reason line: {}",
+            bodies[1]
+        );
     }
 }

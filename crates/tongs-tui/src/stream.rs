@@ -9,7 +9,7 @@
 
 use std::mem;
 
-use crate::markdown::{CodeResume, Row, fence_at, render, render_with, split_chunks};
+use crate::markdown::{CodeHeader, CodeResume, Row, fence_at, render, render_with, split_chunks};
 use crate::style::Palette;
 use crate::text::Line;
 
@@ -18,6 +18,8 @@ use crate::text::Line;
 pub(crate) struct Layout {
     /// Columns.
     pub(crate) width: u16,
+    /// The terminal's rows: a code block's language header row is drawn from [`crate::layout::CODE_HEADER_MIN_ROWS`].
+    pub(crate) rows: u16,
     /// Rows the live tail may take.
     pub(crate) budget: u16,
     /// Colours.
@@ -417,18 +419,27 @@ impl Stream {
                     layout.palette,
                     None,
                     Some(*code),
+                    CodeHeader::at(layout.rows),
                 );
                 for row in &mut rows {
                     row.src_end = row.src_end.and_then(|end| end.checked_sub(opener.len()));
                 }
                 rows
             }
-            Committed::Part(Resume::Hang(hang)) => {
-                render(src, layout.width, layout.palette, Some(hang))
-            }
-            Committed::Nothing | Committed::Blocks | Committed::Part(Resume::Block) => {
-                render(src, layout.width, layout.palette, None)
-            }
+            Committed::Part(Resume::Hang(hang)) => render(
+                src,
+                layout.width,
+                layout.palette,
+                Some(hang),
+                CodeHeader::at(layout.rows),
+            ),
+            Committed::Nothing | Committed::Blocks | Committed::Part(Resume::Block) => render(
+                src,
+                layout.width,
+                layout.palette,
+                None,
+                CodeHeader::at(layout.rows),
+            ),
         }
     }
 
@@ -556,7 +567,13 @@ mod tests {
         let (closed, open) = split_chunks(src, None);
         let mut out: Vec<Line> = Vec::new();
         for chunk in closed.into_iter().chain(std::iter::once(open)) {
-            let rows = render(chunk, layout.width, layout.palette, None);
+            let rows = render(
+                chunk,
+                layout.width,
+                layout.palette,
+                None,
+                CodeHeader::at(layout.rows),
+            );
             if rows.is_empty() {
                 continue;
             }
@@ -575,6 +592,7 @@ mod tests {
     fn layout(width: u16, budget: u16) -> Layout {
         Layout {
             width,
+            rows: 24,
             budget,
             palette: Palette::new(Theme::Dark, Depth::TrueColor),
         }

@@ -37,6 +37,14 @@ pub(crate) const TOOL_ROWS: u16 = 2;
 pub(crate) const CARD_MIN_ROWS: u16 = 6;
 /// A terminal this tall or taller has a hint row under the composer.
 pub(crate) const HINT_MIN_ROWS: u16 = 8;
+/// A terminal this tall or taller draws the language header row of a fenced code block; a shorter one starts the block
+/// with its first line of code, in the same tint and with the same left edge.
+// PIN(2026-12-13): design value read off the snapshot sizes (100x30, 80x24, 40x12, 20x3), not a timing. At 12 rows and
+// fewer the header row pushed one line of code off the screen (`stopping_20x3`, `turn_done_*`, `cancel_*` and
+// `streaming_markdown_*` lost the `if let Ok(src)` line against a527743); at 24 and 30 rows nothing is lost. 13 is the first
+// height above the tallest short size. It trades the language's name (the fence's first line of code still shows it) for
+// one more line of the code itself on a screen of a dozen rows.
+pub(crate) const CODE_HEADER_MIN_ROWS: u16 = 13;
 /// A terminal this tall or taller has a status rule over the composer.
 pub(crate) const RULE_MIN_ROWS: u16 = 3;
 /// A terminal this tall or taller has the hint row for the answer to what is being typed (a command's completion, a file,

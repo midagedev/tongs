@@ -37,7 +37,7 @@ pub(crate) use self::sandbox::restrict_this_thread;
 use super::cx::{DEFAULT_SHELL_TIMEOUT, MAX_SHELL_TIMEOUT, PersonEnv, ShellConfig, ToolCx};
 use super::error::ToolError;
 use super::name::ToolName;
-use super::output::ToolOutput;
+use super::output::{Said, ToolOutput};
 use super::plan::{Effect, Plan};
 use super::registry::Tool;
 use super::seam::{BoxFuture, Millis};
@@ -201,6 +201,30 @@ impl ShellReport {
         self.push_denial_hint(&mut out);
         self.push_timeout_advice(&mut out);
         out
+    }
+
+    /// What a person is told beside a failed command's row: the sandbox's short hint when the result carries its hint,
+    /// else the last non-empty line the command wrote; nothing for a command that exited 0, ran out of time or was
+    /// cancelled (the row says so). The model's text ([`ShellReport::render`]) is not made from this.
+    #[must_use]
+    pub fn said(&self) -> Said {
+        match self.ended {
+            Ended::Exited { code: 0 } | Ended::TimedOut | Ended::Cancelled => return Said::Nothing,
+            Ended::Exited { .. } | Ended::Signaled { .. } => {}
+        }
+        if let Some(short) = self.denial_hint.and_then(Sandbox::short_hint) {
+            return Said::Sandbox(short);
+        }
+        // What was kept ends in the tail when the cap cut the middle out, else in the head.
+        [&self.output.tail, &self.output.head]
+            .into_iter()
+            .find_map(|part| {
+                part.lines()
+                    .rev()
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+            })
+            .map_or(Said::Nothing, Said::line)
     }
 
     /// How the command ended, as the journal's [`CommandEnd`] says it (the timeout that applied rides with a timeout).
@@ -702,10 +726,10 @@ impl Tool for ShellTool {
     ) -> BoxFuture<'a, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             let report = self.execute(&plan, cx, cancel).await?;
-            let text = ToolOutput::new(report.render());
+            let text = ToolOutput::new(report.render()).with_said(report.said());
             match report.ended {
                 Ended::Cancelled => Err(ToolError::Cancelled {
-                    partial: Some(text),
+                    partial: Some(Box::new(text)),
                 }),
                 Ended::Exited { code } => Ok(text.with_exit(code)),
                 Ended::Signaled { signal } => Ok(text.with_exit(signal.saturating_add(128))),
@@ -719,6 +743,7 @@ impl Tool for ShellTool {
 mod tests {
     use std::collections::VecDeque;
     use std::future::pending;
+    use std::sync::Arc;
 
     use super::*;
 
@@ -1373,6 +1398,106 @@ mod tests {
             report(cut, OutputEnd::HeldOpen).render(),
             format!("exit_code: 0\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n{note}"),
             "the cap's cut and the pipe's cut are two facts, and each has its own line"
+        );
+    }
+
+    /// `report` as a command that ended as `ended`.
+    fn ended(ended: Ended, output: Captured) -> ShellReport {
+        ShellReport {
+            ended,
+            ..report(output, OutputEnd::Closed)
+        }
+    }
+
+    #[test]
+    fn a_failed_command_says_the_last_non_empty_line_it_wrote() {
+        let failed = |head: &str| ended(Ended::Exited { code: 1 }, captured(head, 0));
+        assert_eq!(
+            failed("making x\ncp: cannot create 'x': No such file\n").said(),
+            Said::Line(Arc::from("cp: cannot create 'x': No such file")),
+            "the last line, with stdout and stderr as one stream in arrival order"
+        );
+        assert_eq!(
+            failed("error: first\n  \n\nerror: second  \n\n \n").said(),
+            Said::Line(Arc::from("error: second")),
+            "blank lines after it, and the space around it, are not the reason"
+        );
+        assert_eq!(
+            failed("").said(),
+            Said::Nothing,
+            "a command that wrote nothing has no line to say"
+        );
+        assert_eq!(
+            ended(Ended::Exited { code: 1 }, Captured::default()).said(),
+            Said::Nothing,
+            "nor one with no output at all"
+        );
+    }
+
+    #[test]
+    fn a_cut_output_says_the_last_line_of_its_tail() {
+        let mut cut = captured("head line\n", 7);
+        cut.tail = "middle of a li\nthe real error\n".to_owned();
+        assert_eq!(
+            ended(Ended::Exited { code: 2 }, cut).said(),
+            Said::Line(Arc::from("the real error")),
+            "what the cap kept at the end is where the command stopped"
+        );
+        let mut blank_tail = captured("only head says\n", 4);
+        blank_tail.tail = "\n \n".to_owned();
+        assert_eq!(
+            ended(Ended::Exited { code: 2 }, blank_tail).said(),
+            Said::Line(Arc::from("only head says")),
+            "a tail with no line in it leaves the head's"
+        );
+    }
+
+    #[test]
+    fn a_signal_is_a_failure_that_says_a_line_and_the_other_ends_say_nothing() {
+        let wrote = || captured("it wrote this\n", 0);
+        assert_eq!(
+            ended(Ended::Signaled { signal: 9 }, wrote()).said(),
+            Said::Line(Arc::from("it wrote this")),
+            "a signal ended it: its last line is the reason there is"
+        );
+        for (end, why) in [
+            (Ended::Exited { code: 0 }, "it succeeded"),
+            (Ended::TimedOut, "the row says the time ran out"),
+            (Ended::Cancelled, "the person stopped it"),
+        ] {
+            assert_eq!(ended(end, wrote()).said(), Said::Nothing, "{why}");
+        }
+    }
+
+    #[test]
+    fn a_result_that_carries_the_sandbox_hint_says_its_short_form_and_not_the_last_line() {
+        let mut refused = ended(
+            Ended::Exited { code: 1 },
+            captured("cp: x: Permission denied\n", 0),
+        );
+        refused.denial_hint = Some(Sandbox::WorkFolder);
+        assert_eq!(
+            refused.said(),
+            Said::Sandbox(
+                Sandbox::WorkFolder
+                    .short_hint()
+                    .expect("the work-folder level has a short hint")
+            ),
+            "the sandbox's own short form, in the core's words"
+        );
+        let model_text = refused.render();
+        assert!(
+            model_text.ends_with(&format!(
+                "\n{}\n",
+                Sandbox::WorkFolder.hint().expect("the level has a hint")
+            )),
+            "the model still reads the long hint: {model_text}"
+        );
+        refused.ended = Ended::Exited { code: 0 };
+        assert_eq!(
+            refused.said(),
+            Said::Nothing,
+            "a hint on a command that succeeded is not a reason"
         );
     }
 

@@ -19,7 +19,7 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::{Price, Stop, StopCheck};
 use tongs_core::tools::{
     AllowAll, Allowance, ApprovalGate, ApprovalMode, ApprovalPolicy, ApprovalRequest, Effect,
-    Judgment, Millis, Plan,
+    Judgment, Millis, Plan, Said,
 };
 use tongs_core::units::{Bytes, Tokens, UnixMillis};
 use tongs_core::workfolder::{WorkFolder, WorkPath};
@@ -823,6 +823,7 @@ fn every_outcome_of_a_call_has_its_own_kind_and_unreported_times_are_null() {
                     width: 8,
                     height: 6,
                 }],
+                said: Said::Nothing,
             },
             literal!({"kind": "output", "exit": 0, "bytes": 3, "preview": "ok\n", "took_ms": 7, "images": [{"media": "png", "width": 8, "height": 6, "bytes": 94}]}),
         ),
@@ -833,6 +834,7 @@ fn every_outcome_of_a_call_has_its_own_kind_and_unreported_times_are_null() {
                 preview: Arc::from(""),
                 took: Millis::new(1),
                 images: Vec::new(),
+                said: Said::Nothing,
             },
             literal!({"kind": "output", "exit": null, "bytes": 0, "preview": "", "took_ms": 1, "images": []}),
         ),

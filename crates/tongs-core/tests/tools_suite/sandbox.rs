@@ -20,7 +20,7 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 use tongs_core::tools::{
     Confine, Ended, Engine, ExecError, ExecRequest, Executor, Kept, LocalExecutor, Probe,
-    Protected, Sandbox, SandboxChoice, SandboxError, SandboxState, ShellConfig, ShellEnv,
+    Protected, Said, Sandbox, SandboxChoice, SandboxError, SandboxState, ShellConfig, ShellEnv,
     ShellReport, ShellTool, Tool, ToolCx, ToolError, Unavailable,
 };
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -708,6 +708,39 @@ async fn a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly() {
     assert_eq!(report.denial_hint, Some(Sandbox::WorkFolder));
     // the person's copy of the output carries no hint
     assert_eq!(report.output_text(), "cannot open: Permission denied\n");
+}
+
+#[tokio::test]
+async fn a_refused_command_says_the_sandbox_in_its_short_form_to_a_person_and_the_long_hint_to_the_model()
+ {
+    let Some(rig) = Rig::confined("sandbox_said") else {
+        return;
+    };
+    let report = rig
+        .run("echo 'cannot open: Permission denied' >&2; exit 3")
+        .await;
+    assert_eq!(
+        report.said(),
+        Said::Sandbox(
+            Sandbox::WorkFolder
+                .short_hint()
+                .expect("the work-folder level has a short hint")
+        ),
+        "a person is told the sandbox and the work folder, in one line"
+    );
+    assert!(
+        report.render().ends_with(&format!("\n{}\n", hint())),
+        "the model's text still ends with the long hint, as it did"
+    );
+    let off = Rig::unconfined("sandbox_said_off");
+    let unconfined = off
+        .run("echo 'cannot open: Permission denied' >&2; exit 3")
+        .await;
+    assert_eq!(
+        unconfined.said(),
+        Said::line("cannot open: Permission denied"),
+        "with nothing confined the line is the command's own: it cannot be the sandbox's"
+    );
 }
 
 #[tokio::test]

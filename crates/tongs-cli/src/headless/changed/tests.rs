@@ -6,7 +6,7 @@ use serde_json::json;
 use tongs_core::engine::{CallId, ToolName};
 use tongs_core::events::{CallOutcome, Event};
 use tongs_core::ids::EntryId;
-use tongs_core::tools::{Allowance, BUILTIN, Effect, Millis};
+use tongs_core::tools::{Allowance, BUILTIN, Effect, Millis, Said};
 use tongs_core::units::Bytes;
 use tongs_core::workfolder::WorkFolder;
 
@@ -66,6 +66,7 @@ fn output() -> CallOutcome {
         preview: Arc::from(""),
         took: Millis::new(1),
         images: Vec::new(),
+        said: Said::Nothing,
     }
 }
 

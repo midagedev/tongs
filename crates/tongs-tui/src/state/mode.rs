@@ -2321,6 +2321,7 @@ mod tests {
             "An answer so far",
             Layout {
                 width: 80,
+                rows: 24,
                 budget: 5,
                 palette: Palette::new(Theme::Dark, Depth::Ansi16),
             },

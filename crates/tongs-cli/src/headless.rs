@@ -649,6 +649,8 @@ impl Sink<'_> {
                 outcome,
                 took_ms,
                 images,
+                // The reason is for a screen under a failed row; `tongs run` words a failure its own way.
+                reason: _,
             } = ui
             {
                 let Some(at) = self.open.iter().position(|(open, _, _)| *open == id) else {

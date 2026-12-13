@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 
 use tongs_tui::{
     ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mono,
-    MoveKind, Msg, NodeId, Price, SessionCard, SessionId, ShellEnd, Stop, Tokens, ToolOutcome,
-    TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
+    MoveKind, Msg, NodeId, Price, Reason, SessionCard, SessionId, ShellEnd, Stop, Tokens,
+    ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -285,6 +285,7 @@ fn turn(s: &mut Script) -> &mut Script {
         outcome: ToolOutcome::Done { exit: Some(101) },
         took_ms: None,
         images: Vec::new(),
+        reason: Reason::Unsaid,
     })
     .wait(80);
     s.stream(ANSWER, 40)
@@ -371,6 +372,7 @@ pub(crate) fn meter_move() -> Vec<Msg> {
             outcome: ToolOutcome::Done { exit: None },
             took_ms: Some(3),
             images: Vec::new(),
+            reason: Reason::Unsaid,
         });
         s.usage(3_700 + 100 * id, 128, UiVerdict::Met);
     }
@@ -766,6 +768,11 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("cut_short", cut_short()),
         ("queued", queued()),
         ("tool_outcomes", tool_outcomes()),
+        ("tool_failed_reason", tool_failed_reason()),
+        ("tool_sandbox_refusal", tool_sandbox_refusal()),
+        ("tool_failed_edit", tool_failed_edit()),
+        ("check_passed", check_passed()),
+        ("check_failed", check_failed()),
         ("tool_mcp", tool_mcp()),
         ("tool_image", tool_image()),
         ("tool_blind_image", tool_blind_image()),
@@ -1181,6 +1188,7 @@ fn finished(s: &mut Script, id: u64, outcome: ToolOutcome, took_ms: Option<u64>)
         outcome,
         took_ms,
         images: Vec::new(),
+        reason: Reason::Unsaid,
     })
 }
 
@@ -1232,6 +1240,135 @@ pub(crate) fn tool_outcomes() -> Vec<Msg> {
     s.msgs
 }
 
+/// `finished` for a call that says why it failed.
+fn finished_saying(
+    s: &mut Script,
+    id: u64,
+    outcome: ToolOutcome,
+    took_ms: Option<u64>,
+    reason: Reason,
+) -> &mut Script {
+    s.ev(UiEvent::ToolFinished {
+        id,
+        outcome,
+        took_ms,
+        images: Vec::new(),
+        reason,
+    })
+}
+
+/// The core's short form of the sandbox hint, as the bridge hands it over (`Sandbox::short_hint`).
+const SANDBOX_SHORT: &str = "sandbox: commands can write only in the work folder and $TMPDIR";
+
+/// A shell command that exited 1 and wrote a line saying why: the finished row, then one dim row under the tool's name with
+/// that line, cut with `…` where the width ends; a call that passed has none.
+pub(crate) fn tool_failed_reason() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("ship the build").enter().wait(160);
+    tool(&mut s, 1, "shell", "ls dist").wait(240);
+    finished(&mut s, 1, ToolOutcome::Done { exit: Some(0) }, Some(12)).wait(80);
+    tool(&mut s, 2, "shell", "cp -r dist /srv/www").wait(240);
+    finished_saying(
+        &mut s,
+        2,
+        ToolOutcome::Done { exit: Some(1) },
+        Some(840),
+        Reason::Said {
+            line: "cp: cannot create directory '/srv/www/dist': No such file or directory"
+                .to_owned(),
+        },
+    )
+    .wait(160);
+    s.text("The folder is missing.");
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+/// A shell command the sandbox stopped: the row says it exited 1 and the dim row under it says the sandbox's rule, in the
+/// core's short form, not the last line the command wrote.
+pub(crate) fn tool_sandbox_refusal() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("save to home").enter().wait(160);
+    tool(&mut s, 1, "shell", "cp notes.md ~/notes.md").wait(240);
+    finished_saying(
+        &mut s,
+        1,
+        ToolOutcome::Done { exit: Some(1) },
+        Some(30),
+        Reason::Sandbox {
+            short: SANDBOX_SHORT.to_owned(),
+        },
+    )
+    .wait(160);
+    s.text("The sandbox does not let me write there.");
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+/// An edit that did not match and one that a rule denied: the row names the failure, the dim row under it says what the
+/// tool said, its first sentence.
+pub(crate) fn tool_failed_edit() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("rename parser").enter().wait(160);
+    tool(&mut s, 1, "edit", "src/parse.rs").wait(240);
+    finished_saying(
+        &mut s,
+        1,
+        ToolOutcome::Failed {
+            name: "no_match".to_owned(),
+        },
+        Some(4),
+        Reason::Said {
+            line: "no_match: the text to replace is not in src/parse.rs".to_owned(),
+        },
+    )
+    .wait(160);
+    tool(&mut s, 2, "edit", "src/parse.rs").wait(240);
+    finished_saying(
+        &mut s,
+        2,
+        ToolOutcome::Failed {
+            name: "outside_work_folder".to_owned(),
+        },
+        Some(2),
+        Reason::Said {
+            line: "outside_work_folder: /etc/hosts is outside the work folder".to_owned(),
+        },
+    )
+    .wait(160);
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+/// The stop check's line of a page that opened clean, after the answer that ended the turn: a note that wraps under its
+/// first column onto up to three rows, so that its verdict, `no errors, 240 frames in 4 s`, is read at every width.
+pub(crate) fn check_passed() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("make the page").enter().wait(160);
+    s.text("The page is written.").wait(80);
+    s.ev(UiEvent::Checked {
+        line: "checked: index.html opened in Chrome 160 headless: no errors, 240 frames in 4 s"
+            .to_owned(),
+    })
+    .wait(160);
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+/// The same check when the page showed a finding the returns did not fix: the line says `failing:` and what it found.
+pub(crate) fn check_failed() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("make the page").enter().wait(160);
+    s.text("The page is written.").wait(80);
+    s.ev(UiEvent::Checked {
+        line: "failing: index.html opened in Chrome 160 headless: 1 console error: TypeError: Cannot read properties of undefined (reading 'x')"
+            .to_owned(),
+    })
+    .wait(160);
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
 /// A `read` of a screenshot by an engine that takes images: the row names the file, the format, the size in pixels and the
 /// size of the file on one line, no picture is drawn, and the status line says how many images the figure does not count.
 pub(crate) fn tool_image() -> Vec<Msg> {
@@ -1256,6 +1393,7 @@ pub(crate) fn tool_image() -> Vec<Msg> {
             height: 800,
             size: "94 KiB".to_owned(),
         }],
+        reason: Reason::Unsaid,
     })
     .wait(80);
     s.ev(UiEvent::Context {
@@ -1706,6 +1844,7 @@ fn demo_turn(s: &mut Script) {
         outcome: ToolOutcome::Done { exit: Some(101) },
         took_ms: Some(1_380),
         images: Vec::new(),
+        reason: Reason::Unsaid,
     })
     .wait(160);
     request(s, 36_000, 0);
@@ -1736,6 +1875,7 @@ fn demo_turn(s: &mut Script) {
         outcome: ToolOutcome::Done { exit: None },
         took_ms: Some(38),
         images: Vec::new(),
+        reason: Reason::Unsaid,
     })
     .wait(80);
     request(s, 36_000, 0);
@@ -1750,6 +1890,7 @@ fn demo_turn(s: &mut Script) {
         outcome: ToolOutcome::Done { exit: Some(0) },
         took_ms: Some(1_060),
         images: Vec::new(),
+        reason: Reason::Unsaid,
     })
     .wait(80);
     request(s, 36_000, 0);

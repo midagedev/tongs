@@ -1185,6 +1185,7 @@ fn draw_top(state: &State, buf: &mut Buffer, plan: Plan) -> u16 {
     let (lead_blank, rows) = if state.stream.is_dirty() {
         preview = state.stream.preview_tail(crate::stream::Layout {
             width,
+            rows: state.rows,
             budget: plan.tail,
             palette: state.palette,
         });
@@ -1347,7 +1348,7 @@ fn composer_row_line(full_text: &str, row: VisualRow, palette: Palette) -> Line 
     let mut pos = 0usize;
     if single_line && row.start == 0 {
         if let Some(rest) = slice.strip_prefix('!') {
-            line.push_text("!", palette.on(Role::Warn, Tint::Badge).bold());
+            line.push_text("!", palette.style(Role::Warn).bold());
             if !rest.is_empty() {
                 line.push_text(rest, palette.style(Role::Code));
             }
@@ -1363,7 +1364,7 @@ fn composer_row_line(full_text: &str, row: VisualRow, palette: Palette) -> Line 
             {
                 let cmd_end = 1 + word_end;
                 if let Some(cmd) = slice.get(..cmd_end) {
-                    line.push_text(cmd, palette.on(Role::Accent, Tint::Badge).bold());
+                    line.push_text(cmd, palette.style(Role::Accent).bold());
                 }
                 pos = cmd_end;
             }

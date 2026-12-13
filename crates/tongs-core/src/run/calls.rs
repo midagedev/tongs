@@ -525,6 +525,7 @@ impl Run<'_, '_> {
                     });
                 }
                 let check = output.check().cloned();
+                let said = output.said().clone();
                 let (text, shown) = output.into_parts();
                 let kept = self.keep_images(shown).await?;
                 let (result, outcome) = match kept {
@@ -535,6 +536,7 @@ impl Run<'_, '_> {
                             preview: preview(&text),
                             took,
                             images: images.iter().map(ToolImage::image).collect(),
+                            said,
                         };
                         (
                             ToolResult::Output {

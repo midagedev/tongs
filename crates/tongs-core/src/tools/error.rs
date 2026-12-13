@@ -325,8 +325,9 @@ pub enum ToolError {
     /// The token fired. A tool that has output so far returns it here.
     #[error("cancelled: the call was cancelled — nothing more was done")]
     Cancelled {
-        /// What the call had produced when it stopped.
-        partial: Option<ToolOutput>,
+        /// What the call had produced when it stopped. Boxed so that an error is not as large as a result: `Skipped`
+        /// (an MCP tool that cannot be registered) holds a `ToolError` and the name beside it.
+        partial: Option<Box<ToolOutput>>,
     },
     /// A feature this platform does not have.
     #[error("unsupported: {what} is not available on {platform} — use a tool that is")]

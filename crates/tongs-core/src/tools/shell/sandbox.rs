@@ -71,6 +71,13 @@ const DENIAL_PHRASES: [&str; 3] = [
 /// `tests/golden/`, which `cargo test -p tongs-cli --test prefix` compares byte for byte).
 const WORK_FOLDER_HINT: &str = "[sandbox: a command here can write only in the work folder and in the session's temp folder, $TMPDIR; every other place, the shared system temp folder and toolchain caches among them, is read-only to it. An \"Operation not permitted\", \"Permission denied\" or \"Read-only file system\" above may come from that. Do not run the command again unchanged: write inside the work folder or $TMPDIR, or tell the user what has to run outside the sandbox and why.]";
 
+/// What a person reads beside a failed command's row when its output may be the sandbox's doing: the hint's own facts
+/// (the sandbox, the work folder, `$TMPDIR`) in one line a terminal row holds. It is for the person only; the model reads
+/// [`WORK_FOLDER_HINT`], and a test holds the two to the same facts.
+// PIN(2026-12-13): design value, under 64 cells so that an 80-column row (two of them the indent) shows it whole.
+const WORK_FOLDER_HINT_SHORT: &str =
+    "sandbox: commands can write only in the work folder and $TMPDIR";
+
 impl Sandbox {
     /// The levels, in the order `--help` lists them.
     pub const ALL: [Self; 2] = [Self::WorkFolder, Self::Off];
@@ -100,6 +107,16 @@ impl Sandbox {
         match self {
             Self::Off => None,
             Self::WorkFolder => Some(WORK_FOLDER_HINT),
+        }
+    }
+
+    /// The hint's short form, for a person's screen: one line with the same facts as [`Sandbox::hint`] and nothing the
+    /// model is told to do; `None` for a level that confines nothing.
+    #[must_use]
+    pub const fn short_hint(self) -> Option<&'static str> {
+        match self {
+            Self::Off => None,
+            Self::WorkFolder => Some(WORK_FOLDER_HINT_SHORT),
         }
     }
 

@@ -15,7 +15,6 @@ case.
 
 Here is the fix:
 
-▏ rust ─────────────────────────────────
 ▏ fn parse(src: &str) -> Result<Vec<Item
 ▏ >, Error> {
 ▏     if src.is_empty() {

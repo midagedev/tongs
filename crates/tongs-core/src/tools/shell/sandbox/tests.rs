@@ -253,6 +253,34 @@ fn only_a_confining_level_has_a_hint_and_it_says_neither_a_path_nor_the_network(
 }
 
 #[test]
+fn the_short_hint_says_the_long_ones_facts_in_one_row_and_only_a_confining_level_has_one() {
+    assert_eq!(
+        Sandbox::Off.short_hint(),
+        None,
+        "nothing confined, nothing to say"
+    );
+    let short = Sandbox::WorkFolder.short_hint().unwrap_or_default();
+    let long = Sandbox::WorkFolder.hint().unwrap_or_default();
+    for fact in ["sandbox", "work folder", "$TMPDIR"] {
+        assert!(short.contains(fact), "the short form names {fact}: {short}");
+        assert!(
+            long.contains(fact),
+            "and so does the long one, the model's: {long}"
+        );
+    }
+    assert!(!short.contains('\n'), "one line: {short}");
+    assert!(
+        short.chars().count() <= 64,
+        "a row of 80 columns with a two-column indent shows it whole: {} cells",
+        short.chars().count()
+    );
+    assert!(
+        !short.contains("Do not run"),
+        "it states the fact; what the model should do is the long hint's: {short}"
+    );
+}
+
+#[test]
 fn the_three_denial_phrases_are_found_and_nothing_else() {
     assert!(Sandbox::may_be_denial("rm: x: Operation not permitted"));
     assert!(Sandbox::may_be_denial("touch: y: Permission denied\n"));

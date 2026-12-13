@@ -24,7 +24,7 @@ tongs · edit wants to change src/lexer.rs  +37 −2                            
      75 │ +    let t34 = self.take_while(|c| c.is_alphanumeric());
      76 │ +    let t35 = self.take_while(|c| c.is_alphanumeric());
      77 │ +    // A comment long enough to be wider than any screen this card is drawn on, so the wh
-  ole view wraps it whole.
+           ole view wraps it whole.
   41    │ -    todo!()
   42    │ -    unreachable!()
   43 78 │  }
@@ -60,7 +60,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 20: [2..7) ash [7..9) faint [9..66) ok+bg:add
 21: [2..7) ash [7..9) faint [9..66) ok+bg:add
 22: [2..7) ash [7..9) faint [9..100) ok+bg:add
-23: [2..26) ok+bg:add
+23: [10..11) bg:add [11..35) ok+bg:add
 24: [2..7) ash [7..9) faint [9..22) error+bg:del+bold
 25: [2..7) ash [7..9) faint [9..29) error+bg:del+bold
 26: [2..7) ash [7..9) faint [9..12) ash
@@ -93,7 +93,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 20: [2..7) ash [7..9) faint [9..66) ok+bg:add
 21: [2..7) ash [7..9) faint [9..66) ok+bg:add
 22: [2..7) ash [7..9) faint [9..100) ok+bg:add
-23: [2..26) ok+bg:add
+23: [10..11) bg:add [11..35) ok+bg:add
 24: [2..7) ash [7..9) faint [9..22) error+bg:del+bold
 25: [2..7) ash [7..9) faint [9..29) error+bg:del+bold
 26: [2..7) ash [7..9) faint [9..12) ash

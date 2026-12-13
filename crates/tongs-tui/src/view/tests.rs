@@ -1235,6 +1235,48 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_wink_and_the_wor
 }
 
 #[test]
+fn the_composers_bang_and_command_chips_keep_their_colour_and_weight_and_have_no_background() {
+    // 2026-12-13: written with the quieting pass. The rule of the look: a painted band means a selected row or a block of
+    // content, and a chip the person is typing is neither. FAIL-first: both chips were drawn on `Tint::Badge`.
+    let pal = palette();
+    let row = |text: &str| {
+        composer_row_line(
+            text,
+            VisualRow {
+                start: 0,
+                end: text.len(),
+                ends_line: true,
+            },
+            pal,
+        )
+    };
+    let bang = row("!ls -la");
+    let chip = &bang.spans()[0];
+    assert_eq!(chip.text(), "!", "the bang is its own span");
+    assert_eq!(
+        chip.style(),
+        pal.style(Role::Warn).bold(),
+        "the bang keeps its warm colour and weight"
+    );
+    let command = row("/inspect now");
+    let chip = &command.spans()[0];
+    assert_eq!(chip.text(), "/inspect", "the command word is its own span");
+    assert_eq!(
+        chip.style(),
+        pal.style(Role::Accent).bold(),
+        "the command keeps its accent colour and weight"
+    );
+    for line in [&bang, &command] {
+        assert!(
+            line.spans()
+                .iter()
+                .all(|span| span.style().bg == Color::Default),
+            "no cell of the typed line has a background: {line:?}"
+        );
+    }
+}
+
+#[test]
 fn the_eyes_and_the_clock_beside_them_stand_one_space_apart_and_neither_has_a_tint() {
     // 2026-12-13: written with the quieting pass. The eyes' two cells looked like a fault beside a clock that was
     // painted on a badge. FAIL-first: the clock's cells were on `Tint::Badge`. The eyes are one pair of cells, one

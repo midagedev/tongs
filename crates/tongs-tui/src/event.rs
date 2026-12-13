@@ -417,6 +417,25 @@ pub enum ToolOutcome {
 }
 
 impl ToolOutcome {
+    /// Whether a row of this end is followed by the reason the host gives ([`Reason`]): a command that exited non-zero, a
+    /// tool that failed by name and a call a deny rule refused, which names the rule. A call that succeeded has no such
+    /// row, and one the person rejected, the chat's mode held back, the turn's end cancelled or cut short, or that never
+    /// ran says all there is in its own row.
+    #[must_use]
+    pub const fn says_why(&self) -> bool {
+        match self {
+            Self::Done { exit: Some(code) } => *code != 0,
+            Self::Failed { .. } | Self::DeniedByRule => true,
+            Self::Done { exit: None }
+            | Self::Rejected
+            | Self::PlanMode
+            | Self::NeedsApproval
+            | Self::Cancelled
+            | Self::Interrupted
+            | Self::NotRun => false,
+        }
+    }
+
     /// Whether the call ran, so that its time is one worth showing: a call that was refused or never reached is not.
     #[must_use]
     pub const fn ran(&self) -> bool {
@@ -428,6 +447,47 @@ impl ToolOutcome {
             | Self::NeedsApproval
             | Self::NotRun => false,
         }
+    }
+}
+
+/// What a call that failed says for itself, in one line the transcript draws dim under the call's row: the host reads it
+/// off the call's result, so a person can tell a refusal from a typo without waiting for the model. It is for the person
+/// only: the journal and the model's text do not hold it. A row that succeeded has none, whatever is sent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "says", rename_all = "snake_case")]
+pub enum Reason {
+    /// Nothing to add: the row says all there is.
+    #[default]
+    Unsaid,
+    /// The call's own words: the last line a command wrote, or a tool error's first sentence (`no_match: …`).
+    Said {
+        /// The line, as the host read it; the UI neutralises it and cuts it to the width.
+        line: String,
+    },
+    /// The sandbox may have refused the command.
+    Sandbox {
+        /// The short form of the sandbox's hint, in the core's own words: one sentence that names the sandbox and the
+        /// work folder.
+        short: String,
+    },
+}
+
+impl Reason {
+    /// Whether the call has nothing to add to its row.
+    #[must_use]
+    pub const fn is_unsaid(&self) -> bool {
+        matches!(self, Self::Unsaid)
+    }
+
+    /// The line the transcript draws, when there is one: a blank one is none.
+    #[must_use]
+    pub fn line(&self) -> Option<&str> {
+        let line = match self {
+            Self::Unsaid => return None,
+            Self::Said { line } => line,
+            Self::Sandbox { short } => short,
+        };
+        Some(line.as_str()).filter(|line| !line.trim().is_empty())
     }
 }
 
@@ -790,6 +850,10 @@ pub enum UiEvent {
         /// The images the call returned, in order: what its row says of them. Never their bytes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<UiImage>,
+        /// Why a call that failed failed, in one line: the transcript draws it dim under the row. Absent from a log made
+        /// before the row had one, and not written when there is none.
+        #[serde(default, skip_serializing_if = "Reason::is_unsaid")]
+        reason: Reason,
     },
     /// A command the person ran with `!` ended (or, restored from a journal, ran in the past): the transcript gets its
     /// rows. A live one is followed by `TurnEnded { stop: Done }`; a restored one stands alone.
@@ -958,6 +1022,14 @@ pub enum UiEvent {
         /// What the note says, without the opening words every note starts with ("Context from tongs, not from the user: "); the
         /// row cuts it to the screen's width.
         text: String,
+    },
+    /// One line of what the stop check opened and what it showed (`checked: index.html opened in Chrome 160 headless: no
+    /// errors, 240 frames in 4 s`, `failing: …`, `not checked: …`): drawn as a note, but wrapped onto up to three rows,
+    /// so that the cut never takes the verdict at its end. The journal's `check` note holds the model's own words and is
+    /// a [`UiEvent::Noted`] when a session is opened again.
+    Checked {
+        /// The line, with the word that says what it is at its start.
+        line: String,
     },
     /// The colour scheme chosen by `--theme` or the config file (`forge` when omitted).
     SchemeIs {

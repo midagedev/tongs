@@ -5,7 +5,7 @@ use std::sync::Arc;
 use super::Refusal;
 use crate::entry::ErrorName;
 use crate::image::ImageRef;
-use crate::tools::Allowance;
+use crate::tools::{Allowance, Said};
 use crate::units::{Bytes, Millis};
 
 /// The host's answer to an approval request, or why none came.
@@ -44,6 +44,9 @@ pub enum CallOutcome {
         /// The images it returned, in order: what a person's screen says of them (format, size) without their bytes,
         /// which are in the session's blob files and never in an event.
         images: Vec<ImageRef>,
+        /// What a person is told beside the row of a call that failed (a command that exited non-zero): the last line it
+        /// wrote, or the sandbox's short hint. For a screen only: the `tool` entry and the model's text do not hold it.
+        said: Said,
     },
     /// It was refused or failed with a named error: unknown, bad arguments, outside the work folder, the tool's own
     /// failure, a repeat that was not run. The model reads the error's text for it in the `tool` entry; a person reads

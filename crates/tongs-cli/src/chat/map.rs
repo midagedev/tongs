@@ -44,13 +44,13 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
 use tongs_core::speed::Totals;
 use tongs_core::tools::{
-    AlwaysKey, ApprovalMode, ApprovalRequest, Bar, Effect, KeyPart, ModeError, Reopened,
+    AlwaysKey, ApprovalMode, ApprovalRequest, Bar, Effect, KeyPart, ModeError, Reopened, Said,
 };
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
 use tongs_tui::{
-    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, RetryWhy, Stop, Tokens, ToolOutcome,
-    UiEvent, UiImage, UiVerdict, WaitKind,
+    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, Reason, RetryWhy, Stop, Tokens,
+    ToolOutcome, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
 use super::change::{self, Change, NoDiff};
@@ -312,10 +312,11 @@ impl Mapper {
                 }
             }
             Event::Received { from, text, .. } => out.push(message_row(from, text)),
-            // The check's own lines, one a page, in place of its note's words, which are the model's.
+            // The check's own lines, one a page, in place of its note's words, which are the model's. A line is its own
+            // kind of row: its verdict is at its end, and the screen wraps it where a note is cut.
             Event::Checked { check, .. } => {
                 for line in check.lines() {
-                    out.push(UiEvent::Noted { text: line });
+                    out.push(UiEvent::Checked { line });
                 }
             }
             Event::InboxRefused { refusal, .. } => {
@@ -709,10 +710,7 @@ pub(crate) fn empty_row(reask: Reask) -> UiEvent {
 /// finish by its name, which is one of a fixed few ([`UNFINISHED`]).
 pub(crate) fn refusal_of(refusal: &Refusal) -> UiEvent {
     UiEvent::Refusal {
-        reason: match refusal.name() {
-            Some(name) => format!("{name}: {}", refusal.what()),
-            None => refusal.what().to_owned(),
-        },
+        reason: said_of(refusal),
         next_step: match (refusal.relief(), refusal.name(), refusal.next_step()) {
             (Some(Relief::Compact), _, _) => COMPACT_NEXT.to_owned(),
             (Some(Relief::Alone), _, _) => ALONE_NEXT.to_owned(),
@@ -753,10 +751,7 @@ const ASK_AGAIN_NEXT: &str =
 /// is what the person can do when the text names no step.
 pub(crate) fn note_of(refusal: &Refusal, otherwise: &str) -> UiEvent {
     UiEvent::Note {
-        reason: match refusal.name() {
-            Some(name) => format!("{name}: {}", refusal.what()),
-            None => refusal.what().to_owned(),
-        },
+        reason: said_of(refusal),
         next_step: refusal.next_step().unwrap_or(otherwise).to_owned(),
     }
 }
@@ -868,26 +863,44 @@ fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
             command: call.detail.clone(),
         });
     }
-    let (ended, took_ms, images) = match outcome {
+    let (ended, took_ms, images, reason) = match outcome {
         CallOutcome::Output {
-            exit, took, images, ..
+            exit,
+            took,
+            images,
+            said,
+            ..
         } => (
             ToolOutcome::Done { exit: *exit },
             Some(ms(*took)),
             images.iter().map(ui_image).collect(),
+            reason_of_said(said),
         ),
-        CallOutcome::Failed { error, took, .. } => {
-            (failed(error.as_str()), took.map(ms), Vec::new())
-        }
-        CallOutcome::Rejected { .. } => (ToolOutcome::Rejected, None, Vec::new()),
-        CallOutcome::Cancelled { took } => (ToolOutcome::Cancelled, took.map(ms), Vec::new()),
-        CallOutcome::NotRun => (ToolOutcome::NotRun, None, Vec::new()),
+        CallOutcome::Failed {
+            error,
+            refusal,
+            took,
+        } => (
+            failed(error.as_str()),
+            took.map(ms),
+            Vec::new(),
+            reason_of_refusal(refusal),
+        ),
+        CallOutcome::Rejected { .. } => (ToolOutcome::Rejected, None, Vec::new(), Reason::Unsaid),
+        CallOutcome::Cancelled { took } => (
+            ToolOutcome::Cancelled,
+            took.map(ms),
+            Vec::new(),
+            Reason::Unsaid,
+        ),
+        CallOutcome::NotRun => (ToolOutcome::NotRun, None, Vec::new(), Reason::Unsaid),
     };
     out.push(UiEvent::ToolFinished {
         id: call.ui,
         outcome: ended,
         took_ms,
         images,
+        reason,
     });
     // A call the engine could not be shown an image for is a failure with its text: the row names it, the refusal under
     // it says what the file is and what to do.
@@ -895,6 +908,45 @@ fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
         && image_refusal(error.as_str())
     {
         out.push(note_of(refusal, IMAGE_REFUSAL_NEXT));
+    }
+}
+
+/// What a screen says under the row of a command that failed: the core's [`Said`] as the UI's [`Reason`]. The words are
+/// the core's (the last line the command wrote, the sandbox's short hint); nothing is worded here.
+pub(crate) fn reason_of_said(said: &Said) -> Reason {
+    match said {
+        Said::Nothing => Reason::Unsaid,
+        Said::Line(line) => Reason::Said {
+            line: line.to_string(),
+        },
+        Said::Sandbox(short) => Reason::Sandbox {
+            short: (*short).to_owned(),
+        },
+    }
+}
+
+/// What a screen says under the row of a call that failed by name: the refusal's first sentence, `<name>: <what>`,
+/// without its next step (`no_match: the text to replace is not in src/a.rs`). The plan mode's row says all there is, so
+/// it has none; a deny rule's names the rule, which the row does not.
+pub(crate) fn reason_of_refusal(refusal: &Refusal) -> Reason {
+    if refusal.name() == Some(Bar::PLAN_MODE) {
+        return Reason::Unsaid;
+    }
+    Reason::Said {
+        line: said_of(refusal)
+            .lines()
+            .next()
+            .unwrap_or_default()
+            .to_owned(),
+    }
+}
+
+/// `<name>: <what>` of a refusal, or its `what` when it has no name: the one way a refusal's words are cut from its
+/// next step for a row.
+fn said_of(refusal: &Refusal) -> String {
+    match refusal.name() {
+        Some(name) => format!("{name}: {}", refusal.what()),
+        None => refusal.what().to_owned(),
     }
 }
 

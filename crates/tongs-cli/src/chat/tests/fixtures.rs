@@ -7,7 +7,7 @@ use tongs_core::engine::ToolName;
 use tongs_core::events::{CallOutcome, Event, TurnEnd};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
-use tongs_core::tools::{AllowAll, ApprovalGate, ApprovalPolicy, Effect, Judgment, Plan};
+use tongs_core::tools::{AllowAll, ApprovalGate, ApprovalPolicy, Effect, Judgment, Plan, Said};
 use tongs_core::units::{Bytes, Millis, Tokens as CoreTokens};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::UiEvent;
@@ -97,6 +97,7 @@ pub(crate) fn output(exit: Option<i32>) -> CallOutcome {
         preview: Arc::from("a b"),
         took: Millis::new(12),
         images: Vec::new(),
+        said: Said::Nothing,
     }
 }
 

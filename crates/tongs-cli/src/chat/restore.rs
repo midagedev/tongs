@@ -30,7 +30,7 @@ use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::tools::{Recorded, recorded_mode};
 use tongs_core::tree::Tree;
-use tongs_tui::{Mono, MoveKind, Msg, SETTLE_MS, ShellEnd, Stop, ToolOutcome, UiEvent};
+use tongs_tui::{Mono, MoveKind, Msg, Reason, SETTLE_MS, ShellEnd, Stop, ToolOutcome, UiEvent};
 
 use super::map::{
     IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed, image_refusal, message_row,
@@ -352,6 +352,9 @@ impl Player<'_> {
                 .iter()
                 .map(|image| ui_image(&image.image()))
                 .collect(),
+            // The journal holds the model's text, not the line a person is told: a reopened row says what it did, and the
+            // reason is what the live run read off the result.
+            reason: Reason::Unsaid,
         });
         if let ToolResult::Error { name, message } = result
             && image_refusal(name.as_str())

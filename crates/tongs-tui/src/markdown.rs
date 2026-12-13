@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use crate::esc::safe_href;
 use crate::highlight::{HlState, Lang, highlight_line};
+use crate::layout::CODE_HEADER_MIN_ROWS;
 use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, Span};
 use crate::width::{clean, clean_cow, display_width, prefix_within};
@@ -21,6 +22,26 @@ use unicode_segmentation::UnicodeSegmentation;
 pub(crate) struct CodeResume {
     pub(crate) lang: Lang,
     pub(crate) state: HlState,
+}
+
+/// Whether a fenced code block's language header row is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CodeHeader {
+    /// The block opens with a row that names its language.
+    Drawn,
+    /// The block opens with its first line of code: the terminal is too short to spend a row on a name.
+    Left,
+}
+
+impl CodeHeader {
+    /// What a terminal of `rows` rows draws ([`CODE_HEADER_MIN_ROWS`]).
+    pub(crate) const fn at(rows: u16) -> Self {
+        if rows >= CODE_HEADER_MIN_ROWS {
+            Self::Drawn
+        } else {
+            Self::Left
+        }
+    }
 }
 
 /// One finished row of a block.
@@ -158,8 +179,14 @@ pub(crate) fn split_chunks(src: &str, fence: Option<(char, usize)>) -> (Vec<&str
 
 /// Renders one chunk of source to rows at `width`. With `cont`, the first block's rows start with that prefix instead
 /// of the one its containers give (the block began in a part of the source that was already committed).
-pub(crate) fn render(src: &str, width: u16, palette: Palette, cont: Option<&Line>) -> Vec<Row> {
-    render_with(src, width, palette, cont, None)
+pub(crate) fn render(
+    src: &str,
+    width: u16,
+    palette: Palette,
+    cont: Option<&Line>,
+    header: CodeHeader,
+) -> Vec<Row> {
+    render_with(src, width, palette, cont, None, header)
 }
 
 /// Renders one chunk of source to rows at `width`, optionally resuming a fenced code block that was cut mid-stream.
@@ -169,10 +196,12 @@ pub(crate) fn render_with(
     palette: Palette,
     cont: Option<&Line>,
     code_resume: Option<CodeResume>,
+    header: CodeHeader,
 ) -> Vec<Row> {
     let mut renderer = Renderer {
         width: width.max(1),
         palette,
+        header,
         rows: Vec::new(),
         containers: Vec::new(),
         styles: vec![Style::DEFAULT],
@@ -209,6 +238,8 @@ struct TableState {
 struct Renderer {
     width: u16,
     palette: Palette,
+    /// Whether a fenced code block opens with its language header row.
+    header: CodeHeader,
     rows: Vec<Row>,
     containers: Vec<Container>,
     styles: Vec<Style>,
@@ -730,7 +761,8 @@ impl Renderer {
         let mut rest_prefix = rest;
         rest_prefix.append(&gutter);
         let avail = self.width.saturating_sub(prefix.width()).max(1);
-        if let Some(label) = header_label.filter(|l| !l.is_empty()) {
+        let label = header_label.filter(|l| !l.is_empty());
+        if let (CodeHeader::Drawn, Some(label)) = (self.header, label) {
             let mut header = Line::new();
             for span in prefix.spans() {
                 let s = if span.text() == "▏ " {
@@ -1243,7 +1275,7 @@ mod tests {
     }
 
     fn rows(src: &str, width: u16) -> Vec<String> {
-        plain(&render(src, width, palette(), None))
+        plain(&render(src, width, palette(), None, CodeHeader::Drawn))
     }
 
     #[test]
@@ -1291,7 +1323,13 @@ mod tests {
         let plain_fence = rows("```\nlet a = 1;\n```", 20);
         assert_eq!(plain_fence, ["▏ let a = 1;"]);
         // Syntax highlighting paints keywords and numbers with their syntax roles on Tint::Code.
-        let styled = render("```rust\nlet a = 1;\n```", 20, palette(), None);
+        let styled = render(
+            "```rust\nlet a = 1;\n```",
+            20,
+            palette(),
+            None,
+            CodeHeader::Drawn,
+        );
         let code_line = &styled[1].line;
         assert!(
             code_line
@@ -1306,6 +1344,50 @@ mod tests {
                 .iter()
                 .any(|s| s.text() == "1" && s.style() == palette().on(Role::Number, Tint::Code)),
             "number `1` must carry Role::Number on Tint::Code: {code_line:?}"
+        );
+    }
+
+    #[test]
+    fn a_short_terminal_starts_a_code_block_with_its_first_line_of_code() {
+        assert_eq!(
+            (
+                CodeHeader::at(CODE_HEADER_MIN_ROWS - 1),
+                CodeHeader::at(CODE_HEADER_MIN_ROWS)
+            ),
+            (CodeHeader::Left, CodeHeader::Drawn),
+            "the header comes at 13 rows and not at 12"
+        );
+        let src = "```rust\nlet a = 1;\n\nlet b = 2;\n```";
+        let plain_rows = |header| {
+            render(src, 20, palette(), None, header)
+                .iter()
+                .map(|row| row.line.plain())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            plain_rows(CodeHeader::Left),
+            ["▏ let a = 1;", "▏ ", "▏ let b = 2;"],
+            "no header: the first row is the first line of code, with the same left edge"
+        );
+        let drawn = plain_rows(CodeHeader::Drawn);
+        assert_eq!(
+            drawn.len(),
+            plain_rows(CodeHeader::Left).len() + 1,
+            "the header was exactly one more row"
+        );
+        assert_eq!(
+            drawn[1..],
+            plain_rows(CodeHeader::Left),
+            "and the code rows are the same under it"
+        );
+        let left = render(src, 20, palette(), None, CodeHeader::Left);
+        assert!(
+            left[0].line.fill() == palette().tint(Tint::Code),
+            "the first code row is on the code tint, as it was under the header"
+        );
+        assert!(
+            left[0].code.is_some() && left[0].fresh,
+            "the first code row carries the resume state and the freshness the header row carried"
         );
     }
 
@@ -1339,6 +1421,7 @@ mod tests {
             80,
             palette(),
             None,
+            CodeHeader::Drawn,
         );
         let spans = rendered[0].line.spans();
         assert!(
@@ -1363,7 +1446,7 @@ mod tests {
             ["a b c d (http://x.y)"],
             "emphasis marks are consumed; a link shows its target"
         );
-        let styled = render("`c`", 10, palette(), None);
+        let styled = render("`c`", 10, palette(), None, CodeHeader::Drawn);
         assert_eq!(
             styled
                 .first()
@@ -1402,7 +1485,7 @@ mod tests {
     fn emphasis_strong_and_links_have_their_own_styles() {
         use crate::style::Attrs;
         let style_of = |src: &str| {
-            render(src, 20, palette(), None)
+            render(src, 20, palette(), None, CodeHeader::Drawn)
                 .first()
                 .and_then(|row| row.line.spans().first().map(Span::style))
                 .unwrap_or_default()
@@ -1446,7 +1529,7 @@ mod tests {
     #[test]
     fn rows_know_where_their_source_ends() {
         let src = "alpha beta gamma delta";
-        let out = render(src, 11, palette(), None);
+        let out = render(src, 11, palette(), None, CodeHeader::Drawn);
         let ends: Vec<Option<usize>> = out.iter().map(|r| r.src_end).collect();
         assert_eq!(
             ends,
@@ -1458,7 +1541,13 @@ mod tests {
     #[test]
     fn continuation_prefix_replaces_the_container_prefix() {
         let cont = Line::styled("  ", Style::DEFAULT);
-        let out = plain(&render("rest of the item text", 14, palette(), Some(&cont)));
+        let out = plain(&render(
+            "rest of the item text",
+            14,
+            palette(),
+            Some(&cont),
+            CodeHeader::Drawn,
+        ));
         assert_eq!(
             out,
             ["  rest of the", "  item text"],

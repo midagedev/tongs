@@ -461,6 +461,45 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32, bool) {
     (items, max_num, has_hunks)
 }
 
+/// The fewest terminal columns at which a diff draws its line-number gutter; narrower, the card has the `+`/`-` marks and the
+/// tints and the code has the room the gutter took.
+// PIN(2026-12-13): design value read off the snapshots. The gutter is 8 columns (two numbers of two digits, a bar and the
+// space after it). At 40 columns (`approval_diff_40x12`) it left a row 27 visible characters of code where the same row
+// without it holds 35, so `Result<Vec<I…` became `Resu…`, and a wrapped row lost its alignment (`approval_whole_40x12`). It
+// trades the line numbers on a narrow screen, where the hunk header (`@@ -12,6 +12,9 @@`) still gives where each change
+// starts, for those 8 columns of code on every row.
+const DIFF_GUTTER_MIN_COLS: u16 = 60;
+
+/// A row of the call's body, and what a continuation of it starts with when the whole view wraps it: for a diff row,
+/// spaces up to the code's first column (the sign's column in the row's own tint when it has one), so wrapped code stays
+/// under the code and never under the gutter or the sign. Empty for a row that wraps from its left edge.
+struct Hung {
+    line: Line,
+    hang: Line,
+}
+
+impl Hung {
+    /// A row that continues from its left edge.
+    fn flush(line: Line) -> Self {
+        Self {
+            line,
+            hang: Line::new(),
+        }
+    }
+
+    /// A diff row whose code starts one column after `gutter` columns: the sign's column is painted in `tint` when the
+    /// row is an addition or a removal.
+    fn diff(line: Line, gutter: u16, tint: Option<Tint>, palette: Palette) -> Self {
+        let mut hang = Line::new();
+        hang.push_known(" ".repeat(usize::from(gutter)), Style::DEFAULT);
+        hang.push_known(
+            " ".to_owned(),
+            tint.map_or(Style::DEFAULT, |tint| palette.surface_style(tint)),
+        );
+        Self { line, hang }
+    }
+}
+
 fn push_diff_body(
     line: &mut Line,
     sign: &str,
@@ -511,8 +550,9 @@ fn push_change_block(
     adds: &[DiffItem],
     digits: Option<usize>,
     palette: Palette,
-    out: &mut Vec<Line>,
+    out: &mut Vec<Hung>,
 ) {
+    let gutter = gutter_cols(digits);
     let pairs = dels.len().min(adds.len());
     let mut del_spans = vec![None; dels.len()];
     let mut add_spans = vec![None; adds.len()];
@@ -549,7 +589,12 @@ fn push_change_block(
                 del_spans.get(offset).copied().flatten(),
                 palette,
             );
-            out.push(line.with_row_tint(Tint::DiffDel, palette));
+            out.push(Hung::diff(
+                line.with_row_tint(Tint::DiffDel, palette),
+                gutter,
+                Some(Tint::DiffDel),
+                palette,
+            ));
         }
     }
     for (offset, item) in adds.iter().enumerate() {
@@ -567,18 +612,33 @@ fn push_change_block(
                 add_spans.get(offset).copied().flatten(),
                 palette,
             );
-            out.push(line.with_row_tint(Tint::DiffAdd, palette));
+            out.push(Hung::diff(
+                line.with_row_tint(Tint::DiffAdd, palette),
+                gutter,
+                Some(Tint::DiffAdd),
+                palette,
+            ));
         }
     }
 }
 
-/// Renders a unified diff with dual line-number gutters (when hunk headers are present and width allows),
-/// `DiffAdd`/`DiffDel` surface tints on `TrueColor`, and bold inline word-level change highlights.
-fn rich_diff_rows(diff: &str, inner: u16, palette: Palette) -> Vec<Line> {
+/// The columns a diff row's gutter takes before its sign: the two numbers, the bar and the space after it; none when the
+/// diff draws no gutter.
+fn gutter_cols(digits: Option<usize>) -> u16 {
+    digits.map_or(0, |d| u16::try_from(d * 2 + 4).unwrap_or(u16::MAX))
+}
+
+/// Renders a unified diff with dual line-number gutters (when hunk headers are present and the screen is
+/// [`DIFF_GUTTER_MIN_COLS`] columns wide or more, with room left for the code), `DiffAdd`/`DiffDel` surface tints
+/// on `TrueColor`, and bold inline word-level change highlights. `cols` is the terminal's width and `inner` the body's.
+fn rich_diff_rows(diff: &str, cols: u16, inner: u16, palette: Palette) -> Vec<Hung> {
     let (items, max_num, has_hunks) = parse_diff_items(diff);
     let digits = digit_count(max_num).max(2);
     let gutter_width = u16::try_from(digits * 2 + 4).unwrap_or(u16::MAX);
-    let num_digits = (has_hunks && inner >= gutter_width.saturating_add(14)).then_some(digits);
+    let num_digits =
+        (has_hunks && cols >= DIFF_GUTTER_MIN_COLS && inner >= gutter_width.saturating_add(14))
+            .then_some(digits);
+    let gutter = gutter_cols(num_digits);
     let dim = palette.style(Role::Dim);
     let add_sign = if num_digits.is_some() { " +" } else { "+" };
 
@@ -587,10 +647,10 @@ fn rich_diff_rows(diff: &str, inner: u16, palette: Palette) -> Vec<Line> {
     while i < items.len() {
         match items.get(i) {
             Some(DiffItem::Hunk(text)) => {
-                out.push(
+                out.push(Hung::flush(
                     Line::styled(text, palette.on(Role::Cold, Tint::Code))
                         .with_row_tint(Tint::Code, palette),
-                );
+                ));
                 i += 1;
             }
             Some(DiffItem::Context { old, new, body }) => {
@@ -600,7 +660,7 @@ fn rich_diff_rows(diff: &str, inner: u16, palette: Palette) -> Vec<Line> {
                     line.push_known(" ".to_owned(), dim);
                 }
                 line.push_known(body.clone(), dim);
-                out.push(line);
+                out.push(Hung::diff(line, gutter, None, palette));
                 i += 1;
             }
             Some(DiffItem::Del { .. }) => {
@@ -634,7 +694,12 @@ fn rich_diff_rows(diff: &str, inner: u16, palette: Palette) -> Vec<Line> {
                     None,
                     palette,
                 );
-                out.push(line.with_row_tint(Tint::DiffAdd, palette));
+                out.push(Hung::diff(
+                    line.with_row_tint(Tint::DiffAdd, palette),
+                    gutter,
+                    Some(Tint::DiffAdd),
+                    palette,
+                ));
                 i += 1;
             }
             None => break,
@@ -720,28 +785,41 @@ fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
 }
 
 /// The rows of what the call would do, all of them, a command wrapped to `inner` columns, after the reason it asks when
-/// it has one; the caller keeps as many as fit.
-fn body(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
-    let mut rows = Vec::new();
-    rows.extend(guard_rows(approval, inner, palette));
+/// it has one; the caller keeps as many as fit. `cols` is the terminal's width.
+fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Line> {
+    hung_body(approval, cols, inner, palette)
+        .into_iter()
+        .map(|row| row.line)
+        .collect()
+}
+
+/// The rows of [`body`], each with what a continuation of it starts with when the whole view wraps it.
+fn hung_body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Hung> {
+    let flush = |rows: Vec<Line>| rows.into_iter().map(Hung::flush).collect::<Vec<_>>();
+    let mut rows = flush(guard_rows(approval, inner, palette));
     match &approval.ask {
         Ask::Command { command, folder } => {
-            rows.extend(command_rows(command, folder.as_deref(), inner, palette));
+            rows.extend(flush(command_rows(
+                command,
+                folder.as_deref(),
+                inner,
+                palette,
+            )));
         }
         Ask::Mcp { server, arguments } => {
-            rows.extend(command_rows(
+            rows.extend(flush(command_rows(
                 arguments,
                 Some(&format!("MCP server {server}")),
                 inner,
                 palette,
-            ));
+            )));
         }
         Ask::Diff { diff, .. } => {
-            rows.extend(rich_diff_rows(diff, inner, palette));
+            rows.extend(rich_diff_rows(diff, cols, inner, palette));
         }
         Ask::Other { summary } => {
             for part in wrap_words(&clean(summary), inner) {
-                rows.push(Line::styled(&part, palette.style(Role::Code)));
+                rows.push(Hung::flush(Line::styled(&part, palette.style(Role::Code))));
             }
         }
     }
@@ -788,22 +866,35 @@ fn whole_inner(width: u16) -> u16 {
     width.saturating_sub(2).max(1)
 }
 
+/// The fewest columns a continuation row keeps for its text after its hang; a hang that leaves less is not used, so a
+/// narrow screen wraps from its left edge rather than into a sliver.
+const HANG_MIN_ROOM: u16 = 4;
+
 /// `line` broken into rows of at most `width` columns, cut between characters (a diff line is code, not prose), a
-/// wide character never split.
-fn wrap_cells(line: &Line, width: u16) -> Vec<Line> {
+/// wide character never split. Each row after the first starts with `hang`.
+fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
     let mut out = vec![Line::new()];
     if width == 0 {
         return vec![line.clone()];
     }
+    let hang = if hang.width().saturating_add(HANG_MIN_ROOM) <= width {
+        hang.clone()
+    } else {
+        Line::new()
+    };
+    let later = width - hang.width();
+    // `cap` is what the row being filled can hold: the whole width for the first row, what the hang leaves for the rest.
+    let mut cap = width;
     let mut room = width;
     for span in line.spans() {
         let mut rest = span.text();
         while !rest.is_empty() {
             let mut piece = prefix_within(rest, room);
             if piece.is_empty() {
-                if room < width {
-                    out.push(Line::new());
-                    room = width;
+                if room < cap {
+                    out.push(hang.clone());
+                    cap = later;
+                    room = later;
                     continue;
                 }
                 // A character wider than the whole row goes alone.
@@ -825,16 +916,16 @@ fn wrap_cells(line: &Line, width: u16) -> Vec<Line> {
 /// Every row of the whole view's body at `width`: the call wrapped, never cut, then what "always" covers.
 fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
     let inner = whole_inner(width);
-    let mut rows: Vec<Line> = body(approval, inner, palette)
+    let mut rows: Vec<Line> = hung_body(approval, width, inner, palette)
         .iter()
-        .flat_map(|row| wrap_cells(row, inner))
+        .flat_map(|row| wrap_cells(&row.line, &row.hang, inner))
         .collect();
     if let Some(always) = &approval.always {
         let mut line = Line::styled("a", palette.style(Role::Hot));
         line.push_text(" always allows ", palette.style(Role::Dim));
         line.push_text(&clean(always), palette.style(Role::Dim));
         rows.push(Line::new());
-        rows.extend(wrap_cells(&line, inner));
+        rows.extend(wrap_cells(&line, &Line::new(), inner));
     }
     rows
 }
@@ -931,7 +1022,7 @@ pub(crate) fn approval_rows(
             vec![approval_compact(approval, width, palette)]
         };
     }
-    let mut body = body(approval, card_inner(width), palette);
+    let mut body = body(approval, width, card_inner(width), palette);
     let always = approval.always.as_ref().map(|always| {
         let mut line = Line::styled("a", palette.style(Role::Hot));
         line.push_text(" always allows ", palette.style(Role::Dim));
@@ -973,8 +1064,8 @@ pub(crate) fn approval_rows(
 
 /// How many rows the whole card wants at `width`.
 pub(crate) fn approval_height(approval: &Approval, width: u16, palette: Palette) -> u16 {
-    let body =
-        body(approval, card_inner(width), palette).len() + usize::from(approval.always.is_some());
+    let body = body(approval, width, card_inner(width), palette).len()
+        + usize::from(approval.always.is_some());
     u16::try_from(body + 2).unwrap_or(u16::MAX)
 }
 
@@ -1064,7 +1155,7 @@ fn name_within(text: &str, style: Style, ask: &Ask, room: u16) -> Line {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::style::{Depth, Theme};
+    use crate::style::{Color, Depth, Theme};
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
@@ -1436,6 +1527,136 @@ mod tests {
         assert!(
             narrow[2].starts_with("│  -let"),
             "narrow screens drop line numbers to preserve diff text: {narrow:?}"
+        );
+    }
+
+    /// A diff of one hunk whose three kinds of row each hold `tag` and then 100 distinct characters, so a wrapped row can be
+    /// put back together and found.
+    fn long_rows_diff() -> (Approval, [String; 3]) {
+        let code = |tag: &str| {
+            let tail: String = (0..100u32)
+                .map(|k| char::from_u32(u32::from(b'a') + (k * 7 + 3) % 26).unwrap_or('?'))
+                .collect();
+            format!("{tag}{tail}")
+        };
+        let (context, removed, added) = (code("CTX"), code("DEL"), code("ADD"));
+        let diff = format!("@@ -1,2 +1,2 @@\n {context}\n-{removed}\n+{added}\n");
+        let card = Approval::new(
+            3,
+            "edit".to_owned(),
+            Ask::Diff {
+                path: "src/a.rs".to_owned(),
+                diff,
+            },
+            None,
+            Mono(0),
+        );
+        (card, [context, removed, added])
+    }
+
+    #[test]
+    fn a_diff_has_its_line_number_gutter_from_60_columns_and_not_below_so_narrow_code_keeps_its_room()
+     {
+        let (card, _) = long_rows_diff();
+        let shown = |width| plain(&approval_rows(&card, 12, width, palette()));
+        for width in [20u16, 40, 59] {
+            let rows = shown(width);
+            for row in &rows[2..5] {
+                assert_eq!(
+                    row.matches('│').count(),
+                    1,
+                    "{width} columns: only the card's own bar, no gutter bar: {row:?}"
+                );
+            }
+        }
+        // The code a row shows at 40 columns: what the gutter took (8 columns) is code again.
+        let at_40 = &shown(40)[2];
+        assert!(
+            at_40.starts_with("│   CTX") && at_40.ends_with('…'),
+            "40 columns: the code starts one marker column after the bar, with no numbers: {at_40:?}"
+        );
+        let code_cells = at_40.chars().count() - "│   ".chars().count() - 1;
+        assert_eq!(
+            code_cells, 35,
+            "40 columns less the bar's three, the marker and the ellipsis: 35 characters of code, where the gutter left 27"
+        );
+        let at_60 = &shown(60)[2];
+        assert!(
+            at_60.starts_with("│   1  1 │  CTX"),
+            "60 columns: the gutter is back, with both numbers: {at_60:?}"
+        );
+        let at_59 = &shown(59)[3];
+        assert!(
+            at_59.starts_with("│  -DEL"),
+            "59 columns: the mark and the code, no numbers: {at_59:?}"
+        );
+        assert!(
+            shown(60)[3].starts_with("│   2    │ -DEL"),
+            "60 columns: a removed row is numbered on the old side"
+        );
+    }
+
+    #[test]
+    fn a_wrapped_diff_row_continues_under_the_codes_first_column_at_every_width() {
+        let (card, rows_of_code) = long_rows_diff();
+        for width in [20u16, 24, 40, 59, 60, 80, 100] {
+            let rows = plain(&whole_rows(&card, width, palette()));
+            for code in &rows_of_code {
+                let tag = &code[..3];
+                let first = rows
+                    .iter()
+                    .position(|row| row.contains(tag))
+                    .unwrap_or_else(|| panic!("{width}: no row holds {tag}: {rows:?}"));
+                let first_row = &rows[first];
+                let col = first_row
+                    .find(tag)
+                    .map(|at| first_row[..at].chars().count())
+                    .unwrap_or_default();
+                let mut rebuilt: String = first_row.chars().skip(col).collect();
+                let mut wrapped = 0;
+                for row in rows[first + 1..].iter().take_while(|row| !row.is_empty()) {
+                    if !row.starts_with(&" ".repeat(col)) || row.contains("@@") {
+                        break;
+                    }
+                    rebuilt.extend(row.chars().skip(col));
+                    wrapped += 1;
+                }
+                assert!(
+                    wrapped > 0,
+                    "{width} columns: a 103-character line wraps: {rows:?}"
+                );
+                assert_eq!(
+                    &rebuilt, code,
+                    "{width} columns: the wrapped pieces start at column {col}, under the code, and lose nothing: {rows:?}"
+                );
+                assert!(
+                    rows.iter()
+                        .all(|row| display_width(row) <= whole_inner(width)),
+                    "{width} columns: no row is wider than the body: {rows:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_wrapped_part_of_a_changed_row_keeps_the_signs_column_in_the_rows_tint() {
+        let (card, _) = long_rows_diff();
+        let rows = whole_rows(&card, 100, palette());
+        let at = rows
+            .iter()
+            .position(|row| row.plain().contains("ADD"))
+            .expect("the added row is there");
+        let next = &rows[at + 1];
+        let sign_column = &next.spans()[1];
+        assert_eq!(
+            (sign_column.text(), sign_column.style().bg),
+            (" ", palette().tint(Tint::DiffAdd)),
+            "the sign's column of a continuation is inside the band: {next:?}"
+        );
+        assert_eq!(
+            next.spans()[0].style().bg,
+            Color::Default,
+            "and the gutter's columns are on no surface"
         );
     }
 

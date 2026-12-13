@@ -24,7 +24,7 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::{Price, Stop};
 use tongs_core::tools::{
     AllowAll, Allowance, ApprovalGate, ApprovalPolicy, ApprovalRequest, Effect, Judgment,
-    MemoryAct, Millis, Plan,
+    MemoryAct, Millis, Plan, Said,
 };
 use tongs_core::units::{Bytes, Tokens, UnixMillis};
 use tongs_core::workfolder::WorkFolder;
@@ -402,6 +402,7 @@ fn approval_cases() -> Vec<Case> {
                         width: 1,
                         height: 1,
                     }],
+                    said: Said::Nothing,
                 },
             },
             places(&[

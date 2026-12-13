@@ -16,6 +16,25 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 The first release. What is in it, from the rows of [`docs/features.md`](docs/features.md) that say `yes` or `partial`:
 
+### Failed tools and narrow screens
+
+- chat: a tool call that fails says why, on the screen: under its row, one dim row indented under the tool's name holds
+  the reason, cut to the width with `…`. For `shell` it is the last non-empty line the command wrote (the command's
+  output is one stream, so stdout and stderr are not told apart), or, when the sandbox stopped it, the sandbox's short
+  hint (`sandbox: commands can write only in the work folder and $TMPDIR`). For another tool it is the tool error's
+  first sentence (`no_match: the text to replace is not in src/a.rs`); a deny rule shows the rule. A call that passed has
+  no such row. `Ctrl-X` shows the same line in the call's entry. What the model reads and what the journal holds do not
+  change. A reopened session shows no reason rows, as its journal holds the model's text, not the screen's.
+- chat: below 60 columns the diff card draws no line-number gutter, so a code line keeps 8 more columns; a wrapped line
+  continues under the code's first column at every width.
+- chat: a code block's language header row is drawn from 13 terminal rows up; below that the block starts with its first
+  line of code.
+- chat: the stop check's lines (`checked: …`, `failing: …`, `not checked: …`) wrap onto up to three rows under the
+  note's first column instead of being cut to one, so the verdict at the end of the line (`no errors, 240 frames in
+  4 s`) is read at 40 columns and up; a line that needs more ends in `…`. A reopened session shows the journal's own
+  note, cut as before. The text the model reads and the journal do not change.
+- chat: the `!` and `/command` marks in the input are no longer drawn on a coloured band.
+
 ### Long unattended runs
 
 - chat: on a short terminal (a phone with its keyboard open) `/mode` stays as a menu over the status rule and the rows

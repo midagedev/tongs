@@ -594,6 +594,48 @@ pub(crate) fn note_row(text: &str, width: u16, palette: Palette) -> Line {
     line.truncated(width)
 }
 
+/// The most rows a check line takes. A line is one page a row of the check's own words, and its verdict is at its end.
+// PIN(2026-12-13): design value. Three rows hold the longest line a check writes in the usual case (a page, the browser
+// that opened it and its verdict, about 80 characters) from 40 columns up; more rows would push the answer off a short
+// terminal, and a line that does not fit in three ends in `…`.
+const CHECK_ROWS: usize = 3;
+
+/// The width of `· note: `, which a check line's continuation rows are indented under.
+const NOTE_LEAD: u16 = 8;
+
+/// The rows for one line of the stop check: a note, in the note's dim tone on no band, wrapped onto up to [`CHECK_ROWS`]
+/// rows that continue under the text's first column, so that the width never cuts the verdict at the line's end before
+/// the rows run out. A line that needs more rows ends its last in `…`.
+pub(crate) fn check_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    let dim = palette.style(Role::Dim);
+    let room = width.saturating_sub(NOTE_LEAD).max(1);
+    let mut pieces = wrap_pieces(&[(text.to_owned(), dim)], room);
+    if pieces.len() > CHECK_ROWS {
+        let rest = pieces
+            .split_off(CHECK_ROWS - 1)
+            .iter()
+            .map(Line::plain)
+            .collect::<Vec<_>>()
+            .join(" ");
+        pieces.push(Line::styled(&rest, dim).truncated(room));
+    }
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(at, piece)| {
+            let mut line = if at == 0 {
+                let mut head = Line::styled("· ", palette.style(Role::Faint));
+                head.push_text("note: ", dim);
+                head
+            } else {
+                Line::styled(&" ".repeat(usize::from(NOTE_LEAD)), Style::DEFAULT)
+            };
+            line.append(&piece);
+            line.truncated(width)
+        })
+        .collect()
+}
+
 /// The card shown when a session is opened again: what was restored, what the engine keeps, what it reads again, and
 /// from the two whether it is warm ([`Price::held`], the one rule; the session list and the opening picture read it too).
 /// Both numbers are said whatever the word, so the word never stands for a number it does not show.
@@ -792,6 +834,15 @@ pub(crate) fn tool_done(
     line
 }
 
+/// The row under a failed call's row: why it failed, in one line, dim, indented under the tool's name (the glyph's two
+/// cells in), cut to the width with `…`. The text is the host's, so it is neutralised first (a command can write an escape
+/// sequence). Its colour is the dim tone of a note: the row's glyph above it carries the failure.
+pub(crate) fn tool_reason(line: &str, width: u16, palette: Palette) -> Line {
+    let mut row = Line::styled("  ", Style::DEFAULT);
+    row.push_text(clean(line.trim()).as_str(), palette.style(Role::Dim));
+    row.truncated(width)
+}
+
 /// Reasoning, collapsed to its last line when it is done: `· thought for 3s: <last line> (+2 more)`.
 pub(crate) fn reasoning_done(
     last_line: &str,
@@ -853,6 +904,112 @@ mod tests {
         .iter()
         .map(Line::plain)
         .collect()
+    }
+
+    /// The words a check's verdict says at the end of its line.
+    const VERDICT: &str = "no errors, 240 frames in 4 s";
+
+    /// A page's line as the check writes it.
+    fn checked_line() -> String {
+        format!("checked: index.html opened in Chrome 160 headless: {VERDICT}")
+    }
+
+    #[test]
+    fn a_check_line_wraps_under_its_first_column_and_the_verdict_at_its_end_is_on_screen_at_every_width()
+     {
+        for width in [100u16, 72, 60, 40] {
+            let rows = check_rows(&checked_line(), width, palette());
+            let text = plain_of(&rows);
+            assert!(
+                text[0].starts_with("· note: checked: index.html"),
+                "{width} columns: the first row is a note: {text:?}"
+            );
+            assert!(
+                rows.len() <= CHECK_ROWS && rows.iter().all(|row| row.width() <= width),
+                "{width} columns: at most {CHECK_ROWS} rows, none wider than the screen: {text:?}"
+            );
+            for row in &text[1..] {
+                assert!(
+                    row.starts_with("        ") && !row.starts_with("         "),
+                    "{width} columns: a continuation starts under the text's first column: {text:?}"
+                );
+            }
+            let words = text
+                .iter()
+                .map(|row| row.trim_start_matches("· note: ").trim())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                words.ends_with(VERDICT),
+                "{width} columns: the verdict is whole at the end of the rows: {text:?}"
+            );
+        }
+        let wide = check_rows(&checked_line(), 100, palette());
+        assert_eq!(
+            wide.len(),
+            1,
+            "where the line fits it is the one row a note was"
+        );
+    }
+
+    #[test]
+    fn a_check_line_is_dim_on_no_band_and_a_line_that_needs_more_than_three_rows_ends_in_an_ellipsis()
+     {
+        let rows = check_rows(&checked_line(), 40, palette());
+        for span in rows.iter().flat_map(Line::spans) {
+            assert_eq!(span.style().bg, Color::Default, "no band: {span:?}");
+            if !span.text().trim().is_empty() && span.text() != "· " {
+                assert_eq!(span.style(), palette().style(Role::Dim), "dim: {span:?}");
+            }
+        }
+        let long = format!(
+            "failing: world.html opened in Chrome 160 headless: {}",
+            "1 console error: TypeError: Cannot read properties of undefined (reading 'x') at app.js:12 "
+                .repeat(3)
+        );
+        let rows = plain_of(&check_rows(&long, 40, palette()));
+        assert_eq!(rows.len(), CHECK_ROWS, "three rows and no more: {rows:?}");
+        assert!(
+            rows[CHECK_ROWS - 1].ends_with('…') && rows.iter().all(|row| row.chars().count() <= 40),
+            "the last row says there is more, and every row fits: {rows:?}"
+        );
+        let escape = plain_of(&check_rows("checked: a\u{1b}[31mb", 40, palette()));
+        assert!(
+            !escape[0].contains('\u{1b}'),
+            "no escape sequence reaches the terminal: {escape:?}"
+        );
+    }
+
+    #[test]
+    fn a_reason_row_is_dim_indented_under_the_tools_name_and_cut_to_the_width_with_an_ellipsis() {
+        let row = tool_reason("cp: cannot stat 'a'", 40, palette());
+        assert_eq!(
+            row.plain(),
+            "  cp: cannot stat 'a'",
+            "two cells in: under the name, after the glyph's two"
+        );
+        assert!(
+            row.spans()
+                .iter()
+                .filter(|span| !span.text().trim().is_empty())
+                .all(|span| span.style() == palette().style(Role::Dim)),
+            "dim, and on no surface: {row:?}"
+        );
+        let cut = tool_reason(
+            "cp: cannot stat 'a': No such file or directory",
+            20,
+            palette(),
+        );
+        assert_eq!(cut.plain(), "  cp: cannot stat '…", "cut with an ellipsis");
+        assert_eq!(cut.width(), 20, "to the width and no further");
+        let padded = tool_reason("  spaced out \t", 40, palette());
+        assert_eq!(padded.plain(), "  spaced out", "the line is trimmed");
+        let escape = tool_reason("bad \u{1b}]52;c;ZWNobw==\u{7} write", 60, palette());
+        assert!(
+            !escape.plain().contains('\u{1b}') && !escape.plain().contains('\u{7}'),
+            "no control byte reaches the terminal: {:?}",
+            escape.plain()
+        );
     }
 
     #[test]

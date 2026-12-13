@@ -44,7 +44,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..8) error+bold [9..10) error+bold [11..12) error+bold [13..17) error+bold [18..20) error+bold [21..28) error+bold [29..34) error+bold [35..37) error+bold [38..39) ash
 27: [0..100) faint
-28: [0..2) warn+bold [2..3) warn+bg:badge+bold [3..5) code
+28: [0..3) warn+bold [3..5) code
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
 
 == styles, light ==
@@ -57,5 +57,5 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..8) error+bold [9..10) error+bold [11..12) error+bold [13..17) error+bold [18..20) error+bold [21..28) error+bold [29..34) error+bold [35..37) error+bold [38..39) ash
 27: [0..100) faint
-28: [0..2) warn+bold [2..3) warn+bg:badge+bold [3..5) code
+28: [0..3) warn+bold [3..5) code
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash

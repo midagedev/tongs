@@ -7,7 +7,7 @@ use tongs_core::entry::NoteKind;
 use tongs_core::events::{CallOutcome, Event, RetryCause, TurnEnd, Wait};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
-use tongs_core::tools::Millis;
+use tongs_core::tools::{Millis, Said};
 use tongs_core::units::{Tokens, UnixMillis};
 
 use super::{Counts, Refusal, Tally};
@@ -71,6 +71,7 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
             preview: Arc::from(""),
             took: Millis::new(1),
             images: Vec::new(),
+            said: Said::Nothing,
         })),
     ];
     assert_eq!(

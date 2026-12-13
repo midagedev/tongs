@@ -49,7 +49,7 @@ pub use guard::{Guard, Protected};
 pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;
-pub use output::ToolOutput;
+pub use output::{Said, ToolOutput};
 pub use page::{
     Browser, Browsers, ErrorKind, FailedRequest, Finding, FoundBy, Frames, Listed, Load, Located,
     Missing, OwnSandbox, PageCheck, PageError, PageFault, PageReport, PageSeat, PageTool, Place,
