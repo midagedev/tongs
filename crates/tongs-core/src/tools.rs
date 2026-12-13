@@ -51,9 +51,9 @@ pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened,
 pub use name::ToolName;
 pub use output::ToolOutput;
 pub use page::{
-    Browser, Browsers, ErrorKind, FailedRequest, Finding, Frames, Listed, Load, Missing,
-    OwnSandbox, PageCheck, PageError, PageFault, PageReport, PageSeat, PageTool, Place, Rendering,
-    RunsAs, Screen, Search, Seconds, Shot, Waits,
+    Browser, Browsers, ErrorKind, FailedRequest, Finding, FoundBy, Frames, Listed, Load, Located,
+    Missing, OwnSandbox, PageCheck, PageError, PageFault, PageReport, PageSeat, PageTool, Place,
+    Rendering, RunsAs, Screen, Search, Seconds, Shot, Verdict, Waits,
 };
 pub(crate) use page::{Opened, Target, open as open_page};
 pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan};

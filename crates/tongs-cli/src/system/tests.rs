@@ -53,6 +53,72 @@ fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
     );
 }
 
+/// `docs/model-context.md` and the guide's `tongs config --system` example, the two places the docs give the built-in text's
+/// size.
+const MODEL_CONTEXT_DOC: &str = include_str!("../../../../docs/model-context.md");
+const GUIDE_DOC: &str = include_str!("../../../../docs/guide.md");
+
+// PIN(2026-12-13): the docs say how many bytes the built-in texts are as sent, and the number is the text's own, not a
+// copy kept by hand: `docs/model-context.md` said 2374 for a session with tools after `core.md` had grown to 2,987 bytes
+// (2,986 as sent); the guide's example of `tongs config --system` said the same stale number. FAIL-first, observed: this
+// test read the 2374 in both docs against the 2986 the constants give.
+#[test]
+fn the_docs_give_the_bytes_the_built_in_texts_are_sent_with() {
+    let sent = |text: &str| text.trim_end_matches(['\n', '\r']).len();
+    let flat = |doc: &str| doc.split_whitespace().collect::<Vec<_>>().join(" ");
+    let said = format!(
+        "The built-in text is {} bytes for a session with tools and {} for one with none, as sent",
+        sent(CORE),
+        sent(NO_TOOLS)
+    );
+    assert!(
+        flat(MODEL_CONTEXT_DOC).contains(&said),
+        "docs/model-context.md must say `{said}` (the texts' own sizes as sent, a trailing newline cut)"
+    );
+    let printed = format!(
+        "default text (built in, for a session with tools): {} bytes",
+        sent(CORE)
+    );
+    assert!(
+        GUIDE_DOC.contains(&printed),
+        "docs/guide.md's `tongs config --system` example must say `{printed}`"
+    );
+}
+
+#[test]
+fn the_row_a_run_says_names_a_language_that_is_not_sent_and_says_nothing_of_one_that_is() {
+    let korean = Language::parse("Korean").unwrap();
+    let parts = |base: Base| Parts::new(base, Project::Skipped, Some(korean.clone()));
+    assert_eq!(
+        parts(Base::Nothing).language_ignored().as_deref(),
+        Some(
+            "language_ignored: Korean is not sent, because the system setting is none and the language is a sentence of the system text"
+        ),
+        "`none` has no text of its own to carry the sentence"
+    );
+    assert_eq!(
+        parts(Base::Default).language_ignored(),
+        None,
+        "the built-in text carries it in place of the default sentence"
+    );
+    assert_eq!(
+        Parts::new(Base::Nothing, Project::Skipped, None).language_ignored(),
+        None,
+        "no language was given, so none is dropped"
+    );
+    assert_eq!(
+        parts(Base::Nothing).language_notice().as_deref(),
+        Some(
+            "reply language: Korean is not sent, because the system setting is none and the language is a sentence of the system text"
+        ),
+        "the chat's first-screen notice keeps its words"
+    );
+    assert_eq!(
+        reopened_row(&Language::parse("English").unwrap()),
+        "language_ignored: --language English is not used, because a session that is opened again keeps the language it was made with"
+    );
+}
+
 /// What a reply language of the longest value adds to a built-in text as sent: its sentence with `language::MAX_CHARS`
 /// one-byte characters, less the default sentence it replaces. The ceilings below count it.
 fn language_adds() -> usize {

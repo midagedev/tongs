@@ -26,6 +26,13 @@ const CLEAN: &str = "<!doctype html><title>World</title><p>A world.</p>";
 /// A page the fake throws on.
 const THROWS: &str = "<!doctype html><title>World</title><p>A world.</p><!-- fake:throws -->";
 
+/// A page the fake draws and never pictures: no error, and no frame reaches the screen in the look's time.
+const SLOW: &str = "<!doctype html><title>World</title><p>A world.</p><!-- fake:slow -->";
+
+/// A page the fake throws on and never pictures.
+const THROWS_AND_SLOW: &str =
+    "<!doctype html><title>World</title><p>A world.</p><!-- fake:throws fake:slow -->";
+
 /// The fake browser: does nothing unless a test of this file started it with a scene.
 #[test]
 #[ignore = "the fake browser the stop check's tests start as a process; run by the harness it does nothing"]
@@ -107,11 +114,25 @@ impl Place {
 
     /// The built-in tools with `browsers`, the check as `check` says, and the session in `mode`.
     fn tools(&self, browsers: Browsers, check: PageCheck, mode: ApprovalMode) -> Toolset {
+        self.tools_waiting(browsers, check, mode, Duration::from_secs(8))
+    }
+
+    /// [`Place::tools`] with `shot` as how long a picture is waited for: a page the fake never pictures costs all of it.
+    // PIN(2026-12-13): test value: 8 s is the product's bound (`Waits::default`), left for every page the fake pictures
+    // at once; a test of a page it never pictures passes a short one.
+    fn tools_waiting(
+        &self,
+        browsers: Browsers,
+        check: PageCheck,
+        mode: ApprovalMode,
+        shot: Duration,
+    ) -> Toolset {
         let seat = Arc::new(ModeSeat::new(AllPermit::Granted));
         seat.set(mode).expect("a permitted mode");
         let waits = Waits {
             start: Duration::from_secs(10),
             frames: Duration::from_millis(300),
+            shot,
             said: Duration::from_secs(2),
             ..Waits::default()
         };
@@ -370,6 +391,77 @@ async fn findings_that_stay_after_two_returns_end_the_turn_shown_as_failing() {
         shown[0].starts_with("failing: world.html opened in Chrome 160 headless: 1 error"),
         "{shown:?}"
     );
+}
+
+#[tokio::test]
+async fn a_page_that_is_only_slow_ends_the_turn_and_is_not_handed_back() {
+    let place = Place::new("slow");
+    let tools = place.tools_waiting(
+        place.found(),
+        PageCheck::BeforeEnd,
+        ApprovalMode::All,
+        Duration::from_millis(400),
+    );
+    let ran = run(
+        &place,
+        tools,
+        vec![write("c1", SLOW), Step::reply(&["Done."])],
+    )
+    .await;
+    assert_eq!(ran.stop, Stop::EndTurn);
+    assert_eq!(
+        ran.requests, 2,
+        "a page with no error and no frame in time is not handed back: no request after the end"
+    );
+    assert_eq!(ran.checks.len(), 1, "{:?}", ran.checks);
+    let line = clean_line(&ran.checks[0]);
+    assert!(
+        line.starts_with("world.html opened in Chrome 160 headless: no errors, "),
+        "{line}"
+    );
+    assert!(
+        line.contains("slow: no frame reached the screen in "),
+        "the line says what was and was not seen: {line}"
+    );
+    assert_eq!(ran.notes.len(), 1, "the evidence is in the journal");
+    assert!(
+        ran.notes[0].contains("slow: no frame reached the screen in "),
+        "the model reads the fact: {}",
+        ran.notes[0]
+    );
+}
+
+#[tokio::test]
+async fn a_slow_page_that_also_throws_is_still_handed_back() {
+    let place = Place::new("slowthrows");
+    let tools = place.tools_waiting(
+        place.found(),
+        PageCheck::BeforeEnd,
+        ApprovalMode::All,
+        Duration::from_millis(400),
+    );
+    let ran = run(
+        &place,
+        tools,
+        vec![
+            write("c1", THROWS_AND_SLOW),
+            Step::reply(&["Done."]),
+            write("c2", CLEAN),
+            Step::reply(&["Fixed."]),
+        ],
+    )
+    .await;
+    assert_eq!(ran.stop, Stop::EndTurn);
+    assert_eq!(ran.requests, 4, "the error goes back once");
+    let StopCheck::Returned { nth: 1, lines } = &ran.checks[0] else {
+        panic!("the error hands the page back: {:?}", ran.checks[0]);
+    };
+    assert!(lines[0].contains("1 error"), "{lines:?}");
+    assert!(
+        lines[0].contains("no frame reached the screen in "),
+        "the line keeps what the screen did: {lines:?}"
+    );
+    clean_line(&ran.checks[1]);
 }
 
 #[tokio::test]

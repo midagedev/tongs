@@ -1171,7 +1171,7 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
     Ok(())
 }
 
-/// What `tongs config` prints for the file of the test below, less the two lines of the machine it runs on.
+/// What `tongs config` prints for the file of the test below, less the four lines of the machine it runs on.
 // RE-PIN(2026-12-12): the report gains the `KEY_source` line of each setting that had none (model, context, compact_at,
 // reasoning, vision, theme, notify, history, memory), and the lines of `max_turns`, `timeout` and `show.*`, each with its
 // source: the same lines the unit test of `tongs config` pins in src/config/command/tests.rs. No line that was there
@@ -1322,9 +1322,19 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
     .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(ran.stderr, "");
-    // The two machine lines say what the machine the test runs on can enforce: each must be there, and is set aside
-    // from the comparison (the unit tests in src/config/command/tests.rs hold their exact words under probe values).
-    let machine = ["sandbox_state ", "sandbox_machine "];
+    // The machine lines say what the machine the test runs on can enforce and which browser it has: each must be there, and
+    // is set aside from the comparison (the unit tests in src/config/command/tests.rs hold their exact words under probe
+    // values and a fixed search).
+    // RE-PIN(2026-12-13): `browser_found` and `browser_found_source`, after `browser_source`, join the machine lines: they
+    // say which browser program this machine has, which no golden can hold (a Chrome in Applications is found on a Mac).
+    // The key is new, no line moved. FAIL-first, observed: this test was red (`left`/`right` of the report differing by the
+    // two lines) with the lines written and the golden not yet edited.
+    let machine = [
+        "sandbox_state ",
+        "sandbox_machine ",
+        "browser_found ",
+        "browser_found_source ",
+    ];
     for key in machine {
         assert_eq!(
             ran.stdout

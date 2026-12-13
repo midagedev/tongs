@@ -3,9 +3,9 @@
 //! descriptor 4, each a JSON text ended by a NUL byte, as the browser does. A test starts its own binary again as the
 //! fake (an ignored test that calls [`serve`]), so no browser is needed.
 //!
-//! What it plays is a [`Scene`]: an uncaught error, frames, a blank page, an address it refuses, or silence. With
-//! [`Scene::FromPage`] the page itself says which, by a marker in its text, so a test whose model rewrites the page sees
-//! the next look change with it.
+//! What it plays is a [`Scene`]: an uncaught error, frames, a blank page, an address it refuses, a page that draws and
+//! is never pictured, or silence. With [`Scene::FromPage`] the page itself says which, by a marker in its text, so a
+//! test whose model rewrites the page sees the next look change with it.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Write as _};
@@ -39,6 +39,9 @@ pub enum Scene {
     Draws,
     /// One colour and no text.
     Blank,
+    /// [`FRAMES`] frames right after the load event and no error, and the request for the picture is never answered: a
+    /// heavy page in a browser that draws in software, whose frame does not reach the screen in time.
+    Slow,
     /// The address is refused (`net::ERR_FILE_NOT_FOUND`).
     Refuses,
     /// Nothing is answered.
@@ -47,18 +50,19 @@ pub enum Scene {
     /// the look.
     Dies,
     /// The page's own text says: `fake:throws`, `fake:blank` or `fake:refuses` in it plays that scene; any other page
-    /// draws.
+    /// draws. `fake:slow` beside any of them leaves the request for the picture unanswered, as [`Scene::Slow`] does.
     FromPage,
 }
 
 impl Scene {
-    /// The scene a word names: `throws`, `draws`, `blank`, `refuses`, `silent`, `dies` or `page`.
+    /// The scene a word names: `throws`, `draws`, `blank`, `slow`, `refuses`, `silent`, `dies` or `page`.
     #[must_use]
     pub fn word(word: &str) -> Option<Self> {
         match word {
             "throws" => Some(Self::Throws),
             "draws" => Some(Self::Draws),
             "blank" => Some(Self::Blank),
+            "slow" => Some(Self::Slow),
             "refuses" => Some(Self::Refuses),
             "silent" => Some(Self::Silent),
             "dies" => Some(Self::Dies),
@@ -67,17 +71,26 @@ impl Scene {
         }
     }
 
-    /// The scene the page at `address` asks for, when this one is [`Scene::FromPage`].
-    fn of_page(self, address: &str) -> Self {
+    /// The scene the page at `address` asks for, and whether its picture is answered: [`Scene::Slow`] draws and never
+    /// answers, and a [`Scene::FromPage`] page says so with `fake:slow`.
+    fn of_page(self, address: &str) -> (Self, Picture) {
+        if self == Self::Slow {
+            return (Self::Draws, Picture::Withheld);
+        }
         if self != Self::FromPage {
-            return self;
+            return (self, Picture::Answered);
         }
         let text = address
             .strip_prefix("file://")
             .map(PathBuf::from)
             .and_then(|path| std::fs::read_to_string(path).ok())
             .unwrap_or_default();
-        if text.contains("fake:throws") {
+        let picture = if text.contains("fake:slow") {
+            Picture::Withheld
+        } else {
+            Picture::Answered
+        };
+        let scene = if text.contains("fake:throws") {
             Self::Throws
         } else if text.contains("fake:blank") {
             Self::Blank
@@ -85,8 +98,18 @@ impl Scene {
             Self::Refuses
         } else {
             Self::Draws
-        }
+        };
+        (scene, picture)
     }
+}
+
+/// Whether the fake answers the request for the picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picture {
+    /// It does, with a 1×1 png.
+    Answered,
+    /// It never does: the driver waits its own bound for it.
+    Withheld,
 }
 
 /// The write end, shared with the thread that draws frames.
@@ -107,6 +130,7 @@ pub fn serve(scene: Scene) -> io::Result<()> {
     let mut reader = BufReader::new(input);
     let mut attached = 0_u32;
     let mut playing = scene;
+    let mut picture = Picture::Answered;
     let mut buffer = Vec::new();
     loop {
         buffer.clear();
@@ -131,12 +155,15 @@ pub fn serve(scene: Scene) -> io::Result<()> {
         }
         let params = message.get("params").unwrap_or(&Value::Null);
         if method == "Page.navigate" {
-            playing = scene.of_page(
+            (playing, picture) = scene.of_page(
                 params
                     .get("url")
                     .and_then(Value::as_str)
                     .unwrap_or_default(),
             );
+        }
+        if method == "Page.captureScreenshot" && picture == Picture::Withheld {
+            continue;
         }
         let result = match method {
             "Browser.getVersion" => json!({"product": "HeadlessChrome/160.0.1.2"}),
@@ -220,7 +247,12 @@ fn said(scene: Scene) -> Value {
     match scene {
         Scene::Blank => json!({"title": "", "text": 0}),
         Scene::Draws => json!({"title": "Draws", "text": 12}),
-        Scene::Throws | Scene::Refuses | Scene::Silent | Scene::Dies | Scene::FromPage => {
+        Scene::Throws
+        | Scene::Slow
+        | Scene::Refuses
+        | Scene::Silent
+        | Scene::Dies
+        | Scene::FromPage => {
             json!({"title": "Throws", "text": 5})
         }
     }
@@ -248,7 +280,12 @@ fn after_navigate(scene: Scene, address: &str, out: &Out) {
             );
         }
         Scene::Draws => bound(out, "a"),
-        Scene::Blank | Scene::Refuses | Scene::Silent | Scene::Dies | Scene::FromPage => {}
+        Scene::Blank
+        | Scene::Slow
+        | Scene::Refuses
+        | Scene::Silent
+        | Scene::Dies
+        | Scene::FromPage => {}
     }
     event(out, "Page.loadEventFired", &json!({"timestamp": 1.0}));
     bound(out, &format!("l{}", said(scene)));

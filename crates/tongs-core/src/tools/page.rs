@@ -23,11 +23,11 @@ use serde::Deserialize;
 use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
-pub use browser::{Browser, Browsers, Missing, Search};
+pub use browser::{Browser, Browsers, FoundBy, Located, Missing, Search};
 pub use look::Waits;
 pub use report::{
     ErrorKind, FailedRequest, Finding, Frames, Listed, Load, OwnSandbox, PageFault, PageReport,
-    Place, Rendering, Screen, Seconds, Shot,
+    Place, Rendering, Screen, Seconds, Shot, Verdict,
 };
 
 use super::cx::ToolCx;

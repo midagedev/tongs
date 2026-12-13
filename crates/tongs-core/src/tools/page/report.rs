@@ -1,6 +1,8 @@
 //! What opening a page showed, as types: each observation is a value of its own, and only some of them are findings, the
 //! things a person opening the page would notice as wrong ([`PageReport::findings`]). A frame rate is never a finding:
 //! in a browser that draws in software it is the machine's as much as the page's, so it is reported and never judged.
+//! Nor is a picture that did not come in time, when the page loaded with nothing wrong: nothing was seen, so nothing was
+//! found, and the report comes to [`Verdict::Slow`] ([`PageReport::verdict`]), which hands nothing back.
 
 use std::fmt;
 
@@ -273,8 +275,30 @@ pub enum Finding {
     Failed(u32),
     /// Nothing was drawn and no text shows.
     Blank,
-    /// No frame reached the screen in this long.
-    NotPainted(Millis),
+}
+
+/// What a report comes to: the one reading the stop check acts on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    /// The page loaded, showed nothing wrong, and was pictured.
+    Clean,
+    /// The page loaded with no error and no frame reached the screen in this long, so no picture was taken: nothing is
+    /// known of what it shows, and nothing is found. A browser that draws in software, a heavy page, a loaded machine:
+    /// the look cannot tell them apart from a page that draws nothing, so it does not call the page failing.
+    Slow(Millis),
+    /// The page showed these things a person would notice as wrong, in the order they are met.
+    Failing(Vec<Finding>),
+}
+
+impl Verdict {
+    /// Whether the page is failing: the one case the stop check hands back to the model.
+    #[must_use]
+    pub const fn is_failing(&self) -> bool {
+        match self {
+            Self::Failing(_) => true,
+            Self::Clean | Self::Slow(_) => false,
+        }
+    }
 }
 
 impl fmt::Display for Finding {
@@ -290,9 +314,6 @@ impl fmt::Display for Finding {
             Self::Failed(1) => f.write_str("1 failed request"),
             Self::Failed(count) => write!(f, "{count} failed requests"),
             Self::Blank => f.write_str("the screen is blank"),
-            Self::NotPainted(waited) => {
-                write!(f, "no frame reached the screen in {}", Seconds(*waited))
-            }
         }
     }
 }
@@ -310,7 +331,8 @@ impl fmt::Display for Seconds {
 }
 
 impl PageReport {
-    /// The findings, in the order a person meets them. Empty: the page is clean.
+    /// The findings, in the order a person meets them. Empty: nothing was found, whether or not the page was pictured
+    /// ([`Self::verdict`] tells a page that could not be pictured from a clean one).
     #[must_use]
     pub fn findings(&self) -> Vec<Finding> {
         let mut findings = Vec::new();
@@ -329,18 +351,33 @@ impl PageReport {
         if !self.failed.is_empty() {
             findings.push(Finding::Failed(self.failed.total));
         }
-        match &self.screen {
-            Screen::Shot(shot)
-                if shot.other_per_mille < BLANK_UNDER && self.text_chars.unwrap_or(0) == 0 =>
-            {
-                findings.push(Finding::Blank);
-            }
-            Screen::NotPainted { waited } if self.refused.is_none() => {
-                findings.push(Finding::NotPainted(*waited));
-            }
-            Screen::Shot(_) | Screen::NotPainted { .. } | Screen::Unread { .. } => {}
+        if let Screen::Shot(shot) = &self.screen
+            && shot.other_per_mille < BLANK_UNDER
+            && self.text_chars.unwrap_or(0) == 0
+        {
+            findings.push(Finding::Blank);
         }
         findings
+    }
+
+    /// How long the picture was waited for in vain, when it was and the page was not refused: the browser said nothing
+    /// of a page it refused, so no picture says nothing of it.
+    const fn unpainted(&self) -> Option<Millis> {
+        match (&self.screen, &self.refused) {
+            (Screen::NotPainted { waited }, None) => Some(*waited),
+            _ => None,
+        }
+    }
+
+    /// What the report comes to: failing on its findings, else slow when the picture did not come, else clean. A page
+    /// with findings is failing whether or not the picture came, and the picture's wait is still said ([`Self::line`]).
+    #[must_use]
+    pub fn verdict(&self) -> Verdict {
+        let findings = self.findings();
+        if !findings.is_empty() {
+            return Verdict::Failing(findings);
+        }
+        self.unpainted().map_or(Verdict::Clean, Verdict::Slow)
     }
 
     /// The report the model reads as the tool's result: what was seen, one fact a line, the page's own words quoted.
@@ -400,6 +437,12 @@ impl PageReport {
                 size: (width, height),
             } => format!("screen: {width}×{height}, not read"),
         });
+        if let Verdict::Slow(waited) = self.verdict() {
+            lines.push(format!(
+                "slow: the page loaded with no error, and {}; what it shows was not seen, so this is no finding and no pass",
+                no_frame(waited)
+            ));
+        }
         lines.push(match &self.rendering {
             Rendering::Hardware(renderer) => format!("webgl: {renderer}"),
             Rendering::Software(renderer) => format!(
@@ -466,22 +509,26 @@ impl PageReport {
     /// One line for a person: what was opened, in what, and what it showed.
     #[must_use]
     pub fn line(&self) -> String {
-        let findings = self.findings();
-        let seen = if findings.is_empty() {
-            let mut parts = vec!["no errors".to_owned()];
-            if let Frames::Drawn { frames, window, .. } = self.frames {
-                parts.push(format!("{frames} frames in {}", Seconds(window)));
+        let verdict = self.verdict();
+        let seen = match &verdict {
+            Verdict::Failing(findings) => {
+                let mut parts: Vec<String> = findings.iter().map(ToString::to_string).collect();
+                parts.extend(self.unpainted().map(no_frame));
+                parts.join(", ")
             }
-            if let Rendering::Software(_) = self.rendering {
-                parts.push("software rendering".to_owned());
+            Verdict::Clean | Verdict::Slow(_) => {
+                let mut parts = vec!["no errors".to_owned()];
+                if let Frames::Drawn { frames, window, .. } = self.frames {
+                    parts.push(format!("{frames} frames in {}", Seconds(window)));
+                }
+                if let Verdict::Slow(waited) = verdict {
+                    parts.push(format!("slow: {}", no_frame(waited)));
+                }
+                if let Rendering::Software(_) = self.rendering {
+                    parts.push("software rendering".to_owned());
+                }
+                parts.join(", ")
             }
-            parts.join(", ")
-        } else {
-            findings
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join(", ")
         };
         format!(
             "{} opened in {} headless: {seen}",
@@ -499,6 +546,11 @@ impl PageReport {
             None => name.to_owned(),
         }
     }
+}
+
+/// The words for a picture that did not come: no frame reached the screen in `waited`.
+fn no_frame(waited: Millis) -> String {
+    format!("no frame reached the screen in {}", Seconds(waited))
 }
 
 /// A share in thousandths, as a report writes it: a percentage with one decimal.

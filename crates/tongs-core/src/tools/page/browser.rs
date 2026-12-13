@@ -75,23 +75,59 @@ pub struct Missing {
     pub undriven: Vec<PathBuf>,
 }
 
+impl Missing {
+    /// What the search tried, in the words after `no browser found: `: `looked for …` (or `none was looked for`), then
+    /// each browser found that `page` does not drive.
+    #[must_use]
+    pub fn tried(&self) -> String {
+        let looked = if self.looked.is_empty() {
+            "none was looked for".to_owned()
+        } else {
+            format!("looked for {}", self.looked.join(", "))
+        };
+        let undriven = self.undriven.iter().map(|path| {
+            format!(
+                "found {}, which tongs does not drive (it drives Chrome, Chromium, Edge and Brave)",
+                path.display()
+            )
+        });
+        std::iter::once(looked)
+            .chain(undriven)
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+}
+
 impl fmt::Display for Missing {
     /// `no browser found: looked for …`, and the browsers found and not driven.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.looked.is_empty() {
-            f.write_str("no browser found: none was looked for")?;
-        } else {
-            write!(f, "no browser found: looked for {}", self.looked.join(", "))?;
-        }
-        for path in &self.undriven {
-            write!(
-                f,
-                "; found {}, which tongs does not drive (it drives Chrome, Chromium, Edge and Brave)",
-                path.display()
-            )?;
-        }
-        Ok(())
+        write!(f, "no browser found: {}", self.tried())
     }
+}
+
+/// How a search reached the browser it found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FoundBy {
+    /// The program the host named: the person's variable or config key, which only the host can say.
+    Named,
+    /// The first program of this name in a folder of the `PATH`.
+    OnPath(&'static str),
+    /// The application bundle of this name (`Google Chrome.app`) in an `Applications` folder.
+    Bundle(&'static str),
+}
+
+/// What [`Search::locate`] came to: a browser to drive and how it was reached, or none with where it looked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Located {
+    /// One to drive.
+    Found {
+        /// The browser.
+        browser: Browser,
+        /// How the search reached it.
+        by: FoundBy,
+    },
+    /// None to drive.
+    Missing(Missing),
 }
 
 /// Where to look, as the host read it from its environment and its config file.
@@ -113,19 +149,31 @@ impl Search {
     /// that exists and may be run is the answer. This reads the file system (a few `stat` calls) and nothing else.
     #[must_use]
     pub fn find(&self) -> Browsers {
+        match self.locate() {
+            Located::Found { browser, .. } => Browsers::Found(browser),
+            Located::Missing(missing) => Browsers::Missing(missing),
+        }
+    }
+
+    /// [`Search::find`] with how the browser was reached: what `tongs config` says of the program pages open in.
+    #[must_use]
+    pub fn locate(&self) -> Located {
         if let Some(named) = &self.named {
             return if !runnable(named) {
-                Browsers::Missing(Missing {
+                Located::Missing(Missing {
                     looked: vec![format!("{} (named)", named.display())],
                     undriven: Vec::new(),
                 })
             } else if is_other_family(named) {
-                Browsers::Missing(Missing {
+                Located::Missing(Missing {
                     looked: vec![format!("{} (named)", named.display())],
                     undriven: vec![named.clone()],
                 })
             } else {
-                Browsers::Found(Browser::chromium(named.clone()))
+                Located::Found {
+                    browser: Browser::chromium(named.clone()),
+                    by: FoundBy::Named,
+                }
             };
         }
         let folders: Vec<PathBuf> = self
@@ -139,7 +187,10 @@ impl Search {
                 .map(|folder| folder.join(name))
                 .find(|candidate| runnable(candidate))
             {
-                return Browsers::Found(Browser::chromium(found));
+                return Located::Found {
+                    browser: Browser::chromium(found),
+                    by: FoundBy::OnPath(name),
+                };
             }
         }
         let apps = self.applications();
@@ -149,7 +200,10 @@ impl Search {
                 .map(|folder| folder.join(bundle))
                 .find(|candidate| runnable(candidate))
             {
-                return Browsers::Found(Browser::chromium(found));
+                return Located::Found {
+                    browser: Browser::chromium(found),
+                    by: FoundBy::Bundle(bundle.split('/').next().unwrap_or(bundle)),
+                };
             }
         }
         let mut undriven: Vec<PathBuf> = Vec::new();
@@ -172,7 +226,7 @@ impl Search {
         if self.bundles {
             looked.push("Chrome, Chromium, Edge and Brave in Applications".to_owned());
         }
-        Browsers::Missing(Missing { looked, undriven })
+        Located::Missing(Missing { looked, undriven })
     }
 
     /// The `Applications` folders a bundle is looked for in: none unless `bundles` is set.

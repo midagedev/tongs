@@ -18,7 +18,7 @@ use std::ffi::{OsStr, OsString};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
-use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, StopChecks};
+use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, Search, StopChecks};
 use tongs_core::wire::{ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
@@ -508,6 +508,18 @@ pub(crate) struct Resolved {
 }
 
 impl Resolved {
+    /// The search for the browser pages open in, as this machine and the settings name it: the program `$TONGS_BROWSER` or
+    /// the file's `browser` names, else the first Chromium-family program on `PATH`, else (macOS) one in `Applications`.
+    /// The one place the search is built, so the page tool and `tongs config` look the same way.
+    pub(crate) fn browser_search(&self, env: Env<'_>) -> Search {
+        Search {
+            named: self.browser.as_ref().map(|given| given.value.clone()),
+            path: env("PATH"),
+            home: env("HOME").map(PathBuf::from),
+            bundles: cfg!(target_os = "macos"),
+        }
+    }
+
     /// Where the server's address came from, or `None` when there is none (no address is set, so nothing connects).
     /// The engine of a file's address is the engine that was chosen: the file gives an address only through one.
     pub(crate) fn address(&self) -> Option<Address> {

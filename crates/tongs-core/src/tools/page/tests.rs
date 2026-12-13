@@ -412,6 +412,55 @@ async fn a_page_of_one_colour_and_no_text_is_blank() {
     );
 }
 
+/// Bounds as [`waits`], with a picture's wait short: a picture the fake never answers is waited for the whole bound, so
+/// the bound is what the test pays.
+// PIN(2026-12-13): test value: the fake answers every picture it answers at once, so this bound is only ever reached by
+// a picture it withholds.
+fn waits_for_a_withheld_picture() -> Waits {
+    Waits {
+        shot: Duration::from_millis(400),
+        ..waits()
+    }
+}
+
+#[tokio::test]
+async fn a_page_that_loaded_with_no_error_and_painted_no_frame_in_time_is_slow_and_not_failing() {
+    let scratch = Scratch::new("unpainted");
+    let looked = look_with(
+        &scratch,
+        &scratch.fake(),
+        "slow",
+        (Duration::from_secs(30), waits_for_a_withheld_picture()),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("the fake answers");
+    let report = &looked.report;
+    assert!(
+        matches!(report.load, Load::At(_)),
+        "the page loaded: {:?}",
+        report.load
+    );
+    assert!(report.errors.is_empty(), "no error: {:?}", report.errors);
+    assert!(
+        matches!(report.frames, Frames::Drawn { frames, .. } if frames == tongs_fake::browser::FRAMES),
+        "the page drew its frames: {:?}",
+        report.frames
+    );
+    assert!(
+        matches!(report.screen, Screen::NotPainted { .. }),
+        "no picture came: {:?}",
+        report.screen
+    );
+    assert!(looked.png.is_none(), "there is no picture to keep");
+    assert_eq!(
+        report.findings(),
+        vec![],
+        "a slow page is no finding: {}",
+        report.text()
+    );
+}
+
 #[tokio::test]
 async fn an_address_the_browser_refuses_is_reported_and_nothing_else_is_waited_for() {
     let scratch = Scratch::new("refuses");

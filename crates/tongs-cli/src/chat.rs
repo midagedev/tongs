@@ -64,7 +64,7 @@ use tongs_core::sight::Sight;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
     AllPermit, Approver, CheckTable, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PageCheck,
-    PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset, Search, ShellConfig,
+    PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset, ShellConfig,
     ShellEnv, StopChecks, TellTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
@@ -1163,17 +1163,11 @@ pub(crate) fn tools_of(
 /// `$TONGS_BROWSER` or the file's `browser` names, else the first Chromium-family program on `PATH`, else (macOS) one in
 /// `Applications`. Found once, when the tools are made.
 fn page_seat(settings: &Resolved, env: Env<'_>) -> PageSeat {
-    let search = Search {
-        named: settings.browser.as_ref().map(|given| given.value.clone()),
-        path: env("PATH"),
-        home: env("HOME").map(PathBuf::from),
-        bundles: cfg!(target_os = "macos"),
-    };
     let check = match settings.page_check {
         crate::config::PageCheck::On => PageCheck::BeforeEnd,
         crate::config::PageCheck::Off => PageCheck::Off,
     };
-    PageSeat::new(search.find(), sandbox::base_of(env))
+    PageSeat::new(settings.browser_search(env).find(), sandbox::base_of(env))
         .with_check(check)
         .running_as(runs_as())
 }

@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
 
-use tongs_core::tools::{Kept, Probe, Protected, Rules, SandboxState, Sense};
+use tongs_core::tools::{FoundBy, Kept, Located, Probe, Protected, Rules, SandboxState, Sense};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::ShowKey;
 
@@ -186,6 +186,14 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
     (
         "browser_source",
         "$TONGS_BROWSER, or the key of the file it came from; - when nothing set it",
+    ),
+    (
+        "browser_found",
+        "the browser program the page tool and the page check open pages in, as tongs finds it now: the one `browser` names, else the first Chrome, Chromium, Edge or Brave program on PATH (and in Applications on macOS); - when none is found. It looks at the file system and starts no process",
+    ),
+    (
+        "browser_found_source",
+        "what found it: $TONGS_BROWSER, browser (the file's key), NAME on PATH, or APP in Applications; `not found: looked for NAMES` with the names tried (and a browser of another family found and not driven) when `browser_found` is -",
     ),
     (
         "sandbox",
@@ -369,7 +377,8 @@ pub(crate) fn show(
             asker: Asker::Config,
         })?;
         let kept = kept_here(&folder, &resolved, env, os);
-        let mut text = report(&loaded, &resolved, env, &Probe::detect(), &kept);
+        let browser = resolved.browser_search(env).locate();
+        let mut text = report(&loaded, &resolved, env, &Probe::detect(), &kept, &browser);
         project_line(&mut text, &folder);
         text
     };
@@ -744,6 +753,35 @@ fn sandbox_lines(out: &mut String, resolved: &Resolved, probe: &Probe, kept: &Ke
     line(out, "sandbox_machine", &machine);
 }
 
+/// The `browser_found` and `browser_found_source` lines: the program pages open in as the search finds it, and what found
+/// it; `-` and the names tried when none is found. The `browser` lines beside them are the setting as the file or the
+/// variable names it, which the chat's `/config` lists too; these are what the search made of it. The search only reads
+/// the file system, as a start's does.
+fn browser_found_lines(out: &mut String, resolved: &Resolved, browser: &Located) {
+    match browser {
+        Located::Found { browser, by } => {
+            line(out, "browser_found", &browser.path().display().to_string());
+            let source = match by {
+                FoundBy::Named => resolved
+                    .browser
+                    .as_ref()
+                    .map_or_else(|| "named".to_owned(), |given| source(&given.origin)),
+                FoundBy::OnPath(name) => format!("{name} on PATH"),
+                FoundBy::Bundle(app) => format!("{app} in Applications"),
+            };
+            line(out, "browser_found_source", &source);
+        }
+        Located::Missing(missing) => {
+            line(out, "browser_found", "-");
+            line(
+                out,
+                "browser_found_source",
+                &format!("not found: {}", missing.tried()),
+            );
+        }
+    }
+}
+
 /// The lines of the look: `theme` and its source, `reduced_motion` and its source.
 fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     optional(
@@ -768,13 +806,15 @@ fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
 }
 
 /// The `tongs config` text for what was `loaded` and `resolved`; `env` tells whether the key's variable is set, `probe`
-/// what this machine can enforce, and `kept` what the work folder of a chat here holds of tongs's own.
+/// what this machine can enforce, `kept` what the work folder of a chat here holds of tongs's own, and `browser` what the
+/// search for the browser pages open in came to.
 fn report(
     loaded: &Loaded,
     resolved: &Resolved,
     env: Env<'_>,
     probe: &Probe,
     kept: &KeptHere,
+    browser: &Located,
 ) -> String {
     let mut out = String::new();
     let place = loaded.place();
@@ -855,6 +895,7 @@ fn report(
     for key in ["page_check", "browser"] {
         pair_lines(&mut out, &rows, key);
     }
+    browser_found_lines(&mut out, resolved, browser);
     sandbox_lines(&mut out, resolved, probe, kept);
     for key in ["max_turns", "timeout", "idle_timeout"] {
         pair_lines(&mut out, &rows, key);

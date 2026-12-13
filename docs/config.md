@@ -130,8 +130,13 @@ language.`:
 - **Your own system file.** With `system` a path, your file replaces the built-in text and is not edited; the sentence is
   added after it as a last line. A blank file is no text of its own (see `none`).
 - **`system` `none`** is no text of its own, so there is nowhere to put a sentence: the language adds nothing, and says
-  so. `tongs config` prints a `language_ignored` line and the chat's first screen says that the language is not sent.
-  `--language` beside `--system none` on one command line is refused by name.
+  so. `tongs config` prints a `language_ignored` line, the chat's first screen says that the language is not sent, and
+  `tongs run PROMPT` says it once on standard error as `language_ignored: Korean is not sent, because the system setting is
+  none and the language is a sentence of the system text` (`--quiet` keeps it to itself). `--language` beside `--system none`
+  on one command line is refused by name.
+- **A session opened again** (`--session`, `-c`) keeps the language it was made with. `--language` given beside either is
+  not used, and `tongs run PROMPT` says so once on standard error as `language_ignored: --language English is not used,
+  because a session that is opened again keeps the language it was made with` (`--quiet` keeps it to itself).
 - **Where it applies.** `tongs chat` and `tongs run PROMPT`. A `tongs run -p` run is a measurement whose request bytes are
   pinned, and a script writes its own `system` line: neither is told a language (`--language` is refused with them, and
   the file's `language` is not read).
@@ -337,7 +342,10 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   reduced motion on, `0`, `false`, `off` or `no` turns it off (any case), empty is as unset, and any other value is
   refused by name (exit code 78). The flag wins over it and it wins over the file, whichever engine is named;
   `tongs config` shows what set it as `reduced_motion_source`. `$TONGS_BROWSER`, the path of a browser program, wins
-  over the file's `browser`; empty is as unset, and `tongs config` shows it as `browser_source`. `$TONGS_ASK_BUDGET`
+  over the file's `browser`; empty is as unset, and `tongs config` shows it as `browser_source`. `tongs config` also says
+  which program the `page` tool would open pages in (`browser_found`, `-` when none) and what found it
+  (`browser_found_source`: `$TONGS_BROWSER`, `browser`, the name on `PATH`, the bundle in Applications, or `not found:
+  looked for …` with the names tried); it only looks at the file system. `$TONGS_ASK_BUDGET`
   takes the same words as `$TONGS_REDUCED_MOTION` (any other value is refused by name, exit code 78), wins over the file's
   `ask_budget` and is shown as `ask_budget_source`: off makes a start send no request to find out whether its server takes a
   thinking budget.

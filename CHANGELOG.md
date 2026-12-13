@@ -275,6 +275,9 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - `--language NAME` or the `language` key names the language the model answers in (`tongs chat`, `tongs run PROMPT`): one
   line of 1 to 40 characters, a bad one refused by name. A new session's system text says it in place of `Answer in the
   user's language.`, once, in the header; with none set no byte of a request moves.
+  A language that is not sent is now said: `tongs run PROMPT` writes `language_ignored: …` once on standard error when the
+  config file's `system` is `none` (the row `tongs config` already had) and when `--language` is given with `-c` or
+  `--session`, which keeps the language the session was made with; `--quiet` keeps it to itself.
 - The model is told, in notes the journal keeps, where the session works (the folder, the system, the shell when the
   session has a tool, the date in UTC, whether the folder is in a git repository), once, and whether a person is there
   to ask, when that changes. A journal that holds a note is not read by a tongs that does not know the `note` kind: it
@@ -332,6 +335,10 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   mode that would ask, it says `not checked:` and why. `--json` and `--events` carry a `checked` event, and the `result`
   a `check` key. After the pages, the check names each file whose last syntax check after a write or edit left
   findings open.
+- A page that loaded with no error and whose screenshot did not come in time (a heavy page in a browser that draws in
+  software) is no longer called failing. The look reports it as `slow: no frame reached the screen in 8.0 s` beside the
+  frames it did see, and the check before a turn ends accepts the turn instead of handing it back for something the model
+  cannot fix. An error, a failed request, a page that did not finish loading, a crash or a blank screen still fail it.
 - The stop check is general (experimental in 0.1.0: its default may change): beside the pages, a check of the config file's new `stop_checks` runs the project's own
   command (a build, a type check, a test) before a turn ends. A row is `{name, command, when, timeout}`: the command runs
   with `sh -c` when a file its `when` glob names was written, edited or moved since the last check, in the sandbox and
@@ -341,6 +348,9 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   a turn. `tongs config` lists the checks. A check is also due after any `shell` command or MCP call of the model's
   ran, whatever its glob: the person named these commands, so one run a working turn is what they asked for, and after
   a shell call every named check runs.
+- `tongs config` says which browser the `page` tool would open pages in: `browser_found` (the program, `-` when none) and
+  `browser_found_source` (`$TONGS_BROWSER`, `browser`, the name on `PATH`, the bundle in Applications, or `not found:
+  looked for …` with the names tried). It looks at the file system and starts no process.
 - A browser's profile is made where its socket fits: in your temp folder, or in `/tmp` where that is too deep (a macOS
   temp folder is), as a fresh folder of mode 0700 with a random name. A browser that ends at start or during a look ends
   the look at once with what it wrote, and one whose own sandbox cannot start on the machine (AppArmor's user namespace

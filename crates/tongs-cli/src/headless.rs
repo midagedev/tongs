@@ -84,7 +84,7 @@ use crate::script::Place;
 use crate::served::ServedAs;
 use crate::signals::Signals;
 use crate::situation::{self, Also, Attention, Where};
-use crate::system::{Choice, Listing};
+use crate::system::{self, Choice, Listing};
 use crate::{eventlog, state_dir};
 
 /// The widest a progress row is drawn, in cells: a row is one line in a log, so a long command is cut with an ellipsis.
@@ -858,6 +858,16 @@ impl Afloat<'_> {
         notes
     }
 
+    /// The row the run says when a reply language it was given is dropped: a new session whose system text has nowhere to
+    /// carry it, or a saved one that keeps the language it was made with. A language only the config file names is a
+    /// default for new sessions and is not a flag dropped, so a saved session says nothing of it.
+    fn language_row(&self) -> Option<String> {
+        match &self.start {
+            Start::New(parts, _) => parts.language_ignored(),
+            Start::Reopen(_) => self.agent.language.as_ref().map(system::reopened_row),
+        }
+    }
+
     /// The harness, the session, the run, the compaction when the policy says, and what is written of them.
     ///
     /// # Errors
@@ -886,6 +896,7 @@ impl Afloat<'_> {
             return Err(Failure::SessionEngine(unplaced));
         }
         let mut notes = self.opening_notes(unlisted, servers, &names);
+        notes.extend(self.language_row());
         let placed = Placed::started(self.basis, engine_id.clone());
         // The effort is settled with the facts kept for the engine, which the id the connect made known reads, with what the
         // server declared and, when neither says, one request to it: an ask that nothing learned takes is refused here, before

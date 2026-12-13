@@ -1,6 +1,6 @@
 use super::{
     ErrorKind, FailedRequest, Finding, Frames, Listed, Load, OwnSandbox, PageFault, PageReport,
-    Place, Rendering, SHOWN, Screen, Shot, cut,
+    Place, Rendering, SHOWN, Screen, Shot, Verdict, cut,
 };
 use crate::units::Millis;
 
@@ -139,6 +139,137 @@ fn a_page_with_text_on_one_colour_is_not_blank() {
     });
     report.text_chars = Some(12);
     assert!(report.findings().is_empty());
+}
+
+/// A page that loaded and drew its frames, and whose picture did not come in 8 s.
+fn unpictured() -> PageReport {
+    let mut report = clean();
+    report.screen = Screen::NotPainted {
+        waited: Millis::new(8000),
+    };
+    report
+}
+
+/// An error of the page's own.
+fn thrown() -> PageFault {
+    PageFault {
+        kind: ErrorKind::Uncaught,
+        text: "TypeError: thing.go is not a function".to_owned(),
+        at: None,
+        from: None,
+    }
+}
+
+#[test]
+fn a_page_that_loaded_with_no_error_and_was_not_pictured_in_time_is_slow_and_says_the_numbers() {
+    let report = unpictured();
+    assert!(
+        report.findings().is_empty(),
+        "no picture is no finding: {:?}",
+        report.findings()
+    );
+    assert_eq!(report.verdict(), Verdict::Slow(Millis::new(8000)));
+    assert!(
+        !report.verdict().is_failing(),
+        "a slow page is not handed back"
+    );
+    let text = report.text();
+    assert!(
+        text.contains(
+            "\nscreen: no picture: the page painted no frame in 8.0 s\n\
+             slow: the page loaded with no error, and no frame reached the screen in 8.0 s; what it shows was not seen, \
+             so this is no finding and no pass\n"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("\nframes: 240 drawn in the 4.0 s after load;"),
+        "the frames it drew are still said: {text}"
+    );
+    assert_eq!(
+        report.line(),
+        "world.html opened in Chrome 160 headless: no errors, 240 frames in 4.0 s, \
+         slow: no frame reached the screen in 8.0 s, software rendering"
+    );
+}
+
+#[test]
+fn a_clean_pictured_page_has_no_slow_line_and_comes_to_clean() {
+    let report = clean();
+    assert_eq!(report.verdict(), Verdict::Clean);
+    assert!(!report.text().contains("\nslow: "), "{}", report.text());
+}
+
+#[test]
+fn a_page_with_a_finding_stays_failing_whether_or_not_the_picture_came() {
+    let mut errors = unpictured();
+    errors.errors.push(thrown());
+    assert_eq!(
+        errors.verdict(),
+        Verdict::Failing(vec![Finding::Errors(1)]),
+        "an error is a finding"
+    );
+    assert_eq!(
+        errors.line(),
+        "world.html opened in Chrome 160 headless: 1 error, no frame reached the screen in 8.0 s",
+        "the wait is still said beside the finding"
+    );
+    assert!(
+        !errors.text().contains("\nslow: "),
+        "a failing page is not called slow: {}",
+        errors.text()
+    );
+
+    let mut failed = unpictured();
+    failed.failed.push(FailedRequest {
+        url: "file:///w/missing.js".to_owned(),
+        why: "net::ERR_FILE_NOT_FOUND".to_owned(),
+    });
+    assert_eq!(failed.verdict(), Verdict::Failing(vec![Finding::Failed(1)]));
+
+    let mut unloaded = unpictured();
+    unloaded.load = Load::NotIn(Millis::new(8000));
+    assert_eq!(
+        unloaded.verdict(),
+        Verdict::Failing(vec![Finding::NotLoaded(Millis::new(8000))]),
+        "a page that did not load is not one that loaded and was slow"
+    );
+
+    let mut crashed = unpictured();
+    crashed.crashed = true;
+    assert_eq!(crashed.verdict(), Verdict::Failing(vec![Finding::Crashed]));
+
+    let mut refused = unpictured();
+    refused.refused = Some("net::ERR_FILE_NOT_FOUND".to_owned());
+    refused.load = Load::Refused;
+    assert_eq!(
+        refused.verdict(),
+        Verdict::Failing(vec![Finding::Refused("net::ERR_FILE_NOT_FOUND".to_owned())]),
+        "a refused page says its refusal and not a wait for a picture"
+    );
+    assert!(
+        !refused.line().contains("no frame reached"),
+        "{}",
+        refused.line()
+    );
+}
+
+#[test]
+fn a_blank_screen_after_frames_arrived_is_failing_not_slow() {
+    let mut report = clean();
+    report.screen = Screen::Shot(Shot {
+        width: 1280,
+        height: 800,
+        main: "#000000".to_owned(),
+        other_per_mille: 0,
+        colours: 1,
+    });
+    report.text_chars = Some(0);
+    assert!(
+        matches!(report.frames, Frames::Drawn { frames, .. } if frames > 0),
+        "frames arrived"
+    );
+    assert_eq!(report.verdict(), Verdict::Failing(vec![Finding::Blank]));
 }
 
 #[test]

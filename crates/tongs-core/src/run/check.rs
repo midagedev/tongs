@@ -585,7 +585,7 @@ impl Run<'_, '_> {
         if reports.is_empty() && ran.is_empty() {
             return Ok(Checked::Accepted);
         }
-        let pages_failing = reports.iter().any(|report| !report.findings().is_empty());
+        let pages_failing = reports.iter().any(|report| report.verdict().is_failing());
         let commands_failing = ran.iter().any(command::Ran::found);
         let outcome = Outcome::of(pages_failing || commands_failing, bounce, returns);
         let entry = self
@@ -793,7 +793,7 @@ impl Outcome {
         if ran.is_empty() {
             return self.page_note(reports, open);
         }
-        let pages_found = reports.iter().any(|report| !report.findings().is_empty());
+        let pages_found = reports.iter().any(|report| report.verdict().is_failing());
         if reports.is_empty() {
             self.command_note(ran, open)
         } else {

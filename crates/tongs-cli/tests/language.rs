@@ -406,6 +406,96 @@ async fn with_system_none_the_language_adds_nothing_and_the_report_says_so() -> 
     Ok(())
 }
 
+/// The row a run says on stderr when the language it was given is not sent, for the reason `why`.
+fn ignored_row(language: &str, why: &str) -> String {
+    format!("language_ignored: {language} is not sent, because {why}")
+}
+
+/// How many lines of `stderr` are exactly `row`.
+fn said(stderr: &str, row: &str) -> usize {
+    stderr.lines().filter(|line| *line == row).count()
+}
+
+#[tokio::test]
+async fn a_run_says_once_on_stderr_that_the_language_is_not_sent_and_quiet_keeps_it_to_itself()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(2).await?;
+    // `system` none is the file's: on one command line the pair is refused, so this is the case that was silent.
+    let config = rig.config(&server.url(), r#", "system": "none", "language": "Korean""#)?;
+    let row = ignored_row(
+        "Korean",
+        "the system setting is none and the language is a sentence of the system text",
+    );
+    let ran = rig.run(&config, &[], "say hi").await?;
+    assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
+    assert_eq!(
+        said(&ran.stderr, &row),
+        1,
+        "the run says it once, as the row `tongs config` names it: {}",
+        ran.stderr
+    );
+    let quiet = rig.run(&config, &["--quiet"], "say hi").await?;
+    assert_eq!(quiet.code, Some(OK), "{}", quiet.stderr);
+    assert!(
+        !quiet.stderr.contains("language_ignored"),
+        "--quiet says nothing of it: {}",
+        quiet.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_language_given_to_a_session_opened_again_is_said_not_used_and_quiet_keeps_it_to_itself()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(5).await?;
+    let config = rig.config(&server.url(), "")?;
+    let first = rig.run(&config, &["--language", "Korean"], "one").await?;
+    assert_eq!(first.code, Some(OK), "{}", first.stderr);
+    assert!(
+        !first.stderr.contains("language_ignored"),
+        "a new session sends the language: {}",
+        first.stderr
+    );
+    let row = "language_ignored: --language English is not used, because a session that is opened again keeps the language it was made with";
+    for flags in [
+        ["-c", "--language", "English"],
+        ["--continue", "--language", "English"],
+    ] {
+        let again = rig.run(&config, &flags, "two").await?;
+        assert_eq!(again.code, Some(OK), "{}", again.stderr);
+        assert_eq!(
+            said(&again.stderr, row),
+            1,
+            "{flags:?}: the flag was dropped and the run says so once: {}",
+            again.stderr
+        );
+    }
+    let quiet = rig
+        .run(
+            &config,
+            &["-c", "--language", "English", "--quiet"],
+            "three",
+        )
+        .await?;
+    assert_eq!(quiet.code, Some(OK), "{}", quiet.stderr);
+    assert!(
+        !quiet.stderr.contains("language_ignored"),
+        "--quiet says nothing of it: {}",
+        quiet.stderr
+    );
+    // A reopened session without the flag has nothing dropped to say.
+    let plain = rig.run(&config, &["-c"], "four").await?;
+    assert_eq!(plain.code, Some(OK), "{}", plain.stderr);
+    assert!(
+        !plain.stderr.contains("language_ignored"),
+        "{}",
+        plain.stderr
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn tongs_config_prints_the_text_with_the_sentence_and_says_which_part_it_is() -> Res<()> {
     let rig = Rig::new()?;

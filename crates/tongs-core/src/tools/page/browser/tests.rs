@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-use super::{Browser, Browsers, Missing, Search};
+use super::{Browser, Browsers, FoundBy, Located, Missing, Search};
 
 /// Two folders of a `PATH`, removed when dropped.
 struct Scratch(PathBuf);
@@ -129,4 +129,92 @@ fn a_search_with_nothing_to_look_in_says_so() {
         Missing::default().to_string(),
         "no browser found: none was looked for"
     );
+}
+
+#[test]
+fn the_search_says_how_it_found_the_program_and_finds_what_find_finds() {
+    let scratch = Scratch::new("located");
+    let chrome = scratch.program("two/google-chrome", 0o755);
+    let search = scratch.search();
+    assert_eq!(
+        search.locate(),
+        Located::Found {
+            browser: Browser::chromium(chrome.clone()),
+            by: FoundBy::OnPath("google-chrome")
+        },
+        "the name on PATH that won"
+    );
+    assert_eq!(
+        search.find(),
+        Browsers::Found(Browser::chromium(chrome.clone())),
+        "`find` is `locate` without the how"
+    );
+    let named = Search {
+        named: Some(chrome.clone()),
+        ..search
+    };
+    assert_eq!(
+        named.locate(),
+        Located::Found {
+            browser: Browser::chromium(chrome),
+            by: FoundBy::Named
+        },
+        "a named program is found by being named, whatever is on PATH"
+    );
+}
+
+#[test]
+fn a_bundle_in_applications_is_found_by_its_app_name() {
+    let scratch = Scratch::new("bundle");
+    let macos = scratch
+        .0
+        .join("Applications/Google Chrome.app/Contents/MacOS");
+    fs::create_dir_all(&macos).expect("a bundle");
+    let program = macos.join("Google Chrome");
+    fs::write(&program, "#!/bin/sh\n").expect("a program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("its mode");
+    let search = Search {
+        home: Some(scratch.0.clone()),
+        bundles: true,
+        ..Search::default()
+    };
+    // `/Applications` is looked in first, so on a Mac that has a Chrome there it is the one found: the bundle's name is
+    // the answer either way.
+    let Located::Found { browser, by } = search.locate() else {
+        panic!("a bundle of Applications is found");
+    };
+    assert_eq!(by, FoundBy::Bundle("Google Chrome.app"));
+    assert!(
+        browser
+            .path()
+            .ends_with("Google Chrome.app/Contents/MacOS/Google Chrome"),
+        "{}",
+        browser.path().display()
+    );
+    assert!(runnable_at(&program), "the bundle this test made");
+}
+
+/// Whether `path` is a file with an execute bit.
+fn runnable_at(path: &std::path::Path) -> bool {
+    fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
+}
+
+#[test]
+fn what_was_tried_is_the_words_after_no_browser_found() {
+    let scratch = Scratch::new("tried");
+    let firefox = scratch.program("one/firefox", 0o755);
+    let Located::Missing(missing) = scratch.search().locate() else {
+        panic!("firefox is not driven");
+    };
+    assert_eq!(
+        format!("no browser found: {}", missing.tried()),
+        missing.to_string(),
+        "the error and the `tongs config` row say the same words"
+    );
+    assert!(
+        missing.tried().contains(&firefox.display().to_string()),
+        "{}",
+        missing.tried()
+    );
+    assert_eq!(Missing::default().tried(), "none was looked for");
 }

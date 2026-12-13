@@ -242,6 +242,25 @@ impl Base {
     }
 }
 
+/// The name of the row that says a reply language was given and is not sent: the line `tongs config` writes, and the
+/// row a `tongs run` says on its standard error.
+pub(crate) const LANGUAGE_IGNORED: &str = "language_ignored";
+
+/// Why `language` is not sent: `why` is what the system text lacks.
+fn not_sent(language: &Language, why: &str) -> String {
+    format!(
+        "{language} is not sent, because {why} and the language is a sentence of the system text"
+    )
+}
+
+/// The row a run says on its standard error when `--language` is given to a session that is opened again (`--session`,
+/// `-c`): the header it was made with is in its journal and is not made again, so the flag has nowhere to go.
+pub(crate) fn reopened_row(language: &Language) -> String {
+    format!(
+        "{LANGUAGE_IGNORED}: --language {language} is not used, because a session that is opened again keeps the language it was made with"
+    )
+}
+
 /// How a reply language reaches a session's system text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Carry {
@@ -298,10 +317,18 @@ impl Parts {
         let language = self.language.as_ref()?;
         Some(match self.base.carry() {
             Carry::Replaces | Carry::Appends => format!("reply language: {language}"),
-            Carry::Nothing(why) => format!(
-                "reply language: {language} is not sent, because {why} and the language is a sentence of the system text"
-            ),
+            Carry::Nothing(why) => format!("reply language: {}", not_sent(language, why)),
         })
+    }
+
+    /// The row a run says on its standard error when the reply language it was given is not sent: [`LANGUAGE_IGNORED`],
+    /// then why. `None` where the language is sent, or none is set.
+    pub(crate) fn language_ignored(&self) -> Option<String> {
+        let language = self.language.as_ref()?;
+        match self.base.carry() {
+            Carry::Replaces | Carry::Appends => None,
+            Carry::Nothing(why) => Some(format!("{LANGUAGE_IGNORED}: {}", not_sent(language, why))),
+        }
     }
 
     /// The system text of a new session that lists `tools`: the chosen text and the project file joined as the module
