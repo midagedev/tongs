@@ -121,6 +121,10 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // until the flag or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens not
 // yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set`, `the_example_of_the_design_is_shown_line_by_line`
 // and tests/cli.rs `tongs_config_prints_the_resolved_settings_as_key_value_lines` were red.
+// RE-PIN(2026-12-13): and two lines, `browser_gpu` and `browser_gpu_source`, after `browser_found_source`: the key is new
+// (off until `$TONGS_BROWSER_GPU` or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and
+// the goldens not yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` and
+// `the_example_of_the_design_is_shown_line_by_line` were red.
 // RE-PIN(2026-12-13): and two lines, `ask_budget` and `ask_budget_source`, after `effort_budgets`: the key is new (on until
 // `$TONGS_ASK_BUDGET` or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens
 // not yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` and `the_example_of_the_design_is_shown_line_by_line`
@@ -182,6 +186,8 @@ browser -
 browser_source -
 browser_found -
 browser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH
+browser_gpu off
+browser_gpu_source -
 sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3
@@ -234,6 +240,29 @@ mcp.files.env TOKEN_ENV
 }
 
 #[test]
+fn browser_gpu_shows_what_set_it_as_the_address_does() {
+    let by_variable = shown("{}", &Flags::default(), &[("TONGS_BROWSER_GPU", "on")]);
+    assert!(
+        by_variable.contains("browser_gpu on\nbrowser_gpu_source $TONGS_BROWSER_GPU\n"),
+        "{by_variable}"
+    );
+    let by_file = shown(r#"{"browser_gpu": "on"}"#, &Flags::default(), &[]);
+    assert!(
+        by_file.contains("browser_gpu on\nbrowser_gpu_source browser_gpu\n"),
+        "{by_file}"
+    );
+    let over_file = shown(
+        r#"{"browser_gpu": "on"}"#,
+        &Flags::default(),
+        &[("TONGS_BROWSER_GPU", "0")],
+    );
+    assert!(
+        over_file.contains("browser_gpu off\nbrowser_gpu_source $TONGS_BROWSER_GPU\n"),
+        "{over_file}"
+    );
+}
+
+#[test]
 fn ask_budget_shows_what_set_it_as_the_address_does() {
     let by_variable = shown("{}", &Flags::default(), &[("TONGS_ASK_BUDGET", "0")]);
     assert!(
@@ -282,7 +311,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nsandbox -"
+                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -299,7 +328,7 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nsandbox -"
+                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows keyboard_probe's:\n{out}"
         );
@@ -318,7 +347,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "history_source -\nmemory {shown_word}\nmemory_source {source}\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nsandbox -"
+                "history_source -\nmemory {shown_word}\nmemory_source {source}\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows history's:\n{out}"
         );
@@ -329,7 +358,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
     };
     let out = shown(r#"{"memory": "on"}"#, &flagged, &[]);
     assert!(
-        out.contains("history_source -\nmemory off\nmemory_source flag\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nsandbox -"),
+        out.contains("history_source -\nmemory off\nmemory_source flag\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"),
         "--no-memory wins over the file, and the source says so:\n{out}"
     );
 }
@@ -471,6 +500,8 @@ browser -
 browser_source -
 browser_found -
 browser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH
+browser_gpu off
+browser_gpu_source -
 sandbox -
 sandbox_source -
 sandbox_state work-folder, enforced by landlock ABI 3

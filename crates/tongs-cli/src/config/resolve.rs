@@ -2,11 +2,12 @@
 //! combined by one rule that [`crate::help`] prints and `tongs config` shows the result of.
 //!
 //! For each setting the command line wins over the chosen engine's field (and a field of the file's top level wins over its
-//! default); five settings have an environment variable,
+//! default); six settings have an environment variable,
 //! which comes between the command line and the file: the server's address (`$TONGS_ENDPOINT`), reduced motion
 //! (`$TONGS_REDUCED_MOTION`: on, off or not given by [`Wish`]'s words, and any other value refused by name), whether a
 //! start may ask its server about a thinking budget (`$TONGS_ASK_BUDGET`, read as that one is), how the chat asks its
-//! terminal about the keyboard protocol (`$TONGS_KEYBOARD_PROBE`: off or a number of milliseconds, empty is unset) and the
+//! terminal about the keyboard protocol (`$TONGS_KEYBOARD_PROBE`: off or a number of milliseconds, empty is unset), whether
+//! the page tool's browser is asked for the graphics card (`$TONGS_BROWSER_GPU`, read as `$TONGS_REDUCED_MOTION` is) and the
 //! browser pages open in (`$TONGS_BROWSER`, a path; empty is unset). Which
 //! engine is chosen: `--engine NAME`; else the file's `default`, unless
 //! a server is given by hand (`--endpoint` or `$TONGS_ENDPOINT`), which is a server of its own: no engine's model or
@@ -24,6 +25,7 @@ use tongs_core::wire::{ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
 use super::ask_budget::AskBudget;
+use super::browser_gpu::BrowserGpu;
 use super::error::Error;
 use super::file::{CompactAt, Engine, File, McpServer, Name};
 use super::history::History;
@@ -58,6 +60,10 @@ pub(crate) const ASK_BUDGET_VAR: &str = "TONGS_ASK_BUDGET";
 /// answer, in whole milliseconds (see [`KeyboardProbe::word`]); it wins over the file's `keyboard_probe`, and empty is as
 /// if unset.
 pub(crate) const KEYBOARD_PROBE_VAR: &str = "TONGS_KEYBOARD_PROBE";
+
+/// The variable that turns the page tool's request for the graphics card off or on, by [`Wish`]'s words; it wins over the
+/// file's `browser_gpu`, the default is `browser_gpu::DEFAULT`, and empty is as if unset.
+pub(crate) const BROWSER_GPU_VAR: &str = "TONGS_BROWSER_GPU";
 
 /// The words of `$TONGS_REDUCED_MOTION` that mean on, ASCII case-insensitive.
 const ON_WORDS: [&str; 4] = ["1", "true", "on", "yes"];
@@ -112,6 +118,8 @@ pub(crate) enum Var {
     AskBudget,
     /// `$TONGS_KEYBOARD_PROBE`.
     KeyboardProbe,
+    /// `$TONGS_BROWSER_GPU`.
+    BrowserGpu,
 }
 
 impl Var {
@@ -123,6 +131,7 @@ impl Var {
             Self::Browser => BROWSER_VAR,
             Self::AskBudget => ASK_BUDGET_VAR,
             Self::KeyboardProbe => KEYBOARD_PROBE_VAR,
+            Self::BrowserGpu => BROWSER_GPU_VAR,
         }
     }
 }
@@ -259,13 +268,22 @@ impl Origins {
     }
 
     /// What the environment set of the settings recorded here (`asking`: `$TONGS_ASK_BUDGET`, `probing`:
-    /// `$TONGS_KEYBOARD_PROBE`), after the command line's: the file's, recorded last, never replaces it.
-    fn of_env(mut self, asking: Option<AskBudget>, probing: Option<KeyboardProbe>) -> Self {
+    /// `$TONGS_KEYBOARD_PROBE`, `card`: `$TONGS_BROWSER_GPU`), after the command line's: the file's, recorded last, never
+    /// replaces it.
+    fn of_env(
+        mut self,
+        asking: Option<AskBudget>,
+        probing: Option<KeyboardProbe>,
+        card: Option<BrowserGpu>,
+    ) -> Self {
         if asking.is_some() {
             self.set("ask_budget", Origin::Env(Var::AskBudget));
         }
         if probing.is_some() {
             self.set("keyboard_probe", Origin::Env(Var::KeyboardProbe));
+        }
+        if card.is_some() {
+            self.set("browser_gpu", Origin::Env(Var::BrowserGpu));
         }
         self
     }
@@ -280,6 +298,7 @@ impl Origins {
             ("overview", file.overview.is_some()),
             ("page_check", file.page_check.is_some()),
             ("ask_budget", file.ask_budget.is_some()),
+            ("browser_gpu", file.browser_gpu.is_some()),
             ("max_turns", file.max_turns.is_some()),
             ("timeout", file.timeout.is_some()),
             ("idle_timeout", file.idle_timeout.is_some()),
@@ -494,6 +513,9 @@ pub(crate) struct Resolved {
     /// Whether a start may ask its server once whether it takes a thinking budget: `$TONGS_ASK_BUDGET`, else the file's
     /// `ask_budget`, else on. What set it is [`Resolved::origins`]' `ask_budget`.
     pub(crate) ask_budget: AskBudget,
+    /// Whether the page tool's browser is asked for the graphics card: `$TONGS_BROWSER_GPU`, else the file's `browser_gpu`,
+    /// else the default (off). What set it is [`Resolved::origins`]' `browser_gpu`.
+    pub(crate) browser_gpu: BrowserGpu,
     /// The browser program pages open in: `$TONGS_BROWSER`, else the file's `browser`; `None` when neither names one,
     /// and tongs looks for one.
     pub(crate) browser: Option<Given<PathBuf>>,
@@ -766,6 +788,30 @@ fn ask_budget_var(env: Env<'_>) -> Result<Option<AskBudget>, Error> {
     }
 }
 
+/// `$TONGS_BROWSER_GPU` as a setting: `None` when it is unset or empty, else what the words of [`Wish`] say.
+///
+/// # Errors
+///
+/// [`Error::BadBrowserGpu`] for any other value: a mistyped word is not guessed at.
+fn browser_gpu_var(env: Env<'_>) -> Result<Option<BrowserGpu>, Error> {
+    let Some(value) = env(BROWSER_GPU_VAR) else {
+        return Ok(None);
+    };
+    match Wish::read(&value) {
+        Some(Wish::NotGiven) => Ok(None),
+        Some(Wish::On) => Ok(Some(BrowserGpu::On)),
+        Some(Wish::Off) => Ok(Some(BrowserGpu::Off)),
+        None => Err(Error::BadBrowserGpu { value }),
+    }
+}
+
+/// Whether the browser is asked for the graphics card: `$TONGS_BROWSER_GPU` (`card`), else the file's `browser_gpu`, else the
+/// default.
+fn browser_gpu_of(loaded: &Loaded, card: Option<BrowserGpu>) -> BrowserGpu {
+    card.or_else(|| loaded.found().and_then(|(_, file)| file.browser_gpu))
+        .unwrap_or_default()
+}
+
 /// Whether a start may ask its server about a thinking budget: `$TONGS_ASK_BUDGET` (`asking`), else the file's `ask_budget`,
 /// else on.
 fn ask_budget_of(loaded: &Loaded, asking: Option<AskBudget>) -> AskBudget {
@@ -798,6 +844,32 @@ fn keyboard_probe_of(loaded: &Loaded, probing: Option<KeyboardProbe>) -> Keyboar
     probing
         .or_else(|| loaded.found().and_then(|(_, file)| file.keyboard_probe))
         .unwrap_or_default()
+}
+
+/// What `$TONGS_ASK_BUDGET`, `$TONGS_KEYBOARD_PROBE` and `$TONGS_BROWSER_GPU` say: each `None` when it is unset or empty.
+struct SettingVars {
+    /// `$TONGS_ASK_BUDGET`.
+    asking: Option<AskBudget>,
+    /// `$TONGS_KEYBOARD_PROBE`.
+    probing: Option<KeyboardProbe>,
+    /// `$TONGS_BROWSER_GPU`.
+    card: Option<BrowserGpu>,
+}
+
+impl SettingVars {
+    /// The three variables, read in that order.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the first of them that holds a value it does not take ([`Error::BadAskBudget`],
+    /// [`Error::BadKeyboardProbe`], [`Error::BadBrowserGpu`]).
+    fn read(env: Env<'_>) -> Result<Self, Error> {
+        Ok(Self {
+            asking: ask_budget_var(env)?,
+            probing: keyboard_probe_var(env)?,
+            card: browser_gpu_var(env)?,
+        })
+    }
 }
 
 /// `$TONGS_ENDPOINT`, when it is set and not empty.
@@ -950,8 +1022,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let by_hand = flags.endpoint.is_some() || from_env.is_some();
     let chosen = choose(loaded, flags, by_hand)?;
     let motion = reduced_motion_unless_flagged(flags, env)?;
-    let asking = ask_budget_var(env)?;
-    let probing = keyboard_probe_var(env)?;
+    let vars = SettingVars::read(env)?;
     let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, motion));
     let mut mcp_servers = Vec::new();
     let mut rules = Rules::none();
@@ -969,7 +1040,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut history = History::default();
     let mut memory = Memory::default();
     let mut show = Show::default();
-    let mut origins = Origins::of_flags(flags).of_env(asking, probing);
+    let mut origins = Origins::of_flags(flags).of_env(vars.asking, vars.probing, vars.card);
     let bounds = Bounds::of(flags, loaded.found());
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
@@ -1040,12 +1111,13 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         effort_budgets,
         add_dirs,
         stop_checks: stop_checks_of(loaded),
-        keyboard_probe: keyboard_probe_of(loaded, probing),
+        keyboard_probe: keyboard_probe_of(loaded, vars.probing),
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },
         overview: overview_of(loaded),
         page_check: page_check_of(loaded, flags),
-        ask_budget: ask_budget_of(loaded, asking),
+        ask_budget: ask_budget_of(loaded, vars.asking),
+        browser_gpu: browser_gpu_of(loaded, vars.card),
         browser: browser_of(loaded, env),
         show,
         max_turns: bounds.max_turns,

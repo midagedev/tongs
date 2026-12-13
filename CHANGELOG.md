@@ -388,6 +388,39 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   software) is no longer called failing. The look reports it as `slow: no frame reached the screen in 8.0 s` beside the
   frames it did see, and the check before a turn ends accepts the turn instead of handing it back for something the model
   cannot fix. An error, a failed request, a page that did not finish loading, a crash or a blank screen still fail it.
+- A look costs a half to a third of the CPU time it did (the `page` tool is experimental in 0.1.0). A browser with no GPU draws
+  WebGL in software, in its GPU process, with one spinning worker for each CPU it can see, so a look on a 20-CPU
+  machine took 50 to 190 CPU-s. On Linux the browser is now started on 4 of the process's fastest cores (one thread of
+  each; a hold the system refuses is said in the report as `cpus: not held: …`), the picture is asked for up to 2 s
+  before the 4 s window ends, and the title and text are asked for while it is on its way. The window, the findings and
+  the 1280×800 viewport are unchanged. Measured on one 20-CPU machine shared with other jobs, software rendering, three
+  saved Three.js pages, 3 looks each, the same `tongs run` before → after, the CPU time of the whole browser tree
+  (median): 49.6 → 17.6 CPU-s (−65 % [d]) and 6.3 → 4.9 s with 5 → 4 frames; 60.3 → 19.3 CPU-s (−68 % [d]) and 7.8 →
+  5.3 s with 3 → 3 frames; 122.1 → 57.7 CPU-s (−53 % [d]) and 13.4 → 12.6 s, on the heaviest page, whose picture is at the
+  edge of its 8 s wait and came in 1 look of 3 before and 0 of 3 after. Memory is the browser's own (about 880 MB of
+  summed RSS, 360 MB of PSS) and did not change by more than 4 %. No look had a finding, and the verdict line was `clean`
+  in every one.
+- The `page` tool's browser can draw on the graphics card, as an opt-in (the `page` tool is experimental in 0.1.0). The
+  default is unchanged: the browser draws in software, with the 4-core hold above, and is given no device node. The new
+  config key `browser_gpu` set to `on` (or `TONGS_BROWSER_GPU=on`; the environment wins; `tongs config` shows it with its
+  source) makes the first look of a run, on Linux, ask the browser for the card (`--use-angle=gl-egl`) and, under the
+  sandbox, lets it open the graphics device nodes found in `/dev` at that moment (`/dev/dri/*`, `/dev/nvidia*`), each as
+  one file for writing and truncating, with no folder and nothing that creates, removes or renames a file (`SECURITY.md`,
+  `docs/permissions.md`, "The page tool's browser and the graphics card", say what that opens: the driver's interface to
+  page-supplied shaders). The renderer string the look already reads says what drew; where it names a software
+  rasteriser, no node was found, or the browser does not answer with the request, crashes with it or has no WebGL with
+  it, the look is run in software with the hold, once, and the run does not ask again (the report says `graphics: the
+  graphics card was asked for and …`, so it is never silent). The `frames:` line and the one-line summary of a look
+  drawn in software now say that the count is this machine's speed, not the page's speed on a person's card. Measured on
+  one 20-CPU aarch64 machine with an NVIDIA GPU shared with other jobs, the heaviest of three saved Three.js pages, 12
+  looks per arm interleaved, the same `tongs run` with the default sandbox, the CPU time of the whole browser tree
+  (median, range), the frames in the 4 s window, and the looks whose picture reached the screen within its 8 s wait:
+  before this release's changes (software, no hold) 178.6 CPU-s (170.4 to 193.4), 13.0 s, 1 frame, 4 of 12; `browser_gpu`
+  `off` (the default now: software with the hold) 58.0 CPU-s (44.2 to 58.3), 12.6 s, 1 frame, 3 of 12; `on` 3.0 CPU-s
+  (2.8 to 3.1), 5.1 s, 242 frames (241 to 242), 12 of 12. Summed RSS 854 → 907 MB (PSS 425 → 474 MB) for `off` →
+  `on`. The verdict was `clean` and no look had an error in any arm. `--use-angle=vulkan` drew on the card too and was
+  not chosen: Three.js reported `Shader Error 1282 - VALIDATE_STATUS false` on every look with it. Measured on Linux
+  only; macOS and Windows are not asked and their look is unchanged.
 - The stop check is general (experimental in 0.1.0: its default may change): beside the pages, a check of the config file's new `stop_checks` runs the project's own
   command (a build, a type check, a test) before a turn ends. A row is `{name, command, when, timeout}`: the command runs
   with `sh -c` when a file its `when` glob names was written, edited or moved since the last check, in the sandbox and

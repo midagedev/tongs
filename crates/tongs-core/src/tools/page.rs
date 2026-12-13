@@ -10,6 +10,8 @@
 
 mod base64;
 mod browser;
+mod cpus;
+mod graphics;
 mod look;
 mod report;
 mod script;
@@ -24,10 +26,12 @@ use thiserror::Error;
 use tokio_util::sync::CancellationToken;
 
 pub use browser::{Browser, Browsers, FoundBy, Located, Missing, Search};
+pub use cpus::Cpus;
+pub use graphics::Graphics;
 pub use look::Waits;
 pub use report::{
-    ErrorKind, FailedRequest, Finding, Frames, Listed, Load, OwnSandbox, PageFault, PageReport,
-    Place, Rendering, Screen, Seconds, Shot, Verdict,
+    Card, ErrorKind, FailedRequest, Finding, Frames, Listed, Load, NotUsed, OwnSandbox, PageFault,
+    PageReport, Place, Rendering, Screen, Seconds, Shot, Verdict,
 };
 
 use super::cx::ToolCx;
@@ -90,6 +94,10 @@ pub struct PageSeat {
     waits: Waits,
     runs_as: RunsAs,
     check: PageCheck,
+    cpus: usize,
+    graphics: Graphics,
+    found: graphics::Memory,
+    device_folder: PathBuf,
 }
 
 impl Default for PageSeat {
@@ -111,7 +119,35 @@ impl PageSeat {
             waits: Waits::default(),
             runs_as: RunsAs::User,
             check: PageCheck::BeforeEnd,
+            cpus: cpus::BROWSER_CPUS,
+            graphics: Graphics::Software,
+            found: graphics::Memory::new(),
+            device_folder: PathBuf::from(graphics::DEV),
         }
+    }
+
+    /// This seat with `folder` as where the graphics device nodes are listed from when a look asks for the card (the host's
+    /// `/dev` unless a host says another).
+    #[must_use]
+    pub fn with_device_folder(mut self, folder: PathBuf) -> Self {
+        self.device_folder = folder;
+        self
+    }
+
+    /// This seat with `cpus` as the most CPUs the browser is started on (Linux): the count is of the CPUs this process
+    /// may use, so a machine with no more has none held.
+    #[must_use]
+    pub const fn with_cpus(mut self, cpus: usize) -> Self {
+        self.cpus = cpus;
+        self
+    }
+
+    /// This seat with `graphics` deciding whether looks ask the browser for the machine's graphics card. What the first
+    /// look finds is kept for every look of the seat and its clones, which is the run.
+    #[must_use]
+    pub fn with_graphics(mut self, graphics: Graphics) -> Self {
+        self.graphics = graphics;
+        self
     }
 
     /// This seat with the stop check of pages set to `check`.
@@ -357,7 +393,18 @@ pub(crate) async fn open(
         .filter(|(name, _)| !look::PROFILE_VARS.contains(name))
         .map(|(name, value)| (name.to_owned(), value.to_owned()))
         .collect();
-    let how = look::How {
+    let plan = graphics::plan(
+        seat.graphics,
+        seat.found.get(),
+        matches!(confine, crate::tools::Confine::Work(_)),
+        || graphics::devices(&seat.device_folder),
+    );
+    let asks = plan.asks;
+    if plan.card != Card::NotAsked {
+        // No node to reach the card by: the run keeps to software from here, as after any look that found it.
+        seat.found.set(graphics::Found::Software);
+    }
+    let mut how = look::How {
         program: browser.path(),
         work: cx.work(),
         confine: &confine,
@@ -366,12 +413,39 @@ pub(crate) async fn open(
         total: seat.total,
         waits: seat.waits,
         as_root: seat.runs_as == RunsAs::Root,
+        cpus: seat.cpus,
+        card: asks,
+        devices: plan.devices,
     };
-    match look::look(&how, target, cancel).await {
-        Ok(look::Looked { report, png }) => Ok(Opened::Looked {
-            report: Box::new(report),
-            png,
-        }),
+    let mut looked = look::look(&how, target, cancel).await;
+    let mut card = plan.card;
+    if asks {
+        match graphics::judge(&looked) {
+            graphics::Judged::Stands(found, kept) => {
+                if found != graphics::Found::Untried {
+                    seat.found.set(found);
+                }
+                card = kept;
+            }
+            graphics::Judged::Again(why) => {
+                // The run keeps to software from here: the browser did not take the request, and a second look with it
+                // would end the same way.
+                seat.found.set(graphics::Found::Software);
+                how.card = false;
+                how.devices.clear();
+                looked = look::look(&how, target, cancel).await;
+                card = Card::NotUsed(why);
+            }
+        }
+    }
+    match looked {
+        Ok(look::Looked { mut report, png }) => {
+            report.card = card;
+            Ok(Opened::Looked {
+                report: Box::new(report),
+                png,
+            })
+        }
         Err(PageError::Cancelled) => Err(ToolError::Cancelled { partial: None }),
         Err(error) => Err(error.into()),
     }

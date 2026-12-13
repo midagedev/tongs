@@ -10,16 +10,17 @@ use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
-use super::look::{How, Looked, fits, look, make_profile, profile_parent};
+use super::look::{How, Looked, fits, look, make_profile, picture_due, profile_parent, row_start};
 use super::{
-    Browser, Browsers, ErrorKind, Finding, Frames, Load, Missing, PageError, PageSeat, PageTool,
-    Rendering, Screen, Search, Target, Waits,
+    Browser, Browsers, Cpus, ErrorKind, Finding, Frames, Graphics, Load, Missing, PageError,
+    PageSeat, PageTool, Rendering, Screen, Search, Target, Waits,
 };
 use crate::sight::Sight;
 use crate::tools::{
-    Confine, LocalExecutor, Probe, SandboxChoice, SandboxState, ShellConfig, ShellEnv, Tool,
-    ToolCx, ToolError,
+    Confine, LocalExecutor, Probe, Sandbox, SandboxChoice, SandboxState, ShellConfig, ShellEnv,
+    Tool, ToolCx, ToolError,
 };
+use crate::units::Millis;
 use crate::workfolder::WorkFolder;
 
 /// The variable that names the fake's scene.
@@ -107,8 +108,12 @@ fn fake_browser() {
         }
     }
     let scene = std::env::var(SCENARIO_VAR).ok();
+    let renderer = std::env::var(tongs_fake::browser::CARD_VAR)
+        .ok()
+        .and_then(|word| tongs_fake::browser::Renderer::word(&word))
+        .unwrap_or(tongs_fake::browser::Renderer::Software);
     if let Some(scene) = scene.as_deref().and_then(tongs_fake::browser::Scene::word) {
-        tongs_fake::browser::serve(scene).expect("started with the pipe");
+        tongs_fake::browser::serve_with(scene, renderer).expect("started with the pipe");
     }
 }
 
@@ -133,6 +138,21 @@ fn fake_holder() {
         .expect("a sleep")
         .id();
     fs::write(path, pid.to_string()).expect("its pid written");
+}
+
+/// What a fake browser does when it is asked for the graphics card.
+#[derive(Clone, Copy, Debug)]
+enum OnCard {
+    /// It draws on a card.
+    Draws,
+    /// It draws in software: the machine has no card.
+    NoCard,
+    /// It has no WebGL: its graphics driver has no device to draw on.
+    NoWebGl,
+    /// It ends at once: it cannot start with the request.
+    Dies,
+    /// It draws on a card, and the page's renderer crashes.
+    Crashes,
 }
 
 /// A work folder with a page in it, a folder for profiles, and the program that starts the fake. The profiles' folder
@@ -190,6 +210,51 @@ impl Scratch {
             exe.display()
         );
         fs::write(&program, script).expect("the fake's program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("runnable");
+        program
+    }
+
+    /// A program that writes the CPUs it may run on (`Cpus_allowed_list` of `/proc/self/status`) to `noted`, then starts
+    /// the fake: what a browser the look started was given, read from inside it.
+    #[cfg(target_os = "linux")]
+    fn fake_noting(&self, noted: &Path) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let exe = std::env::current_exe().expect("the test binary");
+        let program = self.root.join("noting-browser");
+        let script = format!(
+            "#!/bin/sh\ngrep Cpus_allowed_list /proc/self/status > '{}'\nexec '{}' tools::page::tests::fake_browser --exact --ignored --nocapture --test-threads=1 -q\n",
+            noted.display(),
+            exe.display()
+        );
+        fs::write(&program, script).expect("the program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("runnable");
+        program
+    }
+
+    /// A program that writes the arguments it is started with to `log`, one line for each start, then plays `how` when it
+    /// was asked for the graphics card (`--use-angle=gl-egl`): it draws on a card, draws in software as a machine with
+    /// no card does, or ends at once as a browser that cannot start with the request does.
+    fn fake_card(&self, log: &Path, how: OnCard) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt as _;
+        let exe = std::env::current_exe().expect("the test binary");
+        let program = self.root.join(format!("card-browser-{how:?}"));
+        let on_card = match how {
+            OnCard::Draws => format!("export {}=card", tongs_fake::browser::CARD_VAR),
+            OnCard::NoWebGl => format!("export {}=no-webgl", tongs_fake::browser::CARD_VAR),
+            OnCard::NoCard => ":".to_owned(),
+            OnCard::Dies => "exit 1".to_owned(),
+            OnCard::Crashes => format!(
+                "export {}=card {}=crashes",
+                tongs_fake::browser::CARD_VAR,
+                SCENARIO_VAR
+            ),
+        };
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nasked=\nfor a in \"$@\"; do [ \"$a\" = --use-angle=gl-egl ] && asked=1; done\nif [ -n \"$asked\" ]; then {on_card}; fi\nexec '{exe}' tools::page::tests::fake_browser --exact --ignored --nocapture --test-threads=1 -q\n",
+            log = log.display(),
+            exe = exe.display()
+        );
+        fs::write(&program, script).expect("the program");
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("runnable");
         program
     }
@@ -281,6 +346,9 @@ async fn look_with(
         total,
         waits,
         as_root: false,
+        cpus: super::cpus::BROWSER_CPUS,
+        card: false,
+        devices: Vec::new(),
     };
     look(&how, &target, cancel).await
 }
@@ -390,7 +458,138 @@ async fn frames_drawn_after_load_are_counted_and_software_rendering_is_named() {
         line.starts_with("index.html opened in Chrome 160 headless: no errors, "),
         "{line}"
     );
-    assert!(line.ends_with(", software rendering"), "{line}");
+    // RE-PIN(2026-12-13): the summary of a look drawn in software says the count is the machine's, not the page's. Red
+    // line before the change: the line ended `, software rendering`.
+    assert!(
+        line.ends_with(
+            ", software rendering: the frame count is this machine's speed, not the page's"
+        ),
+        "{line}"
+    );
+}
+
+#[test]
+fn the_row_of_cpus_a_look_is_held_to_starts_at_the_random_digits_of_its_profile() {
+    assert_eq!(row_start(Path::new("/tmp/tongs-00000000000a")), 10);
+    assert_eq!(row_start(Path::new("/tmp/tongs-0000000000ff")), 255);
+    assert_ne!(
+        row_start(Path::new("/tmp/tongs-123456789abc")),
+        row_start(Path::new("/tmp/tongs-cba987654321")),
+        "two looks do not start at one place"
+    );
+    assert_eq!(
+        row_start(Path::new("/tmp/not-a-profile")),
+        0,
+        "a name that is not one of ours is the first row"
+    );
+}
+
+#[test]
+fn the_picture_is_due_a_frame_before_the_window_ends_and_never_before_its_start() {
+    use tokio::time::Instant;
+    let start = Instant::now();
+    let at = |ms: u64| start + Duration::from_millis(ms);
+    let end = at(4000);
+    let lead = Duration::from_secs(2);
+    // A page at 60 frames a second: a frame before the end, as little as that.
+    let fast: Vec<Instant> = (1..250).map(|frame| at(frame * 16)).collect();
+    assert_eq!(picture_due(&fast, start, end, lead), at(3984));
+    // Frames every 800 ms: 800 ms before the end.
+    let slow = [at(800), at(1600), at(2400), at(3200)];
+    assert_eq!(picture_due(&slow, start, end, lead), at(3200));
+    // One frame, then nothing: the stretch without one is 1.5 s when 1.5 s are left.
+    assert_eq!(picture_due(&[at(1000)], start, end, lead), at(2500));
+    // No frame at all: the lead's own limit.
+    assert_eq!(picture_due(&[], start, end, lead), at(2000));
+    assert_eq!(
+        picture_due(&[], start, end, Duration::from_secs(1)),
+        at(3000)
+    );
+    // A frame before the window is not in it.
+    let before = [start.checked_sub(Duration::from_secs(1)).unwrap_or(start)];
+    assert_eq!(picture_due(&before, start, end, lead), at(2000));
+    // A window shorter than the lead: never before its start.
+    assert_eq!(picture_due(&[], start, at(1000), lead), at(500));
+}
+
+#[tokio::test]
+async fn the_picture_of_a_page_with_slow_frames_is_asked_for_a_frame_before_the_window_ends() {
+    let scratch = Scratch::new("laggy");
+    let waits = Waits {
+        frames: Duration::from_secs(3),
+        ..waits()
+    };
+    let looked = look_with(
+        &scratch,
+        &scratch.fake(),
+        "laggy",
+        (Duration::from_secs(30), waits),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("the fake answers");
+    let report = &looked.report;
+    // The fake draws a frame every 600 ms and says in the title how long after the load the picture was asked for. A
+    // frame before the end of the 3 s window is 2.4 s; asked at the end it would be 3.0 s and more.
+    let asked: u64 = report
+        .title
+        .as_deref()
+        .and_then(|title| title.strip_prefix("asked "))
+        .and_then(|title| title.split_once(" ms"))
+        .and_then(|(ms, _)| ms.parse().ok())
+        .expect("the title says when the picture was asked for");
+    assert!(
+        (2000..=2750).contains(&asked),
+        "the picture was asked for {asked} ms after the load, in a 3000 ms window of frames 600 ms apart"
+    );
+    assert!(
+        report
+            .title
+            .as_deref()
+            .is_some_and(|title| title.ends_with("said while the picture was on its way")),
+        "the title and the text are asked while the picture is on its way: {:?}",
+        report.title
+    );
+    let Frames::Drawn { frames, .. } = report.frames else {
+        panic!("frames were asked for: {:?}", report.frames);
+    };
+    assert!(
+        (3..=5).contains(&frames),
+        "the window counted its own frames, not fewer for the picture: {frames}"
+    );
+    assert!(
+        matches!(report.screen, Screen::Shot(_)),
+        "{:?}",
+        report.screen
+    );
+    assert!(looked.png.is_some(), "the picture is kept for the engine");
+}
+
+#[tokio::test]
+async fn a_picture_asked_for_early_keeps_the_wait_it_would_have_had_at_the_windows_end() {
+    let scratch = Scratch::new("laggy-wait");
+    // The fake draws a frame every 600 ms, so the picture is asked for at 2.4 s of a 3 s window, and answers 900 ms after
+    // that, at 3.3 s: 300 ms after the window's end, inside the 500 ms the wait gives after it, but 900 ms after the ask,
+    // outside 500 ms counted from the ask.
+    let waits = Waits {
+        frames: Duration::from_secs(3),
+        shot: Duration::from_millis(500),
+        ..waits()
+    };
+    let looked = look_with(
+        &scratch,
+        &scratch.fake(),
+        "laggy",
+        (Duration::from_secs(30), waits),
+        &CancellationToken::new(),
+    )
+    .await
+    .expect("the fake answers");
+    assert!(
+        matches!(looked.report.screen, Screen::Shot(_)),
+        "the picture came 300 ms after the window's end, in the 500 ms after it: {:?}",
+        looked.report.screen
+    );
 }
 
 #[tokio::test]
@@ -475,6 +674,527 @@ async fn an_address_the_browser_refuses_is_reported_and_nothing_else_is_waited_f
     assert!(looked.png.is_none());
 }
 
+/// How many CPUs a `Cpus_allowed_list` such as `0-3,8` names.
+#[cfg(target_os = "linux")]
+fn listed_cpus(list: &str) -> usize {
+    list.trim()
+        .split(',')
+        .filter(|part| !part.is_empty())
+        .map(|part| match part.split_once('-') {
+            Some((from, to)) => to
+                .parse::<usize>()
+                .expect("a CPU number")
+                .saturating_sub(from.parse::<usize>().expect("a CPU number"))
+                .saturating_add(1),
+            None => 1,
+        })
+        .sum()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_browser_is_started_on_no_more_cpus_than_the_look_allows_and_the_report_says_so() {
+    let scratch = Scratch::new("cpus");
+    let noted = scratch.root.join("allowed.txt");
+    let program = scratch.fake_noting(&noted);
+    let profiles = scratch.profiles();
+    let target = Target::of("index.html", &scratch.work).expect("the page is in the work folder");
+    let how = How {
+        program: &program,
+        work: &scratch.work,
+        confine: &Confine::Unconfined,
+        profiles: &profiles,
+        env: vec![(SCENARIO_VAR.to_owned(), "draws".to_owned())],
+        total: Duration::from_secs(30),
+        waits: waits(),
+        as_root: false,
+        cpus: 1,
+        card: false,
+        devices: Vec::new(),
+    };
+    let looked = look(&how, &target, &CancellationToken::new())
+        .await
+        .expect("the fake answers");
+    let written = fs::read_to_string(&noted).expect("the browser wrote what it may use");
+    let list = written
+        .split_once(':')
+        .map(|(_, list)| list)
+        .expect("a `Cpus_allowed_list:` line");
+    assert_eq!(
+        listed_cpus(list),
+        1,
+        "the browser may run on one CPU: {written}"
+    );
+    match looked.report.cpus {
+        Cpus::Held { on, of } => assert!(on == 1 && of > 1, "held to {on} of {of}"),
+        Cpus::Free => {}
+        Cpus::Refused => panic!("the system refused a hold of the CPUs: {written}"),
+    }
+    assert!(
+        !looked.report.text().contains("cpus:"),
+        "a hold that worked is not a line of the report: {}",
+        looked.report.text()
+    );
+}
+
+/// The arguments each start of a fake from [`Scratch::fake_card`] was given, one line for each start.
+#[cfg(target_os = "linux")]
+fn starts_of(log: &Path) -> Vec<String> {
+    fs::read_to_string(log)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn asked_for_the_card(start: &str) -> bool {
+    start
+        .split(' ')
+        .any(|argument| argument == "--use-angle=gl-egl")
+}
+
+/// A seat whose browser is a fake that does `how` when asked for the card, asked or not by `graphics`.
+#[cfg(target_os = "linux")]
+fn seat_on_card(scratch: &Scratch, log: &Path, how: OnCard, graphics: Graphics) -> PageSeat {
+    PageSeat::new(
+        Browsers::Found(Browser::chromium(scratch.fake_card(log, how))),
+        scratch.profiles(),
+    )
+    .with_graphics(graphics)
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_browser_asked_for_the_graphics_card_that_draws_on_it_is_asked_again_by_the_next_look() {
+    let scratch = Scratch::new("card-draws");
+    let log = scratch.root.join("starts.log");
+    let seat = seat_on_card(&scratch, &log, OnCard::Draws, Graphics::Card);
+    let cx = cx_unconfined(&scratch, seat, "draws");
+    for look in 1..=2 {
+        let text = run_tool(&cx, r#"{"path":"index.html"}"#)
+            .await
+            .expect("the look")
+            .text()
+            .to_owned();
+        assert!(text.contains("webgl: ANGLE (NVIDIA"), "look {look}: {text}");
+        assert!(!text.contains("graphics:"), "look {look}: {text}");
+        assert!(
+            !text.contains("this browser draws in software"),
+            "a card's frame count is not said to be the machine's: {text}"
+        );
+    }
+    let starts = starts_of(&log);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(
+        starts.iter().all(|start| asked_for_the_card(start)),
+        "both looks asked: {starts:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_machine_with_no_card_is_found_by_the_first_look_and_not_asked_again() {
+    let scratch = Scratch::new("card-none");
+    let log = scratch.root.join("starts.log");
+    let seat = seat_on_card(&scratch, &log, OnCard::NoCard, Graphics::Card);
+    let cx = cx_unconfined(&scratch, seat, "draws");
+    let first = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the look")
+        .text()
+        .to_owned();
+    assert!(first.contains("webgl: in software"), "{first}");
+    assert!(
+        first.contains(
+            "graphics: the graphics card was asked for and the browser drew in software on this machine"
+        ),
+        "asking and not getting the card is a line, not silence: {first}"
+    );
+    let second = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the look")
+        .text()
+        .to_owned();
+    assert!(second.contains("webgl: in software"), "{second}");
+    assert!(
+        !second.contains("graphics:"),
+        "the run found software once: {second}"
+    );
+    let starts = starts_of(&log);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(asked_for_the_card(&starts[0]), "{starts:?}");
+    assert!(
+        !asked_for_the_card(&starts[1]),
+        "the second look is the software look it was: {starts:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_browser_that_cannot_start_with_the_request_is_started_again_without_it_and_stays_without_it()
+ {
+    let scratch = Scratch::new("card-dies");
+    let log = scratch.root.join("starts.log");
+    let seat = seat_on_card(&scratch, &log, OnCard::Dies, Graphics::Card);
+    let cx = cx_unconfined(&scratch, seat, "draws");
+    let first = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the look runs again in software and answers")
+        .text()
+        .to_owned();
+    assert!(
+        first.contains("did not answer with it, so this look was run again in software"),
+        "{first}"
+    );
+    assert!(first.contains("webgl: in software"), "{first}");
+    let second = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the look")
+        .text()
+        .to_owned();
+    assert!(!second.contains("graphics:"), "{second}");
+    let starts = starts_of(&log);
+    assert_eq!(starts.len(), 3, "{starts:?}");
+    assert!(asked_for_the_card(&starts[0]), "{starts:?}");
+    assert!(!asked_for_the_card(&starts[1]), "{starts:?}");
+    assert!(!asked_for_the_card(&starts[2]), "{starts:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_browser_with_no_webgl_when_asked_is_run_again_without_the_request_and_the_page_is_looked_at_in_software()
+ {
+    let scratch = Scratch::new("card-nowebgl");
+    let log = scratch.root.join("starts.log");
+    let seat = seat_on_card(&scratch, &log, OnCard::NoWebGl, Graphics::Card);
+    let cx = cx_unconfined(&scratch, seat, "draws");
+    let first = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the look runs again in software and answers")
+        .text()
+        .to_owned();
+    assert!(
+        first.contains("the browser had no WebGL with it, so this look was run again in software"),
+        "{first}"
+    );
+    assert!(
+        first.contains("webgl: in software"),
+        "the look reported is the one without the request: {first}"
+    );
+    assert!(first.contains("frames: "), "{first}");
+    let starts = starts_of(&log);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(asked_for_the_card(&starts[0]), "{starts:?}");
+    assert!(!asked_for_the_card(&starts[1]), "{starts:?}");
+    let second = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the look")
+        .text()
+        .to_owned();
+    assert!(!second.contains("graphics:"), "{second}");
+    assert_eq!(starts_of(&log).len(), 3);
+}
+
+#[test]
+fn the_browser_s_confinement_names_the_devices_it_is_given_and_a_session_without_one_stays_without()
+{
+    use super::look::narrowed;
+
+    let state = SandboxState::resolve(
+        SandboxChoice::Named(Sandbox::WorkFolder),
+        &Probe::detect(),
+        Some(PathBuf::from("/session/tmp")),
+        &[],
+    );
+    let Ok(confine) = state.confine(&["/work".to_owned()]) else {
+        return;
+    };
+    let profile = Path::new("/session/tmp/t1a2b3c");
+    let nodes = vec![PathBuf::from("/dev/dri"), PathBuf::from("/dev/nvidiactl")];
+    match (&confine, narrowed(&confine, profile, nodes.clone())) {
+        (Confine::Work(_), Confine::Work(given)) => {
+            assert_eq!(given.devices(), nodes);
+            assert_eq!(
+                given.temp(),
+                Some(profile),
+                "the profile is still the one place it writes"
+            );
+            assert!(given.roots().is_empty());
+        }
+        (Confine::Unconfined, Confine::Unconfined) => {}
+        (before, after) => panic!("the kind of confinement changed: {before:?} to {after:?}"),
+    }
+    if let Confine::Work(none) = narrowed(&confine, profile, Vec::new()) {
+        assert!(none.devices().is_empty(), "no card asked: no node");
+    }
+    assert!(matches!(
+        narrowed(&Confine::Unconfined, profile, nodes),
+        Confine::Unconfined
+    ));
+}
+
+/// A browser that opens `node` for writing as it starts and ends if it cannot, and then draws on a card: a browser that
+/// cannot reach its card under the sandbox does not start.
+#[cfg(target_os = "linux")]
+fn needing_browser(scratch: &Scratch, node: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let exe = std::env::current_exe().expect("the test binary");
+    let program = scratch.root.join("needing-browser");
+    let script = format!(
+        "#!/bin/sh\n: > '{}' || exit 1\nexport {}=card\nexec '{}' tools::page::tests::fake_browser --exact --ignored --nocapture --test-threads=1 -q\n",
+        node.display(),
+        tongs_fake::browser::CARD_VAR,
+        exe.display()
+    );
+    fs::write(&program, script).expect("the program");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("runnable");
+    program
+}
+
+/// Makes a character device node (the null device's numbers) at `path`: false where the test may not (it needs root).
+#[cfg(target_os = "linux")]
+fn make_node(path: &Path) -> bool {
+    std::process::Command::new("mknod")
+        .arg(path)
+        .args(["c", "1", "3"])
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+/// A look of the card-asking fake that opens `node` for writing as it starts and ends if it cannot, as a browser does
+/// that cannot reach its card.
+#[cfg(target_os = "linux")]
+async fn look_needing(
+    scratch: &Scratch,
+    confine: &Confine,
+    node: &str,
+    devices: Vec<PathBuf>,
+) -> Result<Looked, PageError> {
+    let program = needing_browser(scratch, Path::new(node));
+    let profiles = scratch.profiles();
+    let target = Target::of("index.html", &scratch.work).expect("the page is in the work folder");
+    let how = How {
+        program: &program,
+        work: &scratch.work,
+        confine,
+        profiles: &profiles,
+        env: vec![(SCENARIO_VAR.to_owned(), "draws".to_owned())],
+        total: Duration::from_secs(30),
+        waits: waits(),
+        as_root: false,
+        cpus: 1,
+        card: true,
+        devices,
+    };
+    look(&how, &target, &CancellationToken::new()).await
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_confined_look_asked_for_the_card_may_open_the_nodes_it_is_given_and_no_look_may_without_them()
+ {
+    let scratch = Scratch::new("card-nodes");
+    let Ok(confine @ Confine::Work(_)) = sandbox(&scratch).confine(&[scratch
+        .work
+        .writable_roots()
+        .first()
+        .cloned()
+        .expect("a root")])
+    else {
+        println!("SKIP a_confined_look_asked_for_the_card: this machine cannot enforce a sandbox");
+        return;
+    };
+    let without = look_needing(&scratch, &confine, "/dev/zero", Vec::new())
+        .await
+        .expect_err("the node cannot be opened: the browser ends at start");
+    assert!(matches!(without, PageError::NoAnswer { .. }), "{without}");
+    let given = look_needing(
+        &scratch,
+        &confine,
+        "/dev/zero",
+        vec![PathBuf::from("/dev/zero")],
+    )
+    .await
+    .expect("the node it was given opens");
+    assert!(
+        matches!(given.report.rendering, Rendering::Hardware(_)),
+        "{:?}",
+        given.report.rendering
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_look_asked_for_the_card_ends_at_the_renderer_when_the_browser_has_no_webgl_with_it() {
+    let scratch = Scratch::new("card-ends");
+    let log = scratch.root.join("starts.log");
+    let program = scratch.fake_card(&log, OnCard::NoWebGl);
+    let profiles = scratch.profiles();
+    let target = Target::of("index.html", &scratch.work).expect("the page is in the work folder");
+    let how = How {
+        program: &program,
+        work: &scratch.work,
+        confine: &Confine::Unconfined,
+        profiles: &profiles,
+        env: vec![(SCENARIO_VAR.to_owned(), "draws".to_owned())],
+        total: Duration::from_secs(30),
+        waits: waits(),
+        as_root: false,
+        cpus: 1,
+        card: true,
+        devices: Vec::new(),
+    };
+    let looked = look(&how, &target, &CancellationToken::new())
+        .await
+        .expect("the fake answers");
+    assert_eq!(looked.report.rendering, Rendering::NoWebGl);
+    assert_eq!(
+        looked.report.load,
+        Load::NotIn(Millis::new(0)),
+        "the page was not opened: a look that cannot be used is not spent on the page"
+    );
+    assert_eq!(looked.report.frames, Frames::NotAsked);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_page_that_crashes_with_the_card_is_looked_at_again_in_software_before_it_is_called_a_crash()
+ {
+    let scratch = Scratch::new("card-crashes");
+    let log = scratch.root.join("starts.log");
+    let seat = seat_on_card(&scratch, &log, OnCard::Crashes, Graphics::Card);
+    let cx = cx_unconfined(&scratch, seat, "draws");
+    let text = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the look runs again in software and answers")
+        .text()
+        .to_owned();
+    assert!(
+        text.contains("the browser crashed with it, so this look was run again in software"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("crash: the page's renderer crashed"),
+        "a crash the card caused is not left as the page's: {text}"
+    );
+    let starts = starts_of(&log);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert!(asked_for_the_card(&starts[0]), "{starts:?}");
+    assert!(!asked_for_the_card(&starts[1]), "{starts:?}");
+}
+
+/// A device folder as a test machine without a card has it: the entries a graphics stack names, made as regular files and
+/// folders, which are no device nodes.
+#[cfg(target_os = "linux")]
+fn device_folder_without_nodes(scratch: &Scratch) -> PathBuf {
+    let dev = scratch.root.join("dev");
+    fs::create_dir_all(dev.join("dri/by-path")).expect("the dri folder");
+    fs::create_dir_all(dev.join("nvidia-caps")).expect("the caps folder");
+    for file in ["nvidiactl", "nvidia0", "dri/card0", "dri/renderD128"] {
+        fs::write(dev.join(file), "").expect("a file named as a node");
+    }
+    dev
+}
+
+#[cfg(target_os = "linux")]
+fn sandbox_confines(scratch: &Scratch) -> bool {
+    matches!(
+        sandbox(scratch).confine(&["/work".to_owned()]),
+        Ok(Confine::Work(_))
+    )
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn under_the_sandbox_a_look_with_no_graphics_node_to_open_is_not_asked_and_says_so_and_the_run_keeps_to_software()
+ {
+    let scratch = Scratch::new("card-no-node");
+    if !sandbox_confines(&scratch) {
+        // A machine with no sandbox engine confines nothing, so a browser needs no node: the unit test of the plan holds it.
+        return;
+    }
+    let seat = PageSeat::new(
+        Browsers::Found(Browser::chromium(scratch.fake())),
+        scratch.profiles(),
+    )
+    .with_graphics(Graphics::Card)
+    .with_device_folder(device_folder_without_nodes(&scratch));
+    let cx = cx(&scratch, seat, "draws", Sight::Unknown);
+    for look in 1..=2 {
+        let text = run_tool(&cx, r#"{"path":"index.html"}"#)
+            .await
+            .expect("the look")
+            .text()
+            .to_owned();
+        if look == 1 {
+            assert!(
+                text.contains(
+                    "graphics: the graphics card was asked for and no graphics device node was found for the browser to open under the sandbox"
+                ),
+                "{text}"
+            );
+        } else {
+            assert!(
+                !text.contains("graphics:"),
+                "the run keeps to software and says it once: {text}"
+            );
+        }
+        assert!(text.contains("webgl: in software"), "look {look}: {text}");
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_seat_asked_for_the_card_opens_the_confined_browser_the_nodes_its_device_folder_lists() {
+    let scratch = Scratch::new("card-seat-nodes");
+    if !sandbox_confines(&scratch) {
+        println!("SKIP a_seat_asked_for_the_card: this machine cannot enforce a sandbox");
+        return;
+    }
+    let dev = scratch.root.join("dev");
+    fs::create_dir_all(dev.join("dri")).expect("the dri folder");
+    let node = dev.join("nvidia0");
+    if !make_node(&node) {
+        println!("SKIP a_seat_asked_for_the_card: a device node can be made by root only");
+        return;
+    }
+    let seat = PageSeat::new(
+        Browsers::Found(Browser::chromium(needing_browser(&scratch, &node))),
+        scratch.profiles(),
+    )
+    .with_graphics(Graphics::Card)
+    .with_device_folder(dev);
+    let cx = cx(&scratch, seat, "draws", Sight::Unknown);
+    let text = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the browser opened its node and started")
+        .text()
+        .to_owned();
+    assert!(text.contains("webgl: ANGLE (NVIDIA"), "{text}");
+    assert!(!text.contains("graphics:"), "{text}");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn with_the_setting_off_the_browser_is_never_asked_for_the_card() {
+    let scratch = Scratch::new("card-off");
+    let log = scratch.root.join("starts.log");
+    let seat = seat_on_card(&scratch, &log, OnCard::Draws, Graphics::Software);
+    let cx = cx_unconfined(&scratch, seat, "draws");
+    let text = run_tool(&cx, r#"{"path":"index.html"}"#)
+        .await
+        .expect("the look")
+        .text()
+        .to_owned();
+    assert!(text.contains("webgl: in software"), "{text}");
+    assert!(!text.contains("graphics:"), "{text}");
+    let starts = starts_of(&log);
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    assert!(!asked_for_the_card(&starts[0]), "{starts:?}");
+}
+
 #[tokio::test]
 async fn a_browser_that_does_not_answer_is_an_error_carrying_what_it_wrote() {
     let scratch = Scratch::new("silent");
@@ -493,6 +1213,9 @@ async fn a_browser_that_does_not_answer_is_an_error_carrying_what_it_wrote() {
             ..waits()
         },
         as_root: false,
+        cpus: super::cpus::BROWSER_CPUS,
+        card: false,
+        devices: Vec::new(),
     };
     let error = look(&how, &target, &CancellationToken::new())
         .await
@@ -546,6 +1269,24 @@ fn cx(scratch: &Scratch, seat: PageSeat, scenario: &str, sight: Sight) -> ToolCx
         })
         .with_page(seat.with_waits(waits()))
         .with_sight(sight)
+}
+
+/// [`cx`] with the sandbox off: the fake browser of [`Scratch::fake_card`] writes its log outside its profile, which a
+/// confined browser may not.
+#[cfg(target_os = "linux")]
+fn cx_unconfined(scratch: &Scratch, seat: PageSeat, scenario: &str) -> ToolCx {
+    ToolCx::new(scratch.work.clone(), Arc::new(LocalExecutor::default()))
+        .with_shell(ShellConfig {
+            env: ShellEnv::new([(SCENARIO_VAR, scenario)]),
+            ..ShellConfig::under(SandboxState::resolve(
+                SandboxChoice::Named(Sandbox::Off),
+                &Probe::detect(),
+                Some(scratch.profiles()),
+                &[],
+            ))
+        })
+        .with_page(seat.with_waits(waits()))
+        .with_sight(Sight::Unknown)
 }
 
 async fn run_tool(cx: &ToolCx, arguments: &str) -> Result<crate::tools::ToolOutput, ToolError> {

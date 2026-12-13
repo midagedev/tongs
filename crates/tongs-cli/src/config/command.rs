@@ -207,6 +207,14 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "what found it: $TONGS_BROWSER, browser (the file's key), NAME on PATH, or APP in Applications; `not found: looked for NAMES` with the names tried (and a browser of another family found and not driven) when `browser_found` is -",
     ),
     (
+        "browser_gpu",
+        "on or off, for the page tool and the page check: whether the browser is asked, once per run (Linux), to draw WebGL on the machine's graphics card; where it draws in software anyway, or does not start with the request, the look runs as it did and the run does not ask again (off when nothing says; on also opens the graphics device nodes to the browser, `docs/permissions.md`)",
+    ),
+    (
+        "browser_gpu_source",
+        "$TONGS_BROWSER_GPU (1, true, on or yes for on; 0, false, off or no for off; empty for not given), or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "sandbox",
         "work-folder or off, as --sandbox or the file's `sandbox` wrote it, for tongs chat and tongs run PROMPT; - when neither did, which is work-folder where this machine can enforce it",
     ),
@@ -909,6 +917,7 @@ fn report(
         pair_lines(&mut out, &rows, key);
     }
     browser_found_lines(&mut out, resolved, browser);
+    pair_lines(&mut out, &rows, "browser_gpu");
     sandbox_lines(&mut out, resolved, probe, kept);
     for key in ["max_turns", "timeout", "idle_timeout"] {
         pair_lines(&mut out, &rows, key);

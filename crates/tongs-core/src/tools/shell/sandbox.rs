@@ -291,6 +291,7 @@ impl SandboxState {
                 roots: roots.iter().map(PathBuf::from).collect(),
                 temp: temp.clone(),
                 kept: kept.clone(),
+                devices: Vec::new(),
             }))),
             Self::Refused(why) => Err(SandboxError::Refused(why.clone())),
         }
@@ -391,6 +392,7 @@ pub struct WorkConfinement {
     roots: Vec<PathBuf>,
     temp: Option<PathBuf>,
     kept: Vec<Kept>,
+    devices: Vec<PathBuf>,
 }
 
 impl WorkConfinement {
@@ -418,6 +420,33 @@ impl WorkConfinement {
         &self.kept
     }
 
+    /// The device nodes a confined program may open for writing besides the places above: none, except for a browser
+    /// asked to draw on the graphics card (`WorkConfinement::with_devices`).
+    #[must_use]
+    pub fn devices(&self) -> &[PathBuf] {
+        &self.devices
+    }
+
+    /// Every place the engine is told a program may write, in order, each with what it may do there: the work folders
+    /// and the temp folder with everything below them, then `/dev/null`, then the device nodes this confinement names, each
+    /// as one file. The one list the engine builds its rules from, so what is listed is what is open.
+    #[must_use]
+    #[cfg(any(target_os = "linux", test))]
+    pub(crate) fn write_rules(&self) -> Vec<(PathBuf, WritePlace)> {
+        self.roots
+            .iter()
+            .cloned()
+            .chain(self.temp.clone())
+            .map(|folder| (folder, WritePlace::Folder))
+            .chain([(PathBuf::from("/dev/null"), WritePlace::Node)])
+            .chain(
+                self.devices
+                    .iter()
+                    .map(|node| (node.clone(), WritePlace::Node)),
+            )
+            .collect()
+    }
+
     /// The same engine holding a program to `folder` as the one place it may write: not the work folder, not the rest
     /// of the session's temp folder. For a program that has no business writing the work (the `page` tool's browser,
     /// which writes only its profile).
@@ -428,8 +457,31 @@ impl WorkConfinement {
             roots: Vec::new(),
             temp: Some(folder),
             kept: Vec::new(),
+            devices: Vec::new(),
         }
     }
+
+    /// This confinement with `devices` (files, or folders of device nodes) opened for writing besides its places: the
+    /// opening of a node is all it grants, so no file is made, removed or renamed below them. For the one program that
+    /// talks to a driver by a node, the browser that is asked to draw on the graphics card.
+    #[must_use]
+    pub(crate) fn with_devices(&self, devices: Vec<PathBuf>) -> Self {
+        Self {
+            devices,
+            ..self.clone()
+        }
+    }
+}
+
+/// What a program may do at a place of [`WorkConfinement::write_rules`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg(any(target_os = "linux", test))]
+pub(crate) enum WritePlace {
+    /// Create, change, delete, rename and truncate, for everything below the folder.
+    Folder,
+    /// Open one device node (or file) for writing and truncate it: nothing that makes, removes or renames a file, and no
+    /// folder is opened by it.
+    Node,
 }
 
 impl Confine {

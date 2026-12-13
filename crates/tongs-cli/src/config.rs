@@ -5,6 +5,7 @@
 //! - [`json`]: JSON text read to a value, refusing a key given twice (pure).
 //! - [`mod@file`]: the value walked into typed settings; every refusal names its key (pure).
 //! - [`ask_budget`]: the `ask_budget` setting, on or off.
+//! - [`browser_gpu`]: the `browser_gpu` setting, on or off.
 //! - [`history`]: the `history` setting, on or off.
 //! - [`keyboard_probe`]: the `keyboard_probe` setting, off or the milliseconds the start waits for the terminal's answer.
 //! - [`memory`]: the `memory` setting, on or off.
@@ -17,6 +18,7 @@
 //! - [`error`]: the refusals, one enum.
 
 mod ask_budget;
+mod browser_gpu;
 mod command;
 mod edit;
 mod error;
@@ -38,6 +40,9 @@ use std::path::Path;
 use crate::app::Env;
 use crate::state_dir::Os;
 
+// Only a test of the chat names the setting's type; the code reads it off `Resolved`.
+#[cfg(test)]
+pub(crate) use browser_gpu::BrowserGpu;
 pub(crate) use command::{lines, show};
 pub(crate) use error::Error;
 #[cfg(test)]

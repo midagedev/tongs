@@ -20,7 +20,7 @@ use seccompiler::{
     SeccompFilter, SeccompRule, TargetArch,
 };
 
-use super::{Engine, SandboxError, Unavailable, WorkConfinement};
+use super::{Engine, SandboxError, Unavailable, WorkConfinement, WritePlace};
 
 /// The Landlock ABI that can confine every write, truncate included: ABI 1 and 2 let a command truncate any file it can
 /// open for reading (`open(O_RDONLY | O_TRUNC)`), so a sandbox on them would not hold its promise.
@@ -120,7 +120,8 @@ pub(super) fn restrict_this_thread(work: &WorkConfinement) -> Result<(), Sandbox
     seccomp_this_thread()
 }
 
-/// The Landlock half of [`restrict_this_thread`]: the thread may write only in `work`'s folders and `/dev/null`. The
+/// The Landlock half of [`restrict_this_thread`]: the thread may write only in `work`'s folders, `/dev/null` and the device
+/// nodes `work` names. The
 /// ruleset is built here, for this command, because a rule holds the folder it was opened on: one built at the session's
 /// start would leave a work folder that was removed and made again unwritable, or worse, a stale one.
 ///
@@ -142,20 +143,14 @@ pub(crate) fn landlock_this_thread(work: &WorkConfinement) -> Result<(), Sandbox
         .map_err(apply("handle the write accesses"))?
         .create()
         .map_err(apply("create the ruleset"))?;
-    for folder in work
-        .roots()
-        .iter()
-        .map(std::path::PathBuf::as_path)
-        .chain(work.temp())
-    {
-        ruleset = grant(ruleset, folder, writes)?;
+    for (place, what) in work.write_rules() {
+        let access = match what {
+            WritePlace::Folder => writes,
+            // A file takes the write and the truncate: `/dev/null`, and each device node the confinement names.
+            WritePlace::Node => AccessFs::from_file(MIN_ABI) & writes,
+        };
+        ruleset = grant(ruleset, &place, access)?;
     }
-    // `/dev/null` is a file: the access a file can take is the write and the truncate.
-    ruleset = grant(
-        ruleset,
-        Path::new("/dev/null"),
-        AccessFs::from_file(MIN_ABI) & writes,
-    )?;
     let status = ruleset
         .restrict_self()
         .map_err(apply("restrict the thread"))?;

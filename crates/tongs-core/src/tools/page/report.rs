@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use super::cpus::Cpus;
 use crate::units::Millis;
 
 /// How many items of a list a report shows; the rest are counted.
@@ -216,6 +217,58 @@ impl Rendering {
     }
 }
 
+/// What asking the browser for the machine's graphics card came to in this look.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Card {
+    /// The look did not ask: the setting is off, this is not Linux, or an earlier look of the run found that the browser
+    /// draws in software here.
+    NotAsked,
+    /// It asked, and the browser drew on a card (the `webgl:` line names it).
+    Used,
+    /// It asked, and the card was not used.
+    NotUsed(NotUsed),
+}
+
+/// Why the card was not used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotUsed {
+    /// The browser drew in software anyway: this machine has no card the browser can use.
+    DrewInSoftware,
+    /// The browser did not answer with the request; the look was run again without it.
+    NoAnswer,
+    /// The browser crashed with the request; the look was run again without it.
+    Crashed,
+    /// The browser had no WebGL with the request, or named no renderer; the look was run again without it.
+    NoRenderer,
+    /// The sandbox confines the browser and no graphics device node was found for it to open, so the card was not asked
+    /// for and the look drew in software.
+    NoNode,
+}
+
+impl Card {
+    /// The line the report says it in, when there is something to say: asking and not getting the card is never silent.
+    fn line(self) -> Option<&'static str> {
+        match self {
+            Self::NotAsked | Self::Used => None,
+            Self::NotUsed(NotUsed::DrewInSoftware) => Some(
+                "graphics: the graphics card was asked for and the browser drew in software on this machine; later looks of this run do not ask",
+            ),
+            Self::NotUsed(NotUsed::NoAnswer) => Some(
+                "graphics: the graphics card was asked for and the browser did not answer with it, so this look was run again in software; later looks of this run do not ask",
+            ),
+            Self::NotUsed(NotUsed::NoNode) => Some(
+                "graphics: the graphics card was asked for and no graphics device node was found for the browser to open under the sandbox, so this look drew in software; later looks of this run do not ask",
+            ),
+            Self::NotUsed(NotUsed::NoRenderer) => Some(
+                "graphics: the graphics card was asked for and the browser had no WebGL with it, so this look was run again in software; later looks of this run do not ask",
+            ),
+            Self::NotUsed(NotUsed::Crashed) => Some(
+                "graphics: the graphics card was asked for and the browser crashed with it, so this look was run again in software; later looks of this run do not ask",
+            ),
+        }
+    }
+}
+
 /// Whether the browser's own sandbox held the page's scripts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OwnSandbox {
@@ -248,6 +301,10 @@ pub struct PageReport {
     pub screen: Screen,
     /// How the browser draws WebGL.
     pub rendering: Rendering,
+    /// The CPUs the browser was held to.
+    pub cpus: Cpus,
+    /// What asking for the graphics card came to.
+    pub card: Card,
     /// The page's title, cut at `LINE_CHARS`; `None` when the page did not say.
     pub title: Option<String>,
     /// How many characters of text the page shows; `None` when the page did not say.
@@ -411,9 +468,14 @@ impl PageReport {
                 window,
                 longest_gap,
             } => format!(
-                "frames: {frames} drawn in the {} after load; the longest stretch without one {}",
+                "frames: {frames} drawn in the {} after load; the longest stretch without one {}{}",
                 Seconds(window),
-                Seconds(longest_gap)
+                Seconds(longest_gap),
+                if matches!(self.rendering, Rendering::Software(_)) {
+                    "; this browser draws in software on this machine, so the count is this machine's speed and not the page's speed on a person's graphics card, and is no finding about the page"
+                } else {
+                    ""
+                }
             ),
         });
         lines.push(match &self.screen {
@@ -451,6 +513,13 @@ impl PageReport {
             Rendering::NoWebGl => "webgl: not available in this browser".to_owned(),
             Rendering::Unknown => "webgl: the browser did not say".to_owned(),
         });
+        lines.extend(self.card.line().map(str::to_owned));
+        if self.cpus == Cpus::Refused {
+            lines.push(format!(
+                "cpus: {}; the browser's CPU time may be several times what it needs",
+                self.cpus
+            ));
+        }
         let title = self
             .title
             .as_deref()
@@ -525,7 +594,10 @@ impl PageReport {
                     parts.push(format!("slow: {}", no_frame(waited)));
                 }
                 if let Rendering::Software(_) = self.rendering {
-                    parts.push("software rendering".to_owned());
+                    parts.push(
+                        "software rendering: the frame count is this machine's speed, not the page's"
+                            .to_owned(),
+                    );
                 }
                 parts.join(", ")
             }

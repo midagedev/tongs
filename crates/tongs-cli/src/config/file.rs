@@ -21,6 +21,7 @@
 //!   "memory": "on",
 //!   "page_check": "on",
 //!   "browser": "/usr/bin/chromium",
+//!   "browser_gpu": "on",
 //!   "ask_budget": "on",
 //!   "sandbox": "work-folder",
 //!   "max_turns": 40,
@@ -52,6 +53,7 @@ use crate::adddir::{AddDir, Empty};
 use crate::effort::{Budgets, Effort, EffortField};
 
 use super::ask_budget::AskBudget;
+use super::browser_gpu::BrowserGpu;
 use super::error::Error;
 use super::history::History;
 use super::json;
@@ -149,6 +151,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "browser",
             "the program the page tool and the page check open pages in: a Chrome, Chromium, Edge or Brave program, by its path; $TONGS_BROWSER wins; without either tongs looks on PATH for chromium, google-chrome, microsoft-edge, brave-browser and the like, and on macOS in Applications",
+        ),
+        (
+            "browser_gpu",
+            "off (the default) or on, for the page tool and the page check: on asks the browser, once per run (Linux), to draw WebGL on the machine's graphics card, and under the sandbox lets it open the graphics device nodes it finds (`/dev/dri/*`, `/dev/nvidia*`: each as one file, for writing) to reach it (`docs/permissions.md`); where the browser draws in software anyway, finds no node, or does not start with the request, the look is the software look it was, the report says the card was asked for and not used, and the run does not ask again; off never asks and opens no node, so the browser draws as it does with no request, in software on a machine with no card; $TONGS_BROWSER_GPU wins; macOS and Windows are not asked either way",
         ),
         (
             "sandbox",
@@ -491,6 +497,7 @@ struct Switches {
     memory: Option<Memory>,
     overview: Option<Overview>,
     ask_budget: Option<AskBudget>,
+    browser_gpu: Option<BrowserGpu>,
 }
 
 /// The file's values.
@@ -527,6 +534,9 @@ pub(crate) struct File {
     pub(crate) browser: Option<String>,
     /// Whether a start may ask its server whether it takes a thinking budget; `None` when the file says nothing, which is on.
     pub(crate) ask_budget: Option<AskBudget>,
+    /// Whether the page tool's browser is asked for the graphics card; `None` when the file says nothing, which is the
+    /// default (`browser_gpu::DEFAULT`).
+    pub(crate) browser_gpu: Option<BrowserGpu>,
     /// How far the model's shell commands are confined; `None` when the file says nothing, which is on where the machine
     /// can enforce it.
     pub(crate) sandbox: Option<Sandbox>,
@@ -558,7 +568,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `keyboard_probe`, `history`, `memory`, `overview`, `ask_budget`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `keyboard_probe`, `history`, `memory`, `overview`, `ask_budget`, `browser_gpu`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -761,10 +771,7 @@ impl Reader<'_> {
                     .ok_or_else(|| self.bad(&root_key.child("notify"), "is not bell, osc9 or off"))
             })
             .transpose()?;
-        let keyboard_probe = map
-            .get("keyboard_probe")
-            .map(|value| self.keyboard_probe(value, &root_key.child("keyboard_probe")))
-            .transpose()?;
+        let keyboard_probe = self.keyboard_probe(map, &root_key)?;
         let history = self.optional_text(map, "history", &root_key)?;
         let history = history
             .map(|word| {
@@ -835,6 +842,7 @@ impl Reader<'_> {
             page_check,
             browser,
             ask_budget: switches.ask_budget,
+            browser_gpu: switches.browser_gpu,
             sandbox,
             max_turns,
             timeout,
@@ -875,13 +883,14 @@ impl Reader<'_> {
         Ok((system, language))
     }
 
-    /// The top-level keys that are `on` or `off` and have no flag to keep them apart: `memory`, `overview` and `ask_budget`;
+    /// The top-level keys that are `on` or `off` and have no flag to keep them apart: `memory`, `overview`, `ask_budget` and `browser_gpu`;
     /// `None` where the file says nothing.
     fn switches(&self, map: &Map<String, Value>, root_key: &Key) -> Result<Switches, Error> {
         Ok(Switches {
             memory: self.on_off(map, "memory", root_key, Memory::word)?,
             overview: self.on_off(map, "overview", root_key, Overview::word)?,
             ask_budget: self.on_off(map, "ask_budget", root_key, AskBudget::word)?,
+            browser_gpu: self.on_off(map, "browser_gpu", root_key, BrowserGpu::word)?,
         })
     }
 
@@ -1197,21 +1206,28 @@ impl Reader<'_> {
     }
 
     /// How the start asks the terminal about the keyboard protocol: a whole number of milliseconds from 1 to
-    /// [`Bound::MAX`], or the word `off`.
-    fn keyboard_probe(&self, value: &Value, key: &Key) -> Result<KeyboardProbe, Error> {
+    /// [`Bound::MAX`], or the word `off`; `None` where the file says nothing.
+    fn keyboard_probe(
+        &self,
+        map: &Map<String, Value>,
+        parent: &Key,
+    ) -> Result<Option<KeyboardProbe>, Error> {
         const RULE: &str = "is not a whole number of milliseconds from 1 to 10000, or \"off\"";
-        match value {
-            Value::String(word) if word == "off" => Ok(KeyboardProbe::Off),
-            Value::String(_) => Err(self.bad(key, RULE)),
-            Value::Number(number) => number
-                .as_u64()
-                .and_then(Bound::new)
-                .map(KeyboardProbe::Within)
-                .ok_or_else(|| self.bad(key, RULE)),
-            other @ (Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_)) => {
-                Err(self.wrong(key, "a number or \"off\"", other))
-            }
-        }
+        let key = parent.child("keyboard_probe");
+        map.get("keyboard_probe")
+            .map(|value| match value {
+                Value::String(word) if word == "off" => Ok(KeyboardProbe::Off),
+                Value::String(_) => Err(self.bad(&key, RULE)),
+                Value::Number(number) => number
+                    .as_u64()
+                    .and_then(Bound::new)
+                    .map(KeyboardProbe::Within)
+                    .ok_or_else(|| self.bad(&key, RULE)),
+                other @ (Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_)) => {
+                    Err(self.wrong(&key, "a number or \"off\"", other))
+                }
+            })
+            .transpose()
     }
 
     fn mcp_servers(&self, value: &Value, key: &Key) -> Result<Vec<McpServer>, Error> {

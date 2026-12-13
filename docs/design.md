@@ -1248,9 +1248,43 @@ draws nothing reads the same as one that draws. tongs opens the page in a real b
   Then the frames drawn in the 4 s after load, counted by a wrapper of `requestAnimationFrame` put in before the page's
   own scripts, with the longest gap; the title; the length of the visible text; and a 1280×800 screenshot, sent as an
   image when the engine takes images (§4.2) and otherwise named as not sent.
+- **What a look costs.** A browser with no GPU draws every WebGL frame in software, in its GPU process, with one worker
+  thread for each CPU it can see, and the workers spin. A look on a many-CPU machine therefore cost several times the CPU
+  time of the same look on a few CPUs, for the same frames and findings. On Linux the browser is started on 4 of the CPUs
+  the process may use (`BROWSER_CPUS`): the fastest cores, one thread of each, a row that starts at a different place for
+  each look (`page::cpus`). The thread that starts the browser holds the CPU set, which every process of the browser
+  keeps across `exec`; a machine with no more than 4 CPUs is not held, and a hold the system refuses is a line of the
+  report (`cpus: not held: …`), never a silent run on every CPU. Two steps of a look overlap the end of the 4 s window
+  instead of following it: the picture is asked for a frame's time before the window ends (the longest stretch without a
+  frame so far, at most 2 s; its wait is still `shot` after the window's end), and the title and text are asked for while
+  the picture is on its way. The window, the browser per look (its start, profile and teardown cost no measurable CPU
+  time), the picture's format and the viewport are unchanged: a frame-count end of the window missed errors that come at
+  2.5 s and 3 s, and the viewport is the contract of the picture.
+- **The graphics card.** The look asks the browser, once per run, to draw on the machine's graphics card (Linux; the
+  config key `browser_gpu`, off by default, and `$TONGS_BROWSER_GPU`; on asks, and opens the device nodes to the browser). The request is
+  `--use-angle=gl-egl` (`page::graphics`): ANGLE on the system's EGL, which is the card where the machine has an EGL
+  driver for it. The renderer string the look already reads says what drew. A card is `webgl: <the card>` and the look
+  goes on as it is; a software rasteriser named by the string (SwiftShader, llvmpipe, …) is the software look it was,
+  with the CPU hold, and the run remembers it, so no later look asks. A browser that does not answer with the request,
+  crashes with it, or has no WebGL with it (an EGL driver with no device to draw on) ends the look, which is run again
+  without the request, once, and the run keeps to software; the report says so in a `graphics:` line, so asking and not
+  getting the card is never silent. The one attempt per run is a type (`Found`: untried, card, software) the seat's
+  clones share, not a flag pair. The CPU hold stays for every look, and the `frames:` line of a look drawn in software
+  says in plain words that its count is this machine's speed, not the page's on a person's card. `--use-angle=vulkan`
+  drew on the same card and was faster still, and it is not the request because Three.js reported
+  `Shader Error 1282 - VALIDATE_STATUS false` on every page under it, a finding the software look does not have. Only
+  Linux is asked: nothing was measured on macOS or Windows, so their look is the one it was (the browser's own choice,
+  with no request), and a measurement there comes before a change of it.
 - **Where it runs.** On Linux, under a session that confines its commands, the browser runs under the same Landlock
   rules narrowed to its profile folder (`WorkConfinement::only`): it writes there and to `/dev/null`, not in the work
-  folder. Elsewhere the browser is not confined. The profile is a folder the look makes with mode 0700 and a name of
+  folder, and, in a look that asks for the graphics card, it may also open the graphics device nodes for writing
+  (`WorkConfinement::with_devices`: the device nodes of `/dev/dri` and the `nvidia*` nodes of `/dev`, read as the look
+  starts and listed one by one, each granted as one file for writing and truncating; no folder, and nothing that makes,
+  removes or renames a file, is granted); without them the browser cannot open its card and draws in software. If the
+  scan finds no node, the browser is not asked for the card at all and the report says so. The run again in software and a
+  look with `browser_gpu` off, the default, get none: `WorkConfinement::write_rules` is the one list the engine builds its
+  rules from, and a test holds that it has no `/dev/dri` or `/dev/nvidia` path unless nodes were named. Why the default is
+  off is in `docs/permissions.md`. Elsewhere the browser is not confined. The profile is a folder the look makes with mode 0700 and a name of
   `tongs-` and 12 random hex digits, created exclusively (an existing name, a link included, is a new draw), in the
   host's temp folder, or in `/tmp` where that folder is too deep for the socket the browser makes below its profile
   (`$TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket`; a Unix socket's path is at most 107 bytes on Linux, 103 on

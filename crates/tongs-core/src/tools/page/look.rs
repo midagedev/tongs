@@ -16,9 +16,10 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+use super::graphics::CARD_FLAG;
 use super::report::{
-    ErrorKind, FailedRequest, Frames, LINE_CHARS, Listed, Load, OwnSandbox, PageFault, PageReport,
-    Place, Rendering, Screen, Shot, cut,
+    Card, ErrorKind, FailedRequest, Frames, LINE_CHARS, Listed, Load, OwnSandbox, PageFault,
+    PageReport, Place, Rendering, Screen, Shot, cut,
 };
 use super::wire::{Answers, Incoming, Quiet, Start, Wire};
 use super::{PageError, Target, script, url};
@@ -119,6 +120,14 @@ pub(super) const PROFILE_VARS: [&str; 5] = [
     "XDG_CACHE_HOME",
 ];
 
+/// The most the picture is asked for before the window ends ([`picture_due`]).
+// PIN(2026-12-13): [m: one 20-CPU aarch64 machine, 4 CPUs held, software rendering, three saved Three.js pages, 3 looks
+// each; only 2 s was tried] frames came 0.8 to 1.2 s apart and the picture took a frame or more after it was asked for.
+// Asked 2 s (at most) before the window's end, a look took 4.6, 4.8 and 10.5 s, not 5.6, 6.2 and 10.8 s, and 16.5, 17.6 and
+// 45.7 CPU-s, not 21.5, 24.0 and 46.5, with the same findings, frame counts and text. The heaviest page drew one frame in
+// the whole window, a stretch as long as the window: a lead as long would ask for the picture at its start, so it is capped.
+const SHOT_LEAD: Duration = Duration::from_secs(2);
+
 /// The most request addresses remembered, to name a request that failed.
 const REQUESTS_KEPT: usize = 4096;
 /// The most frames remembered.
@@ -142,6 +151,13 @@ pub(super) struct How<'a> {
     pub(super) waits: Waits,
     /// Whether tongs runs as root, where Chromium starts only without its own sandbox.
     pub(super) as_root: bool,
+    /// The most CPUs the browser is started on (Linux).
+    pub(super) cpus: usize,
+    /// Whether the browser is asked for the machine's graphics card ([`super::graphics`]).
+    pub(super) card: bool,
+    /// The graphics device nodes the browser may open for writing under a confining sandbox: the machine's
+    /// ([`super::graphics::devices`]) when it is asked for the card, none otherwise.
+    pub(super) devices: Vec<PathBuf>,
 }
 
 /// A look's result: the report, and the picture when one was taken.
@@ -288,8 +304,23 @@ async fn remove_profile(profile: PathBuf) {
         .ok();
 }
 
+/// Where in the list of CPUs the row the browser is held to starts: from the random digits of the profile's name, so two
+/// looks at once are not held to the same CPUs.
+pub(super) fn row_start(profile: &Path) -> usize {
+    let digits = profile
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.strip_prefix(NAME_LEAD))
+        .unwrap_or_default();
+    // R4 reason: the name was made by `random_name`, hex digits; a name that is not is the first row, which holds the same.
+    u64::from_str_radix(digits, 16)
+        .ok()
+        .and_then(|digits| usize::try_from(digits).ok())
+        .unwrap_or(0)
+}
+
 /// The browser's arguments.
-fn arguments(profile: &Path, as_root: bool) -> Vec<String> {
+fn arguments(profile: &Path, as_root: bool, card: bool) -> Vec<String> {
     let mut arguments: Vec<String> = [
         "--headless=new",
         "--remote-debugging-pipe",
@@ -318,15 +349,21 @@ fn arguments(profile: &Path, as_root: bool) -> Vec<String> {
     if as_root {
         arguments.push("--no-sandbox".to_owned());
     }
+    if card {
+        arguments.push(CARD_FLAG.to_owned());
+    }
     arguments.push("about:blank".to_owned());
     arguments
 }
 
 /// The browser's confinement: under a session that confines its commands, the same rules with the profile as the one
-/// place the browser may write (it has no business writing the work folder); none where the session has none.
-pub(super) fn narrowed(confine: &Confine, profile: &Path) -> Confine {
+/// place the browser may write (it has no business writing the work folder), and `devices` (the graphics device nodes of
+/// a browser asked to draw on the card, none otherwise) opened for writing; none where the session has none.
+pub(super) fn narrowed(confine: &Confine, profile: &Path, devices: Vec<PathBuf>) -> Confine {
     match confine {
-        Confine::Work(work) => Confine::Work(Arc::new(work.only(profile.to_owned()))),
+        Confine::Work(work) => Confine::Work(Arc::new(
+            work.only(profile.to_owned()).with_devices(devices),
+        )),
         Confine::Unconfined => Confine::Unconfined,
     }
 }
@@ -345,15 +382,17 @@ async fn watch(
             .iter()
             .map(|name| ((*name).to_owned(), profile.display().to_string())),
     );
-    let confine = narrowed(how.confine, profile);
+    let confine = narrowed(how.confine, profile, how.devices.clone());
     let wire = Wire::start(Start {
         program: how.program,
-        arguments: arguments(profile, how.as_root),
+        arguments: arguments(profile, how.as_root, how.card),
         env,
         confine: &confine,
         cwd: profile.to_owned(),
+        cpus: (how.cpus, row_start(profile)),
     })
     .await?;
+    let cpus = wire.cpus();
     let address = target.address();
     let mut session = Session {
         wire,
@@ -365,6 +404,7 @@ async fn watch(
         // The start has its own bound; the look's runs from the browser's answer.
         end: started + how.waits.start,
         waits: how.waits,
+        card: how.card,
     };
     let browser = match session
         .call("Browser.getVersion", json!({}), None, how.waits.start)
@@ -395,6 +435,8 @@ async fn watch(
             waited: Millis::new(0),
         },
         rendering: Rendering::Unknown,
+        cpus,
+        card: Card::NotAsked,
         title: None,
         text_chars: None,
         crashed: false,
@@ -488,6 +530,9 @@ struct Session<'a> {
     seen: Seen,
     end: Instant,
     waits: Waits,
+    /// Whether the browser was asked for the graphics card: a look that finds it has no WebGL with the request ends at
+    /// the renderer, for [`super::graphics`] to run again without it.
+    card: bool,
 }
 
 impl Session<'_> {
@@ -510,11 +555,25 @@ impl Session<'_> {
         wait: Duration,
     ) -> Result<Value, Step> {
         let deadline = self.by(wait);
-        let id = self
-            .wire
+        let id = self.ask(method, params, session).await?;
+        self.answer(id, deadline).await
+    }
+
+    /// Sends a command and returns its id: [`Session::answer`] takes the answer, whenever it is wanted.
+    async fn ask(
+        &mut self,
+        method: &str,
+        params: Value,
+        session: Option<&str>,
+    ) -> Result<u64, Step> {
+        self.wire
             .send(method, params, session)
             .await
-            .map_err(Step::Broken)?;
+            .map_err(Step::Broken)
+    }
+
+    /// The answer to command `id`, handling every event that comes until it does or `deadline` passes.
+    async fn answer(&mut self, id: u64, deadline: Instant) -> Result<Value, Step> {
         loop {
             if let Some(answer) = self.answers.take(id) {
                 return answer.map_err(Step::Refused);
@@ -571,6 +630,16 @@ impl Session<'_> {
             Ok(answer) => Rendering::of(answer.pointer("/result/value").and_then(Value::as_str)),
             Err(_) => Rendering::Unknown,
         };
+        if self.card
+            && !matches!(
+                report.rendering,
+                Rendering::Hardware(_) | Rendering::Software(_)
+            )
+        {
+            // The request took the browser's WebGL away or left it unreadable: no page can be looked at as it would be
+            // without it, so the look ends here and is run again without the request.
+            return None;
+        }
         let page = self.target().await.ok()?;
         self.page = Some(page.clone());
         for (method, params) in [
@@ -628,36 +697,29 @@ impl Session<'_> {
         };
         let window_start = Instant::now();
         let window_end = self.by(self.waits.frames);
+        // The picture is asked for a frame early, so its wait runs under the window's end and not after it.
+        self.until_picture_is_due(window_start, window_end).await;
+        let shot = PictureAsk::ask(self, &page, window_end).await;
         self.until(window_end, |_| false).await;
         report.frames = self.frames(window_start, Instant::now().min(window_end));
-        let png = match self.picture(&page, report).await {
-            Some(base64) => {
-                let png = super::base64::decode(&base64);
-                let size = png
-                    .as_ref()
-                    .and_then(|bytes| {
-                        crate::image::CheckedImage::check(
-                            bytes.clone(),
-                            &crate::image::ImageLimits::none(),
-                        )
-                        .ok()
-                    })
-                    .map_or(VIEWPORT, |image| (image.width(), image.height()));
-                report.screen = self.read_picture(&helper, &base64, size).await;
-                png
-            }
-            None => None,
-        };
-        let said = match self
-            .call(
+        // The title and the text are asked for while the picture is on its way: both answers wait for a gap between the
+        // page's frames, and a heavy page's gap is a second or more.
+        let said = self
+            .ask(
                 "Runtime.evaluate",
                 json!({"expression": script::SAID, "returnByValue": true}),
                 Some(&page),
-                self.waits.said,
             )
-            .await
-        {
-            Ok(answer) => said_of(answer.pointer("/result/value")),
+            .await;
+        let png = match self.picture(shot, report).await {
+            Some(base64) => self.keep_picture(&helper, &base64, report).await,
+            None => None,
+        };
+        let said = match said {
+            Ok(id) => match self.answer(id, self.by(self.waits.said)).await {
+                Ok(answer) => said_of(answer.pointer("/result/value")),
+                Err(_) => None,
+            },
             Err(_) => None,
         };
         if let Some((title, text)) = said.or_else(|| self.seen.said.clone()) {
@@ -735,30 +797,52 @@ impl Session<'_> {
         }
     }
 
-    /// Takes the picture, as the protocol sends it (png in base64); sets the report's screen to the wait when none came.
-    async fn picture(&mut self, page: &str, report: &mut PageReport) -> Option<String> {
-        let asked = Instant::now();
-        let taken = self
-            .call(
-                "Page.captureScreenshot",
-                json!({"format": "png"}),
-                Some(page),
-                self.waits.shot,
-            )
-            .await
-            .ok()
-            .and_then(|answer| {
+    /// The picture asked for, as the protocol sends it (png in base64); sets the report's screen to the wait when none came.
+    async fn picture(&mut self, shot: PictureAsk, report: &mut PageReport) -> Option<String> {
+        let taken = match shot.asked {
+            Some(id) => self.answer(id, shot.by).await.ok().and_then(|answer| {
                 answer
                     .get("data")
                     .and_then(Value::as_str)
                     .map(str::to_owned)
-            });
+            }),
+            None => None,
+        };
         if taken.is_none() {
             report.screen = Screen::NotPainted {
-                waited: elapsed(asked),
+                waited: elapsed(shot.at),
             };
         }
         taken
+    }
+
+    /// Handles messages until the picture is due: a frame's time before the window ends ([`picture_due`]).
+    async fn until_picture_is_due(&mut self, start: Instant, end: Instant) {
+        loop {
+            let due = picture_due(&self.seen.frames, start, end, SHOT_LEAD);
+            if Instant::now() >= due || self.pump(due).await.is_err() {
+                return;
+            }
+        }
+    }
+
+    /// Decodes the picture the browser sent, reads what it holds into the report's screen, and returns its bytes.
+    async fn keep_picture(
+        &mut self,
+        helper: &str,
+        base64: &str,
+        report: &mut PageReport,
+    ) -> Option<Vec<u8>> {
+        let png = super::base64::decode(base64);
+        let size = png
+            .as_ref()
+            .and_then(|bytes| {
+                crate::image::CheckedImage::check(bytes.clone(), &crate::image::ImageLimits::none())
+                    .ok()
+            })
+            .map_or(VIEWPORT, |image| (image.width(), image.height()));
+        report.screen = self.read_picture(helper, base64, size).await;
+        png
     }
 
     /// What the picture holds, read by the helper page.
@@ -1052,6 +1136,59 @@ impl Session<'_> {
             })
             .filter(|own| Some(own) != top)
     }
+}
+
+/// The picture's request: its command (none when it could not be sent), when it was sent, and when its wait ends.
+struct PictureAsk {
+    asked: Option<u64>,
+    at: Instant,
+    by: Instant,
+}
+
+impl PictureAsk {
+    /// Asks the page `page` for its picture. The wait is the same whenever the picture is asked for: `waits.shot` after the
+    /// window's end (or after the ask, when that is later), so a picture asked for early has the time it asked early too.
+    async fn ask(session: &mut Session<'_>, page: &str, window_end: Instant) -> Self {
+        let at = Instant::now();
+        let by = (at.max(window_end) + session.waits.shot).min(session.end);
+        let asked = session
+            .ask(
+                "Page.captureScreenshot",
+                json!({"format": "png"}),
+                Some(page),
+            )
+            .await
+            .ok();
+        Self { asked, at, by }
+    }
+}
+
+/// When to ask for the picture, so that it comes as the window ends: `end` less the longest stretch without a frame so
+/// far (a stretch still going counts, and the one from the window's start to the first frame), at most `lead`. A picture
+/// needs a frame of its own, which a page that draws in software takes as long to make as any other, so a page whose
+/// frames come every second is asked a second before the window ends, and one that draws at 60 a second a frame before:
+/// asked at the end, it would wait that long again after it. Never before `start`.
+pub(super) fn picture_due(
+    frames: &[Instant],
+    start: Instant,
+    end: Instant,
+    lead: Duration,
+) -> Instant {
+    let mut longest = Duration::ZERO;
+    let mut last = start;
+    for at in frames
+        .iter()
+        .copied()
+        .filter(|at| *at >= start && *at < end)
+    {
+        longest = longest.max(at.saturating_duration_since(last));
+        last = at;
+    }
+    // The stretch still going is as long as the time since `last`, and equals the time left at their midpoint.
+    let midpoint = last + end.saturating_duration_since(last) / 2;
+    let after_longest = end.checked_sub(longest).unwrap_or(start);
+    let earliest = end.checked_sub(lead).unwrap_or(start);
+    earliest.max(after_longest.min(midpoint)).max(start)
 }
 
 /// A place from an address and a 0-based line and column, as the protocol counts them; the report counts from 1.

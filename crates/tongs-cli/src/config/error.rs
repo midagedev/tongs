@@ -14,7 +14,8 @@ use super::keyboard_probe::Bound;
 use super::keys::{self, Kind};
 use super::path::{Named, NoPlace, VARIABLE};
 use super::resolve::{
-    ASK_BUDGET_VAR, ENDPOINT_VAR, KEYBOARD_PROBE_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR,
+    ASK_BUDGET_VAR, BROWSER_GPU_VAR, ENDPOINT_VAR, KEYBOARD_PROBE_VAR, MOTION_WORDS, Pick,
+    REDUCED_MOTION_VAR,
 };
 use crate::effort::NotIncreasing;
 use crate::exit::Exit;
@@ -95,6 +96,8 @@ pub(crate) enum Error {
     BadAskBudget { value: OsString },
     /// `$TONGS_KEYBOARD_PROBE` holds a value that is neither `off` nor a wait [`Bound::new`] takes.
     BadKeyboardProbe { value: OsString },
+    /// `$TONGS_BROWSER_GPU` holds a value that is none of the words it accepts.
+    BadBrowserGpu { value: OsString },
     /// `tongs config get`, `set` or `unset` could not do what it was asked.
     EditRefused(EditRefused),
 }
@@ -143,7 +146,8 @@ impl Error {
             | Self::EditRefused(_)
             | Self::BadReducedMotion { .. }
             | Self::BadAskBudget { .. }
-            | Self::BadKeyboardProbe { .. } => Exit::Config,
+            | Self::BadKeyboardProbe { .. }
+            | Self::BadBrowserGpu { .. } => Exit::Config,
         }
     }
 }
@@ -164,6 +168,20 @@ fn bad_keyboard_probe(value: &OsStr) -> String {
 )]
 fn escaped(value: &OsStr) -> String {
     format!("{value:?}")
+}
+
+/// The refusal of a variable of the words of [`MOTION_WORDS`] that holds none of them: its code, the variable and what it held.
+fn not_a_word(
+    f: &mut fmt::Formatter<'_>,
+    code: &str,
+    variable: &str,
+    value: &OsStr,
+) -> fmt::Result {
+    write!(
+        f,
+        "{code}: ${variable} is {}, which is not a word it accepts — use {MOTION_WORDS}, or unset it",
+        escaped(value)
+    )
 }
 
 /// A key as a refusal names it: the path in backticks, or the whole file for the empty path.
@@ -295,17 +313,14 @@ impl fmt::Display for Error {
                 f,
                 "bad_endpoint: the value of ${ENDPOINT_VAR} is not valid UTF-8 — a URL is plain text"
             ),
-            Self::BadReducedMotion { value } => write!(
-                f,
-                "bad_reduced_motion: ${REDUCED_MOTION_VAR} is {}, which is not a word it accepts — use {MOTION_WORDS}, or unset it",
-                escaped(value)
-            ),
-            Self::BadAskBudget { value } => write!(
-                f,
-                "bad_ask_budget: ${ASK_BUDGET_VAR} is {}, which is not a word it accepts — use {MOTION_WORDS}, or unset it",
-                escaped(value)
-            ),
+            Self::BadReducedMotion { value } => {
+                not_a_word(f, "bad_reduced_motion", REDUCED_MOTION_VAR, value)
+            }
+            Self::BadAskBudget { value } => not_a_word(f, "bad_ask_budget", ASK_BUDGET_VAR, value),
             Self::BadKeyboardProbe { value } => f.write_str(&bad_keyboard_probe(value)),
+            Self::BadBrowserGpu { value } => {
+                not_a_word(f, "bad_browser_gpu", BROWSER_GPU_VAR, value)
+            }
             Self::EditRefused(refused) => fmt::Display::fmt(refused, f),
         }
     }

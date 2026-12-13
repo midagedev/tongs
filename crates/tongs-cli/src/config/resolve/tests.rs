@@ -4,6 +4,8 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
+use tongs_core::tools::Graphics;
+
 use super::{
     Address, Chosen, Flags, Given, Origin, Origins, Pick, Resolved, Setting, Var, resolve,
 };
@@ -625,6 +627,121 @@ fn a_motion_variable_that_is_not_text_is_refused_like_any_other_value_that_is_no
         error.to_string().contains("$TONGS_REDUCED_MOTION"),
         "{error}"
     );
+}
+
+/// `vars` and a file whose `browser_gpu` is `file` (absent when `None`), resolved.
+fn gpu(vars: &[(&str, &str)], file: Option<&str>) -> Result<Resolved, Error> {
+    let text = match file {
+        None => "{}".to_owned(),
+        Some(word) => format!(r#"{{ "browser_gpu": "{word}" }}"#),
+    };
+    resolve(&loaded(&text), &Flags::default(), &env(vars))
+}
+
+#[test]
+fn the_browser_is_not_asked_for_the_card_unless_the_variable_or_the_file_says_on_and_the_variable_wins()
+ {
+    let origin_of = |set_by: &str| match set_by {
+        "variable" => Some(Origin::Env(Var::BrowserGpu)),
+        "file" => Some(in_file("browser_gpu")),
+        _ => None,
+    };
+    for (var, file, graphics, set_by, what) in [
+        (
+            None,
+            None,
+            Graphics::Software,
+            "nothing",
+            "nothing says: it does not ask",
+        ),
+        (
+            Some(""),
+            None,
+            Graphics::Software,
+            "nothing",
+            "an empty variable is unset",
+        ),
+        (None, Some("on"), Graphics::Card, "file", "the file says on"),
+        (
+            None,
+            Some("off"),
+            Graphics::Software,
+            "file",
+            "the file says off",
+        ),
+        (
+            Some("off"),
+            None,
+            Graphics::Software,
+            "variable",
+            "the variable says off",
+        ),
+        (
+            Some("0"),
+            None,
+            Graphics::Software,
+            "variable",
+            "0 is an off word",
+        ),
+        (
+            Some("on"),
+            None,
+            Graphics::Card,
+            "variable",
+            "the variable says on",
+        ),
+        (
+            Some("off"),
+            Some("on"),
+            Graphics::Software,
+            "variable",
+            "the variable wins over on",
+        ),
+        (
+            Some("on"),
+            Some("off"),
+            Graphics::Card,
+            "variable",
+            "the variable wins over off",
+        ),
+        (
+            Some(""),
+            Some("off"),
+            Graphics::Software,
+            "file",
+            "an empty variable leaves the file's word",
+        ),
+    ] {
+        let vars: Vec<(&str, &str)> = var
+            .map(|value| ("TONGS_BROWSER_GPU", value))
+            .into_iter()
+            .collect();
+        let got = gpu(&vars, file).unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(got.browser_gpu.graphics(), graphics, "{what}");
+        assert_eq!(
+            got.origins.of("browser_gpu"),
+            origin_of(set_by).as_ref(),
+            "{what}: what set it"
+        );
+    }
+}
+
+#[test]
+fn a_gpu_variable_that_is_no_word_is_refused_by_name_with_what_it_held() {
+    for value in ["maybe", "2", "software"] {
+        let error = gpu(&[("TONGS_BROWSER_GPU", value)], None).unwrap_err();
+        let Error::BadBrowserGpu { value: held } = &error else {
+            panic!("{value:?}: not the refusal that names the variable: {error:?}");
+        };
+        assert_eq!(held, value, "the refusal carries the value");
+        let text = error.to_string();
+        assert!(
+            text.starts_with("bad_browser_gpu: $TONGS_BROWSER_GPU is ")
+                && text.contains(&format!("{value:?}"))
+                && text.contains(super::MOTION_WORDS),
+            "names the variable, the value and the accepted words: {text}"
+        );
+    }
 }
 
 /// `vars` and a file whose `ask_budget` is `file` (absent when `None`), resolved.

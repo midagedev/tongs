@@ -427,3 +427,44 @@ does not run.
   sandbox refuses, type it as a `!` line, or set `sandbox` to `off` for a chat that needs it.
 - **A cost per command.** Landlock and seccomp are applied once for each command, and `sandbox-exec` is one more
   program to start; the measured sizes are in `docs/design.md` §7.4.
+
+## The page tool's browser and the graphics card
+
+The `page` tool's browser (and the page check that runs before a turn ends) is confined on Linux as `shell` is, and
+narrower: below it can write its own profile folder and `/dev/null`, and nothing else. That is the rule list the engine
+is given, and it is the same with or without a graphics card. A browser with no graphics device to open draws every WebGL
+frame in software, which costs CPU time and shows the machine's speed, not the page's.
+
+**The setting.** The config key `browser_gpu` (`$TONGS_BROWSER_GPU` wins) is `off` or `on`, and the default is `off`.
+`off` asks the browser for nothing and opens nothing: the rule list is the one above, and a page's WebGL is drawn in
+software. `on`, on Linux, asks the browser once per run to draw on the machine's graphics card, and opens the graphics
+device nodes to it.
+
+**What `on` opens.** Exactly the device nodes found in `/dev` when the look starts: each node of `/dev/dri/` (the
+`card*` and `renderD*` nodes) and each `/dev/nvidia*` node that is a character device. Each is one entry of the rule list,
+granted as one file for writing and truncating. Nothing else is added:
+
+- no folder is granted, so no file can be created, removed, renamed or linked below `/dev`, `/dev/dri` or
+  `/dev/nvidia-caps`, and a node that appears later is not covered;
+- no other device is granted (`/dev/fb0`, disks, terminals, `/dev/mem` stay as they were), and the work folder, the
+  session's temp folder and the rest of the disk stay read-only to the browser;
+- the grant is not made at all where no node was found: the card is not asked for, the look draws in software, and the
+  report says so in a `graphics:` line;
+- a look that is run again in software (the browser did not take the request) is run with no node granted.
+
+**What `on` opens to a page.** A page's shaders are compiled and run in the browser's GPU process, against the graphics
+driver, through the node the browser has opened. So the driver's own interface to the device (its `ioctl` calls and the
+memory it maps) is reachable from page-supplied content, as it is in any browser on a machine with a card; the engine's
+write rules do not narrow what the driver accepts through an open node, and a defect in the driver or in the browser's
+graphics stack is then one more way for a hostile page to act as the browser's user. This is the trade: `on` widens what
+a hostile page can reach, from the browser's software rasteriser to the driver of the machine's card.
+
+**What it buys.** A look that draws on the card instead of in software, with the same findings on the pages measured: the
+CPU time and the frames are in `CHANGELOG.md`, in the entry on the graphics card. The browser is asked for the card with
+`--use-angle=gl-egl`; `--use-angle=vulkan` is not used, because it changed what a page reports.
+
+**Who decides.** The default is `off` until the owner of the project decides to widen the browser's confinement
+(2026-12-13). The decision is one constant, `DEFAULT` in `crates/tongs-cli/src/config/browser_gpu.rs`, and a user can
+make it for themselves with `browser_gpu` in the config file. A test holds that the rule list under `off` has no
+`/dev/dri` or `/dev/nvidia` path, and another that under `on` it holds exactly the listed nodes, as files
+(`crates/tongs-core/src/tools/shell/sandbox/tests.rs`).

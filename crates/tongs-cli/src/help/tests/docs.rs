@@ -63,7 +63,7 @@ const DOCS: [(&str, &str, bool); 20] = [
 ];
 
 /// The flags the documents name that no tongs command has, each with whose it is.
-const FOREIGN: [(&str, &str); 20] = [
+const FOREIGN: [(&str, &str); 21] = [
     (
         "--no-reasoning-preserve",
         "llama-server's, in `docs/servers.md`'s section on attaching to it",
@@ -82,6 +82,11 @@ const FOREIGN: [(&str, &str); 20] = [
     (
         "--tag",
         "cargo install's, in `docs/install.md`'s build lines",
+    ),
+    // 2026-12-13: the changelog names the launch flag of the browser's graphics request.
+    (
+        "--use-angle",
+        "the browser's, in the changelog's entry on the graphics card",
     ),
     (
         "--check",

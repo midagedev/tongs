@@ -40,6 +40,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("overview", Kind::Session),
     ("page_check", Kind::Session),
     ("browser", Kind::Start),
+    ("browser_gpu", Kind::Start),
     ("sandbox", Kind::Session),
     ("max_turns", Kind::Session),
     ("timeout", Kind::Session),
@@ -136,8 +137,9 @@ pub(crate) fn source_of(origin: &Origin) -> String {
     }
 }
 
-/// The `page_check` and `browser` rows: whether the stop check is on, and the browser named for pages, with sources.
-fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 2] {
+/// The `page_check`, `browser` and `browser_gpu` rows: whether the stop check is on, the browser named for pages, and
+/// whether it is asked for the graphics card, with sources.
+fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 3] {
     let browser = resolved.browser.as_ref();
     [
         (
@@ -149,6 +151,11 @@ fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 2]
             "browser",
             browser.map_or_else(|| "-".to_owned(), |given| given.value.display().to_string()),
             browser.map(|given| source_of(&given.origin)),
+        ),
+        (
+            "browser_gpu",
+            resolved.browser_gpu.name().to_owned(),
+            resolved.origins.of("browser_gpu").map(source_of),
         ),
     ]
 }

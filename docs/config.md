@@ -63,6 +63,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `overview` | `on` or `off`: whether a new session with tools is shown the work folder's top level in its first note | session |
 | `page_check` | `on` or `off`: whether the pages a session changed are opened in a headless browser before a turn ends | session |
 | `browser` | the path of the Chrome, Chromium, Edge or Brave program pages open in | read at start |
+| `browser_gpu` | `off` (the default) or `on`: whether the page tool's browser is asked for the machine's graphics card, and given the graphics device nodes to reach it, with software as the fallback (`$TONGS_BROWSER_GPU` wins) | read at start |
 | `sandbox` | `work-folder` or `off`: what holds a command the model runs | session |
 | `max_turns` | the most model turns of `tongs run PROMPT` (the chat has no such bound) | session |
 | `timeout` | the seconds `tongs run PROMPT` may take, counted from its first request | session |
@@ -354,6 +355,10 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   thinking budget. `$TONGS_KEYBOARD_PROBE` is `off` or a whole number of milliseconds from 1 to 10000 (empty is as unset,
   any other value is refused by name, exit code 78), wins over the file's `keyboard_probe` and is shown as
   `keyboard_probe_source`.
+  `$TONGS_BROWSER_GPU` takes the same words as `$TONGS_REDUCED_MOTION`, wins over the file's `browser_gpu` and is shown as `browser_gpu_source`: on
+  asks the page tool's browser for the graphics card and opens the graphics device nodes to it (`docs/permissions.md`,
+  "The page tool's browser and the graphics card"); off, the default, asks nothing and opens nothing, so the browser draws
+  as it did before the key existed (in software on a machine with no card).
 - **The keys are checked strictly.** An unknown key, a wrong type, a repeated key or invalid JSON is refused by its key
   path (or line and column) with exit code 78, before the server is asked. The file's shape is checked then, and its
   values when a command uses them.
@@ -384,6 +389,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `overview` | `on` (the default) or `off`: whether the first context note of a new session with tools shows the work folder's top level (`tongs chat` and `tongs run PROMPT`; no flag) |
 | `page_check` | `on` (the default; experimental in 0.1.0: its default may change) or `off`: whether each page (`.html`, `.htm`) a session wrote or edited is opened in a headless browser before a turn ends, its findings handed back to the model at most twice in your turn (`tongs chat` and `tongs run PROMPT`; `--no-page-check` wins). It runs where opening a page runs without asking: mode `all`, or an allow rule `page` |
 | `browser` | the path of the Chrome, Chromium, Edge or Brave program the `page` tool and the page check open pages in (`$TONGS_BROWSER` wins); without either, tongs looks on `PATH` for `chromium`, `google-chrome`, `microsoft-edge`, `brave-browser` and the like, and on macOS in `Applications` |
+| `browser_gpu` | `off` (the default) or `on`: for the `page` tool and the page check, whether the browser is asked to draw WebGL on the machine's graphics card (on Linux, once per run: the first look asks, and what it finds is kept for the run); under the sandbox `on` lets the browser open the graphics device nodes it finds at the look's start (`/dev/dri/*`, `/dev/nvidia*`: each node as one file, for writing and truncating only, no folder, nothing that creates, removes or renames a file), which is what it needs to reach the card, and nothing else more than before (`docs/permissions.md`, `SECURITY.md`); where the browser draws on a card the report's `webgl:` line names it; where it draws in software anyway, has no WebGL with the request, does not start with it or crashes with it, or no node was found to open, the look runs in software as it did, the report's `graphics:` line says the card was asked for and not used, and later looks of the run do not ask; `off` never asks and opens no node, so the sandbox rules are the ones the browser had before the key (a machine with no card draws in software either way); `$TONGS_BROWSER_GPU` wins; macOS and Windows are not asked either way |
 | `max_turns` | a whole number of 1 or more: the most model turns of `tongs run PROMPT` (`--max-turns` wins); the chat has no such bound |
 | `timeout` | a whole number of seconds, 1 or more: how long `tongs run PROMPT` may take from its first request (`--timeout` wins) |
 | `idle_timeout` | a whole number of seconds, 1 or more: how long a stream that began may say nothing between two pieces before tongs stops the request and sends it again under the retry rule, with a `waiting` row (`--idle-timeout` wins); read by `tongs run PROMPT` only: the chat, `-p` and `--script` stop a silent stream at the default, 300 s. The wait before the first piece is not under it. A server that stays silent ends the run after the five retries (exit 75) |

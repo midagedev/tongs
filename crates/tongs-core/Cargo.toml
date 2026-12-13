@@ -65,8 +65,9 @@ thiserror = { workspace = true, features = ["std"] }
 
 [target.'cfg(unix)'.dependencies]
 # nix: MIT. `killpg`: ending a process group is a signal to a group id, which std exposes only through `unsafe` libc
-# calls (R1 sends that need to a dependency).
-nix = { version = "0.32", default-features = false, features = ["signal"] }
+# calls (R1 sends that need to a dependency). `sched`: `sched_getaffinity` and `sched_setaffinity`, the calls that hold the
+# browser a page is opened in to a few CPUs (`tools/page/cpus.rs`); the feature adds no crate (`nix` is already here).
+nix = { version = "0.32", default-features = false, features = ["signal", "sched"] }
 # rustix: Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT (taken as MIT); already in the tree under tongs-cli and
 # crossterm. The `fs` functions the work folder's file tools open with: `openat`, `openat2`, `mkdirat`, `statat`,
 # `renameat`, `unlinkat` and a directory listing, all relative to a directory descriptor, so a path checked once is

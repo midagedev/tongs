@@ -31,7 +31,7 @@ fn table() -> Vec<(Error, Exit)> {
         named,
         error: io::Error::from(io::ErrorKind::NotFound),
     };
-    vec![
+    let mut table = vec![
         (unreadable(Named::Flag), Exit::Config),
         (unreadable(Named::Variable), Exit::Config),
         (unreadable(Named::Platform), Exit::Config),
@@ -122,25 +122,26 @@ fn table() -> Vec<(Error, Exit)> {
             Exit::CantCreate,
         ),
         (Error::EndpointNotUnicode, Exit::Usage),
-        (
+    ];
+    // The variables that hold a value that is none of the words they take.
+    table.extend(
+        [
             Error::BadReducedMotion {
                 value: "maybe".into(),
             },
-            Exit::Config,
-        ),
-        (
             Error::BadAskBudget {
                 value: "maybe".into(),
             },
-            Exit::Config,
-        ),
-        (
             Error::BadKeyboardProbe {
                 value: "maybe".into(),
             },
-            Exit::Config,
-        ),
-    ]
+            Error::BadBrowserGpu {
+                value: "maybe".into(),
+            },
+        ]
+        .map(|error| (error, Exit::Config)),
+    );
+    table
 }
 
 #[test]

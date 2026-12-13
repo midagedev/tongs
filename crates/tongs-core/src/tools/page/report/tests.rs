@@ -1,6 +1,6 @@
 use super::{
-    ErrorKind, FailedRequest, Finding, Frames, Listed, Load, OwnSandbox, PageFault, PageReport,
-    Place, Rendering, SHOWN, Screen, Shot, Verdict, cut,
+    Card, Cpus, ErrorKind, FailedRequest, Finding, Frames, Listed, Load, NotUsed, OwnSandbox,
+    PageFault, PageReport, Place, Rendering, SHOWN, Screen, Shot, Verdict, cut,
 };
 use crate::units::Millis;
 
@@ -28,6 +28,8 @@ fn clean() -> PageReport {
         rendering: Rendering::of(Some(
             "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))",
         )),
+        cpus: Cpus::Held { on: 4, of: 20 },
+        card: Card::NotAsked,
         title: Some("World".to_owned()),
         text_chars: Some(42),
         crashed: false,
@@ -36,6 +38,9 @@ fn clean() -> PageReport {
     }
 }
 
+// RE-PIN(2026-12-13): the `frames:` line and the one-line summary of a look drawn in software now say, in plain words,
+// that the count is the machine's speed and not the page's (a model chased "1 frame in 4.0 s" for many turns). Red line
+// before the change: `left: "…the longest stretch without one 0.0 s\n…" right: "…without one 0.0 s; this browser draws…"`.
 #[test]
 fn a_clean_page_reads_one_fact_a_line_and_its_line_says_no_errors() {
     let report = clean();
@@ -46,7 +51,9 @@ fn a_clean_page_reads_one_fact_a_line_and_its_line_says_no_errors() {
          load: done 0.4 s after opening\n\
          errors: none\n\
          failed requests: none\n\
-         frames: 240 drawn in the 4.0 s after load; the longest stretch without one 0.0 s\n\
+         frames: 240 drawn in the 4.0 s after load; the longest stretch without one 0.0 s; this browser draws in software \
+         on this machine, so the count is this machine's speed and not the page's speed on a person's graphics card, and \
+         is no finding about the page\n\
          screen: 1280×800, 19.0 % differs from its main colour #000000; 453 colours\n\
          webgl: in software (ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)))): a low frame count may be \
          this machine, not the page\n\
@@ -54,7 +61,8 @@ fn a_clean_page_reads_one_fact_a_line_and_its_line_says_no_errors() {
     );
     assert_eq!(
         report.line(),
-        "world.html opened in Chrome 160 headless: no errors, 240 frames in 4.0 s, software rendering"
+        "world.html opened in Chrome 160 headless: no errors, 240 frames in 4.0 s, software rendering: the frame count is \
+         this machine's speed, not the page's"
     );
 }
 
@@ -189,7 +197,8 @@ fn a_page_that_loaded_with_no_error_and_was_not_pictured_in_time_is_slow_and_say
     assert_eq!(
         report.line(),
         "world.html opened in Chrome 160 headless: no errors, 240 frames in 4.0 s, \
-         slow: no frame reached the screen in 8.0 s, software rendering"
+         slow: no frame reached the screen in 8.0 s, software rendering: the frame count is this machine's speed, not the \
+         page's"
     );
 }
 
@@ -294,4 +303,81 @@ fn a_cut_keeps_the_first_line_and_marks_what_it_left_out() {
     assert_eq!(cut("  short  \nsecond line", 200), "short");
     assert_eq!(cut("abcdef", 3), "abc…");
     assert_eq!(cut("abc", 3), "abc");
+}
+
+#[test]
+fn a_hold_of_the_cpus_the_system_refused_is_a_line_and_one_that_worked_is_not() {
+    let mut report = clean();
+    assert!(!report.text().contains("cpus:"), "{}", report.text());
+    report.cpus = Cpus::Free;
+    assert!(!report.text().contains("cpus:"), "{}", report.text());
+    report.cpus = Cpus::Refused;
+    let text = report.text();
+    assert!(
+        text.contains(
+            "cpus: not held: the system refused the call; the browser's CPU time may be several times what it needs"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_frame_count_drawn_on_a_card_is_not_called_the_machine_s() {
+    let mut report = clean();
+    report.rendering = Rendering::of(Some(
+        "ANGLE (NVIDIA Corporation, NVIDIA GB10/PCIe, OpenGL ES 3.2)",
+    ));
+    let text = report.text();
+    assert!(
+        text.contains(
+            "\nframes: 240 drawn in the 4.0 s after load; the longest stretch without one 0.0 s\n"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("this machine's speed"), "{text}");
+    assert!(
+        text.contains("\nwebgl: ANGLE (NVIDIA Corporation, NVIDIA GB10/PCIe, OpenGL ES 3.2)\n"),
+        "{text}"
+    );
+    assert_eq!(
+        report.line(),
+        "world.html opened in Chrome 160 headless: no errors, 240 frames in 4.0 s"
+    );
+}
+
+#[test]
+fn a_card_asked_for_and_not_used_is_a_line_and_one_used_or_not_asked_is_not() {
+    let mut report = clean();
+    assert!(!report.text().contains("graphics:"), "{}", report.text());
+    report.card = Card::Used;
+    assert!(!report.text().contains("graphics:"), "{}", report.text());
+    for (why, said) in [
+        (
+            NotUsed::DrewInSoftware,
+            "the browser drew in software on this machine",
+        ),
+        (
+            NotUsed::NoAnswer,
+            "the browser did not answer with it, so this look was run again in software",
+        ),
+        (
+            NotUsed::Crashed,
+            "the browser crashed with it, so this look was run again in software",
+        ),
+        (
+            NotUsed::NoRenderer,
+            "the browser had no WebGL with it, so this look was run again in software",
+        ),
+        (
+            NotUsed::NoNode,
+            "no graphics device node was found for the browser to open under the sandbox, so this look drew in software",
+        ),
+    ] {
+        report.card = Card::NotUsed(why);
+        let text = report.text();
+        assert!(
+            text.contains(&format!("\ngraphics: the graphics card was asked for and {said}; later looks of this run do not ask")),
+            "{why:?}: {text}"
+        );
+    }
 }

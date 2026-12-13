@@ -654,6 +654,137 @@ fn a_kept_place_is_carved_out_and_the_sandbox_stays_enforced() {
 /// joined), the Landlock half, the seccomp half, both, and one `true` started on a restricted thread against one started
 /// on a plain thread. A measurement for a quiet machine, not a check:
 /// `cargo test -p tongs-core --lib the_parts_of_the_cost -- --ignored --nocapture`.
+/// The confinement of the shell and of a browser not asked for the card, as the engine's rules read them.
+fn confinements() -> (Arc<WorkConfinement>, WorkConfinement) {
+    let state = SandboxState::resolve(
+        SandboxChoice::Default,
+        &landlock(),
+        Some(session_temp()),
+        &[],
+    );
+    let Ok(Confine::Work(work)) = state.confine(&["/work".to_owned()]) else {
+        panic!("a confined state confines");
+    };
+    let only = work.only(PathBuf::from("/session/tmp/tongs-0"));
+    (work, only)
+}
+
+#[test]
+fn the_rules_of_a_confinement_with_no_device_list_no_graphics_path_at_all() {
+    let (work, only) = confinements();
+    let temp = session_temp();
+    assert_eq!(
+        work.write_rules(),
+        [
+            (PathBuf::from("/work"), WritePlace::Folder),
+            (temp, WritePlace::Folder),
+            (PathBuf::from("/dev/null"), WritePlace::Node),
+        ],
+        "the shell: the work folder, the temp folder and the null device"
+    );
+    assert_eq!(
+        only.write_rules(),
+        [
+            (PathBuf::from("/session/tmp/tongs-0"), WritePlace::Folder),
+            (PathBuf::from("/dev/null"), WritePlace::Node),
+        ],
+        "a browser not asked for the card: its profile and the null device"
+    );
+    for (path, _) in work.write_rules().into_iter().chain(only.write_rules()) {
+        assert!(
+            !path.starts_with("/dev/dri") && !path.starts_with("/dev/nvidia"),
+            "{} is a graphics path",
+            path.display()
+        );
+    }
+}
+
+#[test]
+fn the_rules_of_a_browser_asked_for_the_card_add_exactly_its_nodes_as_files() {
+    let (_, only) = confinements();
+    let nodes = vec![
+        PathBuf::from("/dev/dri/renderD128"),
+        PathBuf::from("/dev/nvidiactl"),
+    ];
+    let asked = only.with_devices(nodes.clone());
+    assert_eq!(
+        asked.write_rules(),
+        [
+            (PathBuf::from("/session/tmp/tongs-0"), WritePlace::Folder),
+            (PathBuf::from("/dev/null"), WritePlace::Node),
+            (nodes[0].clone(), WritePlace::Node),
+            (nodes[1].clone(), WritePlace::Node),
+        ],
+        "the profile and the null device as before, and the two nodes, each as one file"
+    );
+    assert!(
+        asked
+            .write_rules()
+            .iter()
+            .all(|(path, place)| *place == WritePlace::Node || !path.starts_with("/dev")),
+        "no folder below the device folder is opened"
+    );
+}
+
+/// A node the confinement names opens for writing and one it does not name does not: `/dev/zero` is the node named, and
+/// `/dev/full` (writable to everyone, as `/dev/zero` is) the one that is not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_device_node_the_confinement_names_opens_for_writing_and_no_other_does() {
+    use std::io;
+
+    let probe = Probe::detect();
+    let Ok(engine) = probe.answer().clone() else {
+        println!(
+            "SKIP a_device_node_the_confinement_names: this machine cannot enforce: {probe:?}"
+        );
+        return;
+    };
+    let base = std::env::temp_dir().join(format!("tongs-devices-{}", std::process::id()));
+    std::fs::create_dir_all(&base).expect("a folder");
+    let Ok(Confine::Work(work)) = (SandboxState::Enforced {
+        engine,
+        temp: Some(base.clone()),
+        kept: Vec::new(),
+    })
+    .confine(&[]) else {
+        panic!("an enforced state confines");
+    };
+    let alone = work.only(base.clone());
+    let granted = alone.with_devices(vec![PathBuf::from("/dev/zero")]);
+    let opens_on_a_thread = |confinement: &WorkConfinement| {
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    landlock_this_thread(confinement).expect("landlock applies");
+                    ["/dev/zero", "/dev/full"].map(|node| {
+                        std::fs::OpenOptions::new()
+                            .write(true)
+                            .open(node)
+                            .map(drop)
+                            .map_err(|error| error.kind())
+                    })
+                })
+                .join()
+                .expect("the thread ends")
+        })
+    };
+    assert_eq!(
+        opens_on_a_thread(&alone),
+        [
+            Err(io::ErrorKind::PermissionDenied),
+            Err(io::ErrorKind::PermissionDenied)
+        ],
+        "no node is named: neither opens"
+    );
+    assert_eq!(
+        opens_on_a_thread(&granted),
+        [Ok(()), Err(io::ErrorKind::PermissionDenied)],
+        "the named node opens, the other does not"
+    );
+    std::fs::remove_dir_all(&base).ok();
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 #[ignore = "a measurement for a quiet machine, not a check"]

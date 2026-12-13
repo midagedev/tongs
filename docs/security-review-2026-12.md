@@ -52,6 +52,12 @@ describe the build that was reviewed, and each one stays true of that build.
   `a_json_run_on_a_terminal_writes_out_the_controls_json_leaves_raw_and_a_pipe_gets_the_line_as_it_is`.
 - **What was not tested** is the list under "Not tested" below, unchanged. This status adds no result to it.
 
+- **Addendum, 2026-12-13 (not part of the review).** The `page` tool's browser has an opt-in setting, `browser_gpu` (off by
+  default), that widens its Linux confinement from the profile folder and `/dev/null` to also the graphics device nodes
+  found at the look's start, each as one file for writing and truncating, so that a page's shaders reach the graphics
+  driver; the default build is as reviewed. `docs/permissions.md`, "The page tool's browser and the graphics card", says what
+  it opens and what stays closed.
+
 ## The review
 
 Threat model: the model is the adversary (controls every tool call's arguments) and the repository is hostile

@@ -1178,6 +1178,7 @@ fn page_seat(settings: &Resolved, env: Env<'_>) -> PageSeat {
     };
     PageSeat::new(settings.browser_search(env).find(), sandbox::base_of(env))
         .with_check(check)
+        .with_graphics(settings.browser_gpu.graphics())
         .running_as(runs_as())
 }
 

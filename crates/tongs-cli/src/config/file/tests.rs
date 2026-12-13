@@ -114,6 +114,21 @@ fn memory_is_on_or_off_and_the_file_keeps_which() {
 }
 
 #[test]
+fn browser_gpu_is_on_or_off_and_the_file_keeps_which() {
+    use crate::config::browser_gpu::BrowserGpu;
+    for word in ["on", "off"] {
+        let file =
+            parse(&format!(r#"{{"browser_gpu": "{word}"}}"#)).expect("a word of the setting");
+        assert_eq!(
+            file.browser_gpu.map(BrowserGpu::name),
+            Some(word),
+            "{word}: kept as the setting it names"
+        );
+    }
+    assert_eq!(parse("{}").expect("an empty file").browser_gpu, None);
+}
+
+#[test]
 fn ask_budget_is_on_or_off_and_the_file_keeps_which() {
     use crate::config::ask_budget::AskBudget;
     for word in ["on", "off"] {
@@ -425,6 +440,18 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
         (r#"{"ask_budget": ""}"#, "ask_budget", "is empty"),
         (r#"{"ask_budget": "no"}"#, "ask_budget", "is not on or off"),
         (r#"{"ask_budget": "On"}"#, "ask_budget", "is not on or off"),
+        // 2026-12-13: `browser_gpu` is the same two words.
+        (r#"{"browser_gpu": ""}"#, "browser_gpu", "is empty"),
+        (
+            r#"{"browser_gpu": "yes"}"#,
+            "browser_gpu",
+            "is not on or off",
+        ),
+        (
+            r#"{"browser_gpu": "Off"}"#,
+            "browser_gpu",
+            "is not on or off",
+        ),
         (
             r#"{"notify": "Bell"}"#,
             "notify",

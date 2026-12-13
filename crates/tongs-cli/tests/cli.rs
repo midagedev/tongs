@@ -1244,6 +1244,8 @@ page_check on
 page_check_source -
 browser -
 browser_source -
+browser_gpu off
+browser_gpu_source -
 sandbox -
 sandbox_source -
 max_turns {turns}
@@ -1332,6 +1334,10 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
     // The machine lines say what the machine the test runs on can enforce and which browser it has: each must be there, and
     // is set aside from the comparison (the unit tests in src/config/command/tests.rs hold their exact words under probe
     // values and a fixed search).
+    // RE-PIN(2026-12-13): `browser_gpu` and `browser_gpu_source` join the golden after `browser_source` (the machine lines
+    // `browser_found*` sit between them in the report and are set aside): the key is new, off until the file or
+    // `$TONGS_BROWSER_GPU` says otherwise, no line moved. FAIL-first, observed: red with the lines written and the golden
+    // not yet edited.
     // RE-PIN(2026-12-13): `browser_found` and `browser_found_source`, after `browser_source`, join the machine lines: they
     // say which browser program this machine has, which no golden can hold (a Chrome in Applications is found on a Mac).
     // The key is new, no line moved. FAIL-first, observed: this test was red (`left`/`right` of the report differing by the

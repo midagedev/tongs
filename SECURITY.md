@@ -67,8 +67,14 @@ can write, and nothing more. Read this before you point it at a folder or a mode
     passwords are not opened, and the system's keychain or keyring is not asked for keys. Downloads are refused.
   - **What it can write.** On Linux, with the sandbox on, the browser runs under the rules a `shell` command runs
     under, narrowed to its profile folder: it can write there and to `/dev/null`, and not in the work folder or anywhere
-    else. On macOS, or with the sandbox off, tongs does not confine it: its own files go to the profile, and nothing
-    stops it writing elsewhere.
+    else, with one addition that is off by default: with the config key `browser_gpu` set to `on` (or `TONGS_BROWSER_GPU=on`),
+    a look that asks the browser to draw on the machine's graphics card also lets it open the graphics device nodes
+    found at the look's start (`/dev/dri/*` and `/dev/nvidia*`, one node at a time) for writing and truncating, and
+    nothing that creates, removes or renames a file, and no folder. A page's shaders then run in the browser's GPU
+    process against the graphics driver's interface to the device, as in any browser on a machine with a card; the
+    default, `off`, keeps the browser to the profile and `/dev/null`, and it draws in software. `docs/permissions.md`
+    ("The page tool's browser and the graphics card") says what the grant opens and what stays closed. On macOS, or with
+    the sandbox off, tongs does not confine it: its own files go to the profile, and nothing stops it writing elsewhere.
   - **What it can read.** The browser itself can read every file you can: the sandbox holds writes, not reads, as it
     does for `shell`. What a page can load from disk is held by tongs: every `file://` request outside the work folder
     is refused (through the browser's request interception) and listed in the result as refused; a `localhost` page

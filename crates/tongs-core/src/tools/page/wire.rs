@@ -20,6 +20,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{Duration, Instant, sleep_until, timeout, timeout_at};
 
 use super::PageError;
+use super::cpus::Cpus;
 use crate::tools::Confine;
 
 /// The line `sh` runs: the browser, with the two pipes moved to the descriptors the protocol uses.
@@ -95,6 +96,8 @@ pub(super) struct Wire {
     stderr: Stderr,
     /// How the browser's process ended, once it has, and whether the pipe was read after it.
     exited: Option<(ExitStatus, bool)>,
+    /// What the browser was held to when it was started.
+    cpus: Cpus,
 }
 
 /// What a browser is started with.
@@ -109,6 +112,9 @@ pub(super) struct Start<'a> {
     pub(super) confine: &'a Confine,
     /// The folder it starts in.
     pub(super) cwd: PathBuf,
+    /// The most CPUs it may run on, and where in the list of the CPUs the process may use the row of them starts (Linux;
+    /// elsewhere the browser is not held).
+    pub(super) cpus: (usize, usize),
 }
 
 impl Wire {
@@ -137,7 +143,7 @@ impl Wire {
             .stderr(Stdio::piped())
             .process_group(0)
             .kill_on_drop(true);
-        let mut child = spawn(command, start.confine).await?;
+        let (mut child, cpus) = spawn(command, start.confine, start.cpus).await?;
         let group = Group::of(&child)?;
         let missing = || PageError::Start {
             detail: "the browser's pipes were not made".to_owned(),
@@ -154,7 +160,13 @@ impl Wire {
             next: 0,
             stderr,
             exited: None,
+            cpus,
         })
+    }
+
+    /// What the browser was held to when it was started.
+    pub(super) const fn cpus(&self) -> Cpus {
+        self.cpus
     }
 
     /// Sends a command and returns its id. `session` names the target it is for; `None` is the browser.
@@ -356,19 +368,23 @@ impl Written {
     }
 }
 
-/// Starts `command` as the session's sandbox says. On Linux a confined browser is started from a thread restricted by
-/// Landlock (writes only in the work folder and the session's temp folder, where its profile is); the thread is made for
-/// it and ends, so no thread the host keeps is restricted. On macOS the browser is not wrapped in the `sandbox-exec`
-/// profile of a command, whose deny-default rules a browser does not start under (SECURITY.md): its own sandbox holds
-/// the page.
+/// Starts `command` as the session's sandbox says, on the CPUs `cpus` allows. On Linux the browser is started from a
+/// thread made for it, which ends after the start, so nothing the host keeps is restricted: the thread is held to its
+/// share of the CPUs (`cpus`: how many, and where the row of them starts), and under a confined session also restricted
+/// by Landlock (writes only in the work folder and the session's temp folder, where its profile is). A child keeps the
+/// CPU set and the restriction of the thread that made it, across `exec`, so the browser and every process it starts are
+/// held. On macOS the browser is not wrapped in the `sandbox-exec` profile of a command, whose deny-default rules a
+/// browser does not start under (SECURITY.md): its own sandbox holds the page; and it is not held to CPUs.
 #[cfg(target_os = "linux")]
-async fn spawn(mut command: Command, confine: &Confine) -> Result<Child, PageError> {
-    let Confine::Work(work) = confine else {
-        return command.spawn().map_err(|error| PageError::Start {
-            detail: error.to_string(),
-        });
+async fn spawn(
+    mut command: Command,
+    confine: &Confine,
+    cpus: (usize, usize),
+) -> Result<(Child, Cpus), PageError> {
+    let work = match confine {
+        Confine::Work(work) => Some(std::sync::Arc::clone(work)),
+        Confine::Unconfined => None,
     };
-    let work = std::sync::Arc::clone(work);
     let runtime = tokio::runtime::Handle::try_current().map_err(|error| PageError::Start {
         detail: error.to_string(),
     })?;
@@ -377,15 +393,23 @@ async fn spawn(mut command: Command, confine: &Confine) -> Result<Child, PageErr
         .name("tongs-page".to_owned())
         .spawn(move || {
             let _inside = runtime.enter();
-            let started = crate::tools::shell::restrict_this_thread(&work)
-                .map_err(|error| PageError::Start {
-                    detail: error.to_string(),
-                })
-                .and_then(|()| {
-                    command.spawn().map_err(|error| PageError::Start {
+            let started = match &work {
+                Some(work) => crate::tools::shell::restrict_this_thread(work).map_err(|error| {
+                    PageError::Start {
+                        detail: error.to_string(),
+                    }
+                }),
+                None => Ok(()),
+            }
+            .and_then(|()| {
+                let held = super::cpus::hold_this_thread(cpus.0, cpus.1);
+                command
+                    .spawn()
+                    .map(|child| (child, held))
+                    .map_err(|error| PageError::Start {
                         detail: error.to_string(),
                     })
-                });
+            });
             // R4 reason: a caller that was dropped is gone; the child comes back in the message and is dropped here,
             // which kills it (`kill_on_drop`).
             sender.send(started).ok();
@@ -404,12 +428,19 @@ async fn spawn(mut command: Command, confine: &Confine) -> Result<Child, PageErr
     started
 }
 
-/// Starts `command` unconfined: see the Linux version for why.
+/// Starts `command` unconfined and not held to CPUs: see the Linux version for why.
 #[cfg(not(target_os = "linux"))]
-async fn spawn(mut command: Command, _confine: &Confine) -> Result<Child, PageError> {
-    command.spawn().map_err(|error| PageError::Start {
-        detail: error.to_string(),
-    })
+async fn spawn(
+    mut command: Command,
+    _confine: &Confine,
+    _cpus: (usize, usize),
+) -> Result<(Child, Cpus), PageError> {
+    command
+        .spawn()
+        .map(|child| (child, Cpus::Free))
+        .map_err(|error| PageError::Start {
+            detail: error.to_string(),
+        })
 }
 
 /// The browser's process group, led by the child: killed when it is dropped, so no helper process of the browser
