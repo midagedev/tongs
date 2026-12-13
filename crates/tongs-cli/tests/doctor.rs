@@ -133,7 +133,8 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
-– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
+– budget  not declared: set \"effort_field\": \"reasoning_budget\" (or
+          \"budget_field\") in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -205,7 +206,8 @@ declares tools yes · parallel calls no · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✗ tools   call_as_text: the call came back as text, not as a tool call
-– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
+– budget  not declared: set \"effort_field\": \"reasoning_budget\" (or
+          \"budget_field\") in the entry
 
 tongs will:
   - show what the model writes as its answer, a call written out as text
@@ -615,7 +617,8 @@ const BARE: &str = "server not named · model tongs-fake · slots not declared �
           show nothing
 ✓ tools   a native call with arguments that parse · parallel calls not declared,
           one was asked for
-– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
+– budget  not declared: set \"effort_field\": \"reasoning_budget\" (or
+          \"budget_field\") in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -663,7 +666,8 @@ declares nothing of its template or its sight
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · parallel calls not declared,
           one was asked for
-– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry
+– budget  not declared: set \"effort_field\": \"reasoning_budget\" (or
+          \"budget_field\") in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -1030,10 +1034,9 @@ async fn a_server_that_declares_a_budget_per_request_is_shown_as_taking_one_and_
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     fits(&ran.stdout);
     assert!(
-        ran.stdout
-            .lines()
-            .any(|line| line
-                == "✓ budget  declared: a thinking budget in each request, -1 for no cap"),
+        joined(&ran.stdout).contains(
+            "✓ budget declared: a thinking budget in each request via reasoning_budget, -1 for no cap"
+        ),
         "the row passes and says what the server takes: {}",
         ran.stdout
     );
@@ -1046,13 +1049,13 @@ async fn a_server_that_declares_a_budget_per_request_is_shown_as_taking_one_and_
     // RE-PIN(2026-12-13): was "with --save, ask for a thinking budget …": the line waited for `--save`. A start reads the
     // server's own declaration, so the line holds without it, and says so.
     assert!(
-        flat.contains("ask for a thinking budget of tokens by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1) with --effort, and for medium (4096 tokens) when no effort is set, in a start whose engine's entry declares no `effort_field`: the server's /props declares it, so no --save is needed")
+        flat.contains("ask for a thinking budget via reasoning_budget by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1) with --effort, and for medium (4096 tokens) when no effort is set, in a start whose engine's entry declares no `effort_field`: the server's /props declares it, so no --save is needed")
             && !flat.contains("with --save, ask for a thinking budget"),
         "what tongs will do, with the table and the default, and that --save is not what turns it on: {}",
         ran.stdout
     );
     assert!(
-        flat.contains("and the thinking budget taken in each request as this engine's facts"),
+        flat.contains("and the thinking budget declared for each request as this engine's facts"),
         "the closing line names the fact it would keep: {}",
         ran.stdout
     );
@@ -1085,7 +1088,7 @@ async fn a_server_that_declares_a_budget_per_request_is_shown_as_taking_one_and_
     let server = budgeted(Some("request"), then(two_calls())).await?;
     let ran = doctor_in(&server.url(), &state, &["--save"], &[]).await?;
     assert!(
-        joined(&ran.stdout).contains("source probed: the reuse rule live-append:4 and the prompt rate 909 tokens a second; source declared: the thinking budget taken in each request, in"),
+        joined(&ran.stdout).contains("source probed: the reuse rule live-append:4 and the prompt rate 909 tokens a second; source declared: the thinking budget declared for each request, in"),
         "the closing line gives each fact its source: {}",
         ran.stdout
     );
@@ -1108,7 +1111,7 @@ async fn a_budget_declared_in_another_word_or_not_at_all_is_not_declared_and_not
         ),
         (
             None,
-            "– budget not declared: set \"effort_field\": \"reasoning_budget\" in the entry",
+            "– budget not declared: set \"effort_field\": \"reasoning_budget\" (or \"budget_field\") in the entry",
         ),
     ] {
         let server = budgeted(word, then(two_calls())).await?;
@@ -1174,13 +1177,13 @@ async fn after_save_a_run_on_an_entry_that_declares_nothing_takes_its_effort_as_
         "off is the first header's switch, as the entry's reasoning_budget takes it"
     );
     assert!(
-        !high.stderr.contains("thinking capped"),
+        !high.stderr.contains("asked for a budget of") && !high.stderr.contains("thinking capped"),
         "an effort that was asked for is not the default: {}",
         high.stderr
     );
     assert!(
         by_default.stderr.contains(
-            "thinking capped at 4096 tokens (effort medium, as this engine's saved facts say it takes a budget); --effort max lifts it"
+            "asked for a budget of 4096 via reasoning_budget (effort medium; this engine's saved facts say /props declared it; the server's answer gives no sign it was read); --effort max lifts it"
         ),
         "the default says where it comes from, as an entry's does not need to: {}",
         by_default.stderr
@@ -1225,13 +1228,14 @@ async fn a_start_by_an_endpoint_alone_sends_the_budget_the_server_declares_and_a
     );
     assert!(
         by_default.stderr.contains(
-            "thinking capped at 4096 tokens (effort medium, as this server's /props declares that it takes a budget); --effort max lifts it"
+            "asked for a budget of 4096 via reasoning_budget (effort medium; this server's /props declares it; the server's answer gives no sign it was read); --effort max lifts it"
         ),
         "the default says whose word it rests on: {}",
         by_default.stderr
     );
     assert!(
         !by_default.stderr.contains("thinking_budget_unknown")
+            && !high.stderr.contains("asked for a budget of")
             && !high.stderr.contains("thinking capped"),
         "{} / {}",
         by_default.stderr,
@@ -1321,9 +1325,9 @@ async fn a_start_by_an_endpoint_alone_asks_once_whether_the_field_is_refused_kee
         return Err(format!("the first start says once that it asked: {rows:?}").into());
     };
     assert!(
-        row.contains("it did not refuse the field")
-            && row.contains("may take the field and ignore it")
-            && row.contains("a budget of 4096 tokens (effort medium)"),
+        row.contains("asked for a budget of 4096 via reasoning_budget (effort medium)")
+            && row.contains("one probe got 2xx, which gives no sign it was read")
+            && row.contains("budget_field"),
         "{row}"
     );
     let kept = fact_file(&state)?.ok_or("the answer is kept for the engine")?;
@@ -1343,7 +1347,7 @@ async fn a_start_by_an_endpoint_alone_asks_once_whether_the_field_is_refused_kee
     assert!(
         !second.stderr.contains("thinking_budget_asked")
             && second.stderr.contains(
-                "a budget of 4096 tokens (effort medium) is sent with each request, as this engine's saved facts say the server did not refuse the field when it was asked"
+                "asked for a budget of 4096 via reasoning_budget (effort medium); saved facts say a probe got 2xx, which gives no sign it was read"
             ),
         "the second start says where the budget comes from and that nothing was asked: {}",
         second.stderr
@@ -1412,8 +1416,9 @@ async fn a_server_that_refuses_the_field_is_sent_no_budget_and_the_refusal_is_sa
             return Err(format!("{status}: said once: {rows:?}").into());
         };
         assert!(
-            row.contains(&format!("refused the field with {status}"))
-                && row.contains("so that it is not asked again")
+            row.contains(&format!(
+                "asked for a budget via reasoning_budget and the server refused it with {status}"
+            )) && row.contains("so that it is not asked again")
                 && row.contains("`effort_field`"),
             "{status}: {row}"
         );
@@ -1658,12 +1663,16 @@ async fn the_doctor_asks_the_one_question_a_start_asks_shows_the_answer_and_save
     assert_eq!(asked["max_tokens"], 1, "{asked}");
     assert_eq!(asked["reasoning_budget"], 4_096, "{asked}");
     assert!(
-        joined(&ran.stdout).contains("✓ budget asked: a request that carried a thinking budget was not refused (a server may take the field and ignore it)"),
-        "the row says what the question came to: {}",
+        joined(&ran.stdout).contains(
+            "– budget unconfirmed: asked for a budget of 4096 via reasoning_budget — the server answered 2xx, which gives no sign it was read (set \"budget_field\" in the entry if it reads another name)"
+        ) && !ran.stdout.contains("✓ budget"),
+        "the row is open (never a green check) and says what the probe came to: {}",
         ran.stdout
     );
     assert!(
-        joined(&ran.stdout).contains("the server did not refuse the field when asked, which a start asks and keeps by itself, so no --save is needed"),
+        joined(&ran.stdout).contains(
+            "a probe got 2xx, which gives no sign the server read reasoning_budget (a start asks and keeps this by itself, so no --save is needed; set `budget_field` if the server reads another name)"
+        ),
         "{}",
         ran.stdout
     );
@@ -1677,7 +1686,10 @@ async fn the_doctor_asks_the_one_question_a_start_asks_shows_the_answer_and_save
     let ran = doctor_in(&server.url(), &state, &["--save", "--json"], &on).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     let object: Value = serde_json::from_str(ran.stdout.trim())?;
-    assert_eq!(object["budget_ask"], serde_json::json!({"status": "taken"}));
+    assert_eq!(
+        object["budget_ask"],
+        serde_json::json!({"status": "unconfirmed", "field": "reasoning_budget"})
+    );
     assert_eq!(object["kept"]["thinking_budget"], "request");
     assert_eq!(object["requests"], 4, "the four questions are still four");
     let kept: Value = serde_json::from_str(fact_file(&state)?.ok_or("the answer is kept")?.trim())?;
@@ -1749,7 +1761,7 @@ async fn a_refusal_the_doctor_sees_is_shown_with_its_status_and_save_undoes_a_re
     let object: Value = serde_json::from_str(ran.stdout.trim())?;
     assert_eq!(
         object["budget_ask"],
-        serde_json::json!({"status": "refused", "http": 400})
+        serde_json::json!({"status": "refused", "http": 400, "field": "reasoning_budget"})
     );
     server.shutdown().await?;
 
@@ -1764,7 +1776,7 @@ async fn a_refusal_the_doctor_sees_is_shown_with_its_status_and_save_undoes_a_re
     let ran = doctor_in(&server.url(), &Tmp::new()?, &[], &on).await?;
     assert!(
         joined(&ran.stdout).contains(
-            "– budget refused: the server refused a request that carried a thinking budget with 400"
+            "– budget refused: asked for a budget of 4096 via reasoning_budget and the server refused with 400"
         ),
         "{}",
         ran.stdout
@@ -1797,7 +1809,7 @@ async fn the_doctor_asks_nothing_of_a_server_that_declares_a_budget_or_where_ask
     assert_eq!(bodies(&server)?.len(), 4);
     assert!(
         joined(&off.stdout).contains(
-            "– budget not declared: set \"effort_field\": \"reasoning_budget\" in the entry"
+            "– budget not declared: set \"effort_field\": \"reasoning_budget\" (or \"budget_field\") in the entry"
         ),
         "{}",
         off.stdout
@@ -1834,7 +1846,9 @@ async fn a_p_run_and_a_script_send_the_bytes_they_always_sent_whatever_the_serve
         bodies(&server)?[0]
     );
     assert!(
-        !ran.stderr.contains("thinking capped") && !ran.stderr.contains("thinking_budget_unknown"),
+        !ran.stderr.contains("asked for a budget of")
+            && !ran.stderr.contains("thinking capped")
+            && !ran.stderr.contains("thinking_budget_unknown"),
         "and it says nothing of a budget it does not send: {}",
         ran.stderr
     );
@@ -1894,9 +1908,51 @@ async fn an_entry_that_declares_a_field_keeps_it_whatever_the_kept_fact_says() -
     )
     .await?;
     assert!(
-        !plain.stderr.contains("thinking capped"),
+        !plain.stderr.contains("asked for a budget of")
+            && !plain.stderr.contains("thinking capped"),
         "the entry's field takes no default budget: {}",
         plain.stderr
+    );
+    server.shutdown().await?;
+    Ok(())
+}
+
+// 2026-12-13 (#22): `tongs doctor` probes with the engine's configured `budget_field` and reports that field name as open
+// (`– budget unconfirmed`), never as a green pass (`✓`).
+#[tokio::test]
+async fn doctor_probes_with_the_engines_budget_field_and_reports_it_as_unconfirmed() -> Res<()> {
+    let on = [("TONGS_ASK_BUDGET", "on")];
+    let server = budgeted(None, then_asked(Reply::text("ok"))).await?;
+    let state = Tmp::new()?;
+    let config = state.path().join("c.json");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"engines":{{"strata":{{"endpoint":"{}","budget_field":"reasoning_budget_tokens"}}}},"default":"strata"}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let ran = doctor_in(
+        &server.url(),
+        &state,
+        &["--config", &config, "--engine", "strata"],
+        &on,
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    fits(&ran.stdout);
+    let sent = bodies(&server)?;
+    assert_eq!(sent.len(), 5, "four checks plus the budget probe");
+    assert_eq!(sent[4]["reasoning_budget_tokens"], 4_096, "{}", sent[4]);
+    assert!(sent[4].get("reasoning_budget").is_none(), "{}", sent[4]);
+    let flat = joined(&ran.stdout);
+    assert!(
+        flat.contains(
+            "– budget unconfirmed: asked for a budget of 4096 via reasoning_budget_tokens — the server answered 2xx, which gives no sign it was read"
+        ) && !ran.stdout.contains("✓ budget"),
+        "{}",
+        ran.stdout
     );
     server.shutdown().await?;
     Ok(())

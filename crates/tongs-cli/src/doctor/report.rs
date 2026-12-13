@@ -18,8 +18,9 @@ use tongs_core::probe::{
 };
 use tongs_core::run::PROBED_READ_MARGIN;
 use tongs_core::units::Tokens;
+use tongs_core::wire::ReasoningBudget;
 
-use crate::effort::{Budgets, DEFAULT_LEVEL};
+use crate::effort::{Budgets, DEFAULT_LEVEL, asked_budget_words};
 use crate::exit::Exit;
 use crate::failure::of_probe;
 use crate::printed::inert;
@@ -41,10 +42,14 @@ pub(crate) struct Seen<'a> {
     pub(crate) declared: Option<&'a Declaration>,
     /// What the questions came to.
     pub(crate) found: &'a Findings,
-    /// What the one request that asks whether the server takes a thinking budget came to; `None` when it was not made: the server
-    /// declares one (or names it in a word tongs does not read), or `$TONGS_ASK_BUDGET` is off. It is not one of the questions
-    /// counted in [`Findings::requests`].
+    /// What the one request that asks whether the server refuses a thinking budget came to; `None` when it was not made:
+    /// the server declares one (or names it in a word tongs does not read), or `$TONGS_ASK_BUDGET` is off. It is not one
+    /// of the questions counted in [`Findings::requests`].
     pub(crate) budget: Option<BudgetAsked>,
+    /// The JSON field name used when asking for a thinking budget (`reasoning_budget` by default).
+    pub(crate) budget_field: &'a str,
+    /// The budget value carried by the budget probe (the engine's default `medium`, 4096 by default).
+    pub(crate) budget_tokens: ReasoningBudget,
 }
 
 /// What became of the facts the run measured.
@@ -206,14 +211,20 @@ fn rows(found: &Findings) -> [Row; 5] {
 }
 
 /// The row of the thinking budget: what the server declares of one at `/props`, in the one word read
-/// ([`Declaration::BUDGET_PER_REQUEST`]), else what the one request that asks whether it takes one came to (`asked`). Any other
-/// word is said as not declared, as the server wrote it, and nothing is guessed. It is a row of its own and not one of the
-/// checks.
-fn budget_row(declared: Option<&Declaration>, asked: Option<BudgetAsked>) -> Row {
+/// ([`Declaration::BUDGET_PER_REQUEST`]), else what the one probe request came to (`asked`). A 2xx without a declaration
+/// gives no sign the server read the field and is marked open (`–`), never passed (`✓`). Any other word is said as not
+/// declared, as the server wrote it, and nothing is guessed. It is a row of its own and not one of the checks.
+fn budget_row(
+    declared: Option<&Declaration>,
+    asked: Option<BudgetAsked>,
+    budget_tokens: ReasoningBudget,
+    budget_field: &str,
+) -> Row {
     let (mark, text) = match (declared, asked) {
         (Some(declared), _) if declared.budget_per_request() => (
             Mark::Passed,
-            "declared: a thinking budget in each request, -1 for no cap".to_owned(),
+            "declared: a thinking budget in each request via reasoning_budget, -1 for no cap"
+                .to_owned(),
         ),
         (
             Some(Declaration {
@@ -229,22 +240,30 @@ fn budget_row(declared: Option<&Declaration>, asked: Option<BudgetAsked>) -> Row
             ),
         ),
         (Some(_) | None, Some(BudgetAsked::Taken)) => (
-            Mark::Passed,
-            "asked: a request that carried a thinking budget was not refused (a server may take the field and ignore it)".to_owned(),
+            Mark::Open,
+            format!(
+                "unconfirmed: {} — the server answered 2xx, which gives no sign it was read (set \"budget_field\" in the entry if it reads another name)",
+                asked_budget_words(budget_tokens, budget_field)
+            ),
         ),
         (Some(_) | None, Some(BudgetAsked::Refused { status })) => (
             Mark::Open,
             format!(
-                "refused: the server refused a request that carried a thinking budget with {status}: set \"effort_field\": \"reasoning_budget\" in the entry if it takes one"
+                "refused: {} and the server refused with {status}: set \"effort_field\" or \"budget_field\" in the entry if it takes one under another name",
+                asked_budget_words(budget_tokens, budget_field)
             ),
         ),
         (Some(_) | None, Some(BudgetAsked::NoAnswer(why))) => (
             Mark::Open,
-            format!("not settled: the one request that asks whether it takes a thinking budget settled nothing ({why})"),
+            format!(
+                "not settled: {} and got no settling answer ({why})",
+                asked_budget_words(budget_tokens, budget_field)
+            ),
         ),
         (Some(_) | None, None) => (
             Mark::Open,
-            "not declared: set \"effort_field\": \"reasoning_budget\" in the entry".to_owned(),
+            "not declared: set \"effort_field\": \"reasoning_budget\" (or \"budget_field\") in the entry"
+                .to_owned(),
         ),
     };
     Row {
@@ -509,13 +528,14 @@ fn about_window(declared: Option<&Declaration>) -> Vec<String> {
     lines
 }
 
-/// What tongs does with a thinking budget: where the server declared that it takes one, or the one request that asks did not
+/// What tongs does with a thinking budget: where the server declared that it takes one, or the one probe did not
 /// refuse the field, ask for one by level, and by default, where the entry says nothing of how. It does so at every start,
 /// since a start reads the declaration, or asks once and keeps the answer, itself: `--save` is not what turns it on.
 fn about_budget(seen: &Seen<'_>) -> Option<String> {
     let declared = seen.declared.is_some_and(Declaration::budget_per_request);
+    let field = seen.budget_field;
     let by_level = format!(
-        "ask for a thinking budget of tokens by level ({}) with --effort, and for {} ({} tokens) when no effort is set, in a start whose engine's entry declares no `effort_field`",
+        "ask for a thinking budget via {field} by level ({}) with --effort, and for {} ({} tokens) when no effort is set, in a start whose engine's entry declares no `effort_field`",
         Budgets::standard().words(),
         DEFAULT_LEVEL.word(),
         Budgets::standard().of(DEFAULT_LEVEL).wire()
@@ -525,16 +545,14 @@ fn about_budget(seen: &Seen<'_>) -> Option<String> {
             "{by_level}: the server's /props declares it, so no --save is needed"
         )),
         (false, Some(BudgetAsked::Taken)) => Some(format!(
-            "{by_level}: the server did not refuse the field when asked, which a start asks and keeps by itself, so no --save is needed (a server may take the field and ignore it)"
+            "{by_level}: a probe got 2xx, which gives no sign the server read {field} (a start asks and keeps this by itself, so no --save is needed; set `budget_field` if the server reads another name)"
         )),
-        (false, Some(BudgetAsked::Refused { .. })) => Some(
-            "send no thinking budget unless the engine's entry names an `effort_field`: the server refused a request that carried one, which a start keeps, so it does not ask again"
-                .to_owned(),
-        ),
-        (false, Some(BudgetAsked::NoAnswer(_))) => Some(
-            "ask again at the next start whether the server takes a thinking budget, and send none until then: the request that asks settled nothing"
-                .to_owned(),
-        ),
+        (false, Some(BudgetAsked::Refused { .. })) => Some(format!(
+            "send no thinking budget unless the engine's entry names `effort_field` or `budget_field`: the server refused a probe via {field}, which a start keeps, so it does not ask again"
+        )),
+        (false, Some(BudgetAsked::NoAnswer(_))) => Some(format!(
+            "ask again at the next start via {field}, and send no budget until then: the probe settled nothing"
+        )),
         (false, None) => None,
     }
 }
@@ -568,11 +586,18 @@ fn facts_words(reuse: Option<ReuseModel>, rate: Option<Tokens>) -> String {
     parts.join(" and ")
 }
 
-/// The declared thinking budget as a line that says what was or would be kept calls it.
-fn budget_words(budget: ThinkingBudget) -> String {
-    match budget {
-        ThinkingBudget::PerRequest => "the thinking budget taken in each request".to_owned(),
-        ThinkingBudget::Refused => "that the server refused a thinking budget".to_owned(),
+/// The thinking-budget fact as a line that says what was or would be kept calls it.
+fn budget_words(budget: ThinkingBudget, declared: bool, field: &str) -> String {
+    match (budget, declared) {
+        (ThinkingBudget::PerRequest, true) => {
+            "the thinking budget declared for each request".to_owned()
+        }
+        (ThinkingBudget::PerRequest, false) => {
+            format!("that a budget probe via {field} got 2xx (unconfirmed)")
+        }
+        (ThinkingBudget::Refused, _) => {
+            format!("that the server refused a budget probe via {field}")
+        }
     }
 }
 
@@ -581,11 +606,13 @@ fn kept_words(
     reuse: Option<ReuseModel>,
     rate: Option<Tokens>,
     budget: Option<ThinkingBudget>,
+    declared: bool,
+    field: &str,
 ) -> String {
     let measured = facts_words(reuse, rate);
     match budget {
-        Some(budget) if measured.is_empty() => budget_words(budget),
-        Some(budget) => format!("{measured} and {}", budget_words(budget)),
+        Some(budget) if measured.is_empty() => budget_words(budget, declared, field),
+        Some(budget) => format!("{measured} and {}", budget_words(budget, declared, field)),
         None => measured,
     }
 }
@@ -597,25 +624,29 @@ fn saved_words(
     rate: Option<Tokens>,
     budget: Option<ThinkingBudget>,
     declared: bool,
+    field: &str,
 ) -> String {
     let measured = facts_words(reuse, rate);
     let source = if declared { "declared" } else { "probed" };
     match budget {
         Some(budget) if measured.is_empty() => {
-            format!("source {source}: {}", budget_words(budget))
+            format!("source {source}: {}", budget_words(budget, declared, field))
         }
         Some(budget) if declared => format!(
             "source probed: {measured}; source declared: {}",
-            budget_words(budget)
+            budget_words(budget, declared, field)
         ),
-        Some(budget) => format!("source probed: {measured} and {}", budget_words(budget)),
+        Some(budget) => format!(
+            "source probed: {measured} and {}",
+            budget_words(budget, declared, field)
+        ),
         None => format!("source probed: {measured}"),
     }
 }
 
 /// The last line: what was kept, or how to keep it; `declared` says the budget was declared by the server and not shown by one
 /// request.
-fn closing_of(kept: &Kept<'_>, declared: bool) -> String {
+fn closing_of(kept: &Kept<'_>, declared: bool, field: &str) -> String {
     match kept {
         Kept::Nothing => "nothing saved: no check measured a fact to keep".to_owned(),
         Kept::NotAsked {
@@ -624,7 +655,7 @@ fn closing_of(kept: &Kept<'_>, declared: bool) -> String {
             budget,
         } => format!(
             "nothing saved: add --save to keep {} as this engine's facts",
-            kept_words(*reuse, *rate, *budget)
+            kept_words(*reuse, *rate, *budget, declared, field)
         ),
         Kept::Written {
             reuse,
@@ -633,7 +664,7 @@ fn closing_of(kept: &Kept<'_>, declared: bool) -> String {
             state,
         } => format!(
             "saved as this engine's facts, {}, in {}",
-            saved_words(*reuse, *rate, *budget, declared),
+            saved_words(*reuse, *rate, *budget, declared, field),
             state.display()
         ),
     }
@@ -644,7 +675,12 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     let mut out = String::new();
     header(&mut out, seen);
     out.push('\n');
-    let budget = budget_row(seen.declared, seen.budget);
+    let budget = budget_row(
+        seen.declared,
+        seen.budget,
+        seen.budget_tokens,
+        seen.budget_field,
+    );
     for row in rows(seen.found).into_iter().chain([budget]) {
         let first = format!(
             "{} {:<width$}",
@@ -660,7 +696,12 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     }
     out.push('\n');
     let declared = seen.declared.is_some_and(Declaration::budget_per_request);
-    put(&mut out, "", 2, &closing_of(kept, declared));
+    put(
+        &mut out,
+        "",
+        2,
+        &closing_of(kept, declared, seen.budget_field),
+    );
     out
 }
 
@@ -723,15 +764,16 @@ fn declared_json(seen: &Seen<'_>) -> Value {
     })
 }
 
-/// What the one request that asks whether the server takes a thinking budget came to, as a JSON object; `null` when it was not
-/// made.
-fn budget_ask_json(asked: Option<BudgetAsked>) -> Value {
+/// What the one probe request came to, as a JSON object; `null` when it was not made.
+fn budget_ask_json(asked: Option<BudgetAsked>, field: &str) -> Value {
     match asked {
         None => Value::Null,
-        Some(BudgetAsked::Taken) => json!({"status": "taken"}),
-        Some(BudgetAsked::Refused { status }) => json!({"status": "refused", "http": status}),
+        Some(BudgetAsked::Taken) => json!({"status": "unconfirmed", "field": field}),
+        Some(BudgetAsked::Refused { status }) => {
+            json!({"status": "refused", "http": status, "field": field})
+        }
         Some(BudgetAsked::NoAnswer(why)) => {
-            json!({"status": "no_answer", "detail": why.to_string()})
+            json!({"status": "no_answer", "detail": why.to_string(), "field": field})
         }
     }
 }
@@ -803,7 +845,7 @@ pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
                 },
             })),
         },
-        "budget_ask": budget_ask_json(seen.budget),
+        "budget_ask": budget_ask_json(seen.budget, seen.budget_field),
         "can_run_tools": exit(found) == Exit::Ok,
         "will": will(seen, kept),
         "kept": kept_json(kept),

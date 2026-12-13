@@ -676,7 +676,7 @@ impl Engines {
 #[derive(Debug)]
 pub(crate) enum Connected {
     /// The session runs on the engine now.
-    Moved(Moved),
+    Moved(Box<Moved>),
     /// The person's stop (or a signal) ended the connection first: nothing changed.
     Stopped,
     /// The move did not happen, and why; the chat stays on the engine it was on.
@@ -872,14 +872,14 @@ pub(crate) async fn switch(
         // The levels are each engine's own: the new engine's entry says what it is asked for, or nothing. Busy is the
         // setter's only refusal, and the move just held the session.
         session
-            .set_reasoning(effort.reasoning)
+            .set_reasoning(effort.reasoning.clone())
             .map_err(|_busy| SwitchError::Busy {
                 session: session.id(),
             })
     }
     .await;
     match moved {
-        Ok(()) => Connected::Moved(Moved {
+        Ok(()) => Connected::Moved(Box::new(Moved {
             name: name.to_owned(),
             served_by: served_by(&id.backend, &prepared.endpoint),
             context: Context::of(window.tokens(), prepared.compact_at),
@@ -888,7 +888,7 @@ pub(crate) async fn switch(
             reasoning: prepared.reasoning,
             effort,
             engine: id,
-        }),
+        })),
         Err(error) => failed(Why::Session {
             name: name.to_owned(),
             error,

@@ -22,7 +22,8 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
-– budget  not declared: set "effort_field": "reasoning_budget" in the entry
+– budget  not declared: set "effort_field": "reasoning_budget" (or
+          "budget_field") in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -43,10 +44,9 @@ nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
 
 `tongs doctor` asks the server's model list and `/props` first, then at most four small questions, one after the other,
 and prints a row for each thing it found: `✓` held, `✗` failed (with the reason's name), `–` the server says nothing of
-it. The last row, `budget`, asks nothing: it passes when `/props` declares `reasoning_budget` as `request` (the server takes
-a budget in each request) and says `not declared`, with the entry line to write, when it declares none; any other word is shown as
-the server wrote it and read as not declared. Tongs sends a budget only where the engine's entry sets `effort_field` or a fact
-kept by `--save` says the server takes one (section 4). The lines after
+it. The last row, `budget`, passes when `/props` declares `reasoning_budget` as `request` (the server declares it takes
+a budget in each request) and says `not declared`, with the entry line to write, when it declares none and probing is off; any other word is shown as
+the server wrote it and read as not declared. When probing is on and `/props` declares nothing, doctor probes once and marks a 2xx answer open (`– budget unconfirmed`), naming the field asked for and noting the answer gives no sign it was read. Tongs sends a budget where the engine's entry sets `effort_field` or `budget_field`, where `/props` declares it, or where a probe got 2xx (section 4). The lines after
 `tongs will:` say what tongs does about each fact or gap: with no `usage` in the stream the verdicts
 are `not_reported`, with no window it asks you to write `context`, and a model that writes its call out as text is
 shown as writing text, with `--no-tools` as the way out. It exits 0 when the engine can run a tool session.
@@ -190,9 +190,10 @@ template's own switch, `enable_thinking: false` in the session's first header, a
 started without it is refused `session_effort_in_header`, and a new session gets it.
 
 For such an engine, with no effort set by a flag, the engine's entry or the file, tongs asks for `medium` and says so once,
-as a row at the start of a chat and a line on standard error for `tongs run`: `thinking capped at 4096 tokens (effort
-medium); --effort max lifts it`, and, for an engine that takes a budget by its kept facts and not its entry, `(effort medium,
-as this engine's saved facts say it takes a budget)`. A session you reopen keeps the budget it had, and any effort you set,
+as a row at the start of a chat and a line on standard error for `tongs run`: `asked for a budget of 4096 via
+reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it` (naming the
+engine's `budget_field` when set, e.g. `reasoning_budget_tokens` for Strata, and noting `/props` or saved facts when
+learned from them). A session you reopen keeps the budget it had, and any effort you set,
 even `medium`, is yours and the line is not said. The 4096 comes from one saved agent request replayed 8 times for each setting on a 35B model that bloomery-serve ran
 [r: a replay of one request, run record not in this repository]: with the thinking uncapped the first answer was
 anomalous (an empty stop, a short or cut write, or a script that did not parse) in 6 of 8 runs and the request took a

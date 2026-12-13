@@ -40,7 +40,7 @@ use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused, 
 use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use crate::run::Timer;
 use crate::units::{Millis, Tokens, UnixMillis};
-use crate::wire::{ChatRequest, ReasoningBudget, ReasoningRule, WireError};
+use crate::wire::{BudgetField, ChatRequest, ReasoningBudget, ReasoningRule, WireError};
 
 use cases::Cases;
 
@@ -568,10 +568,11 @@ impl BudgetAsked {
     }
 }
 
-/// Asks the server once whether it takes `reasoning_budget`: the smallest chat request there is (one short message, one
-/// answer token, no tools, streamed as every request of the adapter is) carrying `budget`, sent as `engine`'s model, within
-/// [`BUDGET_ASK_LIMIT`]. Nothing is journaled and no session sees it. It never fails: what does not settle the question is
-/// [`BudgetAsked::NoAnswer`].
+/// Asks the server once whether it refuses the thinking-budget field (`field`, defaulting to `reasoning_budget`): the
+/// smallest chat request there is (one short message, one answer token, no tools, streamed as every request of the
+/// adapter is) carrying `budget`, sent as `engine`'s model, within [`BUDGET_ASK_LIMIT`]. Nothing is journaled and no
+/// session sees it. It never fails: what does not settle the question is [`BudgetAsked::NoAnswer`]. A 2xx answer
+/// ([`BudgetAsked::Taken`]) shows only that the server did not refuse the field; it does not confirm the server read it.
 ///
 /// # Cancel safety
 ///
@@ -580,8 +581,9 @@ pub async fn ask_budget(
     engine: &OpenAi,
     timer: &dyn Timer,
     budget: ReasoningBudget,
+    field: Option<&BudgetField>,
 ) -> BudgetAsked {
-    let request = cases::budget_question(engine.id().served_model.clone(), budget);
+    let request = cases::budget_question(engine.id().served_model.clone(), budget, field);
     let engine = engine.with_first_byte(Duration::from_millis(BUDGET_ASK_LIMIT.get()));
     // Biased: a request that is ready wins over a timer that is too (a fixed timer in a test fires at once). The first-byte
     // limit bounds a server that sends nothing; the timer bounds one that sends its head and then trickles.

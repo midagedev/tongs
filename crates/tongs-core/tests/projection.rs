@@ -686,6 +686,11 @@ fn every_projection_and_wire_error_names_itself_and_a_next_step() {
         tongs_core::wire::WireError::NotAnObject { found: '[' }.to_string(),
         tongs_core::wire::WireError::LineBreak.to_string(),
         tongs_core::wire::WireError::NotFinite { value: f64::NAN }.to_string(),
+        tongs_core::wire::WireError::BadBudgetField {
+            given: "model".into(),
+            why: "names a reserved request field",
+        }
+        .to_string(),
         tongs_core::entry::HeadName::new("-")
             .unwrap_err()
             .to_string(),

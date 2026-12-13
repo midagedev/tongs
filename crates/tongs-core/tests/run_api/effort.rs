@@ -54,6 +54,7 @@ async fn a_session_with_no_effort_sends_none_and_one_with_it_sends_it_and_a_reop
             effort: Some(ReasoningEffort::High),
             thinking: None,
             budget: None,
+            budget_field: None,
         }))
         .await
         .unwrap();
@@ -63,6 +64,7 @@ async fn a_session_with_no_effort_sends_none_and_one_with_it_sends_it_and_a_reop
             effort: Some(ReasoningEffort::Low),
             thinking: None,
             budget: None,
+            budget_field: None,
         })
         .unwrap();
     ask(&session, "two").await;
@@ -75,6 +77,7 @@ async fn a_session_with_no_effort_sends_none_and_one_with_it_sends_it_and_a_reop
             effort: None,
             thinking: Some(Thinking::Disabled),
             budget: None,
+            budget_field: None,
         })
         .unwrap();
     ask(&session, "four").await;

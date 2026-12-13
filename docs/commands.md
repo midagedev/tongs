@@ -793,7 +793,8 @@ and each is a flag, a config key and a line that says what happened.
   model to think less or more. How a server takes the ask is a fact only the engine's entry in the config file can declare
   (`effort_field`, never guessed from the address): `reasoning_effort` sends that request field for each level in the entry's
   `effort_levels`; `thinking` sends `"thinking":{"type":"disabled"}` for `off`; `template_kwargs` writes
-  `{"enable_thinking":false}` as the session's render settings for `off`; `reasoning_budget` sends `"reasoning_budget":N`, a
+  `{"enable_thinking":false}` as the session's render settings for `off`; `reasoning_budget` sends `"reasoning_budget":N`
+  (or `"<budget_field>":N` when the engine's entry sets `budget_field`, e.g. `reasoning_budget_tokens` for Strata), a
   cap on the thinking in tokens, for a level (low 1024, medium 4096, high 16384, xhigh 32768, max -1, where -1 is no cap; the entry's `effort_budgets` changes any
   of them) and the same render settings for `off`, never a budget of 0. A value the entry does not declare, and any value
   for an entry that declares nothing and whose engine has no kept budget fact, is refused before the first request (after
@@ -804,22 +805,21 @@ and each is a flag, a config key and a line that says what happened.
   and a flag for one it does) and a new `--effort` changes it from the next request. `template_kwargs` is in the session's
   first header, which is never made again: a session started without it is refused `session_effort_in_header`, and a
   `/model` move does not apply it (a row says so). The same holds for `off` on a `reasoning_budget` engine.
-  An engine whose `effort_field` is `reasoning_budget`, or that declares none and whose server declares at `/props` at this
+  An engine whose `effort_field` is `reasoning_budget` or that sets `budget_field`, or that declares none and whose server declares at `/props` at this
   start that it takes a thinking budget (`reasoning_budget` as `request`), or whose kept facts say it does (`tongs doctor
-  --save` of such a server; the entry's own `effort_field` always wins over a fact), is the one engine that is asked for
+  --save` of such a server; the entry's own `effort_field` or `budget_field` always wins over a fact), is the one engine that asks for
   something when no effort is set
   anywhere (no flag, no engine `effort`, no file `effort`): `medium`, 4096 tokens, said once on standard error for `tongs run`
-  (and not with `--quiet`) and as a row at the start of a chat: `thinking capped at 4096 tokens (effort medium); --effort max lifts it`
-  (for a fact, `(effort medium, as this server's /props declares that it takes a budget)` or `(effort medium, as this engine's
-  saved facts say it takes a budget)`). When the entry declares no field and none of those says it (no `/props` document, no
+  (and not with `--quiet`) and as a row at the start of a chat: `asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it`
+  (naming the configured `budget_field` when set, and noting `/props` or saved facts where the start learned from them, never claiming the server confirmed it). When the entry declares no field and none of those says it (no `/props` document, no
   `reasoning_budget` in it, or a word tongs does not read, and no kept fact), a start of the chat or of `tongs run PROMPT`
-  asks the server once, before its first turn, by one request of one answer token that carries `reasoning_budget` (10 seconds
-  at most). A 2xx is kept as a fact, so no later start asks, and the budget is sent with one row,
-  `thinking_budget_asked: …` (a server that accepts the field and ignores it gets it with no effect); a 400 or 422 is kept
+  probes the server once, before its first turn, by one request of one answer token that carries `reasoning_budget` (10 seconds
+  at most). A 2xx is kept as an unconfirmed probed fact, so no later start probes again, and requests ask for the budget with one row,
+  `thinking_budget_asked: …`, stating plainly that 2xx gives no sign the server read the field; a 400 or 422 is kept
   as the fact `refused`, nothing is sent, and one row says so, `thinking_budget_refused: …`; any other answer or none keeps
-  nothing, sends nothing and says `thinking_budget_unknown: …`, and the next start asks again. It never fails a start. A
-  start with a kept fact asks nothing and carries no row of the asking. `TONGS_ASK_BUDGET=off` or `"ask_budget": "off"`
-  turns the request off: no budget is sent, one row says so as `thinking_budget_unknown: no thinking budget is sent — …`,
+  nothing, sends nothing and says `thinking_budget_unknown: …`, and the next start probes again. It never fails a start. A
+  start with a kept fact probes nothing and carries no `thinking_budget_asked` row. `TONGS_ASK_BUDGET=off` or `"ask_budget": "off"`
+  turns the probe off: no budget is sent, one row says so as `thinking_budget_unknown: no thinking budget is sent — …`,
   and an `--effort` is refused by name, with why and the way out (`tongs doctor`, or `effort_field` in the engine's entry).
   `-p`, `--script` and `tongs config` ask nothing, ask for no effort and send what they always sent. A reopened session that
   already carries a budget of its own keeps it, one that carries none is given the default, and one started with the
@@ -836,7 +836,7 @@ and each is a flag, a config key and a line that says what happened.
   the rules.
 
 `tongs config` shows what a start settled for each of these (`shell_env`, `add_dirs`, `effort`, `effort_source`,
-`effort_field`, `effort_levels`, `effort_budgets`).
+`effort_field`, `effort_levels`, `effort_budgets`, `budget_field`).
 
 One limit of the effort is stated plainly: `template_kwargs` writes into the first header, which every request of the
 session sends whichever engine it runs on, so a session started with it keeps sending it after a reopen or a `/model` move

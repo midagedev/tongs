@@ -14,6 +14,20 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## 0.1.1 — unreleased
 
+### Thinking budget honesty and configurable field
+
+- budget: every place that reports a thinking budget (chat opening and `/model` rows, `tongs run` opening notes and
+  `tongs doctor`) now states only what tongs did
+  (`asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it`,
+  naming the configured field when set) instead of saying `thinking capped` or that a budget was sent as if it applied.
+  In `tongs doctor`, a 2xx to the budget probe is marked `– unconfirmed` (never `✓`) and `--json` reports
+  `"status": "unconfirmed"` with `"field"` (#22).
+- config: an engine entry now takes `budget_field` (default `reasoning_budget`) to change only the JSON request field
+  name carrying the thinking budget on the wire (for example `"budget_field": "reasoning_budget_tokens"` for Strata,
+  documented in `docs/servers.md`), accepted with `effort_field` `reasoning_budget` or omitted and refused when
+  `effort_field` names another mechanism. Default request bytes and journal lines are unchanged; `tongs config` shows
+  `budget_field` (#22).
+
 ### Doctor reuse and tool checks
 
 - `tongs doctor`: the `reuse` row now reads `whole` when the exact repeat re-read all tokens (because it lacked the
@@ -24,6 +38,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   The `tools` probe now asks for an immediate call with up to 2048 tokens (was 512) so thinking models do not get cut
   mid-thought, and a cut answer reports `cut at the length limit (2048 tokens), retry with …` rather than failing tool
   calls (#23).
+
 ### Lookups fold, and edits leave their change
 
 - chat: consecutive successful calls of `read`, `list`, or `grep` fold into one row (`✓ read ×3  tools/files.rs · cx.rs ·

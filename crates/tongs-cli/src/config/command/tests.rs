@@ -240,6 +240,7 @@ effort_source -
 effort_field -
 effort_levels -
 effort_budgets -
+budget_field -
 ask_budget on
 ask_budget_source -
 add_dirs -
@@ -562,6 +563,7 @@ effort_source -
 effort_field -
 effort_levels -
 effort_budgets -
+budget_field -
 ask_budget on
 ask_budget_source -
 add_dirs -
@@ -1950,6 +1952,33 @@ fn the_budgets_line_shows_the_table_in_force_for_an_engine_that_takes_a_budget_a
             )),
         "with no table of its own the defaults are shown: {defaults}"
     );
+    assert!(
+        defaults
+            .lines()
+            .any(|line| line == "budget_field reasoning_budget"),
+        "default budget_field is reasoning_budget when the engine takes a budget: {defaults}"
+    );
+    assert!(
+        plain.lines().any(|line| line == "budget_field -"),
+        "an engine that declares no budget shows a dash: {plain}"
+    );
+    let strata = shown(
+        &EXAMPLE.replace(
+            "\"local\": {",
+            "\"local\": { \"budget_field\": \"reasoning_budget_tokens\",",
+        ),
+        &Flags::default(),
+        &[],
+    );
+    assert!(
+        strata
+            .lines()
+            .any(|line| line == "budget_field reasoning_budget_tokens")
+            && strata
+                .lines()
+                .any(|line| line.starts_with("effort_budgets low=1024")),
+        "a configured budget_field is shown and enables the budget table: {strata}"
+    );
 }
 
 // 2026-12-12: `tongs config get effort` answers with the effort in force and what set it, as `/config` lists it: a key of
@@ -2034,6 +2063,11 @@ fn every_documented_engine_key_round_trips_through_set_get_and_unset() {
             "effort_budgets",
             "low=2048,max=65536",
             "low=2048,medium=4096,high=16384,xhigh=32768,max=65536",
+        ),
+        (
+            "budget_field",
+            "reasoning_budget_tokens",
+            "reasoning_budget_tokens",
         ),
         ("vision", "true", "true"),
     ];
@@ -2405,4 +2439,55 @@ fn a_bad_engine_value_is_refused_with_the_loaders_message_and_the_file_stays_unc
             "refused {key} {value} left the file unchanged"
         );
     }
+}
+
+#[test]
+fn setting_a_bad_budget_field_or_one_beside_a_non_budget_effort_field_is_refused() {
+    use crate::args::ConfigEdit::Set;
+
+    let dir = Dir::new("edit-bad-budget-field");
+    let path = dir.0.join("c.json");
+    let plain =
+        "{\n  \"engines\": {\n    \"glm\": { \"effort_field\": \"reasoning_budget\" }\n  }\n}\n";
+    fs::write(&path, plain).unwrap_or_else(|error| panic!("{error}"));
+    for (value, loader_phrase) in [
+        ("model", "names a reserved request field"),
+        ("has space", "is not a valid budget field name"),
+    ] {
+        let (exit, _, _) = edit_run(
+            Set {
+                key: "engines.glm.budget_field".to_owned(),
+                value: value.to_owned(),
+            },
+            &path,
+        );
+        let Err(failure) = exit else {
+            panic!("set budget_field {value} was accepted");
+        };
+        let said = failure.to_string();
+        assert!(
+            said.starts_with("config_edit_refused: ") && said.contains(loader_phrase),
+            "set budget_field {value} must refuse with `{loader_phrase}`: {said}"
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap_or_default(), plain);
+    }
+
+    let switch = "{\n  \"engines\": {\n    \"glm\": { \"effort_field\": \"thinking\" }\n  }\n}\n";
+    fs::write(&path, switch).unwrap_or_else(|error| panic!("{error}"));
+    let (exit, _, _) = edit_run(
+        Set {
+            key: "engines.glm.budget_field".to_owned(),
+            value: "reasoning_budget_tokens".to_owned(),
+        },
+        &path,
+    );
+    let Err(failure) = exit else {
+        panic!("set budget_field beside thinking effort_field was accepted");
+    };
+    let said = failure.to_string();
+    assert!(
+        said.starts_with("config_edit_refused: ") && said.contains("reasoning_budget"),
+        "refusal names reasoning_budget: {said}"
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap_or_default(), switch);
 }

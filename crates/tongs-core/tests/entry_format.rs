@@ -62,6 +62,7 @@ fn sent() -> Sent {
             reasoning_effort: None,
             thinking: None,
             reasoning_budget: None,
+            budget_field: None,
         },
     }
 }

@@ -53,33 +53,36 @@ says; tongs does not start or stop one.
 - **The context window** is read from the server's `/props` (both declare it): with no `context` in the engine's entry
   the chat uses the server's number, and with one it uses yours and names a difference. With the window known, the
   status line shows how full the context is and the chat can compact by itself. `docs/config.md`, "The config file", has the rule.
-- **The thinking budget** (`reasoning_budget`, a cap on thinking in tokens) is sent when something says the server takes it,
-  and tongs asks for `medium` (4096 tokens, `docs/config.md`, "Keys of an engine") when no effort is set. Four things can say
-  it, in this order: the engine's entry says `"effort_field": "reasoning_budget"`; a fact kept for the engine says so (kept by
-  `tongs doctor --save`, or by an earlier start's question, below); the server's `/props` declares `"reasoning_budget":
-  "request"` (read at each start, no request of its own); or the one question below came back accepted.
+- **The thinking budget** (a cap on thinking in tokens, sent under `reasoning_budget` by default or under the engine's
+  `budget_field`) is asked for when something says the server takes one, and tongs asks for `medium` (4096 tokens,
+  `docs/config.md`, "Keys of an engine") when no effort is set. Four things can say it, in this order: the engine's
+  entry sets `"effort_field": "reasoning_budget"` or `"budget_field": "<name>"`; a fact kept for the engine says so (kept
+  by `tongs doctor --save`, or by an earlier start's probe, below); the server's `/props` declares `"reasoning_budget":
+  "request"` (read at each start, no request of its own); or the one probe below got a 2xx answer.
   What the two captured servers declare (`tests/shapes/*/03-props.body`): neither names `reasoning_budget` (`bloomery-serve`
   0.4.6 has `thinking_off`; `llama-server` has `supports_reasoning_effort` in `chat_template_caps`), and a hosted API has no
-  `/props`. So on those a start by `--endpoint` alone asks the server, once: before its first turn, `tongs chat` and
+  `/props`. So on those a start by `--endpoint` alone probes the server, once: before its first turn, `tongs chat` and
   `tongs run PROMPT` send one request of one answer token (`"max_tokens":1`, the message `Say ok.`, no tools, streamed, with
-  `"reasoning_budget":4096`), and wait for it at most 10 seconds. What the answer says is kept for the engine (its address
-  and model) in the state directory, where `tongs doctor --save` keeps its facts, so no later start asks:
-  - **2xx:** the server did not refuse the field. A budget is sent with each request from then on, and the start says so
-    in one row, `thinking_budget_asked: …`. A server that accepts the field and ignores it gets it with no effect: the
-    question cannot tell the two apart, and the row says so.
+  `"reasoning_budget":4096`, or the engine's `budget_field`), and wait for it at most 10 seconds. What the answer says is
+  kept for the engine (its address and model) in the state directory, where `tongs doctor --save` keeps its facts, so no
+  later start probes again:
+  - **2xx:** the server did not refuse the field, which gives no sign it read it (a server may accept and ignore an unknown
+    field). Each request asks for the budget via that field from then on, and the start states only what tongs did and that
+    the 2xx gave no sign it was read (`thinking_budget_asked: asked for a budget of 4096 via reasoning_budget …`). Set
+    `budget_field` in the engine's entry if the server reads another name.
   - **400 or 422:** the server refused the field. Nothing is sent, the refusal is kept as the fact `refused`, and the start
     says so once (`thinking_budget_refused: …`). An `--effort low|medium|…` is then refused naming why. `tongs doctor
-    --save` asks again and undoes a kept refusal.
+    --save` probes again and undoes a kept refusal.
   - **Anything else** (401, 403, 404, 408, 429, a 5xx, no answer in 10 seconds, a server that cannot be reached, a cut
-    stream): nothing is kept and no budget is sent, one row says so (`thinking_budget_unknown: …`), and the next start asks
+    stream): nothing is kept and no budget is sent, one row says so (`thinking_budget_unknown: …`), and the next start probes
     again. It never fails the start.
 
-  The question is not asked where an entry names `effort_field`, where `--effort off` was given (it has no budget to ask
-  about), or by `tongs run -p`, `--script` and `tongs config`. To turn it off, set `TONGS_ASK_BUDGET=off` (or `0`, `false`
-  or `no`) or `"ask_budget": "off"` in the config file; the variable wins. With it off, a start sends a budget only where
-  something else says the server takes one, says so once where it sends none (`thinking_budget_unknown`), and refuses an
-  `--effort` naming why. To have the budget without any question, name an engine in the config file that takes it, and
-  start with it:
+  The probe is not sent where an entry names `effort_field` or `budget_field`, where `--effort off` was given (it has no
+  budget to ask about), or by `tongs run -p`, `--script` and `tongs config`. To turn it off, set `TONGS_ASK_BUDGET=off` (or
+  `0`, `false` or `no`) or `"ask_budget": "off"` in the config file; the variable wins. With it off, a start asks for a
+  budget only where something else says the server takes one, says so once where it sends none (`thinking_budget_unknown`),
+  and refuses an `--effort` naming why. To have the budget without any probe, name an engine in the config file that takes
+  it (and set `budget_field` if the server reads a name other than `reasoning_budget`), and start with it:
 
   ```
   "local": { "endpoint": "http://127.0.0.1:8080", "effort_field": "reasoning_budget" }      # tongs chat --engine local
@@ -192,11 +195,14 @@ inference from the journal, not from the server's code.
 Strata: [`records/2026-12-13-strata.md`](records/2026-12-13-strata.md). 2026-12-13; the released tongs 0.1.0 (x86_64
 Linux) against Strata 0.2.30 (engine 0.1.73) serving Qwen3.6-35B-A3B `UD-Q4_K_XL` at 32K on one RTX 3060 12 GB under WSL2.
 One tool task with `tongs run` ended with exit 0, six tool calls all parsed and applied, and the tests passing; the chat
-started, answered and quit. Four things did not work as they should, all on tongs's side: the thinking budget goes out as
-`reasoning_budget`, a field Strata does not read, while tongs says it was sent (an engine entry with `"effort_field":
-"reasoning_effort"` sends a level Strata reads; not run); the doctor's `reuse` row fails although the server keeps the
-prefix; a session continued with `-c` re-read about half its prompt; and the doctor's `tools` row passed once and was cut
-by its length limit once.
+started, answered and quit. Four things did not work as they should, all on tongs's side: the thinking budget went out as
+`reasoning_budget`, a field Strata does not read, while tongs 0.1.0 said it was sent — Strata reads
+`reasoning_budget_tokens` (and `reasoning_effort`), so configure a Strata engine entry with `"budget_field":
+"reasoning_budget_tokens"` (for example `"strata": { "endpoint": "http://127.0.0.1:8080", "effort_field":
+"reasoning_budget", "budget_field": "reasoning_budget_tokens" }`, or `"effort_field": "reasoning_effort"` for effort
+levels; not yet re-run live against Strata); the doctor's `reuse` row fails although the server keeps the prefix; a session
+continued with `-c` re-read about half its prompt; and the doctor's `tools` row passed once and was cut by its length limit
+once.
 
 Hosted models: the same record, run R5. 2026-12-12; tongs 0.1.0 (`9d3702136`, aarch64 macOS, CI release build) against
 `https://openrouter.ai/api`. The task was one prompt, `tongs run "<fix stats.py's median for even lengths, add

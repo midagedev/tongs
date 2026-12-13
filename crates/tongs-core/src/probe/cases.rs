@@ -4,8 +4,8 @@
 use crate::engine::{Answer, ModelName};
 use crate::units::Tokens;
 use crate::wire::{
-    ChatRequest, ReasoningBudget, ReasoningRule, RequestFields, Temperature, ToolSpecs, UserPart,
-    WireError, WireHeader, WireMessage, WireVersion,
+    BudgetField, ChatRequest, ReasoningBudget, ReasoningRule, RequestFields, Temperature,
+    ToolSpecs, UserPart, WireError, WireHeader, WireMessage, WireVersion,
 };
 
 /// The one tool the tool question offers.
@@ -57,13 +57,19 @@ const ASK_BUDGET: &str = "Say ok.";
 /// The answer tokens the budget question may take: the question is whether the field is refused, not what is answered.
 pub(super) const BUDGET_ANSWER: Tokens = Tokens::new(1);
 
-/// The question whether a server takes `reasoning_budget`: the smallest chat request there is (one short user message, no
-/// tools, one answer token) carrying `budget`, built from the wire's own pieces so that the field is written as a session
-/// writes it. It is streamed, as every request of the adapter is.
-pub(super) fn budget_question(model: ModelName, budget: ReasoningBudget) -> ChatRequest {
+/// The question whether a server refuses a thinking-budget field: the smallest chat request there is (one short user
+/// message, no tools, one answer token) carrying `budget` under `field` (`"reasoning_budget"` when `None`), built from
+/// the wire's own pieces so that the field is written as a session writes it. It is streamed, as every request of the
+/// adapter is.
+pub(super) fn budget_question(
+    model: ModelName,
+    budget: ReasoningBudget,
+    field: Option<&BudgetField>,
+) -> ChatRequest {
     let mut fields = RequestFields::model(model);
     fields.max_tokens = Some(BUDGET_ANSWER);
     fields.reasoning_budget = Some(budget);
+    fields.budget_field = field.filter(|name| !name.is_default()).cloned();
     ChatRequest::new(
         WireVersion::CURRENT,
         WireHeader::new(None, None),

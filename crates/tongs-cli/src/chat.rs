@@ -495,7 +495,7 @@ impl Start {
                         .await
                         .map_err(Failure::Open)?;
                 // A reopened session goes on with the effort of its last request when the engine takes it, unless this start asked.
-                crate::effort::apply(&session, effort)?;
+                crate::effort::apply(&session, &effort)?;
                 Ok((session, replay, Began::Reopened(held)))
             }
         }
@@ -532,7 +532,7 @@ pub(crate) async fn new_session(
     if let Some(system) = system {
         spec = spec.system(system);
     }
-    spec = spec.reasoning(effort.reasoning);
+    spec = spec.reasoning(effort.reasoning.clone());
     if let Some(settings) = effort.settings()? {
         spec = spec.settings(settings);
     }
@@ -908,13 +908,13 @@ impl Afloat<'_> {
                 &engine_id,
                 names.clone(),
                 self.engaged.basis.settings.reasoning,
-                effort,
+                effort.clone(),
             )
             .await?;
         self.mail.begin(&session).await?;
         // What an engine that takes a thinking budget is asked for when nothing set an effort is said once, with what lifts it;
         // an engine nothing says takes one is said to be sent none.
-        info.extend(crate::effort::default_row(&session, effort).map_err(Failure::Open)?);
+        info.extend(crate::effort::default_row(&session, &effort).map_err(Failure::Open)?);
         let first = session.id();
         let mut notes = notes::wide_folder(&self.work, self.home.as_deref(), mode.as_deref())
             .into_iter()

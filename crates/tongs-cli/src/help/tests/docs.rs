@@ -783,7 +783,7 @@ fn the_documents_say_the_budget_table_and_the_default_the_code_holds() {
         ..Resolved::default()
     })
     .ok()
-    .and_then(crate::effort::Settled::default_line)
+    .and_then(|settled| settled.default_line())
     .unwrap_or_else(|| panic!("a budget engine with no effort has a default line"));
     // 2026-12-13: the README no longer gives the table (it says only that a budget is sent, and points to
     // `docs/servers.md`); every document that gives it is still held here.

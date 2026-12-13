@@ -46,7 +46,7 @@ use tongs_core::tools::{
     BUILTIN, CheckTable, Rules, Sandbox, ShellConfig, StopCheckError, StopChecks, TableError,
 };
 use tongs_core::units::Millis;
-use tongs_core::wire::{ReasoningBudget, ReasoningEffort, ReasoningRule};
+use tongs_core::wire::{BudgetField, ReasoningBudget, ReasoningEffort, ReasoningRule, WireError};
 use tongs_tui::{Form, Notify, Show, ShowKey};
 
 use crate::adddir::{AddDir, Empty};
@@ -282,7 +282,8 @@ engine_keys! {
     Effort: "effort", "off, low, medium, high, xhigh or max: what this engine's requests ask for when `--effort` says none; wins over the top-level `effort`; must be a value the engine declares it takes (`effort_field`, and for a level `effort_levels`)";
     EffortLevels: "effort_levels", "an array of the words low, medium, high, xhigh and max: the values of `reasoning_effort` this server is known to take, which only the person who set the engine up can say (no server is asked); read when `effort_field` is reasoning_effort, and with none listed a level is refused by name";
     EffortField: "effort_field", "reasoning_effort, thinking, template_kwargs or reasoning_budget: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; reasoning_budget sends the request field of that name, a count of tokens of thinking for each level (`effort_budgets`, and `-1` for no cap), and takes `off` as template_kwargs does; with none declared `--effort` is refused by name, unless the server's own /props declares reasoning_budget as request at the start, or the engine's kept facts say it takes a budget (`tongs doctor --save` of such a server, or the one request a start made, see `ask_budget`), which reads as reasoning_budget where the entry declares no field (and with none of those the start asks the server once, and where that settles nothing no budget is sent and the start says so once); and an engine that takes reasoning_budget and has no effort set is asked for `medium`";
-    EffortBudgets: "effort_budgets", "an object of the levels low, medium, high, xhigh and max, each a whole number of tokens of thinking from 0, or -1 for no cap: the `reasoning_budget` each level asks for, over the defaults (low 1024, medium 4096, high 16384, xhigh 32768, max -1); the merged table must rise with the level, -1 counting above every number and only for the last; read when `effort_field` is reasoning_budget, and refused by name where it is not";
+    EffortBudgets: "effort_budgets", "an object of the levels low, medium, high, xhigh and max, each a whole number of tokens of thinking from 0, or -1 for no cap: the thinking budget each level asks for, over the defaults (low 1024, medium 4096, high 16384, xhigh 32768, max -1); the merged table must rise with the level, -1 counting above every number and only for the last; read when `effort_field` is reasoning_budget (or `budget_field` is set), and refused by name where it is not";
+    BudgetField: "budget_field", "the JSON request field name that carries a thinking budget on the wire (1 to 64 ASCII letters, digits, `_` or `-`, not a reserved request key; `reasoning_budget` when absent): set for a server that reads another name (for example `reasoning_budget_tokens` for Strata); accepted when `effort_field` is reasoning_budget or omitted (omitted reads as taking a thinking budget under this field), and refused by name when `effort_field` is another";
     Vision: "vision", "true when the server takes images, false when it does not (then no image is sent to it); a server that declares it (llama-server and bloomery do, at /props) is believed over true, and false here wins over its declaration; with none, no image is sent and the read tool says how to set this";
 }
 
@@ -415,9 +416,11 @@ pub(crate) struct Engine {
     /// The levels of `reasoning_effort` the engine is declared to take, in the order the file lists them; none when it
     /// lists none.
     pub(crate) effort_levels: Vec<ReasoningEffort>,
-    /// The tokens each level asks for when the engine's `effort_field` is `reasoning_budget`: the file's `effort_budgets`
+    /// The tokens each level asks for when the engine takes a thinking budget: the file's `effort_budgets`
     /// merged over the defaults and checked as a whole; `None` when the entry gives none.
     pub(crate) effort_budgets: Option<Budgets>,
+    /// The JSON field name that carries a thinking budget on the wire when not the default (`reasoning_budget`).
+    pub(crate) budget_field: Option<BudgetField>,
 }
 
 /// `budgets` as `level=tokens` pairs, comma-separated, lowest level first: the form `tongs config` and `tongs config
@@ -477,8 +480,17 @@ impl Engine {
             ),
             EngineKey::EffortBudgets => match self.effort_budgets {
                 Some(budgets) => (budget_pairs(budgets), true),
-                None if self.effort_field == Some(EffortField::ReasoningBudget) => {
+                None if self.effort_field == Some(EffortField::ReasoningBudget)
+                    || self.budget_field.is_some() =>
+                {
                     (budget_pairs(Budgets::standard()), false)
+                }
+                None => ("-".to_owned(), false),
+            },
+            EngineKey::BudgetField => match self.budget_field.as_ref() {
+                Some(field) => (field.as_str().to_owned(), true),
+                None if self.effort_field == Some(EffortField::ReasoningBudget) => {
+                    (BudgetField::DEFAULT.to_owned(), false)
                 }
                 None => ("-".to_owned(), false),
             },
@@ -492,7 +504,9 @@ impl Engine {
     pub(crate) fn budget_value(&self, level: ReasoningEffort) -> (String, bool) {
         match self.effort_budgets {
             Some(budgets) => (budgets.of(level).wire().to_string(), true),
-            None if self.effort_field == Some(EffortField::ReasoningBudget) => {
+            None if self.effort_field == Some(EffortField::ReasoningBudget)
+                || self.budget_field.is_some() =>
+            {
                 (Budgets::standard().of(level).wire().to_string(), false)
             }
             None => ("-".to_owned(), false),
@@ -1161,6 +1175,12 @@ impl Reader<'_> {
             .get("effort_field")
             .map(|value| self.effort_field(value, &key.child("effort_field")))
             .transpose()?;
+        let budget_field = map
+            .get("budget_field")
+            .map(|value| self.budget_field(value, &key.child("budget_field"), effort_field))
+            .transpose()?;
+        let budget_mode =
+            effort_field.or_else(|| budget_field.as_ref().map(|_| EffortField::ReasoningBudget));
         // A share of a window nobody named is a setting that does nothing: refused by name, never quietly ignored.
         if let (Some(CompactAt::Percent(_)), None) = (compact_at, context) {
             return Err(self.bad(
@@ -1199,8 +1219,9 @@ impl Reader<'_> {
             effort_field,
             effort_budgets: map
                 .get("effort_budgets")
-                .map(|value| self.effort_budgets(value, &key.child("effort_budgets"), effort_field))
+                .map(|value| self.effort_budgets(value, &key.child("effort_budgets"), budget_mode))
                 .transpose()?,
+            budget_field,
         })
     }
 
@@ -1227,6 +1248,40 @@ impl Reader<'_> {
                 key,
                 "is not reasoning_effort, thinking, template_kwargs or reasoning_budget",
             )
+        })
+    }
+
+    /// The JSON field name that carries a thinking budget on the wire: accepted when `effort_field` is
+    /// `reasoning_budget` or omitted, and refused by name when `effort_field` names another mechanism.
+    fn budget_field(
+        &self,
+        value: &Value,
+        key: &Key,
+        field: Option<EffortField>,
+    ) -> Result<BudgetField, Error> {
+        if field.is_some_and(|declared| declared != EffortField::ReasoningBudget) {
+            return Err(self.bad(
+                key,
+                "is read when this engine takes a thinking budget (`effort_field` reasoning_budget or omitted), and this engine's `effort_field` is another: change `effort_field`, or take this out",
+            ));
+        }
+        let word = self.text(value, key)?;
+        BudgetField::new(&word).map_err(|error| {
+            let why = match error {
+                WireError::BadBudgetField {
+                    why: "names a reserved request field",
+                    ..
+                } => "names a reserved request field that tongs writes itself",
+                WireError::BadBudgetField { .. }
+                | WireError::NotJson { .. }
+                | WireError::NotAnArray { .. }
+                | WireError::NotAnObject { .. }
+                | WireError::LineBreak
+                | WireError::NotFinite { .. } => {
+                    "is not a valid budget field name: use 1 to 64 ASCII letters, digits, `_` or `-`"
+                }
+            };
+            self.bad(key, why)
         })
     }
 

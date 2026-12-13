@@ -1634,6 +1634,7 @@ mod tests {
             reasoning_effort: None,
             thinking: None,
             reasoning_budget: None,
+            budget_field: None,
         }
     }
 

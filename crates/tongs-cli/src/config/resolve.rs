@@ -21,7 +21,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::{Path, PathBuf};
 
 use tongs_core::tools::{CheckTable, Rules, Sandbox, SandboxChoice, Search, StopChecks};
-use tongs_core::wire::{ReasoningEffort, ReasoningRule};
+use tongs_core::wire::{BudgetField, ReasoningEffort, ReasoningRule};
 use tongs_tui::{Notify, Show, ShowKey};
 
 use super::ask_budget::AskBudget;
@@ -498,6 +498,8 @@ pub(crate) struct Resolved {
     /// The tokens each level asks for under `effort_field` `reasoning_budget`: the chosen engine's `effort_budgets` over the
     /// defaults, which are the table when the entry says nothing.
     pub(crate) effort_budgets: Budgets,
+    /// The JSON field name that carries a thinking budget on the wire when not the default (`reasoning_budget`).
+    pub(crate) budget_field: Option<BudgetField>,
     /// The folders granted beside the work folder: the file's `add_dirs`, then the flags' `--add-dir`, none twice.
     pub(crate) add_dirs: Vec<AddDir>,
     /// How the chat asks its terminal about the keyboard protocol: `$TONGS_KEYBOARD_PROBE`, else the file's
@@ -612,6 +614,13 @@ impl Resolved {
     /// The reply language a new session is told: what the flag or the file's `language` says, else none.
     pub(crate) fn language(&self) -> Option<&Language> {
         self.language.as_ref().map(|setting| &setting.value)
+    }
+
+    /// The JSON field name that carries a thinking budget on the wire (`reasoning_budget` by default).
+    pub(crate) fn budget_field_name(&self) -> &str {
+        self.budget_field
+            .as_ref()
+            .map_or(BudgetField::DEFAULT, BudgetField::as_str)
     }
 }
 
@@ -1058,12 +1067,10 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut reasoning = ReasoningRule::default();
     let mut vision = None;
     let mut effort = flags.effort.map(|level| (level, Origin::Flag));
-    let mut effort_levels = Vec::new();
-    let mut effort_field = None;
-    let mut effort_budgets = Budgets::standard();
-    let mut history = History::default();
-    let mut memory = Memory::default();
-    let mut show = Show::default();
+    let (mut effort_levels, mut effort_field, mut effort_budgets, mut budget_field) =
+        (Vec::new(), None, Budgets::standard(), None);
+    let (mut history, mut memory, mut show) =
+        (History::default(), Memory::default(), Show::default());
     let mut origins = Origins::of_flags(flags).of_env(vars.asking, vars.probing, vars.card);
     let bounds = Bounds::of(flags, loaded.found());
     if let Some((place, file)) = loaded.found() {
@@ -1080,9 +1087,8 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             effort_levels.clone_from(&listed.effort_levels);
             effort_field = listed.effort_field;
             effort_budgets = listed.effort_budgets.unwrap_or(effort_budgets);
-            if effort.is_none() {
-                effort = engine_effort(&picked, listed, &place.path);
-            }
+            budget_field.clone_from(&listed.budget_field);
+            effort = effort.or_else(|| engine_effort(&picked, listed, &place.path));
             layer = layer.over(Layer::of_engine(&picked.name, listed, &place.path));
             engine = Some(picked);
         }
@@ -1094,14 +1100,19 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
             file.reduced_motion,
             &place.path,
         ));
-        if effort.is_none() {
-            effort = file_effort(file, &place.path, effort_field, &effort_levels);
-        }
+        let effective_field =
+            effort_field.or_else(|| budget_field.as_ref().map(|_| EffortField::ReasoningBudget));
+        effort = effort.or_else(|| file_effort(file, &place.path, effective_field, &effort_levels));
         mcp_servers.clone_from(&file.mcp_servers);
         rules.clone_from(&file.rules);
         engines = file.engines.keys().map(ToString::to_string).collect();
     }
     let (shell_env, add_dirs, checks) = listed(loaded, flags);
+    let reduced_motion = layer
+        .reduced_motion
+        .as_ref()
+        .is_some_and(|switch| switch.on);
+    let reduced_motion_origin = layer.reduced_motion.map(|switch| switch.origin);
     Ok(Resolved {
         engine,
         endpoint: layer.endpoint,
@@ -1115,11 +1126,8 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         sandbox: layer.sandbox,
         shell_env,
         checks,
-        reduced_motion: layer
-            .reduced_motion
-            .as_ref()
-            .is_some_and(|switch| switch.on),
-        reduced_motion_origin: layer.reduced_motion.map(|switch| switch.origin),
+        reduced_motion,
+        reduced_motion_origin,
         notify,
         context,
         compact_at,
@@ -1129,6 +1137,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         effort_field,
         effort_levels,
         effort_budgets,
+        budget_field,
         add_dirs,
         stop_checks: stop_checks_of(loaded),
         keyboard_probe: keyboard_probe_of(loaded, vars.probing),

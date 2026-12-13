@@ -279,7 +279,7 @@ impl Saved {
         if let Finish::Returned(Connected::Moved(moved)) = &finish {
             self.placed.moved_to(moved);
             self.fixed.reasoning = moved.reasoning;
-            self.fixed.effort = moved.effort;
+            self.fixed.effort = moved.effort.clone();
         }
         finish
     }
@@ -368,7 +368,7 @@ async fn open_in_chat(
     let (session, mut replay, held) =
         open(&saved.harness, &saved.servers, admitted, engine_holds).await?;
     saved.fixed.mail.attach(&session, ReadFrom::End).await?;
-    if let Some(row) = crate::effort::carry(&session, saved.fixed.effort)? {
+    if let Some(row) = crate::effort::carry(&session, &saved.fixed.effort)? {
         replay.say(&[row]);
     }
     if let Some(row) = saved.fixed.mail.tell_row(&session) {
@@ -412,7 +412,7 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         root.clone(),
         tools.clone(),
         *reasoning,
-        *effort,
+        effort.clone(),
     );
     // The files are read on the blocking pool: the loop's one thread does not wait on the disk. The setting's file is read
     // again, as the project file is: a new session starts from what they hold now.

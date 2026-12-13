@@ -1757,3 +1757,51 @@ fn the_files_add_dirs_come_first_then_the_flags_and_none_twice() {
         ["/a", "/b:ro", "/c"]
     );
 }
+
+#[test]
+fn budget_field_resolves_for_the_chosen_engine_and_enables_the_files_top_effort() {
+    use crate::effort::{Effort, settle};
+    use tongs_core::wire::{BudgetField, ReasoningBudget, ReasoningEffort};
+
+    let text = r#"{
+        "effort": "high",
+        "engines": {
+            "strata": { "endpoint": "http://h", "budget_field": "reasoning_budget_tokens" },
+            "plain": { "endpoint": "http://h" }
+        },
+        "default": "strata"
+    }"#;
+    let strata = resolve(&loaded(text), &Flags::default(), &env(&[]))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        strata.budget_field.as_ref().map(BudgetField::as_str),
+        Some("reasoning_budget_tokens")
+    );
+    assert_eq!(strata.budget_field_name(), "reasoning_budget_tokens");
+    assert_eq!(
+        strata.effort.as_ref().map(|effort| effort.0),
+        Some(Effort::Level(ReasoningEffort::High))
+    );
+    let settled = settle(&strata).unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        settled.reasoning.budget,
+        Some(ReasoningBudget::Tokens(16_384))
+    );
+    assert_eq!(
+        settled.reasoning.budget_field_name(),
+        "reasoning_budget_tokens"
+    );
+
+    let plain = resolve(
+        &loaded(text),
+        &Flags {
+            engine: Some("plain"),
+            ..Flags::default()
+        },
+        &env(&[]),
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(plain.budget_field, None);
+    assert_eq!(plain.budget_field_name(), BudgetField::DEFAULT);
+    assert!(plain.effort.is_none());
+}

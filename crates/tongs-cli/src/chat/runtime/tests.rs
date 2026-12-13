@@ -580,6 +580,7 @@ async fn a_session_opened_in_a_chat_keeps_its_effort_where_the_engine_declares_i
         effort: Some(ReasoningEffort::High),
         thinking: None,
         budget: None,
+        budget_field: None,
     };
     assert_eq!(
         opened.reasoning().unwrap(),
@@ -588,12 +589,12 @@ async fn a_session_opened_in_a_chat_keeps_its_effort_where_the_engine_declares_i
     );
     let declares = Settled::declaring(Some(EffortField::ReasoningEffort), &[ReasoningEffort::High]);
     assert_eq!(
-        carry(&opened, declares).unwrap(),
+        carry(&opened, &declares).unwrap(),
         None,
         "an engine that declares it keeps it quietly"
     );
     assert_eq!(opened.reasoning().unwrap(), high);
-    let row = carry(&opened, Settled::declaring(None, &[]))
+    let row = carry(&opened, &Settled::declaring(None, &[]))
         .unwrap()
         .expect("a row says it is dropped");
     assert!(row.starts_with("session_effort_not_taken: "), "{row}");
@@ -613,12 +614,12 @@ async fn a_session_opened_in_a_chat_is_told_when_its_first_header_lacks_the_effo
     (header_off.asked, header_off.template_off) = (true, true);
     let (_alive, with) = opened_asking_high("carry-header-with", true).await;
     assert_eq!(
-        carry(&with, header_off).unwrap(),
+        carry(&with, &header_off).unwrap(),
         None,
         "this session's header holds it"
     );
     let (_alive, without) = opened_asking_high("carry-header-without", false).await;
-    let row = carry(&without, header_off)
+    let row = carry(&without, &header_off)
         .unwrap()
         .expect("a row says the header lacks it");
     assert!(row.starts_with("session_effort_in_header: "), "{row}");
@@ -665,31 +666,31 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
     use tongs_core::wire::Reasoning;
 
     let default = budget_default();
-    let line = "thinking capped at 4096 tokens (effort medium); --effort max lifts it";
+    let line = "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it";
 
     let (_alive, bare) = opened_asking("default-bare", Reasoning::default(), false).await;
-    assert_eq!(carry(&bare, default).unwrap(), None);
+    assert_eq!(carry(&bare, &default).unwrap(), None);
     assert_eq!(bare.reasoning().unwrap(), capped(4096));
-    assert_eq!(default_row(&bare, default).unwrap().as_deref(), Some(line));
+    assert_eq!(default_row(&bare, &default).unwrap().as_deref(), Some(line));
 
     let (_alive, held) = opened_asking("default-held", capped(16_384), false).await;
-    assert_eq!(carry(&held, default).unwrap(), None);
+    assert_eq!(carry(&held, &default).unwrap(), None);
     assert_eq!(
         held.reasoning().unwrap(),
         capped(16_384),
         "a reopened session's own level is not moved to the default"
     );
     assert_eq!(
-        default_row(&held, default).unwrap(),
+        default_row(&held, &default).unwrap(),
         None,
         "and the default is not said of a budget the session brought"
     );
 
     let (_alive, run_bare) = opened_asking("default-run-bare", Reasoning::default(), false).await;
-    apply(&run_bare, default).unwrap();
+    apply(&run_bare, &default).unwrap();
     assert_eq!(run_bare.reasoning().unwrap(), capped(4096));
     let (_alive, run_held) = opened_asking("default-run-held", capped(16_384), false).await;
-    apply(&run_held, default).unwrap();
+    apply(&run_held, &default).unwrap();
     assert_eq!(run_held.reasoning().unwrap(), capped(16_384));
 
     // A person's ask wins over what the session carried, as every ask does.
@@ -697,9 +698,9 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
     let low = budget_asked(crate::effort::Effort::Level(
         tongs_core::wire::ReasoningEffort::Low,
     ));
-    assert_eq!(carry(&asked, low).unwrap(), None);
+    assert_eq!(carry(&asked, &low).unwrap(), None);
     assert_eq!(asked.reasoning().unwrap(), capped(1024));
-    assert_eq!(default_row(&asked, low).unwrap(), None);
+    assert_eq!(default_row(&asked, &low).unwrap(), None);
 }
 
 // 2026-12-13: an engine nothing says takes a thinking budget is sent none, and the row that says so is said of a session that
@@ -715,9 +716,9 @@ async fn an_engine_nothing_says_takes_a_budget_is_sent_none_and_the_row_is_said_
         .settle(Learned::Unknown(Silence::OtherWord))
         .unwrap();
     let (_alive, bare) = opened_asking("unknown-bare", Reasoning::default(), false).await;
-    assert_eq!(carry(&bare, none).unwrap(), None);
+    assert_eq!(carry(&bare, &none).unwrap(), None);
     assert_eq!(bare.reasoning().unwrap(), Reasoning::default());
-    let row = default_row(&bare, none).unwrap();
+    let row = default_row(&bare, &none).unwrap();
     assert!(
         row.as_deref().is_some_and(
             |row| row.starts_with("thinking_budget_unknown: no thinking budget is sent — ")
@@ -727,12 +728,12 @@ async fn an_engine_nothing_says_takes_a_budget_is_sent_none_and_the_row_is_said_
 
     let (_alive, held) = opened_asking("unknown-held", capped(16_384), false).await;
     assert_eq!(
-        default_row(&held, none).unwrap(),
+        default_row(&held, &none).unwrap(),
         None,
         "the row is not said of a session whose requests carry a budget of their own"
     );
     assert!(
-        apply(&held, none).is_err(),
+        apply(&held, &none).is_err(),
         "a run reopening it on an engine nothing says takes a budget is refused by name, as before"
     );
 }
@@ -744,23 +745,23 @@ async fn a_session_started_with_thinking_off_is_given_no_default_and_no_budget()
 
     let default = budget_default();
     let (_alive, off) = opened_asking("header-off-default", Reasoning::default(), true).await;
-    assert_eq!(carry(&off, default).unwrap(), None);
+    assert_eq!(carry(&off, &default).unwrap(), None);
     assert_eq!(
         off.reasoning().unwrap(),
         Reasoning::default(),
         "the server ignores a budget on a prompt with no thought, so none is sent"
     );
-    assert_eq!(default_row(&off, default).unwrap(), None);
-    apply(&off, default).unwrap();
+    assert_eq!(default_row(&off, &default).unwrap(), None);
+    apply(&off, &default).unwrap();
     assert_eq!(off.reasoning().unwrap(), Reasoning::default());
 
     let high = budget_asked(Effort::Level(ReasoningEffort::High));
-    let row = carry(&off, high)
+    let row = carry(&off, &high)
         .unwrap()
         .expect("a row says the header holds thinking off");
     assert!(row.starts_with("session_effort_in_header: "), "{row}");
     assert_eq!(off.reasoning().unwrap(), Reasoning::default());
-    let refused = apply(&off, high).expect_err("a level is refused by name");
+    let refused = apply(&off, &high).expect_err("a level is refused by name");
     assert!(
         refused.to_string().contains("session_effort_in_header"),
         "{refused}"
@@ -768,12 +769,12 @@ async fn a_session_started_with_thinking_off_is_given_no_default_and_no_budget()
 
     // The same session takes off again, and a session without that header is refused the off, as `template_kwargs` is.
     let again = budget_asked(Effort::Off);
-    assert_eq!(carry(&off, again).unwrap(), None);
+    assert_eq!(carry(&off, &again).unwrap(), None);
     let (_alive, plain) = opened_asking("header-lacks-off", Reasoning::default(), false).await;
-    let row = carry(&plain, again).unwrap().expect("the header lacks it");
+    let row = carry(&plain, &again).unwrap().expect("the header lacks it");
     assert!(row.starts_with("session_effort_in_header: "), "{row}");
     assert!(
-        apply(&plain, again)
+        apply(&plain, &again)
             .expect_err("refused")
             .to_string()
             .contains("session_effort_in_header")
@@ -788,7 +789,7 @@ async fn a_carried_budget_is_held_to_the_engine_that_takes_it() {
     let (_alive, held) = opened_asking("budget-not-taken", capped(4096), false).await;
     let other = Settled::declaring(Some(EffortField::ReasoningEffort), &[ReasoningEffort::High]);
     let refused =
-        apply(&held, other).expect_err("an engine that does not take it refuses it by name");
+        apply(&held, &other).expect_err("an engine that does not take it refuses it by name");
     assert!(
         refused.to_string().contains("session_effort_not_taken")
             && refused.to_string().contains("`reasoning_budget` 4096"),

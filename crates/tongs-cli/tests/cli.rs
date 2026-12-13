@@ -1291,6 +1291,7 @@ effort_source -
 effort_field -
 effort_levels -
 effort_budgets -
+budget_field -
 ask_budget on
 ask_budget_source -
 add_dirs -

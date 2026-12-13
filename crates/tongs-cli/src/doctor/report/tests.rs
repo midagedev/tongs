@@ -71,12 +71,14 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
         declared,
         found,
         budget: None,
+        budget_field: "reasoning_budget",
+        budget_tokens: ReasoningBudget::Tokens(4096),
     }
 }
 
 /// The closing line where the budget, if one is kept, was declared by the server, which is what these tests keep.
 fn closing(kept: &Kept<'_>) -> String {
-    closing_of(kept, true)
+    closing_of(kept, true, "reasoning_budget")
 }
 
 fn refused(status: u16) -> OpenAiError {
@@ -331,21 +333,21 @@ fn the_json_names_a_failed_check_a_check_not_made_and_one_the_server_declares_no
 // checks found.
 #[test]
 fn the_budget_row_says_not_declared_whatever_was_found_and_is_no_check() {
-    let row = "– budget  not declared: set \"effort_field\": \"reasoning_budget\" in the entry";
+    let row = "– budget not declared: set \"effort_field\": \"reasoning_budget\" (or \"budget_field\") in the entry";
     let engine = id();
     let found = passing();
     let text = text(&seen(&engine, None, &found), &Kept::Nothing);
     assert!(
-        text.lines().any(|line| line == row),
+        flat(&text).contains(row),
         "the row of a passing engine: {text}"
     );
     let rows: Vec<&str> = text
         .lines()
         .filter(|line| line.starts_with(['✓', '✗', '–']))
         .collect();
-    assert_eq!(
-        rows.last().copied(),
-        Some(row),
+    assert!(
+        rows.last()
+            .is_some_and(|line| line.starts_with("– budget  not declared:")),
         "it is the row after the five checks: {rows:?}"
     );
     let failed = Findings {
@@ -358,7 +360,7 @@ fn the_budget_row_says_not_declared_whatever_was_found_and_is_no_check() {
     };
     let text = text_of(&engine, &failed);
     assert!(
-        text.lines().any(|line| line == row),
+        flat(&text).contains(row),
         "and of an engine whose first request failed: {text}"
     );
     // It asks nothing: the object's count of requests and its checks are the findings', the row adds neither.
@@ -385,10 +387,9 @@ fn a_server_that_declares_a_budget_per_request_has_a_passing_row_and_a_line_of_w
     let asked = seen(&engine, Some(&declared), &found);
     let printed = text(&asked, &NOT_ASKED);
     assert!(
-        printed
-            .lines()
-            .any(|line| line
-                == "✓ budget  declared: a thinking budget in each request, -1 for no cap"),
+        flat(&printed).contains(
+            "✓ budget declared: a thinking budget in each request via reasoning_budget, -1 for no cap"
+        ),
         "the row passes: {printed}"
     );
     assert!(
@@ -399,7 +400,7 @@ fn a_server_that_declares_a_budget_per_request_has_a_passing_row_and_a_line_of_w
     // RE-PIN(2026-12-13): was "with --save, ask for a thinking budget of tokens by level …": the line waited for `--save`.
     // A start now reads the server's own declaration, so the line holds before --save, and says so.
     assert!(
-        will.contains("ask for a thinking budget of tokens by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1)")
+        will.contains("ask for a thinking budget via reasoning_budget by level (low 1024, medium 4096, high 16384, xhigh 32768, max -1)")
             && will.contains("medium (4096 tokens) when no effort is set")
             && will.contains("the server's /props declares it, so no --save is needed")
             && !will.contains("with --save, ask for a thinking budget"),
@@ -472,7 +473,7 @@ fn the_closing_line_names_a_declared_budget_beside_the_measured_facts_with_its_s
             rate: None,
             budget
         }),
-        "nothing saved: add --save to keep the thinking budget taken in each request as this engine's facts"
+        "nothing saved: add --save to keep the thinking budget declared for each request as this engine's facts"
     );
     assert_eq!(
         closing(&Kept::NotAsked {
@@ -480,7 +481,7 @@ fn the_closing_line_names_a_declared_budget_beside_the_measured_facts_with_its_s
             rate: Some(tokens(909)),
             budget
         }),
-        "nothing saved: add --save to keep the reuse rule live-append:4 and the prompt rate 909 tokens a second and the thinking budget taken in each request as this engine's facts"
+        "nothing saved: add --save to keep the reuse rule live-append:4 and the prompt rate 909 tokens a second and the thinking budget declared for each request as this engine's facts"
     );
     assert_eq!(
         closing(&Kept::Written {
@@ -489,7 +490,7 @@ fn the_closing_line_names_a_declared_budget_beside_the_measured_facts_with_its_s
             budget,
             state: Path::new("state")
         }),
-        "saved as this engine's facts, source declared: the thinking budget taken in each request, in state"
+        "saved as this engine's facts, source declared: the thinking budget declared for each request, in state"
     );
     assert_eq!(
         closing(&Kept::Written {
@@ -498,7 +499,19 @@ fn the_closing_line_names_a_declared_budget_beside_the_measured_facts_with_its_s
             budget,
             state: Path::new("state")
         }),
-        "saved as this engine's facts, source probed: the reuse rule live-append:4; source declared: the thinking budget taken in each request, in state"
+        "saved as this engine's facts, source probed: the reuse rule live-append:4; source declared: the thinking budget declared for each request, in state"
+    );
+    assert_eq!(
+        closing_of(
+            &Kept::NotAsked {
+                reuse: None,
+                rate: None,
+                budget,
+            },
+            false,
+            "reasoning_budget_tokens",
+        ),
+        "nothing saved: add --save to keep that a budget probe via reasoning_budget_tokens got 2xx (unconfirmed) as this engine's facts"
     );
 }
 
@@ -796,4 +809,25 @@ fn the_header_breaks_between_its_parts_never_inside_one_and_does_not_say_the_nam
         !header.iter().any(|line| line.ends_with(" window")),
         "no line ends between `window` and its number: {header:?}"
     );
+}
+
+// 2026-12-13 (#22): a 2xx to the budget probe does not confirm the server read the field; the row is open (`–`), not a
+// pass (`✓`), names the field and budget asked for, and says plainly the answer gave no sign it was read.
+#[test]
+fn an_unconfirmed_2xx_budget_probe_is_marked_open_and_names_the_field_without_claiming_it_applied()
+{
+    let engine = id();
+    let found = passing();
+    let mut asked = seen(&engine, None, &found);
+    asked.budget = Some(BudgetAsked::Taken);
+    let shown = flat(&text(&asked, &NOT_ASKED));
+    assert!(
+        shown.contains("– budget unconfirmed: asked for a budget of 4096 via reasoning_budget")
+            && shown.contains("gives no sign it was read")
+            && !shown.contains("✓ budget"),
+        "{shown}"
+    );
+    let object = parsed(&json(&asked, &NOT_ASKED));
+    assert_eq!(object["budget_ask"]["status"], "unconfirmed");
+    assert_eq!(object["budget_ask"]["field"], "reasoning_budget");
 }

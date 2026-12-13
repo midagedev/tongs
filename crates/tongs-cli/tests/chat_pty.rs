@@ -6156,7 +6156,7 @@ fn budgets_asked(server: &FakeServer) -> Vec<(Option<i64>, bool)> {
 }
 
 /// What a chat on an engine that takes a thinking budget says of the default, written as a pair of such engines.
-const DEFAULT_ROW: &str = "thinking capped at 4096 tokens (effort medium); --effort max lifts it";
+const DEFAULT_ROW: &str = "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it";
 
 /// A pair whose two engines both declare `effort_field` `reasoning_budget`.
 fn budget_pair(name: &str, one: Vec<Reply>, two: Vec<Reply>) -> Res<Pair> {
@@ -6218,7 +6218,8 @@ fn a_chat_on_a_budget_engine_with_no_effort_says_its_default_at_the_start_and_at
     chat.expect("One says.")?;
     chat.turn_over()?;
     assert!(
-        !one_line(&chat.text()).contains("thinking capped"),
+        !one_line(&chat.text()).contains("asked for a budget of")
+            && !one_line(&chat.text()).contains("thinking capped"),
         "a set effort says no default:\n{}",
         chat.text()
     );
@@ -6247,8 +6248,9 @@ fn a_move_onto_a_budget_engine_from_a_session_started_with_thinking_off_asks_for
     chat.keys(b"and you?\r")?;
     chat.expect("Two says.")?;
     assert!(
-        !one_line(&chat.text()).contains("thinking capped"),
-        "a session whose header holds thinking off is not told its thinking is capped:\n{}",
+        !one_line(&chat.text()).contains("asked for a budget of")
+            && !one_line(&chat.text()).contains("thinking capped"),
+        "a session whose header holds thinking off says no default budget:\n{}",
         chat.text()
     );
     chat.keys(b"\x04")?;
@@ -6323,7 +6325,7 @@ fn a_chat_on_an_engine_whose_entry_declares_nothing_takes_the_default_from_the_s
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn with whose word the default rests on", |text| {
         one_line(text).contains(
-            "second: thinking capped at 4096 tokens (effort medium, as this server's /props declares that it takes a budget); --effort max lifts it",
+            "second: asked for a budget of 4096 via reasoning_budget (effort medium; this server's /props declares it; the server's answer gives no sign it was read); --effort max lifts it",
         )
     })?;
     chat.keys(b"and you?\r")?;
@@ -6341,7 +6343,7 @@ fn a_chat_on_an_engine_whose_entry_declares_nothing_takes_the_default_from_the_s
     let mut chat = pair.chat(&["--engine", "second"])?;
     assert!(
         one_line(&chat.text()).contains(
-            "thinking capped at 4096 tokens (effort medium, as this server's /props declares that it takes a budget); --effort max lifts it"
+            "asked for a budget of 4096 via reasoning_budget (effort medium; this server's /props declares it; the server's answer gives no sign it was read); --effort max lifts it"
         ),
         "the first screen says what the engine is asked for, and whose word it is:\n{}",
         chat.text()
@@ -6375,7 +6377,9 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
     )?;
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
     assert!(
-        one_line(&chat.text()).contains("thinking_budget_asked: one request asked this server whether it takes a thinking budget and it did not refuse the field"),
+        one_line(&chat.text()).contains(
+            "thinking_budget_asked: asked for a budget of 4096 via reasoning_budget (effort medium); one probe got 2xx, which gives no sign it was read"
+        ),
         "the first screen says that one request was made, once:\n{}",
         chat.text()
     );
@@ -6393,9 +6397,9 @@ fn a_chat_on_an_engine_nothing_says_takes_a_budget_asks_its_server_once_says_so_
 
     let mut chat = pair.chat_asking(&["--engine", "second"])?;
     assert!(
-        one_line(&chat.text()).contains(
-            "as this engine's saved facts say the server did not refuse the field when it was asked"
-        ) && !chat.text().contains("thinking_budget_asked"),
+        one_line(&chat.text())
+            .contains("saved facts say a probe got 2xx, which gives no sign it was read")
+            && !chat.text().contains("thinking_budget_asked"),
         "the second chat says where the budget comes from, and asks nothing:\n{}",
         chat.text()
     );
@@ -6427,7 +6431,7 @@ fn a_move_onto_an_engine_nothing_says_takes_a_budget_asks_it_and_a_refusal_is_sa
     let mut chat = pair.chat_asking(&[])?;
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn with the refusal", |text| {
-        one_line(text).contains("second: thinking_budget_refused: one request asked this server whether it takes a thinking budget and it refused the field with 400")
+        one_line(text).contains("second: thinking_budget_refused: one probe asked for a budget via reasoning_budget and the server refused it with 400")
     })?;
     chat.keys(b"and you?\r")?;
     chat.expect("Two says.")?;
@@ -6520,7 +6524,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn with where the default comes from", |text| {
         one_line(text).contains(
-            "second: thinking capped at 4096 tokens (effort medium, as this engine's saved facts say it takes a budget); --effort max lifts it",
+            "second: asked for a budget of 4096 via reasoning_budget (effort medium; this engine's saved facts say /props declared it; the server's answer gives no sign it was read); --effort max lifts it",
         )
     })?;
     chat.keys(b"and you?\r")?;
@@ -6552,7 +6556,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
     let mut chat = pair.chat(&["--engine", "second"])?;
     assert!(
         one_line(&chat.text()).contains(
-            "thinking capped at 4096 tokens (effort medium, as this engine's saved facts say it takes a budget); --effort max lifts it"
+            "asked for a budget of 4096 via reasoning_budget (effort medium; this engine's saved facts say /props declared it; the server's answer gives no sign it was read); --effort max lifts it"
         ),
         "the first screen says what the engine is asked for, and why:\n{}",
         chat.text()

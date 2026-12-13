@@ -985,7 +985,7 @@ async fn a_saved_session_asks_what_the_entry_of_the_engine_it_runs_on_declares_n
 // ---- reasoning_budget ----------------------------------------------------------------------------------------------------
 
 /// The line a run says once on stderr when an engine that takes a thinking budget is asked for its default.
-const DEFAULT_SAID: &str = "thinking capped at 4096 tokens (effort medium); --effort max lifts it";
+const DEFAULT_SAID: &str = "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it";
 
 /// The config file `c.json` of a rig with the engine `e` declaring `effort_field` `reasoning_budget`, saying `extra` (a comma
 /// and members, or nothing) of itself and `top` (the same) beside the engines; its path.
@@ -1038,7 +1038,8 @@ async fn a_budget_engine_sends_each_levels_tokens_and_max_as_minus_one_and_nothi
             "{level} asks for {tokens} tokens and no other reasoning field"
         );
         assert!(
-            !ran.stderr.contains("thinking capped"),
+            !ran.stderr.contains("asked for a budget of")
+                && !ran.stderr.contains("thinking capped"),
             "an effort that was asked for is not the default, and says nothing: {}",
             ran.stderr
         );
@@ -1092,7 +1093,11 @@ async fn off_of_a_budget_engine_is_the_first_headers_settings_and_no_budget_at_a
         body.get("reasoning_budget").is_none(),
         "and never a budget of 0, which was not measured: {body}"
     );
-    assert!(!ran.stderr.contains("thinking capped"), "{}", ran.stderr);
+    assert!(
+        !ran.stderr.contains("asked for a budget of") && !ran.stderr.contains("thinking capped"),
+        "{}",
+        ran.stderr
+    );
     Ok(())
 }
 
@@ -1118,7 +1123,7 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
         ran.stderr
     );
     assert!(
-        !ran.stdout.contains("thinking capped"),
+        !ran.stdout.contains("asked for a budget of") && !ran.stdout.contains("thinking capped"),
         "standard output stays the answer's: {}",
         ran.stdout
     );
@@ -1142,7 +1147,11 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
         .await?;
     assert_eq!(ran.code, Some(OK), "{}", ran.stderr);
     assert_eq!(budget_sent(&server, 1)?, (Some(4096), false));
-    assert!(!ran.stderr.contains("thinking capped"), "{}", ran.stderr);
+    assert!(
+        !ran.stderr.contains("asked for a budget of") && !ran.stderr.contains("thinking capped"),
+        "{}",
+        ran.stderr
+    );
     // The other three ways of taking an effort send nothing when none is set, and say nothing.
     for (at, field) in ["reasoning_effort", "thinking", "template_kwargs"]
         .into_iter()
@@ -1160,7 +1169,8 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
             "{field}: no effort set, nothing sent"
         );
         assert!(
-            !ran.stderr.contains("thinking capped"),
+            !ran.stderr.contains("asked for a budget of")
+                && !ran.stderr.contains("thinking capped"),
             "{field}: {}",
             ran.stderr
         );
@@ -1184,7 +1194,7 @@ async fn wins_over_the_default(extra: &str, top: &str, flags: &[&str], tokens: i
         "the ask that was set, not the default"
     );
     assert!(
-        !ran.stderr.contains("thinking capped"),
+        !ran.stderr.contains("asked for a budget of") && !ran.stderr.contains("thinking capped"),
         "nothing is said of a default that was not used: {}",
         ran.stderr
     );
@@ -1225,9 +1235,9 @@ async fn an_engines_own_table_is_what_a_level_and_the_default_ask_for_and_a_bad_
     assert_eq!(default.code, Some(OK), "{}", default.stderr);
     assert_eq!(budget_sent(&server, 0)?, (Some(6000), false));
     assert!(
-        default
-            .stderr
-            .contains("thinking capped at 6000 tokens (effort medium); --effort max raises it"),
+        default.stderr.contains(
+            "asked for a budget of 6000 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max raises it"
+        ),
         "the line says the entry's number, and that max here raises the cap: {}",
         default.stderr
     );
@@ -1321,7 +1331,7 @@ async fn a_reopened_budget_session_sends_the_bytes_it_sent_and_a_level_of_its_ow
         "the lifted cap stays lifted: the default is under a session's own level"
     );
     assert!(
-        !kept.stderr.contains("thinking capped"),
+        !kept.stderr.contains("asked for a budget of") && !kept.stderr.contains("thinking capped"),
         "and the default is not said of a budget that is not the default: {}",
         kept.stderr
     );
@@ -1360,7 +1370,11 @@ async fn a_session_started_with_thinking_off_goes_on_without_a_budget_and_refuse
         (None, true),
         "the header holds the switch: no budget is sent under it, and no default"
     );
-    assert!(!kept.stderr.contains("thinking capped"), "{}", kept.stderr);
+    assert!(
+        !kept.stderr.contains("asked for a budget of") && !kept.stderr.contains("thinking capped"),
+        "{}",
+        kept.stderr
+    );
     let refused = rig
         .run(
             &server.url(),
@@ -1375,6 +1389,178 @@ async fn a_session_started_with_thinking_off_goes_on_without_a_budget_and_refuse
         refused.stderr
     );
     assert_eq!(chats(&server).len(), 2, "the refused start sent no request");
+    Ok(())
+}
+
+// 2026-12-13 (#22): `budget_field` changes only the JSON key that carries the thinking budget on the wire (for example
+// Strata's `reasoning_budget_tokens`) and names that field in the opening row; default bytes stay unchanged.
+#[tokio::test]
+async fn a_configured_budget_field_changes_only_the_field_name_on_the_wire_and_in_the_opening_row()
+-> Res<()> {
+    let server = fake(vec![Reply::text("ok"), Reply::text("ok")]).await?;
+    let default_rig = Rig::new()?;
+    let default_cfg = budget_config(&default_rig, &server.url(), "", "")?;
+    let default_run = default_rig
+        .run(
+            &server.url(),
+            &["--config", &default_cfg, "--engine", "e"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(default_run.code, Some(OK), "{}", default_run.stderr);
+
+    let custom_rig = Rig::new()?;
+    let custom_cfg = budget_config(
+        &custom_rig,
+        &server.url(),
+        r#","budget_field":"reasoning_budget_tokens""#,
+        "",
+    )?;
+    let custom_run = custom_rig
+        .run(
+            &server.url(),
+            &["--config", &custom_cfg, "--engine", "e"],
+            "hi",
+        )
+        .await?;
+    assert_eq!(custom_run.code, Some(OK), "{}", custom_run.stderr);
+
+    let sent = chats(&server);
+    let default_body = &sent[0].body;
+    let custom_body = &sent[1].body;
+    let default_head = default_body
+        .split(r#""messages":"#)
+        .next()
+        .ok_or("default head")?;
+    let custom_head = custom_body
+        .split(r#""messages":"#)
+        .next()
+        .ok_or("custom head")?;
+    assert_eq!(
+        custom_head,
+        default_head.replacen(
+            r#""reasoning_budget":4096"#,
+            r#""reasoning_budget_tokens":4096"#,
+            1
+        ),
+        "only the budget field name changes on the wire:\ndefault: {default_head}\ncustom:  {custom_head}"
+    );
+    let parsed: Value = serde_json::from_str(custom_body)?;
+    assert_eq!(parsed["reasoning_budget_tokens"], 4096);
+    assert!(parsed.get("reasoning_budget").is_none(), "{parsed}");
+    assert!(
+        custom_run
+            .stderr
+            .contains("asked for a budget of 4096 via reasoning_budget_tokens")
+            && custom_run.stderr.contains("gives no sign it was read")
+            && !custom_run.stderr.contains("thinking capped"),
+        "{}",
+        custom_run.stderr
+    );
+    Ok(())
+}
+
+// 2026-12-13 (#22): `budget_field` alone enables the thinking-budget table (including `--effort` levels, `--effort off`, and
+// journaled reopens) under that JSON field name, without guessing any server by name.
+#[tokio::test]
+async fn budget_field_alone_carries_the_budget_through_levels_off_and_reopen() -> Res<()> {
+    let server = fake((0..4).map(|_| Reply::text("ok")).collect()).await?;
+    let rig = Rig::new()?;
+    let config = rig.tmp.path().join("c.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"engines":{{"strata":{{"endpoint":"{}","budget_field":"reasoning_budget_tokens"}}}},"default":"strata"}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let base = ["--config", config.as_str(), "--engine", "strata"];
+
+    let first = rig
+        .run(&server.url(), &[&["--json"][..], &base[..]].concat(), "hi")
+        .await?;
+    assert_eq!(first.code, Some(OK), "{}", first.stderr);
+    let id = objects(&first.stdout)?[0]["session"]
+        .as_str()
+        .ok_or("no session")?
+        .to_owned();
+    assert!(
+        first
+            .stderr
+            .contains("asked for a budget of 4096 via reasoning_budget_tokens"),
+        "{}",
+        first.stderr
+    );
+
+    let reopened = rig
+        .run(
+            &server.url(),
+            &[&base[..], &["--session", &id][..]].concat(),
+            "again",
+        )
+        .await?;
+    assert_eq!(reopened.code, Some(OK), "{}", reopened.stderr);
+
+    let high = rig
+        .run(
+            &server.url(),
+            &[&base[..], &["--session", &id, "--effort", "high"][..]].concat(),
+            "harder",
+        )
+        .await?;
+    assert_eq!(high.code, Some(OK), "{}", high.stderr);
+
+    let off = rig
+        .run(
+            &server.url(),
+            &[&base[..], &["--effort", "off"][..]].concat(),
+            "plain",
+        )
+        .await?;
+    assert_eq!(off.code, Some(OK), "{}", off.stderr);
+
+    let sent = chats(&server);
+    let bodies: Vec<Value> = sent
+        .iter()
+        .map(|req| serde_json::from_str(&req.body))
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        bodies
+            .iter()
+            .map(|body| (
+                body.get("reasoning_budget_tokens").and_then(Value::as_i64),
+                body.get("reasoning_budget").and_then(Value::as_i64),
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (Some(4096), None),
+            (Some(4096), None),
+            (Some(16_384), None),
+            (None, None)
+        ],
+        "default, reopened default, high, and off all respect budget_field without leaking reasoning_budget"
+    );
+    assert_eq!(
+        bodies[3]["chat_template_kwargs"],
+        json!({"enable_thinking": false}),
+        "off uses the template switch, not a budget field"
+    );
+    let entries = journal_entries(&rig)?;
+    let budgeted: Vec<&Value> = entries
+        .iter()
+        .filter(|entry| {
+            entry["kind"] == "assistant"
+                && entry["request"]["fields"]["reasoning_budget"].is_number()
+        })
+        .collect();
+    assert_eq!(budgeted.len(), 3, "three budgeted turns: {entries:?}");
+    assert!(
+        budgeted
+            .iter()
+            .all(|entry| entry["request"]["fields"]["budget_field"] == "reasoning_budget_tokens"),
+        "non-default budget_field is recorded in assistant entries: {budgeted:?}"
+    );
     Ok(())
 }
 

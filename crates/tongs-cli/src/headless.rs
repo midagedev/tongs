@@ -919,13 +919,13 @@ impl Afloat<'_> {
         notes.extend(not_kept);
         let asks = Asks {
             reasoning: self.basis.settings.reasoning,
-            effort,
+            effort: effort.clone(),
         };
         let session = open_session(
             &harness, &engine_id, names, asks, self.start, servers, &mut notes,
         )
         .await?;
-        notes.extend(effort::default_row(&session, effort).map_err(Failure::Open)?);
+        notes.extend(effort::default_row(&session, &effort).map_err(Failure::Open)?);
         self.mail.begin(&session).await?;
         let id = session.id();
         let mut driver = Driver {
@@ -1023,7 +1023,7 @@ impl Afloat<'_> {
 }
 
 /// What a run's requests are written under: the engine's reasoning rule and the effort settled for it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Asks {
     /// Whether a new session sends reasoning back.
     reasoning: ReasoningRule,
@@ -1073,7 +1073,7 @@ async fn open_session(
             );
             notes.extend(servers.session_rows(&tools));
             // A saved session goes on with the effort of its last request, unless this run asked for one.
-            effort::apply(&session, asks.effort)?;
+            effort::apply(&session, &asks.effort)?;
             Ok(session)
         }
     }

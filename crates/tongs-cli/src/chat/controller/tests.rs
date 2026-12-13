@@ -5772,7 +5772,7 @@ mod model_switch {
     }
 
     fn moved() -> Connected {
-        Connected::Moved(Moved {
+        Connected::Moved(Box::new(Moved {
             effort: crate::effort::Settled::default(),
             name: "zai".to_owned(),
             engine: EngineId {
@@ -5785,7 +5785,7 @@ mod model_switch {
             reasoning: ReasoningRule::Send,
             info: Vec::new(),
             reach: None,
-        })
+        }))
     }
 
     #[test]

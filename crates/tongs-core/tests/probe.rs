@@ -14,7 +14,7 @@ use tongs_core::probe::{
 };
 use tongs_core::run::{FixedTimer, TokioTimer};
 use tongs_core::units::{Tokens, UnixMillis};
-use tongs_core::wire::{ReasoningBudget, ReasoningRule};
+use tongs_core::wire::{BudgetField, ReasoningBudget, ReasoningRule};
 use tongs_fake::{
     Answer, Caps, CountsMode, Declares, Echo, FakeServer, Finish, Profile, PropsRoute, Reply,
     ReuseModel as FakeReuse, StatusCode, ToolCallReply,
@@ -511,7 +511,7 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
 /// The budget question to `server`, on the real timer, and every request the server saw.
 async fn ask(server: &FakeServer) -> Res<BudgetAsked> {
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
-    Ok(ask_budget(&engine, &TokioTimer, ReasoningBudget::Tokens(4096)).await)
+    Ok(ask_budget(&engine, &TokioTimer, ReasoningBudget::Tokens(4096), None).await)
 }
 
 #[tokio::test]
@@ -623,7 +623,7 @@ async fn a_server_that_stays_silent_is_given_the_limit_and_no_more_and_nothing_i
     let clock = Arc::new(FixedClock::new(UnixMillis::new(1_765_000_000_000)));
     let timer = FixedTimer::new(Arc::clone(&clock));
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
-    let asked = ask_budget(&engine, &timer, ReasoningBudget::Tokens(4096)).await;
+    let asked = ask_budget(&engine, &timer, ReasoningBudget::Tokens(4096), None).await;
     server.shutdown().await?;
     assert_eq!(asked, BudgetAsked::NoAnswer(NoAnswer::TimedOut));
     assert_eq!(BUDGET_ASK_LIMIT.get(), 10_000);
@@ -772,5 +772,30 @@ async fn the_tool_probe_allows_room_for_thinking_and_names_the_cut_limit() -> Re
         }),
         "a cut answer is not_checked with the 2048 limit, never failed"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_budget_question_carries_the_configured_budget_field_when_set() -> Res<()> {
+    let server = llama([Reply::text("ok")], false).await?;
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    let field = BudgetField::new("reasoning_budget_tokens")?;
+    let asked = ask_budget(
+        &engine,
+        &TokioTimer,
+        ReasoningBudget::Tokens(4096),
+        Some(&field),
+    )
+    .await;
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == "/v1/chat/completions")
+        .collect();
+    server.shutdown().await?;
+    assert_eq!(asked, BudgetAsked::Taken);
+    let body: serde_json::Value = serde_json::from_str(&chats[0].body)?;
+    assert_eq!(body["reasoning_budget_tokens"], 4096, "{body}");
+    assert!(body.get("reasoning_budget").is_none(), "{body}");
     Ok(())
 }

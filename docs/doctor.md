@@ -13,7 +13,8 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
-– budget  not declared: set "effort_field": "reasoning_budget" in the entry
+– budget  not declared: set "effort_field": "reasoning_budget" (or
+          "budget_field") in the entry
 
 tongs will:
   - offer its tools and run the calls the model makes
@@ -72,13 +73,12 @@ declared`, and a stream count the server does not send is `not reported`.
   chat or run on that engine whose entry declares no `effort_field` sends `--effort` as a budget and, with no effort set, asks
   for `medium`. A start reads that declaration at its own connect, so `--save` is not what turns it on: the kept fact is for a
   later start of a build of the server that does not declare it. Any other word is shown as written and read as nothing
-  declared. A server that declares nothing is asked, as a start asks it, by one more streamed request that is not one of the
-  four above: one short message, one answer token, no tools, carrying `reasoning_budget` 4096, for at most 10 seconds. The
-  `budget` row says what came of it: `asked` (the request was not refused; a server may take the field and ignore it, which
-  one request cannot show), `refused` with the status (400 or 422) or `not settled` with why (a key, a route, a busy
-  server, no answer). `--json` carries it as `budget_ask`. The doctor asks whatever is kept, so `--save` undoes a refusal an
-  earlier start kept, and it does not ask where the server declares a budget or `TONGS_ASK_BUDGET` (or `ask_budget` in the
-  config file) is off. A start asks only where it has no other word, and keeps the answer by itself, so `--save` is not
+  declared. A server that declares nothing is probed, as a start probes it, by one more streamed request that is not one of the
+  four above: one short message, one answer token, no tools, carrying the configured `budget_field` (default `reasoning_budget`) at 4096, for at most 10 seconds. The
+  `budget` row says what came of it, always marked `–` (open, never `✓`) when unconfirmed: `unconfirmed` (asked for a budget of N via `<field>`, and the server answered 2xx with no sign it was read; set `budget_field` in the engine's entry if the server reads another name), `refused` with the status (400 or 422) or `not settled` with why (a key, a route, a busy
+  server, no answer). `--json` carries it as `budget_ask` (with `status` `unconfirmed`, `refused` or `no_answer`, and `field`). The doctor probes whatever is kept, so `--save` undoes a refusal an
+  earlier start kept, and it does not probe where the server declares a budget or `TONGS_ASK_BUDGET` (or `ask_budget` in the
+  config file) is off. A start probes only where it has no other word, and keeps the answer by itself, so `--save` is not
   needed for it.
 
 A server that is still loading its model, is busy or refuses the key is named, with the next step, by `tongs doctor`, by

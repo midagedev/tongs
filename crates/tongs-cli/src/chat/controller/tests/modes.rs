@@ -784,7 +784,7 @@ mod yours {
     }
 
     fn moved() -> Connected {
-        Connected::Moved(Moved {
+        Connected::Moved(Box::new(Moved {
             effort: crate::effort::Settled::default(),
             name: "zai".to_owned(),
             engine: EngineId {
@@ -797,7 +797,7 @@ mod yours {
             reasoning: tongs_core::wire::ReasoningRule::Send,
             info: Vec::new(),
             reach: None,
-        })
+        }))
     }
 
     /// `!ls` typed and sent: the command's token, once the runtime has taken the action.

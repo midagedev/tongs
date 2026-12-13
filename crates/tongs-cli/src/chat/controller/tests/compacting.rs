@@ -907,20 +907,21 @@ fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
     rig.typed("/model zai");
     rig.key(Key::plain(KeyCode::Enter));
     drop(rig.prompts());
-    rig.chat.connected(Finish::Returned(Connected::Moved(Moved {
-        effort: crate::effort::Settled::default(),
-        name: "zai".to_owned(),
-        engine: EngineId {
-            backend: "llama-server".into(),
-            served_model: ModelName::new("glm-4.6"),
-            fingerprint: "unknown".into(),
-        },
-        served_by: "api.z.ai".to_owned(),
-        context: Context::of(Some(131_072), CompactAt::DEFAULT),
-        reasoning: tongs_core::wire::ReasoningRule::Send,
-        info: Vec::new(),
-        reach: None,
-    })));
+    rig.chat
+        .connected(Finish::Returned(Connected::Moved(Box::new(Moved {
+            effort: crate::effort::Settled::default(),
+            name: "zai".to_owned(),
+            engine: EngineId {
+                backend: "llama-server".into(),
+                served_model: ModelName::new("glm-4.6"),
+                fingerprint: "unknown".into(),
+            },
+            served_by: "api.z.ai".to_owned(),
+            context: Context::of(Some(131_072), CompactAt::DEFAULT),
+            reasoning: tongs_core::wire::ReasoningRule::Send,
+            info: Vec::new(),
+            reach: None,
+        }))));
     drop(rig.prompts());
     answered_with(&mut rig, "one", 44_000);
     // Drawn before the tree reads this asks for are answered (with a tree that holds no count, which takes the meter off).

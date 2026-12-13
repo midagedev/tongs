@@ -230,16 +230,140 @@ impl<'de> Deserialize<'de> for ReasoningBudget {
     }
 }
 
-/// What a host asks of a model's reasoning through request fields: a level, the switch, a budget, any of them or none.
-/// None is the request every earlier build wrote.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// The request field name that carries [`ReasoningBudget`] on the wire: `"reasoning_budget"` by default, or another
+/// server's field name (such as `"reasoning_budget_tokens"` for Strata), set per engine and never guessed from the
+/// server's name or address (design §3.4).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BudgetField(String);
+
+impl BudgetField {
+    /// The default field name, sent whenever no engine entry overrides it.
+    pub const DEFAULT: &'static str = "reasoning_budget";
+
+    /// The longest accepted field name.
+    const MAX_LEN: usize = 64;
+
+    /// Top-level keys [`ChatRequest::body`] already writes, which a budget field name must not collide with.
+    const RESERVED: [&'static str; 12] = [
+        "model",
+        "max_tokens",
+        "temperature",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning_effort",
+        "thinking",
+        "stream",
+        "stream_options",
+        "tools",
+        "chat_template_kwargs",
+        "messages",
+    ];
+
+    /// A budget field name checked against the identifier and collision rules.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::BadBudgetField`] when `name` is empty, longer than 64 characters, holds a character outside ASCII
+    /// letters, digits, `_` and `-`, or names one of the request's own fixed keys.
+    pub fn new(name: &str) -> Result<Self, WireError> {
+        let len = name.chars().count();
+        let valid_chars = name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+        if len == 0 || len > Self::MAX_LEN || !valid_chars {
+            return Err(WireError::BadBudgetField {
+                given: name.to_owned(),
+                why: "is not a valid budget field name",
+            });
+        }
+        if Self::RESERVED.contains(&name) {
+            return Err(WireError::BadBudgetField {
+                given: name.to_owned(),
+                why: "names a reserved request field",
+            });
+        }
+        Ok(Self(name.to_owned()))
+    }
+
+    /// The field name as written on the wire.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether this is the default field name (`"reasoning_budget"`).
+    #[must_use]
+    pub fn is_default(&self) -> bool {
+        self.0 == Self::DEFAULT
+    }
+}
+
+impl Default for BudgetField {
+    fn default() -> Self {
+        Self(Self::DEFAULT.to_owned())
+    }
+}
+
+impl fmt::Display for BudgetField {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Serialize for BudgetField {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for BudgetField {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = String::deserialize(deserializer)?;
+        Self::new(&text).map_err(D::Error::custom)
+    }
+}
+
+/// Whether `field` is absent or the default `"reasoning_budget"`, so default journal lines omit it.
+#[expect(
+    clippy::ref_option,
+    reason = "serde's `skip_serializing_if` passes a reference to the field type"
+)]
+fn is_default_budget_field(field: &Option<BudgetField>) -> bool {
+    field.as_ref().is_none_or(BudgetField::is_default)
+}
+
+/// What a host asks of a model's reasoning through request fields: a level, the switch, a budget (and the wire field
+/// name that carries it when not the default), any of them or none. None is the request every earlier build wrote.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reasoning {
     /// `reasoning_effort`.
     pub effort: Option<ReasoningEffort>,
     /// `thinking`.
     pub thinking: Option<Thinking>,
-    /// `reasoning_budget`.
+    /// Thinking budget value (`-1` or token count).
     pub budget: Option<ReasoningBudget>,
+    /// Wire field name for `budget` when not [`BudgetField::DEFAULT`]; ignored when `budget` is `None`.
+    pub budget_field: Option<BudgetField>,
+}
+
+impl Reasoning {
+    /// The JSON field name that carries `budget` on the wire (`"reasoning_budget"` when unset).
+    #[must_use]
+    pub fn budget_field_name(&self) -> &str {
+        self.budget_field
+            .as_ref()
+            .map_or(BudgetField::DEFAULT, BudgetField::as_str)
+    }
+
+    /// These reasoning asks with `field` carrying any budget they hold (normalising the default name to `None`, and
+    /// leaving `budget_field` as `None` when no budget is asked).
+    #[must_use]
+    pub fn with_budget_field(mut self, field: Option<BudgetField>) -> Self {
+        self.budget_field = self
+            .budget
+            .and_then(|_| field.filter(|name| !name.is_default()));
+        self
+    }
 }
 
 /// The wire version and reasoning rule a header fixes for its series.
@@ -295,6 +419,16 @@ pub enum WireError {
     NotFinite {
         /// The value as given.
         value: f64,
+    },
+    /// A thinking-budget field name that is not a valid or allowed request key.
+    #[error(
+        "bad_budget_field: `{given}` {why} — pass 1 to 64 ASCII letters, digits, `_` or `-`, not a reserved request field"
+    )]
+    BadBudgetField {
+        /// The value as given.
+        given: String,
+        /// Why it was refused.
+        why: &'static str,
     },
 }
 
@@ -774,6 +908,10 @@ pub struct RequestFields {
     /// `reasoning_budget`, when a host asked for one, after `thinking`: `-1` or a count of tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_budget: Option<ReasoningBudget>,
+    /// The JSON field name that carries `reasoning_budget` on the wire when not [`BudgetField::DEFAULT`]. Absent when
+    /// the default name is used, so default requests and journal lines stay byte for byte unchanged.
+    #[serde(default, skip_serializing_if = "is_default_budget_field")]
+    pub budget_field: Option<BudgetField>,
 }
 
 impl RequestFields {
@@ -789,28 +927,44 @@ impl RequestFields {
             reasoning_effort: None,
             thinking: None,
             reasoning_budget: None,
+            budget_field: None,
         }
     }
 
     /// These fields with `reasoning` as the request's reasoning fields.
     #[must_use]
     pub fn reasoning(self, reasoning: Reasoning) -> Self {
+        let budget_field = reasoning
+            .budget
+            .and_then(|_| reasoning.budget_field.filter(|name| !name.is_default()));
         Self {
             reasoning_effort: reasoning.effort,
             thinking: reasoning.thinking,
             reasoning_budget: reasoning.budget,
+            budget_field,
             ..self
         }
     }
 
     /// The reasoning fields the request carries.
     #[must_use]
-    pub const fn reasoning_of(&self) -> Reasoning {
+    pub fn reasoning_of(&self) -> Reasoning {
         Reasoning {
             effort: self.reasoning_effort,
             thinking: self.thinking,
             budget: self.reasoning_budget,
+            budget_field: self
+                .reasoning_budget
+                .and_then(|_| self.budget_field.clone().filter(|name| !name.is_default())),
         }
+    }
+
+    /// The JSON field name that carries `reasoning_budget` on the wire (`"reasoning_budget"` by default).
+    #[must_use]
+    pub fn budget_field_name(&self) -> &str {
+        self.budget_field
+            .as_ref()
+            .map_or(BudgetField::DEFAULT, BudgetField::as_str)
     }
 
     /// Writes `"model":…` and each set field, comma-separated, in the order the fields are declared.
@@ -852,7 +1006,9 @@ impl RequestFields {
             out.extend_from_slice(b",\"thinking\":{\"type\":\"disabled\"}");
         }
         if let Some(budget) = self.reasoning_budget {
-            out.extend_from_slice(b",\"reasoning_budget\":");
+            out.push(b',');
+            write_json_str(out, self.budget_field_name());
+            out.push(b':');
             out.extend_from_slice(budget.wire().to_string().as_bytes());
         }
     }
@@ -1186,6 +1342,7 @@ mod tests {
             reasoning_effort: None,
             thinking: None,
             reasoning_budget: budget,
+            budget_field: None,
         };
         let request = ChatRequest::new(
             WireVersion::V1,
@@ -1299,6 +1456,71 @@ mod tests {
             back.reasoning_of().budget,
             Some(ReasoningBudget::Tokens(4096))
         );
+        // Setting the default name explicitly omits `budget_field` from the journal too.
+        let explicit_default = RequestFields::model(ModelName::new("m")).reasoning(Reasoning {
+            budget: Some(ReasoningBudget::Tokens(4096)),
+            budget_field: Some(BudgetField::default()),
+            ..Reasoning::default()
+        });
+        assert_eq!(
+            serde_json::to_string(&explicit_default).unwrap(),
+            r#"{"model":"m","reasoning_budget":4096}"#,
+            "explicit default budget_field writes the same journal bytes as unset"
+        );
+        // A custom field name changes only the field name on the wire and round-trips in the journal.
+        let custom_field = BudgetField::new("reasoning_budget_tokens").unwrap();
+        let custom = RequestFields::model(ModelName::new("m")).reasoning(Reasoning {
+            budget: Some(ReasoningBudget::Tokens(4096)),
+            budget_field: Some(custom_field.clone()),
+            ..Reasoning::default()
+        });
+        let default_req = ChatRequest::new(
+            WireVersion::V1,
+            WireHeader::new(None, None),
+            vec![WireMessage::user(&[UserPart::Text("u")])],
+            asked,
+        );
+        let custom_req = ChatRequest::new(
+            WireVersion::V1,
+            WireHeader::new(None, None),
+            vec![WireMessage::user(&[UserPart::Text("u")])],
+            custom.clone(),
+        );
+        assert_eq!(
+            String::from_utf8(custom_req.body()).unwrap(),
+            String::from_utf8(default_req.body()).unwrap().replacen(
+                r#""reasoning_budget":4096"#,
+                r#""reasoning_budget_tokens":4096"#,
+                1
+            ),
+            "only the field name changes on the wire"
+        );
+        let custom_line = serde_json::to_string(&custom).unwrap();
+        assert_eq!(
+            custom_line,
+            r#"{"model":"m","reasoning_budget":4096,"budget_field":"reasoning_budget_tokens"}"#
+        );
+        let custom_back: RequestFields = serde_json::from_str(&custom_line).unwrap();
+        assert_eq!(custom_back, custom);
+        assert_eq!(custom_back.reasoning_of().budget_field, Some(custom_field));
+        // Invalid and reserved field names are refused by name.
+        for bad in [
+            "",
+            "has space",
+            "bad\"quote",
+            "model",
+            "messages",
+            "stream",
+            "reasoning_effort",
+            "thinking",
+            &"a".repeat(65),
+        ] {
+            let err = BudgetField::new(bad).unwrap_err();
+            assert!(
+                err.to_string().starts_with("bad_budget_field: "),
+                "{bad:?}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -1312,6 +1534,7 @@ mod tests {
             reasoning_effort: None,
             thinking: None,
             reasoning_budget: None,
+            budget_field: None,
         };
         let request = ChatRequest::new(
             WireVersion::V1,

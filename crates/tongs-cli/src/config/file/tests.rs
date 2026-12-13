@@ -1400,3 +1400,58 @@ fn add_dirs_is_an_array_of_folders_with_an_optional_ro_suffix_and_a_bad_item_is_
         "a string is not a list of folders"
     );
 }
+
+#[test]
+fn budget_field_reads_a_valid_name_alone_or_with_reasoning_budget_and_refuses_bad_names_or_other_effort_fields()
+ {
+    use tongs_core::wire::BudgetField;
+
+    let strata = parse(
+        r#"{"engines": {"s": {"endpoint": "http://h", "budget_field": "reasoning_budget_tokens", "effort_budgets": {"medium": 2048}}}}"#,
+    )
+    .expect("budget_field alone enables effort_budgets too");
+    assert_eq!(
+        strata.engines["s"]
+            .budget_field
+            .as_ref()
+            .map(BudgetField::as_str),
+        Some("reasoning_budget_tokens")
+    );
+    let with_effort = parse(
+        r#"{"engines": {"s": {"endpoint": "http://h", "effort_field": "reasoning_budget", "budget_field": "reasoning_budget_tokens"}}}"#,
+    )
+    .expect("budget_field with effort_field reasoning_budget");
+    assert_eq!(
+        with_effort.engines["s"]
+            .budget_field
+            .as_ref()
+            .map(BudgetField::as_str),
+        Some("reasoning_budget_tokens")
+    );
+    for other in ["reasoning_effort", "thinking", "template_kwargs"] {
+        let text = format!(
+            r#"{{"engines": {{"s": {{"endpoint": "http://h", "effort_field": "{other}", "budget_field": "reasoning_budget_tokens"}}}}}}"#
+        );
+        let Error::BadValue { key, why, .. } = refused(&text) else {
+            panic!("{other}: not refused as a bad value");
+        };
+        assert_eq!(key.as_str(), "engines.s.budget_field");
+        assert!(why.contains("reasoning_budget"), "{why}");
+    }
+    for bad in ["", "has space", "bad.dot", "model", "messages", "stream"] {
+        let text = format!(
+            r#"{{"engines": {{"s": {{"endpoint": "http://h", "budget_field": "{bad}"}}}}}}"#
+        );
+        let Error::BadValue { key, .. } = refused(&text) else {
+            panic!("{bad}: not refused as a bad value");
+        };
+        assert_eq!(key.as_str(), "engines.s.budget_field");
+    }
+    assert!(
+        matches!(
+            refused(r#"{"engines": {"s": {"endpoint": "http://h", "budget_field": 42}}}"#),
+            Error::WrongType { key, .. } if key == "engines.s.budget_field"
+        ),
+        "a number is not a field name"
+    );
+}

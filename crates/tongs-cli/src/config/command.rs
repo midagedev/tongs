@@ -304,7 +304,11 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
     ),
     (
         "effort_budgets",
-        "the tokens each level asks for where the engine's effort_field is reasoning_budget, as level=tokens comma-separated (-1 is no cap), the table's own with the engine's `effort_budgets` over it; - when the engine takes no budget",
+        "the tokens each level asks for where the engine takes a thinking budget, as level=tokens comma-separated (-1 is no cap), the table's own with the engine's `effort_budgets` over it; - when the engine takes no budget",
+    ),
+    (
+        "budget_field",
+        "the JSON request field name that carries a thinking budget where the engine takes one (`reasoning_budget` by default, or the engine's `budget_field`, such as `reasoning_budget_tokens` for Strata); - when the engine's entry declares no budget",
     ),
     (
         "ask_budget",
@@ -1058,12 +1062,19 @@ fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
         "effort_levels",
         (!levels.is_empty()).then_some(levels.as_str()),
     );
+    let takes_budget = resolved.effort_field == Some(EffortField::ReasoningBudget)
+        || resolved.budget_field.is_some();
     optional(
         out,
         "effort_budgets",
-        (resolved.effort_field == Some(EffortField::ReasoningBudget))
+        takes_budget
             .then(|| budget_pairs(resolved.effort_budgets))
             .as_deref(),
+    );
+    optional(
+        out,
+        "budget_field",
+        takes_budget.then(|| resolved.budget_field_name()),
     );
     pair_lines(out, rows, "ask_budget");
     let dirs = resolved

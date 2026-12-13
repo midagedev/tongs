@@ -101,9 +101,20 @@ pub(crate) fn run(
         // How a server takes a thinking budget is declared when it says so in the one word read, and else shown by one request
         // that carries the field, which a start makes too and asks only what it has no other answer to. The doctor asks again
         // whatever is kept: it is how a refusal that was kept is undone.
+        let budget_ask = Ask::of(&settings);
+        let budget_tokens = budget_ask.default_budget();
+        let budget_field = settings.budget_field_name();
         let asked = if may_ask && Learned::of(None, Declaring::of(engine.declared())).may_be_asked()
         {
-            Some(probe::ask_budget(&engine, &TokioTimer, Ask::of(&settings).default_budget()).await)
+            Some(
+                probe::ask_budget(
+                    &engine,
+                    &TokioTimer,
+                    budget_tokens,
+                    budget_ask.budget_field(),
+                )
+                .await,
+            )
         } else {
             None
         };
@@ -141,6 +152,8 @@ pub(crate) fn run(
             declared: engine.declared(),
             found: &found,
             budget: asked,
+            budget_field,
+            budget_tokens,
         };
         let text = if args.json {
             format!("{}\n", report::json(&seen, &kept))

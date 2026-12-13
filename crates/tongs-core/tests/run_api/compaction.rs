@@ -949,6 +949,7 @@ async fn a_summary_request_carries_the_sessions_thinking_budget_like_any_request
                     effort: None,
                     thinking: None,
                     budget: Some(ReasoningBudget::Tokens(4096)),
+                    budget_field: None,
                 }),
         )
         .await

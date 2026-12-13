@@ -112,6 +112,7 @@ fn ended_empty(reask: Reask, stop: Stop) -> RunEnd {
                         reasoning_effort: None,
                         thinking: None,
                         reasoning_budget: None,
+                        budget_field: None,
                     },
                 },
                 usage: Usage {
