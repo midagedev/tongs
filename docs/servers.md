@@ -189,3 +189,7 @@ gave no answer in 90 s. One run each shows that the wire works against these mod
 run the doctor's tool check wrongly failed for `meta/muse-ember-1.1:free`, whose answer it cut at 128 tokens; commit
 `b48cb2c` gives that question room for 512 and reports a cut answer as not checked, and no run against a hosted model
 since is recorded.
+
+A hosted GLM-5.4 on its vendor's endpoint (z.ai, the OpenAI chat protocol) is what tongs's own development rounds have
+run on since 2026-12-12: long sessions that read, edit and run commands in this repository. No count of those sessions
+was kept, so this is a statement of use and not a measurement.

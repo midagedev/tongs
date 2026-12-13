@@ -7,7 +7,10 @@ files, run commands and call MCP tools in a folder you choose.
 It is for people who run a local model server (`llama-server`, `bloomery-serve`), and for anyone with an
 OpenAI-compatible endpoint, local or hosted.
 
-<!-- hero: docs/assets/chat.png -->
+<img src="docs/assets/chat.gif" alt="A tongs session in a terminal, at real speed: the question, the model reading a file, the line-numbered diff it asks to apply, and the meter of how much of the server's cache the turn reused" width="820">
+
+Recorded on 2026-12-13 with tongs 0.1.0 against a local model server (Qwen4-35B-A3B on `bloomery-serve`), cut between
+whole steps. Stills: [dark](docs/assets/chat-dark.png), [light](docs/assets/chat-light.png).
 
 ## Install
 
@@ -69,9 +72,10 @@ and [`docs/records`](docs/records/) name the servers and models it was run again
 ## Status
 
 The first release is 0.1.0. Before 1.0 a minor version may change the journal format, the bytes a request sends and the
-API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)). tongs is checked against `llama-server` and `bloomery-serve`, and
-was run once on each of five hosted models; another server that speaks the OpenAI chat protocol may work and is not
-tested here.
+API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)). tongs is checked against `llama-server` and `bloomery-serve`, was
+run on five hosted models through OpenRouter, and is used for its own development against a hosted GLM-5.4
+([`docs/servers.md`](docs/servers.md#which-servers-and-models-it-was-run-against)); another server that speaks the
+OpenAI chat protocol may work and is not tested here.
 
 Works today:
 

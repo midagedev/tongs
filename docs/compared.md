@@ -9,6 +9,10 @@ others will differ. The files are the record: `tools/bench/results/2026-12-11-gb
 and `tools/bench/tui.py` (first screen and idle); the Linux file writes its own method and no script in this tree runs
 it. A program with no version in its file is left out of the table. What the binary's bytes are is in `docs/size.md`.
 
+The two tables were made on different days, on different machines, with the version of each program that machine had
+installed that day, so a program can appear with two versions (pi 0.73.1 below, pi 1.9.0 in the Apple table). No row of
+one table is to be compared with a row of the other.
+
 ## Linux, 2026-12-11
 
 tongs commit `46991c0`, a GB10 (10 X925 cores at 3.9 GHz and 10 A725 cores at 2.8 GHz, 121 GiB), Linux 7.0 aarch64.

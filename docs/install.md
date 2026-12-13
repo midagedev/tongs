@@ -3,10 +3,7 @@
 There are four ways to get the `tongs` command. Every way ends with `tongs --version` and, to see that it can reach your
 server, `tongs doctor`.
 
-The releases are listed at <https://github.com/midagedev/tongs/releases>. **This page is true before and after the first
-release exists.** While that page lists no release, there is nothing to download: the install script stops with
-`no_release`, the archive URLs answer 404, and Homebrew has no `tongs` formula to install (it is added to the tap when a
-release is out). Build from source (the last way) until a release is listed.
+The releases are listed at <https://github.com/midagedev/tongs/releases>; the first is 0.1.0.
 
 | way | what it needs | what you get |
 |---|---|---|

@@ -12,9 +12,25 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.0 — unreleased
+## 0.1.0 — 2026-12-13
 
 The first release. What is in it, from the rows of [`docs/features.md`](docs/features.md) that say `yes` or `partial`:
+
+### Measured, and what is known not to be right
+
+- On one local model (Qwen4-35B-A3B on `bloomery-serve`, one RTX 5090) and ten Terminal-Bench 2.1 development tasks, one
+  run each on 2026-12-13, tongs (commit `b6e2796`) passed 7 and pi 1.9.1 passed 6. On the five tasks both passed, run
+  three times each, both passed 15 of 15; tongs sent 410 requests and generated 156,599 tokens, pi 366 and 160,176. That
+  is parity, not a lead: three runs a task cannot rank two programs, the tasks were used during development, and tongs
+  sent more requests. [`docs/benchmarks.md`](docs/benchmarks.md) holds the method and the earlier runs.
+- The page-building runs in `docs/benchmarks.md` gave only the tongs arm a browser; a run with the same browser for
+  every arm is not done yet. The 8-request median of its budget arm was not reproduced by a later build (28) and is no
+  claim about the default.
+- Known: under 65 columns the sandbox's reason row is cut in the middle of `$TMPDIR`; a narrow table cell can split a
+  word; on Windows a path that starts with `~` is refused as `no_home` unless `HOME` is set; a reopened session shows no
+  reason rows and no wrapped check lines, as the journal holds the model's text and not the screen's.
+- Not in this release: a task list the model keeps, a graphics card for the page tool's browser by default
+  (`browser_gpu: on` asks for it), a Windows build, a musl build.
 
 ### Failed tools and narrow screens
 
