@@ -389,6 +389,11 @@ impl Ready {
         self.0.state()
     }
 
+    /// Sends `SIGKILL` to the server's process group immediately and marks it released.
+    pub(super) fn kill_group(&self) {
+        self.0.kill_group();
+    }
+
     /// The last bytes the server wrote to stderr, as text.
     pub(super) fn stderr_tail(&self) -> String {
         self.0.stderr_tail()

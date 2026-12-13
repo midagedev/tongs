@@ -163,6 +163,25 @@ impl McpServer {
             AfterClose::Exited | AfterClose::Running => Some(Lingering { server: self }),
         }
     }
+
+    /// A handle that kills this server's process group directly, for a host's panic hook when the release profile uses
+    /// `panic = "abort"` and drop guards do not run.
+    #[must_use]
+    pub fn group_handle(&self) -> GroupHandle {
+        GroupHandle(self.ready.clone())
+    }
+}
+
+/// A handle that sends `SIGKILL` to one MCP server's process group and marks it released; idempotent after a normal
+/// shutdown.
+#[derive(Clone)]
+pub struct GroupHandle(Ready);
+
+impl GroupHandle {
+    /// Kills the server's process group immediately.
+    pub fn kill(&self) {
+        self.0.kill_group();
+    }
 }
 
 /// A server whose shutdown's first step left something to end: its process is still running, or it exited and

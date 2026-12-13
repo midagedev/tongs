@@ -339,6 +339,12 @@ impl Connection {
         }
     }
 
+    /// Sends `SIGKILL` to the server's process group immediately and marks it released, for panic-hook cleanup when
+    /// unwinding is disabled.
+    pub(super) fn kill_group(&self) {
+        self.shared.kill();
+    }
+
     /// The server's name.
     pub(super) fn server(&self) -> &ServerName {
         &self.shared.server

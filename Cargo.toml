@@ -48,10 +48,11 @@ thiserror = { version = "2", default-features = false }
 # tokio: MIT. The async runtime and TCP listener (AGENTS.md: async is tokio).
 tokio = { version = "1", default-features = false }
 
-# What `release.yml` ships (`cargo build --release --locked`). `panic` stays `unwind` on purpose: a dropped guard ends an
-# MCP server's process group and gives the terminal back when a task panics (docs/mcp.md, README), and `abort` would
-# skip both. `overflow-checks` keeps arithmetic that wraps a named panic instead of a wrong number (AGENTS.md: no silent
-# failure). PIN(2026-12-11): measured on a 20-core aarch64 Linux host against the default release profile, 30 rounds of
+# What `release.yml` ships (`cargo build --release --locked`). `panic = "abort"` drops unwind tables (`.eh_frame` + LSDA)
+# and unwind landing pads; terminal restoration (`chat::term::hold`) and MCP server process-group termination
+# (`mcp::Servers` `PanicGuard`) both run inside the panic hook before abort, while `cargo test` keeps `panic = "unwind"`.
+# `overflow-checks` keeps arithmetic that wraps a named panic instead of a wrong number (AGENTS.md: no silent failure).
+# PIN(2026-12-11): measured on a 20-core aarch64 Linux host against the default release profile, 30 rounds of
 # the budget tests with the builds interleaved: the binary is 7.2 MB, not 12.5 MB; `--version` starts in the same time
 # within the noise (about 0.7 ms); the loop budgets are the same within it. Overflow checks, 100 paired rounds against
 # the same profile without them: +1.2 % to +2.8 % on the session-tree budgets (the largest, `switch`, +2.8 %), no
@@ -61,7 +62,7 @@ tokio = { version = "1", default-features = false }
 lto = "fat"
 codegen-units = 1
 strip = "symbols"
-panic = "unwind"
+panic = "abort"
 overflow-checks = true
 
 # The dependencies built for size (`opt-level = "s"`): the TLS stack, the `grep` engine and the matchers of `.gitignore`
