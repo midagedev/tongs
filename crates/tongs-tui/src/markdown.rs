@@ -1772,4 +1772,226 @@ mod tests {
             "a continued list item keeps its hanging indent"
         );
     }
+
+    /// Renders `src` at 80 columns and encodes span text + attributes/roles for parity checks against `pulldown-cmark`.
+    fn describe_styled(src: &str) -> String {
+        use std::fmt::Write as _;
+
+        use crate::style::{Attrs, Depth, Theme};
+        let pal = Palette::new(Theme::Dark, Depth::TrueColor);
+        let code_fg = pal.style(Role::Code).fg;
+        let link_fg = pal.style(Role::Link).fg;
+        let rendered = render(src, 80, pal, None, CodeHeader::Drawn);
+        let mut out_rows = Vec::with_capacity(rendered.len());
+        for row in &rendered {
+            let mut text_buf = String::new();
+            for span in row.line.spans() {
+                let mut tags = String::new();
+                let st = span.style();
+                if st.attrs.contains(Attrs::BOLD) {
+                    tags.push('B');
+                }
+                if st.attrs.contains(Attrs::ITALIC) {
+                    tags.push('I');
+                }
+                if st.attrs.contains(Attrs::UNDERLINE) {
+                    tags.push('U');
+                }
+                if st.attrs.contains(Attrs::DIM) {
+                    tags.push('D');
+                }
+                if st.fg == code_fg {
+                    tags.push('C');
+                }
+                if st.fg == link_fg {
+                    tags.push('L');
+                }
+                if tags.is_empty() {
+                    text_buf.push_str(span.text());
+                } else {
+                    write!(text_buf, "<{tags}>{}</{tags}>", span.text()).ok();
+                }
+            }
+            out_rows.push(text_buf);
+        }
+        out_rows.join("\n")
+    }
+
+    /// Parity corpus recorded directly against `770d4c4` (`pulldown-cmark` 0.13.6) covering nested emphasis, W3C HTML
+    /// entities, `CommonMark` §5.2 paragraph interruption by ordered/unordered lists, tables, blockquotes, task lists,
+    /// links, escapes, code spans, and fenced code blocks.
+    const PULLDOWN_CMARK_770D4C4_CORPUS: &[(&str, &str, &str)] = &[
+        (
+            "em_strong_nested_1",
+            "*a **b** c*",
+            "<I>a</I><I> </I><BI>b</BI><I> </I><I>c</I>",
+        ),
+        (
+            "em_strong_nested_2",
+            "**a *b* c**",
+            "<B>a</B><B> </B><BI>b</BI><B> </B><B>c</B>",
+        ),
+        (
+            "em_strong_triple",
+            "***bold italic***",
+            "<BI>bold</BI><BI> </BI><BI>italic</BI>",
+        ),
+        (
+            "em_strong_suffix_1",
+            "*a **b***",
+            "<I>a</I><I> </I><BI>b</BI>",
+        ),
+        (
+            "em_strong_suffix_2",
+            "**a *b***",
+            "<B>a</B><B> </B><BI>b</BI>",
+        ),
+        (
+            "em_strong_prefix_1",
+            "***a** b*",
+            "<BI>a</BI><I> </I><I>b</I>",
+        ),
+        (
+            "em_strong_prefix_2",
+            "***a* b**",
+            "<BI>a</BI><B> </B><B>b</B>",
+        ),
+        (
+            "em_underscore_nested",
+            "_a __b__ c_ and __x _y_ z__",
+            "<I>a</I><I> </I><BI>b</BI><I> </I><I>c</I> and <B>x</B><B> </B><BI>y</BI><B> </B><B>z</B>",
+        ),
+        (
+            "em_intraword_underscore",
+            "foo_bar_baz and a_b_c",
+            "foo_bar_baz and a_b_c",
+        ),
+        (
+            "em_mixed_delims",
+            "*a _b_ c* and _a **b** c_",
+            "<I>a</I><I> </I><I>b</I><I> </I><I>c</I> and <I>a</I><I> </I><BI>b</BI><I> </I><I>c</I>",
+        ),
+        (
+            "em_unmatched",
+            "*a **b** and **c *d*",
+            "*a <B>b</B> and **c <I>d</I>",
+        ),
+        (
+            "em_spaces_not_em",
+            "a * b * c and a ** b ** c",
+            "a * b * c and a ** b ** c",
+        ),
+        (
+            "em_code_inside",
+            "*a `**not bold**` b*",
+            "<I>a</I><I> </I><CL>**not</CL><CL> </CL><CL>bold**</CL><I> </I><I>b</I>",
+        ),
+        (
+            "strike_plain",
+            "~~removed~~ and ~~a **bold** b~~",
+            "<D>removed</D> and <D>a</D><D> </D><BD>bold</BD><D> </D><D>b</D>",
+        ),
+        (
+            "entities_latin1",
+            "caf&eacute; &uuml;ber na&iuml;ve &ntilde; &ccedil; &szlig; &aring; &oslash; &aelig;",
+            "caf\u{00E9} \u{00FC}ber na\u{00EF}ve \u{00F1} \u{00E7} \u{00DF} \u{00E5} \u{00F8} \u{00E6}",
+        ),
+        (
+            "entities_xml_ws",
+            "&amp; &lt; &gt; &quot; &apos; a&nbsp;b",
+            "& < > \" ' a b",
+        ),
+        (
+            "entities_math_greek",
+            "&alpha; + &beta; &le; &gamma; &rarr; &infin; &ne; &plusmn; &times; &divide;",
+            "\u{03B1} + \u{03B2} \u{2264} \u{03B3} \u{2192} \u{221E} \u{2260} \u{00B1} \u{00D7} \u{00F7}",
+        ),
+        (
+            "entities_punct_curr",
+            "&mdash; &ndash; &hellip; &lsquo;hi&rsquo; &ldquo;yo&rdquo; &copy; &reg; &trade; &euro; &pound; &yen;",
+            "\u{2014} \u{2013} \u{2026} \u{2018}hi\u{2019} \u{201C}yo\u{201D} \u{00A9} \u{00AE} \u{2122} \u{20AC} \u{00A3} \u{00A5}",
+        ),
+        (
+            "entities_numeric",
+            "&#65; &#x42; &#x1F525; &#0;",
+            "A B \u{1F525} \u{FFFD}",
+        ),
+        (
+            "list_para_2024_no_interrupt",
+            "the year\n2024. was good",
+            "the year 2024. was good",
+        ),
+        (
+            "list_para_2024_after_blank",
+            "the year\n\n2024. was good",
+            "the year\n2024. was good",
+        ),
+        (
+            "list_para_1_dot_interrupt",
+            "intro\n1. first\n2. second",
+            "intro\n1. first\n2. second",
+        ),
+        (
+            "list_para_1_paren_interrupt",
+            "intro\n1) first\n2) second",
+            "intro\n1. first\n2. second",
+        ),
+        ("list_para_empty_1_no_interrupt", "intro\n1.", "intro 1."),
+        (
+            "list_para_empty_dash_no_interrupt",
+            "intro\n-",
+            "<B>intro</B>",
+        ),
+        (
+            "list_para_bullet_interrupt",
+            "intro\n- alpha\n- beta",
+            "intro\n\u{2022} alpha\n\u{2022} beta",
+        ),
+        (
+            "list_nested_ordered",
+            "1. one\n   - nested\n2. two",
+            "1. one\n   \u{25E6} nested\n2. two",
+        ),
+        (
+            "list_task",
+            "- [ ] open\n- [x] done",
+            "\u{2022} \u{2610} open\n\u{2022} \u{2611} done",
+        ),
+        (
+            "blockquote_nested",
+            "> outer\n> > inner **bold**",
+            "\u{258E} <I>outer</I>\n\u{258E} \u{258E} <I>inner</I><I> </I><BI>bold</BI>",
+        ),
+        (
+            "table_aligned",
+            "| L | C | R |\n|:---|:---:|---:|\n| *a* | `b\\|` | &eacute; |",
+            "<B>L</B>  <B>C</B>   <B>R</B>\n\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n<I>a</I>  <CL>b|</CL>  \u{00E9}",
+        ),
+        (
+            "links_and_escapes",
+            "[**bold** link](https://example.com) and <https://example.org> and \\*lit\\*",
+            "<BUCL>bold</BUCL><UCL> </UCL><UCL>link</UCL> (https://example.com) and <UCL>https://example.org</UCL> (https://example.org)\nand *lit*",
+        ),
+        (
+            "code_span_nested_bt",
+            "`` `backtick` `` and `plain`",
+            "<CL>`backtick`</CL> and <CL>plain</CL>",
+        ),
+        (
+            "fenced_rust",
+            "```rust\nfn f() -> i32 { 1 }\n```",
+            "\u{258F} <B>rust</B> \u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\n\u{258F} fn <CL>f</CL>() -> i32 { 1 }",
+        ),
+    ];
+
+    #[test]
+    fn parser_matches_pulldown_cmark_770d4c4_corpus() {
+        for &(name, src, expected) in PULLDOWN_CMARK_770D4C4_CORPUS {
+            let actual = describe_styled(src);
+            assert_eq!(
+                actual, expected,
+                "markdown corpus case `{name}` diverged from 770d4c4 pulldown-cmark baseline"
+            );
+        }
+    }
 }

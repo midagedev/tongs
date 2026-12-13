@@ -446,6 +446,22 @@ fn parse_table_separator(line: SrcLine<'_>) -> Option<Vec<Alignment>> {
     Some(aligns)
 }
 
+/// `CommonMark` §5.2: an empty list item cannot interrupt a paragraph, and an ordered list
+/// may interrupt a paragraph only when its start number is `1`.
+fn list_marker_interrupts_paragraph(line: &str) -> bool {
+    let Some(marker) = parse_list_marker(line) else {
+        return false;
+    };
+    let rest = line.get(marker.content_bytes..).unwrap_or("");
+    if rest.trim().is_empty() {
+        return false;
+    }
+    match marker.kind {
+        ListKind::Unordered(_) => true,
+        ListKind::Ordered(_) => marker.start_num == Some(1),
+    }
+}
+
 fn starts_block_interrupting_paragraph(lines: &[SrcLine<'_>], idx: usize) -> bool {
     let Some(&line) = lines.get(idx) else {
         return false;
@@ -457,7 +473,7 @@ fn starts_block_interrupting_paragraph(lines: &[SrcLine<'_>], idx: usize) -> boo
         || parse_atx_heading(line).is_some()
         || is_thematic_break(line.text)
         || strip_blockquote(line).is_some()
-        || parse_list_marker(line.text).is_some()
+        || list_marker_interrupts_paragraph(line.text)
     {
         return true;
     }
@@ -682,7 +698,9 @@ fn parse_list<'a>(
                 i += 1;
                 continue;
             }
-            if starts_block_interrupting_paragraph(lines, i) {
+            if parse_list_marker(next.text).is_some_and(|m| m.kind == first.kind)
+                || starts_block_interrupting_paragraph(lines, i)
+            {
                 break;
             }
             // Lazy paragraph continuation inside list item.
@@ -927,202 +945,569 @@ fn flush_plain<'a>(
     *plain_start = end;
 }
 
-fn try_inline_construct<'a>(
+/// Inline emphasis/strikethrough wrapper resolved by the `CommonMark` §6.2 delimiter stack.
+#[derive(Clone, Copy)]
+enum WrapKind {
+    Emphasis,
+    Strong,
+    Strike,
+}
+
+impl WrapKind {
+    const fn start_tag(self) -> Tag<'static> {
+        match self {
+            Self::Emphasis => Tag::Emphasis,
+            Self::Strong => Tag::Strong,
+            Self::Strike => Tag::Strikethrough,
+        }
+    }
+
+    const fn end_tag(self) -> TagEnd {
+        match self {
+            Self::Emphasis => TagEnd::Emphasis,
+            Self::Strong => TagEnd::Strong,
+            Self::Strike => TagEnd::Strikethrough,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct WrapSpan {
+    kind: WrapKind,
+    start: usize,
+    end: usize,
+}
+
+/// A contiguous run of `*`, `_`, or `~` candidates stored in a doubly-linked `Vec` for O(N) `CommonMark` §6.2 matching.
+struct DelimRun {
+    mark: u8,
+    orig: usize,
+    rem_start: usize,
+    rem_end: usize,
+    can_open: bool,
+    can_close: bool,
+    active: bool,
+    prev: Option<usize>,
+    next: Option<usize>,
+    /// Matched opening tags (pushed innermost-first; emitted in reverse so outermost opens first).
+    open_wraps: Vec<WrapSpan>,
+    /// Matched closing tags (pushed innermost-first; emitted in forward order).
+    close_wraps: Vec<WrapSpan>,
+}
+
+impl DelimRun {
+    const fn rem_len(&self) -> usize {
+        self.rem_end.saturating_sub(self.rem_start)
+    }
+}
+
+/// Token stream produced before `CommonMark` §6.2 emphasis resolution.
+enum InlineToken<'a> {
+    Text {
+        slice: &'a str,
+        start: usize,
+        end: usize,
+    },
+    Entity {
+        text: Cow<'static, str>,
+        start: usize,
+        end: usize,
+    },
+    Code {
+        code: Cow<'a, str>,
+        start: usize,
+        end: usize,
+    },
+    Image {
+        alt: &'a str,
+        alt_offset: usize,
+        start: usize,
+        end: usize,
+    },
+    Link {
+        label: &'a str,
+        label_offset: usize,
+        dest_url: String,
+        start: usize,
+        end: usize,
+    },
+    Autolink {
+        url: &'a str,
+        start: usize,
+        end: usize,
+    },
+    /// Index into the side `Vec<DelimRun>` returned by [`tokenize_inlines`].
+    Delim(usize),
+}
+
+const fn is_md_punctuation(ch: char) -> bool {
+    ch.is_ascii_punctuation()
+        || matches!(
+            ch,
+            '\u{00A1}'..='\u{00BF}'
+                | '\u{2010}'..='\u{206F}'
+                | '\u{3000}'..='\u{303F}'
+                | '\u{FF01}'..='\u{FF0F}'
+                | '\u{FF1A}'..='\u{FF20}'
+                | '\u{FF3B}'..='\u{FF40}'
+                | '\u{FF5B}'..='\u{FF65}'
+        )
+}
+
+fn delim_flanking(text: &str, start: usize, end: usize, mark: u8) -> (bool, bool) {
+    let run = end.saturating_sub(start);
+    if mark == b'~' && (run == 0 || run > 2) {
+        return (false, false);
+    }
+    let before = text.get(..start).and_then(|s| s.chars().next_back());
+    let after = text.get(end..).and_then(|s| s.chars().next());
+    let before_ws = before.is_none_or(char::is_whitespace);
+    let after_ws = after.is_none_or(char::is_whitespace);
+    let before_punct = before.is_some_and(is_md_punctuation);
+    let after_punct = after.is_some_and(is_md_punctuation);
+    let left_flanking = !after_ws && (!after_punct || before_ws || before_punct);
+    let right_flanking = !before_ws && (!before_punct || after_ws || after_punct);
+    match mark {
+        b'_' => (
+            left_flanking && (!right_flanking || before_punct),
+            right_flanking && (!left_flanking || after_punct),
+        ),
+        _ => (left_flanking, right_flanking),
+    }
+}
+
+fn push_plain_token<'a>(
     text: &'a str,
-    base: usize,
-    i: usize,
     plain_start: &mut usize,
-    emit: &mut impl FnMut(Event<'a>, usize, usize),
-) -> Option<usize> {
+    end: usize,
+    tokens: &mut Vec<InlineToken<'a>>,
+) {
+    if *plain_start < end
+        && let Some(slice) = text.get(*plain_start..end)
+    {
+        tokens.push(InlineToken::Text {
+            slice,
+            start: *plain_start,
+            end,
+        });
+    }
+    *plain_start = end;
+}
+
+fn try_non_delim_token(text: &str, i: usize) -> Option<(InlineToken<'_>, usize)> {
     let bytes = text.as_bytes();
-    let b = bytes.get(i).copied().unwrap_or(0);
-    match b {
-        b'\\' => {
-            let &next = bytes.get(i + 1)?;
-            if !next.is_ascii_punctuation() {
-                return None;
-            }
-            flush_plain(text, base, plain_start, i, emit);
-            if let Some(ch) = text.get(i + 1..i + 2) {
-                emit(Event::Text(Cow::Borrowed(ch)), base + i, base + i + 2);
-            }
-            Some(i + 2)
+    match bytes.get(i).copied().unwrap_or(0) {
+        b'\\' if bytes.get(i + 1).is_some_and(u8::is_ascii_punctuation) => {
+            let slice = text.get(i + 1..i + 2)?;
+            Some((
+                InlineToken::Text {
+                    slice,
+                    start: i,
+                    end: i + 2,
+                },
+                i + 2,
+            ))
         }
         b'`' => {
             let (code, next_i) = parse_code_span(text, i)?;
-            flush_plain(text, base, plain_start, i, emit);
-            emit(Event::Code(code), base + i, base + next_i);
-            Some(next_i)
+            Some((
+                InlineToken::Code {
+                    code,
+                    start: i,
+                    end: next_i,
+                },
+                next_i,
+            ))
         }
         b'!' if bytes.get(i + 1) == Some(&b'[') => {
             let ((alt, _), alt_offset, next_i) = parse_bracket_link(text, i + 1)?;
-            flush_plain(text, base, plain_start, i, emit);
-            emit(Event::Start(Tag::Image), base + i, base + next_i);
-            parse_inlines(alt, base + alt_offset, emit);
-            emit(Event::End(TagEnd::Image), base + i, base + next_i);
-            Some(next_i)
+            Some((
+                InlineToken::Image {
+                    alt,
+                    alt_offset,
+                    start: i,
+                    end: next_i,
+                },
+                next_i,
+            ))
         }
         b'[' => {
             let ((label, dest_url), label_offset, next_i) = parse_bracket_link(text, i)?;
-            flush_plain(text, base, plain_start, i, emit);
-            emit(
-                Event::Start(Tag::Link { dest_url }),
-                base + i,
-                base + next_i,
-            );
-            parse_inlines(label, base + label_offset, emit);
-            emit(Event::End(TagEnd::Link), base + i, base + next_i);
-            Some(next_i)
+            Some((
+                InlineToken::Link {
+                    label,
+                    label_offset,
+                    dest_url,
+                    start: i,
+                    end: next_i,
+                },
+                next_i,
+            ))
         }
         b'<' => {
             let (url, next_i) = parse_autolink(text, i)?;
-            flush_plain(text, base, plain_start, i, emit);
-            let dest_url = url.to_owned();
-            emit(
-                Event::Start(Tag::Link { dest_url }),
-                base + i,
-                base + next_i,
-            );
-            emit(
-                Event::Text(Cow::Borrowed(url)),
-                base + i + 1,
-                base + next_i - 1,
-            );
-            emit(Event::End(TagEnd::Link), base + i, base + next_i);
-            Some(next_i)
+            Some((
+                InlineToken::Autolink {
+                    url,
+                    start: i,
+                    end: next_i,
+                },
+                next_i,
+            ))
         }
-        b'~' if bytes.get(i + 1) == Some(&b'~') => {
-            let (inner, next_i) = find_delimited(text, i, b"~~", false)?;
-            flush_plain(text, base, plain_start, i, emit);
-            emit(Event::Start(Tag::Strikethrough), base + i, base + next_i);
-            parse_inlines(inner, base + i + 2, emit);
-            emit(Event::End(TagEnd::Strikethrough), base + i, base + next_i);
-            Some(next_i)
-        }
-        b'*' | b'_' => try_emphasis(text, base, i, b, plain_start, emit),
         b'&' => {
             let (decoded, next_i) = parse_entity(text, i)?;
-            flush_plain(text, base, plain_start, i, emit);
-            emit(Event::Text(decoded), base + i, base + next_i);
-            Some(next_i)
+            Some((
+                InlineToken::Entity {
+                    text: decoded,
+                    start: i,
+                    end: next_i,
+                },
+                next_i,
+            ))
         }
         _ => None,
     }
 }
 
-fn parse_inlines<'a>(text: &'a str, base: usize, emit: &mut impl FnMut(Event<'a>, usize, usize)) {
+fn tokenize_inlines(text: &str) -> (Vec<InlineToken<'_>>, Vec<DelimRun>) {
     let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut delims: Vec<DelimRun> = Vec::new();
     let mut i = 0usize;
     let mut plain_start = 0usize;
     while i < bytes.len() {
-        if let Some(next_i) = try_inline_construct(text, base, i, &mut plain_start, emit) {
+        if let Some((tok, next_i)) = try_non_delim_token(text, i) {
+            push_plain_token(text, &mut plain_start, i, &mut tokens);
+            tokens.push(tok);
             i = next_i;
             plain_start = i;
             continue;
         }
         let b = bytes.get(i).copied().unwrap_or(0);
         if b == b'`' {
-            // Unmatched backtick run: skip whole run as plain text.
             while bytes.get(i) == Some(&b'`') {
                 i += 1;
             }
-        } else if b == b'~' && bytes.get(i + 1) == Some(&b'~') {
-            i += 2;
+        } else if matches!(b, b'*' | b'_' | b'~') {
+            let run = bytes
+                .get(i..)
+                .map_or(0, |s| s.iter().take_while(|&&c| c == b).count());
+            let (can_open, can_close) = delim_flanking(text, i, i + run, b);
+            if can_open || can_close {
+                push_plain_token(text, &mut plain_start, i, &mut tokens);
+                let idx = delims.len();
+                let prev = idx.checked_sub(1);
+                if let Some(p) = prev
+                    && let Some(prev_node) = delims.get_mut(p)
+                {
+                    prev_node.next = Some(idx);
+                }
+                delims.push(DelimRun {
+                    mark: b,
+                    orig: run,
+                    rem_start: i,
+                    rem_end: i + run,
+                    can_open,
+                    can_close,
+                    active: true,
+                    prev,
+                    next: None,
+                    open_wraps: Vec::new(),
+                    close_wraps: Vec::new(),
+                });
+                tokens.push(InlineToken::Delim(idx));
+                i += run;
+                plain_start = i;
+            } else {
+                i += run;
+            }
         } else {
             i += 1;
         }
     }
-    flush_plain(text, base, &mut plain_start, bytes.len(), emit);
+    push_plain_token(text, &mut plain_start, bytes.len(), &mut tokens);
+    (tokens, delims)
 }
 
-fn try_emphasis<'a>(
-    text: &'a str,
-    base: usize,
-    i: usize,
-    mark: u8,
-    plain_start: &mut usize,
-    emit: &mut impl FnMut(Event<'a>, usize, usize),
-) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let intraword_guarded = mark == b'_';
-    if intraword_guarded && i > 0 && bytes.get(i - 1).is_some_and(u8::is_ascii_alphanumeric) {
-        return None;
+const fn delim_bucket(mark: u8) -> usize {
+    match mark {
+        b'*' => 0,
+        b'_' => 1,
+        _ => 2,
     }
-    let run = bytes
-        .get(i..)
-        .map_or(0, |s| s.iter().take_while(|&&c| c == mark).count());
-    if run >= 3 {
-        let delim = if mark == b'*' { b"***" } else { b"___" };
-        if let Some((inner, next_i)) = find_delimited(text, i, delim, intraword_guarded) {
-            flush_plain(text, base, plain_start, i, emit);
-            emit(Event::Start(Tag::Emphasis), base + i, base + next_i);
-            emit(Event::Start(Tag::Strong), base + i + 1, base + next_i - 1);
-            parse_inlines(inner, base + i + 3, emit);
-            emit(Event::End(TagEnd::Strong), base + i + 1, base + next_i - 1);
-            emit(Event::End(TagEnd::Emphasis), base + i, base + next_i);
-            return Some(next_i);
-        }
-    }
-    if run >= 2 {
-        let delim = if mark == b'*' { b"**" } else { b"__" };
-        if let Some((inner, next_i)) = find_delimited(text, i, delim, intraword_guarded) {
-            flush_plain(text, base, plain_start, i, emit);
-            emit(Event::Start(Tag::Strong), base + i, base + next_i);
-            parse_inlines(inner, base + i + 2, emit);
-            emit(Event::End(TagEnd::Strong), base + i, base + next_i);
-            return Some(next_i);
-        }
-    }
-    let delim = if mark == b'*' { b"*" } else { b"_" };
-    let (inner, next_i) = find_delimited(text, i, delim, intraword_guarded)?;
-    flush_plain(text, base, plain_start, i, emit);
-    emit(Event::Start(Tag::Emphasis), base + i, base + next_i);
-    parse_inlines(inner, base + i + 1, emit);
-    emit(Event::End(TagEnd::Emphasis), base + i, base + next_i);
-    Some(next_i)
 }
 
-fn find_delimited<'a>(
-    text: &'a str,
-    open: usize,
-    delim: &[u8],
-    intraword_guarded: bool,
-) -> Option<(&'a str, usize)> {
-    let bytes = text.as_bytes();
-    let dlen = delim.len();
-    let start = open + dlen;
-    // Opening delimiter cannot be followed by whitespace.
-    let first_inner = *bytes.get(start)?;
-    if first_inner.is_ascii_whitespace() {
-        return None;
+/// Removes delimiter node `idx` from the active doubly-linked chain so subsequent scans skip it in O(1).
+fn unlink_delim(delims: &mut [DelimRun], idx: usize) {
+    let Some(node) = delims.get(idx) else {
+        return;
+    };
+    let (prev, next) = (node.prev, node.next);
+    if let Some(p) = prev
+        && let Some(prev_node) = delims.get_mut(p)
+    {
+        prev_node.next = next;
     }
-    let mut j = start;
-    while j + dlen <= bytes.len() {
-        let b = bytes.get(j).copied().unwrap_or(0);
-        if b == b'\\' && j + 1 < bytes.len() {
-            j += 2;
-            continue;
-        }
-        if b == b'`'
-            && let Some((_, after_code)) = parse_code_span(text, j)
-        {
-            j = after_code;
-            continue;
-        }
-        if bytes.get(j..j + dlen) == Some(delim) && j > start {
-            let prev = bytes.get(j - 1).copied().unwrap_or(b' ');
-            let after = bytes.get(j + dlen).copied();
-            let same_mark_after = after == delim.first().copied();
-            let valid_close = !prev.is_ascii_whitespace()
-                && !same_mark_after
-                && (!intraword_guarded || !after.is_some_and(|c| c.is_ascii_alphanumeric()));
-            if valid_close {
-                return Some((text.get(start..j)?, j + dlen));
+    if let Some(n) = next
+        && let Some(next_node) = delims.get_mut(n)
+    {
+        next_node.prev = prev;
+    }
+    if let Some(node) = delims.get_mut(idx) {
+        node.prev = None;
+        node.next = None;
+        node.active = false;
+    }
+}
+
+/// Resolves `*`, `_`, and `~`/`~~` delimiter runs in O(N) time according to `CommonMark` §6.2 and GFM §6.5 so nested
+/// emphasis (`*a **b** c*`, `**a *b* c**`, `***a** b*`, `***a* b**`) and strikethrough match `pulldown-cmark`.
+fn resolve_delims(delims: &mut [DelimRun]) {
+    // Lowest active delimiter index already known to have no matching opener for `(mark_bucket, closer_orig % 3, closer_can_open)`.
+    let mut openers_bottom: [[[Option<usize>; 2]; 3]; 3] = [[[None; 2]; 3]; 3];
+    for closer_idx in 0..delims.len() {
+        loop {
+            let Some(closer) = delims.get(closer_idx) else {
+                break;
+            };
+            if !closer.active || !closer.can_close || closer.rem_len() == 0 {
+                break;
+            }
+            let mark = closer.mark;
+            let closer_orig = closer.orig;
+            let closer_can_open = closer.can_open;
+            let closer_rem = closer.rem_len();
+            let closer_prev = closer.prev;
+            let mb = delim_bucket(mark);
+            let mod3 = closer_orig % 3;
+            let co = usize::from(closer_can_open);
+            let floor = openers_bottom
+                .get(mb)
+                .and_then(|r| r.get(mod3))
+                .and_then(|c| c.get(co))
+                .copied()
+                .flatten();
+
+            let mut found = None;
+            let mut cur = closer_prev;
+            while let Some(j) = cur {
+                if let Some(stop) = floor
+                    && j <= stop
+                {
+                    break;
+                }
+                let Some(opener) = delims.get(j) else {
+                    break;
+                };
+                if opener.active && opener.can_open && opener.mark == mark && opener.rem_len() > 0 {
+                    let valid = if mark == b'~' {
+                        opener.orig == closer_orig
+                    } else {
+                        !((opener.can_close || closer_can_open)
+                            && (opener.orig + closer_orig) % 3 == 0
+                            && (opener.orig % 3 != 0 || closer_orig % 3 != 0))
+                    };
+                    if valid {
+                        found = Some((j, opener.rem_len()));
+                        break;
+                    }
+                }
+                cur = opener.prev;
+            }
+
+            let Some((opener_idx, opener_rem)) = found else {
+                if let Some(slot) = openers_bottom
+                    .get_mut(mb)
+                    .and_then(|r| r.get_mut(mod3))
+                    .and_then(|c| c.get_mut(co))
+                {
+                    *slot = closer_prev;
+                }
+                if !closer_can_open {
+                    unlink_delim(delims, closer_idx);
+                }
+                break;
+            };
+
+            let (use_delims, kind) = if mark == b'~' {
+                (closer_orig, WrapKind::Strike)
+            } else if opener_rem >= 2 && closer_rem >= 2 {
+                (2usize, WrapKind::Strong)
+            } else {
+                (1usize, WrapKind::Emphasis)
+            };
+
+            let (Some(span_start), Some(span_end)) = (
+                delims
+                    .get(opener_idx)
+                    .map(|o| o.rem_end.saturating_sub(use_delims)),
+                delims
+                    .get(closer_idx)
+                    .map(|c| c.rem_start.saturating_add(use_delims)),
+            ) else {
+                break;
+            };
+            let span = WrapSpan {
+                kind,
+                start: span_start,
+                end: span_end,
+            };
+            let mut mid = delims.get(opener_idx).and_then(|o| o.next);
+            while let Some(m) = mid {
+                if m >= closer_idx {
+                    break;
+                }
+                let next = delims.get(m).and_then(|d| d.next);
+                unlink_delim(delims, m);
+                mid = next;
+            }
+            let mut unlink_opener = false;
+            if let Some(opener) = delims.get_mut(opener_idx) {
+                opener.rem_end = span_start;
+                opener.open_wraps.push(span);
+                unlink_opener = opener.rem_len() == 0;
+            }
+            let mut unlink_closer = false;
+            if let Some(closer) = delims.get_mut(closer_idx) {
+                closer.rem_start = span_end;
+                closer.close_wraps.push(span);
+                unlink_closer = closer.rem_len() == 0;
+            }
+            if unlink_opener {
+                unlink_delim(delims, opener_idx);
+            }
+            if unlink_closer {
+                unlink_delim(delims, closer_idx);
+                break;
             }
         }
-        j += 1;
     }
-    None
+}
+
+fn emit_inline_token<'a>(
+    token: InlineToken<'a>,
+    text: &'a str,
+    base: usize,
+    delims: &[DelimRun],
+    emit: &mut impl FnMut(Event<'a>, usize, usize),
+) {
+    match token {
+        InlineToken::Text { slice, start, end } => {
+            emit(Event::Text(Cow::Borrowed(slice)), base + start, base + end);
+        }
+        InlineToken::Entity {
+            text: decoded,
+            start,
+            end,
+        } => {
+            emit(Event::Text(decoded), base + start, base + end);
+        }
+        InlineToken::Code { code, start, end } => {
+            emit(Event::Code(code), base + start, base + end);
+        }
+        InlineToken::Image {
+            alt,
+            alt_offset,
+            start,
+            end,
+        } => {
+            emit(Event::Start(Tag::Image), base + start, base + end);
+            parse_inlines(alt, base + alt_offset, emit);
+            emit(Event::End(TagEnd::Image), base + start, base + end);
+        }
+        InlineToken::Link {
+            label,
+            label_offset,
+            dest_url,
+            start,
+            end,
+        } => {
+            emit(
+                Event::Start(Tag::Link { dest_url }),
+                base + start,
+                base + end,
+            );
+            parse_inlines(label, base + label_offset, emit);
+            emit(Event::End(TagEnd::Link), base + start, base + end);
+        }
+        InlineToken::Autolink { url, start, end } => {
+            emit(
+                Event::Start(Tag::Link {
+                    dest_url: url.to_owned(),
+                }),
+                base + start,
+                base + end,
+            );
+            emit(
+                Event::Text(Cow::Borrowed(url)),
+                base + start + 1,
+                base + end - 1,
+            );
+            emit(Event::End(TagEnd::Link), base + start, base + end);
+        }
+        InlineToken::Delim(idx) => {
+            let Some(delim) = delims.get(idx) else {
+                return;
+            };
+            for span in &delim.close_wraps {
+                emit(
+                    Event::End(span.kind.end_tag()),
+                    base + span.start,
+                    base + span.end,
+                );
+            }
+            if delim.rem_start < delim.rem_end
+                && let Some(slice) = text.get(delim.rem_start..delim.rem_end)
+            {
+                emit(
+                    Event::Text(Cow::Borrowed(slice)),
+                    base + delim.rem_start,
+                    base + delim.rem_end,
+                );
+            }
+            for span in delim.open_wraps.iter().rev() {
+                emit(
+                    Event::Start(span.kind.start_tag()),
+                    base + span.start,
+                    base + span.end,
+                );
+            }
+        }
+    }
+}
+
+fn parse_inlines<'a>(text: &'a str, base: usize, emit: &mut impl FnMut(Event<'a>, usize, usize)) {
+    let bytes = text.as_bytes();
+    // Fast path: zero allocations when no emphasis/strikethrough candidate characters appear on the line.
+    if !bytes.iter().any(|&b| matches!(b, b'*' | b'_' | b'~')) {
+        let mut i = 0usize;
+        let mut plain_start = 0usize;
+        while i < bytes.len() {
+            if let Some((tok, next_i)) = try_non_delim_token(text, i) {
+                flush_plain(text, base, &mut plain_start, i, emit);
+                emit_inline_token(tok, text, base, &[], emit);
+                i = next_i;
+                plain_start = i;
+                continue;
+            }
+            if bytes.get(i) == Some(&b'`') {
+                while bytes.get(i) == Some(&b'`') {
+                    i += 1;
+                }
+            } else {
+                i += 1;
+            }
+        }
+        flush_plain(text, base, &mut plain_start, bytes.len(), emit);
+        return;
+    }
+
+    let (tokens, mut delims) = tokenize_inlines(text);
+    resolve_delims(&mut delims);
+    for token in tokens {
+        emit_inline_token(token, text, base, &delims, emit);
+    }
 }
 
 fn parse_code_span(text: &str, open: usize) -> Option<(Cow<'_, str>, usize)> {
@@ -1263,6 +1648,301 @@ fn parse_autolink(text: &str, open: usize) -> Option<(&str, usize)> {
     }
 }
 
+/// Packs an ASCII entity name (at most 8 bytes) into a zero-padded key for binary search with zero pointers or PIE relocations.
+const fn entity_key(bytes: &[u8]) -> [u8; 8] {
+    let (b0, r) = match bytes.split_first() {
+        Some((&b, r)) => (b, r),
+        None => (0, bytes),
+    };
+    let (b1, r) = match r.split_first() {
+        Some((&b, r)) => (b, r),
+        None => (0, r),
+    };
+    let (b2, r) = match r.split_first() {
+        Some((&b, r)) => (b, r),
+        None => (0, r),
+    };
+    let (b3, r) = match r.split_first() {
+        Some((&b, r)) => (b, r),
+        None => (0, r),
+    };
+    let (b4, r) = match r.split_first() {
+        Some((&b, r)) => (b, r),
+        None => (0, r),
+    };
+    let (b5, r) = match r.split_first() {
+        Some((&b, r)) => (b, r),
+        None => (0, r),
+    };
+    let (b6, r) = match r.split_first() {
+        Some((&b, r)) => (b, r),
+        None => (0, r),
+    };
+    let b7 = match r.split_first() {
+        Some((&b, _)) => b,
+        None => 0,
+    };
+    [b0, b1, b2, b3, b4, b5, b6, b7]
+}
+
+/// Sorted table of W3C HTML 4.01 named entities (excluding the 5 XML entities fast-pathed as borrowed strings) plus
+/// common HTML5 symbols (`check`, `cross`, `star`, `starf`), using HTML5 code points for `lang`/`rang` (`U+27E8`/`U+27E9`):
+/// 2,520 bytes in `.rodata` with zero pointers and zero `.rela.dyn` PIE relocations.
+const NAMED_ENTITIES: [([u8; 8], u16); 252] = [
+    (entity_key(b"AElig"), 0x00C6),
+    (entity_key(b"Aacute"), 0x00C1),
+    (entity_key(b"Acirc"), 0x00C2),
+    (entity_key(b"Agrave"), 0x00C0),
+    (entity_key(b"Alpha"), 0x0391),
+    (entity_key(b"Aring"), 0x00C5),
+    (entity_key(b"Atilde"), 0x00C3),
+    (entity_key(b"Auml"), 0x00C4),
+    (entity_key(b"Beta"), 0x0392),
+    (entity_key(b"Ccedil"), 0x00C7),
+    (entity_key(b"Chi"), 0x03A7),
+    (entity_key(b"Dagger"), 0x2021),
+    (entity_key(b"Delta"), 0x0394),
+    (entity_key(b"ETH"), 0x00D0),
+    (entity_key(b"Eacute"), 0x00C9),
+    (entity_key(b"Ecirc"), 0x00CA),
+    (entity_key(b"Egrave"), 0x00C8),
+    (entity_key(b"Epsilon"), 0x0395),
+    (entity_key(b"Eta"), 0x0397),
+    (entity_key(b"Euml"), 0x00CB),
+    (entity_key(b"Gamma"), 0x0393),
+    (entity_key(b"Iacute"), 0x00CD),
+    (entity_key(b"Icirc"), 0x00CE),
+    (entity_key(b"Igrave"), 0x00CC),
+    (entity_key(b"Iota"), 0x0399),
+    (entity_key(b"Iuml"), 0x00CF),
+    (entity_key(b"Kappa"), 0x039A),
+    (entity_key(b"Lambda"), 0x039B),
+    (entity_key(b"Mu"), 0x039C),
+    (entity_key(b"Ntilde"), 0x00D1),
+    (entity_key(b"Nu"), 0x039D),
+    (entity_key(b"OElig"), 0x0152),
+    (entity_key(b"Oacute"), 0x00D3),
+    (entity_key(b"Ocirc"), 0x00D4),
+    (entity_key(b"Ograve"), 0x00D2),
+    (entity_key(b"Omega"), 0x03A9),
+    (entity_key(b"Omicron"), 0x039F),
+    (entity_key(b"Oslash"), 0x00D8),
+    (entity_key(b"Otilde"), 0x00D5),
+    (entity_key(b"Ouml"), 0x00D6),
+    (entity_key(b"Phi"), 0x03A6),
+    (entity_key(b"Pi"), 0x03A0),
+    (entity_key(b"Prime"), 0x2033),
+    (entity_key(b"Psi"), 0x03A8),
+    (entity_key(b"Rho"), 0x03A1),
+    (entity_key(b"Scaron"), 0x0160),
+    (entity_key(b"Sigma"), 0x03A3),
+    (entity_key(b"THORN"), 0x00DE),
+    (entity_key(b"Tau"), 0x03A4),
+    (entity_key(b"Theta"), 0x0398),
+    (entity_key(b"Uacute"), 0x00DA),
+    (entity_key(b"Ucirc"), 0x00DB),
+    (entity_key(b"Ugrave"), 0x00D9),
+    (entity_key(b"Upsilon"), 0x03A5),
+    (entity_key(b"Uuml"), 0x00DC),
+    (entity_key(b"Xi"), 0x039E),
+    (entity_key(b"Yacute"), 0x00DD),
+    (entity_key(b"Yuml"), 0x0178),
+    (entity_key(b"Zeta"), 0x0396),
+    (entity_key(b"aacute"), 0x00E1),
+    (entity_key(b"acirc"), 0x00E2),
+    (entity_key(b"acute"), 0x00B4),
+    (entity_key(b"aelig"), 0x00E6),
+    (entity_key(b"agrave"), 0x00E0),
+    (entity_key(b"alefsym"), 0x2135),
+    (entity_key(b"alpha"), 0x03B1),
+    (entity_key(b"and"), 0x2227),
+    (entity_key(b"ang"), 0x2220),
+    (entity_key(b"aring"), 0x00E5),
+    (entity_key(b"asymp"), 0x2248),
+    (entity_key(b"atilde"), 0x00E3),
+    (entity_key(b"auml"), 0x00E4),
+    (entity_key(b"bdquo"), 0x201E),
+    (entity_key(b"beta"), 0x03B2),
+    (entity_key(b"brvbar"), 0x00A6),
+    (entity_key(b"bull"), 0x2022),
+    (entity_key(b"cap"), 0x2229),
+    (entity_key(b"ccedil"), 0x00E7),
+    (entity_key(b"cedil"), 0x00B8),
+    (entity_key(b"cent"), 0x00A2),
+    (entity_key(b"check"), 0x2713),
+    (entity_key(b"chi"), 0x03C7),
+    (entity_key(b"circ"), 0x02C6),
+    (entity_key(b"clubs"), 0x2663),
+    (entity_key(b"cong"), 0x2245),
+    (entity_key(b"copy"), 0x00A9),
+    (entity_key(b"crarr"), 0x21B5),
+    (entity_key(b"cross"), 0x2717),
+    (entity_key(b"cup"), 0x222A),
+    (entity_key(b"curren"), 0x00A4),
+    (entity_key(b"dArr"), 0x21D3),
+    (entity_key(b"dagger"), 0x2020),
+    (entity_key(b"darr"), 0x2193),
+    (entity_key(b"deg"), 0x00B0),
+    (entity_key(b"delta"), 0x03B4),
+    (entity_key(b"diams"), 0x2666),
+    (entity_key(b"divide"), 0x00F7),
+    (entity_key(b"eacute"), 0x00E9),
+    (entity_key(b"ecirc"), 0x00EA),
+    (entity_key(b"egrave"), 0x00E8),
+    (entity_key(b"empty"), 0x2205),
+    (entity_key(b"emsp"), 0x2003),
+    (entity_key(b"ensp"), 0x2002),
+    (entity_key(b"epsilon"), 0x03B5),
+    (entity_key(b"equiv"), 0x2261),
+    (entity_key(b"eta"), 0x03B7),
+    (entity_key(b"eth"), 0x00F0),
+    (entity_key(b"euml"), 0x00EB),
+    (entity_key(b"euro"), 0x20AC),
+    (entity_key(b"exist"), 0x2203),
+    (entity_key(b"fnof"), 0x0192),
+    (entity_key(b"forall"), 0x2200),
+    (entity_key(b"frac12"), 0x00BD),
+    (entity_key(b"frac14"), 0x00BC),
+    (entity_key(b"frac34"), 0x00BE),
+    (entity_key(b"frasl"), 0x2044),
+    (entity_key(b"gamma"), 0x03B3),
+    (entity_key(b"ge"), 0x2265),
+    (entity_key(b"hArr"), 0x21D4),
+    (entity_key(b"harr"), 0x2194),
+    (entity_key(b"hearts"), 0x2665),
+    (entity_key(b"hellip"), 0x2026),
+    (entity_key(b"iacute"), 0x00ED),
+    (entity_key(b"icirc"), 0x00EE),
+    (entity_key(b"iexcl"), 0x00A1),
+    (entity_key(b"igrave"), 0x00EC),
+    (entity_key(b"image"), 0x2111),
+    (entity_key(b"infin"), 0x221E),
+    (entity_key(b"int"), 0x222B),
+    (entity_key(b"iota"), 0x03B9),
+    (entity_key(b"iquest"), 0x00BF),
+    (entity_key(b"isin"), 0x2208),
+    (entity_key(b"iuml"), 0x00EF),
+    (entity_key(b"kappa"), 0x03BA),
+    (entity_key(b"lArr"), 0x21D0),
+    (entity_key(b"lambda"), 0x03BB),
+    (entity_key(b"lang"), 0x27E8),
+    (entity_key(b"laquo"), 0x00AB),
+    (entity_key(b"larr"), 0x2190),
+    (entity_key(b"lceil"), 0x2308),
+    (entity_key(b"ldquo"), 0x201C),
+    (entity_key(b"le"), 0x2264),
+    (entity_key(b"lfloor"), 0x230A),
+    (entity_key(b"lowast"), 0x2217),
+    (entity_key(b"loz"), 0x25CA),
+    (entity_key(b"lrm"), 0x200E),
+    (entity_key(b"lsaquo"), 0x2039),
+    (entity_key(b"lsquo"), 0x2018),
+    (entity_key(b"macr"), 0x00AF),
+    (entity_key(b"mdash"), 0x2014),
+    (entity_key(b"micro"), 0x00B5),
+    (entity_key(b"middot"), 0x00B7),
+    (entity_key(b"minus"), 0x2212),
+    (entity_key(b"mu"), 0x03BC),
+    (entity_key(b"nabla"), 0x2207),
+    (entity_key(b"nbsp"), 0x00A0),
+    (entity_key(b"ndash"), 0x2013),
+    (entity_key(b"ne"), 0x2260),
+    (entity_key(b"ni"), 0x220B),
+    (entity_key(b"not"), 0x00AC),
+    (entity_key(b"notin"), 0x2209),
+    (entity_key(b"nsub"), 0x2284),
+    (entity_key(b"ntilde"), 0x00F1),
+    (entity_key(b"nu"), 0x03BD),
+    (entity_key(b"oacute"), 0x00F3),
+    (entity_key(b"ocirc"), 0x00F4),
+    (entity_key(b"oelig"), 0x0153),
+    (entity_key(b"ograve"), 0x00F2),
+    (entity_key(b"oline"), 0x203E),
+    (entity_key(b"omega"), 0x03C9),
+    (entity_key(b"omicron"), 0x03BF),
+    (entity_key(b"oplus"), 0x2295),
+    (entity_key(b"or"), 0x2228),
+    (entity_key(b"ordf"), 0x00AA),
+    (entity_key(b"ordm"), 0x00BA),
+    (entity_key(b"oslash"), 0x00F8),
+    (entity_key(b"otilde"), 0x00F5),
+    (entity_key(b"otimes"), 0x2297),
+    (entity_key(b"ouml"), 0x00F6),
+    (entity_key(b"para"), 0x00B6),
+    (entity_key(b"part"), 0x2202),
+    (entity_key(b"permil"), 0x2030),
+    (entity_key(b"perp"), 0x22A5),
+    (entity_key(b"phi"), 0x03C6),
+    (entity_key(b"pi"), 0x03C0),
+    (entity_key(b"piv"), 0x03D6),
+    (entity_key(b"plusmn"), 0x00B1),
+    (entity_key(b"pound"), 0x00A3),
+    (entity_key(b"prime"), 0x2032),
+    (entity_key(b"prod"), 0x220F),
+    (entity_key(b"prop"), 0x221D),
+    (entity_key(b"psi"), 0x03C8),
+    (entity_key(b"rArr"), 0x21D2),
+    (entity_key(b"radic"), 0x221A),
+    (entity_key(b"rang"), 0x27E9),
+    (entity_key(b"raquo"), 0x00BB),
+    (entity_key(b"rarr"), 0x2192),
+    (entity_key(b"rceil"), 0x2309),
+    (entity_key(b"rdquo"), 0x201D),
+    (entity_key(b"real"), 0x211C),
+    (entity_key(b"reg"), 0x00AE),
+    (entity_key(b"rfloor"), 0x230B),
+    (entity_key(b"rho"), 0x03C1),
+    (entity_key(b"rlm"), 0x200F),
+    (entity_key(b"rsaquo"), 0x203A),
+    (entity_key(b"rsquo"), 0x2019),
+    (entity_key(b"sbquo"), 0x201A),
+    (entity_key(b"scaron"), 0x0161),
+    (entity_key(b"sdot"), 0x22C5),
+    (entity_key(b"sect"), 0x00A7),
+    (entity_key(b"shy"), 0x00AD),
+    (entity_key(b"sigma"), 0x03C3),
+    (entity_key(b"sigmaf"), 0x03C2),
+    (entity_key(b"sim"), 0x223C),
+    (entity_key(b"spades"), 0x2660),
+    (entity_key(b"star"), 0x2606),
+    (entity_key(b"starf"), 0x2605),
+    (entity_key(b"sub"), 0x2282),
+    (entity_key(b"sube"), 0x2286),
+    (entity_key(b"sum"), 0x2211),
+    (entity_key(b"sup"), 0x2283),
+    (entity_key(b"sup1"), 0x00B9),
+    (entity_key(b"sup2"), 0x00B2),
+    (entity_key(b"sup3"), 0x00B3),
+    (entity_key(b"supe"), 0x2287),
+    (entity_key(b"szlig"), 0x00DF),
+    (entity_key(b"tau"), 0x03C4),
+    (entity_key(b"there4"), 0x2234),
+    (entity_key(b"theta"), 0x03B8),
+    (entity_key(b"thetasym"), 0x03D1),
+    (entity_key(b"thinsp"), 0x2009),
+    (entity_key(b"thorn"), 0x00FE),
+    (entity_key(b"tilde"), 0x02DC),
+    (entity_key(b"times"), 0x00D7),
+    (entity_key(b"trade"), 0x2122),
+    (entity_key(b"uArr"), 0x21D1),
+    (entity_key(b"uacute"), 0x00FA),
+    (entity_key(b"uarr"), 0x2191),
+    (entity_key(b"ucirc"), 0x00FB),
+    (entity_key(b"ugrave"), 0x00F9),
+    (entity_key(b"uml"), 0x00A8),
+    (entity_key(b"upsih"), 0x03D2),
+    (entity_key(b"upsilon"), 0x03C5),
+    (entity_key(b"uuml"), 0x00FC),
+    (entity_key(b"weierp"), 0x2118),
+    (entity_key(b"xi"), 0x03BE),
+    (entity_key(b"yacute"), 0x00FD),
+    (entity_key(b"yen"), 0x00A5),
+    (entity_key(b"yuml"), 0x00FF),
+    (entity_key(b"zeta"), 0x03B6),
+    (entity_key(b"zwj"), 0x200D),
+    (entity_key(b"zwnj"), 0x200C),
+];
+
 fn parse_entity(text: &str, open: usize) -> Option<(Cow<'static, str>, usize)> {
     let rest = text.get(open + 1..)?;
     let semi = rest.as_bytes().iter().take(16).position(|&b| b == b';')?;
@@ -1287,37 +1967,23 @@ fn parse_entity(text: &str, open: usize) -> Option<(Cow<'static, str>, usize)> {
         };
         return Some((Cow::Owned(ch.to_string()), next_i));
     }
-    let named = match body {
+    match body {
         "amp" => return Some((Cow::Borrowed("&"), next_i)),
         "lt" => return Some((Cow::Borrowed("<"), next_i)),
         "gt" => return Some((Cow::Borrowed(">"), next_i)),
         "quot" => return Some((Cow::Borrowed("\""), next_i)),
         "apos" => return Some((Cow::Borrowed("'"), next_i)),
-        "nbsp" => 0x00A0,
-        "ndash" => 0x2013,
-        "mdash" => 0x2014,
-        "hellip" => 0x2026,
-        "copy" => 0x00A9,
-        "reg" => 0x00AE,
-        "trade" => 0x2122,
-        "times" => 0x00D7,
-        "divide" => 0x00F7,
-        "plusmn" => 0x00B1,
-        "deg" => 0x00B0,
-        "middot" => 0x00B7,
-        "bull" => 0x2022,
-        "lsquo" => 0x2018,
-        "rsquo" => 0x2019,
-        "ldquo" => 0x201C,
-        "rdquo" => 0x201D,
-        "larr" => 0x2190,
-        "rarr" => 0x2192,
-        "uarr" => 0x2191,
-        "darr" => 0x2193,
-        "harr" => 0x2194,
-        _ => return None,
-    };
-    let ch = char::from_u32(named)?;
+        _ => {}
+    }
+    if body.is_empty() || body.len() > 8 || !body.is_ascii() {
+        return None;
+    }
+    let key = entity_key(body.as_bytes());
+    let idx = NAMED_ENTITIES
+        .binary_search_by_key(&key, |&(k, _)| k)
+        .ok()?;
+    let &(_, cp) = NAMED_ENTITIES.get(idx)?;
+    let ch = char::from_u32(u32::from(cp))?;
     Some((Cow::Owned(ch.to_string()), next_i))
 }
 
@@ -1376,6 +2042,83 @@ mod tests {
         assert!(
             soft.iter().any(|ev| matches!(ev, Event::SoftBreak)),
             "double trailing backslash keeps a SoftBreak"
+        );
+    }
+
+    #[test]
+    fn named_entities_table_is_strictly_sorted_for_binary_search() {
+        for pair in NAMED_ENTITIES.windows(2) {
+            assert!(
+                pair[0].0 < pair[1].0,
+                "NAMED_ENTITIES must be strictly sorted: {:?} >= {:?}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+        for &(key, cp) in &NAMED_ENTITIES {
+            assert!(
+                char::from_u32(u32::from(cp)).is_some(),
+                "entity {key:?} codepoint {cp:#x} must be a valid Unicode scalar",
+            );
+        }
+    }
+
+    #[test]
+    fn empty_unordered_plus_does_not_interrupt_paragraph() {
+        let events = collect_events("intro\n+");
+        assert!(
+            !events
+                .iter()
+                .any(|ev| matches!(ev, Event::Start(Tag::List(_)))),
+            "empty unordered list item must not interrupt paragraph (CommonMark §5.2)"
+        );
+    }
+
+    #[test]
+    fn single_tilde_strikethrough_and_html5_angle_entities_match_spec() {
+        let strike = collect_events("~one~ and ~~two~~ and ~a~~");
+        assert_eq!(
+            strike
+                .iter()
+                .filter(|ev| matches!(ev, Event::Start(Tag::Strikethrough)))
+                .count(),
+            2,
+            "both single-tilde and double-tilde matched runs produce Strikethrough while mismatched ~a~~ stays literal"
+        );
+        let angles = collect_events("&lang;x&rang;");
+        let text: String = angles
+            .iter()
+            .filter_map(|ev| {
+                if let Event::Text(s) = ev {
+                    Some(s.as_ref())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            text, "\u{27E8}x\u{27E9}",
+            "&lang; and &rang; decode to HTML5 mathematical angle brackets U+27E8 / U+27E9"
+        );
+    }
+
+    #[test]
+    fn deeply_nested_delimiters_resolve_in_linear_time() {
+        let mut src = String::new();
+        for _ in 0..2_000 {
+            src.push_str("*a ");
+        }
+        for _ in 0..2_000 {
+            src.push_str("a* ");
+        }
+        let events = collect_events(&src);
+        let starts = events
+            .iter()
+            .filter(|ev| matches!(ev, Event::Start(Tag::Emphasis)))
+            .count();
+        assert_eq!(
+            starts, 2_000,
+            "all 2,000 nested emphasis pairs must match cleanly via the O(N) linked delimiter stack"
         );
     }
 }
