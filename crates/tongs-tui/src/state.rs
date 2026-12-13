@@ -2210,6 +2210,13 @@ mod tests {
         ((0..frame.rows).map(|y| buf.row_text(y)).collect(), frame)
     }
 
+    /// The live region's rows as cells: what a person sees, with the style of each cell.
+    pub(super) fn drawn(state: &State) -> Vec<Vec<crate::buffer::Cell>> {
+        let mut buf = Buffer::new(1, 1);
+        let frame = view(state, &mut buf);
+        (0..frame.rows).map(|y| buf.row(y).to_vec()).collect()
+    }
+
     /// The composer's first row: the last row that starts with the prompt mark.
     fn composer_row(rows: &[String]) -> usize {
         rows.iter()
@@ -5585,6 +5592,7 @@ mod tests {
     mod mention;
     mod menu;
     mod modes;
+    mod quiet;
     mod sandbox;
     mod show;
     mod stats;

@@ -5,13 +5,14 @@
 //! colour climbing the heat scale and falling back; with reduced motion it is a steady ember and the elapsed counter
 //! alone says time is passing. It is drawn on the rows of the tools that run, on the thinking row and at the output's
 //! cursor. At the rule's own left end stand Gleed's eyes, two cells wide ([`crate::gleed::Eyes`]): they wink while the
-//! machine works and the rule is the row that moves, and are still otherwise.
+//! machine works and the rule is the row that moves, and are still otherwise. Every elapsed time shown while something
+//! runs is a live clock, and a live clock is quiet: the dim ash, not bold, on no surface.
 
 use crate::event::{Mono, RetryWhy, WaitKind};
 use crate::meter::format_tokens;
 use crate::show::SpeedParts;
 use crate::speed::{Figures, wait_words};
-use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint, breath};
+use crate::style::{EMBER_HEAT, Palette, Role, Style, breath};
 use crate::text::Line;
 use crate::width::{display_width, suffix_within};
 
@@ -235,9 +236,9 @@ const fn wait_short(awaited: Awaited<'_>) -> &'static str {
 /// narrow for them, where the words start at the rule's first cell. The elapsed counter is never the part that is cut: a row too
 /// narrow for the whole says `waiting: <word> (<elapsed>)`, then `<word> (<elapsed>)`.
 ///
-/// While the machine waits ([`Awaited::Core`]), `waiting` shimmers along the heat scale and the live elapsed seconds
-/// stand out in a high-contrast timer badge; while the person decides ([`Awaited::Decision`]), nothing moves and the
-/// elapsed badge stays calm and steady.
+/// While the machine waits ([`Awaited::Core`]), `waiting` shimmers along the heat scale; while the person decides
+/// ([`Awaited::Decision`]), nothing moves. In both the elapsed counter is a live clock and is drawn quiet: the dim ash,
+/// not bold, on no surface, so it is never louder than the words it times.
 pub(crate) fn wait_line(
     lead: &Line,
     awaited: Awaited<'_>,
@@ -260,12 +261,11 @@ pub(crate) fn wait_line(
     let mut line = lead.clone();
     match (awaited, words.strip_prefix("waiting: ")) {
         (Awaited::Core(_), Some(rest)) => {
-            line.append(&glowing_word_bg(
+            line.append(&glowing_word(
                 "waiting",
                 now,
                 motion,
                 palette,
-                crate::style::Color::Default,
                 Emphasis::Plain,
             ));
             line.push_text(": ", palette.style(Role::Faint));
@@ -275,17 +275,13 @@ pub(crate) fn wait_line(
             line.push_text(words, palette.style(Role::Text));
         }
     }
-    let time_style = match awaited {
-        Awaited::Core(_) => palette.on(Role::Hot, Tint::Badge).bold(),
-        Awaited::Decision(_) => palette.on(Role::Warn, Tint::Badge).bold(),
-    };
-    line.push_text(&time, time_style);
+    line.push_text(&time, palette.style(Role::Dim));
     line.truncated(width)
 }
 
 /// A turn is running and nothing in particular is awaited: `<lead>working (<elapsed>)` while the rule's indicator is
 /// the one that moves (`lit`), `<lead><elapsed>` while it is not: a row below or the output's cursor carries the ember,
-/// the word goes, and a crisp live clock stays in its column. `lead` is what stands at the rule's left end before the
+/// the word goes, and a quiet live clock stays in its column. `lead` is what stands at the rule's left end before the
 /// words ([`wait_line`]).
 pub(crate) fn working_line(
     lead: &Line,
@@ -297,26 +293,25 @@ pub(crate) fn working_line(
 ) -> Line {
     let mut line = lead.clone();
     if !lit {
-        line.push_text(&elapsed(since_ms), palette.on(Role::Accent, Tint::Badge));
+        line.push_text(&elapsed(since_ms), palette.style(Role::Dim));
         return line;
     }
-    line.append(&glowing_word_bg(
+    line.append(&glowing_word(
         "working",
         now,
         motion,
         palette,
-        crate::style::Color::Default,
         Emphasis::Plain,
     ));
     line.push_text(" ", Style::DEFAULT);
     line.push_text(
         &format!("({})", elapsed(since_ms)),
-        palette.on(Role::Hot, Tint::Badge).bold(),
+        palette.style(Role::Dim),
     );
     line
 }
 
-/// Font weight for a [`glowing_word_on`] shimmer.
+/// Font weight for a [`glowing_word`] shimmer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Emphasis {
     /// Regular weight (e.g. `thinking`).
@@ -325,25 +320,13 @@ pub(crate) enum Emphasis {
     Bold,
 }
 
-/// A word with a molten glow passing along it, letter by letter, once a breath; painted on `tint` when surfaces are on,
-/// and resting on the ember under reduced motion.
-pub(crate) fn glowing_word_on(
+/// A word with a molten glow passing along it, letter by letter, once a breath, on the terminal's own background; it
+/// rests on the ember under reduced motion.
+pub(crate) fn glowing_word(
     word: &str,
     now: Mono,
     motion: Motion,
     palette: Palette,
-    tint: Tint,
-    emphasis: Emphasis,
-) -> Line {
-    glowing_word_bg(word, now, motion, palette, palette.tint(tint), emphasis)
-}
-
-fn glowing_word_bg(
-    word: &str,
-    now: Mono,
-    motion: Motion,
-    palette: Palette,
-    bg: crate::style::Color,
     emphasis: Emphasis,
 ) -> Line {
     let mut line = Line::new();
@@ -364,8 +347,8 @@ fn glowing_word_bg(
             }
         };
         let style = match emphasis {
-            Emphasis::Plain => base.bg(bg),
-            Emphasis::Bold => base.bg(bg).bold(),
+            Emphasis::Plain => base,
+            Emphasis::Bold => base.bold(),
         };
         line.push_text(letter.encode_utf8(&mut [0; 4]), style);
     }
@@ -373,7 +356,8 @@ fn glowing_word_bg(
 }
 
 /// The thinking indicator: `<ember> thinking (<elapsed>) · <the line being thought>`, the thought cut from its start
-/// so its newest words show. Painted on a full-width [`Tint::Code`] HUD strip when surfaces are enabled.
+/// so its newest words show. A live row: it stands on the terminal's own background, with no band, and its clock is the
+/// quiet one of every live clock.
 pub(crate) fn thinking_line(
     thought: &str,
     thought_ms: u64,
@@ -382,22 +366,20 @@ pub(crate) fn thinking_line(
     width: u16,
     palette: Palette,
 ) -> Line {
-    let bg = palette.tint(Tint::Code);
     let (glyph, style) = ember(now, motion, palette);
-    let mut line = Line::styled(glyph, style.bg(bg));
-    line.push_text(" ", palette.surface_style(Tint::Code));
-    line.append(&glowing_word_on(
+    let mut line = Line::styled(glyph, style);
+    line.push_text(" ", Style::DEFAULT);
+    line.append(&glowing_word(
         "thinking",
         now,
         motion,
         palette,
-        Tint::Code,
         Emphasis::Plain,
     ));
-    line.push_text(" ", palette.surface_style(Tint::Code));
+    line.push_text(" ", Style::DEFAULT);
     line.push_text(
         &format!("({})", elapsed(thought_ms)),
-        palette.on(Role::Hot, Tint::Code).bold(),
+        palette.style(Role::Dim),
     );
     let room = width.saturating_sub(line.width() + 3);
     let whole = display_width(thought) <= room;
@@ -419,13 +401,13 @@ pub(crate) fn thinking_line(
         tail.trim_start()
     };
     if room >= 8 && !shown.is_empty() {
-        line.push_text(" · ", palette.on(Role::Faint, Tint::Code));
+        line.push_text(" · ", palette.style(Role::Faint));
         if !whole {
-            line.push_text("…", palette.on(Role::Faint, Tint::Code));
+            line.push_text("…", palette.style(Role::Faint));
         }
-        line.push_text(shown, palette.on(Role::Dim, Tint::Code).italic());
+        line.push_text(shown, palette.style(Role::Dim).italic());
     }
-    line.truncated(width).with_row_tint(Tint::Code, palette)
+    line.truncated(width)
 }
 
 /// How the status rule's horizontal line (`─`) is illuminated at this instant.
@@ -600,7 +582,7 @@ mod tests {
     use super::*;
     use crate::event::Tokens;
     use crate::gleed::Eyes;
-    use crate::style::{Depth, Theme};
+    use crate::style::{Attrs, Color, Depth, Theme};
 
     /// The rule's lead on a terminal that draws Gleed: the eyes of `eyes` at the clock's first instant, in full motion,
     /// and the space after them.
@@ -1107,6 +1089,142 @@ mod tests {
             .map(|line| line.plain()),
             Some("done in 1s".to_owned()),
             "the shortest said time reads as a second"
+        );
+    }
+
+    /// The span of `line` whose text is `text`.
+    fn span_of<'a>(line: &'a Line, text: &str) -> &'a crate::text::Span {
+        line.spans()
+            .iter()
+            .find(|span| span.text() == text)
+            .unwrap_or_else(|| panic!("the line has a span `{text}`: {:?}", line.plain()))
+    }
+
+    #[test]
+    fn every_live_clock_is_the_quiet_dim_ash_never_bold_and_on_no_surface() {
+        // 2026-12-13: written with the quieting pass. A live clock (the time of a wait, a working turn, a thought) was
+        // bold, hot or warm, on a badge or the code surface: louder than the words it times. It is the style the clocks
+        // had before the TUI merge: the dim ash, nothing else. FAIL-first: each of these was `Role::Hot` or `Role::Warn`
+        // or `Role::Accent` on a tint, bold.
+        let quiet = palette().style(Role::Dim);
+        let cases = [
+            (
+                "a machine wait",
+                wait_line(
+                    &lead(Eyes::Working),
+                    Awaited::Core(&WaitKind::FirstToken),
+                    6_400,
+                    Mono(0),
+                    Motion::Full,
+                    72,
+                    palette(),
+                ),
+                "(6s)",
+            ),
+            (
+                "a decision",
+                wait_line(
+                    &lead(Eyes::Waiting),
+                    Awaited::Decision(Shown::OnCard),
+                    6_400,
+                    Mono(0),
+                    Motion::Full,
+                    72,
+                    palette(),
+                ),
+                "(6s)",
+            ),
+            (
+                "working, the word shown",
+                working_line(&no_lead(), 6_400, true, Mono(0), Motion::Full, palette()),
+                "(6s)",
+            ),
+            (
+                "working, another row has the ember",
+                working_line(&no_lead(), 6_400, false, Mono(0), Motion::Full, palette()),
+                "6s",
+            ),
+            (
+                "thinking",
+                thinking_line(
+                    "Look at the failing test.",
+                    6_400,
+                    Mono(0),
+                    Motion::Full,
+                    72,
+                    palette(),
+                ),
+                "(6s)",
+            ),
+        ];
+        for (what, line, time) in &cases {
+            let style = span_of(line, time).style();
+            assert_eq!(
+                style, quiet,
+                "{what}: the clock is the dim ash, as the words it times are not louder than it"
+            );
+            assert!(
+                !style.attrs.contains(Attrs::BOLD),
+                "{what}: the clock is not bold"
+            );
+            assert_eq!(
+                style.bg,
+                Color::Default,
+                "{what}: the clock is on no surface"
+            );
+        }
+        // The words keep their roles: a decision's words are the text tone, and the clock is the only thing that went quiet.
+        let decision = &cases[1].1;
+        assert_eq!(
+            span_of(decision, "waiting: approval ").style(),
+            palette().style(Role::Text),
+            "the words of a decision keep the text tone"
+        );
+    }
+
+    #[test]
+    fn the_thinking_row_stands_on_the_terminals_own_background_with_no_band() {
+        // 2026-12-13: written with the quieting pass. The thinking row was painted on the code surface across the width
+        // (`Tint::Code` on every span and a row fill): a band means a selected row or a block of content, and a live
+        // row is neither. FAIL-first: every span had the code tint and the row had a fill.
+        for (what, thought, width) in [
+            ("a short thought", "Look at the test.", 72),
+            (
+                "a long thought, cut from its start",
+                "Look at the failing test first, then the parser, then the empty input case it forgot.",
+                40,
+            ),
+            ("no thought yet", "", 72),
+        ] {
+            let line = thinking_line(thought, 6_400, Mono(0), Motion::Full, width, palette());
+            assert_eq!(
+                line.fill(),
+                Color::Default,
+                "{what}: no row fill past the last span"
+            );
+            for span in line.spans() {
+                assert_eq!(
+                    span.style().bg,
+                    Color::Default,
+                    "{what}: the span `{}` has no tint",
+                    span.text()
+                );
+            }
+        }
+        // What stays: the ember glyph, the word and the shape of the row.
+        let line = thinking_line(
+            "Look at the test.",
+            6_400,
+            Mono(0),
+            Motion::Full,
+            72,
+            palette(),
+        );
+        assert!(
+            line.plain()
+                .starts_with("∙ thinking (6s) · Look at the test."),
+            "the glyph, the verb, the clock and the thought: {:?}",
+            line.plain()
         );
     }
 }

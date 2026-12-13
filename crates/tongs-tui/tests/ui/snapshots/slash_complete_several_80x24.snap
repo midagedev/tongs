@@ -22,7 +22,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
     /tree           the conversation's tree; Enter goes to a node (Ctrl-T)
     /new            a new session in this folder, here; this one stays saved
   … 12 more
-──────────────────────────────────────────────────────────────────────── ▪▪▫▫▫ ─
+────────────────────────────────────────────────────────────────────────────────
 › /
   /help  /sessions  /tree  /new  …  qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
@@ -41,7 +41,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 18: [4..5) accent+bold [20..74) ash
 19: [4..5) accent+bold [20..76) ash
 20: [0..11) ash
-21: [0..72) faint [73..75) accent [75..80) faint
+21: [0..80) faint
 22: [0..2) accent+bold [2..3) accent+bg:badge+bold
 23: [31..34) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
 
@@ -58,6 +58,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 18: [4..5) accent+bold [20..74) ash
 19: [4..5) accent+bold [20..76) ash
 20: [0..11) ash
-21: [0..72) faint [73..75) accent [75..80) faint
+21: [0..80) faint
 22: [0..2) accent+bold [2..3) accent+bg:badge+bold
 23: [31..34) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash

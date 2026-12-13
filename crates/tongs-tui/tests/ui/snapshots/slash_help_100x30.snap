@@ -28,7 +28,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   //WORD          send /WORD as a message, not as a command
 
 
-──────────────────────────────────────────────────────────────────────────────────────────── ▪▪▫▫▫ ─
+────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions              qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
@@ -61,7 +61,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 22: [18..80) ash
 23: [18..41) ash
 24: [18..59) ash
-27: [0..92) faint [93..95) accent [95..100) faint
+27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
 
@@ -92,6 +92,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 22: [18..80) ash
 23: [18..41) ash
 24: [18..59) ash
-27: [0..92) faint [93..95) accent [95..100) faint
+27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash

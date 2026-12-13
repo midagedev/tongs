@@ -26,6 +26,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  1: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  2: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
  4: [2..7) ash [7..22) bold [22..25) faint [25..32) ash
+ 5: [0..2) bg:selected [2..4) accent+bg:selected+bold [4..8) bg:selected+bold [8..40) bg:selected
  9: [0..40) faint
 10: [0..2) accent+bold
 11: [5..9) ash [13..19) ash [26..40) ash
@@ -38,6 +39,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  1: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  2: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
  4: [2..7) ash [7..22) bold [22..25) faint [25..32) ash
+ 5: [0..2) bg:selected [2..4) accent+bg:selected+bold [4..8) bg:selected+bold [8..40) bg:selected
  9: [0..40) faint
 10: [0..2) accent+bold
 11: [5..9) ash [13..19) ash [26..40) ash

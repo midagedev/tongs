@@ -31,7 +31,7 @@ use crate::layout::{
     window,
 };
 use crate::mention::forms as mention_forms;
-use crate::menu::HOW_TO;
+use crate::menu::how_to;
 use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
 use crate::present::Frame;
@@ -45,7 +45,7 @@ use crate::state::{
 };
 use crate::status::{
     Awaited, COOL_TICKS, Emphasis, Motion, Pulse, RuleGlow, Shown, TICK_MS, done_line, elapsed,
-    ember, glowing_word_on, right_room, rule_glow, status_rule, thinking_line, tick_of, wait_line,
+    ember, glowing_word, right_room, rule_glow, status_rule, thinking_line, tick_of, wait_line,
     working_line,
 };
 use crate::style::{Color, Palette, Role, Style, Tint};
@@ -81,6 +81,14 @@ pub(crate) struct Plan {
     pub(crate) note: u16,
     /// Rows given to an inline `/` or `@` popup above the status rule.
     pub(crate) popup: u16,
+}
+
+impl Plan {
+    /// Whether the hint row is drawn at this size: the one predicate the row's drawing and the status rule's context
+    /// micro-bar share, so the context is said on one of them, never on both and never on neither.
+    pub(crate) const fn hint_shown(self) -> bool {
+        self.hint > 0
+    }
 }
 
 /// The session title's most cells in the status line.
@@ -471,7 +479,7 @@ fn draw_status(state: &State, plan: Plan, buf: &mut Buffer, y: u16) {
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
     };
-    let right = attach_cockpit_badges(state, left.as_ref(), right, width);
+    let right = attach_cockpit_badges(state, plan, left.as_ref(), right, width);
     let glow = status_rule_glow(state);
     let line = status_rule(left.as_ref(), right.as_ref(), glow, width, state.palette);
     // The rule is built to the width: nothing to cut.
@@ -537,18 +545,9 @@ const COCKPIT_MIN_COLS: u16 = 60;
 /// Cells in the context window micro-bar (`▪▪▫▫▫`), East Asian Narrow glyphs only.
 const MICRO_BAR_CELLS: usize = 5;
 
-/// Pulse phase for the 5-cell context micro-bar when usage is critical (`>= 85%`) during an active turn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BarPulse {
-    /// Steady fill colour from usage ratio.
-    Steady,
-    /// Bright warning pulse on the leading filled LED.
-    AlertHot,
-}
-
 /// Renders a 5-cell narrow micro-bar (`▪` filled, `▫` empty) coloured by fill ratio: accent (<60%), warn (60..85%),
-/// error (>=85%), pulsing its leading filled cell while critical during an active turn.
-fn context_micro_bar(used: u64, window: u64, pulse: BarPulse, palette: Palette) -> Line {
+/// error (>=85%). It stands still: the context's gauge is not motion.
+fn context_micro_bar(used: u64, window: u64, palette: Palette) -> Line {
     let pct = share_of(used, window);
     let filled = usize::try_from(
         used.saturating_mul(MICRO_BAR_CELLS as u64)
@@ -558,25 +557,12 @@ fn context_micro_bar(used: u64, window: u64, pulse: BarPulse, palette: Palette) 
     )
     .unwrap_or(MICRO_BAR_CELLS)
     .min(MICRO_BAR_CELLS);
-    let role = context_fill_role(pct);
     let mut line = Line::new();
-    if filled > 0 {
-        match pulse {
-            BarPulse::AlertHot if pct >= 85 => {
-                if filled > 1 {
-                    line.push_known("▪".repeat(filled - 1), palette.style(role));
-                }
-                line.push_known("▪".to_owned(), palette.style(Role::Hot));
-            }
-            BarPulse::Steady | BarPulse::AlertHot => {
-                line.push_known("▪".repeat(filled), palette.style(role));
-            }
-        }
-    }
-    let empty = MICRO_BAR_CELLS - filled;
-    if empty > 0 {
-        line.push_known("▫".repeat(empty), palette.style(Role::Faint));
-    }
+    line.push_known("▪".repeat(filled), palette.style(context_fill_role(pct)));
+    line.push_known(
+        "▫".repeat(MICRO_BAR_CELLS - filled),
+        palette.style(Role::Faint),
+    );
     line
 }
 
@@ -592,9 +578,12 @@ const fn context_fill_role(pct: u64) -> Role {
 }
 
 /// Appends optional cockpit badges (`git:<branch>`, 5-cell context micro-bar) to the right side of the status rule
-/// whenever `width >= COCKPIT_MIN_COLS` and enough room remains after the left words, breadcrumb, and mode label.
+/// whenever `width >= COCKPIT_MIN_COLS` and enough room remains after the left words, breadcrumb, and mode label. The
+/// micro-bar is the hint row's `ctx (NN%)` figure for a terminal with no hint row ([`Plan::hint_shown`]): where the row
+/// is there, it says the context and the rule does not say it twice.
 fn attach_cockpit_badges(
     state: &State,
+    plan: Plan,
     left: Option<&Line>,
     mut right: Option<Line>,
     width: u16,
@@ -625,19 +614,9 @@ fn attach_cockpit_badges(
     }
     if let Some((used, Some(window))) = state.context
         && window.0 > 0
+        && !plan.hint_shown()
     {
-        let pulse = if state
-            .mode
-            .run()
-            .is_some_and(|run| run.pulse() == Pulse::Breathing)
-            && state.motion == Motion::Full
-            && (tick_of(state.now) / 4).is_multiple_of(2)
-        {
-            BarPulse::AlertHot
-        } else {
-            BarPulse::Steady
-        };
-        prepend(context_micro_bar(used.0, window.0, pulse, palette));
+        prepend(context_micro_bar(used.0, window.0, palette));
     }
     right
 }
@@ -669,20 +648,19 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
             compose: Compose::Branch(_),
             ..
         } => Cow::Borrowed(&[("⏎", "send as a branch"), ("esc", "cancel")]),
-        // While a menu has the keys the row says how to use it: what the keys do is what it shows.
+        // While a menu has the keys the row says how to use it: what the keys do is what it shows, by the menu's kind.
         Mode::Idle {
             compose: Compose::Message { .. },
             ..
-        } if state.menu_has_keys() => Cow::Borrowed(&HOW_TO),
-        Mode::Idle {
-            compose: Compose::Message { .. },
-            ..
-        } => Cow::Owned(vec![
-            ("⏎", "send"),
-            (state.keys.newline().hint, "newline"),
-            ("^T", "tree"),
-            ("^O", "sessions"),
-        ]),
+        } => match state.menu.filter(|_| state.menu_has_keys()) {
+            Some(open) => Cow::Borrowed(how_to(open.kind)),
+            None => Cow::Owned(vec![
+                ("⏎", "send"),
+                (state.keys.newline().hint, "newline"),
+                ("^T", "tree"),
+                ("^O", "sessions"),
+            ]),
+        },
     }
 }
 
@@ -746,9 +724,8 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
                 && let Some(window) = window
             {
                 let pct = share_of(used.0, window.0);
-                let pct_style = if pct >= 85 {
-                    palette.style(Role::Error).bold()
-                } else if pct >= 60 {
+                // A full context is a warning in the figure's own place and never motion: from 60 % the share is Warn.
+                let pct_style = if pct >= 60 {
                     palette.style(Role::Warn)
                 } else {
                     palette.style(Role::Dim)
@@ -1086,9 +1063,7 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
             buf.put_line(
                 0,
                 row,
-                &Line::styled(&text, palette.on(Role::Dim, Tint::Code))
-                    .truncated(width)
-                    .with_row_tint(Tint::Code, palette),
+                &Line::styled(&text, palette.style(Role::Dim)).truncated(width),
                 width,
             );
             continue;
@@ -1099,38 +1074,37 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
 }
 
 /// One live row of something running: `◐ shell cargo test (3s)`, the ember, the shimmering name, the command cut to
-/// the room left and the time since `since` (none when the run has no start). Painted on a full-width [`Tint::Code`]
-/// HUD strip when surfaces are enabled. The tool's name and the elapsed time are not cut.
+/// the room left and the time since `since` (none when the run has no start). A live row stands on the terminal's own
+/// background, with no band: a band marks a selected row or a block of content. The tool's name and the elapsed time are
+/// not cut, and the time is the quiet one of every live clock.
 fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono>) -> Line {
     let width = state.cols;
     let palette = state.palette;
-    let bg = palette.tint(Tint::Code);
     let (glyph, style) = ember(state.now, state.motion, palette);
-    let mut line = Line::styled(glyph, style.bg(bg));
-    line.push_text(" ", palette.surface_style(Tint::Code));
-    line.append(&glowing_word_on(
+    let mut line = Line::styled(glyph, style);
+    line.push_text(" ", Style::DEFAULT);
+    line.append(&glowing_word(
         name,
         state.now,
         state.motion,
         palette,
-        Tint::Code,
         Emphasis::Bold,
     ));
     let tail = since.map(|since| format!("({})", elapsed(state.now.since(since))));
     let tail_w = tail.as_deref().map_or(0, |t| display_width(t) + 1);
     let room = width.saturating_sub(line.width() + tail_w + 1);
     if let Some(command) = command {
-        let shown = Line::styled(command, palette.on(Role::Code, Tint::Code)).truncated(room);
+        let shown = Line::styled(command, palette.style(Role::Code)).truncated(room);
         if !shown.is_empty() {
-            line.push_text(" ", palette.surface_style(Tint::Code));
+            line.push_text(" ", Style::DEFAULT);
             line.append(&shown);
         }
     }
     if let Some(tail) = tail {
-        line.push_text(" ", palette.surface_style(Tint::Code));
-        line.push_text(&tail, palette.on(Role::Hot, Tint::Code).bold());
+        line.push_text(" ", Style::DEFAULT);
+        line.push_text(&tail, palette.style(Role::Dim));
     }
-    line.truncated(width).with_row_tint(Tint::Code, palette)
+    line.truncated(width)
 }
 
 /// Whether the answer is streaming right now: a turn works with nothing in front of its text (a decision, a wait or
@@ -1612,7 +1586,7 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         draw_queued(state, buf, y, plan.queued);
         y += plan.queued;
     }
-    if plan.hint > 0 {
+    if plan.hint_shown() {
         draw_hint(state, buf, y, plan.popup > 0);
         y += 1;
     }

@@ -1235,6 +1235,63 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_wink_and_the_wor
 }
 
 #[test]
+fn the_eyes_and_the_clock_beside_them_stand_one_space_apart_and_neither_has_a_tint() {
+    // 2026-12-13: written with the quieting pass. The eyes' two cells looked like a fault beside a clock that was
+    // painted on a badge. FAIL-first: the clock's cells were on `Tint::Badge`. The eyes are one pair of cells, one
+    // space follows them and the words or the clock start at the fourth cell; no cell of the left end has a background.
+    let thinks = UiEvent::ReasoningDelta {
+        text: "Look at the failing test first.".to_owned(),
+    };
+    let waits = UiEvent::Wait {
+        kind: WaitKind::FirstToken,
+        since: Mono(0),
+    };
+    let mut cases = Vec::new();
+    for (what, alive) in [
+        ("working, the word shown", None),
+        ("working, another row has the ember", Some(thinks)),
+        ("a machine wait", Some(waits)),
+        ("a decision", Some(approval())),
+    ] {
+        let mut s = working_at(6_400, Motion::Full);
+        if let Some(alive) = alive {
+            event(&mut s, alive);
+        }
+        cases.push((what, s));
+    }
+    for (what, s) in &cases {
+        let rule = rule(s);
+        let cells: Vec<char> = rule.text.chars().collect();
+        assert!(
+            cells.first().is_some_and(|c| !c.is_whitespace())
+                && cells.get(1).is_some_and(|c| !c.is_whitespace()),
+            "{what}: the eyes are the first two cells: {:?}",
+            rule.text
+        );
+        assert_eq!(
+            cells.get(2),
+            Some(&' '),
+            "{what}: one space after the eyes: {:?}",
+            rule.text
+        );
+        assert!(
+            cells.get(3).is_some_and(|c| !c.is_whitespace()),
+            "{what}: and only one: the clock or the words start at the fourth cell: {:?}",
+            rule.text
+        );
+        let left_end = cells.iter().position(|c| *c == '─').unwrap_or(0);
+        for (x, style) in rule.styles.iter().take(left_end).enumerate() {
+            assert_eq!(
+                style.bg,
+                Color::Default,
+                "{what}: cell {x} of the left end (`{}`) has no background",
+                cells.get(x).copied().unwrap_or(' ')
+            );
+        }
+    }
+}
+
+#[test]
 fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
     let ash = palette().style(Role::Dim);
     let slits = "▐▐".to_owned();

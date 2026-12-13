@@ -200,44 +200,66 @@ pub(crate) fn mode_index(mode: ApprovalMode) -> usize {
         .unwrap_or(0)
 }
 
-/// `/mode`'s menu for the mode in force, the cursor on the option `cursor` (an index of [`ApprovalMode::MODES`]) and the
-/// mode in force marked `✓` when the cursor is elsewhere: a title that names the mode in force, and one option row a mode,
-/// each with what it means, each cut to `width`.
-pub(crate) fn mode_menu(shown: ApprovalMode, cursor: usize, width: u16, palette: Palette) -> Rows {
+/// One option row a mode, each with what it means, each cut to `width`, marked as `mark` says of each index of
+/// [`ApprovalMode::MODES`]: the one place the mode rows are built, for the menu and for the transcript's answer.
+fn mode_options(mark: impl Fn(usize) -> Mark, width: u16, palette: Palette) -> Vec<Line> {
+    ApprovalMode::MODES
+        .into_iter()
+        .enumerate()
+        .map(|(index, mode)| {
+            option_row(
+                mark(index),
+                mode.word(),
+                5,
+                None,
+                mode.means(),
+                width,
+                palette,
+            )
+        })
+        .collect()
+}
+
+/// `/mode`'s title: `mode edits`, the word and the mode in force.
+fn mode_title(shown: ApprovalMode, width: u16, palette: Palette) -> Line {
     let mut title = Line::styled("  ", Style::DEFAULT);
     title.push_text("mode", palette.style(Role::Dim));
     title.push_text(
         &format!(" {}", shown.word()),
         palette.style(Role::Text).bold(),
     );
+    title.truncated(width)
+}
+
+/// `/mode`'s menu for the mode in force, the cursor on the option `cursor` (an index of [`ApprovalMode::MODES`]) and the
+/// mode in force marked `✓` when the cursor is elsewhere: a title that names the mode in force, and one option row a mode,
+/// each with what it means, each cut to `width`.
+pub(crate) fn mode_menu(shown: ApprovalMode, cursor: usize, width: u16, palette: Palette) -> Rows {
     let in_force = Some(mode_index(shown));
-    let options = ApprovalMode::MODES
-        .into_iter()
-        .enumerate()
-        .map(|(index, mode)| {
-            option_row(
-                Mark::of(index, cursor, in_force),
-                mode.word(),
-                5,
-                mode.means(),
-                width,
-                palette,
-            )
-        })
-        .collect();
     Rows {
-        title: title.truncated(width),
-        options,
+        title: mode_title(shown, width, palette),
+        options: mode_options(|index| Mark::of(index, cursor, in_force), width, palette),
         selected: cursor.min(ApprovalMode::MODES.len() - 1),
         footer: None,
     }
 }
 
-/// `/mode`'s answer as the rows the transcript keeps: the title, then one row a mode, the mode in force marked.
+/// `/mode`'s answer as the rows the transcript keeps: the title, then one row a mode, the mode in force marked. A
+/// transcript has no cursor, so the mark is the answer's ([`Mark::Answered`]) and no row is selected.
 pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Vec<Line> {
-    let menu = mode_menu(shown, mode_index(shown), width, palette);
-    let mut rows = vec![menu.title];
-    rows.extend(menu.options);
+    let in_force = mode_index(shown);
+    let mut rows = vec![mode_title(shown, width, palette)];
+    rows.extend(mode_options(
+        |index| {
+            if index == in_force {
+                Mark::Answered
+            } else {
+                Mark::Plain
+            }
+        },
+        width,
+        palette,
+    ));
     rows
 }
 

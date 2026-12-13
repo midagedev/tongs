@@ -22,7 +22,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
     src/main.rs
   ▸ docs/main.md
     my notes/main plan.md
-──────────────────────────────────────────────────────────────────────── ▪▪▫▫▫ ─
+────────────────────────────────────────────────────────────────────────────────
 › read @ma
   docs/main.md  tab insert  2/3     qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
@@ -39,7 +39,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 18: [4..8) ash [8..10) accent+bold
 19: [0..4) accent+bg:selected+bold [4..9) ash+bg:selected [9..11) accent+bg:selected+bold [11..80) bg:selected
 20: [4..13) ash [13..15) accent+bold
-21: [0..72) faint [73..75) accent [75..80) faint
+21: [0..80) faint
 22: [0..2) code+bold [7..10) code+bg:code
 23: [19..26) ash [28..31) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
 
@@ -54,6 +54,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 18: [4..8) ash [8..10) accent+bold
 19: [0..4) accent+bg:selected+bold [4..9) ash+bg:selected [9..11) accent+bg:selected+bold [11..80) bg:selected
 20: [4..13) ash [13..15) accent+bold
-21: [0..72) faint [73..75) accent [75..80) faint
+21: [0..80) faint
 22: [0..2) code+bold [7..10) code+bg:code
 23: [19..26) ash [28..31) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash

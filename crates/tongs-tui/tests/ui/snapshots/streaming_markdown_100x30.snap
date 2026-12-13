@@ -49,7 +49,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 13: [0..2) ash+bg:code [2..100) bg:code
 14: [0..2) ash+bg:code [2..6) bg:code [6..10) code+bg:code [10..100) bg:code
 15: [0..2) ash+bg:code [2..3) bg:code [3..4) accent+bg:code [4..100) bg:code
-27: [0..2) ash [3..5) accent+bg:badge [6..7) accent [7..8) Rgb(255, 196, 107) [8..9) Rgb(255, 235, 200) [9..10) accent [10..12) Rgb(194, 65, 42) [12..14) Rgb(160, 64, 42) [14..100) faint
+27: [0..2) ash [3..5) ash [6..7) accent [7..8) Rgb(255, 196, 107) [8..9) Rgb(255, 235, 200) [9..10) accent [10..12) Rgb(194, 65, 42) [12..14) Rgb(160, 64, 42) [14..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash
 
@@ -68,6 +68,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 13: [0..2) ash+bg:code [2..100) bg:code
 14: [0..2) ash+bg:code [2..6) bg:code [6..10) function+bg:code [10..100) bg:code
 15: [0..2) ash+bg:code [2..3) bg:code [3..4) accent+bg:code [4..100) bg:code
-27: [0..2) ash [3..5) accent+bg:badge [6..7) accent [7..8) Rgb(156, 58, 0) [8..9) hot [9..10) accent [10..12) Rgb(194, 94, 53) [12..14) Rgb(196, 122, 94) [14..100) faint
+27: [0..2) ash [3..5) ash [6..7) accent [7..8) Rgb(156, 58, 0) [8..9) hot [9..10) accent [10..12) Rgb(194, 94, 53) [12..14) Rgb(196, 122, 94) [14..100) faint
 28: [0..2) faint
 29: [6..10) ash [15..19) ash

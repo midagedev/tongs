@@ -22,7 +22,7 @@ starts.
 
 
 
-done in 2s ───────────────────────────────────────────────────────────── ▪▪▫▫▫ ─
+done in 2s ─────────────────────────────────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree     qwen3.8-27b q4 · 44k/131k ctx (33%) · 68% warm
 --
@@ -42,7 +42,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
 10: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
 12: [24..35) bold [42..51) code [60..63) code
 15: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
-21: [0..10) ash [11..72) faint [73..75) accent [75..80) faint
+21: [0..10) ash [11..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [75..80) ash
 
@@ -60,6 +60,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
 10: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
 12: [24..35) bold [42..51) code [60..63) code
 15: [0..14) accent [14..20) cold [22..25) bold [25..30) ash [30..33) faint [36..43) ash [43..46) faint [49..57) ash [57..60) faint [60..78) ash
-21: [0..10) ash [11..72) faint [73..75) accent [75..80) faint
+21: [0..10) ash [11..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..48) ash [48..51) faint [54..55) faint [55..69) ash [69..72) faint [75..80) ash

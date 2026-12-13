@@ -718,9 +718,26 @@ fn workspace_info_and_context_micro_bar_appear_on_status_rule_when_room_allows()
         rule.contains("git:feat/tui"),
         "git branch badge appears on wide status rule: {rule:?}"
     );
+    // 2026-12-13: re-pinned. The micro-bar repeated the hint row's `ctx (80%)`: it stands on the rule only where the
+    // terminal has no hint row (under eight rows), and this one (24 rows) has one. The 7-row terminal below holds the
+    // bar's own pin.
     assert!(
-        rule.contains("▪▪▪▪▫"),
-        "5-cell narrow context micro-bar reflects 80% fill: {rule:?}"
+        !rule.contains('▪') && !rule.contains('▫'),
+        "a terminal with a hint row says the context there, not on the rule: {rule:?}"
+    );
+    let mut short = opened(90, 7, Some(ApprovalMode::Edits));
+    event(
+        &mut short,
+        UiEvent::Context {
+            used: Tokens(80_000),
+            window: Some(Tokens(100_000)),
+            images: 0,
+        },
+    );
+    let short_rule = rule_row(&short);
+    assert!(
+        short_rule.contains("▪▪▪▪▫"),
+        "5-cell narrow context micro-bar reflects 80% fill where there is no hint row: {short_rule:?}"
     );
     // Narrow terminal drops optional badges so mode word stays intact.
     let mut narrow = opened(30, 12, Some(ApprovalMode::Edits));

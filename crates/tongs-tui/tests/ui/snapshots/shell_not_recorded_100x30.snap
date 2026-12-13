@@ -28,7 +28,7 @@ your next message, or run it again
 
 
 
-──────────────────────────────────────────────────────────────────────────────────────────── ▪▪▫▫▫ ─
+────────────────────────────────────────────────────────────────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions              qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
@@ -48,7 +48,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  9: [0..2) ok [2..8) ash
 11: [0..8) error+bold [9..30) error+bold [31..33) error+bold [34..38) error+bold [39..42) error+bold [43..49) error+bold [50..52) error+bold [53..59) error+bold [60..63) error+bold [64..71) error+bold [72..77) error+bold [78..81) error+bold [82..84) error+bold [85..93) error+bold [94..97) error+bold
 12: [0..6) error+bold [7..13) error+bold [14..22) error+bold [23..25) error+bold [26..31) error+bold [32..36) error+bold [37..39) error+bold [40..46) error+bold [47..48) ash
-27: [0..92) faint [93..95) accent [95..100) faint
+27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash
 
@@ -66,6 +66,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  9: [0..2) ok [2..8) ash
 11: [0..8) error+bold [9..30) error+bold [31..33) error+bold [34..38) error+bold [39..42) error+bold [43..49) error+bold [50..52) error+bold [53..59) error+bold [60..63) error+bold [64..71) error+bold [72..77) error+bold [78..81) error+bold [82..84) error+bold [85..93) error+bold [94..97) error+bold
 12: [0..6) error+bold [7..13) error+bold [14..22) error+bold [23..25) error+bold [26..31) error+bold [32..36) error+bold [37..39) error+bold [40..46) error+bold [47..48) ash
-27: [0..92) faint [93..95) accent [95..100) faint
+27: [0..100) faint
 28: [0..2) accent+bold
 29: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [56..70) ash [70..73) faint [76..77) faint [77..91) ash [91..94) faint [94..100) ash

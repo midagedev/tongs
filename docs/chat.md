@@ -28,7 +28,9 @@ is built.
   (an approval, a question); open and still while another row carries the ember (a running tool, the thinking, the
   answer streaming); shut and still while a stop is on its way, and for four ticks when a turn ends well, then the line
   says how long the turn took (`done in 9s`; a turn under a second says it only when it measured a rate, see
-  "Speed"). Up to 40 columns the eyes are not drawn and the words start at the line's first cell. The opening shows what
+  "Speed"). Up to 40 columns the eyes are not drawn and the words start at the line's first cell. A live clock (the
+  time of a wait, of the turn, of a thought, of a running tool) is quiet: the dim tone, not bold, never on a band; a band
+  across the width marks only a selected row or a block of content. The opening shows what
   the server still holds of a reopened session in the pose of Gleed: eyes shut when the engine keeps at least as much of it as it may read again (the session list and the
   resume card say `warm`; the card shows both numbers), eyes narrowed when it may read again more than it keeps, no
   ember colour when it cannot be known (a new session has Gleed idle, eyes open). `TONGS_REDUCED_MOTION=1` keeps every
@@ -90,7 +92,12 @@ is built.
   input's again and the menu stays until something is written or `Esc` is pressed, and then goes into the transcript whole.
   On a short terminal (a phone with its keyboard open) one priority shares the rows: the input line, the selected option
   and the status rule stay, the other options become a window with a `… N more` line above and below, the hint row and
-  the menu's title go first, and under three rows only the input line is drawn.
+  the menu's title go first, and under three rows only the input line is drawn. The cursor's row is the selected one, a
+  band across the width where the terminal draws surfaces, in `/mode`, `/model` and `/theme` alike. `/theme` is the same
+  menu: its title is `theme <scheme> (<dark|light>)` and its hint row says `↑↓ move  tab dark/light  ⏎ choose  esc cancel`
+  (`Tab` flips dark and light; `Esc` puts the palette back). The context's gauge is the hint row's `ctx (NN%)`, in the
+  warn tone from 85 %; on a terminal too short for the hint row (under eight rows) the status rule's five-cell bar
+  stands in for it.
 
   The other answers (`/help`, `/config`, `/stats`, `/mcp`, `/memory`) stay in the transcript, where they are read and
   scrolled. When the screen has fewer rows than an answer has above the input, a dim line over the status rule says how

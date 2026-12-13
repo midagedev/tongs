@@ -6,7 +6,7 @@ source: crates/tongs-tui/tests/ui/short.rs
  2|  ▸ edits writes and moves in the folder run; commands and MCP calls ask
  3|    plan  nothing that changes anything runs, and nothing asks
  4|    all   nothing asks
- 5|─────────────────────────────────────────────────────────── ▪▪▫▫▫ · mode edits ─
+ 5|─────────────────────────────────────────────────────────────────── mode edits ─
  6|›
  7|  ↑↓ move  ⏎ choose  esc close      qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 cursor (2, 6)

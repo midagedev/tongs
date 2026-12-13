@@ -35,7 +35,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bg:badge+bold [2..9) bg:badge
  2: [0..2) ok [2..20) bold [21..72) code [72..80) ash
  3: [0..2) ok [2..18) bold [19..42) code [42..49) ash
-21: [0..2) accent [3..10) accent [11..15) hot+bg:badge+bold [16..18) accent [18..20) Rgb(232, 98, 44) [20..22) Rgb(194, 65, 42) [22..24) Rgb(160, 64, 42) [24..36) faint [36..39) Rgb(160, 64, 42) [39..41) Rgb(194, 65, 42) [41..43) Rgb(232, 98, 44) [43..45) accent [45..46) Rgb(255, 196, 107) [46..47) Rgb(255, 235, 200) [47..48) accent [48..49) Rgb(194, 65, 42) [49..80) faint
+21: [0..2) accent [3..10) accent [11..15) ash [16..18) accent [18..20) Rgb(232, 98, 44) [20..22) Rgb(194, 65, 42) [22..24) Rgb(160, 64, 42) [24..36) faint [36..39) Rgb(160, 64, 42) [39..41) Rgb(194, 65, 42) [41..43) Rgb(232, 98, 44) [43..45) accent [45..46) Rgb(255, 196, 107) [46..47) Rgb(255, 235, 200) [47..48) accent [48..49) Rgb(194, 65, 42) [49..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash
 
@@ -46,6 +46,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bg:badge+bold [2..9) bg:badge
  2: [0..2) ok [2..20) bold [21..72) code [72..80) ash
  3: [0..2) ok [2..18) bold [19..42) code [42..49) ash
-21: [0..2) accent [3..10) accent [11..15) hot+bg:badge+bold [16..18) accent [18..20) Rgb(186, 82, 26) [20..22) Rgb(194, 94, 53) [22..24) Rgb(196, 122, 94) [24..36) faint [36..39) Rgb(196, 122, 94) [39..41) Rgb(194, 94, 53) [41..43) Rgb(186, 82, 26) [43..45) accent [45..46) Rgb(156, 58, 0) [46..47) hot [47..48) accent [48..49) Rgb(194, 94, 53) [49..80) faint
+21: [0..2) accent [3..10) accent [11..15) ash [16..18) accent [18..20) Rgb(186, 82, 26) [20..22) Rgb(194, 94, 53) [22..24) Rgb(196, 122, 94) [24..36) faint [36..39) Rgb(196, 122, 94) [39..41) Rgb(194, 94, 53) [41..43) Rgb(186, 82, 26) [43..45) accent [45..46) Rgb(156, 58, 0) [46..47) hot [47..48) accent [48..49) Rgb(194, 94, 53) [49..80) faint
 22: [0..2) faint
 23: [6..10) ash [15..19) ash

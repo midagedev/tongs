@@ -343,3 +343,39 @@ fn the_line_that_says_rows_are_above_stands_over_the_rule_until_the_next_key() {
     assert_eq!(tall.above, 0);
     assert!(!has(&tall, "lines above"));
 }
+
+#[test]
+fn the_hint_row_under_an_open_menu_names_the_keys_of_that_menu() {
+    // 2026-12-13: written with the quieting pass. One row named the keys of every menu (`esc close`), and the theme's
+    // own keys (`tab dark/light`, `esc cancel`: Esc reverts there) stood in its title. FAIL-first: the theme's hint row
+    // said `esc close` and its title said `tab dark/light`.
+    let mut s = opened(100, 24);
+    for command in ["/mode", "/model"] {
+        run_line(&mut s, command);
+        assert!(
+            has(&s, "↑↓ move  ⏎ choose  esc close"),
+            "{command}: the keys that choose and close: {:?}",
+            rows(&s)
+        );
+        press(&mut s, KeyCode::Esc);
+    }
+    run_line(&mut s, "/theme");
+    assert!(
+        has(&s, "↑↓ move  tab dark/light  ⏎ choose  esc cancel"),
+        "/theme: Tab flips dark and light and Esc cancels: {:?}",
+        rows(&s)
+    );
+    assert!(
+        !has(&s, "esc close"),
+        "/theme does not say Esc closes: {:?}",
+        rows(&s)
+    );
+    let title = rows(&s)
+        .into_iter()
+        .find(|row| row.starts_with("  theme "))
+        .expect("the theme menu has its title");
+    assert!(
+        !title.contains("tab") && !title.contains("esc") && !title.contains('⏎'),
+        "the title holds no key: {title:?}"
+    );
+}

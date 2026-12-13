@@ -147,6 +147,7 @@ pub(crate) fn engine_menu(
                 Mark::of(index, cursor, in_force),
                 &engine.name,
                 0,
+                None,
                 "",
                 width,
                 palette,
@@ -714,32 +715,17 @@ pub(crate) fn unknown_theme_refusal(given: &str) -> (String, String) {
     )
 }
 
-/// Interactive `/theme` picker menu: highlights `cursor` with `Tint::Selected` and shows live swatches for every
-/// curated scheme.
+/// Interactive `/theme` picker menu: one option row a curated scheme, built by [`option_row`] like every menu's, with
+/// the scheme's live swatches as the row's middle segment; the cursor's row is the selected one. The title says only what
+/// is in force, `theme <scheme> (<dark|light>)`; the keys are the hint row's ([`crate::menu::how_to`]).
 pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
     let cursor = cursor.min(Scheme::ALL.len().saturating_sub(1));
-    let ash = palette.style(Role::Dim);
-    let text = palette.style(Role::Text);
-    let accent = palette.style(Role::Accent);
-    let faint = palette.style(Role::Faint);
-
     let mut title = Line::styled("  ", Style::DEFAULT);
-    title.push_text("theme ", ash);
+    title.push_text("theme ", palette.style(Role::Dim));
     title.push_text(
         &format!("{} ({})", palette.scheme().word(), palette.theme().word()),
-        accent.bold(),
+        palette.style(Role::Accent).bold(),
     );
-    title.push_text(" · ", faint);
-    title.push_text("tab", text);
-    title.push_text(" dark/light", ash);
-    title.push_text(" · ", faint);
-    title.push_text("⏎", text);
-    title.push_text(" apply", ash);
-    title.push_text(" · ", faint);
-    title.push_text("esc", text);
-    title.push_text(" cancel", ash);
-    let title = title.truncated(width);
-
     let name_col = Scheme::ALL
         .iter()
         .map(|s| display_width(s.word()))
@@ -750,22 +736,9 @@ pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
         .enumerate()
         .map(|(idx, scheme)| {
             let preview = palette.with_scheme(scheme);
-            let picked = idx == cursor;
-            let (lead_style, word_style, desc_style, space_style) = if picked {
-                (
-                    palette.on(Role::Accent, Tint::Selected).bold(),
-                    palette.on(Role::Text, Tint::Selected).bold(),
-                    palette.on(Role::Dim, Tint::Selected),
-                    palette.surface_style(Tint::Selected),
-                )
-            } else {
-                (accent, text, ash, Style::DEFAULT)
-            };
-            let mut line = Line::styled("  ", space_style);
-            line.push_text(if picked { "▸ " } else { "  " }, lead_style);
-            line.push_text(scheme.word(), word_style);
-            let pad = name_col.saturating_sub(display_width(scheme.word())) + 2;
-            line.push_text(&" ".repeat(usize::from(pad)), space_style);
+            let mark = Mark::of(idx, cursor, None);
+            // Each swatch is the role's colour in the scheme it previews, on the band when its row is the selected one.
+            let mut swatches = Line::new();
             for role in [
                 Role::Accent,
                 Role::Code,
@@ -774,24 +747,26 @@ pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
                 Role::Error,
                 Role::Keyword,
             ] {
-                let swatch_style = if picked {
+                let style = if mark == Mark::Cursor {
                     preview.on(role, Tint::Selected)
                 } else {
                     preview.style(role)
                 };
-                line.push_text("▐", swatch_style);
+                swatches.push_text("▐", style);
             }
-            line.push_text("  ", space_style);
-            line.push_text(scheme.about(), desc_style);
-            let mut line = line.truncated(width);
-            if picked {
-                line.pad_surface(width, Tint::Selected, palette);
-            }
-            line
+            option_row(
+                mark,
+                scheme.word(),
+                name_col,
+                Some(&swatches),
+                scheme.about(),
+                width,
+                palette,
+            )
         })
         .collect();
     Rows {
-        title,
+        title: title.truncated(width),
         options,
         selected: cursor,
         footer: Some(theme_preview_row(width, palette)),
