@@ -2,10 +2,11 @@
 
 use std::io::Read as _;
 
+use memchr::{memchr, memchr_iter};
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::{Content, builtin_name, prefix_within, read_content};
+use super::{Content, builtin_name, prefix_within, read_content, read_opened};
 use crate::image::{
     CheckedImage, HEAD_BYTES, ImageError, ImageHead, ImageLimits, ImageMedia, LabeledImage,
     SizeText,
@@ -115,7 +116,7 @@ enum Found {
 /// nothing there), and is named by its format when it is not ([`show_image`]); over the read limit it is refused on its
 /// head (`unsupported_image_format`) unless the head is text, and then it is as large as any file.
 fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Found, ToolError> {
-    let (_file, len) = regular(
+    let (file, len) = regular(
         path.open_file()
             .map_err(|error| io_error("read", path, &error))?,
         path,
@@ -129,7 +130,7 @@ fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Foun
         .is_some_and(|bounds| size > bounds.max_bytes);
     if over_read_limit || over_image_bound {
         stop.check()?;
-        let head = read_head(path)?;
+        let head = head_of(file).map_err(|error| io_error("read", path, &error))?;
         let image = match ImageHead::read(&head, size) {
             Ok(image) => image,
             // A format tongs does not send, named by the first bytes of a file: the head is evidence about the file, not
@@ -159,20 +160,10 @@ fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Foun
             }
             (Some(image), None) => return Ok(Found::Head(image)),
             (None, _) if over_read_limit => return Err(too_large()),
-            (None, _) => {}
+            (None, _) => return read_content(path, limit, stop).map(Found::Whole),
         }
     }
-    read_content(path, limit, stop).map(Found::Whole)
-}
-
-/// The first [`HEAD_BYTES`] of the file at `path`, or all of it when it is shorter.
-fn read_head(path: &WorkPath) -> Result<Vec<u8>, ToolError> {
-    let (file, _len) = regular(
-        path.open_file()
-            .map_err(|error| io_error("read", path, &error))?,
-        path,
-    )?;
-    head_of(file).map_err(|error| io_error("read", path, &error))
+    read_opened(file, len, path, limit, stop).map(Found::Whole)
 }
 
 /// Whether `head`, the first bytes of a file, are the start of what `read` calls text: [`read_content`]'s rule, UTF-8 with
@@ -180,7 +171,7 @@ fn read_head(path: &WorkPath) -> Result<Vec<u8>, ToolError> {
 /// A second copy of that rule is held to it by `tools_suite`'s `read_images` tests: a head with a NUL or a byte that is no
 /// UTF-8 is named by its format over the read limit, and a head that is text is `file_too_large`.
 fn starts_as_text(head: &[u8]) -> bool {
-    !head.contains(&0)
+    memchr(0, head).is_none()
         && match std::str::from_utf8(head) {
             Ok(_) => true,
             Err(error) => error.error_len().is_none(),
@@ -268,16 +259,27 @@ fn render(
         tool: "read".to_owned(),
         detail,
     };
-    let lines: Vec<&str> = text.split_inclusive('\n').collect();
-    let total = lines.len();
-    if total == 0 {
+    if text.is_empty() {
         return Ok(format!("{} (empty)", path.shown()));
     }
     let first = start.unwrap_or(1);
-    let last = end.unwrap_or(total).min(total);
     if first == 0 {
         return Err(bad("start_line counts from 1".to_owned()));
     }
+    let mut nl_count = 0usize;
+    let mut first_start = (first == 1).then_some(0usize);
+    let mut last_end = None;
+    for nl in memchr_iter(b'\n', text.as_bytes()) {
+        nl_count += 1;
+        if end == Some(nl_count) {
+            last_end = Some(nl + 1);
+        }
+        if first == nl_count + 1 {
+            first_start = Some(nl + 1);
+        }
+    }
+    let total = nl_count + usize::from(text.as_bytes().last() != Some(&b'\n'));
+    let last = end.unwrap_or(total).min(total);
     if first > total {
         return Err(bad(format!(
             "start_line {first} is past the end of the file, which has {total} lines"
@@ -286,10 +288,17 @@ fn render(
     if last < first {
         return Err(bad(format!("end_line {last} is before start_line {first}")));
     }
-    let wanted = lines
-        .get(first - 1..last)
+    let start_byte =
+        first_start.ok_or_else(|| bad("the line range is outside the file".to_owned()))?;
+    let end_byte = if last == total {
+        text.len()
+    } else {
+        last_end.ok_or_else(|| bad("the line range is outside the file".to_owned()))?
+    };
+    let wanted = text
+        .get(start_byte..end_byte)
         .ok_or_else(|| bad("the line range is outside the file".to_owned()))?;
-    let (body, shown_lines, cut_line) = take_within(wanted, limits);
+    let (body, shown_lines, consumed_bytes, cut_line) = take_within(wanted, limits);
     let shown_last = first + shown_lines - 1;
     let header = if first == 1 && last == total && shown_last == last && cut_line.is_none() {
         format!("{} ({total} lines)", path.shown())
@@ -311,7 +320,7 @@ fn render(
             );
         }
         if rest > 0 {
-            let dropped: usize = wanted.iter().skip(shown_lines).map(|line| line.len()).sum();
+            let dropped = wanted.len().saturating_sub(consumed_bytes);
             push_fmt(
                 &mut out,
                 format_args!(
@@ -327,13 +336,16 @@ fn render(
     Ok(out)
 }
 
-/// The whole lines of `wanted` that fit the limits, joined; how many; and, if the first line alone is over the byte
-/// limit, `(bytes shown, bytes in the line)` for it.
-fn take_within(wanted: &[&str], limits: &FileLimits) -> (String, usize, Option<(usize, usize)>) {
+/// The whole lines of `wanted` that fit the limits, joined; how many; total source bytes of those lines; and, if the
+/// first line alone is over the byte limit, `(bytes shown, bytes in the line)` for it.
+fn take_within(
+    wanted: &str,
+    limits: &FileLimits,
+) -> (String, usize, usize, Option<(usize, usize)>) {
     let max_bytes = usize::try_from(limits.read_bytes.get()).unwrap_or(usize::MAX);
-    let mut body = String::new();
+    let mut body = String::with_capacity(wanted.len().min(max_bytes));
     let mut count = 0;
-    for line in wanted {
+    for line in wanted.split_inclusive('\n') {
         if count >= limits.read_lines {
             break;
         }
@@ -341,14 +353,15 @@ fn take_within(wanted: &[&str], limits: &FileLimits) -> (String, usize, Option<(
             if count == 0 {
                 let shown = prefix_within(line, max_bytes);
                 body.push_str(shown);
-                return (body, 1, Some((shown.len(), line.len())));
+                return (body, 1, line.len(), Some((shown.len(), line.len())));
             }
             break;
         }
         body.push_str(line);
         count += 1;
     }
-    (body, count, None)
+    let consumed = body.len();
+    (body, count, consumed, None)
 }
 
 #[cfg(test)]

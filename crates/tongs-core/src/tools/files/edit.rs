@@ -1,5 +1,7 @@
 //! `edit`: replace one exact piece of text in a file.
 
+use memchr::memchr_iter;
+use memchr::memmem::Finder;
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -127,14 +129,18 @@ impl Tool for EditTool {
                             .collect(),
                     });
                 }
-                let mut changed = String::with_capacity(text.len() + args.new_text.len());
+                let mut changed = String::with_capacity(
+                    text.len()
+                        .saturating_sub(args.old_text.len())
+                        .saturating_add(args.new_text.len()),
+                );
                 changed.push_str(text.get(..at).unwrap_or(""));
                 changed.push_str(&args.new_text);
                 changed.push_str(text.get(at + args.old_text.len()..).unwrap_or(""));
                 atomic_write(&path, changed.as_bytes(), stop)?;
                 let change = AppliedChange::of(&text, &changed);
                 let first = line_of(&text, at);
-                let last = first + args.old_text.matches('\n').count();
+                let last = first + memchr_iter(b'\n', args.old_text.as_bytes()).count();
                 let said = if first == last {
                     format!("edited {shown} (line {first})")
                 } else {
@@ -163,9 +169,11 @@ impl Tool for EditTool {
 
 /// Where `needle` starts in `haystack`, every place including overlapping ones (so `aa` is ambiguous in `aaa`).
 fn match_starts(haystack: &str, needle: &str) -> Vec<usize> {
+    let finder = Finder::new(needle.as_bytes());
+    let bytes = haystack.as_bytes();
     let mut starts = Vec::new();
     let mut from = 0;
-    while let Some(found) = haystack.get(from..).and_then(|rest| rest.find(needle)) {
+    while let Some(found) = bytes.get(from..).and_then(|rest| finder.find(rest)) {
         let at = from + found;
         starts.push(at);
         from = at
@@ -228,5 +236,5 @@ fn near(text: &str, wanted: &str) -> Near {
 
 /// The 1-based line a byte offset is on.
 fn line_of(text: &str, offset: usize) -> usize {
-    text.get(..offset).unwrap_or("").matches('\n').count() + 1
+    memchr_iter(b'\n', text.as_bytes().get(..offset).unwrap_or(&[])).count() + 1
 }

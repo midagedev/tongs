@@ -15,7 +15,10 @@ mod tree;
 mod work_files;
 mod write;
 
+use std::fs::File;
 use std::io::{ErrorKind, Read as _};
+
+use memchr::memchr;
 
 pub use edit::EditTool;
 pub use grep::GrepTool;
@@ -44,15 +47,15 @@ enum Content {
     Binary(Vec<u8>),
 }
 
-/// Reads a whole file no larger than `limit`, as text when it is UTF-8 with no NUL and as bytes when it is not.
-fn read_content(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<Content, ToolError> {
-    // Opened below the granted root by descriptor, no link followed; what is read is the file that was opened, and a pipe,
-    // a socket or a device that has taken the file's place is refused by name before a byte of it is read.
-    let (mut file, len) = regular(
-        path.open_file()
-            .map_err(|error| io_error("read", path, &error))?,
-        path,
-    )?;
+/// Reads an already-opened regular file no larger than `limit`, as text when it is UTF-8 with no NUL and as bytes
+/// when it is not.
+fn read_opened(
+    mut file: File,
+    len: u64,
+    path: &WorkPath,
+    limit: Bytes,
+    stop: &Stop,
+) -> Result<Content, ToolError> {
     let too_large = |bytes: u64| ToolError::FileTooLarge {
         path: path.shown().to_owned(),
         bytes: Bytes::new(bytes),
@@ -63,7 +66,8 @@ fn read_content(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<Content, T
     }
     stop.check()?;
     // One byte past the limit is enough to tell a file that grew since its length was read.
-    let mut bytes = Vec::new();
+    let cap = usize::try_from(len).unwrap_or(0).saturating_add(1);
+    let mut bytes = Vec::with_capacity(cap);
     (&mut file)
         .take(limit.get().saturating_add(1))
         .read_to_end(&mut bytes)
@@ -71,11 +75,25 @@ fn read_content(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<Content, T
     if Bytes::of_len(bytes.len()) > limit {
         return Err(too_large(Bytes::of_len(bytes.len()).get()));
     }
+    if memchr(0, &bytes).is_some() {
+        return Ok(Content::Binary(bytes));
+    }
     Ok(match String::from_utf8(bytes) {
-        Ok(text) if !text.contains('\0') => Content::Text(text),
-        Ok(text) => Content::Binary(text.into_bytes()),
+        Ok(text) => Content::Text(text),
         Err(error) => Content::Binary(error.into_bytes()),
     })
+}
+
+/// Reads a whole file no larger than `limit`, as text when it is UTF-8 with no NUL and as bytes when it is not.
+fn read_content(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<Content, ToolError> {
+    // Opened below the granted root by descriptor, no link followed; what is read is the file that was opened, and a pipe,
+    // a socket or a device that has taken the file's place is refused by name before a byte of it is read.
+    let (file, len) = regular(
+        path.open_file()
+            .map_err(|error| io_error("read", path, &error))?,
+        path,
+    )?;
+    read_opened(file, len, path, limit, stop)
 }
 
 /// Reads a whole UTF-8 text file no larger than `limit`; a file that is not text is [`ToolError::NotText`].
@@ -105,7 +123,8 @@ pub(super) fn read_before_text(
         return Ok(None);
     }
     stop.check()?;
-    let mut bytes = Vec::new();
+    let cap = usize::try_from(len).unwrap_or(0).saturating_add(1);
+    let mut bytes = Vec::with_capacity(cap);
     if (&mut file)
         .take(limit.get().saturating_add(1))
         .read_to_end(&mut bytes)
@@ -113,12 +132,10 @@ pub(super) fn read_before_text(
     {
         return Ok(None);
     }
-    if Bytes::of_len(bytes.len()) > limit {
+    if Bytes::of_len(bytes.len()) > limit || memchr(0, &bytes).is_some() {
         return Ok(None);
     }
-    Ok(String::from_utf8(bytes)
-        .ok()
-        .filter(|text| !text.contains('\0')))
+    Ok(String::from_utf8(bytes).ok())
 }
 
 /// `one` or `many`, by count.
