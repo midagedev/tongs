@@ -46,9 +46,9 @@ pub use cx::{CallSite, FileLimits, HeldEnv, PersonEnv, ShellConfig, ShellEnv, To
 pub use error::{Near, ToolError};
 pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
-    hashline, list_work_files, overview,
+    list_work_files, overview,
 };
-pub use guard::{FrozenGlobError, Guard, Protected};
+pub use guard::{Guard, Protected};
 pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;

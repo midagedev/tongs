@@ -58,8 +58,8 @@ from enum import Enum
 from pathlib import Path
 from statistics import NormalDist
 
-# Standalone zero-dependency stdlib mirror of `tongs-core::fidelity` (`arXiv:2610.17184`) so `discover.py` runs
-# anywhere without compiling Rust or installing packages. Statistical tables match `crates/tongs-core/src/fidelity/stats.rs`.
+# Standalone zero-dependency stdlib implementation of the DuoDiscover fidelity engine (`arXiv:2610.17184`,
+# Appendix A.1 & §3) so `discover.py` runs anywhere without compiling Rust or installing packages.
 # PIN(2026-12-14): fidelity thresholds from DuoDiscover [r: arXiv:2610.17184, §2.4, Appendix A.1, Appendix D].
 TAU_MIN = 0.5
 ALPHA = 0.05

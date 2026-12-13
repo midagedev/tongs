@@ -50,7 +50,6 @@ use crate::units::Tokens;
 use crate::wire::{ChatRequest, RequestFields};
 
 mod markup;
-pub mod mask;
 
 pub use markup::{MIN_SUMMARY_CHARS, NotASummary, not_a_summary};
 

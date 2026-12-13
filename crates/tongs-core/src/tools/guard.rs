@@ -19,11 +19,9 @@
 //! what a tool's path says, not a sandbox: a path that was resolved at start (the config file, the state directory)
 //! is not resolved again, and a command the person allows can write anywhere they can.
 
-use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
 
-use super::glob::{GlobErrorKind, GlobOverride, Match, SubtreeMatch};
 use super::plan::Effect;
 use crate::workfolder::{Opened, PathFault, WorkFolder, WorkFolderError, WorkPath};
 
@@ -44,130 +42,18 @@ pub enum Guard {
     Config,
     /// The path is the tongs state directory or lies under it, or a move that holds it.
     State,
-    /// The path matches a frozen read-only glob (for example an independent verification test suite in the `ExecCritic`
-    /// pattern, `arXiv:2609.09133`), or a move that would relocate a directory holding one.
-    Frozen,
 }
 
 impl Guard {
     /// The words a card says, text and not colour: `protected: .git`, `protected: tongs config`,
-    /// `protected: tongs state`, `protected: frozen path`.
+    /// `protected: tongs state`.
     #[must_use]
     pub const fn words(self) -> &'static str {
         match self {
             Self::Git => "protected: .git",
             Self::Config => "protected: tongs config",
             Self::State => "protected: tongs state",
-            Self::Frozen => "protected: frozen path",
         }
-    }
-}
-
-/// Named error returned when a frozen-path glob pattern cannot be compiled (R3).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FrozenGlobError {
-    /// The pattern was empty or contained no path segments.
-    Empty {
-        /// The pattern as given.
-        pattern: String,
-    },
-    /// The pattern ended with an incomplete backslash escape.
-    DanglingEscape {
-        /// The pattern as given.
-        pattern: String,
-    },
-    /// A `[...]` character class was never closed.
-    UnclosedClass {
-        /// The pattern as given.
-        pattern: String,
-    },
-    /// A character class range had its start after its end (for example `[z-a]`).
-    InvertedRange {
-        /// The pattern as given.
-        pattern: String,
-    },
-    /// Brace expansion exceeded the maximum alternative limit.
-    TooManyBraces {
-        /// The pattern as given.
-        pattern: String,
-    },
-    /// A closing `}` had no matching `{`.
-    UnmatchedClosingBrace {
-        /// The pattern as given.
-        pattern: String,
-    },
-    /// An opening `{` was never closed.
-    UnclosedBrace {
-        /// The pattern as given.
-        pattern: String,
-    },
-}
-
-impl FrozenGlobError {
-    fn from_glob(pattern: String, kind: GlobErrorKind) -> Self {
-        match kind {
-            GlobErrorKind::Empty => Self::Empty { pattern },
-            GlobErrorKind::DanglingEscape => Self::DanglingEscape { pattern },
-            GlobErrorKind::UnclosedClass => Self::UnclosedClass { pattern },
-            GlobErrorKind::InvertedRange => Self::InvertedRange { pattern },
-            GlobErrorKind::TooManyBraces => Self::TooManyBraces { pattern },
-            GlobErrorKind::UnmatchedClosingBrace => Self::UnmatchedClosingBrace { pattern },
-            GlobErrorKind::UnclosedBrace => Self::UnclosedBrace { pattern },
-        }
-    }
-
-    /// The pattern as given.
-    #[must_use]
-    pub fn pattern(&self) -> &str {
-        match self {
-            Self::Empty { pattern }
-            | Self::DanglingEscape { pattern }
-            | Self::UnclosedClass { pattern }
-            | Self::InvertedRange { pattern }
-            | Self::TooManyBraces { pattern }
-            | Self::UnmatchedClosingBrace { pattern }
-            | Self::UnclosedBrace { pattern } => pattern,
-        }
-    }
-
-    /// Static description of why the pattern was rejected.
-    #[must_use]
-    pub const fn detail(&self) -> &'static str {
-        match self {
-            Self::Empty { .. } => GlobErrorKind::Empty.detail(),
-            Self::DanglingEscape { .. } => GlobErrorKind::DanglingEscape.detail(),
-            Self::UnclosedClass { .. } => GlobErrorKind::UnclosedClass.detail(),
-            Self::InvertedRange { .. } => GlobErrorKind::InvertedRange.detail(),
-            Self::TooManyBraces { .. } => GlobErrorKind::TooManyBraces.detail(),
-            Self::UnmatchedClosingBrace { .. } => GlobErrorKind::UnmatchedClosingBrace.detail(),
-            Self::UnclosedBrace { .. } => GlobErrorKind::UnclosedBrace.detail(),
-        }
-    }
-}
-
-impl fmt::Display for FrozenGlobError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "bad_frozen_glob: `{}`: {} — write a valid glob pattern (for example `tests/**`)",
-            self.pattern(),
-            self.detail()
-        )
-    }
-}
-
-impl std::error::Error for FrozenGlobError {}
-
-/// Whether a path being checked against frozen globs is a file or a directory (R11).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PathKind {
-    File,
-    Dir,
-}
-
-impl PathKind {
-    const fn is_dir(self) -> bool {
-        matches!(self, Self::Dir)
     }
 }
 
@@ -179,8 +65,6 @@ pub struct Protected {
     /// The directories a root's `.git` leads to when they carry no `.git` name themselves: where a link points, where a
     /// `gitdir:` line points.
     git: Vec<WorkPath>,
-    /// Optional frozen-path globs (evaluated in order, last match wins; `!` negates an earlier glob).
-    frozen: Vec<GlobOverride>,
 }
 
 impl Protected {
@@ -192,7 +76,6 @@ impl Protected {
             config: None,
             state: None,
             git: Vec::new(),
-            frozen: Vec::new(),
         }
     }
 
@@ -217,36 +100,7 @@ impl Protected {
             config: config.map(|path| place(work, path)).transpose()?.flatten(),
             state: state.map(|path| place(work, path)).transpose()?.flatten(),
             git: git_targets(work)?,
-            frozen: Vec::new(),
         })
-    }
-
-    /// Adds frozen read-only path globs (`ExecCritic` pattern, `arXiv:2609.09133`): any write or move touching a
-    /// matching work-folder-relative path is guarded as [`Guard::Frozen`], requiring approval even under mode `edits`
-    /// or allow rules. Patterns are evaluated in order with last-match-wins semantics, so a `!`-prefixed glob can carve
-    /// out a writable sub-path inside a frozen tree.
-    ///
-    /// # Errors
-    ///
-    /// [`FrozenGlobError`] when any pattern is empty or has malformed wildcard, class, or brace syntax.
-    pub fn with_frozen_globs<I, S>(mut self, patterns: I) -> Result<Self, FrozenGlobError>
-    where
-        I: IntoIterator<Item = S>,
-        S: AsRef<str>,
-    {
-        for raw in patterns {
-            let text = raw.as_ref();
-            let matcher = GlobOverride::parse(text)
-                .map_err(|error| FrozenGlobError::from_glob(text.to_owned(), error.kind()))?;
-            self.frozen.push(matcher);
-        }
-        Ok(self)
-    }
-
-    /// Whether any frozen-path globs are active.
-    #[must_use]
-    pub const fn has_frozen(&self) -> bool {
-        !self.frozen.is_empty()
     }
 
     /// The config file in force, when it lies inside the work folder: where it leads, links followed.
@@ -288,79 +142,24 @@ impl Protected {
         config.chain(state).chain(git)
     }
 
-    /// Why a write to `path` is protected, when it is: it has a `.git` component, it is at or under a place, or it
-    /// matches a frozen-path glob.
+    /// Why a write to `path` is protected, when it is: it has a `.git` component, or it is at or under a place.
     fn of(&self, path: &WorkPath) -> Option<Guard> {
         if path.has_name(GIT) {
             return Some(Guard::Git);
         }
-        if let Some(guard) = self
-            .places()
+        self.places()
             .find(|(_, place)| path.is_at_or_under(place))
             .map(|(guard, _)| guard)
-        {
-            return Some(guard);
-        }
-        self.matches_frozen_path(path).then_some(Guard::Frozen)
     }
 
-    /// Why a move that has `path` at one end is protected, when it is: the write rule ([`Protected::of`]), `path` is
-    /// above a place, or `path` is a directory containing a frozen-path glob subtree.
+    /// Why a move that has `path` at one end is protected, when it is: the write rule ([`Protected::of`]), or `path` is
+    /// above a place.
     fn moved(&self, path: &WorkPath) -> Option<Guard> {
-        self.of(path)
-            .or_else(|| {
-                self.places()
-                    .find(|(_, place)| place.is_at_or_under(path))
-                    .map(|(guard, _)| guard)
-            })
-            .or_else(|| self.moves_frozen_subtree(path).then_some(Guard::Frozen))
-    }
-
-    /// Whether `rel` matches the active frozen globs (last match wins).
-    fn matches_frozen_rel(&self, rel: &str, kind: PathKind) -> bool {
-        if self.frozen.is_empty() || rel.is_empty() {
-            return false;
-        }
-        let mut frozen = false;
-        for matcher in &self.frozen {
-            match matcher.matched_rel(rel, kind.is_dir()) {
-                Match::Whitelist => frozen = true,
-                Match::Ignore => frozen = false,
-                Match::None => {}
-            }
-        }
-        frozen
-    }
-
-    /// Whether `path`'s root-relative POSIX path is matched by the frozen globs.
-    fn matches_frozen_path(&self, path: &WorkPath) -> bool {
-        if self.frozen.is_empty() {
-            return false;
-        }
-        let rel = path.below().join("/");
-        self.matches_frozen_rel(&rel, PathKind::File)
-    }
-
-    /// Whether moving a directory at `path` could relocate or overwrite any frozen descendant (including wildcard-
-    /// prefixed globs such as `**/*_test.rs` or `crates/*/tests/**`, while respecting full-subtree `!dir/**` carve-
-    /// outs).
-    fn moves_frozen_subtree(&self, path: &WorkPath) -> bool {
-        if self.frozen.is_empty() {
-            return false;
-        }
-        let rel = path.below().join("/");
-        if !rel.is_empty() && self.matches_frozen_rel(&rel, PathKind::Dir) {
-            return true;
-        }
-        let mut may_contain_frozen = false;
-        for matcher in &self.frozen {
-            match matcher.subtree_effect(&rel) {
-                SubtreeMatch::MayMatch => may_contain_frozen = true,
-                SubtreeMatch::UnmatchesAll => may_contain_frozen = false,
-                SubtreeMatch::None => {}
-            }
-        }
-        may_contain_frozen
+        self.of(path).or_else(|| {
+            self.places()
+                .find(|(_, place)| place.is_at_or_under(path))
+                .map(|(guard, _)| guard)
+        })
     }
 }
 
