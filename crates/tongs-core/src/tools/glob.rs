@@ -34,6 +34,11 @@ impl GlobError {
     const fn new(detail: &'static str) -> Self {
         Self { detail }
     }
+
+    /// Static description of why the glob was rejected.
+    pub(super) const fn detail_str(&self) -> &'static str {
+        self.detail
+    }
 }
 
 impl fmt::Display for GlobError {
@@ -160,7 +165,7 @@ impl Gitignore {
 ///
 /// Polarity matches `ignore::overrides::Override`: a plain glob whitelists matching paths; a `!`-prefixed glob ignores
 /// matching paths.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GlobOverride {
     rules: Vec<Rule>,
 }

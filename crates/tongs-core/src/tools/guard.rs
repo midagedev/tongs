@@ -19,9 +19,11 @@
 //! what a tool's path says, not a sandbox: a path that was resolved at start (the config file, the state directory)
 //! is not resolved again, and a command the person allows can write anywhere they can.
 
+use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
 
+use super::glob::{GlobOverride, Match};
 use super::plan::Effect;
 use crate::workfolder::{Opened, PathFault, WorkFolder, WorkFolderError, WorkPath};
 
@@ -42,18 +44,78 @@ pub enum Guard {
     Config,
     /// The path is the tongs state directory or lies under it, or a move that holds it.
     State,
+    /// The path matches a frozen read-only glob (for example an independent verification test suite in the `ExecCritic`
+    /// pattern, `arXiv:2609.09133`), or a move that would relocate a directory holding one.
+    Frozen,
 }
 
 impl Guard {
     /// The words a card says, text and not colour: `protected: .git`, `protected: tongs config`,
-    /// `protected: tongs state`.
+    /// `protected: tongs state`, `protected: frozen path`.
     #[must_use]
     pub const fn words(self) -> &'static str {
         match self {
             Self::Git => "protected: .git",
             Self::Config => "protected: tongs config",
             Self::State => "protected: tongs state",
+            Self::Frozen => "protected: frozen path",
         }
+    }
+}
+
+/// A frozen-path glob pattern that could not be compiled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FrozenGlobError {
+    /// The pattern as given.
+    pub pattern: String,
+    /// Why it was rejected.
+    pub detail: &'static str,
+}
+
+impl fmt::Display for FrozenGlobError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "bad_frozen_glob: `{}`: {} — write a valid glob pattern (for example `tests/**`)",
+            self.pattern, self.detail
+        )
+    }
+}
+
+impl std::error::Error for FrozenGlobError {}
+
+/// One compiled frozen-path rule paired with its static leading directory prefix (for blocking directory moves that
+/// would bypass a nested frozen glob).
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FrozenRule {
+    matcher: GlobOverride,
+    /// Static directory prefix before the first wildcard or brace segment, `None` for negated rules or patterns
+    /// starting with a wildcard.
+    static_prefix: Option<String>,
+}
+
+/// Extracts the literal leading path segments before the first glob metacharacter (`*`, `?`, `[`, `{`), or `None` for
+/// negated rules or patterns with no literal prefix.
+fn static_prefix_of(pattern: &str) -> Option<String> {
+    let trimmed = pattern.trim_end_matches('\r');
+    if trimmed.starts_with('!') {
+        return None;
+    }
+    let body = trimmed.trim_start_matches('/');
+    let mut literal = Vec::new();
+    for segment in body.split('/').filter(|s| !s.is_empty()) {
+        if segment
+            .bytes()
+            .any(|b| matches!(b, b'*' | b'?' | b'[' | b']' | b'{' | b'}' | b'\\'))
+        {
+            break;
+        }
+        literal.push(segment);
+    }
+    if literal.is_empty() {
+        None
+    } else {
+        Some(literal.join("/"))
     }
 }
 
@@ -65,6 +127,8 @@ pub struct Protected {
     /// The directories a root's `.git` leads to when they carry no `.git` name themselves: where a link points, where a
     /// `gitdir:` line points.
     git: Vec<WorkPath>,
+    /// Optional frozen-path globs (evaluated in order, last match wins; `!` negates an earlier glob).
+    frozen: Vec<FrozenRule>,
 }
 
 impl Protected {
@@ -76,6 +140,7 @@ impl Protected {
             config: None,
             state: None,
             git: Vec::new(),
+            frozen: Vec::new(),
         }
     }
 
@@ -100,7 +165,41 @@ impl Protected {
             config: config.map(|path| place(work, path)).transpose()?.flatten(),
             state: state.map(|path| place(work, path)).transpose()?.flatten(),
             git: git_targets(work)?,
+            frozen: Vec::new(),
         })
+    }
+
+    /// Adds frozen read-only path globs (`ExecCritic` pattern, `arXiv:2609.09133`): any write or move touching a
+    /// matching work-folder-relative path is guarded as [`Guard::Frozen`], requiring approval even under mode `edits`
+    /// or allow rules. Patterns are evaluated in order with last-match-wins semantics, so a `!`-prefixed glob can carve
+    /// out a writable sub-path inside a frozen tree.
+    ///
+    /// # Errors
+    ///
+    /// [`FrozenGlobError`] when any pattern is empty or has malformed wildcard, class, or brace syntax.
+    pub fn with_frozen_globs<I, S>(mut self, patterns: I) -> Result<Self, FrozenGlobError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        for raw in patterns {
+            let text = raw.as_ref();
+            let matcher = GlobOverride::parse(text).map_err(|error| FrozenGlobError {
+                pattern: text.to_owned(),
+                detail: error.detail_str(),
+            })?;
+            self.frozen.push(FrozenRule {
+                matcher,
+                static_prefix: static_prefix_of(text),
+            });
+        }
+        Ok(self)
+    }
+
+    /// Whether any frozen-path globs are active.
+    #[must_use]
+    pub const fn has_frozen(&self) -> bool {
+        !self.frozen.is_empty()
     }
 
     /// The config file in force, when it lies inside the work folder: where it leads, links followed.
@@ -142,23 +241,82 @@ impl Protected {
         config.chain(state).chain(git)
     }
 
-    /// Why a write to `path` is protected, when it is: it has a `.git` component, or it is at or under a place.
+    /// Why a write to `path` is protected, when it is: it has a `.git` component, it is at or under a place, or it
+    /// matches a frozen-path glob.
     fn of(&self, path: &WorkPath) -> Option<Guard> {
         if path.has_name(GIT) {
             return Some(Guard::Git);
         }
-        self.places()
+        if let Some(guard) = self
+            .places()
             .find(|(_, place)| path.is_at_or_under(place))
             .map(|(guard, _)| guard)
+        {
+            return Some(guard);
+        }
+        self.matches_frozen_path(path).then_some(Guard::Frozen)
     }
 
-    /// Why a move that has `path` at one end is protected, when it is: the write rule ([`Protected::of`]), or `path` is
-    /// above a place, so that moving it takes the place away or puts another folder where it was.
+    /// Why a move that has `path` at one end is protected, when it is: the write rule ([`Protected::of`]), `path` is
+    /// above a place, or `path` is a directory containing a frozen-path glob subtree.
     fn moved(&self, path: &WorkPath) -> Option<Guard> {
-        self.of(path).or_else(|| {
-            self.places()
-                .find(|(_, place)| place.is_at_or_under(path))
-                .map(|(guard, _)| guard)
+        self.of(path)
+            .or_else(|| {
+                self.places()
+                    .find(|(_, place)| place.is_at_or_under(path))
+                    .map(|(guard, _)| guard)
+            })
+            .or_else(|| self.moves_frozen_subtree(path).then_some(Guard::Frozen))
+    }
+
+    /// Whether `rel` matches the active frozen globs (last match wins).
+    fn matches_frozen_rel(&self, rel: &str, is_dir: bool) -> bool {
+        if self.frozen.is_empty() || rel.is_empty() {
+            return false;
+        }
+        let mut frozen = false;
+        for rule in &self.frozen {
+            match rule.matcher.matched_rel(rel, is_dir) {
+                Match::Whitelist => frozen = true,
+                Match::Ignore => frozen = false,
+                Match::None => {}
+            }
+        }
+        frozen
+    }
+
+    /// Whether `path`'s root-relative POSIX path is matched by the frozen globs.
+    fn matches_frozen_path(&self, path: &WorkPath) -> bool {
+        if self.frozen.is_empty() {
+            return false;
+        }
+        let rel = path.below().join("/");
+        self.matches_frozen_rel(&rel, false)
+    }
+
+    /// Whether moving a directory at `path` would relocate or overwrite a frozen subtree (either matching a synthetic
+    /// child under `path`, or sitting above a positive glob's static leading prefix).
+    fn moves_frozen_subtree(&self, path: &WorkPath) -> bool {
+        if self.frozen.is_empty() {
+            return false;
+        }
+        let rel = path.below().join("/");
+        if rel.is_empty() {
+            // Moving the root itself affects any positive frozen glob.
+            return self.frozen.iter().any(|rule| rule.static_prefix.is_some());
+        }
+        if self.matches_frozen_rel(&rel, true)
+            || self.matches_frozen_rel(&format!("{rel}/__tongs_frozen_probe__"), false)
+        {
+            return true;
+        }
+        self.frozen.iter().any(|rule| {
+            rule.static_prefix.as_deref().is_some_and(|prefix| {
+                prefix == rel
+                    || prefix
+                        .strip_prefix(&rel)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
         })
     }
 }
