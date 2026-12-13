@@ -201,3 +201,64 @@ async fn a_run_cancelled_in_the_same_moment_ends_cancelled_not_stalled() {
         "{ended:?}"
     );
 }
+
+/// Added 2026-12-13: after the first delta, whatever the connection says re-arms the timer as a delta does, so a server
+/// that keeps a long call alive with comments is never cut at the limit. FAIL-first: only deltas armed the timer, and the
+/// silence between them was the whole stall.
+#[tokio::test]
+async fn after_the_first_delta_whatever_the_connection_says_arms_the_timer_again() {
+    let (outer, pulse, timer) = (CancellationToken::new(), Pulse::default(), TestTimer::new());
+    let stop = outer.child_token();
+    let (ended, ()) = tokio::join!(
+        idle_within(hung(&stop), &pulse, &timer, LIMIT, &stop, &outer),
+        async {
+            pulse.beat();
+            settle().await;
+            assert_eq!(timer.asked(), [LIMIT], "armed by the first delta");
+            for armed in 2..=4 {
+                pulse.heard();
+                settle().await;
+                assert_eq!(
+                    timer.asked().len(),
+                    armed,
+                    "a comment, an empty delta or a usage chunk arms it again"
+                );
+                assert!(!stop.is_cancelled(), "a connection that speaks is no stall");
+            }
+            timer.fire.notify_one();
+        }
+    );
+    assert!(
+        matches!(ended, Err(EngineError::StreamStalled { .. })),
+        "and only the silence after the last of them is one: {ended:?}"
+    );
+}
+
+/// Added 2026-12-13: before the first delta what the connection says begins nothing: a server may send keep-alives while a
+/// cold prompt is read, and the limit still starts at the first delta.
+#[tokio::test]
+async fn before_the_first_delta_what_the_connection_says_does_not_begin_the_limit() {
+    let (outer, pulse, timer) = (CancellationToken::new(), Pulse::default(), TestTimer::new());
+    let stop = outer.child_token();
+    let (ended, ()) = tokio::join!(
+        idle_within(hung(&stop), &pulse, &timer, LIMIT, &stop, &outer),
+        async {
+            pulse.heard();
+            pulse.heard();
+            settle().await;
+            assert!(
+                timer.asked().is_empty(),
+                "keep-alives before a delta ask for no timer: {:?}",
+                timer.asked()
+            );
+            pulse.beat();
+            settle().await;
+            assert_eq!(timer.asked(), [LIMIT], "the first delta begins it");
+            timer.fire.notify_one();
+        }
+    );
+    assert!(
+        matches!(ended, Err(EngineError::StreamStalled { .. })),
+        "{ended:?}"
+    );
+}

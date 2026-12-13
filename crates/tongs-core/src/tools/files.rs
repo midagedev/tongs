@@ -28,7 +28,7 @@ pub use write::WriteTool;
 use super::error::ToolError;
 use super::name::ToolName;
 use super::seam::Bytes;
-use super::support::{Stop, io_error};
+use super::support::{Stop, io_error, regular};
 use crate::workfolder::WorkPath;
 
 /// The name of a built-in tool; a constant name always passes the rule, and a test proves it.
@@ -46,25 +46,20 @@ enum Content {
 
 /// Reads a whole file no larger than `limit`, as text when it is UTF-8 with no NUL and as bytes when it is not.
 fn read_content(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<Content, ToolError> {
-    // Opened below the granted root by descriptor, no link followed; what is read is the file that was opened.
-    let mut file = path
-        .open_file()
-        .map_err(|error| io_error("read", path, &error))?;
-    let meta = file
-        .metadata()
-        .map_err(|error| io_error("read", path, &error))?;
-    if meta.is_dir() {
-        return Err(ToolError::NotAFile {
-            path: path.shown().to_owned(),
-        });
-    }
+    // Opened below the granted root by descriptor, no link followed; what is read is the file that was opened, and a pipe,
+    // a socket or a device that has taken the file's place is refused by name before a byte of it is read.
+    let (mut file, len) = regular(
+        path.open_file()
+            .map_err(|error| io_error("read", path, &error))?,
+        path,
+    )?;
     let too_large = |bytes: u64| ToolError::FileTooLarge {
         path: path.shown().to_owned(),
         bytes: Bytes::new(bytes),
         limit,
     };
-    if meta.len() > limit.get() {
-        return Err(too_large(meta.len()));
+    if len > limit.get() {
+        return Err(too_large(len));
     }
     stop.check()?;
     // One byte past the limit is enough to tell a file that grew since its length was read.

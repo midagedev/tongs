@@ -25,7 +25,9 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use tokio::time::timeout;
 use tongs_core::tools::Probe;
-use tongs_fake::{Answer, FakeServer, ImageInput, ModelsRoute, Profile, Reply, ToolCallReply};
+use tongs_fake::{
+    Answer, FakeServer, Finish, ImageInput, ModelsRoute, Profile, Reply, ToolCallReply,
+};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
@@ -5533,6 +5535,72 @@ async fn a_stop_check_row_no_rule_allows_is_not_run_in_edits_and_the_events_say_
         chats(&server).len(),
         2,
         "no note, so no request after the answer"
+    );
+    Ok(())
+}
+
+/// The replies of an answer cut at the length limit and the one that goes on from it, mid-sentence.
+fn cut_then_continued() -> Vec<Reply> {
+    vec![
+        Reply::Answer(Answer::text("abc").with_finish(Finish::Length)),
+        Reply::text("def"),
+    ]
+}
+
+/// FAIL-first: the headless tally cleared its text at each turn's start, so stdout held the continuation alone (`def`).
+#[tokio::test]
+async fn an_answer_cut_at_the_length_limit_and_continued_is_one_answer_on_stdout_in_the_result_and_with_quiet()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(cut_then_continued()).await?;
+    let ran = rig.run(&server.url(), &[], "say it all").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(
+        ran.stdout, "abcdef\n",
+        "the run's answer is the cut answer and its continuation, joined with nothing between them"
+    );
+    assert_eq!(
+        chats(&server).len(),
+        2,
+        "one request for the cut answer and one that goes on from it"
+    );
+
+    let server = fake(cut_then_continued()).await?;
+    let ran = rig.run(&server.url(), &["--json"], "say it all").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    let result = result_of(&ran)?;
+    assert_eq!(result["event"], "result", "the result last");
+    assert_eq!(
+        result["text"], "abcdef",
+        "the result's text is the same answer: {result}"
+    );
+
+    let server = fake(cut_then_continued()).await?;
+    let ran = rig.run(&server.url(), &["--quiet"], "say it all").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, "abcdef\n", "--quiet prints the same text alone");
+    Ok(())
+}
+
+/// The turn that goes on from the cut answer held nothing and is asked again: the model's later words still go on from the
+/// cut answer, so they are one answer.
+#[tokio::test]
+async fn an_answer_cut_at_the_length_limit_whose_continuation_is_empty_and_asked_again_is_still_one_answer()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let server = fake(vec![
+        Reply::Answer(Answer::text("abc").with_finish(Finish::Length)),
+        Reply::Answer(Answer::text("").with_reasoning("a long plan, and no answer")),
+        Reply::text("def"),
+    ])
+    .await?;
+    let ran = rig.run(&server.url(), &[], "say it all").await?;
+    assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, "abcdef\n");
+    assert_eq!(
+        chats(&server).len(),
+        3,
+        "the cut, the empty go-on, the ask again"
     );
     Ok(())
 }

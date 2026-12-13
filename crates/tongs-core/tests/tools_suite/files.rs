@@ -483,11 +483,14 @@ async fn grep_skips_binary_ignored_and_linked_files_and_counts_them() {
     );
 }
 
-/// A name the walk hands over as a file that no user can open for reading: a socket (`open` refuses it whoever asks, so
-/// the test does not depend on the user it runs as, as a file with no mode bits would).
+/// A socket among the files: it cannot be read by anyone, so it is counted in the footer, by a state of its own, and the
+/// rest is searched. PIN(2026-12-13): this test's socket was counted as `1 file that could not be read`; a socket, a named
+/// pipe and a device are `special files` now, which `grep` never opens (a pipe with no writer waits for one). The red line
+/// before the re-pin: `a file that cannot be opened is counted in the footer, not dropped: ... [skipped: 1 special file
+/// (named pipe, socket or device)]`. The footer for a file that could not be read is held by the test below.
 #[cfg(unix)]
 #[tokio::test]
-async fn grep_says_how_many_files_it_could_not_read_and_searches_the_rest() {
+async fn grep_counts_a_socket_as_a_special_file_and_searches_the_rest() {
     let dir = TempDir::new("grep_sock");
     dir.file("src/text.txt", "needle in text\n");
     dir.file("src/more.txt", "needle again\n");
@@ -502,15 +505,48 @@ async fn grep_says_how_many_files_it_could_not_read_and_searches_the_rest() {
         "the files that can be read are searched: {text}"
     );
     assert!(
-        text.ends_with("[skipped: 1 file that could not be read]"),
-        "a file that cannot be opened is counted in the footer, not dropped: {text}"
+        text.ends_with("[skipped: 1 special file (named pipe, socket or device)]"),
+        "a socket is counted in the footer, not dropped: {text}"
     );
     let none = call(&toolbox, "grep", &json!({"pattern": "absent"}))
         .await
         .expect("searches");
     assert_eq!(
-        none, "no matches for \"absent\" in .\n[skipped: 1 file that could not be read]",
+        none,
+        "no matches for \"absent\" in .\n[skipped: 1 special file (named pipe, socket or device)]",
         "\"no matches\" never stands alone when a file was not read"
+    );
+}
+
+/// A file the walk hands over that cannot be opened for reading (no mode bits): counted as one that could not be read, and
+/// the rest is searched. A user who can read it anyway (root) cannot make the case, and the test says so by name.
+#[cfg(unix)]
+#[tokio::test]
+async fn grep_says_how_many_files_it_could_not_read_and_searches_the_rest() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = TempDir::new("grep_mode0");
+    dir.file("src/text.txt", "needle in text\n");
+    dir.file("src/more.txt", "needle again\n");
+    let locked = dir.file("src/locked.txt", "needle hidden\n");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).expect("remove the mode bits");
+    if fs::File::open(&locked).is_ok() {
+        println!(
+            "SKIP grep_says_how_many_files_it_could_not_read: this user reads a file with no mode bits"
+        );
+        return;
+    }
+    let toolbox = toolbox(cx_over(&[dir.path()]));
+    let text = call(&toolbox, "grep", &json!({"pattern": "needle"}))
+        .await
+        .expect("searches");
+    assert!(
+        text.starts_with("2 matches in 2 files"),
+        "the files that can be read are searched: {text}"
+    );
+    assert!(
+        text.ends_with("[skipped: 1 file that could not be read]"),
+        "a file that cannot be opened is counted in the footer, not dropped: {text}"
     );
 }
 

@@ -19,6 +19,7 @@ fn files(found: &[&str]) -> WorkFiles {
         reach: Reach::Whole,
         not_utf8: 0,
         links: 0,
+        specials: 0,
         unreadable: 0,
     }
 }

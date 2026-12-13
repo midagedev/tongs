@@ -267,6 +267,14 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Tools, approval and the sandbox
 
+- A named pipe, socket or device in the work folder no longer stops a file tool: files are opened without waiting and
+  checked for what they are. `grep` counts such files in its footer (`N special files`), `list` names the kind, and
+  `read`, `edit`, `write` and `@file` refuse one by name (`special_file`).
+- `tongs run PROMPT` prints the whole answer when it was cut at the output limit and continued: the pieces joined in
+  order, on standard output and in `--json`'s `result`.
+- The stream idle limit counts anything the connection sends after the first delta (keep-alive comments, empty deltas,
+  usage chunks), and the `--timeout` stop is a monotonic instant, so a laptop's sleep or a clock step does not end a run
+  as timed out.
 - `grep` says how many files it could not open or read (`N files that could not be read`) in its footer; they used to
   leave the result without a word.
 - An inbox file attached again is read on from where the session left it; its lines were delivered a second time.

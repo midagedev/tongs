@@ -22,6 +22,7 @@ pub(super) fn files_event(result: Result<WorkFiles, ToolError>) -> UiEvent {
                 },
                 left_out: count(found.not_utf8)
                     .saturating_add(count(found.links))
+                    .saturating_add(count(found.specials))
                     .saturating_add(count(found.unreadable)),
             },
         },

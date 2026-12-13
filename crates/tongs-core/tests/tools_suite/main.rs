@@ -19,6 +19,8 @@ mod registry;
 mod sandbox;
 mod seat;
 mod shell;
+#[cfg(unix)]
+mod special_files;
 mod support;
 mod tell;
 mod work_files;

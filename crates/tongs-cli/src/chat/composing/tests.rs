@@ -15,8 +15,28 @@ fn found(reach: Reach) -> WorkFiles {
         reach,
         not_utf8: 1,
         links: 2,
+        specials: 0,
         unreadable: 3,
     }
+}
+
+#[test]
+fn a_named_pipe_a_socket_or_a_device_the_walk_left_out_is_counted_with_what_it_could_not_list() {
+    let walked = WorkFiles {
+        specials: 4,
+        ..found(Reach::Whole)
+    };
+    assert_eq!(
+        files_event(Ok(walked)),
+        UiEvent::FilesListed {
+            listing: FileListing {
+                files: vec!["a.rs".to_owned(), "src/b.rs".to_owned()],
+                cut: Cut::Whole,
+                left_out: 10,
+            },
+        },
+        "1 name not UTF-8, 2 links, 4 pipes, sockets or devices and 3 folders not read are all left out, so 10"
+    );
 }
 
 fn disk_error() -> StoreError {

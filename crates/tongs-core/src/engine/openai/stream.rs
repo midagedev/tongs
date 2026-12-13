@@ -103,9 +103,14 @@ impl Machine {
         sink: &mut S,
     ) -> Result<Option<Completion>, Fault> {
         let flow = match input {
-            Input::Chunk(chunk) => self.events(sink, Ending::Blank, |decoder, on_event| {
-                decoder.feed(chunk, on_event)
-            })?,
+            Input::Chunk(chunk) => {
+                // The one place a read of the body is told to the sink: before its events, which may be nothing but a
+                // comment, an empty delta or a usage chunk, and still say the connection is alive.
+                sink.heard();
+                self.events(sink, Ending::Blank, |decoder, on_event| {
+                    decoder.feed(chunk, on_event)
+                })?
+            }
             Input::End => match self.events(sink, Ending::EndOfBody, SseDecoder::finish)? {
                 Flow::Done => Flow::Done,
                 Flow::More if self.receiver.answer.finish.is_some() => {

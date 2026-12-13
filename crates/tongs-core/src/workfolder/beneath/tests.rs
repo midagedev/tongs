@@ -7,9 +7,14 @@
 use std::fs;
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::symlink;
-use std::path::PathBuf;
+use std::os::unix::net::UnixListener;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
-use super::{Dir, Kind, link_in_the_way};
+use rustix::fs::{CWD, Mode, OFlags, openat};
+
+use super::{Dir, Kind, Opened, Special, link_in_the_way};
 use crate::workfolder::WorkFolder;
 
 /// A temporary folder with a work folder `root` and a sibling `outside` that holds a file no tool may reach.
@@ -84,7 +89,10 @@ fn on_both_walks(check: impl Fn(bool)) {
     check(true);
 }
 
-fn read(mut file: fs::File) -> String {
+fn read(opened: Opened) -> String {
+    let Opened::File { mut file, .. } = opened else {
+        panic!("a regular file was expected, this opened {opened:?}");
+    };
     let mut text = String::new();
     file.read_to_string(&mut text).expect("the file reads");
     text
@@ -413,5 +421,106 @@ fn a_rename_between_two_held_folders_moves_the_name_and_stat_says_what_is_there(
         );
         from.create_new("scrap.txt").expect("a free name");
         from.remove_file("scrap.txt").expect("removed");
+    });
+}
+
+/// How long a test lets an `open` run before it calls it blocked: far longer than any open of a local name.
+const OPEN_GUARD: Duration = Duration::from_secs(20);
+
+/// A named pipe at `at`.
+fn make_pipe(at: &Path) {
+    // `rustix` has no `mknodat` on Apple targets, where this suite runs too.
+    let made = std::process::Command::new("mkfifo")
+        .arg(at)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo made the pipe at {at:?}: {made}");
+}
+
+/// What `names` below the work folder opens as, asked on a thread, so a call that waits for a writer fails this test by the
+/// guard and does not hang it; the thread is then let go by a writer that does not wait.
+fn opened_within_the_guard(scratch: &Scratch, by_component: bool, names: &[&str]) -> Opened {
+    let dir = scratch.dir(by_component);
+    let owned: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let names: Vec<&str> = owned.iter().map(String::as_str).collect();
+        sender.send(dir.open(&names)).ok();
+    });
+    let Ok(opened) = receiver.recv_timeout(OPEN_GUARD) else {
+        // A reader that waits for a writer is let through by a writer that does not wait; it finds none otherwise.
+        let at = scratch.root.join(names.join("/"));
+        openat(CWD, &at, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()).ok();
+        panic!("opening {names:?} did not return within {OPEN_GUARD:?}: it waits for a writer");
+    };
+    opened.expect("the name opens")
+}
+
+#[test]
+fn a_named_pipe_opens_without_waiting_for_a_writer_and_is_said_to_be_one_unread() {
+    let scratch = Scratch::new("pipe");
+    make_pipe(&scratch.root.join("pipe"));
+    make_pipe(&scratch.root.join("real/deep-pipe"));
+    on_both_walks(|by_component| {
+        for names in [&["pipe"][..], &["real", "deep-pipe"][..]] {
+            let opened = opened_within_the_guard(&scratch, by_component, names);
+            assert!(
+                matches!(opened, Opened::Special(Special::Pipe)),
+                "{names:?} is a pipe and no file to read, not {opened:?} (by_component {by_component})"
+            );
+        }
+    });
+}
+
+#[test]
+fn a_socket_a_folder_and_a_file_open_as_what_they_are() {
+    let scratch = Scratch::new("kinds");
+    let _bound = UnixListener::bind(scratch.root.join("sock")).expect("a socket is bound");
+    on_both_walks(|by_component| {
+        let socket = opened_within_the_guard(&scratch, by_component, &["sock"]);
+        assert!(
+            matches!(socket, Opened::Special(Special::Socket)),
+            "a socket cannot be opened and is named, not an error: {socket:?} (by_component {by_component})"
+        );
+        let folder = opened_within_the_guard(&scratch, by_component, &["real"]);
+        assert!(matches!(folder, Opened::Dir), "a folder is one: {folder:?}");
+        let file = opened_within_the_guard(&scratch, by_component, &["real", "file.txt"]);
+        assert!(
+            matches!(&file, Opened::File { len: 6, .. }),
+            "a file of six bytes, with the length of its own descriptor: {file:?}"
+        );
+    });
+}
+
+#[test]
+fn a_listing_and_a_stat_name_a_pipe_and_a_socket_as_special() {
+    let scratch = Scratch::new("slist");
+    make_pipe(&scratch.root.join("pipe"));
+    let _bound = UnixListener::bind(scratch.root.join("sock")).expect("a socket is bound");
+    on_both_walks(|by_component| {
+        let dir = scratch.dir(by_component);
+        let mut seen: Vec<(String, Kind)> = dir
+            .entries()
+            .expect("the folder lists")
+            .map(|entry| {
+                let entry = entry.expect("an entry");
+                (entry.name.to_string_lossy().into_owned(), entry.kind)
+            })
+            .collect();
+        seen.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            seen,
+            [
+                ("pipe".to_owned(), Kind::Special(Special::Pipe)),
+                ("real".to_owned(), Kind::Dir),
+                ("sock".to_owned(), Kind::Special(Special::Socket)),
+            ],
+            "a pipe and a socket are listed as their own kind, which no tool opens"
+        );
+        assert_eq!(
+            dir.stat("pipe").expect("a pipe is stat'd").kind,
+            Kind::Special(Special::Pipe),
+            "stat says the same as the listing"
+        );
     });
 }

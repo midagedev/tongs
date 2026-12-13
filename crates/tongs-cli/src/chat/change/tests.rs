@@ -125,6 +125,35 @@ fn the_file_is_read_as_it_is_or_refused_by_name() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
+/// A path that is a named pipe or a socket is no file to preview: [`current`] says what it is and does not wait for a
+/// writer (the pipe's other end is never opened here). Asked on a thread so a regression fails by the guard.
+#[cfg(unix)]
+#[test]
+fn a_named_pipe_and_a_socket_are_refused_by_what_they_are_and_are_not_waited_for() {
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let (work, top) = granted("change-special");
+    // `rustix` has no `mknodat` on Apple targets, where this suite runs too.
+    let made = std::process::Command::new("mkfifo")
+        .arg(top.join("pipe"))
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo made the pipe: {made}");
+    let _socket = UnixListener::bind(top.join("sock")).expect("a socket is bound");
+    let (sender, receiver) = mpsc::channel();
+    let pipe = work.resolve("pipe").unwrap();
+    let sock = work.resolve("sock").unwrap();
+    std::thread::spawn(move || sender.send((current(&pipe), current(&sock))).ok());
+    let (pipe, sock) = receiver
+        .recv_timeout(Duration::from_secs(20))
+        .expect("`current` returns without a writer on the pipe");
+    assert_eq!(pipe, Err(NoDiff::Special(Special::Pipe)));
+    assert_eq!(sock, Err(NoDiff::Special(Special::Socket)));
+    fs::remove_dir_all(&top).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn a_folder_swapped_for_a_link_after_the_call_was_planned_shows_no_file_from_outside_the_work_folder()

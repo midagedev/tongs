@@ -186,6 +186,11 @@ pub enum Delta<'a> {
 pub trait Sink {
     /// Takes the next delta.
     fn delta(&mut self, delta: Delta<'_>);
+
+    /// The connection said something: bytes of the answer's body arrived, whatever they hold (a delta, an empty one, a
+    /// usage chunk, an SSE comment or a keep-alive line). Called once for each read of the body, before the deltas in it
+    /// reach [`Sink::delta`]. The run's idle limit reads it as "the server is alive". Nothing by default.
+    fn heard(&mut self) {}
 }
 
 /// A finished answer with what its response reported (design §4.1).

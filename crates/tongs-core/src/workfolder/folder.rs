@@ -1,10 +1,10 @@
 //! The granted roots, the resolver that places a path under one of them, and the proof it was placed: `WorkPath`.
 
-use std::fs::{self, File};
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::beneath::Dir;
+use super::beneath::{Dir, Opened};
 use super::error::{RootFault, WorkFolderError};
 use super::lexical::{CaseRule, Lexical, PathFault, PathStyle};
 use super::walk::{Kind, Probe, ProbeError, WalkError, walk};
@@ -145,13 +145,15 @@ impl WorkPath {
     }
 
     /// What this path names, open read-only, opened below its root with no link followed: what is read through it is the
-    /// file that was opened, not a name looked up again. A directory opens too; its metadata says what it is. This is how
-    /// a host reads a file of a work folder that a tool named (the card of an approval shows the file a call would change).
+    /// file that was opened, not a name looked up again. The answer says what came open ([`Opened`]): a regular file with
+    /// its length, a directory, or a named pipe, socket or device that was closed again unread (opening a pipe that has no
+    /// writer would wait for one, so it is opened without waiting and never read). This is how a host reads a file of a work
+    /// folder that a tool named (the card of an approval shows the file a call would change).
     ///
     /// # Errors
     ///
     /// The `open` that failed, and a link where the resolver found none (the path changed since it was resolved).
-    pub fn open_file(&self) -> io::Result<File> {
+    pub fn open_file(&self) -> io::Result<Opened> {
         self.root_dir()?.open(&self.names())
     }
 

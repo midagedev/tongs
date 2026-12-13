@@ -1,6 +1,5 @@
 //! `grep`: a regular expression over the lines of the files below a path.
 
-use std::fs::File;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
@@ -19,9 +18,9 @@ use crate::tools::plan::{Effect, Plan};
 use crate::tools::registry::Tool;
 use crate::tools::seam::{BoxFuture, Bytes};
 use crate::tools::spec::ToolSpec;
-use crate::tools::support::{Stop, blocking, io_error, parse_args, push_fmt};
-use crate::workfolder::WorkPath;
+use crate::tools::support::{Stop, blocking, io_error, parse_args, push_fmt, special_file};
 use crate::workfolder::beneath::Dir;
+use crate::workfolder::{Opened, WorkPath};
 
 const DESCRIPTION: &str = "Search the lines of the files under a path for a regular expression and list each matching line as path:line: text. Files that .gitignore hides, the .git folder and binary files are skipped, and the result says how many. Set literal to search for the text as written.";
 
@@ -114,7 +113,10 @@ enum Skip {
     Large,
     /// It is a symbolic link, which the walk reports and never follows.
     Link,
-    /// It could not be opened or read: no permission, removed after the walk named it, a socket, a read error.
+    /// It is a named pipe, a socket or a device, or became one or a folder after the walk named it: `grep` never reads
+    /// one.
+    Special,
+    /// It could not be opened or read: no permission, removed after the walk named it, a read error.
     Unreadable,
 }
 
@@ -133,6 +135,7 @@ struct Skipped {
     binary: usize,
     large: usize,
     links: usize,
+    special: usize,
     unreadable: usize,
 }
 
@@ -143,6 +146,7 @@ impl Skipped {
             Skip::Binary => &mut self.binary,
             Skip::Large => &mut self.large,
             Skip::Link => &mut self.links,
+            Skip::Special => &mut self.special,
             Skip::Unreadable => &mut self.unreadable,
         };
         *count = count.saturating_add(1);
@@ -184,9 +188,8 @@ impl Tool for GrepTool {
             blocking(cancel, move |stop| {
                 let regex = compile(&args)?;
                 let start = work.recheck(&planned)?;
-                let meta = start
+                let opened = start
                     .open_file()
-                    .and_then(|file| file.metadata())
                     .map_err(|error| io_error("grep", &start, &error))?;
                 let glob = args
                     .glob
@@ -195,18 +198,24 @@ impl Tool for GrepTool {
                     .transpose()?;
                 let mut search = Search::new(regex, glob, &start, &limits, stop);
                 let mut walker = Walker::new(&start, stop);
-                if meta.is_dir() {
-                    // Every file is opened below this directory, held open, with no link followed.
-                    let held = start
-                        .open_dir()
-                        .map_err(|error| io_error("grep", &start, &error))?;
-                    walker.walk(&held, usize::MAX, &mut |found| search.visit(found, &held))?;
-                    if let Some(error) = search.failure.take() {
-                        return Err(error);
+                match opened {
+                    Opened::Dir => {
+                        // Every file is opened below this directory, held open, with no link followed.
+                        let held = start
+                            .open_dir()
+                            .map_err(|error| io_error("grep", &start, &error))?;
+                        walker.walk(&held, usize::MAX, &mut |found| search.visit(found, &held))?;
+                        if let Some(error) = search.failure.take() {
+                            return Err(error);
+                        }
                     }
-                } else {
-                    let shown = start.shown().to_owned();
-                    search.file(start.open_file(), &shown)?;
+                    // The one file the path names, searched as it was opened.
+                    Opened::File { .. } => {
+                        let shown = start.shown().to_owned();
+                        search.file(Ok(opened), &shown)?;
+                    }
+                    // A pipe, socket or device named outright is the whole question: refused by name, not skipped.
+                    Opened::Special(what) => return Err(special_file(&start, what)),
                 }
                 Ok(ToolOutput::new(report(
                     &args.pattern,
@@ -267,6 +276,11 @@ impl<'a> Search<'a> {
                 self.skipped.add(Skip::Link);
                 return Flow::Continue;
             }
+            // Never opened: a named pipe with no writer would wait for one.
+            Kind::Special(_) => {
+                self.skipped.add(Skip::Special);
+                return Flow::Continue;
+            }
             Kind::File(_) => {}
         }
         let path = self.start.join(&found.rel);
@@ -292,7 +306,7 @@ impl<'a> Search<'a> {
 
     /// Searches one file, opened by the caller below a held directory, and counts it when it is not searched: every file
     /// the walk hands over is searched or skipped for a reason the footer names ([`Visit`]).
-    fn file(&mut self, opened: io::Result<File>, shown: &str) -> Result<Flow, ToolError> {
+    fn file(&mut self, opened: io::Result<Opened>, shown: &str) -> Result<Flow, ToolError> {
         match self.read(opened, shown)? {
             Visit::Searched(flow) => Ok(flow),
             Visit::Skipped(skip) => {
@@ -303,16 +317,17 @@ impl<'a> Search<'a> {
     }
 
     /// Matches the lines of one file, or says why it was not.
-    fn read(&mut self, opened: io::Result<File>, shown: &str) -> Result<Visit, ToolError> {
+    fn read(&mut self, opened: io::Result<Opened>, shown: &str) -> Result<Visit, ToolError> {
         self.stop.check()?;
-        let Ok(mut file) = opened else {
-            return Ok(Visit::Skipped(Skip::Unreadable));
-        };
-        let Ok(meta) = file.metadata() else {
-            return Ok(Visit::Skipped(Skip::Unreadable));
+        let (mut file, len) = match opened {
+            Ok(Opened::File { file, len }) => (file, len),
+            // Named a file when the walk listed it, a pipe, socket or device when it was opened: closed unread.
+            Ok(Opened::Special(_)) => return Ok(Visit::Skipped(Skip::Special)),
+            // A folder in the place of a file, or a name that could not be opened.
+            Ok(Opened::Dir) | Err(_) => return Ok(Visit::Skipped(Skip::Unreadable)),
         };
         let limit = self.limits.grep_file_bytes.get();
-        if meta.len() > limit {
+        if len > limit {
             return Ok(Visit::Skipped(Skip::Large));
         }
         // One byte past the limit is enough to tell a file that grew since its length was read.
@@ -440,6 +455,7 @@ fn report(pattern: &str, base: &str, search: &Search<'_>, ignored: usize) -> Str
         binary,
         large,
         links,
+        special,
         unreadable,
     } = &search.skipped;
     let mut left: Vec<String> = Vec::new();
@@ -462,6 +478,13 @@ fn report(pattern: &str, base: &str, search: &Search<'_>, ignored: usize) -> Str
             "{} symbolic {}",
             links,
             plural(*links, "link", "links")
+        ));
+    }
+    if *special > 0 {
+        left.push(format!(
+            "{} special {} (named pipe, socket or device)",
+            special,
+            plural(*special, "file", "files")
         ));
     }
     if *unreadable > 0 {

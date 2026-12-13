@@ -13,7 +13,7 @@ use rustix::fs::{
 };
 use rustix::io::Errno;
 
-use super::{Entry, Kind, check};
+use super::{Entry, Kind, Opened, Special, check};
 use crate::store::dir::durable::{Durable, sync_held};
 
 /// How a directory is opened: read-only, and nothing followed, so a link in its place is a refusal.
@@ -104,7 +104,7 @@ impl Iterator for Entries {
                 FileType::Fifo
                 | FileType::Socket
                 | FileType::CharacterDevice
-                | FileType::BlockDevice => Kind::Other,
+                | FileType::BlockDevice => Kind::Special(special_of(entry.file_type())),
             };
             return Some(Ok(Entry { name, kind }));
         }
@@ -120,7 +120,19 @@ fn kind_of(file_type: FileType) -> Kind {
         | FileType::Socket
         | FileType::CharacterDevice
         | FileType::BlockDevice
-        | FileType::Unknown => Kind::Other,
+        | FileType::Unknown => Kind::Special(special_of(file_type)),
+    }
+}
+
+/// What a type that is not a file, a directory or a link is.
+fn special_of(file_type: FileType) -> Special {
+    match file_type {
+        FileType::Fifo => Special::Pipe,
+        FileType::Socket => Special::Socket,
+        FileType::CharacterDevice | FileType::BlockDevice => Special::Device,
+        FileType::Directory | FileType::RegularFile | FileType::Symlink | FileType::Unknown => {
+            Special::Unknown
+        }
     }
 }
 
@@ -186,15 +198,39 @@ impl Dir {
         Ok(Self::new(fd, path, self.by_component))
     }
 
-    /// The thing `names` leads to below this directory, open read-only, nothing followed. Whether it is a file or a
-    /// directory is for its metadata to say.
+    /// The thing `names` leads to below this directory, open read-only, nothing followed, and what it is, read off the
+    /// descriptor that came open: a regular file, a directory, or a pipe, socket or device that is closed again unread
+    /// ([`Opened`]).
+    ///
+    /// It is opened `O_NONBLOCK`, so a named pipe that has no writer is not waited for, and `O_NOCTTY`, so a terminal
+    /// device does not become this process's. A regular file and a directory ignore both. The walk's own kind
+    /// ([`Kind::Special`]) keeps a tool from asking for such a name at all; this is for the name that was a file when
+    /// the walk listed it and is a pipe now.
     ///
     /// # Errors
     ///
     /// The `open` that failed; [`link_in_the_way`] when a name is a link.
-    pub(crate) fn open(&self, names: &[&str]) -> io::Result<File> {
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        Ok(File::from(self.walk(names, flags, Mode::empty())?))
+    pub(crate) fn open(&self, names: &[&str]) -> io::Result<Opened> {
+        let flags =
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK | OFlags::NOCTTY;
+        match self.walk(names, flags, Mode::empty()) {
+            Ok(fd) => Opened::of(File::from(fd)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(error),
+            // A socket cannot be opened (`ENXIO` on Linux, `EOPNOTSUPP` on macOS) and a device may refuse the open: what
+            // the name is, is the answer, not the errno. A name that is not one of those keeps the error it got.
+            Err(error) => self.named_special(names).ok_or(error),
+        }
+    }
+
+    /// What the name `names` leads to is, when it is a pipe, socket or device by `lstat`: the answer for an `open` that
+    /// failed. `None` for any other name, and for one that is gone.
+    fn named_special(&self, names: &[&str]) -> Option<Opened> {
+        let (last, above) = names.split_last()?;
+        let meta = self.dir(above).ok()?.stat(last).ok()?;
+        match meta.kind {
+            Kind::Special(special) => Some(Opened::Special(special)),
+            Kind::Dir | Kind::File | Kind::Link => None,
+        }
     }
 
     /// A new file called `name` in this directory, open for writing; it must not be there.

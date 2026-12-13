@@ -1943,6 +1943,28 @@ mod tests {
         }
     }
 
+    /// An answer cut at the length limit and the turn that goes on from it (`tongs chat`, design §6.3) are two model turns
+    /// the core streams one after the other: the transcript keeps every piece of text, in order.
+    #[test]
+    fn the_text_of_a_cut_answer_and_of_the_turn_that_goes_on_from_it_are_both_in_the_transcript_in_order()
+     {
+        let mut s = state(60, 12);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        event(&mut s, UiEvent::TurnStarted);
+        event(&mut s, delta("first half, cut here "));
+        event(&mut s, UiEvent::TurnStarted);
+        event(&mut s, delta("and the second half."));
+        event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+        let shown = committed(&mut s).join("\n");
+        let first = shown.find("first half, cut here");
+        let second = shown.find("and the second half.");
+        assert!(
+            matches!((first, second), (Some(a), Some(b)) if a < b),
+            "both pieces are in the transcript, the cut one first: {shown:?}"
+        );
+    }
+
     #[test]
     fn a_recorded_tick_that_changed_what_the_view_shows_asks_for_a_frame_and_one_that_did_not_asks_for_nothing()
      {

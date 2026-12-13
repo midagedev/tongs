@@ -13,6 +13,16 @@ use tongs_core::tools::{
 };
 use tongs_core::workfolder::WorkFolder;
 
+/// A named pipe at `at`, made by `mkfifo(1)`: `rustix` has no `mknodat` on Apple targets, where the suite runs too.
+#[cfg(unix)]
+pub(crate) fn make_pipe(at: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .arg(at)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success(), "mkfifo made the pipe at {at:?}: {made}");
+}
+
 /// A directory that is removed when the value drops. Its name carries the test's name and the process id, so two test
 /// binaries running at once never share one.
 pub(crate) struct TempDir {

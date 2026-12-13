@@ -595,8 +595,8 @@ pub struct FileListing {
     pub files: Vec<String>,
     /// Whether a bound of the walk cut it short.
     pub cut: Cut,
-    /// What the walk met and did not list: names that are not UTF-8, symbolic links (never followed) and each folder
-    /// it could not read.
+    /// What the walk met and did not list: names that are not UTF-8, symbolic links (never followed), named pipes, sockets
+    /// and devices, and each folder it could not read.
     pub left_out: u32,
 }
 

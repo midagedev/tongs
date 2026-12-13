@@ -41,7 +41,7 @@ use std::time::Duration;
 
 use tokio::select;
 use tokio::task::JoinSet;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep_until};
 use tongs_core::clock::{Clock, SystemClock};
 use tongs_core::compaction::Upkeep;
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
@@ -78,7 +78,7 @@ use crate::mail::{self, Mail};
 use crate::mcp::{InSession, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
-use crate::printed::Stdout;
+use crate::printed::{self, Stdout};
 use crate::reach;
 use crate::script::Place;
 use crate::served::ServedAs;
@@ -101,13 +101,38 @@ fn prompt_of(said: &Said, input: Input<'_>) -> Result<Prompt, Failure> {
     .map_err(Failure::Prompt)
 }
 
-/// When the whole run must end, and the seconds it was given: `--timeout` or the file's `timeout`, counted from now by the
-/// clock the harness runs on ([`SystemClock`], the seat the CLI never replaces). The core's [`Deadline`] is the one owner of
-/// the instant: the session is told it ([`Session::set_deadline`]) for the model's notes, and the driver stops the run at it.
-fn deadline_of(settings: &Resolved) -> Option<(Deadline, NonZeroU64)> {
+/// The run's time limit (`--timeout` or the file's `timeout`), counted once from one start in two places.
+#[derive(Clone, Copy, Debug)]
+struct Timed {
+    /// For the model's notes: the limit and what is left of it, on the clock the harness runs on ([`SystemClock`], the seat
+    /// the CLI never replaces). The session is told it ([`Session::set_deadline`]).
+    deadline: Deadline,
+    /// The instant the driver stops the run at, on the monotonic clock. This is the authority: a laptop that sleeps or a
+    /// wall clock that is stepped moves `deadline` and not this, so neither ends a run early or keeps it past its limit.
+    /// The two are read back to back from the start, so the notes can differ from the stop by the wall clock's own drift
+    /// and no more.
+    stop_at: Instant,
+    /// The seconds the run was given, for the refusal that names them.
+    seconds: NonZeroU64,
+}
+
+/// How far past its start a stop is put when the limit is too long for the clock to count to: longer than any run lives.
+const FAR: Duration = Duration::from_secs(60 * 60 * 24 * 365 * 30);
+
+/// The time limit of the run, counted from now: `--timeout` or the file's `timeout`.
+fn deadline_of(settings: &Resolved) -> Option<Timed> {
     let seconds = settings.timeout.as_ref()?.value;
     let total = Millis::new(seconds.get().saturating_mul(1000));
-    Some((Deadline::counted_from(SystemClock.now(), total), seconds))
+    let (now, started) = (SystemClock.now(), Instant::now());
+    let stop_at = started
+        .checked_add(Duration::from_millis(total.get()))
+        .or_else(|| started.checked_add(FAR))
+        .unwrap_or(started);
+    Some(Timed {
+        deadline: Deadline::counted_from(now, total),
+        stop_at,
+        seconds,
+    })
 }
 
 /// The window as the chat settles it (the file's `context`, else what the server declares at `/props`) and the file's
@@ -454,15 +479,15 @@ impl<'a> Sink<'a> {
     fn new(
         out: &'a mut dyn Write,
         err: &'a mut dyn Write,
-        agent: &Agent,
+        (output, deltas): (Output, JsonDeltas),
         asked: &str,
         stdout: Stdout,
     ) -> Self {
         Self {
             out,
             err,
-            output: agent.output,
-            deltas: agent.json_deltas,
+            output,
+            deltas,
             held: None,
             asked: asked.to_owned(),
             served: ServedAs::default(),
@@ -568,9 +593,10 @@ impl Sink<'_> {
         if let Event::InboxRefused { refusal, .. } = event {
             return self.stderr_line(&mail::row("", refusal.text()));
         }
-        // The run goes on without compacting its tool loop again: said once, as a refusal row is.
+        // The run goes on without compacting its tool loop again: said once, as a refusal row is. The text quotes the
+        // server's own error message, so it is any text: one line and inert, as every row above it.
         if let Event::CompactionStopped { refusal } = event {
-            return self.stderr_line(refusal.text());
+            return self.stderr_line(&printed::inert(refusal.text()));
         }
         if let Event::Posted { text, .. } = event {
             return self.stderr_line(&mail::row("told: ", text));
@@ -659,24 +685,15 @@ struct Driver<'a> {
     signals: &'a mut Signals,
     cancel: CancellationToken,
     /// `--timeout`: when the whole run must end, and the seconds it was given.
-    deadline: Option<(Deadline, NonZeroU64)>,
+    deadline: Option<Timed>,
     cause: Option<Cause>,
 }
 
 /// What the session is told before its prompt of how the run is bounded: whether it compacts its own tool loop and, when
 /// `--timeout` is set, the limit, which is the instant the run is stopped at (the model's notes and the stop come from one).
-fn bound(
-    session: &Session,
-    upkeep: Upkeep,
-    timed: Option<(Deadline, NonZeroU64)>,
-) -> Result<(), RunError> {
+fn bound(session: &Session, upkeep: Upkeep, timed: Option<Timed>) -> Result<(), RunError> {
     session.set_upkeep(upkeep)?;
-    session.set_deadline(timed.map(|(deadline, _)| deadline))
-}
-
-/// How long until `deadline`, on the clock it was counted on; nothing once it has passed.
-fn left(deadline: Deadline) -> Duration {
-    Duration::from_millis(deadline.left(SystemClock.now()).get())
+    session.set_deadline(timed.map(|timed| timed.deadline))
 }
 
 impl Driver<'_> {
@@ -705,8 +722,8 @@ impl Driver<'_> {
                     self.cause = Some(Cause::Signal(exit));
                     self.cancel.cancel();
                 }
-                () = sleep(armed.map_or(Duration::ZERO, |(deadline, _)| left(deadline))), if armed.is_some() => {
-                    self.cause = armed.map(|(_, seconds)| Cause::Timeout(seconds));
+                () = sleep_until(armed.map_or_else(Instant::now, |timed| timed.stop_at)), if armed.is_some() => {
+                    self.cause = armed.map(|timed| Cause::Timeout(timed.seconds));
                     self.cancel.cancel();
                 }
                 event = self.events.next(), if open => match event {
@@ -864,7 +881,7 @@ impl Afloat<'_> {
             sink: Sink::new(
                 out,
                 err,
-                agent,
+                (agent.output, agent.json_deltas),
                 engine_id.served_model.as_str(),
                 self.stdout,
             ),

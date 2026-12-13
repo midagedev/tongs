@@ -3,7 +3,8 @@
 //! ([`Walker`]): `.git` never entered, `.gitignore` rules honoured, symbolic links never followed, names in byte order.
 //!
 //! The list is paths only: no file is opened and no size is read. A path that leaves the list is counted, never dropped
-//! without a count: names that are not UTF-8, symbolic links, and each folder that could not be read.
+//! without a count: names that are not UTF-8, symbolic links, named pipes, sockets and devices, and each folder that could
+//! not be read.
 //!
 //! # What the bounds say of the work
 //!
@@ -73,6 +74,8 @@ pub struct WorkFiles {
     pub not_utf8: usize,
     /// Symbolic links, left out (a link is not followed, and a link to a file is not a file of the folder).
     pub links: usize,
+    /// Named pipes, sockets and devices, left out (none is a file of the folder, and none is opened).
+    pub specials: usize,
     /// Folders below the work folder that could not be read, left out whole.
     pub unreadable: usize,
 }
@@ -106,11 +109,12 @@ pub async fn list_work_files(
                 set_aside: bounds.set_aside,
             });
         let mut files = Vec::new();
-        let (mut links, mut at_depth) = (0_usize, false);
+        let (mut links, mut specials, mut at_depth) = (0_usize, 0_usize, false);
         walker.walk(&held, bounds.depth, &mut |found: Found| {
             match found.kind {
                 Kind::File(_) => files.push(found.rel),
                 Kind::Link => links += 1,
+                Kind::Special(_) => specials += 1,
                 Kind::Dir => {
                     // A folder at the last level is not entered: it may hold files, and the list says it is cut.
                     if found.rel.matches('/').count() + 1 >= bounds.depth {
@@ -132,6 +136,7 @@ pub async fn list_work_files(
             reach,
             not_utf8: walker.left.not_utf8,
             links,
+            specials,
             unreadable: walker.left.unreadable,
         })
     })

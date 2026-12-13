@@ -1448,6 +1448,10 @@ struct Events<'a> {
 }
 
 impl Sink for Events<'_> {
+    fn heard(&mut self) {
+        self.pulse.heard();
+    }
+
     fn delta(&mut self, delta: Delta<'_>) {
         let (timing, arrival) = self.timing.arrive(self.clock.now());
         self.timing = timing;

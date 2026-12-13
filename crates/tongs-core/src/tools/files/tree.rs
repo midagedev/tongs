@@ -21,8 +21,8 @@ use ignore::gitignore::{Gitignore, GitignoreBuilder};
 
 use crate::tools::error::ToolError;
 use crate::tools::support::Stop;
-use crate::workfolder::WorkPath;
 use crate::workfolder::beneath::{self, Dir};
+use crate::workfolder::{Opened, Special, WorkPath};
 
 /// What the walk found at one name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,6 +33,8 @@ pub(super) enum Kind {
     File(Size),
     /// A symbolic link, not followed.
     Link,
+    /// A named pipe, a socket or a device: never opened, so never read, and not a file of the folder.
+    Special(Special),
 }
 
 /// A file's size as far as the walk was asked to read it: reading it is one `lstat` a name, which a caller that only
@@ -292,7 +294,9 @@ impl<'a> Walker<'a> {
                 }
                 continue;
             }
-            let kind = if entry.kind == beneath::Kind::Link {
+            let kind = if let beneath::Kind::Special(special) = entry.kind {
+                Kind::Special(special)
+            } else if entry.kind == beneath::Kind::Link {
                 Kind::Link
             } else if is_dir {
                 Kind::Dir
@@ -352,10 +356,10 @@ fn io_failed(at: &Path, error: &io::Error) -> ToolError {
 /// itself no longer reads a `.gitignore` that is a link), a file that cannot be read, and a malformed line in one, are
 /// skipped as git skips them.
 fn load_ignore(dir: &Dir) -> Option<Gitignore> {
-    let mut file = dir.open(&[".gitignore"]).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    // A `.gitignore` that is a directory, a pipe, a socket or a device has no rules: `open` says which without reading it.
+    let Ok(Opened::File { mut file, .. }) = dir.open(&[".gitignore"]) else {
         return None;
-    }
+    };
     let mut text = String::new();
     file.read_to_string(&mut text).ok()?;
     let mut builder = GitignoreBuilder::new(dir.path());

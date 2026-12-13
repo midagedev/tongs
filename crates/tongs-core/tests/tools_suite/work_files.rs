@@ -270,3 +270,27 @@ async fn a_tree_of_ignored_names_past_the_set_aside_bound_says_the_list_is_cut_b
         "under the bound the ignored names are only left out"
     );
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_named_pipe_and_a_socket_are_counted_and_are_not_files_of_the_list() {
+    use crate::support::make_pipe;
+
+    let dir = TempDir::new("wf_special");
+    dir.file("a.txt", "1");
+    make_pipe(&dir.join("pipe"));
+    let _bound =
+        std::os::unix::net::UnixListener::bind(dir.join("sock")).expect("a socket is bound");
+    let found = walked(&dir, WIDE).await;
+    assert_eq!(
+        found.files,
+        ["a.txt"],
+        "neither is offered as a file, and neither was opened"
+    );
+    assert_eq!(found.specials, 2, "each is counted, never dropped silently");
+    assert_eq!(
+        (found.not_utf8, found.links, found.unreadable),
+        (0, 0, 0),
+        "and neither is counted as a link or an unreadable folder"
+    );
+}

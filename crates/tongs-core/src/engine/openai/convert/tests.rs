@@ -270,6 +270,23 @@ impl engine::Sink for Lines {
             Delta::CallArgs { index, piece } => format!("args {index} {piece}"),
         });
     }
+
+    fn heard(&mut self) {
+        self.0.push("heard".to_owned());
+    }
+}
+
+/// Added 2026-12-13: what the connection says reaches the run's sink as it is said, so the run's idle limit hears a server
+/// that sends comments and keep-alive lines. FAIL-first: the relay kept it from the sink (the default no-op).
+#[test]
+fn the_connection_speaking_reaches_the_sink_between_the_deltas() {
+    use wire::Sink as _;
+    let mut lines = Lines::default();
+    let mut relay = super::Relay { sink: &mut lines };
+    relay.heard();
+    relay.delta(wire::Delta::Text("a"));
+    relay.heard();
+    assert_eq!(lines.0, ["heard", "text a", "heard"]);
 }
 
 #[test]

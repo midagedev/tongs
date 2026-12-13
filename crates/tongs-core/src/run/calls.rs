@@ -724,6 +724,7 @@ impl ToolError {
             | Self::Barred(_)
             | Self::NotFound { .. }
             | Self::NotAFile { .. }
+            | Self::SpecialFile { .. }
             | Self::NotADirectory { .. }
             | Self::AlreadyExists { .. }
             | Self::NotText { .. }

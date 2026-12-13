@@ -624,24 +624,26 @@ what is sent" holds is in "What is left out" below.
   directional mark (U+200B, U+200E, U+200F, U+061C), an invisible operator (U+2060 to U+2064), a byte order mark
   (U+FEFF), a soft hyphen (U+00AD), U+180E, U+034F, or a Hangul filler (U+115F, U+1160, U+3164, U+FFA0). The zero-width
   joiner and non-joiner (U+200D, U+200C) stay allowed, because emoji sequences and several scripts spell words with
-  them. Names that are not UTF-8, symbolic links and folders that could not be read are not offered either. The row
-  counts them (`3 left out`) and says `list cut` when a bound stopped the walk. So a path Tab writes is one the
-  composer can show; the claim goes no further than that list: a character outside it that draws nothing (a variation
-  selector, another format character) is not caught, and text you type or paste is the composer's text as you made it.
+  them. Names that are not UTF-8, symbolic links, named pipes, sockets and devices, and folders that could not be read
+  are not offered either. The row counts them (`3 left out`) and says `list cut` when a bound stopped the walk. So a
+  path Tab writes is one the composer can show; the claim goes no further than that list: a character outside it that
+  draws nothing (a variation selector, another format character) is not caught, and text you type or paste is the
+  composer's text as you made it.
 - **The walk.** The first `@` of a chat asks the chat to walk the folder, once, off the UI's thread; the row says
-  `looking at the files…` until the list arrives. Each later new mention walks again and offers the list it has until the
-  new one arrives. Only one walk is out at a time. The walk is the one `list` and `grep` share: names in byte order,
-  `.git` never entered, `.gitignore` rules honoured (the root's and each folder's own), symbolic links never followed. It
-  visits at most 20 000 entries (files and folders) and goes at most 12 folders deep; a folder at the 12th level is not
-  entered, and the list is said to be cut. The work is bounded as well as the list: a folder is read only as far as the
-  walk can still visit it (the entries left of the 20 000, and one more), so a folder of millions of names is not read
-  whole, and the names kept are the first the operating system returned for it, not the first by name; the names that
-  `.gitignore` hides or that are not UTF-8 count against a bound of their own, 100 000 for the walk, past which the list
-  is cut too; no file's size is read (the entry's own type says file, folder or link); and a stop is looked for at every
-  name. The walk goes depth first, so a cut list holds the folders that came first in byte order, not the shallowest
-  files. Those numbers are design values, not measured ones. A walk that fails (the folder cannot be read) puts the
-  reason in the row (`files: ...`) and the next mention tries again; a failed list never blocks a message. A read that
-  never returns does not hold the chat: its end waits at most one second for what the walk still has out.
+  `looking at the files…` until the list arrives. Each later new mention walks again and offers the list it has until
+  the new one arrives. Only one walk is out at a time. The walk is the one `list` and `grep` share: names in byte order,
+  `.git` never entered, `.gitignore` rules honoured (the root's and each folder's own), symbolic links never followed,
+  named pipes, sockets and devices never opened. It visits at most 20 000 entries (files and folders) and goes at most
+  12 folders deep; a folder at the 12th level is not entered, and the list is said to be cut. The work is bounded as
+  well as the list: a folder is read only as far as the walk can still visit it (the entries left of the 20 000, and one
+  more), so a folder of millions of names is not read whole, and the names kept are the first the operating system
+  returned for it, not the first by name; the names that `.gitignore` hides or that are not UTF-8 count against a bound
+  of their own, 100 000 for the walk, past which the list is cut too; no file's size is read (the entry's own type says
+  file, folder or link); and a stop is looked for at every name. The walk goes depth first, so a cut list holds the
+  folders that came first in byte order, not the shallowest files. Those numbers are design values, not measured ones. A
+  walk that fails (the folder cannot be read) puts the reason in the row (`files: ...`) and the next mention tries
+  again; a failed list never blocks a message. A read that never returns does not hold the chat: its end waits at most
+  one second for what the walk still has out.
 - **Nothing costs when unused.** A chat in which no `@` is typed never walks.
 
 ## The prompt history

@@ -18,7 +18,7 @@ use crate::tools::plan::{Effect, Plan};
 use crate::tools::registry::Tool;
 use crate::tools::seam::{BoxFuture, Bytes};
 use crate::tools::spec::ToolSpec;
-use crate::tools::support::{Stop, blocking, io_error, parse_args, push_fmt};
+use crate::tools::support::{Stop, blocking, io_error, parse_args, push_fmt, regular};
 use crate::workfolder::WorkPath;
 
 const DESCRIPTION: &str = "Read a text file, or a range of its lines. Lines count from 1. A long file is cut and the result says which lines were not shown; call read again with start_line to continue. An image file (png, jpeg) is shown when the engine takes images; otherwise the result says why.";
@@ -115,16 +115,12 @@ enum Found {
 /// nothing there), and is named by its format when it is not ([`show_image`]); over the read limit it is refused on its
 /// head (`unsupported_image_format`) unless the head is text, and then it is as large as any file.
 fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Found, ToolError> {
-    let meta = path
-        .open_file()
-        .and_then(|file| file.metadata())
-        .map_err(|error| io_error("read", path, &error))?;
-    if meta.is_dir() {
-        return Err(ToolError::NotAFile {
-            path: path.shown().to_owned(),
-        });
-    }
-    let size = Bytes::new(meta.len());
+    let (_file, len) = regular(
+        path.open_file()
+            .map_err(|error| io_error("read", path, &error))?,
+        path,
+    )?;
+    let size = Bytes::new(len);
     // Only an engine that sees is held to the image bounds: a blind one is told the size, whatever it is.
     let bounds = sight.sees().map(|_| ImageLimits::default());
     let over_read_limit = size > limit;
@@ -171,9 +167,11 @@ fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Foun
 
 /// The first [`HEAD_BYTES`] of the file at `path`, or all of it when it is shorter.
 fn read_head(path: &WorkPath) -> Result<Vec<u8>, ToolError> {
-    let file = path
-        .open_file()
-        .map_err(|error| io_error("read", path, &error))?;
+    let (file, _len) = regular(
+        path.open_file()
+            .map_err(|error| io_error("read", path, &error))?,
+        path,
+    )?;
     head_of(file).map_err(|error| io_error("read", path, &error))
 }
 

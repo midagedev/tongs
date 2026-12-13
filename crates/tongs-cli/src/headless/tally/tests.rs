@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use tongs_core::engine::{CallId, ToolName};
+use tongs_core::entry::NoteKind;
 use tongs_core::events::{CallOutcome, Event, RetryCause, TurnEnd, Wait};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
@@ -218,4 +219,157 @@ fn the_text_of_a_stream_that_failed_is_dropped_when_its_request_is_sent_again() 
     tally.see(&delta("Kept"));
     tally.see(&retry(RetryCause::Status(503)));
     assert_eq!(tally.text(), "Kept");
+}
+
+fn delta(text: &str) -> Event {
+    Event::TextDelta { text: text.into() }
+}
+
+/// The `note` event of kind `kind`, as the run sends it.
+fn noted(kind: NoteKind) -> Event {
+    Event::Noted {
+        entry: EntryId::from_bytes([3; 16]),
+        note: kind,
+        text: Arc::from("a note"),
+    }
+}
+
+fn turn(tally: &mut Tally, turn: u32, text: &[&str]) {
+    tally.see(&Event::TurnStarted { turn });
+    for piece in text {
+        tally.see(&delta(piece));
+    }
+    tally.see(&turn_ended(None, None, Verdict::NotReported));
+}
+
+/// A turn cut at the length limit and the turn that goes on from it are one answer, joined in order with nothing
+/// between them, since the model continues where it stopped. FAIL-first: the tally cleared its text at every turn's
+/// start, so this read `def`.
+#[test]
+fn an_answer_cut_at_the_length_limit_and_continued_is_the_pieces_joined_with_nothing_between_them()
+{
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["ab", "c"]);
+    tally.see(&noted(NoteKind::Length));
+    turn(&mut tally, 2, &["de", "f"]);
+    assert_eq!(
+        tally.text(),
+        "abcdef",
+        "both turns, in order, nothing between"
+    );
+    assert_eq!(tally.turns(), 2);
+}
+
+#[test]
+fn each_cut_in_a_chain_adds_its_text_and_the_last_turn_ends_it() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["a"]);
+    tally.see(&noted(NoteKind::Length));
+    turn(&mut tally, 2, &["b"]);
+    tally.see(&noted(NoteKind::Length));
+    turn(&mut tally, 3, &["c"]);
+    assert_eq!(tally.text(), "abc");
+}
+
+#[test]
+fn a_cut_the_run_ends_on_is_the_whole_chain_and_a_cut_alone_is_its_own_text() {
+    // The run goes on from the first cut, and the second ends it (no `length` note follows a cut the run stops at).
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["abc"]);
+    tally.see(&noted(NoteKind::Length));
+    turn(&mut tally, 2, &["def"]);
+    assert_eq!(
+        tally.text(),
+        "abcdef",
+        "what arrived is what stdout holds: every piece"
+    );
+    let mut alone = Tally::default();
+    turn(&mut alone, 1, &["abc"]);
+    assert_eq!(alone.text(), "abc", "a cut with no go-on after it");
+}
+
+#[test]
+fn a_note_of_another_kind_between_the_cut_and_the_next_turn_does_not_end_the_go_on() {
+    // At a turn boundary the run reads its inbox and tells the time before the request that goes on is built.
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["abc"]);
+    tally.see(&noted(NoteKind::Length));
+    tally.see(&noted(NoteKind::Deadline));
+    turn(&mut tally, 2, &["def"]);
+    assert_eq!(tally.text(), "abcdef");
+}
+
+#[test]
+fn a_turn_that_ends_in_calls_is_left_behind_by_the_next_turn_as_before_and_so_is_a_chain() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["let me look"]);
+    turn(&mut tally, 2, &["the answer"]);
+    assert_eq!(
+        tally.text(),
+        "the answer",
+        "a turn that ended in calls is not the answer"
+    );
+    // A chain that goes on, then ends in calls: the turn after the calls starts the answer again.
+    let mut chain = Tally::default();
+    turn(&mut chain, 1, &["abc"]);
+    chain.see(&noted(NoteKind::Length));
+    turn(&mut chain, 2, &["def and a call"]);
+    chain.see(&finished(CallOutcome::NotRun));
+    turn(&mut chain, 3, &["the answer"]);
+    assert_eq!(
+        chain.text(),
+        "the answer",
+        "the cut answer and its continuation led to calls, so neither is the answer"
+    );
+}
+
+#[test]
+fn a_retry_in_the_turn_that_goes_on_takes_back_that_turns_text_and_never_the_cut_turns() {
+    let retry = |cause| Event::Waiting {
+        wait: Wait::Retry {
+            attempt: 1,
+            of: 5,
+            after: Millis::new(1_000),
+            cause,
+            why: tongs_core::events::Refusal::of(&"stream_error: overloaded — wait"),
+        },
+        since: UnixMillis::new(0),
+    };
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["abc"]);
+    tally.see(&noted(NoteKind::Length));
+    tally.see(&Event::TurnStarted { turn: 2 });
+    tally.see(&delta("de"));
+    tally.see(&retry(RetryCause::Stream));
+    assert_eq!(
+        tally.text(),
+        "abc",
+        "the failed attempt's `de` is gone and the cut turn's text stays"
+    );
+    tally.see(&delta("def"));
+    assert_eq!(tally.text(), "abcdef", "the retry's text follows it");
+    // A retry that streamed nothing before drops nothing.
+    tally.see(&retry(RetryCause::Status(503)));
+    assert_eq!(tally.text(), "abcdef");
+}
+
+#[test]
+fn a_turn_that_goes_on_from_a_cut_and_holds_nothing_is_asked_again_from_the_same_place() {
+    let mut tally = Tally::default();
+    turn(&mut tally, 1, &["abc"]);
+    tally.see(&noted(NoteKind::Length));
+    turn(&mut tally, 2, &[]);
+    tally.see(&noted(NoteKind::Empty));
+    turn(&mut tally, 3, &["def"]);
+    assert_eq!(
+        tally.text(),
+        "abcdef",
+        "the empty turn between the cut and the continuation takes nothing away"
+    );
+    // An empty turn that goes on from nothing starts the answer again as any turn does.
+    let mut plain = Tally::default();
+    turn(&mut plain, 1, &[]);
+    plain.see(&noted(NoteKind::Empty));
+    turn(&mut plain, 2, &["Here it is."]);
+    assert_eq!(plain.text(), "Here it is.");
 }

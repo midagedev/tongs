@@ -146,7 +146,8 @@ impl Tool for ListTool {
     }
 }
 
-/// The line `list` writes for `found`: folders marked with a trailing `/`, files with their size, links said.
+/// The line `list` writes for `found`: folders marked with a trailing `/`, files with their size, links, pipes, sockets and
+/// devices said.
 fn line_of(found: Found) -> String {
     match found.kind {
         Kind::Dir => format!("{}/", found.rel),
@@ -154,6 +155,7 @@ fn line_of(found: Found) -> String {
         // `list` reads every size, so this is not reached; the name alone says no size was read.
         Kind::File(Size::Unread) => found.rel,
         Kind::Link => format!("{} (symbolic link)", found.rel),
+        Kind::Special(what) => format!("{} ({what})", found.rel),
     }
 }
 

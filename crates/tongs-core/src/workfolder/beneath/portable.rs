@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use super::{Entry, Kind, check};
+use super::{Entry, Kind, Opened, Special, check};
 use crate::store::dir::durable::{Durable, sync_dir};
 
 /// A directory, by its path.
@@ -67,7 +67,7 @@ impl Iterator for Entries {
             } else if file_type.is_file() {
                 Kind::File
             } else {
-                Kind::Other
+                Kind::Special(Special::of(file_type))
             };
             Ok(Entry {
                 name: OsString::from(entry.file_name()),
@@ -86,7 +86,7 @@ fn kind_of(meta: &fs::Metadata) -> Kind {
     } else if file_type.is_file() {
         Kind::File
     } else {
-        Kind::Other
+        Kind::Special(Special::of(file_type))
     }
 }
 
@@ -151,13 +151,13 @@ impl Dir {
         .checked()
     }
 
-    /// The thing `names` leads to, open read-only.
+    /// The thing `names` leads to, open read-only, and what it is ([`Opened`]).
     ///
     /// # Errors
     ///
     /// The `open` failure.
-    pub(crate) fn open(&self, names: &[&str]) -> io::Result<File> {
-        File::open(self.joined(names)?)
+    pub(crate) fn open(&self, names: &[&str]) -> io::Result<Opened> {
+        Opened::of(File::open(self.joined(names)?)?)
     }
 
     /// A new file called `name`, open for writing; it must not be there.

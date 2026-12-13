@@ -20,6 +20,7 @@ mod folder;
 mod lexical;
 mod walk;
 
+pub use beneath::{Opened, Special};
 pub use error::{RootFault, WorkFolderError};
 pub use folder::{Access, WorkFolder, WorkPath};
 pub use lexical::PathFault;

@@ -36,6 +36,11 @@ pub enum Delta<'a> {
 pub trait Sink {
     /// One piece of the answer.
     fn delta(&mut self, delta: Delta<'_>);
+
+    /// Bytes of the body arrived, whatever they hold: a piece of the answer, an empty delta, a usage chunk, an SSE comment
+    /// or a keep-alive line. Called once for each read of the body, before the pieces in it reach [`Sink::delta`]; a
+    /// client that watches for a silent connection reads it as the connection speaking. Nothing by default.
+    fn heard(&mut self) {}
 }
 
 /// One tool call, as the server sent it: the arguments are a string and stay one (R24).

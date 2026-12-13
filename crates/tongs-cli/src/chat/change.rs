@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use similar::{Algorithm, ChangeTag, TextDiff};
-use tongs_core::workfolder::WorkPath;
+use tongs_core::workfolder::{Opened, Special, WorkPath};
 
 /// The largest file read for a card: the read and the diff run on the chat's thread, between two frames.
 pub(crate) const PREVIEW_BYTES: u64 = 1024 * 1024;
@@ -54,6 +54,8 @@ pub(crate) enum NoDiff {
     Missing,
     /// The path is a folder.
     Folder,
+    /// The path is a named pipe, a socket or a device, which is not read.
+    Special(Special),
     /// The file is larger than [`PREVIEW_BYTES`].
     TooLarge,
     /// The file is not UTF-8 text.
@@ -75,6 +77,7 @@ impl NoDiff {
             Self::Arguments => "the arguments are not the tool's".to_owned(),
             Self::Missing => "the file is not there".to_owned(),
             Self::Folder => "the path is a folder".to_owned(),
+            Self::Special(what) => format!("the path is a {what}"),
             Self::TooLarge => format!("the file is over {} KiB", PREVIEW_BYTES / 1024),
             Self::NotText => "the file is not text".to_owned(),
             Self::Unreadable(kind) => format!("the file could not be read ({kind})"),
@@ -102,20 +105,17 @@ struct EditArgs {
 ///
 /// # Errors
 ///
-/// A folder, a file over [`PREVIEW_BYTES`], one that is not text, or one that could not be read.
+/// A folder, a pipe, a socket or a device (none is opened for its content), a file over [`PREVIEW_BYTES`], one that is not text,
+/// or one that could not be read.
 pub(crate) fn current(path: &WorkPath) -> Result<Option<String>, NoDiff> {
-    let mut file = match path.open_file() {
-        Ok(file) => file,
+    let (mut file, len) = match path.open_file() {
+        Ok(Opened::File { file, len }) => (file, len),
+        Ok(Opened::Dir) => return Err(NoDiff::Folder),
+        Ok(Opened::Special(what)) => return Err(NoDiff::Special(what)),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(NoDiff::Unreadable(error.kind())),
     };
-    let meta = file
-        .metadata()
-        .map_err(|error| NoDiff::Unreadable(error.kind()))?;
-    if meta.is_dir() {
-        return Err(NoDiff::Folder);
-    }
-    if meta.len() > PREVIEW_BYTES {
+    if len > PREVIEW_BYTES {
         return Err(NoDiff::TooLarge);
     }
     // One byte past the bound is enough to tell a file that grew since its length was read.

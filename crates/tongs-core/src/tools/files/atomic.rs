@@ -21,7 +21,7 @@ use std::io::{self, Write};
 
 use crate::store::dir::durable::Durable;
 use crate::tools::error::ToolError;
-use crate::tools::support::{Stop, io_error};
+use crate::tools::support::{Stop, io_error, special_file};
 use crate::workfolder::beneath::{Dir, Kind, Made, Meta};
 use crate::workfolder::{WorkFolderError, WorkPath};
 
@@ -46,8 +46,8 @@ pub(super) enum Written {
 ///
 /// # Errors
 ///
-/// A named [`ToolError`] for a target that cannot be written (a directory, a link, a read-only root, a path the
-/// file system refuses) and [`ToolError::Cancelled`]; [`ToolError::Io`] with the op [`SYNC_OP`] when the file was
+/// A named [`ToolError`] for a target that cannot be written (a directory, a link, a pipe, socket or device, a read-only
+/// root, a path the file system refuses) and [`ToolError::Cancelled`]; [`ToolError::Io`] with the op [`SYNC_OP`] when the file was
 /// replaced and the directory that holds it could not be synced.
 ///
 /// Cancel safety of the blocking section: the stop flag is checked before the temporary file is made and again right
@@ -106,7 +106,9 @@ fn atomic_write_synced(
                 requested: path.requested().to_owned(),
             }));
         }
-        Some(Kind::File | Kind::Other) | None => {}
+        // Replacing a pipe, a socket or a device with a file by a rename would destroy what a reader or a writer of it holds.
+        Some(Kind::Special(what)) => return Err(special_file(path, what)),
+        Some(Kind::File) | None => {}
     }
     stop.check()?;
     // The directories this makes are synced where they were made, so the whole path of a new file is durable.

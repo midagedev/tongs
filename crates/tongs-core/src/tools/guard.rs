@@ -23,7 +23,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use super::plan::Effect;
-use crate::workfolder::{PathFault, WorkFolder, WorkFolderError, WorkPath};
+use crate::workfolder::{Opened, PathFault, WorkFolder, WorkFolderError, WorkPath};
 
 /// The name of the directory git keeps a repository in.
 const GIT: &str = ".git";
@@ -213,15 +213,12 @@ fn gitdir_line(file: &WorkPath) -> Result<Option<String>, WorkFolderError> {
     // Opened below its root with no link followed, and what is read is the file that was opened. A link that appeared since
     // the place was resolved is an unreadable gitfile, never a quiet `None`: the guard fails closed.
     let open = match file.open_file() {
-        Ok(open) => open,
+        Ok(Opened::File { file, .. }) => file,
+        // A folder, a pipe, a socket or a device is no gitfile (and is not read: a pipe would wait for a writer).
+        Ok(Opened::Dir | Opened::Special(_)) => return Ok(None),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(unreadable(&error)),
     };
-    match open.metadata() {
-        Ok(meta) if meta.is_file() => {}
-        Ok(_) => return Ok(None),
-        Err(error) => return Err(unreadable(&error)),
-    }
     let mut text = String::new();
     match open.take(GITFILE_READ).read_to_string(&mut text) {
         Ok(_) => {}

@@ -696,6 +696,50 @@ fn throughput_of_the_decoder_and_the_machine() {
     );
 }
 
+/// What a sink was told, in order: `heard` for each read of the body and `delta` for each piece of the answer.
+#[derive(Default)]
+struct Told(Vec<&'static str>);
+
+impl Sink for Told {
+    fn delta(&mut self, _delta: Delta<'_>) {
+        self.0.push("delta");
+    }
+
+    fn heard(&mut self) {
+        self.0.push("heard");
+    }
+}
+
+/// Added 2026-12-13: a read of the body is told to the sink whatever it holds, so a client that watches for a silent
+/// connection hears a server that sends only comments, keep-alive lines, empty deltas and usage chunks. FAIL-first: the
+/// sink was told of deltas alone, so a server that kept a long tool call alive with comments looked silent.
+#[test]
+fn every_read_of_the_body_is_told_to_the_sink_before_the_deltas_in_it_and_the_end_is_not() {
+    let mut machine = Machine::default();
+    let mut sink = Told::default();
+    let chunks: [&[u8]; 5] = [
+        br#"data: {"choices":[{"delta":{"content":"a"}}]}"#,
+        b": keep-alive",
+        br#"data: {"choices":[{"delta":{}}]}"#,
+        br#"data: {"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#,
+        br#"data: {"choices":[{"delta":{"content":"b"},"finish_reason":"stop"}]}"#,
+    ];
+    for chunk in chunks {
+        let framed = [chunk, b"\n\n".as_slice()].concat();
+        assert!(machine.step(Input::Chunk(&framed), &mut sink).is_ok());
+    }
+    assert_eq!(
+        sink.0,
+        [
+            "heard", "delta", "heard", "heard", "heard", "heard", "delta"
+        ],
+        "one `heard` a read, ahead of the deltas in it; the comment, the empty delta and the usage chunk are reads too"
+    );
+    let before = sink.0.len();
+    assert!(machine.step(Input::End, &mut sink).is_err());
+    assert_eq!(sink.0.len(), before, "the end of the body is no read");
+}
+
 /// A sink that counts its deltas.
 struct Count(usize);
 

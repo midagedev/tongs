@@ -139,6 +139,10 @@ impl wire::Sink for Relay<'_> {
             wire::Delta::CallArgs { index, piece } => Delta::CallArgs { index, piece },
         });
     }
+
+    fn heard(&mut self) {
+        self.sink.heard();
+    }
 }
 
 #[cfg(test)]

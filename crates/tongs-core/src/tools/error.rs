@@ -18,7 +18,7 @@ use crate::mcp::McpError;
 use crate::memory::MemoryError;
 use crate::outbox::OutboxError;
 use crate::sight::Sight;
-use crate::workfolder::WorkFolderError;
+use crate::workfolder::{Special, WorkFolderError};
 
 /// How many line numbers an ambiguous edit names.
 // PIN(2026-12-09): design value; enough for a model to pick one place to widen, few enough to stay one line.
@@ -165,6 +165,15 @@ pub enum ToolError {
     NotAFile {
         /// The path as shown to the model.
         path: String,
+    },
+    /// A named pipe, a socket or a device was named where a regular file is needed. It is never opened: opening a pipe
+    /// that has no writer waits for one.
+    #[error("special_file: {path} is a {what}, not a regular file — name a regular file")]
+    SpecialFile {
+        /// The path as shown to the model.
+        path: String,
+        /// What it is.
+        what: Special,
     },
     /// A file was named where a directory is needed.
     #[error("not_a_directory: {path} is not a directory — name a directory")]
@@ -353,6 +362,7 @@ impl ToolError {
             Self::Barred(bar) => bar.name(),
             Self::NotFound { .. } => "not_found",
             Self::NotAFile { .. } => "not_a_file",
+            Self::SpecialFile { .. } => "special_file",
             Self::NotADirectory { .. } => "not_a_directory",
             Self::AlreadyExists { .. } => "already_exists",
             Self::NotText { .. } => "not_text",
@@ -416,6 +426,9 @@ impl ToolError {
             Self::NotAFile { path } => {
                 format!("{name}: {path} is a directory, not a file; name a file inside it.")
             }
+            Self::SpecialFile { path, what } => format!(
+                "{name}: {path} is a {what}, not a regular file; this tool does not open it, name a regular file."
+            ),
             Self::NotADirectory { path } => {
                 format!("{name}: {path} is a file, not a directory; name a directory.")
             }

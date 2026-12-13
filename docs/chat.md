@@ -45,11 +45,11 @@ is built.
   the composer takes keys: not on an approval card, in the tree or the session list, or while a session opens. The
   rules are in `docs/commands.md`.
 - **A file by `@`.** Type `@` at the start of a word and a few letters of a path: the row under the composer offers the
-  files of the work folder (`.gitignore` honoured, `.git` and symbolic links left out; a large tree is read only as far
-  as a fixed bound, and the row says when the list is cut), Tab writes the path in the text (Enter still sends what you
-  typed), `Ctrl-N` and `Ctrl-P` pick another match, Esc closes the row. The path is plain text: what you send is the
-  composer's text, a name that draws nothing is never offered, and tongs attaches no file content (the model reads the
-  file with its own tool).
+  files of the work folder (`.gitignore` honoured, `.git`, symbolic links, named pipes, sockets and devices left out; a
+  large tree is read only as far as a fixed bound, and the row says when the list is cut), Tab writes the path in the
+  text (Enter still sends what you typed), `Ctrl-N` and `Ctrl-P` pick another match, Esc closes the row. The path is
+  plain text: what you send is the composer's text, a name that draws nothing is never offered, and tongs attaches no
+  file content (the model reads the file with its own tool).
 - **Earlier prompts.** Up and Down at the first and last line recall earlier prompts, including those of earlier chats
   in the same folder; `Ctrl-R` searches them (Enter takes one, Esc puts back what you typed). The prompts are kept in
   plain text in a history file of the folder under the state directory (readable by you alone on Unix). A prompt of
