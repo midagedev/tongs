@@ -1092,6 +1092,9 @@ pub(crate) struct Tools {
     memory: Option<Arc<Notebook>>,
     /// The file the `tell` tool appends to; none without `--outbox`, and then the tool is not listed.
     outbox: Option<Arc<Outbox>>,
+    /// The person's home folder ([`home`]), which a path whose first component is `~` means to the file tools; none
+    /// where the environment names none, and then such a path is refused by name.
+    home: Option<String>,
 }
 
 impl Tools {
@@ -1155,6 +1158,7 @@ pub(crate) fn tools_of(
         protected,
         memory: None,
         outbox: None,
+        home: home(env),
     };
     Ok((
         tools,
@@ -1293,6 +1297,7 @@ pub(crate) fn with_tools(
         protected,
         memory,
         outbox,
+        home,
     } = tools;
     let mut registry =
         Toolbox::builtin_registry_with(SchemaSubset::BLOOMERY, &checks).map_err(Failure::Tools)?;
@@ -1332,6 +1337,10 @@ pub(crate) fn with_tools(
         .mode(Arc::clone(&seat))
         .rules(rules)
         .protected(protected);
+    let toolset = match home {
+        Some(home) => toolset.home(home),
+        None => toolset,
+    };
     Ok((harness.tools(toolset), names, seat))
 }
 

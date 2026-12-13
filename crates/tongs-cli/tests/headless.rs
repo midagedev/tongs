@@ -5605,3 +5605,48 @@ async fn an_answer_cut_at_the_length_limit_whose_continuation_is_empty_and_asked
     );
     Ok(())
 }
+
+/// A path whose first component is `~` is the home folder `HOME` names, the one source the binary has of it, judged like any
+/// path: in a home outside the granted work folder it is refused before anything is made; with no `HOME` it is `no_home`;
+/// in neither case is it a folder named `~` in the work folder.
+#[tokio::test]
+async fn a_tilde_path_is_the_home_the_environment_names_and_with_none_it_is_no_home() -> Res<()> {
+    let rig = Rig::new()?;
+    let home = rig.tmp.path().join("home");
+    fs::create_dir(&home)?;
+    let home_text = home.display().to_string();
+    for (vars, refusal) in [
+        (vec![("HOME", home_text.as_str())], "outside_work_folder: "),
+        (vec![], "no_home: "),
+    ] {
+        let server = fake(vec![
+            call(
+                "c1",
+                "write",
+                &json!({"path": "~/www/index.html", "content": "x"}),
+            ),
+            Reply::text("done."),
+        ])
+        .await?;
+        let (url, state) = (server.url(), rig.state());
+        let words = Rig::words(&url, &state, &["--mode", "all"], "write it");
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let work = rig.work();
+        let ran = tongs_with(
+            DEADLINE,
+            &args,
+            &vars,
+            Setup {
+                dir: Some(&work),
+                stdin: None,
+            },
+        )
+        .await?;
+        assert_eq!(ran.code, Some(OK), "{vars:?}: stderr: {}", ran.stderr);
+        let result = tool_result(&server, 1)?;
+        assert!(result.starts_with(refusal), "{vars:?}: {result}");
+    }
+    assert!(!rig.work().join("~").exists(), "no folder named `~`");
+    assert!(!home.join("www").exists(), "nothing made in the home");
+    Ok(())
+}

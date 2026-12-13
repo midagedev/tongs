@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::beneath::{Dir, Opened};
 use super::error::{RootFault, WorkFolderError};
-use super::lexical::{CaseRule, Lexical, PathFault, PathStyle};
+use super::lexical::{CaseRule, Lexical, PathFault, PathStyle, Tilde, tilde};
 use super::walk::{Kind, Probe, ProbeError, WalkError, walk};
 use crate::entry::{Added, FolderPath};
 
@@ -84,7 +84,8 @@ impl WorkPath {
     }
 
     /// The path as the model is shown it: `/`-separated and relative to the root when one folder is granted, the
-    /// absolute path when several are (`.` is the root itself).
+    /// absolute path when several are (`.` is the root itself). A relative one whose first name starts with `~` is written
+    /// from `./` (`./~/x`), because `~/x` as a path is the home folder's: what is shown, sent back, leads to the same place.
     #[must_use]
     pub fn shown(&self) -> &str {
         &self.shown
@@ -223,13 +224,33 @@ impl Root {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkFolder {
     roots: Vec<Root>,
+    /// The home folder of the person who runs the host, which a path that starts with `~` means; none when the host gave
+    /// none ([`WorkFolder::with_home`]), and then such a path is `no_home`.
+    home: Option<Lexical>,
 }
 
 impl WorkFolder {
     /// A folder with no granted root: every path is `not_granted`.
     #[must_use]
     pub const fn none() -> Self {
-        Self { roots: Vec::new() }
+        Self {
+            roots: Vec::new(),
+            home: None,
+        }
+    }
+
+    /// This folder with `home` as the home folder a path means when its first component is exactly `~` (`~` and `~/x`; a
+    /// name that is really `~` is `./~`). The path is placed under `home` and judged as any absolute path is: it is
+    /// refused as outside every root unless `home` is inside one. A `~name` (another user's home) is never expanded.
+    ///
+    /// `home` is the host's one answer, read where the host reads its environment (this crate reads none, R18). One that
+    /// is not an absolute path is no home: a `~` path is then `no_home`, never a place made up from it.
+    #[must_use]
+    pub fn with_home(self, home: &str) -> Self {
+        let home = Lexical::parse(PathStyle::HOST, home)
+            .ok()
+            .filter(Lexical::is_absolute);
+        Self { home, ..self }
     }
 
     /// Grants `roots`, each an existing directory named by an absolute path, all for reading and writing. The first is
@@ -281,7 +302,10 @@ impl WorkFolder {
             }
             granted.push(root);
         }
-        Ok(Self { roots: granted })
+        Ok(Self {
+            roots: granted,
+            home: None,
+        })
     }
 
     /// The roots the file tools and a confined command may write below, as text, in the order granted: the one answer
@@ -329,18 +353,20 @@ impl WorkFolder {
 
     /// Places `requested` under a granted root.
     ///
-    /// A relative path starts at the first root. Symbolic links are followed, a `..` leaves from the place the links
+    /// A relative path starts at the first root; one whose first component is `~` starts at the home folder
+    /// ([`with_home`](Self::with_home)). Symbolic links are followed, a `..` leaves from the place the links
     /// led to, and a name that does not exist yet (a file about to be written) is kept as written below the nearest
     /// directory that does. This reads the file system and so blocks for a few `lstat` calls.
     ///
     /// # Errors
     ///
     /// [`WorkFolderError::NotGranted`] with no root; [`WorkFolderError::BadPath`] and
-    /// [`WorkFolderError::BadLink`] for a form the limit refuses; [`WorkFolderError::SymlinkLoop`],
+    /// [`WorkFolderError::BadLink`] for a form the limit refuses; [`WorkFolderError::NoHome`] for a `~` path when no home
+    /// folder is known and [`WorkFolderError::OtherHome`] for a `~name`; [`WorkFolderError::SymlinkLoop`],
     /// [`WorkFolderError::NotADirectory`] and [`WorkFolderError::Unreadable`] from the walk; and
     /// [`WorkFolderError::Outside`] when the place it leads to is under no root.
     pub fn resolve(&self, requested: &str) -> Result<WorkPath, WorkFolderError> {
-        resolve_in(&StdProbe, &self.roots, requested)
+        resolve_homed(&StdProbe, &self.roots, self.home.as_ref(), requested)
     }
 
     /// [`resolve`](Self::resolve) for a path a tool is about to change.
@@ -401,18 +427,63 @@ fn grant<P: Probe>(probe: &P, given: &Path, access: Access) -> Result<Root, Work
     Root::new(canonical, case, access).map_err(bad)
 }
 
-/// The resolver itself, over any `Probe`: the real disk in `WorkFolder::resolve`, a map of names in tests.
+/// The resolver itself, over any `Probe`: the real disk in `WorkFolder::resolve`, a map of names in tests. It reads the
+/// first component `~` of a path as the folder `home` is, and refuses `~name` and a `~` with no `home`, by name; every other
+/// text is read as written ([`resolve_in`]). The one place a `~` is read, so no tool reads it for itself.
+fn resolve_homed<P: Probe>(
+    probe: &P,
+    roots: &[Root],
+    home: Option<&Lexical>,
+    requested: &str,
+) -> Result<WorkPath, WorkFolderError> {
+    let first = roots.first().ok_or(WorkFolderError::NotGranted)?;
+    match tilde(first.canonical.style(), requested) {
+        Tilde::Absent => resolve_in(probe, roots, requested),
+        Tilde::Named => Err(WorkFolderError::OtherHome {
+            requested: requested.to_owned(),
+        }),
+        Tilde::Home { below } => {
+            let home = home.ok_or_else(|| WorkFolderError::NoHome {
+                requested: requested.to_owned(),
+            })?;
+            place(probe, roots, requested, &under_home(home, below))
+        }
+    }
+}
+
+/// The text of `below` placed under `home`, whatever `below` holds: joined as text, so a `below` that is itself rooted
+/// (`~//etc`, `~/C:/x`) stays below `home` and is never read as a path of its own.
+fn under_home(home: &Lexical, below: &str) -> String {
+    let separator = match home.style() {
+        PathStyle::Posix => '/',
+        PathStyle::Windows => '\\',
+    };
+    format!("{}{separator}{below}", home.render())
+}
+
+/// [`place`] a path read as written.
 fn resolve_in<P: Probe>(
     probe: &P,
     roots: &[Root],
     requested: &str,
+) -> Result<WorkPath, WorkFolderError> {
+    place(probe, roots, requested, requested)
+}
+
+/// Places the path that `requested` says, read from the text `read` (the same text, or `requested` with its `~` written
+/// out), under a granted root. `requested` is what errors and the [`WorkPath`] keep, so the run resolves the same words.
+fn place<P: Probe>(
+    probe: &P,
+    roots: &[Root],
+    requested: &str,
+    read: &str,
 ) -> Result<WorkPath, WorkFolderError> {
     let first = roots.first().ok_or(WorkFolderError::NotGranted)?;
     let bad_path = |fault| WorkFolderError::BadPath {
         requested: requested.to_owned(),
         fault,
     };
-    let lexical = Lexical::parse(first.canonical.style(), requested).map_err(bad_path)?;
+    let lexical = Lexical::parse(first.canonical.style(), read).map_err(bad_path)?;
     let absolute = lexical.placed_under(&first.canonical).map_err(bad_path)?;
     let resolved = walk(probe, &absolute).map_err(|error| match error {
         WalkError::Loop => WorkFolderError::SymlinkLoop {
@@ -438,11 +509,7 @@ fn resolve_in<P: Probe>(
     };
     let below = resolved.below(&held.canonical);
     let shown = if roots.len() == 1 {
-        if below.is_empty() {
-            ".".to_owned()
-        } else {
-            below.join("/")
-        }
+        relative_shown(&below)
     } else {
         resolved.render()
     };
@@ -457,6 +524,18 @@ fn resolve_in<P: Probe>(
         case: held.case,
         access: held.access,
     })
+}
+
+/// The names below the only root as the model is shown them: `/`-separated, `.` for the root. A first name that starts with
+/// `~` gets a `./` before it, because `~/x` as a path means the home folder: what is shown is a path that, sent back, leads
+/// to the place shown.
+fn relative_shown(below: &[String]) -> String {
+    let joined = below.join("/");
+    match below.first() {
+        None => ".".to_owned(),
+        Some(first) if first.starts_with('~') => format!("./{joined}"),
+        Some(_) => joined,
+    }
 }
 
 /// The real disk, read with `lstat`, `readlink` and `realpath`.
@@ -927,6 +1006,259 @@ mod tests {
             Err(WorkFolderError::NotGranted),
             "nothing granted, nothing usable"
         );
+    }
+
+    #[test]
+    fn only_a_first_component_of_exactly_tilde_names_the_home_folder() {
+        use PathStyle::{Posix, Windows};
+        let home = |below| Tilde::Home { below };
+        for (style, text, want) in [
+            (Posix, "~", home("")),
+            (Posix, "~/", home("")),
+            (Posix, "~/a/b", home("a/b")),
+            (Posix, "~//a", home("/a")),
+            (Posix, "~/../a", home("../a")),
+            (Posix, "~bob", Tilde::Named),
+            (Posix, "~bob/x", Tilde::Named),
+            (Posix, "~+", Tilde::Named),
+            (Posix, "~-/x", Tilde::Named),
+            (Posix, "~\\x", Tilde::Named),
+            (Posix, "./~", Tilde::Absent),
+            (Posix, "./~/x", Tilde::Absent),
+            (Posix, "a/~/x", Tilde::Absent),
+            (Posix, "/~/x", Tilde::Absent),
+            (Posix, "x~", Tilde::Absent),
+            (Posix, "..", Tilde::Absent),
+            (Posix, "", Tilde::Absent),
+            (Windows, "~\\x", home("x")),
+            (Windows, "~/x", home("x")),
+            (Windows, "~", home("")),
+            (Windows, "~bob\\x", Tilde::Named),
+            (Windows, ".\\~\\x", Tilde::Absent),
+            (Windows, "C:\\~", Tilde::Absent),
+            (Windows, "\\~", Tilde::Absent),
+        ] {
+            assert_eq!(tilde(style, text), want, "{text:?} under {style:?}");
+        }
+    }
+
+    /// The fake volume of the `~` tests: a work folder `/work/proj` with a folder `h` and a folder named `~` in it, a home
+    /// folder `/home/u` outside it, and `/home/link`, a home folder that is a link into the work folder.
+    fn tilde_volume() -> Fake {
+        Fake::sensitive(&[
+            ("/work", Entry::Dir),
+            ("/work/proj", Entry::Dir),
+            ("/work/proj/h", Entry::Dir),
+            ("/work/proj/~", Entry::Dir),
+            ("/work/proj/~bob", Entry::Dir),
+            ("/home", Entry::Dir),
+            ("/home/u", Entry::Dir),
+            ("/home/link", Entry::Link("/work/proj/h")),
+        ])
+    }
+
+    fn posix_home(text: &str) -> Lexical {
+        Lexical::parse(PathStyle::Posix, text).expect("home text parses")
+    }
+
+    fn at_home(fake: &Fake, home: &str, text: &str) -> Result<WorkPath, WorkFolderError> {
+        resolve_homed(fake, &posix_roots(), Some(&posix_home(home)), text)
+    }
+
+    #[test]
+    fn a_tilde_path_is_placed_under_the_home_folder_and_judged_like_any_absolute_path() {
+        let fake = tilde_volume();
+        for (text, resolved) in [
+            ("~/x", "/home/u/x"),
+            ("~", "/home/u"),
+            ("~/", "/home/u"),
+            ("~//etc/passwd", "/home/u/etc/passwd"),
+            ("~/../..", "/"),
+        ] {
+            assert_eq!(
+                at_home(&fake, "/home/u", text),
+                Err(WorkFolderError::Outside {
+                    requested: text.to_owned(),
+                    resolved: resolved.to_owned(),
+                    roots: vec!["/work/proj".to_owned()],
+                }),
+                "{text:?} with a home outside the work folder is outside_work_folder, and means the home folder's {resolved}"
+            );
+        }
+        let inside = at_home(&fake, "/work/proj/h", "~/a/b.txt").expect("a home inside the root");
+        assert_eq!(
+            (inside.requested(), inside.shown(), inside.below().join("/")),
+            ("~/a/b.txt", "h/a/b.txt", "h/a/b.txt".to_owned()),
+            "placed below the home folder, shown relative to the root, with the words the call wrote kept"
+        );
+        assert_eq!(
+            at_home(&fake, "/work/proj/h", "~")
+                .expect("home itself")
+                .shown(),
+            "h",
+            "`~` is the home folder"
+        );
+        assert!(
+            at_home(&fake, "/work/proj/h", "~/..")
+                .expect("the parent of home is the root")
+                .is_root(),
+            "a `..` leaves the home folder like any other"
+        );
+        assert!(
+            matches!(
+                at_home(&fake, "/work/proj/h", "~/../.."),
+                Err(WorkFolderError::Outside { .. })
+            ),
+            "and leaves the root the same way"
+        );
+        let equal = at_home(&fake, "/work/proj", "~/x").expect("home is the work folder");
+        assert_eq!(equal.shown(), "x", "a home that is the root: below it");
+        assert!(
+            at_home(&fake, "/work/proj", "~")
+                .expect("the root")
+                .is_root(),
+            "and `~` is the root"
+        );
+        assert_eq!(
+            at_home(&fake, "/home/link", "~/n.txt")
+                .expect("a home that is a link is the place it leads to")
+                .shown(),
+            "h/n.txt",
+            "its links are followed like every path's"
+        );
+    }
+
+    #[test]
+    fn a_tilde_with_a_name_or_with_no_home_is_refused_by_name_and_a_dot_slash_tilde_is_a_name() {
+        let fake = tilde_volume();
+        for (home, text, want) in [
+            (
+                Some("/work/proj"),
+                "~bob/x",
+                WorkFolderError::OtherHome {
+                    requested: "~bob/x".to_owned(),
+                },
+            ),
+            (
+                None,
+                "~bob",
+                WorkFolderError::OtherHome {
+                    requested: "~bob".to_owned(),
+                },
+            ),
+            (
+                None,
+                "~/x",
+                WorkFolderError::NoHome {
+                    requested: "~/x".to_owned(),
+                },
+            ),
+            (
+                None,
+                "~",
+                WorkFolderError::NoHome {
+                    requested: "~".to_owned(),
+                },
+            ),
+        ] {
+            let home = home.map(posix_home);
+            assert_eq!(
+                resolve_homed(&fake, &posix_roots(), home.as_ref(), text),
+                Err(want.clone()),
+                "{text:?} with home {home:?}"
+            );
+        }
+        assert_eq!(
+            resolve_homed(&fake, &[], None, "~/x"),
+            Err(WorkFolderError::NotGranted),
+            "with nothing granted that is what is said first"
+        );
+        for (text, below, shown) in [
+            ("./~/x", "~/x", "./~/x"),
+            ("./~", "~", "./~"),
+            ("./~bob/y", "~bob/y", "./~bob/y"),
+            ("h/~/z", "h/~/z", "h/~/z"),
+        ] {
+            let placed = at_home(&fake, "/home/u", text).expect("a name in the work folder");
+            assert_eq!(
+                (placed.below().join("/"), placed.shown()),
+                (below.to_owned(), shown),
+                "{text:?} is the folder named `~`, and is shown so that sent back it is that folder"
+            );
+            let back = at_home(&fake, "/home/u", placed.shown()).expect("shown reads back");
+            assert_eq!(
+                back.as_path(),
+                placed.as_path(),
+                "what is shown for {text:?} leads to the place it was shown for"
+            );
+        }
+    }
+
+    #[test]
+    fn a_windows_tilde_path_reads_both_separators_and_never_lets_the_rest_leave_the_home_folder() {
+        let roots = vec![root_of(
+            "C:\\Work\\proj",
+            PathStyle::Windows,
+            CaseRule::Insensitive,
+        )];
+        let fake = Fake::insensitive(&[
+            ("C:\\", Entry::Dir),
+            ("C:\\Work", Entry::Dir),
+            ("C:\\Work\\proj", Entry::Dir),
+            ("C:\\Work\\proj\\h", Entry::Dir),
+            ("C:\\Users", Entry::Dir),
+            ("C:\\Users\\u", Entry::Dir),
+        ]);
+        let home = |text| Lexical::parse(PathStyle::Windows, text).expect("parses");
+        let outside = home("C:\\Users\\u");
+        for text in ["~\\x", "~/x"] {
+            assert_eq!(
+                resolve_homed(&fake, &roots, Some(&outside), text),
+                Err(WorkFolderError::Outside {
+                    requested: text.to_owned(),
+                    resolved: "C:\\Users\\u\\x".to_owned(),
+                    roots: vec!["C:\\Work\\proj".to_owned()],
+                }),
+                "{text:?}"
+            );
+        }
+        let inside = home("c:\\work\\PROJ\\h");
+        assert_eq!(
+            resolve_homed(&fake, &roots, Some(&inside), "~\\a.txt")
+                .expect("a home inside the root")
+                .shown(),
+            "h/a.txt",
+            "placed below it, compared without case"
+        );
+        assert_eq!(
+            resolve_homed(&fake, &roots, Some(&outside), "~/C:/Windows/x"),
+            Err(WorkFolderError::BadPath {
+                requested: "~/C:/Windows/x".to_owned(),
+                fault: PathFault::AlternateStream,
+            }),
+            "a drive written after `~` is a name below the home folder, and that name is refused"
+        );
+        assert_eq!(
+            resolve_homed(&fake, &roots, Some(&outside), "~bob\\x"),
+            Err(WorkFolderError::OtherHome {
+                requested: "~bob\\x".to_owned()
+            }),
+            "`~name` is not expanded on this grammar either"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_home_that_is_not_an_absolute_path_is_no_home() {
+        let home = |text: &str| WorkFolder::none().with_home(text).home;
+        assert_eq!(
+            home("/home/u").map(|home| home.render()),
+            Some("/home/u".to_owned()),
+            "an absolute path is a home"
+        );
+        for text in ["", "u", "./u", "~", "~/u"] {
+            assert_eq!(home(text), None, "{text:?} is no home");
+        }
     }
 
     /// A folder as a journal records it, written and read once: the text a header holds.

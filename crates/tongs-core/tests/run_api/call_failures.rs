@@ -17,6 +17,7 @@ use tongs_core::tools::{
     ToolCx, ToolError, ToolOutput, ToolSpec, Toolbox,
 };
 use tongs_core::units::Millis;
+use tongs_core::workfolder::WorkFolder;
 
 use super::support::{
     End, Step, TempDir, call_events, drain, kinds, result_of, rig, server_error, tool_spec, toolset,
@@ -165,6 +166,56 @@ async fn a_path_outside_the_work_folder_is_answered_before_any_approval() {
             "finished c2 outside_work_folder"
         ],
         "neither a slip nor planned"
+    );
+}
+
+#[tokio::test]
+async fn a_tilde_path_means_the_home_folder_the_toolset_was_given_and_no_home_is_a_named_answer() {
+    let dir = TempDir::new("tilde-home");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    std::fs::create_dir_all(dir.join("proj")).unwrap();
+    let home = dir.join("home");
+    let calls = |first: &'static str| {
+        vec![
+            Step::reply(&[]).call("c1", "write", &json!({"path": first, "content": "x"})),
+            Step::reply(&["Done."]),
+        ]
+    };
+    let spec = || {
+        SessionSpec::new()
+            .tools(["write"])
+            .work(WorkFolder::new([dir.join("proj")]).expect("grant proj"))
+    };
+    // With a home: `~/www/index.html` is in the home folder, outside the granted one, so it is answered before any approval.
+    let answers = Arc::new(Answers::new(vec![]));
+    let homed = toolset(Arc::clone(&answers) as _).home(home.to_str().unwrap());
+    let homed_rig = rig().toolset(homed).build(calls("~/www/index.html"));
+    let session = homed_rig.harness.new_session(spec()).await.unwrap();
+    session.prompt(typed("Write it."), go()).await.unwrap();
+    let entries = homed_rig.entries(session.id()).await;
+    let ToolResult::Error { name, .. } = result_of(&entries, "c1") else {
+        panic!("a named error");
+    };
+    assert_eq!(
+        name.as_str(),
+        "outside_work_folder",
+        "the home is not granted"
+    );
+    assert!(answers.asked().is_empty(), "the host was never asked");
+    // Without one: no folder named `~` is made, and the answer says why.
+    let rig = rig()
+        .tools(Arc::new(AllowAll))
+        .build(calls("~/www/index.html"));
+    let session = rig.harness.new_session(spec()).await.unwrap();
+    session.prompt(typed("Write it."), go()).await.unwrap();
+    let entries = rig.entries(session.id()).await;
+    let ToolResult::Error { name, .. } = result_of(&entries, "c1") else {
+        panic!("a named error");
+    };
+    assert_eq!(name.as_str(), "no_home", "no home was given to the toolset");
+    assert!(
+        !dir.join("proj/~").exists() && !home.join("www").exists(),
+        "nothing was made anywhere"
     );
 }
 

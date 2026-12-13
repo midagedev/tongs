@@ -184,6 +184,8 @@ pub struct Toolset {
     page: PageSeat,
     /// The stop checks the person configured: commands the stop check runs before a turn ends. None by default.
     stop: StopChecks,
+    /// The home folder a path that starts with `~` means in every session's work folder; none by default.
+    home: Option<String>,
 }
 
 impl Toolset {
@@ -207,6 +209,7 @@ impl Toolset {
             protected: Arc::new(Protected::git_only()),
             page: PageSeat::default(),
             stop: StopChecks::default(),
+            home: None,
         }
     }
 
@@ -270,6 +273,14 @@ impl Toolset {
         self
     }
 
+    /// Sets the home folder of the person the host runs for: a path a file tool gets whose first component is `~` is
+    /// placed under it ([`WorkFolder::with_home`]) in every session. Without one such a path is refused as `no_home`.
+    #[must_use]
+    pub fn home(mut self, home: impl Into<String>) -> Self {
+        self.home = Some(home.into());
+        self
+    }
+
     /// The registry the session's tools are taken from.
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
@@ -279,6 +290,10 @@ impl Toolset {
     /// timeouts and output cap. A person's own command runs in the same one ([`super::Session::run_command`]); it
     /// returns no image, so the context's sight is the unknown one until [`ToolCx::with_sight`] sets the session's.
     pub(crate) fn cx(&self, work: WorkFolder) -> ToolCx {
+        let work = match &self.home {
+            Some(home) => work.with_home(home),
+            None => work,
+        };
         ToolCx::new(work, Arc::clone(&self.executor))
             .with_file_limits(self.files.clone())
             .with_shell(self.shell.clone())

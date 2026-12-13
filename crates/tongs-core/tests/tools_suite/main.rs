@@ -23,6 +23,8 @@ mod shell;
 mod special_files;
 mod support;
 mod tell;
+#[cfg(unix)]
+mod tilde;
 mod work_files;
 #[cfg(unix)]
 mod workfolder;

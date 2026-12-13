@@ -77,6 +77,22 @@ pub enum WorkFolderError {
         /// The granted roots.
         roots: Vec<String>,
     },
+    /// The path starts with `~`, the home folder, and the host gave this folder none to place it under.
+    #[error(
+        "no_home: {requested} starts with ~, the home folder, which this session does not know — use a path inside the work folder (a folder named ~ there is written ./~)"
+    )]
+    NoHome {
+        /// The path as the call wrote it.
+        requested: String,
+    },
+    /// The path starts with `~` and a name: another user's home folder, which is not expanded.
+    #[error(
+        "other_home: {requested} starts with ~ and a name, another user's home folder, which tongs does not expand — use the full path, or ./{requested} for a file or folder of that name in the work folder"
+    )]
+    OtherHome {
+        /// The path as the call wrote it.
+        requested: String,
+    },
     /// The path is under a root that was granted for reading only, and a tool was about to change it.
     #[error(
         "read_only_folder: {requested} is in {root}, which was granted read-only — write inside a read-write folder, or grant it without `:ro` (`--add-dir PATH`)"
@@ -160,6 +176,8 @@ impl WorkFolderError {
         match self {
             Self::NotGranted => "not_granted",
             Self::Outside { .. } => "outside_work_folder",
+            Self::NoHome { .. } => "no_home",
+            Self::OtherHome { .. } => "other_home",
             Self::ReadOnly { .. } => "read_only_folder",
             Self::BadPath { .. } => "bad_path",
             Self::BadLink { .. } => "bad_link",
@@ -185,6 +203,12 @@ impl WorkFolderError {
             } => format!(
                 "{name}: {requested} is outside the work folder ({}); use a path inside it, or tell the user the folder must be granted with `--add-dir PATH`.",
                 roots.join(", ")
+            ),
+            Self::NoHome { requested } => format!(
+                "{name}: {requested} starts with ~, the home folder, which is not known here; use a path inside the work folder (a folder named ~ there is ./~)."
+            ),
+            Self::OtherHome { requested } => format!(
+                "{name}: {requested} starts with ~ and a name, another user's home, which is not expanded; use the full path, or ./{requested} for a file or folder of that name in the work folder."
             ),
             Self::ReadOnly { requested, root } => format!(
                 "{name}: {requested} is in {root}, which can be read but not changed; write inside the work folder, or tell the user it needs write access."

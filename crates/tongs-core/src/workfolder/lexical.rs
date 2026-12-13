@@ -113,6 +113,36 @@ impl fmt::Display for PathFault {
     }
 }
 
+/// What the first component of a path text says of a home folder. Only the text as the call wrote it can say: `./~` and `~`
+/// parse to the same components, and the first is a name in the work folder and the second is the home folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Tilde<'a> {
+    /// The first component is not a `~` form (an anchor, `.`, `..` or a name that does not start with `~`): the text is
+    /// read as it is written.
+    Absent,
+    /// The first component is exactly `~`: the home folder. `below` is the text after the separator that follows it.
+    Home { below: &'a str },
+    /// The first component is `~` and more (`~name`, `~+`): another user's home folder, which is not expanded.
+    Named,
+}
+
+/// Reads the first component of `text` under `style`. A leading separator roots the text, so its first component is empty
+/// and it is [`Tilde::Absent`]; `./~` is [`Tilde::Absent`] too, which is how a name that is really `~` is written.
+pub(crate) fn tilde(style: PathStyle, text: &str) -> Tilde<'_> {
+    let separators: &[char] = match style {
+        PathStyle::Posix => &['/'],
+        PathStyle::Windows => &['/', '\\'],
+    };
+    let (first, below) = text.split_once(separators).unwrap_or((text, ""));
+    if first == "~" {
+        Tilde::Home { below }
+    } else if first.starts_with('~') {
+        Tilde::Named
+    } else {
+        Tilde::Absent
+    }
+}
+
 /// Where a path starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Anchor {

@@ -758,6 +758,11 @@ and each is a flag, a config key and a line that says what happened.
   config key `shell_env` (a list) add the variables a job needs (`SSH_AUTH_SOCK`, `CARGO_HOME`). Only the name is ever
   recorded, in the journal, the policy and the first note, which tells the model which names its shell has; a name that is
   not set is skipped and said once on stderr as `shell_env_not_set`, in every output mode.
+- **`~` in a path.** A path a file tool gets (or `shell`'s `cwd`) whose first component is exactly `~` means your home folder
+  (`$HOME`): `~/www/index.html` is placed under it and judged like any absolute path, so unless the home folder is inside a
+  granted folder it is `outside_work_folder`, and the approval card shows the place it leads to. `~name` is `other_home` (tongs
+  does not expand another user's home) and a `~` with no `$HOME` set to an absolute path is `no_home`; neither makes a folder.
+  A folder really named `~` in the work folder is written `./~`, and is shown that way.
 - **Folders beyond the work folder.** `--add-dir PATH` (repeated) and the config key `add_dirs` let `read`, `list`, `grep`,
   `write`, `edit` and `move` reach `PATH` as they reach the work folder; `PATH:ro` is for reading only, and a write, an edit
   or a move into or out of it is refused as `read_only_folder`. A relative `PATH` starts at the work folder, links are

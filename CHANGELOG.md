@@ -329,6 +329,13 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 
 ### Tools, approval and the sandbox
 
+- A path whose first component is `~` (`~/www/index.html`) now means the home folder of the person who runs tongs (`$HOME`),
+  for every file tool and for `shell`'s `cwd`: it was a folder named `~` inside the work folder, so a write meant for the
+  home folder was not refused and made that folder. It is placed under the home folder and judged as any absolute path is
+  (outside every granted folder it is `outside_work_folder`; the result and the approval card show the place it leads to).
+  `~name` is refused as `other_home` (tongs does not expand another user's home), and a `~` path with no `HOME` set to an
+  absolute path is `no_home`. A folder really named `~` is `./~`, and is shown that way. A library host gives the home
+  folder with `Toolset::home`.
 - A named pipe, socket or device in the work folder no longer stops a file tool: files are opened without waiting and
   checked for what they are. `grep` counts such files in its footer (`N special files`), `list` names the kind, and
   `read`, `edit`, `write` and `@file` refuse one by name (`special_file`).

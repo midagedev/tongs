@@ -852,7 +852,13 @@ matches), and a deny rule over-approximates. `docs/permissions.md` is the user's
 ### 7.4 The work-folder limit and the executor seat
 
 Every path in a plan is resolved, symlinks followed, and must lie under a root the host granted; one outside is
-`outside_work_folder` before any approval, and the run checks again. A limit on a path, not a jail: it binds the file
+`outside_work_folder` before any approval, and the run checks again. A path whose first component is exactly `~` is
+the person's home folder, read once, in the resolver (`resolve_homed`) and in no tool: the host gives the home folder
+(`Toolset::home`; the `tongs` command gives `$HOME`, the one source it has of it, and `tongs-core` reads no environment),
+the rest of the path is placed under it, and the result is judged as any absolute path is. `~name` is `other_home` (no
+other user's home is guessed), a `~` with no known home is `no_home`, never a folder named `~`; that folder is written
+`./~`, and `WorkPath::shown` writes it so, because a shown path sent back must lead to the place it was shown for.
+A limit on a path, not a jail: it binds the file
 tools and no process by itself. The check reads names, and a name read once is not a place, so the check is the early,
 friendly refusal and the use is what holds (next paragraph). Where a command runs is a seat,
 `Executor::spawn(argv, cwd, env, limits)`; v0 ships `LocalExecutor`, a child in its own process group. A client's terminal
@@ -1640,7 +1646,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   `busy`: wait for `run_ended`, or cancel.
   `nothing_to_resume`: send a prompt.
   `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,
-  `not_granted`: grant the folder. `unreadable`: try another model. `live_gate_closed`: §15.4.
+  `not_granted`: grant the folder. `no_home`, `other_home`: write the path out in full (§7.4). `unreadable`: try another model. `live_gate_closed`: §15.4.
   `no_state_dir`: pass `--state-dir`. `cannot_see`, `unsupported_image_format`, `image_too_large`, `image_header_damaged`,
   `image_not_whole`, `no_blob_store`, `too_many_images`: the result of a `read` that cannot show or keep its image (§4.2).
   `images_need_sight`: the path holds images and the engine takes none: switch back or branch before the first.
