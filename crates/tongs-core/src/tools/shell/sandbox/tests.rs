@@ -327,6 +327,57 @@ fn the_three_denial_phrases_are_found_and_nothing_else() {
         !Sandbox::may_be_denial("permission DENIED"),
         "the phrases are exact"
     );
+    // 2026-12-13 (issue #24): remote OpenSSH authentication refusals are never local sandbox denials.
+    assert!(!Sandbox::may_be_denial(
+        "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."
+    ));
+    assert!(!Sandbox::may_be_denial(
+        "user@host: Permission denied (publickey,password).\nPermission denied, please try again."
+    ));
+    // Mixed output with a real local filesystem refusal still triggers the hint.
+    assert!(Sandbox::may_be_denial(
+        "git@github.com: Permission denied (publickey).\ntouch: /outside/x: Permission denied\n"
+    ));
+}
+
+// 2026-12-13 (issue #24): remote ssh/sftp/mosh commands without local write redirections cannot be refused by the
+// local sandbox for what happens on the remote machine, while local redirects and local follow-up commands still can.
+#[test]
+fn remote_commands_without_local_write_redirects_do_not_get_the_local_sandbox_hint() {
+    for remote in [
+        "ssh host 'cat /etc/shadow'",
+        "ssh -i ~/.ssh/id_ed25519 user@host \"rm /root/x\"",
+        "ssh host 'echo hi > /root/x'",
+        "ssh host 'cat /etc/shadow' 2>&1",
+        "ssh host 'cat /etc/shadow' 2>/dev/null",
+        "ssh host 'cat /etc/shadow' 2>&1 | tail -n 20",
+        "cd sub && /usr/bin/ssh host 'rm /var/x'",
+        "FOO=1 timeout 30 ssh host 'cmd'",
+        "env LANG=C ssh -o BatchMode=yes host 'cmd'",
+        "sftp host:/remote/file",
+        "mosh host -- ls /root",
+    ] {
+        assert!(
+            Sandbox::is_remote_command(remote),
+            "should recognize as remote command: {remote}"
+        );
+    }
+
+    for local in [
+        "touch /outside/a",
+        "echo 'cannot open: Permission denied' >&2; exit 3",
+        "ssh host 'echo ok' > /outside/local.txt",
+        "ssh host 'echo ok' >> /outside/local.txt",
+        "ssh host 'echo ok' && touch /outside/local.txt",
+        "ssh host 'echo ok' | tee /outside/local.txt",
+        "git push origin main",
+        "cd sub && ls",
+    ] {
+        assert!(
+            !Sandbox::is_remote_command(local),
+            "should NOT suppress local sandbox hint for: {local}"
+        );
+    }
 }
 
 #[test]

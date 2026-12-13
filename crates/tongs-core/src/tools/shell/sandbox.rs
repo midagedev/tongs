@@ -64,6 +64,225 @@ const DENIAL_PHRASES: [&str; 3] = [
     "Read-only file system",
 ];
 
+/// OpenSSH authentication refusals: these contain `"Permission denied"` but come from a remote SSH server rejecting
+/// credentials, never from the local filesystem sandbox.
+const SSH_AUTH_PHRASES: [&str; 2] = ["Permission denied (", "Permission denied, please try again"];
+
+/// Remote-execution binaries whose non-zero exit with `"Permission denied"` / `"Operation not permitted"` /
+/// `"Read-only file system"` reflects what happened on the remote host rather than the local sandbox.
+const REMOTE_COMMANDS: [&str; 3] = ["ssh", "sftp", "mosh"];
+
+/// Non-writing shell builtins and stdin-only filters that can accompany a remote command in a pipeline or `&&` chain
+/// without introducing a local filesystem write.
+const BENIGN_COMPANIONS: [&str; 14] = [
+    "cd", "set", "export", "unset", "true", ":", "cat", "head", "tail", "grep", "rg", "wc", "tr",
+    "cut",
+];
+
+/// Transparent command-prefix wrappers skipped when identifying the executable of a shell segment.
+const WRAPPER_COMMANDS: [&str; 7] = ["env", "command", "exec", "nohup", "nice", "time", "timeout"];
+
+/// Quoting state of the minimal shell command scanner used by [`Sandbox::is_remote_command`] (R40).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScanQuote {
+    Plain,
+    Single,
+    Double,
+}
+
+/// One scanned shell command segment (between unquoted `&&`, `||`, `;`, `|`, or `\n`).
+struct ScannedSegment {
+    words: Vec<String>,
+    has_local_write_redirect: bool,
+}
+
+/// Incremental state for scanning unquoted shell segments (R40).
+struct SegmentScanner {
+    segments: Vec<ScannedSegment>,
+    words: Vec<String>,
+    current: String,
+    has_write_redirect: bool,
+    pending_write_target: bool,
+    quote: ScanQuote,
+}
+
+impl SegmentScanner {
+    fn new() -> Self {
+        Self {
+            segments: Vec::new(),
+            words: Vec::new(),
+            current: String::new(),
+            has_write_redirect: false,
+            pending_write_target: false,
+            quote: ScanQuote::Plain,
+        }
+    }
+
+    fn flush_word(&mut self) {
+        if self.current.is_empty() {
+            return;
+        }
+        let word = std::mem::take(&mut self.current);
+        if self.pending_write_target {
+            self.pending_write_target = false;
+            if word != "/dev/null" {
+                self.has_write_redirect = true;
+            }
+        } else {
+            self.words.push(word);
+        }
+    }
+
+    fn finish_segment(&mut self) {
+        self.flush_word();
+        if !self.words.is_empty() || self.has_write_redirect {
+            self.segments.push(ScannedSegment {
+                words: std::mem::take(&mut self.words),
+                has_local_write_redirect: self.has_write_redirect,
+            });
+            self.has_write_redirect = false;
+        }
+    }
+
+    fn scan_redirect(&mut self, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        // Drop a leading fd prefix like `2` in `2>&1` or `2>/dev/null` from the words list.
+        if self.current.bytes().all(|c| c.is_ascii_digit()) {
+            self.current.clear();
+        } else {
+            self.flush_word();
+        }
+        match chars.peek().copied() {
+            Some('&') => {
+                // `>&1`, `>&2`, `>&-` are fd duplications/closes, not file writes; skip `>&` and the fd word.
+                let _ = chars.next();
+                while chars
+                    .peek()
+                    .is_some_and(|c| c.is_ascii_digit() || *c == '-')
+                {
+                    let _ = chars.next();
+                }
+            }
+            Some('>' | '|') => {
+                let _ = chars.next();
+                self.pending_write_target = true;
+            }
+            _ => {
+                self.pending_write_target = true;
+            }
+        }
+    }
+
+    fn feed(&mut self, ch: char, chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+        match self.quote {
+            ScanQuote::Single if ch == '\'' => self.quote = ScanQuote::Plain,
+            ScanQuote::Double if ch == '\\' => {
+                if let Some(next) = chars.next() {
+                    self.current.push(next);
+                }
+            }
+            ScanQuote::Double if ch == '"' => self.quote = ScanQuote::Plain,
+            ScanQuote::Single | ScanQuote::Double => self.current.push(ch),
+            ScanQuote::Plain => match ch {
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        self.current.push(next);
+                    }
+                }
+                '\'' => self.quote = ScanQuote::Single,
+                '"' => self.quote = ScanQuote::Double,
+                ' ' | '\t' | '\r' => self.flush_word(),
+                ';' | '\n' => self.finish_segment(),
+                '|' => {
+                    if chars.peek() == Some(&'|') {
+                        let _ = chars.next();
+                    }
+                    self.finish_segment();
+                }
+                '&' if chars.peek() == Some(&'&') => {
+                    let _ = chars.next();
+                    self.finish_segment();
+                }
+                '>' => self.scan_redirect(chars),
+                other => self.current.push(other),
+            },
+        }
+    }
+
+    fn finish(mut self) -> Vec<ScannedSegment> {
+        self.flush_word();
+        if self.pending_write_target {
+            self.has_write_redirect = true;
+        }
+        self.finish_segment();
+        self.segments
+    }
+}
+
+/// Scans `command` into unquoted simple-command segments, recording whether any segment carries a local file-writing
+/// redirection (`>` or `>>` to anything other than an fd like `>&1` or `/dev/null`).
+fn scan_shell_segments(command: &str) -> Vec<ScannedSegment> {
+    let mut scanner = SegmentScanner::new();
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        scanner.feed(ch, &mut chars);
+    }
+    scanner.finish()
+}
+
+/// Whether `word` is a shell `NAME=VALUE` environment assignment prefix.
+fn is_env_assignment(word: &str) -> bool {
+    let Some((name, _)) = word.split_once('=') else {
+        return false;
+    };
+    name.as_bytes()
+        .first()
+        .is_some_and(|first| !first.is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// The command basename of a scanned segment after skipping leading `KEY=VAL` assignments and transparent wrappers
+/// (`env`, `timeout`, `nice`, etc.).
+fn segment_command(words: &[String]) -> Option<&str> {
+    let mut i = 0;
+    while let Some(word) = words.get(i) {
+        if is_env_assignment(word) {
+            i += 1;
+            continue;
+        }
+        let base = word.rsplit('/').next().unwrap_or(word.as_str());
+        if WRAPPER_COMMANDS.contains(&base) {
+            i += 1;
+            // Skip wrapper flags (`-u`, `-k 5`, `--signal=TERM`, etc.) and `timeout`'s duration operand.
+            while let Some(arg) = words.get(i) {
+                if arg == "--" {
+                    i += 1;
+                    break;
+                }
+                if arg.starts_with('-') {
+                    let takes_value = matches!(
+                        (base, arg.as_str()),
+                        ("timeout", "-k" | "-s") | ("env", "-u" | "-C") | ("nice", "-n")
+                    );
+                    i += if takes_value { 2 } else { 1 };
+                    continue;
+                }
+                if base == "timeout" && arg.bytes().next().is_some_and(|b| b.is_ascii_digit()) {
+                    i += 1;
+                    break;
+                }
+                if base == "env" && is_env_assignment(arg) {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            continue;
+        }
+        return Some(base);
+    }
+    None
+}
+
 /// What the model reads after a confined command's failed output when a [`DENIAL_PHRASES`] phrase is in it: one fixed
 /// text for the level, with no path, no time and no count in it, so one policy gives the same bytes.
 ///
@@ -137,10 +356,37 @@ impl Sandbox {
         }
     }
 
-    /// Whether `output` holds a phrase that may mean the sandbox refused something.
+    /// Whether `output` holds a line with a phrase that may mean the local sandbox refused something, excluding remote
+    /// OpenSSH authentication refusals (`Permission denied (publickey).`, `Permission denied, please try again`).
     #[must_use]
     pub(crate) fn may_be_denial(output: &str) -> bool {
-        DENIAL_PHRASES.iter().any(|phrase| output.contains(phrase))
+        output.lines().any(|line| {
+            DENIAL_PHRASES.iter().any(|phrase| line.contains(phrase))
+                && !SSH_AUTH_PHRASES.iter().any(|ssh| line.contains(ssh))
+        })
+    }
+
+    /// Whether `command` only runs a remote-execution tool (`ssh`, `sftp`, `mosh`) — optionally preceded or followed by
+    /// non-writing shell builtins/filters — with no unquoted local file-writing redirection. A permission failure from
+    /// such a command happened on the remote host, never in the local filesystem sandbox.
+    #[must_use]
+    pub(crate) fn is_remote_command(command: &str) -> bool {
+        let segments = scan_shell_segments(command);
+        let mut saw_remote = false;
+        for segment in &segments {
+            if segment.has_local_write_redirect {
+                return false;
+            }
+            let Some(cmd) = segment_command(&segment.words) else {
+                continue;
+            };
+            if REMOTE_COMMANDS.contains(&cmd) {
+                saw_remote = true;
+            } else if !BENIGN_COMPANIONS.contains(&cmd) {
+                return false;
+            }
+        }
+        saw_remote
     }
 }
 

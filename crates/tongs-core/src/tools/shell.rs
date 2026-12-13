@@ -624,7 +624,7 @@ impl ShellTool {
         };
         let cap = usize::try_from(config.output_cap.get()).unwrap_or(usize::MAX);
         let (done, output) = launch(cx, &request, cancel, timeout, cap).await?;
-        let denial_hint = denial_hint(request.confine.level(), done.ended, &output);
+        let denial_hint = denial_hint(command, request.confine.level(), done.ended, &output);
         Ok(ShellReport {
             ended: done.ended,
             output,
@@ -657,12 +657,16 @@ impl ShellTool {
 }
 
 /// The hint a confined command's result ends with: the level's, when the command exited with a non-zero code and what it
-/// wrote holds a phrase the sandbox's refusal would also produce. A command that exited 0, was ended by a signal, a
-/// timeout or a cancel, or ran unconfined, gets none.
-fn denial_hint(level: Sandbox, ended: Ended, output: &Captured) -> Option<Sandbox> {
+/// wrote holds a phrase the sandbox's refusal would also produce, unless the command only executed remotely (`ssh`,
+/// `sftp`, `mosh`) with no local write redirection. A command that exited 0, was ended by a signal, a timeout or a
+/// cancel, or ran unconfined, gets none.
+fn denial_hint(command: &str, level: Sandbox, ended: Ended, output: &Captured) -> Option<Sandbox> {
     let failed = matches!(ended, Ended::Exited { code } if code != 0);
+    if !failed || level.hint().is_none() || Sandbox::is_remote_command(command) {
+        return None;
+    }
     let said = Sandbox::may_be_denial(&output.head) || Sandbox::may_be_denial(&output.tail);
-    (failed && said && level.hint().is_some()).then_some(level)
+    said.then_some(level)
 }
 
 impl ShellTool {

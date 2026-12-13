@@ -782,6 +782,54 @@ async fn the_hint_is_not_added_when_the_command_succeeded_or_named_no_refusal_or
     assert_eq!(unconfined.render(), "exit_code: 1\nPermission denied\n");
 }
 
+// 2026-12-13 (issue #24): a remote Permission denied from `ssh host 'command'` must not receive the local sandbox's
+// note, whereas a local write redirection on an ssh command still can.
+#[tokio::test]
+async fn a_remote_permission_denied_in_ssh_output_does_not_get_the_sandbox_hint() {
+    let Some(rig) = Rig::confined("sandbox_ssh_remote") else {
+        return;
+    };
+    let bin = rig.work().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake_ssh = bin.join("ssh");
+    std::fs::write(
+        &fake_ssh,
+        "#!/bin/sh\necho 'cat: /etc/shadow: Permission denied' >&2\nexit 1\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_ssh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let remote = rig.run("PATH=./bin:$PATH ssh host 'cat /etc/shadow'").await;
+    assert_eq!(
+        remote.denial_hint,
+        None,
+        "remote ssh permission denied must not be blamed on the local sandbox: {}",
+        remote.render()
+    );
+    assert!(
+        !remote.render().contains("[sandbox:"),
+        "no sandbox note in rendered tool output: {}",
+        remote.render()
+    );
+
+    let local_redirect = rig
+        .run(&format!(
+            "PATH=./bin:$PATH ssh host 'echo ok' > {}",
+            word(&rig.outside().join("blocked.txt"))
+        ))
+        .await;
+    assert_eq!(
+        local_redirect.denial_hint,
+        Some(Sandbox::WorkFolder),
+        "an unquoted local write redirect outside the work folder still gets the sandbox hint: {}",
+        local_redirect.render()
+    );
+}
+
 #[test]
 fn the_tools_description_and_schema_do_not_mention_the_sandbox() {
     // The request prefix stays what it was: the golden requests under tests/golden pin it byte for byte
