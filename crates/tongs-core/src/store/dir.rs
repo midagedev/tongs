@@ -150,9 +150,13 @@ impl DirStore {
         spawn_on_runtime(
             &runtime,
             Box::new(move || {
-                let _held = held;
+                let result = work();
+                // Release the session gate before waking the caller through `tx.send`, so a follow-up operation
+                // started immediately after `.await` returns cannot race with this worker's tail and observe the gate
+                // still locked.
+                drop(held);
                 // R4 reason: the caller dropped its future, so no receiver waits for the result.
-                tx.send(work()).ok();
+                tx.send(result).ok();
             }),
         );
         rx.await.map_err(|_join| StoreError::ShutDown { op })?
