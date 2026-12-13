@@ -3,12 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 tongs
 
-  model qwen3.8-27b
-  q4 · engine
-  bloomery · engines
-  in the config:
-  fast, local, zai
-
+  ▸ fast
 ────────────────────
 ›
 --

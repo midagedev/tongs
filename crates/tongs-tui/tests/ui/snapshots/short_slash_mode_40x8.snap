@@ -8,5 +8,5 @@ source: crates/tongs-tui/tests/ui/short.rs
  4|    all   nothing asks
  5|─────────────────────────── mode edits ─
  6|›
- 7|  ⏎ send  ⇧⏎ newline      qwen3.8-27b q4
+ 7|  ↑↓ move  ⏎ choose       qwen3.8-27b q4
 cursor (2, 6)

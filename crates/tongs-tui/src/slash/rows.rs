@@ -6,6 +6,7 @@ use std::iter;
 use super::{Name, Offer, ShellWhy, Why, completed};
 use crate::cards::wrap_pieces;
 use crate::event::{Engine, McpCard, McpListing, McpState, Tokens};
+use crate::menu::{Mark, Rows, option_row};
 use crate::meter::format_tokens;
 use crate::show::ShowKey;
 use crate::speed::{Figures, StatsCard, wait_words};
@@ -111,6 +112,50 @@ pub(crate) fn model_rows(
             line
         })
         .collect()
+}
+
+/// `/model`'s menu: the model and engine in use as the title, one option row an engine of the config file, the cursor on
+/// the option `cursor` and the engine the chat is on (`chosen`, when it was started on one) marked `✓` when the cursor is
+/// elsewhere.
+pub(crate) fn engine_menu(
+    (model, engine, chosen): (&str, &str, Option<&str>),
+    engines: &[Engine],
+    cursor: usize,
+    width: u16,
+    palette: Palette,
+) -> Rows {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let faint = palette.style(Role::Faint);
+    let mut title = Line::styled("  ", Style::DEFAULT);
+    title.push_text("model", ash);
+    title.push_text(&format!(" {}", clean(model)), text.bold());
+    title.push_text(" · ", faint);
+    title.push_text("engine ", ash);
+    title.push_text(&clean(engine), text);
+    if let Some(chosen) = chosen {
+        title.push_text(&format!(" (config: {})", clean(chosen)), ash);
+    }
+    let in_force = chosen.and_then(|chosen| engines.iter().position(|e| e.name == chosen));
+    let options = engines
+        .iter()
+        .enumerate()
+        .map(|(index, engine)| {
+            option_row(
+                Mark::of(index, cursor, in_force),
+                &engine.name,
+                0,
+                "",
+                width,
+                palette,
+            )
+        })
+        .collect();
+    Rows {
+        title: title.truncated(width),
+        options,
+        selected: cursor.min(engines.len().saturating_sub(1)),
+    }
 }
 
 /// The row that says where the chat stands on an engine of the config: `lead` (`now on`, `already on`), the engine's

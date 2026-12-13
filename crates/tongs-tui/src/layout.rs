@@ -9,13 +9,17 @@
 //! 1. the input line with the caret (a window of the composer's rows around it when the text has more);
 //! 2. a menu's selected row, and an approval card's question and choices;
 //! 3. the status rule;
-//! 4. the card's other rows, the running tools, the thinking row, queued messages and the settling piece, in that
-//!    order, then a menu's other rows as a window around the selected one ([`window`]), which says what it hides with
-//!    one dim line `… N more` above and below, each counted in the rows;
+//! 4. the approval card's other rows, then the dim line that says how many rows of an answer scrolled out of sight
+//!    above ([`Wants::above`]), then the running tools, the thinking row, queued messages and the settling piece, in
+//!    that order, then a menu's other rows as a window around the selected one ([`window`]), which says what it hides
+//!    with one dim line `… N more` above and below, each counted in the rows;
 //! 5. the hint row, from [`HINT_MIN_ROWS`] rows up, or from [`ANSWER_MIN_ROWS`] when it holds the answer to what is
-//!    being typed;
+//!    being typed; while a menu has the keys the hint row is the menu's how-to (move, choose, close);
 //! 6. a menu's title, then the blank row that sets it off above and the one below;
 //! 7. the streaming tail, with what is left.
+//!
+//! The overlays (the conversation tree and the session list) take the whole screen and share it by the same rule for
+//! their lists: [`span`] says which options show and what is hidden, whatever height an option has.
 //!
 //! Under [`RULE_MIN_ROWS`] rows the input line stands alone: the rule has no row, and a card's one-row question is
 //! the one thing that takes the second row of two (the person must read what they are asked).
@@ -75,6 +79,9 @@ pub(crate) struct Wants {
     pub(crate) menu: Option<MenuWant>,
     /// Whether the hint row would hold the answer to what is being typed, not the key hints.
     pub(crate) answers: bool,
+    /// How many rows of the answer the person just asked for are above the top of the screen, 0 when none: the one dim
+    /// line `↑ N lines above` is wanted until the next key.
+    pub(crate) above: u16,
 }
 
 /// The rows of a menu that were given room.
@@ -118,6 +125,8 @@ pub(crate) struct Shares {
     pub(crate) queued: u16,
     /// Rows of the settling piece shown.
     pub(crate) settle: u16,
+    /// The line that says rows of an answer are above the screen (0 or 1), over the status rule.
+    pub(crate) note: u16,
     /// The hint row (0 or 1).
     pub(crate) hint: u16,
     /// What an open menu gets.
@@ -158,6 +167,7 @@ pub(crate) fn share(wants: &Wants) -> Shares {
     // tall as the screen scrolls the conversation into the scrollback, and once it is answered the screen is empty
     // above the composer. What does not fit is cut with a count, and `v` shows all of it.
     shares.card = take(wants.card.min((rows / 2).max(CARD_MIN_ROWS)));
+    shares.note = take(u16::from(wants.above > 0));
     shares.tools = take(wants.tools.min(TOOL_ROWS));
     shares.reasoning = take(u16::from(wants.reasoning));
     shares.queued = take(wants.queued.min(QUEUED_ROWS));
@@ -185,54 +195,145 @@ pub(crate) fn share(wants: &Wants) -> Shares {
 }
 
 /// `… 3 more`, in the dim tone, indented as the options are.
-fn more(count: usize, palette: Palette) -> Line {
+pub(crate) fn more(count: usize, palette: Palette) -> Line {
     Line::styled(&format!("  … {count} more"), palette.style(Role::Dim))
 }
 
-/// `options` in `budget` rows with the one at `selected` always among them: every option when they fit; otherwise a
-/// window that keeps the selected one in view and says what it hides with a `… N more` line above and one below, each
-/// of them one of the `budget` rows. With two rows and options hidden on both sides, the one line says how many are
-/// hidden in all.
+/// How many of `written` rows of an answer are above the screen when `room` rows are free for them above the live region:
+/// the ones that do not fit, the top of the answer. 0 when all fit.
+pub(crate) fn above_rows(written: u16, room: u16) -> u16 {
+    written.saturating_sub(room)
+}
+
+/// `↑ 18 lines above`, in the dim tone, indented as the options are: the one line that says an answer is longer than the
+/// screen.
+pub(crate) fn above_line(count: u16, palette: Palette) -> Line {
+    let noun = if count == 1 { "line" } else { "lines" };
+    Line::styled(
+        &format!("  ↑ {count} {noun} above"),
+        palette.style(Role::Dim),
+    )
+}
+
+/// Which options of a list show, and what is hidden: the result of [`span`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Span {
+    /// The first option shown.
+    pub(crate) first: usize,
+    /// How many options are shown.
+    pub(crate) shown: usize,
+    /// The options hidden above, counted on the `… N more` line over the shown ones; 0 draws no line.
+    pub(crate) above: usize,
+    /// The options hidden below, counted on the line under the shown ones; 0 draws no line.
+    pub(crate) below: usize,
+}
+
+/// How tall one option of a list is: `rows` rows, and `gap` blank rows between it and the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Cell {
+    /// The rows of an option.
+    pub(crate) rows: usize,
+    /// The blank rows between two options. The line that counts the hidden ones is set where the gap would be.
+    pub(crate) gap: usize,
+}
+
+impl Cell {
+    /// One row an option, none between them.
+    pub(crate) const LINE: Cell = Cell { rows: 1, gap: 0 };
+}
+
+/// The options of `count` that show in `budget` rows when each is a [`Cell`] tall, with the one at `selected` always
+/// among them: every option when they fit; otherwise a window that keeps the selected one in view and says what it
+/// hides with a `… N more` line above and one below, each of them one of the `budget` rows. With room for one option
+/// and a line only, and options hidden on both sides, the one line says how many are hidden in all. A budget that
+/// cannot hold the selected option whole still shows it, cut by the screen, with no line.
+pub(crate) fn span(count: usize, selected: usize, budget: usize, cell: Cell) -> Span {
+    if budget == 0 || count == 0 {
+        return Span::default();
+    }
+    if budget + cell.gap >= count * (cell.rows + cell.gap) {
+        return Span {
+            first: 0,
+            shown: count,
+            above: 0,
+            below: 0,
+        };
+    }
+    let selected = selected.min(count - 1);
+    // The options that fit whole beside `markers` count lines.
+    let fit = |markers: usize| (budget + cell.gap).saturating_sub(markers) / (cell.rows + cell.gap);
+    let one = fit(1);
+    if one > 0 && selected < one {
+        return Span {
+            first: 0,
+            shown: one,
+            above: 0,
+            below: count - one,
+        };
+    }
+    if one > 0 && selected >= count - one {
+        return Span {
+            first: count - one,
+            shown: one,
+            above: count - one,
+            below: 0,
+        };
+    }
+    if one == 0 {
+        return Span {
+            first: selected,
+            shown: 1,
+            above: 0,
+            below: 0,
+        };
+    }
+    let both = fit(2);
+    if both == 0 {
+        return Span {
+            first: selected,
+            shown: 1,
+            above: 0,
+            below: count - 1,
+        };
+    }
+    let start = selected.saturating_sub(both / 2).min(count - both);
+    Span {
+        first: start,
+        shown: both,
+        above: start,
+        below: count - start - both,
+    }
+}
+
+/// The rows of `span` one row an option: the `… N more` line above, the shown options as `option` draws them, the line
+/// below.
+pub(crate) fn lines(
+    span: Span,
+    palette: Palette,
+    mut option: impl FnMut(usize) -> Line,
+) -> Vec<Line> {
+    let mut rows = Vec::with_capacity(span.shown + 2);
+    if span.above > 0 {
+        rows.push(more(span.above, palette));
+    }
+    rows.extend((span.first..span.first + span.shown).map(&mut option));
+    if span.below > 0 {
+        rows.push(more(span.below, palette));
+    }
+    rows
+}
+
+/// `options` in `budget` rows with the one at `selected` always among them ([`span`] with one row an option).
 pub(crate) fn window(
     options: &[Line],
     selected: usize,
     budget: usize,
     palette: Palette,
 ) -> Vec<Line> {
-    let count = options.len();
-    if budget == 0 || count == 0 {
-        return Vec::new();
-    }
-    if budget >= count {
-        return options.to_vec();
-    }
-    let selected = selected.min(count - 1);
-    let show = |from: usize, to: usize| options.get(from..to).unwrap_or(&[]).to_vec();
-    let one = budget - 1;
-    if one > 0 && selected < one {
-        let mut lines = show(0, one);
-        lines.push(more(count - one, palette));
-        return lines;
-    }
-    if one > 0 && selected >= count - one {
-        let mut lines = vec![more(count - one, palette)];
-        lines.extend(show(count - one, count));
-        return lines;
-    }
-    if one == 0 {
-        return show(selected, selected + 1);
-    }
-    if budget == 2 {
-        let mut lines = show(selected, selected + 1);
-        lines.push(more(count - 1, palette));
-        return lines;
-    }
-    let both = budget - 2;
-    let start = selected.saturating_sub(both / 2).min(count - both);
-    let mut lines = vec![more(start, palette)];
-    lines.extend(show(start, start + both));
-    lines.push(more(count - start - both, palette));
-    lines
+    let span = span(options.len(), selected, budget, Cell::LINE);
+    lines(span, palette, |at| {
+        options.get(at).cloned().unwrap_or_else(Line::new)
+    })
 }
 
 #[cfg(test)]

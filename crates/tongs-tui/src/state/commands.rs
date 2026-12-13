@@ -5,9 +5,10 @@
 //! A command answers in one of three ways, by its table row ([`slash::Name::asks`]): rows in the transcript that no one
 //! else sees (`/help`, `/model`, and every refusal), an effect the chat carries out (`/sessions`, `/tree`, `/new`,
 //! `/quit`), or both. The rows are drawn beside whatever is running and never end the turn; they are not events of the
-//! core's, so nothing about them is written to the journal or sent to the model. `/mode` is the one answer that is not
-//! rows at once: while the chat is idle it opens a menu over the status rule ([`State::open_mode_menu`]), which goes into
-//! the transcript when anything else is written or Esc is pressed.
+//! core's, so nothing about them is written to the journal or sent to the model. `/mode`, and `/model` when the config
+//! file names more than one engine, are the answers that are not rows at once: while the chat is idle they open a menu
+//! over the status rule ([`State::open_menu`]) to choose from, which goes into the transcript when anything else is
+//! written or Esc is pressed.
 //!
 //! What becomes of the composer's line is one decision, [`Answered`]: a line that was used leaves the composer (and
 //! enters the history), a line that was refused stays in it exactly as typed. Every function that answers a line returns
@@ -18,6 +19,8 @@ use std::mem;
 use super::{Compose, Last, Mode, Opened, Overlay, Queued, State};
 use crate::cards::refusal_rows;
 use crate::composer::{HISTORY_LIMIT, Pushed};
+use crate::layout::above_rows;
+use crate::menu::{Choice, Kind};
 use crate::msg::{Effect, Key};
 use crate::permission::{
     ApprovalMode, ModeShown, mode_rows, no_modes_refusal, unknown_mode_refusal,
@@ -28,6 +31,7 @@ use crate::slash::rows::{
 };
 use crate::slash::{self, Command, Name, Offer};
 use crate::text::Line;
+use crate::view::needed;
 
 /// What became of the composer's line.
 enum Answered {
@@ -113,12 +117,14 @@ impl State {
     }
 
     /// Whether `key`, if it came now, would run a command line or refuse one by name instead of sending a message: a
-    /// plain Enter ([`State::sends`]) over a composer whose text is a command line. A host that holds what the person
+    /// plain Enter ([`State::sends`]) over a composer whose text is a command line, or one that chooses from an open menu
+    /// (`chooses`: the same command, typed by its name). A host that holds what the person
     /// typed while the chat could not take keys asks it of each held Enter before it replays it: a command is run only
     /// from an Enter the person pressed on the screen they saw, never from one that waited.
     #[must_use]
     pub fn runs_command(&self, key: Key) -> bool {
-        self.sends(key) && !matches!(self.line_of(self.composer.text()), slash::Line::Message(_))
+        (self.sends(key) && !matches!(self.line_of(self.composer.text()), slash::Line::Message(_)))
+            || self.chooses(key)
     }
 
     /// What the composer's `/` and letters offer, while the composer has the keys and is not an edit's (an edit's text
@@ -240,6 +246,24 @@ impl State {
         }
     }
 
+    /// Enter on the open menu's option: what typing the command with the option's name asks for, so the menu and the line
+    /// cannot differ. The menu is answered, so it goes nowhere (the line typed whole would not have written it either);
+    /// what the choice says in the transcript is the host's answer.
+    pub(super) fn choose(&mut self) -> Vec<Effect> {
+        let Some(choice) = self.menu_choice() else {
+            return Vec::new();
+        };
+        self.menu = None;
+        match choice {
+            Choice::Mode(mode) => vec![Effect::SetMode { mode }],
+            Choice::Engine(name) => match self.switch_engine(&name) {
+                Answered::Used(effects) => effects,
+                // The refusal is in the transcript; the menu had no line to give back.
+                Answered::Refused => Vec::new(),
+            },
+        }
+    }
+
     /// What Ctrl-O and `/sessions` ask: the saved sessions, unless a turn runs (the list's Enter would take the session
     /// from under it). The one rule, so the key and the command cannot differ.
     pub(super) fn sessions_ask(&self) -> Option<Effect> {
@@ -259,6 +283,12 @@ impl State {
     /// The `/model` answer: what serves this chat, from what the header said. With no header yet it is a refusal, and
     /// the line stays in the composer like every refused line ([`Answered::Refused`]).
     fn say_model(&mut self) -> Answered {
+        // Idle, with an engine to choose another from, the answer is a menu over the status rule; with a turn running, or
+        // with nothing to choose, it is the rows in the transcript.
+        if self.mode.run().is_none() && self.engines_to_choose() {
+            self.open_menu(Kind::Engine);
+            return Answered::Used(Vec::new());
+        }
         let (rows, answered) = match (&self.model, &self.engine) {
             (Some(model), Some(engine)) => (
                 model_rows(
@@ -293,7 +323,7 @@ impl State {
                 // Idle, the menu stays over the status rule, windowed to the rows the terminal has; while a turn runs the
                 // answer goes into the transcript at once, beside the answer that is being written.
                 if self.mode.run().is_none() {
-                    self.open_mode_menu();
+                    self.open_menu(Kind::Mode);
                 } else {
                     let rows = mode_rows(mode, self.cols, self.palette);
                     self.put_notice(rows);
@@ -328,10 +358,15 @@ impl State {
         }
         lines.extend(rows);
         lines.push(Line::new());
+        // What of it the screen cannot hold above the live region (one row more, for the line that says so).
+        let written = u16::try_from(lines.len()).unwrap_or(u16::MAX);
+        self.above = 0;
+        let room = self.rows.saturating_sub(needed(self).saturating_add(1));
         self.push_lines(lines);
         if self.last == Last::Card {
             self.last = Last::Spaced;
         }
+        self.above = above_rows(written, room);
     }
 }
 

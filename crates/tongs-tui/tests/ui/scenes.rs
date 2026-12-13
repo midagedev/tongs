@@ -651,6 +651,22 @@ pub(crate) fn cancel() -> Vec<Msg> {
 // six tests that read the two glyphs and `no_card_draws_an_ambiguous_or_wide_glyph_it_has_not_named` were red while
 // the old glyphs were still drawn.
 
+// RE-PIN 2026-12-13: the menus. 21 existing snapshots changed, written again by the suite (`INSTA_UPDATE=new
+// INSTA_FORCE_PASS=1`; the `assertion_line` line a new file carries was taken out, as no other file has one) after each
+// new file was compared with the one it replaced, text and style planes. Four things changed, each in the rows it names
+// alone. (1) While `/mode`'s menu is open and the input is empty, the hint row is the menu's keys (`↑↓ move  ⏎ choose  esc
+// close`) where it was the composer's: `slash_mode_{100x30,80x24,40x12}` and `short_slash_mode_{80x8,40x8}`; the status
+// line at its right then also fits the session's title, which it shows only beside every key, as the row has three keys
+// to name and not four. (2) `/model` with the config's three engines is a menu (title, `▸ fast`, `local`, `zai`) where it
+// was a wrapped sentence of rows: `slash_model_{100x30,80x24,40x12,20x3}`, and the hint row as in (1). (3) An answer with
+// rows above the top of the screen has the dim line `↑ N lines above` over the status rule, until the next key:
+// `slash_help_{40x12,20x3}` and the 20x3 snapshots of `shell_refused`, `slash_unknown`, `slash_mode_refused`,
+// `slash_model_{unknown,busy,already,switched}` and `tool_blind_image`, where the line takes the row the last row of the
+// answer (a blank one) had. (4) The session list with more cards than rows says how many it hides: `sessions_40x12` and
+// `sessions_unknown_40x12` have `… 1 more` in the row after the third card, where the row was blank. No other row of any
+// of the 21 differs. FAIL-first: `state/tests/menu.rs`, `layout/tests.rs` and `tests/ui/short.rs` read each of the four
+// and were red against the commit before (no menu keys, no `Cell`, no note).
+
 /// Gleed's eyes while the machine works and nothing else is alive: a turn begun, nothing back yet. The clock's fifth
 /// tick (400 ms) is the wink's second frame, the left eye shut: the first frame is the open gaze the still eyes
 /// have, and a still of it would not tell the wink from them.
@@ -836,6 +852,86 @@ pub(crate) fn slash_model() -> Vec<Msg> {
         chosen: None,
     });
     s.typed("/model").enter().wait(160);
+    s.msgs
+}
+
+/// The engines of a config file that names a dozen: a phone's menu has more of them than its rows.
+pub(crate) const MANY_ENGINES: [&str; 12] = [
+    "fast", "local", "zai", "glm", "qwen", "kimi", "llama", "gemma", "mistral", "granite", "phi",
+    "nemo",
+];
+
+/// `/model` with a dozen engines in the config, the cursor moved down `downs` times (the menu stops at its last option).
+pub(crate) fn model_menu(downs: usize) -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.ev(UiEvent::Engines {
+        engines: MANY_ENGINES
+            .into_iter()
+            .map(|name| Engine {
+                name: name.to_owned(),
+            })
+            .collect(),
+        chosen: None,
+    });
+    s.typed("/model").enter().wait(160);
+    for _ in 0..downs {
+        s.code(KeyCode::Down).wait(80);
+    }
+    s.msgs
+}
+
+/// Ctrl-T on a conversation of sixty turns in a line, the cursor moved up `ups` times from the turn it is at.
+pub(crate) fn tree_many(ups: usize) -> Vec<Msg> {
+    let mut s = Script::new();
+    s.ev(UiEvent::TreeChanged {
+        tree: TreeSnapshot {
+            nodes: (1..=60)
+                .map(|id| {
+                    node(
+                        id,
+                        (id > 1).then(|| id - 1),
+                        &format!("turn {id} of sixty"),
+                        u32::try_from(id).unwrap_or(u32::MAX),
+                        0,
+                    )
+                })
+                .collect(),
+            active: NodeId(60),
+        },
+    })
+    .wait(80);
+    s.key(Key::ctrl('t')).wait(80);
+    for _ in 0..ups {
+        s.code(KeyCode::Up).wait(80);
+    }
+    s.msgs
+}
+
+/// Ctrl-O with fifty saved sessions, the cursor moved down `downs` times.
+pub(crate) fn sessions_many(downs: usize) -> Vec<Msg> {
+    let mut s = Script::new();
+    opened(&mut s).wait(SETTLED_MS);
+    s.key(Key::ctrl('o')).wait(80);
+    s.ev(UiEvent::SessionsListed {
+        sessions: (1..=50)
+            .map(|id| {
+                session(
+                    id,
+                    &format!("session {id} of fifty"),
+                    3,
+                    9_000 + id * 100,
+                    id * 3_600,
+                    0,
+                )
+            })
+            .collect(),
+        left_out: LeftOut::default(),
+    })
+    .wait(80);
+    for _ in 0..downs {
+        s.code(KeyCode::Down).wait(80);
+    }
     s.msgs
 }
 

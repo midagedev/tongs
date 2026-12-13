@@ -11,7 +11,7 @@ tongs · sessions
 
   벤치마크 정리           5 turns · 9.6k
   ○ cold · re-reads up to 9.6k ~ 4 s
-
+  … 1 more
 ⏎ resumes · price ?
 --
 cursor (19, 11) hidden
@@ -26,6 +26,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  6: [2..17) ash
  8: [26..33) ash [33..36) faint
  9: [2..4) cold [4..8) cold+bold [8..36) cold
+10: [0..10) ash
 11: [2..9) ash [9..12) faint [12..19) ash
 
 == styles, light ==
@@ -38,4 +39,5 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  6: [2..17) ash
  8: [26..33) ash [33..36) faint
  9: [2..4) cold [4..8) cold+bold [8..36) cold
+10: [0..10) ash
 11: [2..9) ash [9..12) faint [12..19) ash

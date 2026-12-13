@@ -42,6 +42,7 @@ fn total(shares: &Shares) -> u16 {
         + shares.reasoning
         + shares.queued
         + shares.settle
+        + shares.note
         + shares.hint
         + shares.menu.rows()
         + shares.tail
@@ -175,6 +176,7 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
             reasoning: 1,
             queued: QUEUED_ROWS,
             settle: 1,
+            note: 0,
             hint: 1,
             menu: MenuShare::default(),
             tail: 1,
@@ -239,6 +241,7 @@ fn no_height_hands_out_more_rows_than_the_terminal_has() {
                 trail_blank: next(2) == 1,
             }),
             answers: next(2) == 1,
+            above: next(3),
         };
         let shares = share(&wants);
         assert!(total(&shares) <= rows.max(1), "{wants:?} gave {shares:?}");
@@ -411,5 +414,125 @@ fn a_ten_line_input_keeps_five_rows_at_most_and_leaves_the_second_row_to_the_men
             "{rows} rows: the selected option keeps a row: {shares:?}"
         );
         assert_eq!(total(&shares), rows, "{rows} rows");
+    }
+}
+
+#[test]
+fn the_line_that_says_rows_are_above_comes_after_the_card_and_before_the_rest() {
+    let wants = Wants {
+        composer: 1,
+        above: 12,
+        ..Wants::default()
+    };
+    // Three rows: the input, the rule and the one line that says there is more above.
+    let three = at(3, wants);
+    assert_eq!((three.status, three.composer, three.note), (1, 1, 1));
+    assert_eq!(three.hint + three.tail, 0);
+    // Under three rows only the input stands, and nothing else is drawn.
+    assert_eq!(at(2, wants).note, 0);
+    // With none above there is no line, and a terminal of any height hands out the row it would have used otherwise.
+    for rows in 3..=12 {
+        let quiet = at(rows, Wants { above: 0, ..wants });
+        assert_eq!(quiet.note, 0, "{rows} rows: nothing above, no line");
+        assert_eq!(
+            total(&at(rows, wants)),
+            rows,
+            "{rows} rows: all rows are handed out"
+        );
+    }
+    // A waiting card keeps what it needs first, then the line, then the running tools.
+    let busy = Wants {
+        composer: 1,
+        card: 3,
+        deciding: true,
+        tools: 2,
+        above: 5,
+        ..Wants::default()
+    };
+    let five = at(5, busy);
+    assert_eq!((five.card, five.note, five.tools), (3, 0, 0), "{five:?}");
+    let six = at(6, busy);
+    assert_eq!((six.card, six.note, six.tools), (3, 1, 0), "{six:?}");
+    let eight = at(8, busy);
+    assert_eq!(
+        (eight.card, eight.note, eight.tools),
+        (3, 1, 2),
+        "{eight:?}"
+    );
+}
+
+#[test]
+fn the_line_that_says_rows_are_above_counts_them_once() {
+    let plain = |lines: u16| above_line(lines, palette()).plain();
+    assert_eq!(plain(1), "  ↑ 1 line above");
+    assert_eq!(plain(18), "  ↑ 18 lines above");
+    assert_eq!(above_rows(19, 15), 4, "what does not fit is what is above");
+    assert_eq!(above_rows(6, 15), 0, "an answer that fits says nothing");
+}
+
+#[test]
+fn a_span_of_taller_options_keeps_the_selected_one_and_never_outgrows_its_rows() {
+    // Options of 1, 2 and 3 rows with and without a blank row between them (the session list's cards are 2 rows and a
+    // gap), every count, budget and selection.
+    for (rows, gap) in [(1, 0), (2, 0), (3, 0), (2, 1), (3, 1)] {
+        let cell = Cell { rows, gap };
+        for count in 1..=30usize {
+            for budget in 1..=24usize {
+                for selected in 0..count {
+                    let got = span(count, selected, budget, cell);
+                    let what = format!(
+                        "{count} options of {rows} rows and a gap of {gap} in {budget}, selected {selected}: {got:?}"
+                    );
+                    assert!(
+                        (got.first..got.first + got.shown).contains(&selected),
+                        "{what}: the selected option is shown"
+                    );
+                    let lines = usize::from(got.above > 0) + usize::from(got.below > 0);
+                    let used = got.shown * rows + (got.shown - 1) * gap + lines;
+                    if budget >= rows {
+                        assert!(used <= budget, "{what}: {used} rows");
+                    }
+                    if budget + gap >= count * (rows + gap) {
+                        assert_eq!(
+                            (got.shown, got.above, got.below),
+                            (count, 0, 0),
+                            "{what}: all of them fit, so nothing is said"
+                        );
+                    } else if budget > rows {
+                        assert!(lines > 0, "{what}: what is hidden is said");
+                        // Counted once on each side, except the one line a two-option budget has for both.
+                        assert!(
+                            got.above + got.shown + got.below == count
+                                || (got.above == 0 && got.shown == 1 && got.below == count - 1),
+                            "{what}: every option is shown or counted"
+                        );
+                        // No room is left that another option would have fitted in.
+                        let spare = budget - used;
+                        assert!(
+                            spare < rows + gap || got.shown + got.above + got.below != count,
+                            "{what}: {spare} rows are left over"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_span_with_one_row_an_option_is_what_a_window_draws() {
+    let list = options(30);
+    for budget in 0..=34usize {
+        for selected in 0..30usize {
+            let shown = span(30, selected, budget, Cell::LINE);
+            let drawn = lines(shown, palette(), |at| {
+                list.get(at).cloned().unwrap_or_else(Line::new)
+            });
+            assert_eq!(
+                texts(&drawn),
+                texts(&window(&list, selected, budget, palette())),
+                "{budget} rows, selected {selected}"
+            );
+        }
     }
 }

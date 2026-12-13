@@ -17,6 +17,7 @@
 
 use crate::buffer::Buffer;
 use crate::event::{Cost, NodeId, Price, Tail, Tokens, TreeNode, TreeSnapshot};
+use crate::layout::{Cell, lines, span};
 use crate::meter::{at_most, format_tokens};
 use crate::sessions::{hints, overlay_title};
 use crate::style::{Palette, Role, Style};
@@ -455,28 +456,30 @@ impl TreeModel {
         let list_top = if h >= 6 { 2 } else { 1 };
         let footer = if h >= 6 { 2 } else { u16::from(h >= 3) };
         let list_h = h.saturating_sub(list_top + footer).max(1);
-        let start = self
-            .selection
-            .row()
-            .saturating_sub(usize::from(list_h) / 2)
-            .min(rows.len().saturating_sub(usize::from(list_h)));
         if rows.is_empty() && list_top < h {
             // No tree is read yet: the host reads it after the session opens, and the overlay says it is read. Enter
             // closes it, with nowhere to go.
             let reading = Line::styled("reading the tree…", palette.style(Role::Dim));
             buf.put_line(0, list_top, &reading.truncated(w), w);
         }
+        // The rows the list holds are the layout owner's: the selected row is always among them, and a line says how many
+        // rows are hidden above and below.
         let columns = self.columns;
-        for (slot, (index, row)) in rows
-            .iter()
-            .enumerate()
-            .skip(start)
-            .take(usize::from(list_h))
-            .enumerate()
-        {
+        let shown = span(
+            rows.len(),
+            self.selection.row(),
+            usize::from(list_h),
+            Cell::LINE,
+        );
+        let listed = lines(shown, palette, |index| {
+            rows.get(index).map_or_else(Line::new, |row| {
+                self.row_line(row, index, columns, w, palette)
+            })
+        });
+        for (slot, line) in listed.iter().enumerate() {
             let y = list_top + u16::try_from(slot).unwrap_or(0);
             if y < h {
-                buf.put_line(0, y, &self.row_line(row, index, columns, w, palette), w);
+                buf.put_line(0, y, line, w);
             }
         }
         if footer > 0

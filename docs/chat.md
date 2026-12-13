@@ -82,10 +82,20 @@ is built.
   text with one slash dropped (`//help` sends `/help`), and a path such as `/usr/bin` is a message. Type `/` and the
   hint row lists them; Tab writes out the one that matches. The rules are in `docs/commands.md`.
 
-  `/mode` answers with a menu over the status rule, which stays until anything else is written or `Esc` is pressed and then
-  goes into the transcript whole. On a short terminal (a phone with its keyboard open) one priority shares the rows: the
-  input line, the menu's selected option and the status rule stay, the other options become a window with a `… N more`
-  line, the hint row and the menu's title go first, and under three rows only the input line is drawn.
+  `/mode`, and `/model` when the config file names more than one engine, answer with a menu over the status rule while the
+  chat is idle. `↑` and `↓` move the cursor (`▸`; the mode or engine in force keeps a `✓` when the cursor is elsewhere) and
+  stop at the first and the last option, `⏎` chooses (what `/mode NAME` or `/model NAME` does, and the menu is gone),
+  `Esc` closes it, and Shift-Tab still cycles the mode, which moves the cursor with it. These keys are the menu's while
+  the input line is empty, and the hint row names them (`↑↓ move  ⏎ choose  esc close`); once you type, the keys are the
+  input's again and the menu stays until something is written or `Esc` is pressed, and then goes into the transcript whole.
+  On a short terminal (a phone with its keyboard open) one priority shares the rows: the input line, the selected option
+  and the status rule stay, the other options become a window with a `… N more` line above and below, the hint row and
+  the menu's title go first, and under three rows only the input line is drawn.
+
+  The other answers (`/help`, `/config`, `/stats`, `/mcp`, `/memory`) stay in the transcript, where they are read and
+  scrolled. When the screen has fewer rows than an answer has above the input, a dim line over the status rule says how
+  many rows of it are above the top of the screen (`↑ 44 lines above`), until the next key. The session list (`Ctrl-O`)
+  and the tree (`Ctrl-T`) count what they cannot show the same way, with `… N more` above and below.
 
   | command | what it does |
   |---|---|

@@ -4368,6 +4368,9 @@ fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     rig.chat
         .engines(vec!["fast".to_owned(), "local".to_owned()], None);
     command(&mut rig, "/model");
+    // 2026-12-13: with several engines `/model` is a menu while the chat is idle; Esc writes it into the transcript as
+    // the rows the answer always was.
+    rig.key(Key::plain(KeyCode::Esc));
     assert!(
         rig.chat.actions().is_empty(),
         "/model asks the runtime for nothing"
@@ -4531,6 +4534,7 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
         Some("local".to_owned()),
     );
     command(&mut named, "/model");
+    named.key(Key::plain(KeyCode::Esc)); // 2026-12-13: the menu into the transcript, as in the test above.
     let text = named.draw();
     assert!(
         text.contains("model m · engine fake (config: local) · engines in the config: fast, local"),
@@ -4540,6 +4544,7 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
     bare.chat
         .engines(vec!["fast".to_owned(), "local".to_owned()], None);
     command(&mut bare, "/model");
+    bare.key(Key::plain(KeyCode::Esc));
     let text = bare.draw();
     assert!(
         text.contains("model m · engine fake · engines in the config: fast, local")

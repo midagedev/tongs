@@ -1,0 +1,12 @@
+---
+source: crates/tongs-tui/tests/ui/short.rs
+---
+ 0|  … 7 more
+ 1|    gemma
+ 2|    mistral
+ 3|    granite
+ 4|    phi
+ 5|  ▸ nemo
+ 6|────────────────────────────────────────────────────────────────────────────────
+ 7|›
+cursor (2, 7)

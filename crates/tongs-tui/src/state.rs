@@ -12,6 +12,7 @@
 mod commands;
 mod lent;
 mod mentions;
+mod menu;
 mod mode;
 mod window;
 
@@ -34,9 +35,10 @@ use crate::event::{
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::mention::{Arrival, Files, Mention};
+use crate::menu::OpenMenu;
 use crate::meter::meter_rows;
 use crate::msg::{Effect, Key, KeyCode, Msg, Notice};
-use crate::permission::{ModeShown, SandboxShown, cycles_mode, mode_rows};
+use crate::permission::{ModeShown, SandboxShown, cycles_mode};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
@@ -82,16 +84,6 @@ enum Last {
     Prose,
     /// A one-row card: a tool, a thought.
     Card,
-}
-
-/// The menu the person asked for with `/mode`, drawn in the live region over the status rule until something else is written
-/// to the transcript or Esc is pressed; then its rows go to the transcript, as the answer of a command does. It holds
-/// no rows: they are drawn from the mode the host last said is in force, at the width and palette of the moment
-/// ([`crate::view`]), so a Shift-Tab moves its mark.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct OpenMenu {
-    /// Whether a blank row sets it off from the prose above it.
-    pub(crate) lead_blank: bool,
 }
 
 /// Milliseconds between ticks while only an elapsed counter changes: it shows whole seconds.
@@ -260,6 +252,9 @@ pub struct State {
     last: Last,
     /// The menu that is open, if one ([`OpenMenu`]).
     pub(crate) menu: Option<OpenMenu>,
+    /// How many rows of the answer the person last asked for are above the top of the screen, 0 when none or once a key
+    /// was pressed: the view says so in one dim line ([`crate::layout`]).
+    pub(crate) above: u16,
     pending: Vec<Line>,
     /// What the last row put in the transcript is, whether it has left for the scrollback or waits in `pending`
     /// ([`State::put`] is the one writer); [`State::ends_with_text`] is the one reader, which counts the settle slot
@@ -305,6 +300,7 @@ impl State {
             crumb: Crumb::Cool,
             last: Last::Spaced,
             menu: None,
+            above: 0,
             pending: Vec::new(),
             tail: Tail::Blank,
         }
@@ -469,34 +465,6 @@ impl State {
         for row in rows {
             self.tail = Tail::of(&row);
             self.pending.push(row);
-        }
-    }
-
-    /// Opens `/mode`'s menu over the status rule, in the place its rows would take in the transcript: what is settling is
-    /// final first, a blank row sets it off from prose, and the transcript ends with the blank row after it, as it does
-    /// once the rows are written.
-    pub(super) fn open_mode_menu(&mut self) {
-        self.flush_menu();
-        let lead_blank = self.last == Last::Prose && self.ends_with_text();
-        self.commit_settle();
-        self.tail = Tail::Blank;
-        if self.last == Last::Card {
-            self.last = Last::Spaced;
-        }
-        self.menu = Some(OpenMenu { lead_blank });
-    }
-
-    /// Writes the open menu's rows to the transcript, where they were to go, and closes it: the answer of the command is
-    /// in the transcript whole, however few of its rows the live region had room for.
-    fn flush_menu(&mut self) {
-        if let (Some(menu), ModeShown::Is(mode)) = (self.menu.take(), self.shown_mode) {
-            let mut rows = Vec::new();
-            if menu.lead_blank {
-                rows.push(Line::new());
-            }
-            rows.extend(mode_rows(mode, self.cols, self.palette));
-            rows.push(Line::new());
-            self.write(rows);
         }
     }
 
@@ -1394,7 +1362,10 @@ impl State {
                 model,
                 engine,
             } => self.engine_switched(name, model, engine),
-            UiEvent::ModeIs { mode } => self.shown_mode = ModeShown::Is(mode),
+            UiEvent::ModeIs { mode } => {
+                self.shown_mode = ModeShown::Is(mode);
+                self.menu_follows(mode);
+            }
             UiEvent::SandboxIs { shown } => self.shown_sandbox = shown,
             UiEvent::Context {
                 used,
@@ -1583,6 +1554,10 @@ impl State {
         }
         if self.quits(key) {
             return vec![Effect::Quit];
+        }
+        // An open menu takes Up, Down and Enter while the person has typed nothing.
+        if let Some(effects) = self.menu_key(key) {
+            return effects;
         }
         if let Some(effects) = self.mention_key(key) {
             return effects;
@@ -1778,7 +1753,11 @@ impl State {
         let may_move_mention = matches!(msg, Msg::Key(_) | Msg::Paste { .. } | Msg::Event(_));
         let mut effects = match msg {
             Msg::Event(event) => self.on_event(event),
-            Msg::Key(key) => self.on_key(key, at),
+            Msg::Key(key) => {
+                // The line that says rows of an answer are above the screen lasts until the next key.
+                self.above = 0;
+                self.on_key(key, at)
+            }
             Msg::Paste { text } => {
                 // A composer lent to the editor takes nothing: what is pasted now is not the text the editor brings back.
                 if self.holds_keys() || self.lent.is_out() {
@@ -5352,6 +5331,7 @@ mod tests {
     mod mcp;
     mod memory;
     mod mention;
+    mod menu;
     mod modes;
     mod sandbox;
     mod show;

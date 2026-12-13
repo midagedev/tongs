@@ -25,12 +25,11 @@ use crate::buffer::Buffer;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
-use crate::layout::{HINT_MIN_ROWS, MenuShare, MenuWant, Wants, share, window};
+use crate::layout::{HINT_MIN_ROWS, MenuShare, MenuWant, Wants, above_line, share, window};
 use crate::mention::forms as mention_forms;
+use crate::menu::HOW_TO;
 use crate::meter::{at_most, format_tokens, percent_warm};
-use crate::permission::{
-    ApprovalMode, ModeMenu, ModeShown, SEPARATOR, mode_fitting, mode_line, mode_menu, with_sandbox,
-};
+use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
 use crate::show::{Row, ShowKey};
@@ -73,6 +72,8 @@ pub(crate) struct Plan {
     pub(crate) hint: u16,
     /// What an open menu was given ([`crate::layout`]).
     pub(crate) menu: MenuShare,
+    /// The line that says rows of an answer are above the screen (0 or 1), over the status rule.
+    pub(crate) note: u16,
 }
 
 /// The session title's most cells in the status line.
@@ -102,12 +103,16 @@ fn wants(state: &State) -> Wants {
         reasoning: run.is_some_and(|run| run.reasoning.is_some()),
         queued: count(queued(state).len()),
         settle: count(settle_rows(state).len()),
-        menu: menu_is_open(state).then(|| MenuWant {
-            options: count(ApprovalMode::MODES.len()),
-            title: true,
-            lead_blank: state.menu.is_some_and(|open| open.lead_blank),
-            trail_blank: true,
-        }),
+        menu: state
+            .menu
+            .filter(|_| state.menu_len() > 0)
+            .map(|open| MenuWant {
+                options: count(state.menu_len()),
+                title: true,
+                lead_blank: open.lead_blank,
+                trail_blank: true,
+            }),
+        above: state.above,
         // Only a short terminal asks: from eight rows the hint row is there for every state.
         answers: state.rows < HINT_MIN_ROWS && hint_answers(state),
     }
@@ -120,19 +125,6 @@ fn hint_answers(state: &State) -> bool {
         || state.mention_row().is_some()
         || state.offer().is_some()
         || state.earlier_awaited()
-}
-
-/// Whether `/mode`'s menu is open and the host has said which mode is in force.
-fn menu_is_open(state: &State) -> bool {
-    state.menu.is_some() && matches!(state.shown_mode, ModeShown::Is(_))
-}
-
-/// The open menu's lines at the width and palette of this instant, for the mode in force.
-fn open_menu(state: &State) -> Option<ModeMenu> {
-    match (state.menu, state.shown_mode) {
-        (Some(_), ModeShown::Is(mode)) => Some(mode_menu(mode, state.cols, state.palette)),
-        (Some(_), ModeShown::Hidden) | (None, _) => None,
-    }
 }
 
 /// Shares out the rows of a terminal: [`crate::layout::share`] decides, this says what the state wants.
@@ -152,6 +144,7 @@ pub(crate) fn plan(state: &State) -> Plan {
         queued: shares.queued,
         hint: shares.hint,
         menu: shares.menu,
+        note: shares.note,
     }
 }
 
@@ -480,6 +473,11 @@ fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
             compose: Compose::Branch(_),
             ..
         } => Cow::Borrowed(&[("⏎", "send as a branch"), ("esc", "cancel")]),
+        // While a menu has the keys the row says how to use it: what the keys do is what it shows.
+        Mode::Idle {
+            compose: Compose::Message { .. },
+            ..
+        } if state.menu_has_keys() => Cow::Borrowed(&HOW_TO),
         Mode::Idle {
             compose: Compose::Message { .. },
             ..
@@ -927,9 +925,10 @@ fn tail_len(state: &State) -> usize {
     usize::from(state.stream.lead_blank()) + state.stream.shown().len()
 }
 
-/// The rows under the top stack: the status rule, the composer, queued messages and the hint row.
+/// The rows under the top stack: the line that says what is above the screen, the status rule, the composer, queued
+/// messages and the hint row.
 fn bottom_rows(plan: Plan) -> u16 {
-    plan.status + plan.composer + plan.queued + plan.hint
+    plan.note + plan.status + plan.composer + plan.queued + plan.hint
 }
 
 /// The rows the live region needs to show this instant's screen; it holds these or more (`State::held`).
@@ -1030,7 +1029,7 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
 /// Draws the open menu at row `y` in the rows it was given and returns how many it took: the blank row above, the
 /// title, the options (a window around the selected one when not all fit), the blank row below.
 fn draw_menu(state: &State, buf: &mut Buffer, y: u16, share: MenuShare) -> u16 {
-    let Some(menu) = open_menu(state) else {
+    let Some(menu) = state.menu_rows() else {
         return 0;
     };
     let width = buf.width();
@@ -1142,6 +1141,10 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     // The rows the region holds and the top stack does not use stay blank here, so the status rule, the composer and
     // the hint row are the region's last rows: the terminal's last rows.
     y = y.max(state.held.min(state.rows).saturating_sub(bottom_rows(plan)));
+    if plan.note > 0 {
+        buf.put_line(0, y, &above_line(state.above, palette), width);
+        y += 1;
+    }
     if plan.status > 0 {
         draw_status(state, buf, y);
         y += 1;

@@ -15,7 +15,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 ─────────────────────────── mode edits ─
 ›
-  ⏎ send  ⇧⏎ newline      qwen3.8-27b q4
+  ↑↓ move  ⏎ choose       qwen3.8-27b q4
 --
 cursor (2, 10)
 
@@ -32,7 +32,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  7: [9..22) ash
  9: [0..27) faint [28..33) ash [33..38) accent+bold [38..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [26..40) ash
+11: [5..9) ash [13..19) ash [26..40) ash
 
 == styles, light ==
 TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
@@ -47,4 +47,4 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  7: [9..22) ash
  9: [0..27) faint [28..33) ash [33..38) accent+bold [38..40) faint
 10: [0..2) accent+bold
-11: [4..8) ash [13..20) ash [26..40) ash
+11: [5..9) ash [13..19) ash [26..40) ash

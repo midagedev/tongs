@@ -1,0 +1,12 @@
+---
+source: crates/tongs-tui/tests/ui/short.rs
+---
+ 0|tongs · tree                                ↑↓ move  ⏎ switch  e edit  esc close
+ 1|
+ 2|▸ ● turn 1 of sixty                                                   4.4k  warm
+ 3|  └─● turn 2 of sixty                                                 8.8k  warm
+ 4|    └─● turn 3 of sixty                                                13k  warm
+ 5|  … 57 more
+ 6|
+ 7|⏎ switches to turn 1 · turn 1 of sixty · warm
+cursor (29, 7)

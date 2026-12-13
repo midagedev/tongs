@@ -253,6 +253,8 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
         },
     );
     run_line(&mut s, "/model");
+    // With several engines the answer is a menu; Esc puts it in the transcript, whole.
+    press(&mut s, KeyCode::Esc);
     assert!(
         committed(&mut s)
             .iter()
@@ -323,6 +325,8 @@ fn model_with_the_name_of_an_engine_of_the_config_asks_the_host_to_switch_and_th
         "one row says where the chat stands: {rows:?}"
     );
     run_line(&mut s, "/model");
+    // With several engines the answer is a menu; Esc puts it in the transcript, whole.
+    press(&mut s, KeyCode::Esc);
     let rows = committed(&mut s);
     assert!(
         rows.iter().any(|row| row
@@ -1170,6 +1174,9 @@ fn an_edit_a_turn_ends_leaves_a_text_that_needed_no_escape_as_it_is() {
 /// The rows `/model` just committed, as text.
 fn model_answer(s: &mut State) -> Vec<String> {
     run_line(s, "/model");
+    // With several engines the answer is a menu; Esc puts it in the transcript, whole (with one it is there already, and
+    // Esc on an empty composer does nothing).
+    press(s, KeyCode::Esc);
     committed(s)
 }
 

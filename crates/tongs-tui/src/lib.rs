@@ -111,6 +111,7 @@ mod layout;
 mod log;
 mod markdown;
 mod mention;
+mod menu;
 mod meter;
 mod msg;
 mod pacer;

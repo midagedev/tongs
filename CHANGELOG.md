@@ -21,6 +21,10 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
 - chat: on a short terminal (a phone with its keyboard open) `/mode` stays as a menu over the status rule and the rows
   are shared by one priority (input, selected option, rule, other options, hint, title); under three rows only the input
   line is drawn.
+- chat: `/mode` and `/model` (with several engines in the config) are menus you choose from: `↑` `↓` move, `⏎` chooses,
+  `Esc` closes; the hint row names the keys. An answer taller than the screen (`/help`, `/config`) says how many rows are
+  above it (`↑ 44 lines above`) until the next key, and the session list and the tree count what they hide
+  (`… 12 more`).
 - A new session with tools is told the work folder's top level in its first context note: the lines `list` writes
   (folders marked, files with their size), at most 40 and about 1 KB, then how many more there are. It is written once,
   with the note, so the cached prefix never moves; an empty folder adds nothing, and `"overview": "off"` leaves it out.

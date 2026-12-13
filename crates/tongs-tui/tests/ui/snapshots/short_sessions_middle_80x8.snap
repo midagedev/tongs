@@ -1,0 +1,12 @@
+---
+source: crates/tongs-tui/tests/ui/short.rs
+---
+ 0|tongs · sessions                                    ↑↓ move  ⏎ resume  esc close
+ 1|
+ 2|  … 25 more
+ 3|▸ session 26 of fifty                                              3 turns · 12k
+ 4|  ~/src/parser · qwen3.8-27b q4 · yesterday             ● warm · resumes at once
+ 5|  … 24 more
+ 6|
+ 7|⏎ resumes session 26 of fifty · the engine still holds it
+cursor (20, 7)

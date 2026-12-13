@@ -1,0 +1,12 @@
+---
+source: crates/tongs-tui/tests/ui/short.rs
+---
+ 0|  … 3 more
+ 1|    glm
+ 2|    qwen
+ 3|  ▸ kimi
+ 4|    llama
+ 5|  … 5 more
+ 6|────────────────────────────────────────
+ 7|›
+cursor (2, 7)

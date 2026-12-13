@@ -13,6 +13,7 @@
 
 use crate::buffer::Buffer;
 use crate::event::{Cost, LeftOut, SessionCard, SessionId, Tail};
+use crate::layout::{Cell, more, span};
 use crate::meter::{at_most, format_tokens};
 use crate::style::{Palette, Role, Style};
 use crate::text::{Line, first_fitting};
@@ -259,13 +260,31 @@ impl SessionsModel {
         let list_top = if h >= 6 { 2 } else { 1 };
         let footer = u16::from(h >= 6);
         let room = h.saturating_sub(list_top + footer + note_rows);
-        let visible = usize::from((room / CARD_ROWS).max(1));
-        let first = (self.selected + 1).saturating_sub(visible);
-        for (slot, index) in (first..self.sessions.len()).take(visible).enumerate() {
-            let y = list_top + u16::try_from(slot).unwrap_or(0) * CARD_ROWS;
+        // The window of the cards the rows hold is the layout owner's: the selected card is always in it, and a line says
+        // how many cards are hidden above and below.
+        let span = span(
+            self.sessions.len(),
+            self.selected,
+            usize::from(room),
+            Cell {
+                rows: usize::from(CARD_ROWS - 1),
+                gap: 1,
+            },
+        );
+        let mut y = list_top;
+        if span.above > 0 && y < h {
+            buf.put_line(0, y, &more(span.above, palette), w);
+            y += 1;
+        }
+        for index in span.first..span.first + span.shown {
             if y < h {
                 self.draw_card(buf, y, index, palette);
             }
+            y += CARD_ROWS;
+        }
+        if span.below > 0 && y > list_top && y - 1 < h {
+            // The line under the last card is set where the gap after it would be.
+            buf.put_line(0, y - 1, &more(span.below, palette), w);
         }
         if footer > 0
             && let Some(card) = self.sessions.get(self.selected)

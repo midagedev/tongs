@@ -28,10 +28,10 @@ use std::process::ExitCode;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use tongs_tui::{
-    Buffer, Config, Depth, Edited, Effect, Key, KeyCode, Keys, LeftOut, LogError, Mods, Mono,
-    Motion, Msg, NodeId, Pacer, Price, Script, SessionCard, SessionId, ShellEnd, Stop, Theme,
-    Tokens, TreeNode, TreeSnapshot, Ui, UiEvent, UiVerdict, copy_to_clipboard, decode, setup,
-    teardown, view,
+    Buffer, Config, Depth, Edited, Effect, Engine, Held, Key, KeyCode, Keys, LeftOut, LogError,
+    Mods, Mono, Motion, Msg, NodeId, Pacer, Price, Script, SessionCard, SessionId, ShellEnd, Stop,
+    Theme, Tokens, TreeNode, TreeSnapshot, Ui, UiEvent, UiVerdict, copy_to_clipboard, decode,
+    setup, teardown, view,
 };
 
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
@@ -590,6 +590,64 @@ fn time_view(ui: &Ui, buf: &mut Buffer) -> (u128, u128) {
     median_and_p99(&mut samples)
 }
 
+/// Times a menu the chat opened over the status rule: a session that has said who it is, `engines` engines in the
+/// config (none for `/mode`'s four modes), `line` typed and sent. The view is timed as it stands; the frame is timed
+/// with the cursor moving up and down, where the layout takes the window around it again.
+fn measure_menu(
+    config: Config,
+    buf: &mut Buffer,
+    out: &mut impl Write,
+    label: &str,
+    line: &str,
+    engines: usize,
+) -> Result<(), DemoError> {
+    let mut menu = Ui::new(config);
+    menu.apply(Msg::Event(UiEvent::Opened {
+        model: "model q4".to_owned(),
+        engine: "bloomery".to_owned(),
+        folder: "~/src/project".to_owned(),
+        held: Held::Empty,
+    }));
+    if engines > 0 {
+        menu.apply(Msg::Event(UiEvent::Engines {
+            engines: (1..=engines)
+                .map(|id| Engine {
+                    name: format!("engine-{id}"),
+                })
+                .collect(),
+            chosen: None,
+        }));
+    }
+    for c in line.chars() {
+        menu.apply(Msg::Key(Key::plain(KeyCode::Char(c))));
+    }
+    menu.apply(Msg::Key(Key::plain(KeyCode::Enter)));
+    menu.render();
+    let (v50, v99) = time_view(&menu, buf);
+    let mut frames: Vec<u128> = (0..RUNS)
+        .map(|i| {
+            let t = Instant::now();
+            menu.apply(Msg::Key(Key::plain(if i % 12 < 6 {
+                KeyCode::Down
+            } else {
+                KeyCode::Up
+            })));
+            menu.render();
+            t.elapsed().as_nanos()
+        })
+        .collect();
+    let (f50, _) = median_and_p99(&mut frames);
+    writeln!(
+        out,
+        "{:>24} {:>7} us {:>7} us {:>9} us",
+        label,
+        v50 / 1000,
+        v99 / 1000,
+        f50 / 1000
+    )?;
+    Ok(())
+}
+
 /// Times the signature moments' frames: an overlay (the tree of a long session, the session list) and a tick of the
 /// reuse meter while it fills.
 fn measure_moments(config: Config, out: &mut impl Write) -> Result<(), DemoError> {
@@ -628,6 +686,15 @@ fn measure_moments(config: Config, out: &mut impl Write) -> Result<(), DemoError
         f50 / 1000
     )?;
     measure_deep(config, &mut buf, out)?;
+    measure_menu(config, &mut buf, out, "/mode menu, moving", "/mode", 0)?;
+    measure_menu(
+        config,
+        &mut buf,
+        out,
+        "/model menu, 12 engines",
+        "/model",
+        12,
+    )?;
     let mut list = Ui::new(config);
     list.apply(Msg::Event(UiEvent::SessionsListed {
         sessions: (1..=50)
