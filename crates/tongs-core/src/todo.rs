@@ -537,6 +537,7 @@ pub fn answer(list: &TodoList, before: &TodoList) -> String {
 
 /// The person's edits of a session, each under the entry it hangs off (the active head's entry when it was written).
 pub struct Edits<'a> {
+    tree: &'a Tree,
     by_parent: HashMap<EntryId, Vec<Edit<'a>>>,
 }
 
@@ -562,13 +563,31 @@ impl<'a> Edits<'a> {
                     .push(Edit { entry, todo });
             }
         }
-        Self { by_parent }
+        Self { tree, by_parent }
     }
 
     /// The edits written while `entry` was the active head's entry, in the order they were written.
     #[must_use]
     pub fn after(&self, entry: EntryId) -> &[Edit<'a>] {
         self.by_parent.get(&entry).map_or(&[], Vec::as_slice)
+    }
+
+    /// The edits hanging off `entry` that belong to a path continuing to `next` (`None` when `entry` is the path's
+    /// tip). When `next` is `Some(child)`, edits appended after `child` were made later after switching back to
+    /// interior `entry` for another branch and are excluded.
+    pub fn before(
+        &self,
+        entry: EntryId,
+        next: Option<EntryId>,
+    ) -> impl Iterator<Item = Edit<'a>> + '_ {
+        let limit = next.and_then(|id| self.tree.slot_index(id));
+        self.after(entry).iter().copied().filter(move |edit| {
+            limit.is_none_or(|next_slot| {
+                self.tree
+                    .slot_index(edit.entry.id)
+                    .is_some_and(|edit_slot| edit_slot < next_slot)
+            })
+        })
     }
 }
 
@@ -754,7 +773,8 @@ impl Standing {
                 | EntryBody::Inbox(_)
                 | EntryBody::Todo(_) => {}
             }
-            for edit in edits.after(entry.id) {
+            let next = path.get(at + 1).map(|child| child.id);
+            for edit in edits.before(entry.id, next) {
                 // A stored list this build's bounds no longer accept is no change (a bound is raised, never lowered).
                 if let Ok(list) = TodoList::from_items(&edit.todo.items) {
                     standing.edited(list);
@@ -874,12 +894,15 @@ impl TodoTracker {
             slot_to_depth.insert(slot_idx, depth);
         }
         let mut path_entries: HashMap<usize, &Arc<Entry>> = HashMap::new();
-        let mut edits_by_parent: HashMap<EntryId, Vec<&TodoEntry>> = HashMap::new();
+        let mut edits_by_parent: HashMap<EntryId, Vec<(usize, &TodoEntry)>> = HashMap::new();
         for (slot_idx, entry) in flagged {
             match &entry.body {
                 EntryBody::Todo(todo) => {
                     if let Some(parent) = entry.parent {
-                        edits_by_parent.entry(parent).or_default().push(todo);
+                        edits_by_parent
+                            .entry(parent)
+                            .or_default()
+                            .push((*slot_idx, todo));
                     }
                 }
                 EntryBody::Header(_)
@@ -931,11 +954,14 @@ impl TodoTracker {
                 };
                 tracker.apply_path_entry(entry, depth, tail_depth);
             }
+            let next_slot = path_slots.get(depth + 1).copied();
             if let Some(entry_id) = tree.slot_id(slot_idx)
                 && let Some(edits) = edits_by_parent.get(&entry_id)
             {
-                for edit in edits {
-                    tracker.observe_edit(edit);
+                for &(edit_slot, edit) in edits {
+                    if next_slot.is_none_or(|limit| edit_slot < limit) {
+                        tracker.observe_edit(edit);
+                    }
                 }
             }
         }

@@ -428,6 +428,95 @@ fn a_branch_has_the_list_of_its_own_path_and_an_edit_off_it_is_not_on_it() {
     );
 }
 
+// 2026-12-13 (issue #25): a /todo edit made after switching /tree back to an interior entry X must not retroactively
+// apply to an already-existing sibling branch X -> A1, while still applying at X's tip and to any new branch started
+// after the edit.
+#[test]
+fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_branch() {
+    let mut journal = Journal::new();
+    let x = journal.user("shared root");
+    journal.edit(TodoEdit::Add("before split".to_owned()));
+    let before_split = list(&[("before split", "pending")]);
+    assert_eq!(journal.standing().list(), &before_split);
+
+    // Branch A continues from X without re-sending the todo list (say a plain follow-up turn).
+    let a1 = journal.user("branch A follow-up");
+    journal.answer();
+    assert_eq!(
+        journal.standing().list(),
+        &before_split,
+        "branch A inherits edits written before A1"
+    );
+
+    // Also test a branch A2 where the model sets list L and gets a clean standing.
+    journal.wrote(&THREE);
+    journal.answer();
+    let branch_a_tip = journal.tree.active_entry();
+    let branch_a_before = journal.standing();
+    assert_eq!(branch_a_before.list(), &list(&THREE));
+
+    // Switch back to interior X and run /todo clear.
+    journal.branch("b", x);
+    assert_eq!(
+        journal.standing().list(),
+        &before_split,
+        "standing at interior X starts with edits made before the split"
+    );
+    journal.edit(TodoEdit::Clear);
+    assert_eq!(
+        journal.standing().list(),
+        &TodoList::default(),
+        "interior X tip sees its own /todo clear"
+    );
+    assert_eq!(
+        TodoTracker::from_active(&journal.tree).standing(),
+        &journal.standing(),
+        "TodoTracker matches Standing::on_path at interior X tip"
+    );
+
+    // Check branch A (both at A1 before any model call and at branch_a_tip): neither sees X's post-split clear!
+    let path_a1 = journal.tree.path_to(a1).expect("path to A1");
+    assert_eq!(
+        Standing::on_path(&journal.tree, &path_a1).list(),
+        &before_split,
+        "A1 keeps the pre-split edit and ignores the post-split /todo clear at X"
+    );
+    let main = journal.tree.head_path(&HeadName::main()).unwrap();
+    assert_eq!(main.last().map(|entry| entry.id), Some(branch_a_tip));
+    assert_eq!(
+        Standing::on_path(&journal.tree, &main),
+        branch_a_before,
+        "branch A's standing (list and due) is untouched by the post-split edit at X"
+    );
+
+    // Continue branch B from X after the clear: B1 is appended after the clear, so B sees the cleared list.
+    journal.user("branch B work");
+    journal.answer();
+    assert_eq!(
+        journal.standing().list(),
+        &TodoList::default(),
+        "branch B started after /todo clear at X sees the cleared list"
+    );
+    assert_eq!(
+        TodoTracker::from_active(&journal.tree).standing(),
+        &journal.standing(),
+        "TodoTracker matches Standing::on_path on branch B"
+    );
+
+    // Switch back to main and verify TodoTracker::from_active agrees with Standing::on_path too.
+    journal.branch("a_check", branch_a_tip);
+    assert_eq!(
+        journal.standing(),
+        branch_a_before,
+        "Standing::on_path on branch A after branch B exists"
+    );
+    assert_eq!(
+        TodoTracker::from_active(&journal.tree).standing(),
+        &branch_a_before,
+        "TodoTracker::from_active on branch A ignores the post-split edit at X"
+    );
+}
+
 #[test]
 fn the_carried_block_is_due_once_after_a_change_and_the_edited_block_once_after_an_edit() {
     let mut journal = Journal::new();

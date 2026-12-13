@@ -665,7 +665,7 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         .collect();
     let edits = Edits::of(tree);
     let mut answer = None;
-    for entry in path {
+    for (at, entry) in path.iter().enumerate() {
         player.entry(entry, &mut answer);
         for off in tree.resident_entries().filter(|off| {
             off.parent == Some(entry.id)
@@ -674,8 +674,9 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         }) {
             player.entry(off, &mut answer);
         }
-        for edit in edits.after(entry.id) {
-            player.edited(*edit);
+        let next = path.get(at + 1).map(|child| child.id);
+        for edit in edits.before(entry.id, next) {
+            player.edited(edit);
         }
     }
     player.close(Stop::Done);
