@@ -12,21 +12,21 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.2 — 2026-12-13
+## 0.1.2 — 2026-12-14
 
-Binary size cut by nearly a third (10,129,248 to 6,868,304 bytes on x86_64 Linux, −32.2 %), restoring the
-10,000,000-byte release gate (R43); bounded session memory via entry shedding and on-demand byte-range reload (80-byte
-slots, 1.21 MiB accounted heap over 2,000 compacted turns); and 2.2×–5.3× speedups across `grep`, `edit`, `read`,
-journal replay and `Session::prices`. Zero wire or journal format changes: every request matches `tests/golden/` byte
-for byte, and 467 standalone release-binary E2E tests plus live runs on `bloomery-serve` 0.4.7 (`Qwen4-35B-A3B`) pass
-with unchanged KV-cache reuse.
+Binary size brought back under the 10,000,000-byte release gate (10,129,248 to 9,335,496 bytes on x86_64 Linux, −7.84 %,
+664,504 bytes under the limit, R43) while keeping `panic = "unwind"` for RAII cleanup; bounded session memory via entry
+shedding and on-demand byte-range reload (80-byte slots, 1.21 MiB accounted heap over 2,000 compacted turns); and paired
+speedups across `grep` (2.84× wall), `edit8` (2.64× CPU), `view_session` (−17.1 %), `switch` (−21.7 %), and
+`Session::prices` (6.26×) (`docs/size.md`). Zero wire or journal format changes: every request matches `tests/golden/`
+byte for byte, and live runs on `bloomery-serve` 0.4.7 pass with unchanged KV-cache reuse.
 
-### Binary size (−3.26 MB on x86_64 Linux)
+### Binary size (−794 KB on x86_64 Linux)
 
 - Release profile: kept `panic = "unwind"` so dropped guards end running `shell`, `page` and MCP process groups and
-  remove sandbox temp folders and editor locks on panic (`docs/mcp.md`, `docs/size.md`), alongside `opt-level = "s"`
-  globally with `memchr` and `serde_json` pinned to `opt-level = 3`, `tongs-cli` at `opt-level = "z"`, and `tongs-tui`
-  inheriting `"s"`.
+  remove sandbox temp folders and editor locks on panic (`docs/mcp.md`, `docs/size.md`), with `opt-level = "s"` on cold
+  dependencies, `opt-level = 3` on `tongs-core`, `tongs-tui`, `memchr` and `serde_json`, and `opt-level = "z"` (with
+  `strip = "symbols"`) on `tongs-cli`.
 - Replaced `pulldown-cmark` in `tongs-tui` with a compact internal CommonMark + GFM parser (removing its 68 KB HTML5
   entity table and ~102 KB of PIE relocations).
 - Replaced `ignore` (and transitive `globset`, `aho-corasick`, `walkdir`, `crossbeam-*`, `bstr`, `same-file`, `log`) in

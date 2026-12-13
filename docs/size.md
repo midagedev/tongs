@@ -455,3 +455,71 @@ judged by the same runner on its own build.
   certificate chain `[derived]`.
   The x86_64 Linux band, 9.21 to 9.41 MB, is for the release workflow to confirm, and the owner's 9.3 MB is inside
   it. Its room under the limit, 0.59 to 0.79 MB, holds the 0.2 to 0.4 MB guessed for the features landing.
+
+## 2026-12-14 — Release profile on x86_64 Linux (`opt-level = 3` on `tongs-core` and `tongs-tui`, `panic = "unwind"`)
+
+Conditions: 64-core `x86_64-unknown-linux-gnu` host (`ws`), comparing `770d4c4` (`B`, the `0.1.1` baseline before the
+`0.1.2` size-and-memory pass) against `1d4d94f` + `hydrate_tree_in_place` + `[profile.release]` with `panic = "unwind"`,
+`opt-level = "s"` globally, `opt-level = 3` on `tongs-core`, `tongs-tui`, `memchr`, and `serde_json`, and `opt-level = "z"`
+(with `strip = "symbols"`) on `tongs-cli` (`N`).
+
+Earlier in the `0.1.2` pass, letting `tongs-core` and `tongs-tui` inherit global `opt-level = "s"` shrank the binary to
+8,099,488 bytes (with `panic = "unwind"`), but regressed the session-tree, loop, and TUI frame budgets by 4 %–15 %
+(matching the 2026-12-12 `docs/size.md` table above). Pinning `tongs-core` and `tongs-tui` back to `opt-level = 3` keeps
+the release binary comfortably under 10,000,000 bytes while matching or beating `770d4c4` on the hot paths:
+
+- `target/release/tongs` on `x86_64-unknown-linux-gnu`: **10,129,248 bytes** (`770d4c4`) -> **9,335,496 bytes** (`N`),
+  **−793,752 bytes (−7.84 %)**, **664,504 bytes** under the 10,000,000-byte gate (R43).
+
+### Paired interleaved `B N N B` × 3 budget run (6 samples per arm, 1 warmup each)
+
+Single-threaded execution of the ignored budget tests (`tree_overhead`, `loop_overhead`, `overhead`) and the
+`tongs-tui` `demo` frame-time runner, interleaved in `B N N B` order for three blocks (6 samples per arm; medians and
+all six raw samples per arm reported):
+
+| Metric | `B` (`770d4c4`) median | `N` (candidate) median | Delta | Raw 6 samples (`B` vs `N`) |
+|---|---:|---:|---:|---|
+| `tree_overhead` `open_session` p50 (ms) | 25.376 | 26.005 | +2.48 % | B: `[25.888, 25.390, 25.492, 25.361, 25.238, 25.209]` / N: `[28.233, 26.067, 25.901, 25.949, 25.951, 26.060]` |
+| `tree_overhead` `view_session` p50 (ms) | 19.492 | 16.152 | −17.14 % | B: `[20.006, 19.470, 19.514, 19.441, 19.599, 19.217]` / N: `[16.136, 16.396, 16.279, 16.142, 16.034, 16.162]` |
+| `tree_overhead` `switch` p50 (ms) | 9.476 | 7.423 | −21.67 % | B: `[9.414, 9.489, 9.556, 9.361, 9.471, 9.482]` / N: `[7.507, 7.229, 7.703, 7.339, 7.272, 7.657]` |
+| `tree_overhead` `Session::tree` p50 (ms) | 2.279 | 2.917 | +27.99 % (+0.64 ms; memory-bound cost) | B: `[2.245, 2.263, 2.296, 2.312, 2.366, 2.240]` / N: `[2.888, 2.987, 2.886, 2.947, 2.887, 3.087]` |
+| `tree_overhead` `Session::prices` p50 (ms) | 67.644 | 10.812 | −84.02 % (6.26× faster) | B: `[67.433, 67.937, 67.527, 67.268, 68.222, 67.761]` / N: `[10.967, 10.819, 10.777, 10.804, 10.767, 11.275]` |
+| `loop_overhead` per run p50 (ms) | 0.554 | 0.493 | −11.09 % | B: `[0.504, 0.516, 0.581, 0.574, 0.587, 0.535]` / N: `[0.453, 0.547, 0.495, 0.491, 0.477, 0.496]` |
+| `loop_overhead` per model turn p50 (ms) | 0.277 | 0.246 | −11.17 % | B: `[0.252, 0.258, 0.291, 0.287, 0.294, 0.268]` / N: `[0.226, 0.274, 0.248, 0.245, 0.238, 0.248]` |
+| `loop_overhead` tool plan+run p50 (ms) | 17.483 | 17.621 | +0.79 % | B: `[17.531, 17.440, 17.417, 17.475, 17.491, 17.584]` / N: `[17.571, 17.695, 17.403, 17.534, 17.701, 17.671]` |
+| `overhead` request p50 (ms) | 0.018 | 0.0185 | under 1 µs resolution | B: `[0.018, 0.018, 0.019, 0.018, 0.019, 0.018]` / N: `[0.019, 0.018, 0.020, 0.023, 0.018, 0.018]` |
+| `overhead` whole turn p50 (ms) | 0.024 | 0.0255 | under timer resolution (+1.5 µs on a 1 µs step) | B: `[0.023, 0.024, 0.025, 0.023, 0.025, 0.024]` / N: `[0.026, 0.024, 0.027, 0.032, 0.024, 0.025]` |
+| `overhead` run-API whole turn p50 (ms) | 0.0255 | 0.026 | under 1 µs resolution | B: `[0.025, 0.028, 0.026, 0.025, 0.025, 0.028]` / N: `[0.026, 0.027, 0.026, 0.028, 0.026, 0.026]` |
+| `tongs-tui` 100k `view` p50 (µs) | 11 | 11 | 0.00 % | B: `[11, 11, 11, 11, 11, 11]` / N: `[11, 11, 11, 11, 11, 11]` |
+| `tongs-tui` 100k `frame` p50 (µs) | 15 | 15 | 0.00 % | B: `[15, 15, 15, 15, 15, 15]` / N: `[15, 15, 15, 16, 15, 15]` |
+| `tongs-tui` 100k `apply` mean (ns) | 110 | 99 | −10.00 % | B: `[116, 107, 120, 111, 105, 109]` / N: `[100, 102, 96, 108, 96, 98]` |
+| `tongs-tui` 100k `apply+render` mean (ns) | 19,886.5 | 19,817.0 | −0.35 % | B: `[19704, 20106, 19633, 20037, 19993, 19780]` / N: `[19650, 19677, 19843, 20205, 19791, 19887]` |
+| `tongs-tui` tree overlay, 200 nodes (µs) | 45.0 | 41.0 | −8.89 % | B: `[44, 45, 44, 45, 45, 45]` / N: `[40, 41, 41, 41, 41, 40]` |
+
+Two notes on reading the table:
+
+- `Session::tree` (+27.99 %, 2.279 -> 2.917 ms, +0.64 ms on a 5,000 ms budget) is the price of bounded session memory,
+  not of a size cut (the +3 % gate governs size cuts): `open_session` sheds 2,030 inactive side and off-path entries
+  (`Started`, `Head`, and 10 branch answers) on the 10k-entry fixture, and `Session::tree` reloads and SHA-256-verifies
+  them on demand. `hydrate_tree_in_place` eliminated two redundant 10k-entry `Tree` clones, bringing `Session::tree`
+  down from 3.273 ms to 2.917 ms and `Session::prices` from 11.363 ms to 10.812 ms.
+- `overhead` whole turn (`0.024 -> 0.0255 ms`, +1.5 µs on a 1 µs reporting step), `overhead` request (+0.5 µs), and
+  `overhead` run-API whole turn (+0.5 µs) sit under the timer's reporting resolution rather than representing a
+  regression or a speedup.
+
+### `tools/bench/ab.py` (20 rounds, `770d4c4` vs candidate, with `copy / base` ruler)
+
+| Scenario & metric | `base` (`770d4c4`) | `alt` (`N`) | `alt / base` | `copy / base` (ruler) |
+|---|---:|---:|---:|---:|
+| `version`, wall (ms) | 1.45 (0.97–2.07) | 1.39 (0.92–2.05) | 0.961 | 0.998 |
+| `version`, CPU (ms) | 1.37 (0.90–2.00) | 1.31 (0.84–1.92) | 0.962 | 1.003 |
+| `help`, wall (ms) | 1.40 (1.00–2.37) | 1.43 (0.93–2.20) | 1.022 | 1.059 |
+| `help`, CPU (ms) | 1.33 (0.92–2.28) | 1.36 (0.86–2.12) | 1.023 | 1.064 |
+| `grep`, wall (ms) | 859.62 (846.85–868.44) | 302.57 (284.25–319.79) | 0.352 | 1.006 |
+| `grep`, CPU (ms) | 768.94 (765.23–778.12) | 493.75 (487.50–499.48) | 0.642 | 1.008 |
+| `read8`, wall (ms) | 99.14 (95.85–101.10) | 97.66 (94.39–103.13) | 0.985 | 0.995 |
+| `read8`, CPU (ms) | 16.44 (14.82–17.23) | 15.01 (13.57–16.01) | 0.913 | 1.000 |
+| `edit8`, wall (ms) | 183.00 (175.81–190.63) | 145.25 (139.47–152.72) | 0.794 | 0.996 |
+| `edit8`, CPU (ms) | 58.98 (56.78–65.03) | 22.37 (20.49–24.28) | 0.379 | 0.985 |
+| `https`, wall (ms) | 48.90 (43.88–107.17) | 49.22 (44.15–102.58) | 1.007 | 1.003 |
+| `https`, CPU (ms) | 6.64 (5.86–7.91) | 6.66 (6.05–8.01) | 1.002 | 1.013 |

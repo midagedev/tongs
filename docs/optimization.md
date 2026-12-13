@@ -2,8 +2,9 @@
 
 How `tongs` stays small (< 10 MB on every release target, R43), fast on interactive and tool paths, and bounded in memory
 over long sessions. This guide records the patterns, traps, and measurement gates established during the `0.1.2`
-diet-and-performance pass (when the `x86_64` Linux release binary dropped from **10,129,248 B** to **6,868,304 B**,
-−32.2 %, while every `ab.py` and `tree_overhead` benchmark got faster `[m: ws x86_64 Linux, 2026-12-13]`).
+size-and-memory pass (bringing the `x86_64` Linux release binary from **10,129,248 B** to **9,335,496 B**, −7.84 %,
+664,504 B under the 10 MB gate with `panic = "unwind"`, while speeding up `grep` 2.84×, `edit8` CPU 2.64×, and
+`Session::prices` 6.26× `[m: docs/size.md, 2026-12-14]`).
 
 Read this before adding a dependency, a new `spawn_blocking` site, a sort call, a hot-path parser, or fields to a
 per-turn struct.
@@ -34,23 +35,23 @@ Every size, speed, or memory change obeys `AGENTS.md` and `docs/rust-quality.md`
 The `[profile.release]` configuration in `Cargo.toml` is a measured balance between `.text` size and hot-loop speed:
 
 - **Global defaults:** `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `strip = "symbols"`, `panic = "unwind"`,
-  `overflow-checks = true`.
-- **Hot byte/JSON crates at `opt-level = 3`:** `memchr` and `serde_json` stay at `3` because SIMD byte scanning and
-  JSON tokenization dominate `grep`, `edit`, and journal replay.
+  `overflow-checks = true` (cold dependencies inherit `"s"`).
+- **Hot crates at `opt-level = 3`:** `tongs-core`, `tongs-tui`, `memchr`, and `serde_json` stay at `3` because the
+  session tree, run loop, terminal frame renderer, SIMD byte scanning, and JSON tokenization dominate hot paths
+  (`docs/size.md`).
 - **Cold binary crate at `opt-level = "z"`:** `tongs-cli` (argument parsing, help text, config, doctor formatting, chat
   orchestration) is built at `"z"`.
   - **Cargo quirk:** any `[profile.release.package.tongs-cli]` override drops the root profile's `strip` setting,
-    leaving symbols in the final binary (+2 MB). Always keep `strip = "symbols"` inside the `tongs-cli` override block.
+    leaving symbols in the final binary (+2 MB `[m: docs/size.md]`). Always keep `strip = "symbols"` inside the
+    `tongs-cli` override block.
 
 ### Proven profile traps (do not repeat)
 
-- **Do NOT set `opt-level = "z"` on `tongs-tui`.** Measured with `cargo run --release -p tongs-tui --example demo -- --frame-time`
-  (100k tokens): `"z"` regressed frame rendering **3.1×** (view p50 `12 µs -> 37 µs`, frame `17 µs -> 47 µs`) for only
-  53 KB saved `[m: ws x86_64 Linux, 2026-12-13]`. Keep `tongs-tui` inheriting `"s"` (which renders at `12 µs` / `17 µs`,
-  within 1–2 µs of `opt-level = 3`).
-- **Do NOT set `opt-level = "z"` globally or on `tongs-core`.** Measured on `ws` `[m: ws x86_64 Linux, 2026-12-13]`:
-  global `"z"` saved only 195 KB over the tuned `"s"` profile while regressing `open_session` +69 %, `view_session`
-  +76 %, `Session::prices` +61 %, and `grep` +6.8 %.
+- **Do NOT set `opt-level = "z"` or `"s"` on `tongs-tui`.** In `docs/size.md`, `"z"` regressed frame rendering 3.1×–4.1×
+  and `"s"` regressed view/frame by +10 %–11 %. Pin `tongs-tui` to `opt-level = 3` (`view` p50 `11 µs`, `frame` p50
+  `15 µs` over 100k tokens `[m: docs/size.md, 2026-12-14]`).
+- **Do NOT set `opt-level = "z"` or `"s"` on `tongs-core`.** In `docs/size.md`, `"s"` on `tongs-core` regressed
+  `open_session`, `view_session`, and `switch` by +12.6 %–13.5 %; keep `tongs-core` at `opt-level = 3`.
 
 ### Why `[profile.release]` stays on `panic = "unwind"`
 
@@ -224,7 +225,7 @@ accounted heap (**0.62 KiB/turn**), and a live multi-turn session against `bloom
 | Add a new `PolicyEvent` or side entry | Check whether shed slots need a flag in `Tree::Slot` to reload it | Prevents silent data loss after entry shedding |
 | Add a new crate dependency | Audit size (`cargo bloat`), PIE relocations, `cargo tree -d`, `cargo deny`, and consider a small internal module | Keeps release binaries well under 10,000,000 B (R43) |
 | Consider `panic = "abort"` in `[profile.release]` | Keep `panic = "unwind"` | Drop guards must end `shell`/`page`/MCP process groups, delete temp folders/locks, and keep `ChatError::Task` live |
-| Tune `[profile.release]` | Leave `tongs-tui` and `tongs-core` at `"s"`, keep `strip = "symbols"` inside binary overrides | `"z"` on `tongs-tui` slows frames 3× `[m: ws x86_64 Linux, 2026-12-13]`; missing `strip` adds ~2 MB `[m: docs/size.md]` |
+| Tune `[profile.release]` | Keep `tongs-core` and `tongs-tui` at `3` (cold deps at `"s"`, `tongs-cli` at `"z"` with `strip = "symbols"`) | `"s"` on `tongs-core`/`tongs-tui` slows tree +13 % and TUI +10 %; `"z"` on `tongs-tui` slows frames 3×–4×; missing `strip` adds ~2 MB `[m: docs/size.md]` |
 | Touch `grep`, `edit`, `journal`, or `tree` | Re-run `ab.py`, `tree_overhead`, `memory_bound`, `diet_contracts`, and `check-size.sh` | Catches regressions before merge |
 
 ---
