@@ -24,12 +24,13 @@ use tongs_core::facts::{EngineFacts, Fact, ThinkingBudget};
 use tongs_core::probe::{self, Seats};
 use tongs_core::run::TokioTimer;
 use tongs_core::store::{DirStore, FactStore, Holder};
+use tongs_core::units::Tokens;
 
 use self::report::{Kept, Seen};
 use crate::app::{self, Env, Process, SESSIONS};
 use crate::args::{self, DoctorArgs};
 use crate::config;
-use crate::effort::{Ask, Declaring, Learned};
+use crate::effort::{Ask, Declaring, EffortField, Learned};
 use crate::exit::Exit;
 use crate::failure::Failure;
 use crate::state_dir;
@@ -100,11 +101,17 @@ pub(crate) fn run(
         let mut measured = found.facts(build);
         // How a server takes a thinking budget is declared when it says so in the one word read, and else shown by one request
         // that carries the field, which a start makes too and asks only what it has no other answer to. The doctor asks again
-        // whatever is kept: it is how a refusal that was kept is undone.
+        // whatever is kept: it is how a refusal that was kept is undone. An entry whose `effort_field` says the engine
+        // takes its effort another way is not asked: tongs sends it no `reasoning_budget`, whatever the answer would be.
         let budget_ask = Ask::of(&settings);
         let budget_tokens = budget_ask.default_budget();
         let budget_field = settings.budget_field_name();
-        let asked = if may_ask && Learned::of(None, Declaring::of(engine.declared())).may_be_asked()
+        let entry_takes_budget = settings
+            .effort_field
+            .is_none_or(|field| field == EffortField::ReasoningBudget);
+        let asked = if may_ask
+            && entry_takes_budget
+            && Learned::of(None, Declaring::of(engine.declared())).may_be_asked()
         {
             Some(
                 probe::ask_budget(
@@ -150,6 +157,7 @@ pub(crate) fn run(
         let seen = Seen {
             id: engine.id(),
             declared: engine.declared(),
+            configured_window: settings.context.map(Tokens::new),
             found: &found,
             budget: asked,
             budget_field,

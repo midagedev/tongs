@@ -33,6 +33,16 @@ pub(crate) const WIDTH: usize = 80;
 /// The columns a row's mark and label take before its text.
 const LABEL: usize = 10;
 
+/// What tongs does with a reuse rule it could not read.
+const NO_FLOOR: &str = "judge no request against a floor, so verdicts stay no_floor; pass --reuse SPEC if the server's documentation names a rule";
+
+/// The fewest prompt tokens a hosted API's cache is documented to need before it holds anything (a
+/// `Granular` reuse rule counts 0 below its `min`). A probe's prompts are a few hundred tokens,
+/// so a server that reused nothing of them says nothing of a session's prompts, which are longer.
+// PIN(2026-12-13): design value [u], not measured here: design §4.3, "a hosted API documents
+// 1,024 and 128", as `tongs-fake`'s hosted profile pins it.
+const HOSTED_CACHE_MINIMUM: u64 = 1024;
+
 /// What a run found, and who it was asked.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seen<'a> {
@@ -40,11 +50,16 @@ pub(crate) struct Seen<'a> {
     pub(crate) id: &'a EngineId,
     /// What the server declared at `/props`; `None` when it answered no such document.
     pub(crate) declared: Option<&'a Declaration>,
+    /// The window the engine's entry names (`context` in the config file), in tokens; `None` when it
+    /// names none. A session uses it over whatever the server declares, and the lines say where the
+    /// two differ.
+    pub(crate) configured_window: Option<Tokens>,
     /// What the questions came to.
     pub(crate) found: &'a Findings,
     /// What the one request that asks whether the server refuses a thinking budget came to; `None` when it was not made:
-    /// the server declares one (or names it in a word tongs does not read), or `$TONGS_ASK_BUDGET` is off. It is not one
-    /// of the questions counted in [`Findings::requests`].
+    /// the server declares one (or names it in a word tongs does not read), `$TONGS_ASK_BUDGET` is off, or the engine's
+    /// entry declares an `effort_field` that is no thinking budget, which tongs then never sends. It is not one of the
+    /// questions counted in [`Findings::requests`].
     pub(crate) budget: Option<BudgetAsked>,
     /// The JSON field name used when asking for a thinking budget (`reasoning_budget` by default).
     pub(crate) budget_field: &'a str,
@@ -505,21 +520,49 @@ fn about_reuse(found: &Findings, kept: &Kept<'_>) -> Option<String> {
                 .to_owned(),
         ),
         Check::Failed(Failure::Request(_) | Failure::NotBuilt(_)) | Check::NotChecked(_) => None,
-        Check::Failed(_) | Check::NotDeclared => Some("judge no request against a floor, so verdicts stay no_floor; pass --reuse SPEC if the server's documentation names a rule".to_owned()),
+        Check::Failed(Failure::NoReuse { prompt, .. }) => Some(no_floor(Some(*prompt))),
+        Check::Failed(_) | Check::NotDeclared => Some(no_floor(None)),
     }
 }
 
-/// What tongs does with the window and the slots.
-fn about_window(declared: Option<&Declaration>) -> Vec<String> {
+/// What tongs does with a reuse rule it could not read ([`NO_FLOOR`]). `reused_nothing_of` is the
+/// prompt of an exact repeat that reused nothing, where that is what failed: a prompt shorter than a
+/// hosted API's cache needs ([`HOSTED_CACHE_MINIMUM`]) is said with that, since a probe's prompts are
+/// a few hundred tokens and a session's are longer.
+fn no_floor(reused_nothing_of: Option<Tokens>) -> String {
+    let short = reused_nothing_of.is_some_and(|prompt| prompt.get() < HOSTED_CACHE_MINIMUM);
+    if short {
+        format!(
+            "{NO_FLOOR} (hosted APIs often require at least {HOSTED_CACHE_MINIMUM} prompt tokens before caching engages)"
+        )
+    } else {
+        NO_FLOOR.to_owned()
+    }
+}
+
+/// What tongs does with the window and the slots. Where the engine's entry names a window
+/// (`configured`), it is the one a session uses: over a window the server declares, which is then
+/// named as overridden, and in place of the advice to write one where the server declares none.
+/// Only an entry that names none leaves the server's window in use, with that advice.
+fn about_window(declared: Option<&Declaration>, configured: Option<Tokens>) -> Vec<String> {
     let window = declared.and_then(|declared| declared.window);
     let slots = declared.and_then(|declared| declared.slots);
     let mut lines = Vec::new();
-    match window {
-        Some(window) => lines.push(format!(
+    match (window, configured) {
+        (Some(server), Some(configured)) if configured != server => lines.push(format!(
+            "use the configured window of {} from the engine's entry for the context meter and compaction (overriding {} declared by the server)",
+            configured.get(),
+            server.get()
+        )),
+        (Some(window), None | Some(_)) => lines.push(format!(
             "use the window of {} the server declares for the context meter and compaction, unless `context` in the engine's entry names another",
             window.get()
         )),
-        None => lines.push("name no window: write `context` in the engine's entry to show how full the context is and to compact by itself".to_owned()),
+        (None, Some(configured)) => lines.push(format!(
+            "use the configured window of {} from the engine's entry for the context meter and compaction",
+            configured.get()
+        )),
+        (None, None) => lines.push("name no window: write `context` in the engine's entry to show how full the context is and to compact by itself".to_owned()),
     }
     if let (Some(window), Some(slots)) = (window, slots)
         && slots > 1
@@ -573,7 +616,7 @@ fn will(seen: &Seen<'_>, kept: &Kept<'_>) -> Vec<String> {
     lines.extend(about_counts(found));
     lines.extend(about_speed(found, kept));
     lines.extend(about_reuse(found, kept));
-    lines.extend(about_window(seen.declared));
+    lines.extend(about_window(seen.declared, seen.configured_window));
     lines.extend(about_budget(seen));
     lines
 }

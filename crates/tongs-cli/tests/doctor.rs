@@ -1958,6 +1958,93 @@ async fn doctor_probes_with_the_engines_budget_field_and_reports_it_as_unconfirm
     Ok(())
 }
 
+// 2026-12-13: an entry that names its window (`context`) and says its engine takes an effort as `reasoning_effort` (a hosted
+// API's): the doctor asks its four questions and no fifth about a thinking budget, since tongs never sends that engine
+// `reasoning_budget` and says no line of one, and it names the configured window, the server's own where there is one.
+#[tokio::test]
+async fn an_entry_that_names_its_window_and_a_field_other_than_a_budget_is_asked_nothing_of_a_budget()
+-> Res<()> {
+    let on = [("TONGS_ASK_BUDGET", "on")];
+    for (what, declares_window, last) in [
+        (
+            "a hosted API that answers no /props",
+            false,
+            Reply::tool_call(weather("call_1", "Paris")),
+        ),
+        (
+            "a server that declares a window of its own",
+            true,
+            two_calls(),
+        ),
+    ] {
+        let mut builder = FakeServer::builder(Profile::Slot)
+            .prompt_rate(909)
+            .replies(then(last));
+        if declares_window {
+            builder = builder.props(PropsRoute::Sees).declares(declares(true));
+        }
+        let server = builder.start().await?;
+        let state = Tmp::new()?;
+        let config = state.path().join("c.json");
+        std::fs::write(
+            &config,
+            format!(
+                r#"{{"engines":{{"glm":{{"endpoint":"{}","context":1000000,"effort_field":"reasoning_effort"}}}},"default":"glm"}}"#,
+                server.url()
+            ),
+        )?;
+        let config = config.display().to_string();
+        let ran = doctor_in(
+            &server.url(),
+            &state,
+            &["--config", &config, "--engine", "glm"],
+            &on,
+        )
+        .await?;
+        assert_eq!(ran.code, Some(0), "{what}: stderr: {}", ran.stderr);
+        fits(&ran.stdout);
+        let sent = bodies(&server)?;
+        assert_eq!(
+            sent.len(),
+            4,
+            "{what}: the four questions, and no fifth asking about a thinking budget: {sent:?}"
+        );
+        assert!(
+            sent.iter()
+                .all(|body| body.get("reasoning_budget").is_none()),
+            "{what}: no request carries a thinking budget: {sent:?}"
+        );
+        let shown = joined(&ran.stdout);
+        assert!(
+            shown.contains(
+                "use the configured window of 1000000 from the engine's entry for the context meter and compaction"
+            ),
+            "{what}: the entry's window is the one tongs uses: {}",
+            ran.stdout
+        );
+        assert!(
+            !shown.contains("write `context`") && !shown.contains("name no window"),
+            "{what}: the entry already names one, so it is not asked to write it: {}",
+            ran.stdout
+        );
+        assert_eq!(
+            shown.contains(
+                "use the configured window of 1000000 from the engine's entry for the context meter and compaction (overriding 16384 declared by the server)"
+            ),
+            declares_window,
+            "{what}: the server's own window is named as overridden exactly where it declares one: {}",
+            ran.stdout
+        );
+        assert!(
+            !shown.contains("ask for a thinking budget via reasoning_budget"),
+            "{what}: tongs sends this engine its effort as reasoning_effort, so no line says it asks for a budget: {}",
+            ran.stdout
+        );
+        server.shutdown().await?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_server_loading_its_model_is_named_with_its_own_words_and_the_exit_says_try_again()
 -> Res<()> {

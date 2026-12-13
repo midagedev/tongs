@@ -70,6 +70,7 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
     Seen {
         id,
         declared,
+        configured_window: None,
         found,
         budget: None,
         budget_field: "reasoning_budget",
@@ -869,5 +870,126 @@ fn a_clamped_tool_answer_ceiling_is_named_in_the_tools_row_and_json() {
     assert!(
         unclamped["checks"]["tools"]["seen"]["answer_limit_clamped"].is_null(),
         "JSON report omits answer_limit_clamped when no clamp was applied"
+    );
+}
+
+// 2026-12-13: the engine's entry may name its window (`context`), and a session uses that one. The report says so, and never
+// asks for what the entry already holds, whether the server declares none or another.
+#[test]
+fn a_window_the_entry_names_is_said_to_be_the_one_used_where_the_server_declares_none() {
+    let engine = id();
+    let found = passing();
+    let mut asked = seen(&engine, None, &found);
+    asked.configured_window = Some(tokens(1_000_000));
+    let shown = text(&asked, &NOT_ASKED);
+    assert!(
+        flat(&shown).contains(
+            "- use the configured window of 1000000 from the engine's entry for the context meter and compaction"
+        ),
+        "the entry's window is the one a session uses, so it is the one said: {shown}"
+    );
+    assert!(
+        !shown.contains("write `context`") && !shown.contains("name no window"),
+        "the entry already names one, so nobody is asked to write it: {shown}"
+    );
+    let object = parsed(&json(&asked, &NOT_ASKED));
+    assert!(
+        object["will"]
+            .to_string()
+            .contains("use the configured window of 1000000"),
+        "the object carries the same line: {object}"
+    );
+}
+
+#[test]
+fn a_window_the_entry_names_overrides_the_one_the_server_declares_and_both_are_named() {
+    let engine = id();
+    let found = passing();
+    let declared = Declaration {
+        window: Some(tokens(16_384)),
+        slots: Some(4),
+        ..Declaration::default()
+    };
+    let mut asked = seen(&engine, Some(&declared), &found);
+    asked.configured_window = Some(tokens(1_000_000));
+    let shown = text(&asked, &NOT_ASKED);
+    assert!(
+        flat(&shown).contains(
+            "- use the configured window of 1000000 from the engine's entry for the context meter and compaction (overriding 16384 declared by the server)"
+        ),
+        "the entry's window is the one used, and the server's is named as overridden: {shown}"
+    );
+    assert!(
+        !shown.contains("unless `context` in the engine's entry names another"),
+        "no other window is offered where the entry already names one: {shown}"
+    );
+    assert!(
+        flat(&shown).contains("with 4 slots, 16384 is one slot's window or the whole server's"),
+        "what the server's number may mean is still said of its slots: {shown}"
+    );
+    for line in shown.lines() {
+        assert!(
+            line.chars().count() <= WIDTH,
+            "a line of {} columns, over the {WIDTH} the report fits in: {line}",
+            line.chars().count()
+        );
+    }
+    // The same number in both places is no difference: the server's window is said as it was, with no override.
+    let same = Declaration {
+        window: Some(tokens(1_000_000)),
+        ..declared.clone()
+    };
+    let mut asked = seen(&engine, Some(&same), &found);
+    asked.configured_window = Some(tokens(1_000_000));
+    let shown = flat(&text(&asked, &NOT_ASKED));
+    assert!(
+        shown.contains(
+            "- use the window of 1000000 the server declares for the context meter and compaction, unless `context` in the engine's entry names another"
+        ),
+        "the same number twice is the server's window, said as it was: {shown}"
+    );
+    assert!(
+        !shown.contains("overriding") && !shown.contains("configured window"),
+        "nothing is said to be overridden where the two agree: {shown}"
+    );
+}
+
+// 2026-12-13: a hosted API's cache holds nothing of a prompt under a thousand-odd tokens, and a probe's prompts are a few
+// hundred: a repeat that reused nothing of one is said with that, after the sentence that was always there, and every line
+// still fits the width.
+#[test]
+fn a_repeat_that_reused_nothing_of_a_short_prompt_is_said_with_what_a_hosted_cache_needs() {
+    let engine = id();
+    let mut found = passing();
+    found.reuse = Check::Failed(Failure::NoReuse {
+        prompt: tokens(256),
+    });
+    let expected = "judge no request against a floor, so verdicts stay no_floor; pass --reuse SPEC if the server's documentation names a rule (hosted APIs often require at least 1024 prompt tokens before caching engages)";
+    let lines = will(&seen(&engine, None, &found), &NOT_ASKED);
+    assert!(
+        lines.iter().any(|line| line.as_str() == expected),
+        "the sentence stands whole, with the hosted minimum said after it: {lines:?}"
+    );
+    let shown = text(&seen(&engine, None, &found), &NOT_ASKED);
+    assert!(
+        flat(&shown).contains(format!("- {expected}").as_str()),
+        "printed as one bullet, however it wraps: {shown}"
+    );
+    for line in shown.lines() {
+        assert!(
+            line.chars().count() <= WIDTH,
+            "a line of {} columns, over the {WIDTH} the report fits in: {line}",
+            line.chars().count()
+        );
+    }
+    // A prompt of the size a session's are says nothing of a minimum: the sentence stands alone.
+    found.reuse = Check::Failed(Failure::NoReuse {
+        prompt: tokens(1024),
+    });
+    let lines = will(&seen(&engine, None, &found), &NOT_ASKED);
+    assert!(
+        lines.iter().any(|line| line.as_str() == NO_FLOOR)
+            && lines.iter().all(|line| !line.contains("hosted APIs")),
+        "at the minimum itself the hint is not said: {lines:?}"
     );
 }
