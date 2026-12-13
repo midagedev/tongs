@@ -108,7 +108,11 @@ async fn first_request(config: &str) -> Res<String> {
         .find(|request| request.path.ends_with("/chat/completions"))
         .map(|request| request.body)
         .ok_or("no chat request")?;
-    let body = body.replace(&work.display().to_string(), WORK);
+    // The run names the folder by its real path: on macOS a temporary folder under `/var` is `/private/var`.
+    let real = fs::canonicalize(&work)?;
+    let body = body
+        .replace(&real.display().to_string(), WORK)
+        .replace(&work.display().to_string(), WORK);
     let body = generalised(&body, "the system is ", |c| c == ';', "<system>");
     Ok(generalised(
         &body,
