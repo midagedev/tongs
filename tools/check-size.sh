@@ -15,11 +15,9 @@
 set -euo pipefail
 
 # The limit, in bytes. One place: the workflows and the docs name the rule, not the number.
-# PIN(2026-12-13): 10,250,000 for 0.1.1 only, the owner's call ("size is optimized in the next version"): the x86_64 Linux
-# release build of 0.1.1 is 10,107,688 bytes on a 64-core x86_64 host, 107,688 over the rule's 10,000,000, and tongs-tui
-# at opt-level "s" measured +10 % on the TUI's apply+render time, over docs/size.md's +3 % bound, so no override closes it
-# today. [provisional — backlog]: back to 10,000,000 in 0.1.2 (docs/roadmap.md, "Size back under 10 MB").
-LIMIT=10250000
+# PIN(2026-12-13): 10,000,000 bytes (the owner's rule, R43, docs/size.md "The gate"): restored from 0.1.1's provisional
+# 10,250,000 after 0.1.2 brought the x86_64 Linux release binary down to 6,772,384 bytes.
+LIMIT=10000000
 
 # Prints the size of the file at $1 in bytes.
 size_of() {
