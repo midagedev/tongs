@@ -984,8 +984,9 @@ fn a_tall_card_leaves_the_conversation_on_screen_when_it_is_answered() -> Res<()
     chat.expect("Hello from the fake.")?;
     chat.keys(b"write a long file\r")?;
     chat.expect("write wants to change long.txt  +40")?;
-    let open = chat.screen();
+    // The card's title can be read off a frame the terminal has only half received; the armed card is the whole one.
     chat.until("the approval armed", armed)?;
+    let open = chat.screen();
     chat.keys(b"y")?;
     chat.expect("Wrote it.")?;
     chat.until("the run's meter", |text| {
