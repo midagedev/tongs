@@ -7,8 +7,7 @@
 class Tongs < Formula
   desc "Agent harness for OpenAI-compatible servers: a terminal chat and scripted runs"
   homepage "https://github.com/midagedev/tongs"
-  version "@VERSION@"
-  license "MIT"
+@VERSION_LINE@  license "MIT"
 
   on_macos do
     on_arm do

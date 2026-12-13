@@ -71,7 +71,8 @@ run() {
 run 1.2.3 "$good"
 expect "good: exit code" "$rc" "0"
 expect "good: nothing on standard error" "$err" ""
-contains "good: the version" "$out" 'version "1.2.3"'
+lacks "good: no version line, Homebrew reads it from the URL" "$out" 'version "1.2.3"'
+contains "good: the version is in the URL" "$out" 'releases/download/v1.2.3/tongs-1.2.3-aarch64-apple-darwin.tar.gz'
 contains "good: the licence" "$out" 'license "MIT"'
 contains "good: the class" "$out" "class Tongs < Formula"
 contains "good: the binary is installed" "$out" 'bin.install "tongs"'

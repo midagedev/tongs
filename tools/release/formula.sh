@@ -55,6 +55,14 @@ for target in "${targets[@]}"; do
 done
 
 text="$(cat "$template")"
+# Homebrew reads a plain X.Y.Z from the archive URL, and `brew audit --strict` calls an explicit `version` that repeats
+# it redundant; a pre-release suffix is not read that way, so only then is the line written.
+if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    text="${text//@VERSION_LINE@/}"
+else
+    text="${text//@VERSION_LINE@/  version \"$version\"
+}"
+fi
 text="${text//@VERSION@/$version}"
 text="${text//@SHA256_AARCH64_APPLE_DARWIN@/$sum_aarch64_apple_darwin}"
 text="${text//@SHA256_X86_64_APPLE_DARWIN@/$sum_x86_64_apple_darwin}"
