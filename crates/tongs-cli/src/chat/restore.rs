@@ -33,7 +33,7 @@ use tongs_core::inbox::text_of;
 use tongs_core::mcp::{ShownArguments, is_mcp_tool};
 use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::todo::{Edit, Edits, TodoList};
-use tongs_core::tools::{Recorded, recorded_mode};
+use tongs_core::tools::{Recorded, STOPPED_BACKGROUND_NOTICE, Said, Sandbox, recorded_mode};
 use tongs_core::tree::Tree;
 use tongs_tui::{
     Mono, MoveKind, Msg, Reason, SETTLE_MS, ShellEnd, Stop, TodoChange, ToolOutcome, UiEvent,
@@ -41,8 +41,8 @@ use tongs_tui::{
 
 use super::map::{
     IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed, image_refusal, message_row,
-    move_read_event, note_of, note_row, read_span, read_target, refusal_of, ui_image, unreadable,
-    usage_event,
+    move_read_event, note_of, note_rows, read_span, read_target, reason_of_refusal, reason_of_said,
+    refusal_of, ui_image, unreadable, usage_event,
 };
 use super::todo;
 use crate::mcp::SessionTools;
@@ -358,6 +358,7 @@ impl Player<'_> {
             Some(detail) => format!("{tool} {detail}"),
             None => tool.clone(),
         };
+        let reason = reason_of(result, &tool);
         let read = match result {
             ToolResult::Output {
                 text,
@@ -403,9 +404,9 @@ impl Player<'_> {
                 .iter()
                 .map(|image| ui_image(&image.image()))
                 .collect(),
-            // The journal holds the model's text, not the line a person is told: a reopened row says what it did, and the
-            // reason is what the live run read off the result.
-            reason: Reason::Unsaid,
+            // 2026-12-13: before, a reopened row said nothing under it whatever its result; the reason is now read off
+            // the journal's result as the live run read it off the call's ([`reason_of`]).
+            reason,
             // The journal does not store the before-bytes or applied diff: a resumed session shows the edit row as today.
             change: None,
             read,
@@ -504,16 +505,16 @@ impl Player<'_> {
                 // A message's row is its sender's text, which the note holds after the words it adds for the model; a note
                 // this build did not word is shown whole. The `empty` note has no row: its answer's row says what the run
                 // did next, as it did live, and the note's words are the model's.
-                let row = match &note.mail {
+                let rows: Vec<UiEvent> = match &note.mail {
                     Some(mail) => match text_of(&note.text, &mail.from) {
-                        Some(text) => Some(message_row(&mail.from, text)),
-                        None => Some(UiEvent::Noted {
+                        Some(text) => vec![message_row(&mail.from, text)],
+                        None => vec![UiEvent::Noted {
                             text: note_said(&note.text).to_owned(),
-                        }),
+                        }],
                     },
-                    None => note_row(note.note, &note.text),
+                    None => note_rows(note.note, &note.text),
                 };
-                if let Some(row) = row {
+                for row in rows {
                     self.event(row);
                 }
             }
@@ -566,6 +567,83 @@ impl Player<'_> {
         });
         self.last = Some(edit.entry.at.get());
     }
+}
+
+/// What a reopened call's row says under it, from the result the journal keeps: what the live row read off the result, as
+/// far as the journal holds it (2026-12-13: before, a reopened row said nothing, whatever its result). A failure says its
+/// refusal's first sentence, `<name>: <what>`, by the live row's own rule ([`reason_of_refusal`]; plan mode's row has
+/// nothing to add); the journal keeps the model's text after the name, so the name is put back first. A `shell` call that
+/// ended with anything but 0 says the sandbox's hint when the result carries one ([`Sandbox::hint_forms`]), else the last
+/// line the command wrote ([`last_output_line`]), matching [`tongs_core::tools::ShellReport::said`] live. Every other
+/// result says nothing: the row of a call that succeeded, never ran, was stopped or whose effect is unknown says all
+/// there is.
+fn reason_of(result: &ToolResult, tool: &str) -> Reason {
+    match result {
+        ToolResult::Error { name, message } => {
+            reason_of_refusal(&Refusal::of(&format!("{}: {message}", name.as_str())))
+        }
+        ToolResult::Output {
+            text,
+            exit: Some(code),
+            ..
+        } if *code != 0 && tool == "shell" => {
+            let said = sandbox_hint_of(text)
+                .and_then(Sandbox::hint_forms)
+                .map_or_else(
+                    || last_output_line(text).map_or(Said::Nothing, Said::line),
+                    Said::Sandbox,
+                );
+            reason_of_said(&said)
+        }
+        ToolResult::Output { .. }
+        | ToolResult::Rejected { .. }
+        | ToolResult::Cancelled
+        | ToolResult::NotRun
+        | ToolResult::Interrupted => Reason::Unsaid,
+    }
+}
+
+/// The sandbox whose denial hint appears on its own line in `text`, matching [`tongs_core::tools::ShellReport::render`].
+fn sandbox_hint_of(text: &str) -> Option<Sandbox> {
+    Sandbox::ALL.into_iter().find(|&level| {
+        level
+            .hint()
+            .is_some_and(|hint| text.lines().any(|line| line.trim() == hint))
+    })
+}
+
+/// Whether `line` is one of the lines the `shell` tool writes around a command's own output in the result the journal
+/// keeps ([`tongs_core::tools::ShellReport::render`]): `(no output)`, the clamped-timeout note, the stopped-background
+/// note, the cap's cut, the incomplete-output notice, the non-UTF-8 notice, and the sandbox's hint. Matching only those
+/// specific `note: ` forms keeps a command's own `note: …` diagnostics (such as `rustc`) intact on replay.
+fn is_tool_line(line: &str) -> bool {
+    const PREFIXES: [&str; 6] = [
+        "(no output)",
+        "note: timeout_s ",
+        "[... ",
+        "[output may be incomplete:",
+        "[output had bytes that are not valid UTF-8",
+        "[sandbox:",
+    ];
+    PREFIXES.iter().any(|prefix| line.starts_with(prefix))
+        || line
+            .strip_prefix("note: ")
+            .is_some_and(|rest| rest.starts_with(STOPPED_BACKGROUND_NOTICE))
+}
+
+/// The last line of what `text`, a `shell` call's result as the journal keeps it, holds of the command's own output,
+/// trimmed; `None` when it keeps none. The first line is the exit's status ([`CommandEnd::status`]); a line the tool
+/// added ([`is_tool_line`]) is not the command's, wherever it stands.
+fn last_output_line(text: &str) -> Option<&str> {
+    // R4 reason: a result that does not lead with the status line is not one this build wrote; its whole text is read.
+    let output = match text.strip_prefix("exit_code: ") {
+        Some(status) => status.split_once('\n').map_or("", |(_, output)| output),
+        None => text,
+    };
+    output
+        .lines()
+        .map(str::trim)
+        .rfind(|line| !line.is_empty() && !is_tool_line(line))
 }
 
 /// The event that draws a command the person ran, as a journal's `command` entry says it ended. The output is what the

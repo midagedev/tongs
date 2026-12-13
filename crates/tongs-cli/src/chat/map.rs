@@ -426,7 +426,7 @@ impl Mapper {
             Event::Compacted { .. } | Event::SummaryAgain { .. } => out.extend(compaction_row(event)),
             // The `empty` note is not drawn: the answer it follows has its row, `empty_row` at its turn's end, which says
             // what the run does next in the person's words, and the note's own words are the model's.
-            Event::Noted { note, text, .. } => out.extend(note_row(*note, text)),
+            Event::Noted { note, text, .. } => out.extend(note_rows(*note, text)),
             Event::Received { from, text, .. } => out.push(message_row(from, text)),
             // The check's own lines, one a page, in place of its note's words, which are the model's. A line is its own
             // kind of row: its verdict is at its end, and the screen wraps it where a note is cut.
@@ -1004,18 +1004,18 @@ pub(crate) fn failed(name: &str) -> ToolOutcome {
     }
 }
 
-/// A finished call: its row's end, the row opened first when the call never started (rejected, not run, failed
-/// before it ran), so every call has its one row.
-/// The row a note of kind `note` saying `text` is, live and restored alike: a dim row of its words; the nudge its own
-/// row; none for the carried and the edited todo notes (the screen says a carried list at the run's start, and an edit
-/// at the edit, from the list it holds) or the `empty` note (its answer's row says what the run did next, and the note's
-/// words are the model's).
-pub(crate) fn note_row(note: NoteKind, text: &str) -> Option<UiEvent> {
+/// The rows a note of kind `note` saying `text` is, live and restored alike: a dim row of its words; the nudge its own
+/// row; for the `check` note, one check row a line ([`check_rows`]; 2026-12-13: before, it was one dim row cut to the
+/// width, and a reopened session showed no wrapped check line); none for the carried and the edited todo notes (the
+/// screen says a carried list at the run's start, and an edit at the edit, from the list it holds) or the `empty` note
+/// (its answer's row says what the run did next, and the note's words are the model's).
+pub(crate) fn note_rows(note: NoteKind, text: &str) -> Vec<UiEvent> {
     match note {
-        NoteKind::Empty | NoteKind::TodoEdited | NoteKind::TodoCarried => None,
-        NoteKind::TodoNudge => Some(UiEvent::Todo {
+        NoteKind::Empty | NoteKind::TodoEdited | NoteKind::TodoCarried => Vec::new(),
+        NoteKind::TodoNudge => vec![UiEvent::Todo {
             change: TodoChange::Nudged,
-        }),
+        }],
+        NoteKind::Check => check_rows(text),
         NoteKind::Place
         | NoteKind::Memory
         | NoteKind::Unattended
@@ -1023,13 +1023,28 @@ pub(crate) fn note_row(note: NoteKind, text: &str) -> Option<UiEvent> {
         | NoteKind::Limit
         | NoteKind::Message
         | NoteKind::Length
-        | NoteKind::Deadline
-        | NoteKind::Check => Some(UiEvent::Noted {
+        | NoteKind::Deadline => vec![UiEvent::Noted {
             text: note_said(text).to_owned(),
-        }),
+        }],
     }
 }
 
+/// The rows a `check` note is: one check row a line of what it says, without the lead every note starts with. A check
+/// row is wrapped onto up to three rows and never cut before its end, as a live check's lines are ([`Event::Checked`]);
+/// the note is the only record a reopened session has of what the check showed, and its lines are the model's words.
+pub(crate) fn check_rows(text: &str) -> Vec<UiEvent> {
+    note_said(text)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| UiEvent::Checked {
+            line: line.to_owned(),
+        })
+        .collect()
+}
+
+/// A finished call: its row's end, the row opened first when the call never started (rejected, not run, failed
+/// before it ran), so every call has its one row.
 fn finished(
     call: &Call,
     outcome: &CallOutcome,

@@ -35,11 +35,13 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 - Whether it helps a local model is not measured. **The todo list on and off** (below) is the run that would turn it
   off: if it costs requests without passes, a later release ships it off by default.
 
-**Known defects of 0.1.0** (from the changelog):
+**Known defects of 0.1.0** (from the changelog), fixed 2026-12-14:
 
 - On Windows, a path that starts with `~` was refused as `no_home` unless `HOME` was set: `USERPROFILE` is read when
   `HOME` is not, for the chat, for `tongs run PROMPT` and for the `~` of `tongs sessions` (`chat::home_for`).
-- A reopened session shows no reason rows and no wrapped check lines.
+- A reopened session showed no reason rows and no wrapped check lines: a failed call's row now says what it failed by
+  and a failed `shell` call its last line of output, as live, and a `check` note is drawn as wrapped check rows, one a
+  line, instead of one note row cut to the width.
 - A `!` line with a job in its background (`!… &`) ends the job as a model's call does, and the person was told nothing:
   the line that says a job was stopped is now a note row before the run's end, after the command's own row (issue #19,
   2026-12-13; `Session::run_command_outcome`).

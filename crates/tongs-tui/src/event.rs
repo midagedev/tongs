@@ -1170,8 +1170,9 @@ pub enum UiEvent {
     },
     /// One line of what the stop check opened and what it showed (`checked: index.html opened in Chrome 160 headless: no
     /// errors, 240 frames in 4 s`, `failing: …`, `not checked: …`): drawn as a note, but wrapped onto up to three rows,
-    /// so that the cut never takes the verdict at its end. The journal's `check` note holds the model's own words and is
-    /// a [`UiEvent::Noted`] when a session is opened again.
+    /// so that the cut never takes the verdict at its end. The journal's `check` note holds the model's own words: since
+    /// 2026-12-13 a reopened session draws it as these rows, one a line of the note (before, as one [`UiEvent::Noted`]
+    /// cut to the width).
     Checked {
         /// The line, with the word that says what it is at its start.
         line: String,

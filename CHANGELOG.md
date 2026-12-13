@@ -92,6 +92,9 @@ changes: every request matches `tests/golden/` byte for byte, and live runs on `
 
 - Windows `~` home resolution: `chat::home_for` falls back to `USERPROFILE` on Windows when `HOME` is unset or empty
   (fixing `no_home` refusals for `~` paths in `tongs chat`, `tongs run PROMPT`, and `tongs sessions`).
+- Reopened session replay: a failed tool call now replays its failure reason row (and a failed `shell` call its last
+  non-empty output line), and `check` notes replay as wrapped `UiEvent::Checked` rows rather than a single truncated
+  note row.
 - `!… &` background-process notice (#19): `Session::run_command_outcome` reports whether a `!` command left a
   background process in its group that was stopped on exit, and `tongs chat` draws `STOPPED_BACKGROUND_NOTICE` before
   the run ends.

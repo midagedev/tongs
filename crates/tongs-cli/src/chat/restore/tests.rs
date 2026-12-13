@@ -15,11 +15,14 @@ use tongs_core::store::{DirStore, Holder, Store as _};
 use tongs_core::workfolder::WorkFolder;
 use tongs_fake::{FakeServer, Profile, Reply, ToolCallReply};
 use tongs_tui::{
-    Config, Depth, Keys, Mono, Motion, MoveKind, Msg, Stop, Theme, Tokens, ToolOutcome, UiEvent,
-    UiImage,
+    Config, Depth, Keys, Mono, Motion, MoveKind, Msg, Reason, Stop, Theme, Tokens, ToolOutcome,
+    UiEvent, UiImage,
 };
 
-use super::{call_view, firsts, partial_end, replay, replay_entries, shell_ran_event};
+use super::{
+    call_view, firsts, last_output_line, partial_end, reason_of, replay, replay_entries,
+    shell_ran_event,
+};
 use crate::chat::Began;
 use crate::chat::controller::{Controller, FRAME_MS, Header, Opening, Wake};
 use crate::chat::map::{Now, Running};
@@ -593,6 +596,308 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
     assert!(
         text.contains("· note: the work folder is /w.") && text.contains("› hello"),
         "drawn as a row and the message:\n{text}"
+    );
+}
+
+/// The `ToolFinished` rows of `events`, each with the name it failed by (`None` for one that did not fail) and whether its
+/// row says `name: …` under it.
+fn failed_rows(events: &[UiEvent]) -> Vec<(Option<&str>, bool)> {
+    events
+        .iter()
+        .filter_map(|event| {
+            let UiEvent::ToolFinished {
+                outcome, reason, ..
+            } = event
+            else {
+                return None;
+            };
+            if let ToolOutcome::Failed { name } = outcome {
+                Some((
+                    Some(name.as_str()),
+                    matches!(reason, Reason::Said { line } if line.starts_with(&format!("{name}: "))),
+                ))
+            } else {
+                Some((None, !matches!(reason, Reason::Unsaid)))
+            }
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_failed_call_says_under_its_row_what_it_failed_by() {
+    let dir = Dir::new("reopen-reason");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::tool_call(ToolCallReply::new(
+                "c1",
+                "write",
+                r#"{"path":"../outside.txt","content":"x"}"#,
+            )),
+            Reply::text("It is outside."),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness
+        .new_session(
+            SessionSpec::new()
+                .tools(["write"])
+                .work(WorkFolder::new([dir.0.join("work")]).unwrap()),
+        )
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("write outside"), CancellationToken::new())
+        .await
+        .unwrap();
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let events = events_of(&tree);
+    let rows = failed_rows(&events);
+    assert_eq!(rows.len(), 1, "one call, one row: {events:?}");
+    let (Some(name), true) = rows[0] else {
+        panic!(
+            "2026-12-13: a reopened failed call's row says `<name>: <what>` under it, as the live row did; before it said nothing: {rows:?}"
+        )
+    };
+    assert!(
+        !name.is_empty(),
+        "the name is the one the journal keeps: {rows:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_failed_shell_call_says_its_last_line_of_output_under_its_row() {
+    let dir = Dir::new("reopen-shell-reason");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::tool_call(ToolCallReply::new(
+                "c1",
+                "shell",
+                r#"{"command":"printf 'a\\nb\\n'; exit 2"}"#,
+            )),
+            Reply::text("It failed."),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness
+        .new_session(
+            SessionSpec::new()
+                .tools(["shell"])
+                .work(WorkFolder::new([dir.0.join("work")]).unwrap()),
+        )
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("run it"), CancellationToken::new())
+        .await
+        .unwrap();
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let events = events_of(&tree);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            UiEvent::ToolFinished {
+                outcome: ToolOutcome::Done { exit: Some(2) },
+                reason: Reason::Said { line },
+                ..
+            } if line == "b"
+        )),
+        "2026-12-13: a reopened failed `shell` call's row says the last line it wrote under it, as the live row did; \
+         before it said nothing: {events:?}"
+    );
+    assert_eq!(
+        failed_rows(&events),
+        [(None, true)],
+        "and no other row: {events:?}"
+    );
+}
+
+#[test]
+fn the_last_line_of_a_commands_output_skips_the_status_and_the_lines_the_tool_added() {
+    assert_eq!(
+        last_output_line("exit_code: 2\na\nb\n"),
+        Some("b"),
+        "the command's own last line"
+    );
+    assert_eq!(
+        last_output_line(
+            "exit_code: 1\nnpm err! code ELIFECYCLE\nnote: a background process was still running when the command ended and was stopped. Run the job in the foreground\n"
+        ),
+        Some("npm err! code ELIFECYCLE"),
+        "the line the tool added after the output is not the command's"
+    );
+    assert_eq!(
+        last_output_line(
+            "exit_code: 1\nhead\n[... 7 of 12 output bytes not shown ...]\ntail\n[output may be incomplete: a process the command left behind still holds its output]"
+        ),
+        Some("tail"),
+        "nor the cap's cut, nor the held-open line"
+    );
+    assert_eq!(
+        last_output_line("exit_code: 1\n(no output)\n"),
+        None,
+        "a command that wrote nothing has no line to say"
+    );
+    assert_eq!(
+        last_output_line(
+            "exit_code: 1\nnote: timeout_s 600s is above the limit; 120s was used\nerror[E0382]: borrow of moved value\nnote: run with `RUST_BACKTRACE=1` for a backtrace\n"
+        ),
+        Some("note: run with `RUST_BACKTRACE=1` for a backtrace"),
+        "a command's own `note:` line (such as rustc) is kept while the tool's timeout note is skipped"
+    );
+    assert_eq!(
+        last_output_line("exit_code: 1"),
+        None,
+        "a status-only line with no trailing newline has no output line"
+    );
+    assert_eq!(
+        last_output_line("exit_code: 137 (killed by signal 9)\n"),
+        None,
+        "nor one that was only killed"
+    );
+}
+
+#[test]
+fn a_reopened_sandbox_denied_shell_call_restores_the_sandbox_reason() {
+    use tongs_core::entry::ToolResult;
+    use tongs_core::tools::Sandbox;
+
+    let hint = Sandbox::WorkFolder.hint().expect("work-folder hint");
+    let [short, shorter] = Sandbox::WorkFolder
+        .hint_forms()
+        .expect("work-folder hint forms");
+    let denied = ToolResult::Output {
+        text: format!("exit_code: 1\ntouch: /tmp/outside: Operation not permitted\n{hint}\n"),
+        exit: Some(1),
+        images: Vec::new(),
+        check: None,
+    };
+    assert_eq!(
+        reason_of(&denied, "shell"),
+        Reason::Sandbox {
+            short: short.to_owned(),
+            shorter: shorter.to_owned(),
+        },
+        "a reopened failed shell call whose result carries the sandbox hint restores Reason::Sandbox, matching live"
+    );
+}
+
+#[test]
+fn a_reopened_plan_mode_row_and_every_other_result_say_nothing_under_the_row() {
+    use tongs_core::entry::{ErrorName, ToolResult};
+    use tongs_core::tools::Bar;
+
+    let held = ToolResult::Error {
+        name: ErrorName::new(Bar::PLAN_MODE).unwrap(),
+        message: "the chat is in plan mode and nothing that changes anything runs; describe in words what you would do"
+            .to_owned(),
+    };
+    assert_eq!(
+        reason_of(&held, "write"),
+        Reason::Unsaid,
+        "the row of plan mode says all there is, as the live row does"
+    );
+    let failed = ToolResult::Error {
+        name: ErrorName::new("no_match").unwrap(),
+        message: "the text to replace is not in src/a.rs; read the file again".to_owned(),
+    };
+    assert_eq!(
+        reason_of(&failed, "edit"),
+        Reason::Said {
+            line: "no_match: the text to replace is not in src/a.rs; read the file again"
+                .to_owned()
+        },
+        "the name is put back before the model's text: the row is `<name>: <what>`"
+    );
+    let failed_shell = ToolResult::Output {
+        text: "exit_code: 2\na\nb\n".to_owned(),
+        exit: Some(2),
+        images: Vec::new(),
+        check: None,
+    };
+    let succeeded = ToolResult::Output {
+        text: "exit_code: 2\na\nb\n".to_owned(),
+        exit: Some(0),
+        images: Vec::new(),
+        check: None,
+    };
+    let timed_out = ToolResult::Output {
+        text: "exit_code: 2\na\nb\n".to_owned(),
+        exit: None,
+        images: Vec::new(),
+        check: None,
+    };
+    for (result, tool) in [
+        (succeeded, "shell"),
+        (timed_out, "shell"),
+        (failed_shell, "read"),
+        (ToolResult::output("exit_code: 0\na\nb\n"), "shell"),
+        (ToolResult::Rejected { why: None }, "shell"),
+        (ToolResult::Cancelled, "shell"),
+        (ToolResult::NotRun, "shell"),
+        (ToolResult::Interrupted, "shell"),
+    ] {
+        assert_eq!(
+            reason_of(&result, tool),
+            Reason::Unsaid,
+            "{tool} {result:?}: only a failed shell call says its output, as live"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_check_note_is_drawn_as_wrapped_check_rows_not_one_cut_note_row() {
+    let dir = Dir::new("reopen-check");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([Reply::text("Seen.")])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness.new_session(SessionSpec::new()).await.unwrap();
+    let line = "before your turn ended, tongs opened the pages you changed in a headless browser: index.html opened in Chrome 160 headless: no errors, 240 frames in 4 s; about.html opened in Chrome 160 headless: no errors, 12 frames in 2 s.";
+    let check = NoteEntry::of(
+        NoteKind::Check,
+        format!("Context from tongs, not from the user: {line}\n\nThe pages showed nothing wrong."),
+    );
+    session
+        .prompt(
+            UserInput::typed("hello").noted([check]),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let events = events_of(&tree);
+    let rows: Vec<&str> = events
+        .iter()
+        .filter_map(|event| {
+            if let UiEvent::Checked { line } = event {
+                Some(line.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [line, "The pages showed nothing wrong."],
+        "2026-12-13: a reopened check note is one check row a line, without the lead; before it was one note row cut to the width: {events:?}"
+    );
+    assert!(
+        !events.iter().any(
+            |event| matches!(event, UiEvent::Noted { text } if text.contains("headless browser"))
+        ),
+        "and no note row repeats it: {events:?}"
+    );
+    let text = drawn(&tree);
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(
+        flat.contains("240 frames in 4 s"),
+        "wrapped, the end of the line is on screen where a note row cut it:\n{text}"
     );
 }
 
