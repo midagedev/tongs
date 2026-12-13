@@ -112,7 +112,10 @@ pub(crate) const TOP: Shape = Shape {
             "language",
             "the language the model answers in, for tongs chat and tongs run PROMPT (not -p, not --script): free text you write, such as Korean, Spanish or Brazilian Portuguese, one line of 1 to 40 characters with no control character (white space around it is cut); --language wins; a new session's system text then says to answer in it, whatever language the files, tool results and notes are in, with code, commands and quoted output left as they are, and a session opened again keeps the language it was made with; with a `system` file of yours the sentence is added as its last line, and with `system` none it adds nothing; no language is ever taken from the locale",
         ),
-        ("theme", "dark or light, for tongs chat"),
+        (
+            "theme",
+            "dark, light, or a curated scheme (forge, tokyo-night, catppuccin, rose-pine, mono, with optional -dark/-light), for tongs chat",
+        ),
         (
             "reduced_motion",
             "true turns --reduced-motion on, for tongs chat",

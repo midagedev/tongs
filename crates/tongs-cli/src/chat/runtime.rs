@@ -57,7 +57,8 @@ use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_fi
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{
-    Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, SandboxShown, Show, Theme,
+    Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, SandboxShown, Scheme, Show,
+    Theme,
 };
 
 use self::grace::{Graced, with_grace};
@@ -452,6 +453,8 @@ pub(crate) struct Look {
     pub(crate) rows: u16,
     /// The colour theme.
     pub(crate) theme: Theme,
+    /// The colour scheme.
+    pub(crate) scheme: Scheme,
     /// How many colours the terminal has.
     pub(crate) depth: Depth,
     /// Whether things move.
@@ -684,6 +687,80 @@ struct Sources<'a> {
     asks: mpsc::Receiver<Ask>,
 }
 
+/// Maximum parent directory hops when looking for `.git` around the work folder.
+const GIT_WALK_MAX_DEPTH: usize = 8;
+
+/// Parses `.git/HEAD` text into a branch name (`main`, `feat/x`) or a short detached SHA (`@abc1234`).
+fn parse_git_head(contents: &str) -> Option<String> {
+    let trimmed = contents.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(reference) = trimmed.strip_prefix("ref:") {
+        let reference = reference.trim();
+        let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+        return (!name.is_empty()).then(|| name.to_owned());
+    }
+    if trimmed.len() >= 7 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return trimmed.get(..7).map(|sha| format!("@{sha}"));
+    }
+    None
+}
+
+/// Reads the current git branch (supporting both normal `.git/HEAD` and worktree `gitdir:` files) and project file
+/// name (`AGENTS.md` or `CLAUDE.md`) asynchronously without spawning any subprocess.
+async fn read_workspace_info(
+    root: &Path,
+    project: ProjectFile,
+) -> (Option<String>, Option<String>) {
+    let branch = read_git_branch(root).await;
+    let project_file = match project {
+        ProjectFile::Skip => None,
+        ProjectFile::Read => {
+            let mut found = None;
+            for name in ["AGENTS.md", "CLAUDE.md"] {
+                if tokio::fs::metadata(root.join(name))
+                    .await
+                    .is_ok_and(|meta| meta.is_file())
+                {
+                    found = Some(name.to_owned());
+                    break;
+                }
+            }
+            found
+        }
+    };
+    (branch, project_file)
+}
+
+async fn read_git_branch(start: &Path) -> Option<String> {
+    let mut dir = Some(start);
+    for _ in 0..GIT_WALK_MAX_DEPTH {
+        let current = dir?;
+        let dot_git = current.join(".git");
+        if let Ok(meta) = tokio::fs::metadata(&dot_git).await {
+            let head_path = if meta.is_dir() {
+                dot_git.join("HEAD")
+            } else if meta.is_file() {
+                let text = tokio::fs::read_to_string(&dot_git).await.ok()?;
+                let gitdir = text.trim().strip_prefix("gitdir:")?.trim();
+                let resolved = Path::new(gitdir);
+                if resolved.is_absolute() {
+                    resolved.join("HEAD")
+                } else {
+                    current.join(resolved).join("HEAD")
+                }
+            } else {
+                return None;
+            };
+            let head = tokio::fs::read_to_string(head_path).await.ok()?;
+            return parse_git_head(&head);
+        }
+        dir = current.parent();
+    }
+    None
+}
+
 /// The controller of a chat with what the host settled before the terminal was taken, open on `opening`.
 fn controller_for(
     look: Look,
@@ -691,8 +768,13 @@ fn controller_for(
     saved: &Saved,
     editing: &Editing,
     opening: Opening,
+    workspace: (Option<String>, Option<String>),
 ) -> Controller {
     let mut controller = Controller::new(look.config(keys));
+    if look.scheme != Scheme::Forge {
+        controller.scheme(look.scheme);
+    }
+    controller.workspace_info(workspace.0, workspace.1);
     controller.engines(
         saved.fixed.engines.clone(),
         saved.placed.chosen().map(str::to_owned),
@@ -727,22 +809,23 @@ async fn chat(
         asks,
     } = sources;
     let mut events = session.events();
+    let workspace = read_workspace_info(Path::new(&saved.fixed.root), saved.fixed.project).await;
     // The terminal is taken before the controller is built: its answer to the keyboard question is a fact the UI's
     // configuration holds (the hint row names the key that adds a line from it). The clock starts after the question,
-    // which can take two seconds, so the opening's first frame is at 0.
-    let mut terminal = match Terminal::take() {
-        Ok(terminal) => terminal,
+    // so the opening's first frame is at 0.
+    let (mut terminal, typeahead) = match Terminal::take() {
+        Ok(taken) => taken,
         Err(error) => return (Err(ChatError::Terminal(error)), Flushed::Saved),
     };
     #[cfg(debug_assertions)]
     terminal.arm(seam);
-    let mut controller = controller_for(look, terminal.keys(), saved, editing, opening);
+    let mut controller = controller_for(look, terminal.keys(), saved, editing, opening, workspace);
     let clock = Clock {
         start: Instant::now(),
         base: Mono(0),
     };
     let (sent, mut keys) = mpsc::channel::<Read>(INPUT_QUEUE);
-    let input = Input::start(sent);
+    let input = Input::start(sent, typeahead);
     let mut tasks = Tasks::new();
     let mut asking = Asks::Open;
     let mut hand = Hand::None;

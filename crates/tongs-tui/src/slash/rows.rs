@@ -6,11 +6,13 @@ use std::iter;
 use super::{Name, Offer, ShellWhy, Why, completed};
 use crate::cards::wrap_pieces;
 use crate::event::{Engine, McpCard, McpListing, McpState, Tokens};
+use crate::fuzzy::push_highlighted;
+use crate::layout::{more_row, window_slice};
 use crate::menu::{Mark, Rows, option_row};
 use crate::meter::format_tokens;
 use crate::show::ShowKey;
 use crate::speed::{Figures, StatsCard, wait_words};
-use crate::style::{Palette, Role, Style};
+use crate::style::{Palette, Role, Scheme, Style, Tint};
 use crate::text::Line;
 use crate::width::{clean, display_width, wrap_words};
 
@@ -155,6 +157,7 @@ pub(crate) fn engine_menu(
         title: title.truncated(width),
         options,
         selected: cursor.min(engines.len().saturating_sub(1)),
+        footer: None,
     }
 }
 
@@ -612,4 +615,270 @@ pub(crate) fn busy_refusal(command: Name) -> (String, String) {
         format!("/{} needs no turn running", command.word()),
         "the line stays here: Esc stops the turn, then Enter runs it".to_owned(),
     )
+}
+
+/// `/theme`'s listing: the active palette and every curated scheme with a colour swatch.
+pub(crate) fn theme_rows(width: u16, palette: Palette) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let accent = palette.style(Role::Accent);
+    let faint = palette.style(Role::Faint);
+    let mut rows = Vec::new();
+    let header_pieces = [
+        ("theme".to_owned(), ash),
+        (
+            format!("{} ({})", palette.scheme().word(), palette.theme().word()),
+            accent.bold(),
+        ),
+        ("·".to_owned(), faint),
+        (
+            format!("surfaces {}", if palette.surfaces() { "on" } else { "off" }),
+            ash,
+        ),
+    ];
+    for row in wrap_pieces(&header_pieces, width.saturating_sub(INDENT)) {
+        let mut line = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+        line.append(&row);
+        rows.push(line);
+    }
+    let name_col = Scheme::ALL
+        .iter()
+        .map(|s| display_width(s.word()))
+        .max()
+        .unwrap_or(0);
+    for scheme in Scheme::ALL {
+        let preview = palette.with_scheme(scheme);
+        let active = scheme == palette.scheme();
+        let mut line = Line::styled("  ", Style::DEFAULT);
+        line.push_text(if active { "▸ " } else { "  " }, accent);
+        line.push_text(scheme.word(), if active { text.bold() } else { text });
+        let pad = name_col.saturating_sub(display_width(scheme.word())) + 2;
+        line.push_text(&" ".repeat(usize::from(pad)), Style::DEFAULT);
+        for role in [
+            Role::Accent,
+            Role::Code,
+            Role::Ok,
+            Role::Warn,
+            Role::Error,
+            Role::Keyword,
+        ] {
+            line.push_text("▐", preview.style(role));
+        }
+        line.push_text("  ", Style::DEFAULT);
+        line.push_text(scheme.about(), ash);
+        rows.push(line.truncated(width));
+    }
+    let mut hint = Line::styled("  ", Style::DEFAULT);
+    hint.push_text(
+        "use /theme NAME (or dark / light) · /set surfaces true|false",
+        ash,
+    );
+    rows.push(hint.truncated(width));
+    rows
+}
+
+/// The one-row confirmation after `/theme NAME` changes the palette.
+pub(crate) fn theme_changed_rows(width: u16, palette: Palette) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let accent = palette.style(Role::Accent);
+    let faint = palette.style(Role::Faint);
+    let label = format!("{} ({})", palette.scheme().word(), palette.theme().word());
+    let pieces = [
+        ("theme".to_owned(), ash),
+        (label, accent.bold()),
+        ("·".to_owned(), faint),
+        (
+            "this chat only; `tongs config set theme NAME` writes the file".to_owned(),
+            ash,
+        ),
+    ];
+    wrap_pieces(&pieces, width.saturating_sub(INDENT))
+        .into_iter()
+        .map(|row| {
+            let mut line = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+            line.append(&row);
+            line
+        })
+        .collect()
+}
+
+/// The refusal of `/theme NAME` for an unknown palette name.
+pub(crate) fn unknown_theme_refusal(given: &str) -> (String, String) {
+    let names: Vec<&str> = Scheme::ALL.into_iter().map(Scheme::word).collect();
+    (
+        format!("/theme {given}: unknown palette"),
+        format!(
+            "use dark, light, {}, or <name>-dark / <name>-light",
+            names.join(", ")
+        ),
+    )
+}
+
+/// Interactive `/theme` picker menu: highlights `cursor` with `Tint::Selected` and shows live swatches for every
+/// curated scheme.
+pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
+    let cursor = cursor.min(Scheme::ALL.len().saturating_sub(1));
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let accent = palette.style(Role::Accent);
+    let faint = palette.style(Role::Faint);
+
+    let mut title = Line::styled("  ", Style::DEFAULT);
+    title.push_text("theme ", ash);
+    title.push_text(
+        &format!("{} ({})", palette.scheme().word(), palette.theme().word()),
+        accent.bold(),
+    );
+    title.push_text(" · ", faint);
+    title.push_text("tab", text);
+    title.push_text(" dark/light", ash);
+    title.push_text(" · ", faint);
+    title.push_text("⏎", text);
+    title.push_text(" apply", ash);
+    title.push_text(" · ", faint);
+    title.push_text("esc", text);
+    title.push_text(" cancel", ash);
+    let title = title.truncated(width);
+
+    let name_col = Scheme::ALL
+        .iter()
+        .map(|s| display_width(s.word()))
+        .max()
+        .unwrap_or(0);
+    let options = Scheme::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(idx, scheme)| {
+            let preview = palette.with_scheme(scheme);
+            let picked = idx == cursor;
+            let (lead_style, word_style, desc_style, space_style) = if picked {
+                (
+                    palette.on(Role::Accent, Tint::Selected).bold(),
+                    palette.on(Role::Text, Tint::Selected).bold(),
+                    palette.on(Role::Dim, Tint::Selected),
+                    palette.surface_style(Tint::Selected),
+                )
+            } else {
+                (accent, text, ash, Style::DEFAULT)
+            };
+            let mut line = Line::styled("  ", space_style);
+            line.push_text(if picked { "▸ " } else { "  " }, lead_style);
+            line.push_text(scheme.word(), word_style);
+            let pad = name_col.saturating_sub(display_width(scheme.word())) + 2;
+            line.push_text(&" ".repeat(usize::from(pad)), space_style);
+            for role in [
+                Role::Accent,
+                Role::Code,
+                Role::Ok,
+                Role::Warn,
+                Role::Error,
+                Role::Keyword,
+            ] {
+                let swatch_style = if picked {
+                    preview.on(role, Tint::Selected)
+                } else {
+                    preview.style(role)
+                };
+                line.push_text("▐", swatch_style);
+            }
+            line.push_text("  ", space_style);
+            line.push_text(scheme.about(), desc_style);
+            let mut line = line.truncated(width);
+            if picked {
+                line.pad_surface(width, Tint::Selected, palette);
+            }
+            line
+        })
+        .collect();
+    Rows {
+        title,
+        options,
+        selected: cursor,
+        footer: Some(theme_preview_row(width, palette)),
+    }
+}
+
+/// Live single-row syntax, diff, and cache-warmth preview rendered in `palette` beneath the `/theme` picker.
+fn theme_preview_row(width: u16, palette: Palette) -> Line {
+    let mut line = Line::styled("  preview  ", palette.style(Role::Dim));
+    let code_bg = palette.surface_style(Tint::Code);
+    line.push_text(" ", code_bg);
+    line.push_text("fn", palette.on(Role::Keyword, Tint::Code));
+    line.push_text(" ", code_bg);
+    line.push_text("ok", palette.on(Role::Function, Tint::Code));
+    line.push_text("() -> ", palette.on(Role::Text, Tint::Code));
+    line.push_text("\"live\"", palette.on(Role::String, Tint::Code));
+    line.push_text(" ", code_bg);
+    line.push_text("  ", Style::DEFAULT);
+    line.push_text(" +add ", palette.on(Role::Ok, Tint::DiffAdd));
+    line.push_text(" ", Style::DEFAULT);
+    line.push_text(" -del ", palette.on(Role::Error, Tint::DiffDel));
+    line.push_text("  ", Style::DEFAULT);
+    line.push_text("94% warm", palette.style(Role::Accent).bold());
+    line.truncated(width)
+}
+
+/// Renders up to `budget` inline popup rows for `/` command completion above the status rule.
+pub(crate) fn command_popup_rows(
+    names: &[Name],
+    typed: &str,
+    picked: Option<usize>,
+    budget: usize,
+    width: u16,
+    palette: Palette,
+) -> Vec<Line> {
+    if names.is_empty() || budget == 0 {
+        return Vec::new();
+    }
+    let anchor = picked.unwrap_or(0);
+    let slice = window_slice(names.len(), anchor, budget);
+    let mut rows = Vec::with_capacity(budget);
+    if slice.above > 0 {
+        rows.push(more_row(slice.above, palette));
+    }
+    let usages: Vec<String> = names.iter().map(|n| n.usage()).collect();
+    let col = usages.iter().map(|u| display_width(u)).max().unwrap_or(0);
+    let prefix_len = typed.len();
+    for idx in slice.start..slice.end {
+        let Some(&name) = names.get(idx) else {
+            continue;
+        };
+        let Some(usage) = usages.get(idx) else {
+            continue;
+        };
+        let selected = picked == Some(idx) || names.len() == 1;
+        let (lead_style, hit_style, text_style, dim_style, space_style) = if selected {
+            (
+                palette.on(Role::Accent, Tint::Selected).bold(),
+                palette.on(Role::Accent, Tint::Selected).bold(),
+                palette.on(Role::Text, Tint::Selected).bold(),
+                palette.on(Role::Dim, Tint::Selected),
+                palette.surface_style(Tint::Selected),
+            )
+        } else {
+            (
+                Style::DEFAULT,
+                palette.style(Role::Accent).bold(),
+                palette.style(Role::Text),
+                palette.style(Role::Dim),
+                Style::DEFAULT,
+            )
+        };
+        let mut line = Line::styled(if selected { "  ▸ " } else { "    " }, lead_style);
+        let split = prefix_len.min(usage.chars().count());
+        let positions: Vec<usize> = (0..split).collect();
+        push_highlighted(&mut line, usage, &positions, text_style, hit_style);
+        let pad = col.saturating_sub(display_width(usage)) + 2;
+        line.push_text(&" ".repeat(usize::from(pad)), space_style);
+        line.push_text(name.help(), dim_style);
+        let mut line = line.truncated(width);
+        if selected {
+            line.pad_surface(width, Tint::Selected, palette);
+        }
+        rows.push(line);
+    }
+    if slice.below > 0 {
+        rows.push(more_row(slice.below, palette));
+    }
+    rows
 }

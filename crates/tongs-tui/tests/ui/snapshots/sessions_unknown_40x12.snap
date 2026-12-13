@@ -22,8 +22,8 @@ Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..5) accent+bold [5..8) faint [8..16) bold
  3: [2..4) accent [4..8) accent+bold [8..26) ash
- 5: [0..2) hot+bold [2..23) bold [27..34) ash [34..37) faint
- 6: [2..17) ash
+ 5: [0..2) hot+bg:selected+bold [2..23) bg:selected+bold [23..27) bg:selected [27..34) ash+bg:selected [34..37) faint+bg:selected [37..40) bg:selected
+ 6: [0..2) bg:selected [2..17) ash+bg:selected [17..40) bg:selected
  8: [26..33) ash [33..36) faint
  9: [2..4) cold [4..8) cold+bold [8..36) cold
 10: [0..10) ash
@@ -35,8 +35,8 @@ Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) 
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..5) accent+bold [5..8) faint [8..16) bold
  3: [2..4) accent [4..8) accent+bold [8..26) ash
- 5: [0..2) hot+bold [2..23) bold [27..34) ash [34..37) faint
- 6: [2..17) ash
+ 5: [0..2) hot+bg:selected+bold [2..23) bg:selected+bold [23..27) bg:selected [27..34) ash+bg:selected [34..37) faint+bg:selected [37..40) bg:selected
+ 6: [0..2) bg:selected [2..17) ash+bg:selected [17..40) bg:selected
  8: [26..33) ash [33..36) faint
  9: [2..4) cold [4..8) cold+bold [8..36) cold
 10: [0..10) ash

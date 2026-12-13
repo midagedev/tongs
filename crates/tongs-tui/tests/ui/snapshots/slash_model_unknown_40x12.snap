@@ -28,7 +28,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  5: [0..8) error+bold [9..15) error+bold [16..20) error+bold [21..24) error+bold [25..27) error+bold [28..34) error+bold [35..37) error+bold
  6: [0..3) error+bold [4..10) error+bold [11..12) ash
  9: [0..40) faint
-10: [0..2) accent+bold
+10: [0..2) accent+bold [2..8) accent+bg:badge+bold
 11: [4..8) ash [13..20) ash [26..40) ash
 
 == styles, light ==
@@ -42,5 +42,5 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  5: [0..8) error+bold [9..15) error+bold [16..20) error+bold [21..24) error+bold [25..27) error+bold [28..34) error+bold [35..37) error+bold
  6: [0..3) error+bold [4..10) error+bold [11..12) ash
  9: [0..40) faint
-10: [0..2) accent+bold
+10: [0..2) accent+bold [2..8) accent+bg:badge+bold
 11: [4..8) ash [13..20) ash [26..40) ash

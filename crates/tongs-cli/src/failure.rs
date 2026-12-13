@@ -738,7 +738,7 @@ const THEME: Words = Words {
     name: "bad_theme",
     flag: "--theme",
     noun: "a theme",
-    values: "dark or light",
+    values: "dark, light, forge, tokyo-night, catppuccin, rose-pine or mono (with optional -dark or -light)",
 };
 
 /// `--sandbox` and the file's `sandbox`.

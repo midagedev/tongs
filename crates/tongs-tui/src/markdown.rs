@@ -1,31 +1,40 @@
-//! Markdown-lite: the subset a chat transcript needs, rendered to rows of styled text.
+//! Markdown renderer: paragraphs, headings, syntax-highlighted fenced code blocks, hairline tables, lists (nested,
+//! ordered or not, with task markers), block quotes, rules, inline emphasis, strong, strike, code, and OSC 8 links.
+//! The parser is `pulldown-cmark`; the layout is ours so every row is final the moment it is built.
 //!
-//! Paragraphs, headings, fenced code, lists (nested, ordered or not, with task markers), block quotes, rules and the
-//! inline emphasis, strong, strike, code and link. Everything else flows through as plain text: no tables, no HTML, no
-//! images, no syntax highlighting. The parser is `pulldown-cmark`; the layout is ours so every row is final the moment
-//! it is built: a row never depends on a later row.
-//!
-//! Each [`Row`] also says where its source text ends and what a continuation of its block would be indented with, so
-//! a streaming message can commit the rows that have scrolled out of the live region and carry on with the rest of
-//! the block (`stream.rs`).
+//! Each [`Row`] also says where its source text ends, what a continuation of its block would be indented with, and
+//! (inside a fenced code block) the language and highlighter state after that line, so a streaming message can commit
+//! rows incrementally and carry on with byte-identical output (`stream.rs`).
 
-use crate::style::{Palette, Role, Style};
-use crate::text::Line;
-use crate::width::{clean, display_width, prefix_within};
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::sync::Arc;
+
+use crate::esc::safe_href;
+use crate::highlight::{HlState, Lang, highlight_line};
+use crate::style::{Palette, Role, Style, Tint};
+use crate::text::{Line, Span};
+use crate::width::{clean, clean_cow, display_width, prefix_within};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use unicode_segmentation::UnicodeSegmentation;
+
+/// Resumes syntax highlighting inside a fenced code block whose opening rows were already committed while streaming.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CodeResume {
+    pub(crate) lang: Lang,
+    pub(crate) state: HlState,
+}
 
 /// One finished row of a block.
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
     pub(crate) line: Line,
     /// The byte offset in the rendered source where this row's text ends; `None` where the source cannot be cut
-    /// (inside a word that was split, or text the parser rewrote).
+    /// (inside a word that was split, inside a table, on a code header, or text the parser rewrote).
     pub(crate) src_end: Option<usize>,
     /// What a row that continues this row's block starts with (a hanging indent, a quote gutter).
     pub(crate) rest: Line,
-    /// Whether the row is inside a code block.
-    pub(crate) code: bool,
+    /// When this row belongs to a code block, carries its language and post-line syntax-highlighter state; `None` for
+    /// non-code rows so code-only state cannot be read on prose or tables.
+    pub(crate) code: Option<CodeResume>,
     /// The block of text this row belongs to (rows of one wrapped paragraph or one code block share it).
     pub(crate) leaf: u32,
     /// Whether this row begins a block that parses the same on its own: a top-level paragraph, heading, rule or code
@@ -45,6 +54,7 @@ struct Atom {
     kind: AtomKind,
     text: String,
     style: Style,
+    href: Option<Arc<str>>,
     src_end: usize,
     /// Whether `src_end - text.len()` is where the text starts in the source.
     exact: bool,
@@ -56,6 +66,7 @@ struct Atom {
 struct CodeLine {
     text: String,
     start: usize,
+    raw_len: usize,
     exact: bool,
 }
 
@@ -66,11 +77,28 @@ struct Container {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Leaf {
-    None,
+enum TextKind {
     Paragraph,
     Heading,
-    Code,
+}
+
+/// Active leaf block being accumulated by [`Renderer`]; each variant owns only the buffer that exists in that phase.
+enum ActiveLeaf {
+    None,
+    Text { kind: TextKind, atoms: Vec<Atom> },
+    Code { info: String, lines: Vec<CodeLine> },
+}
+
+/// Active link being parsed (`Tag::Link` .. `TagEnd::Link`).
+struct ActiveLink {
+    url: String,
+    href: Option<Arc<str>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TableSection {
+    Head,
+    Body,
 }
 
 /// The fence state after one source line: `Some((marker, run))` inside a fenced code block.
@@ -131,16 +159,27 @@ pub(crate) fn split_chunks(src: &str, fence: Option<(char, usize)>) -> (Vec<&str
 /// Renders one chunk of source to rows at `width`. With `cont`, the first block's rows start with that prefix instead
 /// of the one its containers give (the block began in a part of the source that was already committed).
 pub(crate) fn render(src: &str, width: u16, palette: Palette, cont: Option<&Line>) -> Vec<Row> {
+    render_with(src, width, palette, cont, None)
+}
+
+/// Renders one chunk of source to rows at `width`, optionally resuming a fenced code block that was cut mid-stream.
+pub(crate) fn render_with(
+    src: &str,
+    width: u16,
+    palette: Palette,
+    cont: Option<&Line>,
+    code_resume: Option<CodeResume>,
+) -> Vec<Row> {
     let mut renderer = Renderer {
         width: width.max(1),
         palette,
         rows: Vec::new(),
         containers: Vec::new(),
-        atoms: Vec::new(),
         styles: vec![Style::DEFAULT],
-        leaf: Leaf::None,
+        leaf: ActiveLeaf::None,
         lists: Vec::new(),
-        code: Vec::new(),
+        code_resume,
+        table: None,
         link: None,
         cont: cont.cloned(),
         leaf_end: 0,
@@ -150,11 +189,21 @@ pub(crate) fn render(src: &str, width: u16, palette: Palette, cont: Option<&Line
         inline_count: 0,
         leaf_count: 0,
     };
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
     for (event, range) in Parser::new_ext(src, options).into_offset_iter() {
         renderer.event(event, range.start, range.end);
     }
     renderer.rows
+}
+
+struct TableState {
+    alignments: Vec<Alignment>,
+    header: Vec<Line>,
+    body: Vec<Vec<Line>>,
+    current_row: Vec<Line>,
+    current_cell: Line,
+    section: TableSection,
 }
 
 struct Renderer {
@@ -162,12 +211,12 @@ struct Renderer {
     palette: Palette,
     rows: Vec<Row>,
     containers: Vec<Container>,
-    atoms: Vec<Atom>,
     styles: Vec<Style>,
-    leaf: Leaf,
+    leaf: ActiveLeaf,
     lists: Vec<Option<u64>>,
-    code: Vec<CodeLine>,
-    link: Option<String>,
+    code_resume: Option<CodeResume>,
+    table: Option<TableState>,
+    link: Option<ActiveLink>,
     cont: Option<Line>,
     leaf_end: usize,
     quote_depth: u32,
@@ -213,7 +262,13 @@ impl Renderer {
             Event::End(tag) => self.end(tag, end),
             Event::Text(text) => {
                 self.leaf_end = end;
-                if self.leaf == Leaf::Code {
+                if let Some(table) = &mut self.table {
+                    let style = self.styles.last().copied().unwrap_or(Style::DEFAULT);
+                    let href = self.link.as_ref().and_then(|l| l.href.clone());
+                    table
+                        .current_cell
+                        .push(Span::new(&text, style).with_arc_href(href));
+                } else if matches!(self.leaf, ActiveLeaf::Code { .. }) {
                     self.code_text(&text, start, end);
                 } else {
                     self.words(&text, self.style(), start, end, true);
@@ -222,23 +277,49 @@ impl Renderer {
             Event::Code(text) => {
                 self.leaf_end = end;
                 let style = self.palette.style(Role::Code);
-                self.open_inline();
-                self.words(&text, style, start, end, false);
-                self.close_inline();
+                if let Some(table) = &mut self.table {
+                    table.current_cell.push_text(&text, style);
+                } else {
+                    self.open_inline();
+                    self.words(&text, style, start, end, false);
+                    self.close_inline();
+                }
             }
             Event::Html(text)
             | Event::InlineHtml(text)
             | Event::InlineMath(text)
             | Event::DisplayMath(text) => {
                 self.leaf_end = end;
-                self.words(&text, self.style(), start, end, false);
+                if let Some(table) = &mut self.table {
+                    let style = self.styles.last().copied().unwrap_or(Style::DEFAULT);
+                    table.current_cell.push_text(&text, style);
+                } else {
+                    self.words(&text, self.style(), start, end, false);
+                }
             }
             Event::FootnoteReference(label) => {
                 let text = format!("[^{label}]");
-                self.words(&text, self.palette.style(Role::Dim), start, end, false);
+                let dim = self.palette.style(Role::Dim);
+                if let Some(table) = &mut self.table {
+                    table.current_cell.push_text(&text, dim);
+                } else {
+                    self.words(&text, dim, start, end, false);
+                }
             }
-            Event::SoftBreak => self.mark(AtomKind::Space, end),
-            Event::HardBreak => self.mark(AtomKind::Break, end),
+            Event::SoftBreak => {
+                if let Some(table) = &mut self.table {
+                    table.current_cell.push_text(" ", Style::DEFAULT);
+                } else {
+                    self.mark(AtomKind::Space, end);
+                }
+            }
+            Event::HardBreak => {
+                if let Some(table) = &mut self.table {
+                    table.current_cell.push_text(" ", Style::DEFAULT);
+                } else {
+                    self.mark(AtomKind::Break, end);
+                }
+            }
             Event::Rule => {
                 let rule: String = "─".repeat(usize::from(self.width.min(40)));
                 let fresh = self.containers.is_empty() && self.cont.is_none();
@@ -250,7 +331,7 @@ impl Renderer {
                     line,
                     src_end: Some(end),
                     rest: prefix.1,
-                    code: false,
+                    code: None,
                     leaf,
                     fresh,
                 });
@@ -269,23 +350,60 @@ impl Renderer {
     fn start(&mut self, tag: Tag<'_>) {
         let palette = self.palette;
         match tag {
-            Tag::Paragraph => self.begin_leaf(Leaf::Paragraph),
+            Tag::Paragraph => self.begin_leaf(ActiveLeaf::Text {
+                kind: TextKind::Paragraph,
+                atoms: Vec::new(),
+            }),
             Tag::Heading { level, .. } => {
-                self.begin_leaf(Leaf::Heading);
-                let strong = matches!(
-                    level,
-                    pulldown_cmark::HeadingLevel::H1 | pulldown_cmark::HeadingLevel::H2
-                );
-                let base = if strong {
-                    palette.style(Role::Accent)
-                } else {
-                    Style::DEFAULT
+                self.begin_leaf(ActiveLeaf::Text {
+                    kind: TextKind::Heading,
+                    atoms: Vec::new(),
+                });
+                let style = match level {
+                    HeadingLevel::H1 => palette.style(Role::Accent).bold().underline(),
+                    HeadingLevel::H2 => palette.style(Role::Accent).bold(),
+                    HeadingLevel::H3 | HeadingLevel::H4 | HeadingLevel::H5 | HeadingLevel::H6 => {
+                        Style::DEFAULT.bold()
+                    }
                 };
-                self.push_style(|_| base.bold());
+                self.push_style(|_| style);
             }
             Tag::CodeBlock(kind) => {
-                self.begin_leaf(Leaf::Code);
-                let (CodeBlockKind::Fenced(_) | CodeBlockKind::Indented) = kind;
+                let info = match kind {
+                    CodeBlockKind::Fenced(info) => info.to_string(),
+                    CodeBlockKind::Indented => String::new(),
+                };
+                self.begin_leaf(ActiveLeaf::Code {
+                    info,
+                    lines: Vec::new(),
+                });
+            }
+            Tag::Table(alignments) => {
+                self.flush_leaf(self.leaf_end);
+                self.table = Some(TableState {
+                    alignments,
+                    header: Vec::new(),
+                    body: Vec::new(),
+                    current_row: Vec::new(),
+                    current_cell: Line::new(),
+                    section: TableSection::Body,
+                });
+            }
+            Tag::TableHead => {
+                if let Some(table) = &mut self.table {
+                    table.section = TableSection::Head;
+                    table.current_row.clear();
+                }
+            }
+            Tag::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.current_row.clear();
+                }
+            }
+            Tag::TableCell => {
+                if let Some(table) = &mut self.table {
+                    table.current_cell = Line::new();
+                }
             }
             Tag::BlockQuote(_) => {
                 let gutter = Line::styled("▎ ", palette.style(Role::Dim));
@@ -333,7 +451,9 @@ impl Renderer {
             }
             Tag::Link { dest_url, .. } => {
                 self.open_inline();
-                self.link = Some(dest_url.to_string());
+                let url = dest_url.to_string();
+                let href = safe_href(&url).then(|| Arc::from(url.as_str()));
+                self.link = Some(ActiveLink { url, href });
                 let link = palette.style(Role::Link);
                 self.push_style(|_| link);
             }
@@ -369,11 +489,45 @@ impl Renderer {
                 self.styles.pop();
                 self.close_inline();
             }
+            TagEnd::TableCell => {
+                if let Some(table) = &mut self.table {
+                    let cell = std::mem::take(&mut table.current_cell);
+                    table.current_row.push(cell);
+                }
+            }
+            TagEnd::TableRow => {
+                if let Some(table) = &mut self.table {
+                    let row = std::mem::take(&mut table.current_row);
+                    match table.section {
+                        TableSection::Head => table.header = row,
+                        TableSection::Body => table.body.push(row),
+                    }
+                }
+            }
+            TagEnd::TableHead => {
+                if let Some(table) = &mut self.table {
+                    if !table.current_row.is_empty() {
+                        table.header = std::mem::take(&mut table.current_row);
+                    }
+                    table.section = TableSection::Body;
+                }
+            }
+            TagEnd::Table => {
+                if let Some(table) = self.table.take() {
+                    self.layout_table(&table, end);
+                }
+            }
             TagEnd::Link => {
                 self.styles.pop();
-                if let Some(url) = self.link.take() {
+                if let Some(active) = self.link.take() {
                     let dim = self.palette.style(Role::Dim);
-                    self.words(&format!(" ({url})"), dim, end, end, false);
+                    if let Some(table) = &mut self.table {
+                        table
+                            .current_cell
+                            .push_text(&format!(" ({})", active.url), dim);
+                    } else {
+                        self.words(&format!(" ({})", active.url), dim, end, end, false);
+                    }
                 }
                 self.close_inline();
             }
@@ -389,32 +543,53 @@ impl Renderer {
         }
     }
 
-    fn begin_leaf(&mut self, leaf: Leaf) {
+    fn begin_leaf(&mut self, leaf: ActiveLeaf) {
         self.flush_leaf(self.leaf_end);
         self.leaf = leaf;
-        self.atoms.clear();
-        self.code.clear();
+    }
+
+    fn current_href(&self) -> Option<Arc<str>> {
+        self.link.as_ref().and_then(|l| l.href.clone())
+    }
+
+    fn push_atom(&mut self, atom: Atom) {
+        if let ActiveLeaf::Text { atoms, .. } = &mut self.leaf {
+            atoms.push(atom);
+        } else {
+            self.leaf = ActiveLeaf::Text {
+                kind: TextKind::Paragraph,
+                atoms: vec![atom],
+            };
+        }
     }
 
     fn mark(&mut self, kind: AtomKind, end: usize) {
-        self.atoms.push(Atom {
+        let style = self.style();
+        let href = self.current_href();
+        let inline = self.inline_outer;
+        self.push_atom(Atom {
             kind,
             text: String::new(),
-            style: self.style(),
+            style,
+            href,
             src_end: end,
             exact: false,
-            inline: self.inline_outer,
+            inline,
         });
     }
 
     fn code_text(&mut self, text: &str, start: usize, end: usize) {
+        let ActiveLeaf::Code { lines, .. } = &mut self.leaf else {
+            return;
+        };
         let exact = text.len() == end - start;
         let mut at = start;
         for piece in text.split_inclusive('\n') {
             let line = piece.trim_end_matches('\n').trim_end_matches('\r');
-            self.code.push(CodeLine {
+            lines.push(CodeLine {
                 text: clean(line),
                 start: at,
+                raw_len: line.len(),
                 exact,
             });
             at += piece.len();
@@ -424,10 +599,7 @@ impl Renderer {
     /// Splits `text` into words and single spaces. `source_exact` says the text is the source slice byte for byte, so
     /// each word's end can be placed in the source.
     fn words(&mut self, text: &str, style: Style, start: usize, end: usize, source_exact: bool) {
-        if self.leaf == Leaf::None {
-            self.leaf = Leaf::Paragraph;
-        }
-        let cleaned = clean(text);
+        let cleaned = clean_cow(text);
         let exact = source_exact && text.len() == end - start && cleaned.len() == text.len();
         let inline = if exact || self.inline_outer != 0 {
             self.inline_outer
@@ -435,21 +607,17 @@ impl Renderer {
             self.inline_count += 1;
             self.inline_count
         };
-        let mut run_start = 0usize;
-        let mut run_blank: Option<bool> = None;
-        let mut pieces: Vec<(usize, &str, bool)> = Vec::new();
-        for (index, c) in cleaned.char_indices() {
-            let blank = c.is_whitespace();
-            if let Some(kind) = run_blank.filter(|kind| *kind != blank) {
-                pieces.push((run_start, cleaned.get(run_start..index).unwrap_or(""), kind));
-                run_start = index;
-            }
-            run_blank = Some(blank);
+        let href = self.current_href();
+        if !matches!(self.leaf, ActiveLeaf::Text { .. }) {
+            self.leaf = ActiveLeaf::Text {
+                kind: TextKind::Paragraph,
+                atoms: Vec::new(),
+            };
         }
-        if let Some(kind) = run_blank {
-            pieces.push((run_start, cleaned.get(run_start..).unwrap_or(""), kind));
-        }
-        for (index, piece, blank) in pieces {
+        let ActiveLeaf::Text { atoms, .. } = &mut self.leaf else {
+            return;
+        };
+        let mut push_piece = |index: usize, piece: &str, blank: bool| {
             let at = if exact {
                 start + index + piece.len()
             } else {
@@ -465,14 +633,28 @@ impl Renderer {
             } else {
                 piece.to_owned()
             };
-            self.atoms.push(Atom {
+            atoms.push(Atom {
                 kind,
                 text,
                 style,
+                href: href.clone(),
                 src_end: at,
                 exact,
                 inline,
             });
+        };
+        let mut run_start = 0usize;
+        let mut run_blank: Option<bool> = None;
+        for (index, c) in cleaned.char_indices() {
+            let blank = c.is_whitespace();
+            if let Some(kind) = run_blank.filter(|kind| *kind != blank) {
+                push_piece(run_start, cleaned.get(run_start..index).unwrap_or(""), kind);
+                run_start = index;
+            }
+            run_blank = Some(blank);
+        }
+        if let Some(kind) = run_blank {
+            push_piece(run_start, cleaned.get(run_start..).unwrap_or(""), kind);
         }
     }
 
@@ -497,77 +679,226 @@ impl Renderer {
     }
 
     fn flush_leaf(&mut self, _end: usize) {
-        let leaf = std::mem::replace(&mut self.leaf, Leaf::None);
+        let leaf = std::mem::replace(&mut self.leaf, ActiveLeaf::None);
         match leaf {
-            Leaf::None => {}
-            Leaf::Paragraph | Leaf::Heading => {
-                let atoms = std::mem::take(&mut self.atoms);
+            ActiveLeaf::None => {}
+            ActiveLeaf::Text { kind, atoms } => {
                 if !atoms.is_empty() {
-                    let fresh = self.is_fresh(leaf);
+                    let fresh = self.is_fresh(kind == TextKind::Paragraph);
                     let (first, rest) = self.take_prefix();
-                    let cuttable = leaf == Leaf::Paragraph && self.containers.is_empty();
+                    let cuttable = kind == TextKind::Paragraph && self.containers.is_empty();
                     self.layout(&atoms, &first, &rest, fresh, cuttable);
                 }
             }
-            Leaf::Code => self.layout_code(),
+            ActiveLeaf::Code { info, lines } => self.layout_code(&info, lines),
         }
     }
 
     /// Whether the leaf about to be laid out parses the same on its own (see [`Row::fresh`]).
-    fn is_fresh(&self, leaf: Leaf) -> bool {
+    fn is_fresh(&self, is_paragraph: bool) -> bool {
         if self.cont.is_some() || self.quote_depth > 0 {
             return false;
         }
         match self.containers.as_slice() {
             [] => true,
-            [item] => leaf == Leaf::Paragraph && !item.used,
+            [item] => is_paragraph && !item.used,
             _ => false,
         }
     }
 
-    fn layout_code(&mut self) {
-        let fresh = self.is_fresh(Leaf::Code);
+    fn layout_code(&mut self, code_info: &str, lines: Vec<CodeLine>) {
+        if lines.is_empty() {
+            return;
+        }
+        let fresh = self.is_fresh(false);
         let cuttable = self.containers.is_empty() && self.cont.is_none();
         let leaf = self.next_leaf();
         let first_row = self.rows.len();
         let (first, rest) = self.take_prefix();
-        let gutter = Line::styled("▏ ", self.palette.style(Role::Dim));
+        let resumed = self.code_resume.take();
+        let (lang, mut hl_state, header_label) = match resumed {
+            Some(res) => (res.lang, res.state, None),
+            None => (
+                Lang::from_info(code_info),
+                HlState::Normal,
+                Lang::label(code_info).map(clean),
+            ),
+        };
+        let gutter = Line::styled("▏ ", self.palette.on(Role::Dim, Tint::Code));
         let mut prefix = first;
         prefix.append(&gutter);
         let mut rest_prefix = rest;
         rest_prefix.append(&gutter);
-        let style = self.palette.style(Role::Code);
         let avail = self.width.saturating_sub(prefix.width()).max(1);
-        for code in std::mem::take(&mut self.code) {
-            let mut remaining = code.text.as_str();
-            let mut used = 0usize;
-            loop {
-                let mut take = prefix_within(remaining, avail);
-                if take.is_empty() && !remaining.is_empty() {
-                    take = remaining.graphemes(true).next().unwrap_or("");
-                }
+        if let Some(label) = header_label.filter(|l| !l.is_empty()) {
+            let mut header = Line::new();
+            for span in prefix.spans() {
+                let s = if span.text() == "▏ " {
+                    self.palette.on(Role::Accent, Tint::Code)
+                } else {
+                    span.style()
+                };
+                header.push(Span::known(span.text().to_owned(), s));
+            }
+            let tag = prefix_within(&label, avail);
+            header.push_text(tag, self.palette.on(Role::Dim, Tint::Code).bold());
+            let tag_w = display_width(tag);
+            let rule_room = avail.saturating_sub(tag_w + 1);
+            if rule_room > 0 {
+                header.push_known(" ".to_owned(), self.palette.surface_style(Tint::Code));
+                header.push_known(
+                    "─".repeat(usize::from(rule_room)),
+                    self.palette.on(Role::Faint, Tint::Code),
+                );
+            }
+            let header = header.with_row_tint(Tint::Code, self.palette);
+            let row_fresh = fresh && self.rows.len() == first_row;
+            self.rows.push(Row {
+                line: header,
+                src_end: None,
+                rest: rest_prefix.clone(),
+                code: Some(CodeResume {
+                    lang,
+                    state: hl_state,
+                }),
+                leaf,
+                fresh: row_fresh,
+            });
+        }
+        for code in lines {
+            let (runs, next_state) = highlight_line(&code.text, lang, hl_state);
+            let wrapped = wrap_highlighted(&runs, avail, self.palette);
+            let sub_count = wrapped.len();
+            for (sub_idx, content) in wrapped.into_iter().enumerate() {
                 let mut line = prefix.clone();
-                line.push_text(take, style);
-                used += take.len();
-                remaining = remaining.get(take.len()..).unwrap_or("");
-                let src_end = (code.exact && cuttable).then_some(code.start + used);
-                let fresh = fresh && self.rows.len() == first_row;
+                line.append(&content);
+                let line = line.with_row_tint(Tint::Code, self.palette);
+                let is_last_sub = sub_idx + 1 == sub_count;
+                let src_end =
+                    (code.exact && cuttable && is_last_sub).then_some(code.start + code.raw_len);
+                let row_fresh = fresh && self.rows.len() == first_row;
                 self.rows.push(Row {
                     line,
                     src_end,
                     rest: rest_prefix.clone(),
-                    code: true,
+                    code: Some(CodeResume {
+                        lang,
+                        state: if is_last_sub { next_state } else { hl_state },
+                    }),
                     leaf,
-                    fresh,
+                    fresh: row_fresh,
                 });
-                if remaining.is_empty() {
-                    break;
-                }
             }
+            hl_state = next_state;
         }
         // The closing fence follows the last row: the source cannot be cut after it.
         if let Some(last) = self.rows.get_mut(first_row..).and_then(<[Row]>::last_mut) {
             last.src_end = None;
+        }
+    }
+
+    fn layout_table(&mut self, table: &TableState, end: usize) {
+        let ncols = table
+            .header
+            .len()
+            .max(table.body.iter().map(Vec::len).max().unwrap_or(0));
+        if ncols == 0 {
+            return;
+        }
+        let fresh = self.containers.is_empty() && self.cont.is_none();
+        let leaf = self.next_leaf();
+        let first_row = self.rows.len();
+        let (first, rest) = self.take_prefix();
+        let avail = self.width.saturating_sub(first.width()).max(1);
+        let gap: u16 = 2;
+        let total_gaps = u16::try_from(ncols.saturating_sub(1))
+            .unwrap_or(u16::MAX)
+            .saturating_mul(gap);
+        let min_table = u16::try_from(ncols)
+            .unwrap_or(u16::MAX)
+            .saturating_mul(4)
+            .saturating_add(total_gaps);
+        let mut push_table_row = |content: Line, is_last: bool| {
+            let is_first = self.rows.len() == first_row;
+            let mut line = if is_first {
+                first.clone()
+            } else {
+                rest.clone()
+            };
+            line.append(&content);
+            self.rows.push(Row {
+                line,
+                src_end: is_last.then_some(end),
+                rest: rest.clone(),
+                code: None,
+                leaf,
+                fresh: fresh && is_first,
+            });
+        };
+
+        // Graceful stacked card view when the terminal is too narrow for side-by-side columns.
+        if ncols > 1 && avail < min_table {
+            let total_records = table.body.len();
+            for (r_idx, record) in table.body.iter().enumerate() {
+                if r_idx > 0 {
+                    let rule = "─".repeat(usize::from(avail.min(24)));
+                    push_table_row(Line::styled(&rule, self.palette.style(Role::Faint)), false);
+                }
+                for c in 0..ncols {
+                    let mut card = Line::new();
+                    if let Some(h) = table.header.get(c)
+                        && !h.is_empty()
+                    {
+                        card.push_text(&h.plain(), self.palette.style(Role::Dim).bold());
+                        card.push_text(": ", self.palette.style(Role::Faint));
+                    }
+                    if let Some(val) = record.get(c) {
+                        card.append(val);
+                    }
+                    let is_last = r_idx + 1 == total_records && c + 1 == ncols;
+                    push_table_row(card.truncated(avail), is_last);
+                }
+            }
+            if total_records == 0 {
+                for (c, h) in table.header.iter().enumerate() {
+                    push_table_row(
+                        Line::styled(&h.plain(), self.palette.style(Role::Text).bold())
+                            .truncated(avail),
+                        c + 1 == table.header.len(),
+                    );
+                }
+            }
+            return;
+        }
+
+        // Compute natural column widths, then shrink widest columns cleanly to fit `avail`.
+        let col_widths = fit_table_columns(table, ncols, avail.saturating_sub(total_gaps).max(1));
+        let table_width = col_widths
+            .iter()
+            .copied()
+            .sum::<u16>()
+            .saturating_add(total_gaps)
+            .min(avail);
+
+        if !table.header.is_empty() {
+            let bold_header: Vec<Line> = table.header.iter().map(bold_line).collect();
+            let head_lines = format_table_row(&bold_header, &col_widths, &table.alignments);
+            let head_last = table.body.is_empty();
+            for (i, line) in head_lines.iter().enumerate() {
+                push_table_row(line.clone(), head_last && i + 1 == head_lines.len());
+            }
+            if !table.body.is_empty() {
+                let rule = "─".repeat(usize::from(table_width));
+                push_table_row(Line::styled(&rule, self.palette.style(Role::Faint)), false);
+            }
+        }
+        let body_len = table.body.len();
+        for (r_idx, record) in table.body.iter().enumerate() {
+            let sub_lines = format_table_row(record, &col_widths, &table.alignments);
+            let sub_len = sub_lines.len();
+            for (s_idx, line) in sub_lines.into_iter().enumerate() {
+                push_table_row(line, r_idx + 1 == body_len && s_idx + 1 == sub_len);
+            }
         }
     }
 
@@ -604,7 +935,7 @@ impl Renderer {
             match atom.kind {
                 AtomKind::Space => {
                     if wrap.has_text {
-                        wrap.space = Some(atom.style);
+                        wrap.space = Some((atom.style, atom.href.clone()));
                     }
                     wrap.end = Some(atom.src_end);
                     i += 1;
@@ -621,7 +952,7 @@ impl Renderer {
                         .take_while(|a| a.kind == AtomKind::Word)
                         .count()
                         + i;
-                    let unit: Vec<&Atom> = atoms.iter().take(unit_end).skip(i).collect();
+                    let unit = atoms.get(i..unit_end).unwrap_or(&[]);
                     let unit_width = unit
                         .iter()
                         .fold(0u16, |sum, a| sum.saturating_add(display_width(&a.text)));
@@ -667,7 +998,7 @@ struct Wrap {
     line: Line,
     rest: Line,
     has_text: bool,
-    space: Option<Style>,
+    space: Option<(Style, Option<Arc<str>>)>,
     rows: Vec<Row>,
     end: Option<usize>,
     leaf: u32,
@@ -687,7 +1018,7 @@ impl Wrap {
             line,
             src_end: self.end,
             rest: self.rest.clone(),
-            code: false,
+            code: None,
             leaf: self.leaf,
             fresh,
         });
@@ -702,10 +1033,11 @@ impl Wrap {
         let mut remaining: &str = &atom.text;
         loop {
             if self.has_text
-                && let Some(style) = self.space.take()
+                && let Some((style, href)) = self.space.take()
                 && self.used + 1 < self.width
             {
-                self.line.push_text(" ", style);
+                self.line
+                    .push(Span::known(" ".to_owned(), style).with_arc_href(href));
                 self.used += 1;
             }
             self.space = None;
@@ -717,13 +1049,15 @@ impl Wrap {
                 }
                 // A single grapheme wider than a whole row: draw it anyway, alone.
                 let one = remaining.graphemes(true).next().unwrap_or("");
-                self.line.push_text(one, atom.style);
+                self.line
+                    .push(Span::new(one, atom.style).with_arc_href(atom.href.clone()));
                 self.head.get_or_insert(atom.inline);
                 self.tail = atom.inline;
                 self.has_text = true;
                 remaining = remaining.get(one.len()..).unwrap_or("");
             } else {
-                self.line.push_text(take, atom.style);
+                self.line
+                    .push(Span::new(take, atom.style).with_arc_href(atom.href.clone()));
                 self.head.get_or_insert(atom.inline);
                 self.tail = atom.inline;
                 self.used += display_width(take);
@@ -740,6 +1074,160 @@ impl Wrap {
     }
 }
 
+/// Computes column widths that fit inside `budget`, shrinking the widest columns first.
+fn fit_table_columns(table: &TableState, ncols: usize, budget: u16) -> Vec<u16> {
+    let mut col_widths = vec![1u16; ncols];
+    for (c, cell) in table.header.iter().enumerate() {
+        if let Some(w) = col_widths.get_mut(c) {
+            *w = (*w).max(cell.width());
+        }
+    }
+    for record in &table.body {
+        for (c, cell) in record.iter().enumerate() {
+            if let Some(w) = col_widths.get_mut(c) {
+                *w = (*w).max(cell.width());
+            }
+        }
+    }
+    while col_widths.iter().copied().sum::<u16>() > budget {
+        let Some((idx, &max_w)) = col_widths.iter().enumerate().max_by_key(|&(_, w)| *w) else {
+            break;
+        };
+        if max_w <= 1 {
+            break;
+        }
+        if let Some(slot) = col_widths.get_mut(idx) {
+            *slot -= 1;
+        }
+    }
+    col_widths
+}
+
+fn bold_line(cell: &Line) -> Line {
+    let mut out = Line::new();
+    for span in cell.spans() {
+        out.push(
+            Span::known(span.text().to_owned(), span.style().bold())
+                .with_arc_href(span.href_arc().cloned()),
+        );
+    }
+    out
+}
+
+/// Wraps syntax-highlighted `(slice, Role)` runs of one code line into visual rows of at most `avail` cells,
+/// painting each span on [`Tint::Code`]. Always returns at least one row (even for blank lines).
+fn wrap_highlighted(runs: &[(&str, Role)], avail: u16, palette: Palette) -> Vec<Line> {
+    if runs.is_empty() {
+        return vec![Line::new()];
+    }
+    let mut rows = vec![Line::new()];
+    let mut room = avail.max(1);
+    for &(text, role) in runs {
+        let style = palette.on(role, Tint::Code);
+        let mut rest = text;
+        while !rest.is_empty() {
+            let mut take = prefix_within(rest, room);
+            if take.is_empty() {
+                if room < avail {
+                    rows.push(Line::new());
+                    room = avail.max(1);
+                    continue;
+                }
+                take = rest.graphemes(true).next().unwrap_or("");
+            }
+            if let Some(row) = rows.last_mut() {
+                row.push_known(take.to_owned(), style);
+            }
+            room = room.saturating_sub(display_width(take));
+            rest = rest.get(take.len()..).unwrap_or("");
+            if !rest.is_empty() && room == 0 {
+                rows.push(Line::new());
+                room = avail.max(1);
+            }
+        }
+    }
+    rows
+}
+
+/// Wraps one styled table cell into visual sub-lines of at most `width` cells, preserving inline styles and links.
+fn wrap_cell_line(cell: &Line, width: u16) -> Vec<Line> {
+    let width = width.max(1);
+    if cell.is_empty() {
+        return vec![Line::new()];
+    }
+    if cell.width() <= width {
+        return vec![cell.clone()];
+    }
+    let mut rows = vec![Line::new()];
+    let mut room = width;
+    for span in cell.spans() {
+        let mut rest = span.text();
+        while !rest.is_empty() {
+            let mut take = prefix_within(rest, room);
+            if take.is_empty() {
+                if room < width {
+                    rows.push(Line::new());
+                    room = width;
+                    continue;
+                }
+                take = rest.graphemes(true).next().unwrap_or("");
+            }
+            if let Some(row) = rows.last_mut() {
+                row.push(
+                    Span::known(take.to_owned(), span.style())
+                        .with_arc_href(span.href_arc().cloned()),
+                );
+            }
+            room = room.saturating_sub(display_width(take));
+            rest = rest.get(take.len()..).unwrap_or("");
+        }
+    }
+    rows
+}
+
+/// Formats one table row (header or body) across `col_widths` with `alignments` and two-space column gutters.
+fn format_table_row(cells: &[Line], col_widths: &[u16], alignments: &[Alignment]) -> Vec<Line> {
+    let wrapped: Vec<Vec<Line>> = col_widths
+        .iter()
+        .enumerate()
+        .map(|(c, &w)| {
+            cells
+                .get(c)
+                .map_or_else(|| vec![Line::new()], |cell| wrap_cell_line(cell, w))
+        })
+        .collect();
+    let height = wrapped.iter().map(Vec::len).max().unwrap_or(1);
+    let ncols = col_widths.len();
+    let mut out = Vec::with_capacity(height);
+    for r in 0..height {
+        let mut line = Line::new();
+        for (c, &w) in col_widths.iter().enumerate() {
+            if c > 0 {
+                line.push_known("  ".to_owned(), Style::DEFAULT);
+            }
+            let empty = Line::new();
+            let piece = wrapped.get(c).and_then(|col| col.get(r)).unwrap_or(&empty);
+            let pad = w.saturating_sub(piece.width());
+            let align = alignments.get(c).copied().unwrap_or(Alignment::None);
+            let (left_pad, right_pad) = match align {
+                Alignment::Right => (pad, 0),
+                Alignment::Center => (pad / 2, pad - pad / 2),
+                Alignment::Left | Alignment::None => (0, pad),
+            };
+            if left_pad > 0 {
+                line.push_known(" ".repeat(usize::from(left_pad)), Style::DEFAULT);
+            }
+            line.append(piece);
+            // Never trail spaces past the last column (keeps reflow clean on resize).
+            if c + 1 < ncols && right_pad > 0 {
+                line.push_known(" ".repeat(usize::from(right_pad)), Style::DEFAULT);
+            }
+        }
+        out.push(line);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -749,7 +1237,6 @@ mod tests {
         rows.iter().map(|row| row.line.plain()).collect()
     }
     use crate::style::{Depth, Theme};
-    use crate::text::Span;
 
     fn palette() -> Palette {
         Palette::new(Theme::Dark, Depth::TrueColor)
@@ -797,8 +1284,74 @@ mod tests {
         let out = rows("```rust\nlet a = 1;\n\nlet b = 2;\n```", 20);
         assert_eq!(
             out,
-            ["▏ let a = 1;", "▏ ", "▏ let b = 2;"],
-            "one row per source line, blank lines kept"
+            ["▏ rust ─────────────", "▏ let a = 1;", "▏ ", "▏ let b = 2;",],
+            "language header bar, then one row per source line with blank lines kept"
+        );
+        // Unlabelled code fence keeps lines with no header bar.
+        let plain_fence = rows("```\nlet a = 1;\n```", 20);
+        assert_eq!(plain_fence, ["▏ let a = 1;"]);
+        // Syntax highlighting paints keywords and numbers with their syntax roles on Tint::Code.
+        let styled = render("```rust\nlet a = 1;\n```", 20, palette(), None);
+        let code_line = &styled[1].line;
+        assert!(
+            code_line
+                .spans()
+                .iter()
+                .any(|s| s.text() == "let" && s.style() == palette().on(Role::Keyword, Tint::Code)),
+            "keyword `let` must carry Role::Keyword on Tint::Code: {code_line:?}"
+        );
+        assert!(
+            code_line
+                .spans()
+                .iter()
+                .any(|s| s.text() == "1" && s.style() == palette().on(Role::Number, Tint::Code)),
+            "number `1` must carry Role::Number on Tint::Code: {code_line:?}"
+        );
+    }
+
+    #[test]
+    fn tables_render_aligned_hairline_columns_and_fold_on_narrow_widths() {
+        let md = "| Model | Reuse | Speed |\n|---|---:|---:|\n| qwen | 94% | 142 tok/s |\n| llama | 88% | 64 tok/s |";
+        let wide = rows(md, 60);
+        assert_eq!(
+            wide,
+            [
+                "Model  Reuse      Speed",
+                "───────────────────────",
+                "qwen     94%  142 tok/s",
+                "llama    88%   64 tok/s",
+            ],
+            "hairline table aligns right-aligned columns cleanly with no trailing spaces"
+        );
+        // Very narrow terminal folds rows gracefully into stacked cards.
+        let narrow = rows(md, 14);
+        assert!(
+            narrow.iter().all(|r| display_width(r) <= 14)
+                && narrow.iter().any(|r| r.contains("Model: qwen")),
+            "narrow table folds to readable stacked cards: {narrow:?}"
+        );
+    }
+
+    #[test]
+    fn links_attach_osc8_href_on_label_and_drop_unsafe_schemes() {
+        let rendered = render(
+            "see [tongs](https://example.com/tongs) and [bad](javascript:alert(1))",
+            80,
+            palette(),
+            None,
+        );
+        let spans = rendered[0].line.spans();
+        assert!(
+            spans
+                .iter()
+                .any(|s| s.text() == "tongs" && s.href() == Some("https://example.com/tongs")),
+            "safe link label carries OSC 8 href: {spans:?}"
+        );
+        assert!(
+            spans
+                .iter()
+                .all(|s| s.href() != Some("javascript:alert(1)")),
+            "unsafe javascript: scheme must never carry an href: {spans:?}"
         );
     }
 

@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
-tongs · tree                                ↑↓ move  ⏎ switch  e edit  esc close
+tongs · tree                      ↑↓ move  / filter  ⏎ switch  e edit  esc close
 
   ● start                                          4.4k  warm
   ├─● fix parser                                   8.8k  warm
@@ -23,7 +23,7 @@ tongs · tree                                ↑↓ move  ⏎ switch  e edit  es
 
 
 
-
+› try nom, please
 ⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ~ 3 s
 --
 cursor (64, 23) hidden
@@ -34,3 +34,4 @@ cursor (64, 23) hidden
  3: [2..5) bold [57..61) bold
  4: [4..7) bold [57..61) bold
  5: [0..2) bold [6..13) bold
+22: [0..2) bold

@@ -204,7 +204,7 @@ pub(crate) fn position(out: &mut Vec<u8>, row: u16, col: u16) {
     out.push(b'H');
 }
 
-/// Sets the style from scratch: reset, then the attributes and the foreground.
+/// Sets the style from scratch: reset, then attributes, foreground, and (when set) background.
 pub(crate) fn sgr(out: &mut Vec<u8>, style: Style) {
     if style == Style::DEFAULT {
         out.extend_from_slice(RESET);
@@ -249,7 +249,63 @@ pub(crate) fn sgr(out: &mut Vec<u8>, style: Style) {
             number(out, u16::from(b));
         }
     }
+    match style.bg {
+        Color::Default => {}
+        Color::Ansi(n) => {
+            out.push(b';');
+            number(
+                out,
+                if n < 8 {
+                    40 + u16::from(n)
+                } else {
+                    100 + u16::from(n.saturating_sub(8))
+                },
+            );
+        }
+        Color::Indexed(n) => {
+            out.extend_from_slice(b";48;5;");
+            number(out, u16::from(n));
+        }
+        Color::Rgb(r, g, b) => {
+            out.extend_from_slice(b";48;2;");
+            number(out, u16::from(r));
+            out.push(b';');
+            number(out, u16::from(g));
+            out.push(b';');
+            number(out, u16::from(b));
+        }
+    }
     out.push(b'm');
+}
+
+/// The longest URI emitted inside an OSC 8 hyperlink sequence.
+const MAX_HREF_BYTES: usize = 2048;
+
+/// Whether `url` is safe to place in an OSC 8 hyperlink sequence: an allowed scheme (`http://`, `https://`,
+/// `file://`, `mailto:`), bounded length, and no control character or white space (blocking ESC, BEL, C1 ST, and
+/// line breaks).
+#[must_use]
+pub(crate) fn safe_href(url: &str) -> bool {
+    if url.is_empty() || url.len() > MAX_HREF_BYTES {
+        return false;
+    }
+    let allowed = url.starts_with("https://")
+        || url.starts_with("http://")
+        || url.starts_with("file://")
+        || url.starts_with("mailto:");
+    allowed && url.chars().all(|c| !c.is_control() && !c.is_whitespace())
+}
+
+/// Opens an OSC 8 hyperlink (`ESC ] 8 ; ; URL ESC \`). Callers validate with [`safe_href`] first.
+pub(crate) fn osc8_open(out: &mut Vec<u8>, url: &str) {
+    out.extend_from_slice(b"\x1b]8;;");
+    out.extend_from_slice(url.as_bytes());
+    out.extend_from_slice(b"\x1b\\");
+}
+
+/// Closes the active OSC 8 hyperlink (`ESC ] 8 ; ; ESC \`).
+pub(crate) fn osc8_close(out: &mut Vec<u8>) {
+    out.extend_from_slice(b"\x1b]8;;\x1b\\");
 }
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -433,6 +489,42 @@ mod tests {
             "\x1b[0m\x1b[0;1;91m\x1b[0;2;38;5;214m\x1b[0;38;2;255;143;64m",
             "default resets; ANSI-16 bright is 9x; the 256 and RGB forms are 38;5 and 38;2"
         );
+        let mut bg = Vec::new();
+        sgr(
+            &mut bg,
+            Style::DEFAULT
+                .fg(Color::Rgb(1, 2, 3))
+                .bg(Color::Rgb(10, 20, 30)),
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&bg),
+            "\x1b[0;38;2;1;2;3;48;2;10;20;30m",
+            "background RGB emits 48;2 after foreground"
+        );
+    }
+
+    #[test]
+    fn osc8_validates_schemes_and_rejects_control_bytes() {
+        assert!(safe_href("https://example.com/a?b=1#c"));
+        assert!(safe_href("http://localhost:8080/path"));
+        assert!(safe_href("file:///tmp/demo.rs"));
+        assert!(safe_href("mailto:dev@example.com"));
+        for bad in [
+            "",
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "https://example.com/a\x1bb",
+            "https://example.com/a\x07b",
+            "https://example.com/a\u{009c}b",
+            "https://example.com/has space",
+            "https://example.com/line\nbreak",
+        ] {
+            assert!(!safe_href(bad), "{bad:?} must be rejected");
+        }
+        let mut out = Vec::new();
+        osc8_open(&mut out, "https://example.com");
+        osc8_close(&mut out);
+        assert_eq!(out, b"\x1b]8;;https://example.com\x1b\\\x1b]8;;\x1b\\");
     }
 
     #[test]

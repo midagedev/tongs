@@ -169,6 +169,12 @@ table! {
     Set: "set", Shape::TwoWords("KEY", "VALUE"),
         "change what is shown, for this chat only (a bare /set names the keys); the config file is not written",
         "the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file";
+    Theme: "theme", Shape::OptionalWord("NAME"),
+        "the colour palette in use; a name switches it for this chat",
+        "nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes";
+    Inspect: "inspect", Shape::NoArgument,
+        "inspect reasoning and tool activity from this session (Ctrl-X)",
+        "nothing: opens the inspector overlay over this session's recorded thoughts and tool runs";
     Quit: "quit", Shape::NoArgument,
         "leave the chat (Ctrl-D)",
         "the chat ended, as Ctrl-D on an empty composer ends it";
@@ -233,6 +239,10 @@ pub(crate) enum Command {
     Config,
     /// `/set` with the key and the value typed after it, when both were.
     Set(Option<(Word, Word)>),
+    /// `/theme` with the palette or mode name asked for, when one was.
+    Theme(Option<Word>),
+    /// `/inspect`.
+    Inspect,
     /// `/quit`.
     Quit,
 }
@@ -257,6 +267,8 @@ impl Command {
                 rest.split_once(char::is_whitespace)
                     .map(|(key, value)| (Word(key.to_owned()), Word(value.trim().to_owned())))
             })),
+            Name::Theme => Command::Theme(argument.map(|word| Word(word.to_owned()))),
+            Name::Inspect => Command::Inspect,
             Name::Quit => Command::Quit,
         }
     }
@@ -516,6 +528,16 @@ pub(crate) fn offer(text: &str) -> Option<Offer> {
     }
 }
 
+/// The composer text written when completing `name`: `/word`, plus a trailing space when the command takes an argument.
+#[must_use]
+pub(crate) fn written_name(name: Name) -> String {
+    let tail = match name.shape() {
+        Shape::NoArgument => "",
+        Shape::OptionalWord(_) | Shape::TwoWords(..) => " ",
+    };
+    format!("/{}{tail}", name.word())
+}
+
 /// What Tab makes of `text`: the one command it offers written out (with a space after it when the command takes an
 /// argument); `None` when the offer is not exactly one name, or the text already is that.
 #[must_use]
@@ -526,11 +548,7 @@ pub(crate) fn completed(text: &str) -> Option<String> {
     let [name] = names.as_slice() else {
         return None;
     };
-    let tail = match name.shape() {
-        Shape::NoArgument => "",
-        Shape::OptionalWord(_) | Shape::TwoWords(..) => " ",
-    };
-    Some(format!("/{}{tail}", name.word())).filter(|written| written != text)
+    Some(written_name(*name)).filter(|written| written != text)
 }
 
 impl fmt::Display for Name {

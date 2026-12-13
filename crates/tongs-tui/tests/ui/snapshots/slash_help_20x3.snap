@@ -77,6 +77,17 @@ tongs
     the keys); the
     config file is
     not written
+  /theme [NAME]
+    the colour
+    palette in use;
+    a name switches
+    it for this chat
+  /inspect
+    inspect
+    reasoning and
+    tool activity
+    from this
+    session (Ctrl-X)
   /quit
     leave the chat
     (Ctrl-D)
@@ -85,7 +96,7 @@ tongs
     message, not as
     a command
 
-  ↑ 82 lines above
+  ↑ 93 lines above
 ────────────────────
 ›
 --

@@ -6,7 +6,9 @@
 use super::scenes;
 use super::support::Term;
 use std::fmt::Write as _;
-use tongs_tui::{Color, Config, Depth, Keys, Motion, Msg, Palette, Role, Theme, Ui};
+use tongs_tui::{
+    Color, Config, Depth, Keys, Motion, Msg, Palette, Role, Show, ShowKey, Theme, Tint, Ui, UiEvent,
+};
 
 pub(crate) const SIZES: [(u16, u16); 4] = [(100, 30), (80, 24), (40, 12), (20, 3)];
 
@@ -108,10 +110,32 @@ fn role_of(palette: Palette, fg: Color) -> Option<&'static str> {
         (Role::Error, "error"),
         (Role::Code, "code"),
         (Role::Link, "link"),
+        (Role::Keyword, "keyword"),
+        (Role::Type, "type"),
+        (Role::String, "string"),
+        (Role::Number, "number"),
+        (Role::Comment, "comment"),
+        (Role::Function, "function"),
     ];
     roles
         .iter()
         .find(|(role, _)| palette.style(*role).fg == fg)
+        .map(|(_, name)| *name)
+}
+
+fn tint_of(palette: Palette, bg: Color) -> Option<&'static str> {
+    let tints = [
+        (Tint::Code, "bg:code"),
+        (Tint::DiffAdd, "bg:add"),
+        (Tint::DiffAddWord, "bg:add_word"),
+        (Tint::DiffDel, "bg:del"),
+        (Tint::DiffDelWord, "bg:del_word"),
+        (Tint::Selected, "bg:selected"),
+        (Tint::Badge, "bg:badge"),
+    ];
+    tints
+        .iter()
+        .find(|(tint, _)| palette.tint(*tint) == bg)
         .map(|(_, name)| *name)
 }
 
@@ -157,15 +181,30 @@ pub(crate) fn style_plane(term: &Term, palette: Palette, cols: u16, rows: u16) -
             let Some(cell) = term.screen().cell(y, x) else {
                 continue;
             };
-            assert_eq!(
-                from_vt_bg(cell.bgcolor()),
-                Color::Default,
-                "no cell may have a painted background (row {y}, column {x})"
-            );
+            let bg = from_vt_bg(cell.bgcolor());
+            if bg != Color::Default {
+                assert_eq!(
+                    palette.depth(),
+                    Depth::TrueColor,
+                    "background tint only allowed at TrueColor (row {y}, col {x})"
+                );
+                assert!(
+                    palette.surfaces(),
+                    "background tint only allowed when surfaces are enabled (row {y}, col {x})"
+                );
+                assert!(
+                    tint_of(palette, bg).is_some(),
+                    "background {bg:?} at ({x}, {y}) is not an approved palette surface tint"
+                );
+            }
             let fg = from_vt(cell.fgcolor());
             let mut parts: Vec<String> = Vec::new();
             if fg != Color::Default {
                 parts.push(role_of(palette, fg).map_or_else(|| format!("{fg:?}"), str::to_owned));
+            }
+            if bg != Color::Default {
+                parts
+                    .push(tint_of(palette, bg).map_or_else(|| format!("bg:{bg:?}"), str::to_owned));
             }
             for (on, name) in [
                 (cell.bold(), "bold"),
@@ -262,7 +301,8 @@ fn sgr_params(bytes: &[u8]) -> Vec<Vec<u32>> {
 }
 
 #[test]
-fn no_screen_paints_a_background_and_each_depth_uses_only_its_colours() {
+fn no_screen_paints_a_background_outside_truecolour_surfaces_and_each_depth_uses_only_its_colours()
+{
     for (name, msgs) in scenes::all() {
         for (depth, allowed_extended) in [
             (Depth::TrueColor, Some(2u32)),
@@ -273,9 +313,26 @@ fn no_screen_paints_a_background_and_each_depth_uses_only_its_colours() {
             for params in sgr_params(&played.bytes) {
                 let mut it = params.iter().copied().peekable();
                 while let Some(p) = it.next() {
+                    if p == 48 {
+                        assert_eq!(
+                            depth,
+                            Depth::TrueColor,
+                            "{name} {depth:?}: SGR {params:?} sets a background outside TrueColor"
+                        );
+                        let mode = it.next();
+                        assert_eq!(
+                            mode,
+                            Some(2),
+                            "{name} {depth:?}: SGR {params:?} background must be 24-bit RGB"
+                        );
+                        for _ in 0..3 {
+                            it.next();
+                        }
+                        continue;
+                    }
                     assert!(
                         !(40..=49).contains(&p) && !(100..=107).contains(&p),
-                        "{name} {depth:?}: SGR {params:?} sets a background"
+                        "{name} {depth:?}: SGR {params:?} sets a non-surface background"
                     );
                     if p == 38 {
                         let mode = it.next();
@@ -286,6 +343,29 @@ fn no_screen_paints_a_background_and_each_depth_uses_only_its_colours() {
                         for _ in 0..if mode == Some(2) { 3 } else { 1 } {
                             it.next();
                         }
+                    }
+                }
+            }
+        }
+        // TrueColor with show.surfaces = false must paint zero backgrounds anywhere.
+        let transparent = Show::default()
+            .set(ShowKey::Surfaces, "false")
+            .unwrap_or_default();
+        let mut with_off = Vec::with_capacity(msgs.len() + 1);
+        with_off.push(Msg::Event(UiEvent::ShowIs { show: transparent }));
+        with_off.extend(msgs);
+        let played = play(&with_off, 80, 24, Theme::Dark, Depth::TrueColor);
+        for params in sgr_params(&played.bytes) {
+            let mut it = params.iter().copied().peekable();
+            while let Some(p) = it.next() {
+                assert!(
+                    !(40..=49).contains(&p) && !(100..=107).contains(&p),
+                    "{name} surfaces=false: SGR {params:?} painted a background"
+                );
+                if p == 38 {
+                    let mode = it.next();
+                    for _ in 0..if mode == Some(2) { 3 } else { 1 } {
+                        it.next();
                     }
                 }
             }

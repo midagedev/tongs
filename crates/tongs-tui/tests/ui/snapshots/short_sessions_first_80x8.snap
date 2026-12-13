@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|tongs · sessions                                    ↑↓ move  ⏎ resume  esc close
+ 0|tongs · sessions                          ↑↓ move  / search  ⏎ resume  esc close
  1|
  2|▸ session 1 of fifty                                              3 turns · 9.1k
  3|  ~/src/parser · qwen3.8-27b q4 · 1 h ago               ● warm · resumes at once

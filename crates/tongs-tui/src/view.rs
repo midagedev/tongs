@@ -22,10 +22,14 @@ use std::borrow::Cow;
 
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
-use crate::composer::{PROMPT_WIDTH, Position, SearchView};
+use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
-use crate::layout::{HINT_MIN_ROWS, MenuShare, MenuWant, Wants, above_line, share, window};
+use crate::inspect::InspectView;
+use crate::layout::{
+    HINT_MIN_ROWS, MenuShare, MenuWant, POPUP_MAX_ROWS, POPUP_MIN_ROWS, Wants, above_line, share,
+    window,
+};
 use crate::mention::forms as mention_forms;
 use crate::menu::HOW_TO;
 use crate::meter::{at_most, format_tokens, percent_warm};
@@ -34,16 +38,17 @@ use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
 use crate::show::{Row, ShowKey};
 use crate::slash::Offer;
-use crate::slash::rows::{Form, completion_forms};
+use crate::slash::rows::{Form, command_popup_rows, completion_forms};
 use crate::state::{
     Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, Run, RunningTool, Stage,
-    State, Work,
+    State, THEME_PULSE_TICKS, Work,
 };
 use crate::status::{
-    Awaited, Motion, Shown, done_line, elapsed, ember, right_room, rule_glow, status_rule,
-    thinking_line, wait_line, working_line,
+    Awaited, COOL_TICKS, Emphasis, Motion, Pulse, RuleGlow, Shown, TICK_MS, done_line, elapsed,
+    ember, glowing_word_on, right_room, rule_glow, status_rule, thinking_line, tick_of, wait_line,
+    working_line,
 };
-use crate::style::{Palette, Role, Style};
+use crate::style::{Color, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width};
 
@@ -74,6 +79,8 @@ pub(crate) struct Plan {
     pub(crate) menu: MenuShare,
     /// The line that says rows of an answer are above the screen (0 or 1), over the status rule.
     pub(crate) note: u16,
+    /// Rows given to an inline `/` or `@` popup above the status rule.
+    pub(crate) popup: u16,
 }
 
 /// The session title's most cells in the status line.
@@ -109,10 +116,12 @@ fn wants(state: &State) -> Wants {
             .map(|open| MenuWant {
                 options: count(state.menu_len()),
                 title: true,
+                footer: u16::from(open.kind.has_footer()),
                 lead_blank: open.lead_blank,
                 trail_blank: true,
             }),
         above: state.above,
+        popup: popup_want(state),
         // Only a short terminal asks: from eight rows the hint row is there for every state.
         answers: state.rows < HINT_MIN_ROWS && hint_answers(state),
     }
@@ -125,6 +134,26 @@ fn hint_answers(state: &State) -> bool {
         || state.mention_row().is_some()
         || state.offer().is_some()
         || state.earlier_awaited()
+}
+
+/// Rows wanted by an inline `/` or `@` completion popup above the status rule.
+fn popup_want(state: &State) -> u16 {
+    if state.rows < POPUP_MIN_ROWS
+        || (state.menu.is_some() && state.menu_len() > 0)
+        || state.mode.run().and_then(Run::card).is_some()
+        || state.composer.is_searching()
+    {
+        return 0;
+    }
+    let count = |n: usize| u16::try_from(n).unwrap_or(u16::MAX).min(POPUP_MAX_ROWS);
+    let mention = state.mention_popup_count();
+    if mention > 0 {
+        return count(mention);
+    }
+    if let Some(Offer::Names(names)) = state.offer() {
+        return count(names.len());
+    }
+    0
 }
 
 /// Shares out the rows of a terminal: [`crate::layout::share`] decides, this says what the state wants.
@@ -145,6 +174,7 @@ pub(crate) fn plan(state: &State) -> Plan {
         hint: shares.hint,
         menu: shares.menu,
         note: shares.note,
+        popup: shares.popup,
     }
 }
 
@@ -236,7 +266,7 @@ fn lead_line(state: &State, eyes: Eyes) -> Line {
 
 /// The left piece of the status rule: what is happening, or nothing when idle and not editing. While a turn runs its
 /// first cells are Gleed's eyes ([`Run::eyes`]), which say what the turn is doing as the rule's words do.
-fn status_left(state: &State, width: u16) -> Option<Line> {
+fn status_left(state: &State, plan: Plan, width: u16) -> Option<Line> {
     let palette = state.palette;
     let run = match &state.mode {
         Mode::Running(run) => run,
@@ -266,13 +296,15 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
             &lead,
             Awaited::Core(kind),
             state.now.since(*since),
+            state.now,
+            state.motion,
             width,
             palette,
         ),
         Activity::Deciding { card, .. } => {
             // The card above says what; the one-row form leaves the status rule to say it.
             let what = card.what();
-            let shown = if plan(state).approval >= 3 {
+            let shown = if plan.approval >= 3 {
                 Shown::OnCard
             } else {
                 Shown::Here(&what)
@@ -281,6 +313,8 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
                 &lead,
                 Awaited::Decision(shown),
                 state.now.since(card.since),
+                state.now,
+                state.motion,
                 width,
                 palette,
             )
@@ -295,6 +329,8 @@ fn status_left(state: &State, width: u16) -> Option<Line> {
                 &lead,
                 state.now.since(run.since),
                 eyes == Eyes::Working,
+                state.now,
+                state.motion,
                 palette,
             )
         }
@@ -366,7 +402,7 @@ fn editing_line(state: &State, editing: Editing, width: u16) -> Line {
 /// the mode word, to its left, and have its priority: the left words are cut to leave room for the short form
 /// (`no sandbox`) beside the mode word, and the name after it shows when the row has the cells. On a row too narrow for
 /// both words (under 22 cells with `mode edits` bare beside it) the sandbox's words stay and the mode word goes.
-fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
+fn draw_status(state: &State, plan: Plan, buf: &mut Buffer, y: u16) {
     let width = buf.width();
     let label = match state.shown_mode {
         ModeShown::Is(mode) => Some(mode_line(mode, width, state.palette)),
@@ -387,10 +423,10 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
     let question_here = matches!(
         state.mode.run().map(|run| &run.activity),
         Some(Activity::Deciding { .. })
-    ) && plan(state).approval < 3;
+    ) && plan.approval < 3;
     let (left, label) = if question_here {
         // The question whole; the label in whatever it leaves, the word alone when `mode edits` does not fit.
-        let left = status_left(state, width);
+        let left = status_left(state, plan, width);
         let label = match state.shown_mode {
             ModeShown::Is(mode) => {
                 mode_fitting(mode, right_room(left.as_ref(), width), state.palette)
@@ -399,7 +435,7 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
         };
         (left, label)
     } else {
-        let left = status_left(state, width.saturating_sub(reserve))
+        let left = status_left(state, plan, width.saturating_sub(reserve))
             .map(|left| left.truncated(width.saturating_sub(reserve)));
         let fits = right_room(left.as_ref(), width) >= label_width;
         (left, label.filter(|_| fits))
@@ -435,15 +471,175 @@ fn draw_status(state: &State, buf: &mut Buffer, y: u16) {
         (Some(only), None) | (None, Some(only)) => Some(only),
         (None, None) => None,
     };
-    // The rule glows for a turn that is not stopping, as its run says whose turn it is.
-    let glow = state
-        .mode
-        .run()
-        .filter(|run| !run.activity.stopping() && state.motion == Motion::Full)
-        .map(|run| rule_glow(run.pulse(), state.now, state.motion));
+    let right = attach_cockpit_badges(state, left.as_ref(), right, width);
+    let glow = status_rule_glow(state);
     let line = status_rule(left.as_ref(), right.as_ref(), glow, width, state.palette);
     // The rule is built to the width: nothing to cut.
     buf.put_line(0, y, &line, width);
+}
+
+/// Computes the explicit [`RuleGlow`] for the status rule from the current UI mode, theme shimmer, and motion setting.
+fn status_rule_glow(state: &State) -> RuleGlow {
+    if state.motion != Motion::Full {
+        return RuleGlow::Still;
+    }
+    let theme_wave = |progress| RuleGlow::Wave {
+        peak: 5,
+        progress,
+        span: u16::try_from(THEME_PULSE_TICKS).unwrap_or(8),
+    };
+    match &state.mode {
+        Mode::Running(run) if !run.activity.stopping() => {
+            let peak = rule_glow(run.pulse(), state.now, state.motion);
+            match run.pulse() {
+                Pulse::Held => RuleGlow::Held { peak },
+                Pulse::Breathing => RuleGlow::Breathing {
+                    peak,
+                    tick: tick_of(state.now),
+                },
+            }
+        }
+        Mode::Running(_) => RuleGlow::Still,
+        Mode::Idle {
+            compose: Compose::Message { after },
+            ..
+        } => {
+            if let Some(progress) = state.theme_pulse.progress(state.now) {
+                theme_wave(progress)
+            } else if let After::Cooling { since, .. } = after {
+                let step = state.now.since(*since) / TICK_MS;
+                if step < COOL_TICKS {
+                    let peak = u8::try_from(COOL_TICKS.saturating_sub(step)).unwrap_or(1);
+                    RuleGlow::Wave {
+                        peak,
+                        progress: u16::try_from(step + 1).unwrap_or(1),
+                        span: u16::try_from(COOL_TICKS).unwrap_or(4),
+                    }
+                } else {
+                    RuleGlow::Still
+                }
+            } else {
+                RuleGlow::Still
+            }
+        }
+        Mode::Idle {
+            compose: Compose::Branch(_),
+            ..
+        } => state
+            .theme_pulse
+            .progress(state.now)
+            .map_or(RuleGlow::Still, theme_wave),
+    }
+}
+
+/// Minimum terminal columns before the status rule adds optional cockpit badges (git branch, context micro-bar).
+const COCKPIT_MIN_COLS: u16 = 60;
+/// Cells in the context window micro-bar (`▪▪▫▫▫`), East Asian Narrow glyphs only.
+const MICRO_BAR_CELLS: usize = 5;
+
+/// Pulse phase for the 5-cell context micro-bar when usage is critical (`>= 85%`) during an active turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BarPulse {
+    /// Steady fill colour from usage ratio.
+    Steady,
+    /// Bright warning pulse on the leading filled LED.
+    AlertHot,
+}
+
+/// Renders a 5-cell narrow micro-bar (`▪` filled, `▫` empty) coloured by fill ratio: accent (<60%), warn (60..85%),
+/// error (>=85%), pulsing its leading filled cell while critical during an active turn.
+fn context_micro_bar(used: u64, window: u64, pulse: BarPulse, palette: Palette) -> Line {
+    let pct = share_of(used, window);
+    let filled = usize::try_from(
+        used.saturating_mul(MICRO_BAR_CELLS as u64)
+            .saturating_add(window / 2)
+            .checked_div(window)
+            .unwrap_or(0),
+    )
+    .unwrap_or(MICRO_BAR_CELLS)
+    .min(MICRO_BAR_CELLS);
+    let role = context_fill_role(pct);
+    let mut line = Line::new();
+    if filled > 0 {
+        match pulse {
+            BarPulse::AlertHot if pct >= 85 => {
+                if filled > 1 {
+                    line.push_known("▪".repeat(filled - 1), palette.style(role));
+                }
+                line.push_known("▪".to_owned(), palette.style(Role::Hot));
+            }
+            BarPulse::Steady | BarPulse::AlertHot => {
+                line.push_known("▪".repeat(filled), palette.style(role));
+            }
+        }
+    }
+    let empty = MICRO_BAR_CELLS - filled;
+    if empty > 0 {
+        line.push_known("▫".repeat(empty), palette.style(Role::Faint));
+    }
+    line
+}
+
+/// Colour role for a context fill percentage: neutral/accent below 60%, warn at 60..85%, error from 85%.
+const fn context_fill_role(pct: u64) -> Role {
+    if pct >= 85 {
+        Role::Error
+    } else if pct >= 60 {
+        Role::Warn
+    } else {
+        Role::Accent
+    }
+}
+
+/// Appends optional cockpit badges (`git:<branch>`, 5-cell context micro-bar) to the right side of the status rule
+/// whenever `width >= COCKPIT_MIN_COLS` and enough room remains after the left words, breadcrumb, and mode label.
+fn attach_cockpit_badges(
+    state: &State,
+    left: Option<&Line>,
+    mut right: Option<Line>,
+    width: u16,
+) -> Option<Line> {
+    if width < COCKPIT_MIN_COLS {
+        return right;
+    }
+    let palette = state.palette;
+    let total_room = right_room(left, width);
+    // Keep at least 6 rule cells visible so the status rule never collapses into a wall of labels.
+    let budget = total_room.saturating_sub(6);
+    let mut prepend = |badge: Line| {
+        let cur_w = right.as_ref().map_or(0, Line::width);
+        let sep = if right.is_some() { SEPARATOR } else { 0 };
+        if cur_w + sep + badge.width() <= budget {
+            let mut next = badge;
+            if let Some(existing) = right.take() {
+                next.push_text(" · ", palette.style(Role::Faint));
+                next.append(&existing);
+            }
+            right = Some(next);
+        }
+    };
+    if let Some(branch) = &state.git_branch {
+        let mut badge = Line::styled("git:", palette.style(Role::Dim));
+        badge.push_text(branch, palette.style(Role::Code));
+        prepend(badge);
+    }
+    if let Some((used, Some(window))) = state.context
+        && window.0 > 0
+    {
+        let pulse = if state
+            .mode
+            .run()
+            .is_some_and(|run| run.pulse() == Pulse::Breathing)
+            && state.motion == Motion::Full
+            && (tick_of(state.now) / 4).is_multiple_of(2)
+        {
+            BarPulse::AlertHot
+        } else {
+            BarPulse::Steady
+        };
+        prepend(context_micro_bar(used.0, window.0, pulse, palette));
+    }
+    right
 }
 
 /// The key hints under the composer for what the person can do now, cut from the end to fit. The key that adds a line
@@ -549,10 +745,15 @@ fn gauge_forms(state: &State) -> Vec<(Line, bool)> {
             if meter != Meter::Count
                 && let Some(window) = window
             {
-                line.push_text(
-                    &format!(" ({}%)", share_of(used.0, window.0)),
-                    palette.style(Role::Dim),
-                );
+                let pct = share_of(used.0, window.0);
+                let pct_style = if pct >= 85 {
+                    palette.style(Role::Error).bold()
+                } else if pct >= 60 {
+                    palette.style(Role::Warn)
+                } else {
+                    palette.style(Role::Dim)
+                };
+                line.push_text(&format!(" ({pct}%)"), pct_style);
             }
             // The images the figure does not hold: their tokens are the engine's to count, so only their number shows,
             // until the next request reports (the vision design §e).
@@ -731,7 +932,32 @@ fn earlier_forms(palette: Palette) -> Vec<Form> {
     ]
 }
 
-fn draw_hint(state: &State, buf: &mut Buffer, y: u16) {
+/// Navigation hints for the hint row when the multi-row `/` command popup is open above the status rule, avoiding
+/// repeating the command list twice on screen.
+fn slash_popup_hint_forms(palette: Palette) -> Vec<Form> {
+    let sets: [&[(&str, &str)]; 3] = [
+        &[
+            ("^N/^P", "pick"),
+            ("tab", "complete"),
+            ("⏎", "run"),
+            ("esc", "clear"),
+        ],
+        &[("tab", "complete"), ("⏎", "run"), ("esc", "clear")],
+        &[("tab", "complete"), ("⏎", "run")],
+    ];
+    sets.into_iter()
+        .map(|pairs| {
+            let mut line = Line::styled("  ", Style::DEFAULT);
+            line.append(&hints(pairs, palette));
+            Form {
+                line,
+                beside_status: true,
+            }
+        })
+        .collect()
+}
+
+fn draw_hint(state: &State, buf: &mut Buffer, y: u16, popup_open: bool) {
     let width = buf.width();
     if let Some(search) = state.composer.search_view() {
         draw_forms(state, buf, y, search_forms(&search, state.palette));
@@ -742,7 +968,17 @@ fn draw_hint(state: &State, buf: &mut Buffer, y: u16) {
         return;
     }
     if let Some(offer) = state.offer() {
-        draw_completion(state, buf, y, &offer);
+        if popup_open
+            && let Offer::Names(names) = &offer
+            && state
+                .slash_pick
+                .index_for(state.composer.text(), names.len())
+                .is_some()
+        {
+            draw_forms(state, buf, y, slash_popup_hint_forms(state.palette));
+        } else {
+            draw_completion(state, buf, y, &offer);
+        }
         return;
     }
     if state.earlier_awaited() {
@@ -850,7 +1086,9 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
             buf.put_line(
                 0,
                 row,
-                &Line::styled(&text, palette.style(Role::Dim)).truncated(width),
+                &Line::styled(&text, palette.on(Role::Dim, Tint::Code))
+                    .truncated(width)
+                    .with_row_tint(Tint::Code, palette),
                 width,
             );
             continue;
@@ -860,28 +1098,39 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     }
 }
 
-/// One live row of something running: `◐ shell cargo test (3s)`, the ember, the name, the command cut to the room left
-/// and the time since `since` (none when the run has no start). The tool's name and the elapsed time are not cut.
+/// One live row of something running: `◐ shell cargo test (3s)`, the ember, the shimmering name, the command cut to
+/// the room left and the time since `since` (none when the run has no start). Painted on a full-width [`Tint::Code`]
+/// HUD strip when surfaces are enabled. The tool's name and the elapsed time are not cut.
 fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono>) -> Line {
     let width = state.cols;
     let palette = state.palette;
+    let bg = palette.tint(Tint::Code);
     let (glyph, style) = ember(state.now, state.motion, palette);
-    let mut line = Line::styled(glyph, style);
-    line.push_text(" ", Style::DEFAULT);
-    line.push_text(name, palette.style(Role::Text).bold());
-    let tail = since.map_or_else(String::new, |since| {
-        format!(" ({})", elapsed(state.now.since(since)))
-    });
-    let room = width.saturating_sub(line.width() + display_width(&tail) + 1);
+    let mut line = Line::styled(glyph, style.bg(bg));
+    line.push_text(" ", palette.surface_style(Tint::Code));
+    line.append(&glowing_word_on(
+        name,
+        state.now,
+        state.motion,
+        palette,
+        Tint::Code,
+        Emphasis::Bold,
+    ));
+    let tail = since.map(|since| format!("({})", elapsed(state.now.since(since))));
+    let tail_w = tail.as_deref().map_or(0, |t| display_width(t) + 1);
+    let room = width.saturating_sub(line.width() + tail_w + 1);
     if let Some(command) = command {
-        let shown = Line::styled(command, palette.style(Role::Code)).truncated(room);
+        let shown = Line::styled(command, palette.on(Role::Code, Tint::Code)).truncated(room);
         if !shown.is_empty() {
-            line.push_text(" ", Style::DEFAULT);
+            line.push_text(" ", palette.surface_style(Tint::Code));
             line.append(&shown);
         }
     }
-    line.push_text(&tail, palette.style(Role::Dim));
-    line.truncated(width)
+    if let Some(tail) = tail {
+        line.push_text(" ", palette.surface_style(Tint::Code));
+        line.push_text(&tail, palette.on(Role::Hot, Tint::Code).bold());
+    }
+    line.truncated(width).with_row_tint(Tint::Code, palette)
 }
 
 /// Whether the answer is streaming right now: a turn works with nothing in front of its text (a decision, a wait or
@@ -939,7 +1188,12 @@ pub(crate) fn needed(state: &State) -> u16 {
     u16::try_from(settle + tail)
         .unwrap_or(u16::MAX)
         .saturating_add(
-            plan.reasoning + plan.tools + plan.approval + plan.menu.rows() + bottom_rows(plan),
+            plan.reasoning
+                + plan.tools
+                + plan.approval
+                + plan.menu.rows()
+                + plan.popup
+                + bottom_rows(plan),
         )
         .min(state.rows)
 }
@@ -953,28 +1207,97 @@ fn draw_top(state: &State, buf: &mut Buffer, plan: Plan) -> u16 {
         buf.put_line(0, y, line, width);
         y += 1;
     }
-    let blank = Line::new();
-    let tail: Vec<&Line> = state
-        .stream
-        .lead_blank()
-        .then_some(&blank)
-        .into_iter()
-        .chain(state.stream.shown().iter().map(|row| &row.line))
-        .collect();
-    let shown_tail = tail.len().min(usize::from(plan.tail));
-    for line in tail.iter().skip(tail.len() - shown_tail) {
-        buf.put_line(0, y, line, width);
+    let preview;
+    let (lead_blank, rows) = if state.stream.is_dirty() {
+        preview = state.stream.preview_tail(crate::stream::Layout {
+            width,
+            budget: plan.tail,
+            palette: state.palette,
+        });
+        (preview.0, preview.1.as_slice())
+    } else {
+        (state.stream.lead_blank(), state.stream.shown())
+    };
+    let total = usize::from(lead_blank) + rows.len();
+    let shown_tail = total.min(usize::from(plan.tail));
+    let skip = total - shown_tail;
+    let mut last_width = 0u16;
+    let mut last_fill = Color::Default;
+    if lead_blank && skip == 0 {
         y += 1;
     }
-    if shown_tail > 0
-        && streaming(state)
-        && let Some(last) = tail.last()
-        && last.width() < width
-    {
+    let row_skip = skip.saturating_sub(usize::from(lead_blank));
+    for row in rows.iter().skip(row_skip) {
+        buf.put_line(0, y, &row.line, width);
+        last_width = row.line.width();
+        last_fill = row.line.fill();
+        y += 1;
+    }
+    if shown_tail > 0 && streaming(state) && last_width < width {
         let (_, style) = ember(state.now, state.motion, state.palette);
-        buf.put_str(last.width(), y - 1, "▍", style, width);
+        let style = if last_fill == Color::Default {
+            style
+        } else {
+            style.bg(last_fill)
+        };
+        buf.put_clean(last_width, y - 1, "▍", style, width);
     }
     y
+}
+
+/// Explicit visual tone of the composer's leading prompt glyph (`› `), reacting immediately to what the user is typing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ComposerTone {
+    /// A turn is running; composer holds a draft or queued prompt.
+    Busy,
+    /// Editing an earlier turn's prompt to create a branch.
+    Branch,
+    /// Single-line `!shell` command.
+    Shell,
+    /// Single-line `/command`.
+    Command,
+    /// Active `@file` mention at the caret.
+    Mention,
+    /// Ordinary idle prompt.
+    Prompt,
+}
+
+impl ComposerTone {
+    fn of(state: &State) -> Self {
+        match state.mode {
+            Mode::Running(_) => Self::Busy,
+            Mode::Idle {
+                compose: Compose::Branch(_),
+                ..
+            } => Self::Branch,
+            Mode::Idle {
+                compose: Compose::Message { .. },
+                ..
+            } => {
+                let text = state.composer.text();
+                let single_line = !text.trim_end().contains('\n');
+                if single_line && text.starts_with('!') {
+                    Self::Shell
+                } else if single_line && text.starts_with('/') && !text.starts_with("//") {
+                    Self::Command
+                } else if state.mention_row().is_some() {
+                    Self::Mention
+                } else {
+                    Self::Prompt
+                }
+            }
+        }
+    }
+
+    fn prompt_style(self, palette: Palette) -> Style {
+        match self {
+            Self::Busy => palette.style(Role::Faint),
+            Self::Branch => palette.style(Role::Hot).bold(),
+            Self::Shell => palette.style(Role::Warn).bold(),
+            Self::Command | Self::Prompt => palette.style(Role::Accent).bold(),
+            Self::Mention => palette.style(Role::Code).bold(),
+        }
+    }
 }
 
 /// Draws the composer at row `y` and returns where the terminal's cursor goes (none while a decision is pending).
@@ -982,15 +1305,12 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
     let width = state.cols;
     let palette = state.palette;
     let rows = state.composer.rows(width);
-    let active = match state.mode {
-        Mode::Idle { .. } => true,
-        Mode::Running(_) => false,
-    };
-    let prompt_style = if active {
-        palette.style(Role::Accent).bold()
-    } else {
-        palette.style(Role::Faint)
-    };
+    let prompt_style = ComposerTone::of(state).prompt_style(palette);
+    let full_text = state.composer.text();
+    let highlight = !state.is_editing();
+    let (col, caret_row) = state.composer.caret(width);
+    let shown_count =
+        usize::from(plan.composer).min(rows.len().saturating_sub(plan.composer_first));
     for (slot, row) in rows
         .iter()
         .skip(plan.composer_first)
@@ -1005,15 +1325,30 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
             &Line::styled(if first { "› " } else { "  " }, prompt_style),
             width,
         );
-        buf.put_str(
-            PROMPT_WIDTH,
-            at,
-            state.composer.row_text(row),
-            Style::DEFAULT,
-            width,
-        );
+        let text_room = width.saturating_sub(PROMPT_WIDTH);
+        if highlight {
+            let styled = composer_row_line(full_text, *row, palette);
+            buf.put_line(PROMPT_WIDTH, at, &styled, text_room);
+        } else {
+            buf.put_str(
+                PROMPT_WIDTH,
+                at,
+                state.composer.row_text(row),
+                Style::DEFAULT,
+                width,
+            );
+        }
+        if slot + 1 == shown_count && rows.len() > usize::from(plan.composer) {
+            let badge = Line::styled(
+                &format!("[{}/{}]", caret_row + 1, rows.len()),
+                palette.style(Role::Dim),
+            );
+            let row_w = display_width(state.composer.row_text(row));
+            if PROMPT_WIDTH + row_w + badge.width() + 2 <= width {
+                buf.put_line(width - badge.width(), at, &badge, badge.width());
+            }
+        }
     }
-    let (col, caret_row) = state.composer.caret(width);
     let caret_y = y + u16::try_from(caret_row.saturating_sub(plan.composer_first)).unwrap_or(0);
     let deciding = state.mode.run().and_then(Run::card).is_some();
     (!deciding).then(|| {
@@ -1024,6 +1359,88 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
             caret_y,
         )
     })
+}
+
+/// Colors one visual row of the composer in place (zero characters added or removed so caret & IME positions remain
+/// exact): leading `/command` in accent, leading `!shell` in warn/code, and `@mention` tokens in code.
+fn composer_row_line(full_text: &str, row: VisualRow, palette: Palette) -> Line {
+    let slice = full_text.get(row.start..row.end).unwrap_or("");
+    if slice.is_empty() {
+        return Line::new();
+    }
+    let single_line = !full_text.trim_end().contains('\n');
+    let mut line = Line::new();
+    let mut pos = 0usize;
+    if single_line && row.start == 0 {
+        if let Some(rest) = slice.strip_prefix('!') {
+            line.push_text("!", palette.on(Role::Warn, Tint::Badge).bold());
+            if !rest.is_empty() {
+                line.push_text(rest, palette.style(Role::Code));
+            }
+            return line;
+        }
+        if let Some(after) = slice.strip_prefix('/')
+            && !after.starts_with('/')
+        {
+            let word_end = after.find(char::is_whitespace).unwrap_or(after.len());
+            let word = after.get(..word_end).unwrap_or("");
+            if word.chars().all(|c| c.is_ascii_alphabetic())
+                && (!word.is_empty() || word_end == after.len())
+            {
+                let cmd_end = 1 + word_end;
+                if let Some(cmd) = slice.get(..cmd_end) {
+                    line.push_text(cmd, palette.on(Role::Accent, Tint::Badge).bold());
+                }
+                pos = cmd_end;
+            }
+        }
+    }
+    let mut run_start = pos;
+    let bytes = slice.as_bytes();
+    while pos < slice.len() {
+        let is_at = bytes.get(pos) == Some(&b'@');
+        let at_word_start = is_at
+            && if pos == 0 {
+                row.start == 0
+                    || full_text
+                        .get(..row.start)
+                        .and_then(|head| head.chars().next_back())
+                        .is_some_and(char::is_whitespace)
+            } else {
+                slice
+                    .get(..pos)
+                    .and_then(|head| head.chars().next_back())
+                    .is_some_and(char::is_whitespace)
+            };
+        if at_word_start {
+            if pos > run_start
+                && let Some(plain) = slice.get(run_start..pos)
+            {
+                line.push_text(plain, Style::DEFAULT);
+            }
+            let end = slice
+                .get(pos..)
+                .and_then(|tail| tail.find(char::is_whitespace))
+                .map_or(slice.len(), |off| pos + off);
+            if let Some(token) = slice.get(pos..end) {
+                line.push_text(token, palette.on(Role::Code, Tint::Code));
+            }
+            pos = end;
+            run_start = end;
+        } else {
+            let step = slice
+                .get(pos..)
+                .and_then(|tail| tail.chars().next())
+                .map_or(1, char::len_utf8);
+            pos += step;
+        }
+    }
+    if run_start < slice.len()
+        && let Some(tail) = slice.get(run_start..)
+    {
+        line.push_text(tail, Style::DEFAULT);
+    }
+    line
 }
 
 /// Draws the open menu at row `y` in the rows it was given and returns how many it took: the blank row above, the
@@ -1046,6 +1463,11 @@ fn draw_menu(state: &State, buf: &mut Buffer, y: u16, share: MenuShare) -> u16 {
         usize::from(share.options),
         state.palette,
     ));
+    if share.footer > 0
+        && let Some(footer) = &menu.footer
+    {
+        lines.push(footer.clone());
+    }
     if share.trail_blank {
         lines.push(Line::new());
     }
@@ -1055,12 +1477,40 @@ fn draw_menu(state: &State, buf: &mut Buffer, y: u16, share: MenuShare) -> u16 {
     u16::try_from(lines.len()).unwrap_or(0)
 }
 
+/// Draws the inline `/` or `@` completion popup anchored right above the status rule.
+fn draw_popup(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
+    let width = buf.width();
+    let budget = usize::from(rows);
+    let lines = if state.mention_popup_count() > 0 {
+        state.mention_popup(budget, width)
+    } else if let Some(Offer::Names(names)) = state.offer() {
+        let picked = state
+            .slash_pick
+            .index_for(state.composer.text(), names.len());
+        command_popup_rows(
+            &names,
+            state.composer.text(),
+            picked,
+            budget,
+            width,
+            state.palette,
+        )
+    } else {
+        return;
+    };
+    for (slot, line) in lines.iter().enumerate() {
+        buf.put_line(0, y + u16::try_from(slot).unwrap_or(0), line, width);
+    }
+}
+
 /// What covers the whole screen, on the alternate screen.
 enum Cover<'a> {
     /// The conversation tree.
     Tree,
     /// The saved sessions.
     Sessions(&'a SessionsModel),
+    /// The reasoning and tool-activity inspector.
+    Inspect(InspectView),
     /// A waiting tool call shown whole, scrolled to body row `top`.
     Whole { card: &'a Approval, top: usize },
 }
@@ -1085,6 +1535,7 @@ fn cover(mode: &Mode) -> Option<Cover<'_>> {
         Overlay::Closed => None,
         Overlay::Tree => Some(Cover::Tree),
         Overlay::Sessions(list) => Some(Cover::Sessions(list)),
+        Overlay::Inspect(view) => Some(Cover::Inspect(*view)),
     }
 }
 
@@ -1092,11 +1543,11 @@ fn cover(mode: &Mode) -> Option<Cover<'_>> {
 /// goes. Nothing here depends on how much text the conversation holds: only the live region is drawn.
 pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     buf.resize(state.cols, state.rows);
-    buf.clear();
     if let Some(cover) = cover(&state.mode) {
         match cover {
             Cover::Tree => state.tree.draw(buf, state.palette),
             Cover::Sessions(list) => list.draw(buf, state.palette),
+            Cover::Inspect(view) => view.draw(&state.inspect, buf, state.palette),
             Cover::Whole { card, top } => draw_whole(card, top, buf, state.palette),
         }
         return Frame {
@@ -1139,14 +1590,20 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         y += draw_menu(state, buf, y, plan.menu);
     }
     // The rows the region holds and the top stack does not use stay blank here, so the status rule, the composer and
-    // the hint row are the region's last rows: the terminal's last rows.
-    y = y.max(state.held.min(state.rows).saturating_sub(bottom_rows(plan)));
+    // the hint row are the region's last rows: the terminal's last rows. An inline popup docks right above the rule.
+    let status_y =
+        (y + plan.popup).max(state.held.min(state.rows).saturating_sub(bottom_rows(plan)));
+    if plan.popup > 0 {
+        let popup_y = status_y.saturating_sub(plan.popup);
+        draw_popup(state, buf, popup_y, plan.popup);
+    }
+    y = status_y;
     if plan.note > 0 {
         buf.put_line(0, y, &above_line(state.above, palette), width);
         y += 1;
     }
     if plan.status > 0 {
-        draw_status(state, buf, y);
+        draw_status(state, plan, buf, y);
         y += 1;
     }
     let cursor = draw_composer(state, buf, y, plan);
@@ -1156,7 +1613,7 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
         y += plan.queued;
     }
     if plan.hint > 0 {
-        draw_hint(state, buf, y);
+        draw_hint(state, buf, y, plan.popup > 0);
         y += 1;
     }
     Frame {

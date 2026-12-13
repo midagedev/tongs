@@ -987,7 +987,7 @@ fn a_theme_from_the_file_names_the_key_and_a_theme_from_the_flag_names_the_flag(
     .to_string();
     assert_eq!(
         flag,
-        "bad_theme: --theme pink is not a theme — use dark or light"
+        "bad_theme: --theme pink is not a theme — use dark, light, forge, tokyo-night, catppuccin, rose-pine or mono (with optional -dark or -light)"
     );
     let file = Failure::Theme {
         given: "pink".to_owned(),
@@ -996,7 +996,7 @@ fn a_theme_from_the_file_names_the_key_and_a_theme_from_the_flag_names_the_flag(
     .to_string();
     assert_eq!(
         file,
-        "bad_theme: `theme` of /p/config.json is not a theme — use dark or light"
+        "bad_theme: `theme` of /p/config.json is not a theme — use dark, light, forge, tokyo-night, catppuccin, rose-pine or mono (with optional -dark or -light)"
     );
 }
 

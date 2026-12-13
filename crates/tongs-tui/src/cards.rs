@@ -9,7 +9,7 @@ use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutc
 use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::meter::{at_most, format_tokens};
 use crate::status::elapsed;
-use crate::style::{EMBER_HEAT, Palette, Role, Style};
+use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::Line;
 use crate::width::{clean, display_width, wrap_words};
 
@@ -207,10 +207,10 @@ pub(crate) fn prompt_echo(text: &str, width: u16, palette: Palette) -> Vec<Line>
             let first = out.is_empty();
             let mut line = Line::styled(
                 if first { "› " } else { "  " },
-                palette.style(Role::Accent).bold(),
+                palette.on(Role::Accent, Tint::Badge).bold(),
             );
-            line.push_text(&row, palette.style(Role::Text));
-            out.push(line);
+            line.push_text(&row, palette.on(Role::Text, Tint::Badge));
+            out.push(line.with_row_tint(Tint::Badge, palette));
         }
     }
     out

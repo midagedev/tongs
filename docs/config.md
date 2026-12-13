@@ -67,7 +67,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `max_turns` | the most model turns of `tongs run PROMPT` (the chat has no such bound) | session |
 | `timeout` | the seconds `tongs run PROMPT` may take, counted from its first request | session |
 | `idle_timeout` | the seconds a stream that began may say nothing before the request is sent again (default 300; `tongs run PROMPT` only) | session |
-| `theme` | `dark` or `light` | read at start |
+| `theme` | `dark`, `light`, or a curated scheme (`forge`, `tokyo-night`, `catppuccin`, `rose-pine`, `mono`, with optional `-dark` or `-light`) | read at start |
 | `reduced_motion` | `true` turns reduced motion on | read at start |
 | `notify` | `bell`, `osc9` or `off`: how the chat calls you back to a window you left | read at start |
 | `history` | `on` or `off`: whether the chat keeps the prompts you send | read at start |
@@ -84,6 +84,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `show.splash` | `true` or `false`: the drawing that opens a chat | shown |
 | `show.eyes` | `true` or `false`: Gleed's eyes at the left of the status rule | shown |
 | `show.endpoint` | `true` or `false`: the line that says the engine is not on this machine | shown |
+| `show.surfaces` | `true` or `false`: subtle background tints on truecolour terminals | shown |
 | `engines` | the named engines | structured |
 | `mcpServers` | the named MCP servers | structured |
 | `permissions` | the `allow` and `deny` rules | structured |
@@ -225,6 +226,7 @@ existed.
 | `splash` | the drawing that opens a chat: it opens with the one-row header instead | the header |
 | `eyes` | Gleed's eyes at the left of the status rule: the rule is drawn as a narrow terminal's is, its words from the first cell, at every width | the words, and the rule's own glow |
 | `endpoint` | the line, at the start of a chat or `tongs run PROMPT` and after a move to another engine, that says the engine is not on this machine (`SECURITY.md` says how an address is told) | the engine is still sent the conversation; nothing is said for an engine on this machine either way |
+| `surfaces` | subtle adaptive background tints on truecolour terminals (code blocks, diffs, selected rows and badges): leaves every background transparent | foreground roles, syntax hues, diff marks and selection indicators |
 
 No key hides a refusal, an error, an approval card, the warning that the sandbox is off, the wait before a retry, or the
 outcome of a tool call. Those are not choices.
@@ -363,7 +365,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `permissions` | the `allow` and `deny` lists of rules (`tongs chat` and `tongs run PROMPT`) |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session of `tongs chat` and `tongs run` (`--system` wins) |
 | `language` | the language the model answers in, free text of one line and 1 to 40 characters with no control character (white space around it is cut): `Korean`, `한국어`, `Brazilian Portuguese` (`tongs chat` and `tongs run PROMPT`; `--language` wins). See "Reply language" below |
-| `theme` | `dark` or `light`, for `tongs chat` |
+| `theme` | `dark`, `light`, or a curated scheme (`forge`, `tokyo-night`, `catppuccin`, `rose-pine`, `mono`, with optional `-dark` or `-light`), for `tongs chat` |
 | `reduced_motion` | `true` turns `--reduced-motion` on, for `tongs chat` |
 | `sandbox` | `work-folder` or `off`: whether a command the model runs may write only in the work folder and a temp folder (`tongs chat` and `tongs run PROMPT`; `--sandbox` wins) |
 | `shell_env` | a list of variable names of tongs's own environment the shell and the MCP servers get besides the default ones (`tongs chat` and `tongs run PROMPT`; `--shell-env` names add to it) |
@@ -394,6 +396,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `splash` | `true` (the default) or `false`: the drawing that opens a chat; `false` opens it with the one-row header |
 | `eyes` | `true` (the default) or `false`: Gleed's eyes at the left of the status rule; `false` draws the rule as a narrow terminal has it, the words from its first cell |
 | `endpoint` | `true` (the default) or `false`: the line, once at the start and after a move to another engine, that says the engine is not on this machine and gets the whole conversation and every file the model reads; never said for an engine on this machine |
+| `surfaces` | `true` (the default) or `false`: subtle background tints for code blocks, diffs, selected rows and badges on truecolour terminals; `false` leaves every background transparent |
 
 No `show` key hides a refusal, an error, an approval, the warning that the sandbox is off, or the wait before a retry.
 

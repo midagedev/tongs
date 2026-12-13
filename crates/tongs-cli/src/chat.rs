@@ -69,7 +69,7 @@ use tongs_core::tools::{
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
-use tongs_tui::{Held, Motion, Notify, SandboxShown, Theme};
+use tongs_tui::{Held, Motion, Notify, SandboxShown, Scheme, Theme, parse_theme};
 
 pub(crate) use context::{Context, Window, unlisted_row};
 pub(crate) use controller::{Finish, Unworked};
@@ -199,18 +199,14 @@ impl fmt::Display for ChatError {
 
 impl std::error::Error for ChatError {}
 
-/// The theme `--theme` or the config file's `theme` names; dark when neither does.
-pub(crate) fn theme(given: Option<&Setting>) -> Result<Theme, Failure> {
+/// The theme and colour scheme `--theme` or the config file's `theme` names; dark forge when neither does.
+pub(crate) fn theme(given: Option<&Setting>) -> Result<(Theme, Scheme), Failure> {
     match given {
-        None => Ok(Theme::Dark),
-        Some(setting) => match setting.value.as_str() {
-            "dark" => Ok(Theme::Dark),
-            "light" => Ok(Theme::Light),
-            other => Err(Failure::Theme {
-                given: other.to_owned(),
-                origin: setting.origin.clone(),
-            }),
-        },
+        None => Ok((Theme::Dark, Scheme::Forge)),
+        Some(setting) => parse_theme(setting.value.as_str()).ok_or_else(|| Failure::Theme {
+            given: setting.value.clone(),
+            origin: setting.origin.clone(),
+        }),
     }
 }
 
@@ -568,8 +564,8 @@ pub(crate) enum Began {
 /// and works in, the session it opens, and its engines.
 struct Prepared {
     holder: Holder,
-    /// The theme the settings name.
-    theme: Theme,
+    /// The theme and scheme the settings name.
+    theme: (Theme, Scheme),
     /// The state directory.
     state: PathBuf,
     /// The journals' directory, in the state directory.
@@ -699,7 +695,8 @@ pub(crate) fn chat(
     let placed = start.placing();
     let home = home(env);
     let folder = map::under_home(&root, home.as_deref());
-    let look = look_of(env, theme, settings.reduced_motion, settings.notify)?;
+    let (theme, scheme) = theme;
+    let look = look_of(env, theme, scheme, settings.reduced_motion, settings.notify)?;
     // The debug build's seam for the panic hook's pty test, read here with the rest of the environment.
     #[cfg(debug_assertions)]
     let seam = term::Seam::new(env(term::SEAM_VAR));
@@ -1532,6 +1529,7 @@ async fn ended(servers: &Servers, cols: u16, signals: &mut Signals, out: &mut dy
 fn look_of(
     env: Env<'_>,
     theme: Theme,
+    scheme: Scheme,
     reduced_motion: bool,
     notify: Notify,
 ) -> Result<runtime::Look, Failure> {
@@ -1549,6 +1547,7 @@ fn look_of(
         cols,
         rows,
         theme,
+        scheme,
         depth: terminal.depth(),
         motion: if reduced_motion {
             Motion::Reduced

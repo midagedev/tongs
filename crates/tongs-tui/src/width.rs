@@ -3,12 +3,24 @@
 //! Everything the UI draws passes through [`clean`] once, when a [`crate::Span`] is made, so layout code downstream
 //! can trust that a string holds no control character, is in NFC and has widths that agree with the cell grid.
 
+use std::borrow::Cow;
+
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+/// Whether every byte of `text` is printable ASCII (`0x20..=0x7e`): no control characters, no tabs, no wide or
+/// combining sequences, and already NFC. One tight byte check unlocks zero-allocation fast paths across layout,
+/// cleaning and grid painting.
+pub(crate) fn is_printable_ascii(text: &str) -> bool {
+    text.bytes().all(|b| (0x20..=0x7e).contains(&b))
+}
+
 /// The width in cells of one grapheme cluster: 0 for a cluster that draws nothing, 1 or 2 otherwise.
 pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
+    if is_printable_ascii(grapheme) {
+        return u16::try_from(grapheme.len().min(2)).unwrap_or(2);
+    }
     let mut chars = grapheme.chars();
     let width = match (chars.next(), chars.next()) {
         (Some(only), None) => only.width().unwrap_or(0),
@@ -20,6 +32,13 @@ pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
 
 /// The width in cells of a string, saturating at `u16::MAX`.
 pub(crate) fn display_width(text: &str) -> u16 {
+    if is_printable_ascii(text) {
+        return u16::try_from(text.len()).unwrap_or(u16::MAX);
+    }
+    if text.is_ascii() {
+        let count = text.bytes().filter(|b| (0x20..=0x7e).contains(b)).count();
+        return u16::try_from(count).unwrap_or(u16::MAX);
+    }
     text.graphemes(true).fold(0u16, |sum, grapheme| {
         sum.saturating_add(grapheme_width(grapheme))
     })
@@ -74,12 +93,12 @@ pub(crate) fn is_invisible_format(c: char) -> bool {
     )
 }
 
-/// Replaces what must never reach a terminal as itself ([`is_terminal_hazard`]) and puts the text in NFC.
-///
-/// Model output, tool output and labels can hold escape sequences (an OSC 52 would write the clipboard), so every
-/// control character is shown as its visible symbol (U+2400 block), C1 controls and bidirectional overrides as
-/// U+FFFD, and a tab as four spaces. A newline is a control character here: callers split lines first.
-pub(crate) fn clean(text: &str) -> String {
+/// Replaces what must never reach a terminal as itself ([`is_terminal_hazard`]) and puts the text in NFC, borrowing
+/// without allocation when `text` is already printable ASCII.
+pub(crate) fn clean_cow(text: &str) -> Cow<'_, str> {
+    if is_printable_ascii(text) {
+        return Cow::Borrowed(text);
+    }
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -93,14 +112,26 @@ pub(crate) fn clean(text: &str) -> String {
         }
     }
     if unicode_normalization::is_nfc(&out) {
-        out
+        Cow::Owned(out)
     } else {
-        out.nfc().collect()
+        Cow::Owned(out.nfc().collect())
     }
+}
+
+/// Replaces what must never reach a terminal as itself ([`is_terminal_hazard`]) and puts the text in NFC.
+///
+/// Model output, tool output and labels can hold escape sequences (an OSC 52 would write the clipboard), so every
+/// control character is shown as its visible symbol (U+2400 block), C1 controls and bidirectional overrides as
+/// U+FFFD, and a tab as four spaces. A newline is a control character here: callers split lines first.
+pub(crate) fn clean(text: &str) -> String {
+    clean_cow(text).into_owned()
 }
 
 /// The longest prefix of `text` that fits in `max` cells without splitting a grapheme.
 pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
+    if is_printable_ascii(text) {
+        return text.get(..usize::from(max).min(text.len())).unwrap_or("");
+    }
     let mut used = 0u16;
     let mut end = 0usize;
     for (start, grapheme) in text.grapheme_indices(true) {
@@ -117,6 +148,10 @@ pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
 /// The longest suffix of `text` that fits in `max` cells, cut at a grapheme boundary.
 #[must_use]
 pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
+    if is_printable_ascii(text) {
+        let keep = usize::from(max).min(text.len());
+        return text.get(text.len() - keep..).unwrap_or("");
+    }
     let mut used = 0u16;
     let mut start = text.len();
     for (index, grapheme) in text.grapheme_indices(true).rev() {

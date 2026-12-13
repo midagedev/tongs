@@ -690,11 +690,11 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     // the table that holds `/memory` and `/stats` both). The check itself, every name in the table's order, is unchanged.
     // RE-PIN(2026-12-12): 130 columns, was 110, for `/config` and `/set`: the fourteen names are 108 columns, and the row keeps
     // the model name at its right end. FAIL-first: this test, at 110, against the table that holds both.
-    let mut s = opened_state(130, 24);
+    let mut s = opened_state(155, 24);
     type_text(&mut s, "/");
     assert!(
         hint_row(&s).starts_with(
-            "  /help  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /stats  /config  /set  /quit"
+            "  /help  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /stats  /config  /set  /theme  /inspect  /quit"
         ),
         "every command, in the table's order: {:?}",
         hint_row(&s)

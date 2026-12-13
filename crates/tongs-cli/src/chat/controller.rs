@@ -104,8 +104,8 @@ use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, W
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
-    NodeId, Notice, Notify, Pacer, Row, SandboxShown, SessionId as CardId, Show, ShowKey, State,
-    Stop, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
+    NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme, SessionId as CardId, Show, ShowKey,
+    State, Stop, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -643,6 +643,25 @@ impl Controller {
             chosen: Show::default(),
             chosen_here: Vec::new(),
             entries: Vec::new(),
+        }
+    }
+
+    /// Tells the controller the colour scheme chosen by `--theme` or the config file.
+    pub(crate) fn scheme(&mut self, scheme: Scheme) {
+        self.show(UiEvent::SchemeIs { scheme });
+    }
+
+    /// Tells the controller workspace metadata (git branch and loaded project file) read at start-up.
+    pub(crate) fn workspace_info(
+        &mut self,
+        git_branch: Option<String>,
+        project_file: Option<String>,
+    ) {
+        if git_branch.is_some() || project_file.is_some() {
+            self.show(UiEvent::WorkspaceInfo {
+                git_branch,
+                project_file,
+            });
         }
     }
 

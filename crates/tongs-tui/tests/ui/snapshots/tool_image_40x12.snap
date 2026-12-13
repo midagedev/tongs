@@ -24,9 +24,9 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
- 6: [0..2) accent+bold
+ 6: [0..2) accent+bg:badge+bold [2..38) bg:badge
  8: [0..2) ok [2..6) bold [7..11) code [11..40) ash
- 9: [8..12) ash [13..15) Rgb(232, 98, 44) [15..17) Rgb(194, 65, 42) [17..19) Rgb(160, 64, 42) [19..40) faint
+ 9: [0..7) accent [8..12) hot+bg:badge+bold [13..15) accent [15..16) Rgb(255, 196, 107) [16..17) Rgb(255, 235, 200) [17..18) accent [18..19) Rgb(194, 65, 42) [19..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash [26..40) ash
 
@@ -38,8 +38,8 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
- 6: [0..2) accent+bold
+ 6: [0..2) accent+bg:badge+bold [2..38) bg:badge
  8: [0..2) ok [2..6) bold [7..11) code [11..40) ash
- 9: [8..12) ash [13..15) Rgb(186, 82, 26) [15..17) Rgb(194, 94, 53) [17..19) Rgb(196, 122, 94) [19..40) faint
+ 9: [0..7) accent [8..12) hot+bg:badge+bold [13..15) accent [15..16) Rgb(156, 58, 0) [16..17) hot [17..18) accent [18..19) Rgb(194, 94, 53) [19..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash [26..40) ash

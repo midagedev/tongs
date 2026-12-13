@@ -78,6 +78,11 @@ pub(crate) fn size() -> io::Result<(u16, u16)> {
     crossterm::terminal::size()
 }
 
+/// Start-up user keystrokes captured alongside the keyboard protocol probe; must be handed to [`Input::start`] so
+/// typeahead typed while servers start is replayed before subsequent terminal reads.
+#[must_use = "hand start-up typeahead to Input::start so keys typed while starting are never lost"]
+pub(crate) struct Typeahead(Vec<Msg>);
+
 /// The terminal while the chat holds it.
 pub(crate) struct Terminal {
     shared: Arc<Shared<Real>>,
@@ -90,44 +95,374 @@ pub(crate) struct Terminal {
     seam: Seam,
 }
 
-/// Asks the terminal on standard input and output whether it speaks the keyboard protocol, with crossterm 0.29's
-/// `supports_keyboard_enhancement`. What that does, as read in the crate's source (`src/terminal/sys/unix.rs`,
-/// `query_keyboard_enhancement_flags_raw`, and `src/event/read.rs`, `InternalEventReader::read`; read, not run against
-/// a terminal that is silent):
-///
-/// - It writes `CSI ? u` and then `CSI c` (the primary device attributes) to `/dev/tty` when that can be written, and
-///   else to standard output. It opens the device with `File::open`, which is read-only, so the write fails and the
-///   query goes to standard output, the descriptor the chat draws on. The answers are read from standard input when
-///   that is a terminal, which the chat requires of it.
-/// - It waits up to 2 000 ms for the flags' answer and then returns an error (`Err`): a terminal that answers nothing
-///   leaves a blank screen for two seconds at every start. Keys typed meanwhile stay in the reader's queue, in order,
-///   and are read afterwards.
-/// - Once the flags' answer is in, it reads the device attributes' answer with no time limit. A terminal that answered
-///   the flags and never the device attributes would hold the chat here with no bound, in raw mode, where Ctrl-C is a
-///   key byte and the signals the chat listens for (SIGINT, SIGTERM, SIGHUP) are only recorded until its loop starts.
-///   No such terminal is known. A bounded query of the chat's own would close it, and the chat has none yet.
-fn ask_the_terminal() -> io::Result<bool> {
+/// Query sent at start-up: Kitty keyboard flags (`CSI ? u`) followed by Primary Device Attributes (`CSI c`) as a
+/// terminator so terminals that do not speak Kitty still reply immediately instead of waiting out the timeout.
+#[cfg(any(unix, test))]
+const KITTY_QUERY: &[u8] = b"\x1b[?u\x1b[c";
+
+/// Hard upper bound on the start-up keyboard protocol probe.
+// PIN(2026-12-13): local terminals answer in <2 ms and SSH terminals typically within 20-50 ms; 150 ms eliminates
+// crossterm's 2 000 ms silent stall and unbounded DA1 wait while giving busy CI PTYs ample headroom.
+#[cfg(unix)]
+const PROBE_BUDGET: Duration = Duration::from_millis(150);
+
+/// Incremental parser for the terminal's reply to [`KITTY_QUERY`]: detects `ESC [ ? <digits> u` (Kitty keyboard
+/// flags), stops as soon as `ESC [ ? <params> c` (Primary Device Attributes DA1) arrives, and preserves every
+/// non-probe byte in [`ProbeParser::finish`] so user typeahead is never lost.
+#[cfg(any(unix, test))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct ProbeParser {
+    stage: ProbeStage,
+    kitty: bool,
+    da1: bool,
+    leftover: Vec<u8>,
+}
+
+/// Phase of an in-progress candidate escape sequence; the byte buffer exists only while matching a sequence.
+#[cfg(any(unix, test))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+enum ProbeStage {
+    #[default]
+    Ground,
+    Seq {
+        buf: Vec<u8>,
+        kind: SeqKind,
+    },
+}
+
+/// Exact position within a candidate `ESC [ ? ...` reply (no boolean pairs with unreachable combinations).
+#[cfg(any(unix, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SeqKind {
+    /// Saw `ESC`.
+    Esc,
+    /// Saw `ESC [`.
+    Csi,
+    /// Saw `ESC [ ?` with no parameter bytes yet.
+    QueryEmpty,
+    /// Saw `ESC [ ? <digits>` (eligible for Kitty `u` or DA1 `c`).
+    QueryFirstParam,
+    /// Saw `ESC [ ? ... ; ...` (eligible only for DA1 `c`, never Kitty `u`).
+    QueryMultiParam,
+}
+
+/// Whether [`ProbeParser::feed`] has seen the terminating DA1 reply yet.
+#[cfg(any(unix, test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+enum ProbeStep {
+    Continue,
+    Done,
+}
+
+#[cfg(any(unix, test))]
+impl ProbeParser {
+    fn feed(&mut self, bytes: &[u8]) -> ProbeStep {
+        for &byte in bytes {
+            let stage = std::mem::take(&mut self.stage);
+            self.stage = match stage {
+                ProbeStage::Ground => {
+                    if byte == 0x1b {
+                        ProbeStage::Seq {
+                            buf: vec![byte],
+                            kind: SeqKind::Esc,
+                        }
+                    } else {
+                        self.leftover.push(byte);
+                        ProbeStage::Ground
+                    }
+                }
+                ProbeStage::Seq { mut buf, kind } => self.step_seq(&mut buf, kind, byte),
+            };
+        }
+        if self.da1 {
+            ProbeStep::Done
+        } else {
+            ProbeStep::Continue
+        }
+    }
+
+    fn step_seq(&mut self, buf: &mut Vec<u8>, kind: SeqKind, byte: u8) -> ProbeStage {
+        match (kind, byte) {
+            (SeqKind::Esc, b'[') => {
+                buf.push(byte);
+                ProbeStage::Seq {
+                    buf: std::mem::take(buf),
+                    kind: SeqKind::Csi,
+                }
+            }
+            (SeqKind::Csi, b'?') => {
+                buf.push(byte);
+                ProbeStage::Seq {
+                    buf: std::mem::take(buf),
+                    kind: SeqKind::QueryEmpty,
+                }
+            }
+            (SeqKind::QueryEmpty | SeqKind::QueryFirstParam, b'0'..=b'9') => {
+                buf.push(byte);
+                ProbeStage::Seq {
+                    buf: std::mem::take(buf),
+                    kind: SeqKind::QueryFirstParam,
+                }
+            }
+            (SeqKind::QueryMultiParam, b'0'..=b'9')
+            | (SeqKind::QueryEmpty | SeqKind::QueryFirstParam | SeqKind::QueryMultiParam, b';') => {
+                buf.push(byte);
+                ProbeStage::Seq {
+                    buf: std::mem::take(buf),
+                    kind: SeqKind::QueryMultiParam,
+                }
+            }
+            (SeqKind::QueryFirstParam, b'u') => {
+                self.kitty = true;
+                ProbeStage::Ground
+            }
+            (SeqKind::QueryEmpty | SeqKind::QueryFirstParam | SeqKind::QueryMultiParam, b'c') => {
+                self.da1 = true;
+                ProbeStage::Ground
+            }
+            (_, 0x1b) => {
+                self.leftover.append(buf);
+                ProbeStage::Seq {
+                    buf: vec![byte],
+                    kind: SeqKind::Esc,
+                }
+            }
+            _ => {
+                self.leftover.append(buf);
+                self.leftover.push(byte);
+                ProbeStage::Ground
+            }
+        }
+    }
+
+    /// Consumes the parser and returns `(kitty_supported, leftover_typeahead_bytes)`.
+    fn finish(mut self) -> (bool, Vec<u8>) {
+        if let ProbeStage::Seq { mut buf, .. } = self.stage {
+            self.leftover.append(&mut buf);
+        }
+        (self.kitty, self.leftover)
+    }
+}
+
+/// Outcome of inspecting an `ESC`-prefixed slice in [`decode_typeahead`].
+#[cfg(any(unix, test))]
+enum EscapeDecode {
+    /// Decoded into a UI key message, consuming `usize` bytes.
+    Key(Msg, usize),
+    /// Well-formed non-key CSI terminal report skipped cleanly, consuming `usize` bytes.
+    Skip(usize),
+    /// Not a complete CSI sequence: treat the leading `ESC` as a plain Escape key.
+    PlainEsc,
+}
+
+/// Decodes raw bytes preserved during the start-up probe into UI messages matching crossterm's key mapping (in
+/// particular `\n` as `Ctrl-J` so a cooked-mode newline typed while servers start inserts a line rather than sending).
+#[cfg(any(unix, test))]
+fn decode_typeahead(bytes: &[u8]) -> Vec<Msg> {
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while let Some(&byte) = bytes.get(i) {
+        if byte == 0x1b {
+            match decode_escape(bytes.get(i..).unwrap_or(&[])) {
+                EscapeDecode::Key(msg, consumed) => {
+                    out.push(msg);
+                    i += consumed;
+                }
+                EscapeDecode::Skip(consumed) => i += consumed,
+                EscapeDecode::PlainEsc => {
+                    out.push(Msg::Key(Key::plain(KeyCode::Esc)));
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        match byte {
+            b'\r' => {
+                out.push(Msg::Key(Key::plain(KeyCode::Enter)));
+                i += 1;
+            }
+            b'\n' => {
+                out.push(Msg::Key(Key {
+                    code: KeyCode::Char('j'),
+                    mods: Mods {
+                        ctrl: true,
+                        ..Mods::default()
+                    },
+                }));
+                i += 1;
+            }
+            b'\t' => {
+                out.push(Msg::Key(Key::plain(KeyCode::Tab)));
+                i += 1;
+            }
+            0x7f | 0x08 => {
+                out.push(Msg::Key(Key::plain(KeyCode::Backspace)));
+                i += 1;
+            }
+            0x01..=0x1a => {
+                out.push(Msg::Key(Key {
+                    code: KeyCode::Char(char::from(b'a' + byte - 1)),
+                    mods: Mods {
+                        ctrl: true,
+                        ..Mods::default()
+                    },
+                }));
+                i += 1;
+            }
+            0x20..=0x7e => {
+                out.push(Msg::Key(Key::char(char::from(byte))));
+                i += 1;
+            }
+            _ => {
+                let tail = bytes.get(i..).unwrap_or(&[]);
+                let decoded = (2..=4.min(tail.len())).find_map(|len| {
+                    tail.get(..len)
+                        .and_then(|s| std::str::from_utf8(s).ok())
+                        .and_then(|s| s.chars().next())
+                });
+                if let Some(ch) = decoded {
+                    out.push(Msg::Key(Key::char(ch)));
+                    i += ch.len_utf8();
+                } else {
+                    i += 1;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Decodes a CSI escape sequence from `slice` (starting with `ESC`).
+#[cfg(any(unix, test))]
+fn decode_escape(slice: &[u8]) -> EscapeDecode {
+    if slice.get(1) != Some(&b'[') {
+        return EscapeDecode::PlainEsc;
+    }
+    let Some(&next) = slice.get(2) else {
+        return EscapeDecode::PlainEsc;
+    };
+    let key = match next {
+        b'A' => Some(Key::plain(KeyCode::Up)),
+        b'B' => Some(Key::plain(KeyCode::Down)),
+        b'C' => Some(Key::plain(KeyCode::Right)),
+        b'D' => Some(Key::plain(KeyCode::Left)),
+        b'H' => Some(Key::plain(KeyCode::Home)),
+        b'F' => Some(Key::plain(KeyCode::End)),
+        b'Z' => Some(Key {
+            code: KeyCode::Tab,
+            mods: Mods {
+                shift: true,
+                ..Mods::default()
+            },
+        }),
+        _ => None,
+    };
+    if let Some(key) = key {
+        return EscapeDecode::Key(Msg::Key(key), 3);
+    }
+    if slice.get(3) == Some(&b'~') {
+        let code = match next {
+            b'3' => Some(KeyCode::Delete),
+            b'5' => Some(KeyCode::PageUp),
+            b'6' => Some(KeyCode::PageDown),
+            _ => None,
+        };
+        if let Some(code) = code {
+            return EscapeDecode::Key(Msg::Key(Key::plain(code)), 4);
+        }
+    }
+    // Skip any other well-formed CSI sequence so stray terminal reports never land in the composer.
+    let mut pos = 2usize;
+    while let Some(&b) = slice.get(pos) {
+        pos += 1;
+        if (0x40..=0x7e).contains(&b) {
+            return EscapeDecode::Skip(pos);
+        }
+        if !(0x20..=0x3f).contains(&b) {
+            return EscapeDecode::PlainEsc;
+        }
+    }
+    EscapeDecode::PlainEsc
+}
+
+/// Asks the terminal on standard input and output whether it speaks the Kitty keyboard protocol using a strictly
+/// bounded [`PROBE_BUDGET`] poll loop (no 2 000 ms stall on silent terminals, no unbounded wait for DA1), preserving
+/// any user typeahead read during the probe in `typeahead`.
+#[cfg(unix)]
+fn ask_the_terminal(tty: &Real, typeahead: &mut Vec<Msg>) -> io::Result<bool> {
+    use self::hold::Tty as _;
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::io::Errno;
+
+    tty.write_all(KITTY_QUERY)?;
+    let stdin = io::stdin();
+    let deadline = Instant::now() + PROBE_BUDGET;
+    let mut parser = ProbeParser::default();
+    let mut buf = [0u8; 64];
+
+    loop {
+        let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining.is_zero() {
+            break;
+        }
+        let mut fds = [PollFd::new(&stdin, PollFlags::IN)];
+        let timeout = Timespec::try_from(remaining).ok();
+        match poll(&mut fds, timeout.as_ref()) {
+            Ok(0) => break,
+            Ok(_) => {}
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(io::Error::from(error)),
+        }
+        match rustix::io::read(&stdin, &mut buf) {
+            Ok(0) => break,
+            Ok(read) => {
+                if parser.feed(buf.get(..read).unwrap_or(&[])) == ProbeStep::Done {
+                    break;
+                }
+            }
+            Err(Errno::INTR | Errno::AGAIN) => {}
+            Err(error) => return Err(io::Error::from(error)),
+        }
+    }
+    let (supported, leftover) = parser.finish();
+    if !leftover.is_empty() {
+        typeahead.extend(decode_typeahead(&leftover));
+    }
+    Ok(supported)
+}
+
+/// Non-Unix fallback: delegates to crossterm's console keyboard enhancement check.
+#[cfg(not(unix))]
+fn ask_the_terminal(_tty: &Real, _typeahead: &mut Vec<Msg>) -> io::Result<bool> {
     crossterm::terminal::supports_keyboard_enhancement()
 }
 
 impl Terminal {
     /// Takes the terminal: raw mode, the question whether it has the keyboard protocol ([`ask_the_terminal`]), then
-    /// the UI's modes (and the protocol's first level, when it has it) and the panic hook.
+    /// the UI's modes (and the protocol's first level, when it has it) and the panic hook. Returns the held terminal
+    /// alongside any [`Typeahead`] captured during the probe so the caller must hand it to [`Input::start`].
     ///
     /// # Errors
     ///
     /// The terminal's error when raw mode or the first write fails; raw mode is off again by then.
-    pub(crate) fn take() -> io::Result<Self> {
-        let (shared, keys) = Shared::take(Real, |_| ask_the_terminal())?;
+    pub(crate) fn take() -> io::Result<(Self, Typeahead)> {
+        let mut typeahead = Vec::new();
+        let (shared, keys) = Shared::take(Real, |tty| ask_the_terminal(tty, &mut typeahead))?;
         let shared = Arc::new(shared);
         let previous = Some(hold::install(&shared));
-        Ok(Self {
-            shared,
-            keys,
-            previous,
-            #[cfg(debug_assertions)]
-            seam: Seam::default(),
-        })
+        Ok((
+            Self {
+                shared,
+                keys,
+                previous,
+                #[cfg(debug_assertions)]
+                seam: Seam::default(),
+            },
+            Typeahead(typeahead),
+        ))
     }
 
     /// How the terminal reports keys: the answer it gave when it was taken, which the key help and the hint row's
@@ -430,12 +765,12 @@ pub(crate) struct Input {
 }
 
 impl Input {
-    /// Starts reading into `sent`.
-    pub(crate) fn start(sent: mpsc::Sender<Read>) -> Self {
+    /// Starts reading into `sent`, consuming any `typeahead` captured during [`Terminal::take`] first.
+    pub(crate) fn start(sent: mpsc::Sender<Read>, typeahead: Typeahead) -> Self {
         let gate = Arc::new(Gate::new());
         let own = Arc::clone(&gate);
         let thread = std::thread::spawn(move || {
-            read(&own, &sent);
+            read(&own, &sent, typeahead.0);
             // However the thread ended, a loop that waits for it to park is answered.
             own.stop();
         });
@@ -491,8 +826,21 @@ impl Drop for Input {
     }
 }
 
-/// The thread's loop: checkpoint, poll, read, convert, send.
-fn read(gate: &Gate, sent: &mpsc::Sender<Read>) {
+/// The thread's loop: replay any start-up typeahead, then checkpoint, poll, read, convert, send.
+fn read(gate: &Gate, sent: &mpsc::Sender<Read>, typeahead: Vec<Msg>) {
+    for message in typeahead {
+        match gate.checkpoint(drain) {
+            Checkpoint::Stop => return,
+            Checkpoint::Read => {}
+        }
+        let stamped = Ok(Stamped {
+            message,
+            at: Instant::now(),
+        });
+        if sent.blocking_send(stamped).is_err() {
+            return;
+        }
+    }
     loop {
         match gate.checkpoint(drain) {
             Checkpoint::Stop => return,

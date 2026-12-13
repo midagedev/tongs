@@ -11,7 +11,7 @@ use crate::event::{Mono, RetryWhy, WaitKind};
 use crate::meter::format_tokens;
 use crate::show::SpeedParts;
 use crate::speed::{Figures, wait_words};
-use crate::style::{EMBER_HEAT, Palette, Role, Style, breath};
+use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint, breath};
 use crate::text::Line;
 use crate::width::{display_width, suffix_within};
 
@@ -234,10 +234,16 @@ const fn wait_short(awaited: Awaited<'_>) -> &'static str {
 /// before the words: Gleed's eyes and a space, three cells ([`crate::gleed::Eyes::lead`]), or nothing on a terminal too
 /// narrow for them, where the words start at the rule's first cell. The elapsed counter is never the part that is cut: a row too
 /// narrow for the whole says `waiting: <word> (<elapsed>)`, then `<word> (<elapsed>)`.
+///
+/// While the machine waits ([`Awaited::Core`]), `waiting` shimmers along the heat scale and the live elapsed seconds
+/// stand out in a high-contrast timer badge; while the person decides ([`Awaited::Decision`]), nothing moves and the
+/// elapsed badge stays calm and steady.
 pub(crate) fn wait_line(
     lead: &Line,
     awaited: Awaited<'_>,
     waited_ms: u64,
+    now: Mono,
+    motion: Motion,
     width: u16,
     palette: Palette,
 ) -> Line {
@@ -252,37 +258,100 @@ pub(crate) fn wait_line(
         .find(|words| lead.width() + display_width(words) + display_width(&time) <= width)
         .unwrap_or(&forms[0]);
     let mut line = lead.clone();
-    line.push_text(words, palette.style(Role::Text));
-    line.push_text(&time, palette.style(Role::Dim));
+    match (awaited, words.strip_prefix("waiting: ")) {
+        (Awaited::Core(_), Some(rest)) => {
+            line.append(&glowing_word_bg(
+                "waiting",
+                now,
+                motion,
+                palette,
+                crate::style::Color::Default,
+                Emphasis::Plain,
+            ));
+            line.push_text(": ", palette.style(Role::Faint));
+            line.push_text(rest, palette.style(Role::Text));
+        }
+        _ => {
+            line.push_text(words, palette.style(Role::Text));
+        }
+    }
+    let time_style = match awaited {
+        Awaited::Core(_) => palette.on(Role::Hot, Tint::Badge).bold(),
+        Awaited::Decision(_) => palette.on(Role::Warn, Tint::Badge).bold(),
+    };
+    line.push_text(&time, time_style);
     line.truncated(width)
 }
 
 /// A turn is running and nothing in particular is awaited: `<lead>working (<elapsed>)` while the rule's indicator is
 /// the one that moves (`lit`), `<lead><elapsed>` while it is not: a row below or the output's cursor carries the ember,
-/// the word goes, and a quiet clock stays in its column. `lead` is what stands at the rule's left end before the
+/// the word goes, and a crisp live clock stays in its column. `lead` is what stands at the rule's left end before the
 /// words ([`wait_line`]).
-pub(crate) fn working_line(lead: &Line, since_ms: u64, lit: bool, palette: Palette) -> Line {
+pub(crate) fn working_line(
+    lead: &Line,
+    since_ms: u64,
+    lit: bool,
+    now: Mono,
+    motion: Motion,
+    palette: Palette,
+) -> Line {
     let mut line = lead.clone();
     if !lit {
-        line.push_text(&elapsed(since_ms), palette.style(Role::Dim));
+        line.push_text(&elapsed(since_ms), palette.on(Role::Accent, Tint::Badge));
         return line;
     }
-    line.push_text("working ", palette.style(Role::Text));
+    line.append(&glowing_word_bg(
+        "working",
+        now,
+        motion,
+        palette,
+        crate::style::Color::Default,
+        Emphasis::Plain,
+    ));
+    line.push_text(" ", Style::DEFAULT);
     line.push_text(
         &format!("({})", elapsed(since_ms)),
-        palette.style(Role::Dim),
+        palette.on(Role::Hot, Tint::Badge).bold(),
     );
     line
 }
 
-/// The word `thinking` with a glow passing along it, letter by letter, once a breath; at rest it is the ember.
-fn glowing_word(word: &str, now: Mono, motion: Motion, palette: Palette) -> Line {
+/// Font weight for a [`glowing_word_on`] shimmer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Emphasis {
+    /// Regular weight (e.g. `thinking`).
+    Plain,
+    /// Bold weight (e.g. an active tool name on a live HUD row).
+    Bold,
+}
+
+/// A word with a molten glow passing along it, letter by letter, once a breath; painted on `tint` when surfaces are on,
+/// and resting on the ember under reduced motion.
+pub(crate) fn glowing_word_on(
+    word: &str,
+    now: Mono,
+    motion: Motion,
+    palette: Palette,
+    tint: Tint,
+    emphasis: Emphasis,
+) -> Line {
+    glowing_word_bg(word, now, motion, palette, palette.tint(tint), emphasis)
+}
+
+fn glowing_word_bg(
+    word: &str,
+    now: Mono,
+    motion: Motion,
+    palette: Palette,
+    bg: crate::style::Color,
+    emphasis: Emphasis,
+) -> Line {
     let mut line = Line::new();
     let letters = word.chars().count();
     let period = u64::try_from(letters).unwrap_or(8) + 6;
     let head = tick_of(now) % period;
     for (i, letter) in word.chars().enumerate() {
-        let style = match motion {
+        let base = match motion {
             Motion::Reduced => palette.style(Role::Accent),
             Motion::Full => {
                 let distance = head.abs_diff(u64::try_from(i).unwrap_or(0) + 2);
@@ -294,13 +363,17 @@ fn glowing_word(word: &str, now: Mono, motion: Motion, palette: Palette) -> Line
                 palette.heat(level)
             }
         };
+        let style = match emphasis {
+            Emphasis::Plain => base.bg(bg),
+            Emphasis::Bold => base.bg(bg).bold(),
+        };
         line.push_text(letter.encode_utf8(&mut [0; 4]), style);
     }
     line
 }
 
 /// The thinking indicator: `<ember> thinking (<elapsed>) · <the line being thought>`, the thought cut from its start
-/// so its newest words show.
+/// so its newest words show. Painted on a full-width [`Tint::Code`] HUD strip when surfaces are enabled.
 pub(crate) fn thinking_line(
     thought: &str,
     thought_ms: u64,
@@ -309,13 +382,22 @@ pub(crate) fn thinking_line(
     width: u16,
     palette: Palette,
 ) -> Line {
+    let bg = palette.tint(Tint::Code);
     let (glyph, style) = ember(now, motion, palette);
-    let mut line = Line::styled(glyph, style);
-    line.push_text(" ", Style::DEFAULT);
-    line.append(&glowing_word("thinking", now, motion, palette));
+    let mut line = Line::styled(glyph, style.bg(bg));
+    line.push_text(" ", palette.surface_style(Tint::Code));
+    line.append(&glowing_word_on(
+        "thinking",
+        now,
+        motion,
+        palette,
+        Tint::Code,
+        Emphasis::Plain,
+    ));
+    line.push_text(" ", palette.surface_style(Tint::Code));
     line.push_text(
-        &format!(" ({})", elapsed(thought_ms)),
-        palette.style(Role::Dim),
+        &format!("({})", elapsed(thought_ms)),
+        palette.on(Role::Hot, Tint::Code).bold(),
     );
     let room = width.saturating_sub(line.width() + 3);
     let whole = display_width(thought) <= room;
@@ -337,13 +419,101 @@ pub(crate) fn thinking_line(
         tail.trim_start()
     };
     if room >= 8 && !shown.is_empty() {
-        line.push_text(" · ", palette.style(Role::Faint));
+        line.push_text(" · ", palette.on(Role::Faint, Tint::Code));
         if !whole {
-            line.push_text("…", palette.style(Role::Faint));
+            line.push_text("…", palette.on(Role::Faint, Tint::Code));
         }
-        line.push_text(shown, palette.style(Role::Dim).italic());
+        line.push_text(shown, palette.on(Role::Dim, Tint::Code).italic());
     }
-    line.truncated(width)
+    line.truncated(width).with_row_tint(Tint::Code, palette)
+}
+
+/// How the status rule's horizontal line (`─`) is illuminated at this instant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RuleGlow {
+    /// Quiet faint iron across the whole rule.
+    Still,
+    /// Steady left hearth glow while the person decides on a tool card.
+    Held {
+        /// Peak heat at cell 0 (`0..=6`).
+        peak: u8,
+    },
+    /// Active turn: breathing left hearth combined with a silky traveling ember wave across the rule.
+    Breathing {
+        /// Breathing hearth peak at cell 0 (`3..=5`).
+        peak: u8,
+        /// Current animation tick from [`tick_of`].
+        tick: u64,
+    },
+    /// One-shot horizon sweep (turn cooling afterglow or interactive theme-switch shimmer).
+    Wave {
+        /// Peak heat of the sweeping crest (`1..=6`).
+        peak: u8,
+        /// Current step (`1..=span`).
+        progress: u16,
+        /// Total steps in the sweep.
+        span: u16,
+    },
+}
+
+/// The heat level (`0..=6`) of cell `cell` inside a `fill`-cell status rule.
+fn rule_heat(glow: RuleGlow, cell: u16, fill: u16) -> u8 {
+    match glow {
+        RuleGlow::Still => 0,
+        RuleGlow::Held { peak } => peak.saturating_sub(u8::try_from(cell / 2).unwrap_or(u8::MAX)),
+        RuleGlow::Breathing { peak, tick } => {
+            let hearth = peak.saturating_sub(u8::try_from(cell / 2).unwrap_or(u8::MAX));
+            let comet = if fill < 6 {
+                0
+            } else {
+                // Silky traveling luminous spark gliding left-to-right across the rule with a brief breath between sweeps.
+                let step = if fill < 24 { 2 } else { 3 };
+                let travel = u64::from(fill) + 6;
+                let head = tick.wrapping_mul(step) % travel;
+                let c = u64::from(cell);
+                if c == head {
+                    6
+                } else if c == head + 1 {
+                    4
+                } else if c == head + 2 {
+                    2
+                } else if c < head {
+                    match head - c {
+                        1 => 5,
+                        2 | 3 => 4,
+                        4 | 5 => 3,
+                        6 | 7 => 2,
+                        8..=10 => 1,
+                        _ => 0,
+                    }
+                } else {
+                    0
+                }
+            };
+            hearth.max(comet)
+        }
+        RuleGlow::Wave {
+            peak,
+            progress,
+            span,
+        } => {
+            if fill == 0 || span == 0 || peak == 0 {
+                return 0;
+            }
+            let head = (u32::from(fill) + 8) * u32::from(progress) / u32::from(span);
+            let c = u32::from(cell);
+            if c == head {
+                peak.saturating_add(1).min(6)
+            } else if c < head {
+                let drop = u8::try_from((head - c) / 3).unwrap_or(u8::MAX);
+                peak.saturating_sub(drop)
+            } else if c == head + 1 {
+                peak.saturating_sub(2)
+            } else {
+                0
+            }
+        }
+    }
 }
 
 /// A run of the status rule at a heat level: faint at rest.
@@ -355,12 +525,13 @@ fn rule_style(level: Option<u8>, palette: Palette) -> Style {
 }
 
 /// The status rule: `<left> ───────── <right> ─`, a faint rule with the state inset at its left and the path at its
-/// right. While a turn runs, the rule glows next to the ember, its heat falling off with distance and breathing with
-/// it. As the row narrows the right piece goes first, then the rule.
+/// right. While a turn runs, the rule breathes beside the eyes and sends a soft luminous wave across its span;
+/// one-shot sweeps announce turn completion and theme switches. As the row narrows the right piece goes first, then the
+/// rule.
 pub(crate) fn status_rule(
     left: Option<&Line>,
     right: Option<&Line>,
-    glow: Option<u8>,
+    glow: RuleGlow,
     width: u16,
     palette: Palette,
 ) -> Line {
@@ -377,9 +548,7 @@ pub(crate) fn status_rule(
     let mut run = String::new();
     let mut run_level = None;
     for cell in 0..fill {
-        let level = glow.map_or(0, |peak| {
-            peak.saturating_sub(u8::try_from(cell / 2).unwrap_or(u8::MAX))
-        });
+        let level = rule_heat(glow, cell, fill);
         if run_level.is_some_and(|last| last != level) {
             line.push_known(std::mem::take(&mut run), rule_style(run_level, palette));
         }
@@ -490,6 +659,8 @@ mod tests {
             &lead(Eyes::Working),
             Awaited::Core(&engine),
             6_400,
+            Mono(0),
+            Motion::Full,
             80,
             palette(),
         );
@@ -502,6 +673,8 @@ mod tests {
             &lead(Eyes::Waiting),
             Awaited::Decision(Shown::Here("shell cargo test")),
             0,
+            Mono(0),
+            Motion::Full,
             80,
             palette(),
         );
@@ -534,6 +707,8 @@ mod tests {
                 &lead(Eyes::Working),
                 Awaited::Core(&kind),
                 2_400,
+                Mono(0),
+                Motion::Full,
                 80,
                 palette(),
             )
@@ -566,6 +741,8 @@ mod tests {
                 &lead(Eyes::Working),
                 Awaited::Core(&kind),
                 2_400,
+                Mono(0),
+                Motion::Full,
                 width,
                 palette(),
             )
@@ -630,7 +807,9 @@ mod tests {
     fn the_status_rule_drops_the_path_before_the_state() {
         let left = Line::styled("● working (2s)", palette().style(Role::Text));
         let right = Line::styled("start › fix parser", palette().style(Role::Dim));
-        let rule = |width| status_rule(Some(&left), Some(&right), None, width, palette()).plain();
+        let rule = |width| {
+            status_rule(Some(&left), Some(&right), RuleGlow::Still, width, palette()).plain()
+        };
         assert_eq!(
             rule(50),
             "● working (2s) ────────────── start › fix parser ─",
@@ -643,7 +822,16 @@ mod tests {
         );
         assert_eq!(rule(10), "● working…", "then cuts the state, and says so");
         for width in 0..=100u16 {
-            for glow in [None, Some(5)] {
+            for glow in [
+                RuleGlow::Still,
+                RuleGlow::Held { peak: 5 },
+                RuleGlow::Breathing { peak: 4, tick: 7 },
+                RuleGlow::Wave {
+                    peak: 5,
+                    progress: 4,
+                    span: 8,
+                },
+            ] {
                 let line = status_rule(Some(&left), Some(&right), glow, width, palette());
                 assert!(
                     line.width() <= width,
@@ -652,6 +840,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_horizon_wave_advances_across_ticks_and_sweeps_cleanly() {
+        let fill = 50;
+        let t0: Vec<u8> = (0..fill)
+            .map(|c| rule_heat(RuleGlow::Breathing { peak: 4, tick: 5 }, c, fill))
+            .collect();
+        let t1: Vec<u8> = (0..fill)
+            .map(|c| rule_heat(RuleGlow::Breathing { peak: 4, tick: 8 }, c, fill))
+            .collect();
+        assert_ne!(t0, t1, "breathing wave moves along the rule across ticks");
+        assert_eq!(t0[15], 6, "tick 5 crest sits at cell 15");
+        assert_eq!(t1[24], 6, "tick 8 crest advances to cell 24");
+        let early = rule_heat(
+            RuleGlow::Wave {
+                peak: 5,
+                progress: 1,
+                span: 8,
+            },
+            40,
+            fill,
+        );
+        let late = rule_heat(
+            RuleGlow::Wave {
+                peak: 5,
+                progress: 6,
+                span: 8,
+            },
+            40,
+            fill,
+        );
+        assert_eq!(early, 0, "wave has not reached far right at step 1");
+        assert!(late >= 3, "wave illuminates far right by step 6: {late}");
     }
 
     #[test]
@@ -668,13 +890,25 @@ mod tests {
                 &lead(Eyes::Working),
                 Awaited::Core(&engine),
                 6_400,
+                Mono(0),
+                Motion::Full,
                 width,
                 palette(),
             )
             .plain()
         };
-        let without =
-            |width| wait_line(&no_lead(), Awaited::Core(&engine), 6_400, width, palette()).plain();
+        let without = |width| {
+            wait_line(
+                &no_lead(),
+                Awaited::Core(&engine),
+                6_400,
+                Mono(0),
+                Motion::Full,
+                width,
+                palette(),
+            )
+            .plain()
+        };
         // The eyes and their space are three cells; without them each form is the same text from its fourth cell.
         let whole = "▗▗ waiting: engine re-reading 14k tokens (6s)";
         let short = "▗▗ waiting: engine (6s)";

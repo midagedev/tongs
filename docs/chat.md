@@ -112,6 +112,8 @@ is built.
   | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
   | `/config` | the settings in force, each with where it came from |
   | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
+  | `/theme [NAME]` | the colour palette in use; a name switches it for this chat |
+  | `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) |
   | `/quit` | leave the chat (Ctrl-D) |
 
 - **Compaction and the context meter.** The status line shows the prompt the server counted for the last request

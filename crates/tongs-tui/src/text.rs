@@ -1,24 +1,61 @@
 //! Styled text: a [`Span`] is a clean string with one style and a [`Line`] is a row of spans.
 
-use crate::style::Style;
+use std::sync::Arc;
+
+use crate::esc::safe_href;
+use crate::style::{Color, Palette, Style, Tint};
 use crate::width::{clean, display_width, grapheme_width};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// A run of text in one style. The text is cleaned when the span is made (NFC, no control characters).
+/// A run of text in one style, optionally carrying a validated OSC 8 hyperlink target. The text is cleaned when the
+/// span is made (NFC, no control characters) and its display width is computed once.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     text: String,
     style: Style,
+    width: u16,
+    href: Option<Arc<str>>,
 }
 
 impl Span {
     /// A span of `text` in `style`; control characters are replaced and the text is put in NFC.
     #[must_use]
     pub fn new(text: &str, style: Style) -> Span {
+        let text = clean(text);
+        let width = display_width(&text);
         Span {
-            text: clean(text),
+            text,
             style,
+            width,
+            href: None,
         }
+    }
+
+    /// A span built from text already known to be clean and NFC.
+    pub(crate) fn known(text: String, style: Style) -> Span {
+        let width = display_width(&text);
+        Span {
+            text,
+            style,
+            width,
+            href: None,
+        }
+    }
+
+    /// Attaches an OSC 8 hyperlink target to this span when `url` is safe (`http://`, `https://`, `file://`, or
+    /// `mailto:` with no control characters or whitespace); unsafe URLs are ignored.
+    #[must_use]
+    pub fn with_href(mut self, url: &str) -> Span {
+        if safe_href(url) {
+            self.href = Some(Arc::from(url));
+        }
+        self
+    }
+
+    /// Attaches a pre-validated shared hyperlink target.
+    pub(crate) fn with_arc_href(mut self, href: Option<Arc<str>>) -> Span {
+        self.href = href;
+        self
     }
 
     /// The text.
@@ -35,8 +72,19 @@ impl Span {
 
     /// The width in cells.
     #[must_use]
-    pub fn width(&self) -> u16 {
-        display_width(&self.text)
+    pub const fn width(&self) -> u16 {
+        self.width
+    }
+
+    /// The hyperlink target, if any.
+    #[must_use]
+    pub fn href(&self) -> Option<&str> {
+        self.href.as_deref()
+    }
+
+    /// The shared hyperlink target, if any.
+    pub(crate) fn href_arc(&self) -> Option<&Arc<str>> {
+        self.href.as_ref()
     }
 }
 
@@ -44,26 +92,40 @@ impl Span {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Line {
     spans: Vec<Span>,
+    width: u16,
+    fill: Color,
 }
 
 impl Line {
     /// An empty line.
     #[must_use]
     pub fn new() -> Line {
-        Line { spans: Vec::new() }
+        Line {
+            spans: Vec::new(),
+            width: 0,
+            fill: Color::Default,
+        }
     }
 
     /// A line of one span.
     #[must_use]
     pub fn styled(text: &str, style: Style) -> Line {
+        let span = Span::new(text, style);
+        if span.text.is_empty() {
+            return Line::new();
+        }
+        let width = span.width;
         Line {
-            spans: vec![Span::new(text, style)],
+            spans: vec![span],
+            width,
+            fill: Color::Default,
         }
     }
 
     /// Adds a span at the end.
     pub fn push(&mut self, span: Span) {
         if !span.text.is_empty() {
+            self.width = self.width.saturating_add(span.width);
             self.spans.push(span);
         }
     }
@@ -72,7 +134,7 @@ impl Line {
     /// of outside text gets: these rows are drawn every frame.
     pub(crate) fn push_known(&mut self, text: String, style: Style) {
         if !text.is_empty() {
-            self.spans.push(Span { text, style });
+            self.push(Span::known(text, style));
         }
     }
 
@@ -81,11 +143,49 @@ impl Line {
         self.push(Span::new(text, style));
     }
 
+    /// Adds clickable text in a style at the end (OSC 8 hyperlink when `url` is safe).
+    pub fn push_link(&mut self, text: &str, style: Style, url: &str) {
+        self.push(Span::new(text, style).with_href(url));
+    }
+
     /// Adds every span of `other` at the end.
     pub fn append(&mut self, other: &Line) {
         for span in &other.spans {
             self.push(span.clone());
         }
+    }
+
+    /// Pads this line with spaces painted in `tint` up to `width` when `palette` renders surfaces; does nothing when
+    /// surfaces are off or the terminal depth emits no backgrounds.
+    pub(crate) fn pad_surface(&mut self, width: u16, tint: Tint, palette: Palette) {
+        if palette.tint(tint) == Color::Default {
+            return;
+        }
+        let pad = width.saturating_sub(self.width);
+        if pad > 0 {
+            self.push_known(" ".repeat(usize::from(pad)), palette.surface_style(tint));
+        }
+    }
+
+    /// Paints the tail of this row to the right edge with `tint` when `palette` renders surfaces, without adding
+    /// trailing spaces to [`Line::plain`] or terminal scrollback (committed lines use BCE `EL 0`).
+    #[must_use]
+    pub(crate) fn with_row_tint(mut self, tint: Tint, palette: Palette) -> Line {
+        self.fill = palette.tint(tint);
+        self
+    }
+
+    /// Sets the row tail fill colour directly (used when wrapping an inner line inside a card row).
+    #[must_use]
+    pub(crate) const fn with_fill_color(mut self, fill: Color) -> Line {
+        self.fill = fill;
+        self
+    }
+
+    /// Background colour used to fill the row past its last span (`Color::Default` when none).
+    #[must_use]
+    pub(crate) const fn fill(&self) -> Color {
+        self.fill
     }
 
     /// The spans.
@@ -96,10 +196,8 @@ impl Line {
 
     /// The width in cells.
     #[must_use]
-    pub fn width(&self) -> u16 {
-        self.spans
-            .iter()
-            .fold(0u16, |sum, span| sum.saturating_add(span.width()))
+    pub const fn width(&self) -> u16 {
+        self.width
     }
 
     /// Whether the line has no text.
@@ -117,7 +215,7 @@ impl Line {
     /// This line cut to `max` cells; when it is cut, the last cell is an ellipsis in the style of the cut text.
     #[must_use]
     pub fn truncated(&self, max: u16) -> Line {
-        if self.width() <= max {
+        if self.width <= max {
             return self.clone();
         }
         let keep = max.saturating_sub(1);
@@ -125,39 +223,66 @@ impl Line {
         let mut used = 0u16;
         let mut last_style = Style::DEFAULT;
         'spans: for span in &self.spans {
+            if used.saturating_add(span.width) <= keep {
+                used = used.saturating_add(span.width);
+                last_style = span.style;
+                out.push(span.clone());
+                continue;
+            }
             let mut taken = String::new();
+            let mut taken_w = 0u16;
             for grapheme in span.text.graphemes(true) {
                 let width = grapheme_width(grapheme);
                 if used.saturating_add(width) > keep {
-                    out.push(Span {
-                        text: taken,
-                        style: span.style,
-                    });
+                    if !taken.is_empty() {
+                        out.push(Span {
+                            text: taken,
+                            style: span.style,
+                            width: taken_w,
+                            href: span.href.clone(),
+                        });
+                    }
                     last_style = span.style;
                     break 'spans;
                 }
                 used = used.saturating_add(width);
+                taken_w = taken_w.saturating_add(width);
                 taken.push_str(grapheme);
             }
             last_style = span.style;
-            out.push(Span {
-                text: taken,
-                style: span.style,
-            });
+            if !taken.is_empty() {
+                out.push(Span {
+                    text: taken,
+                    style: span.style,
+                    width: taken_w,
+                    href: span.href.clone(),
+                });
+            }
         }
         if max > 0 {
             out.push(Span {
                 text: "…".to_owned(),
                 style: last_style,
+                width: 1,
+                href: None,
             });
         }
+        out.fill = self.fill;
         out
     }
 }
 
 impl From<Span> for Line {
     fn from(span: Span) -> Line {
-        Line { spans: vec![span] }
+        if span.text.is_empty() {
+            return Line::new();
+        }
+        let width = span.width;
+        Line {
+            spans: vec![span],
+            width,
+            fill: Color::Default,
+        }
     }
 }
 

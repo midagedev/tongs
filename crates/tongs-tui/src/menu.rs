@@ -26,6 +26,21 @@ pub(crate) enum Kind {
     Mode,
     /// `/model`: the engines of the config file.
     Engine,
+    /// `/theme`: the colour schemes, each previewed as the cursor reaches it.
+    Theme {
+        /// The palette in force when the menu opened: Esc goes back to it.
+        saved: Palette,
+    },
+}
+
+impl Kind {
+    /// Whether the menu has a row under its options (the theme's preview of code, a diff and the cache marks).
+    pub(crate) fn has_footer(self) -> bool {
+        match self {
+            Kind::Theme { .. } => true,
+            Kind::Mode | Kind::Engine => false,
+        }
+    }
 }
 
 /// The menu that is open: what it lists, which option the cursor is on, and whether a blank row sets it off from the prose
@@ -67,6 +82,8 @@ pub(crate) enum Choice {
     Mode(ApprovalMode),
     /// `/model NAME`.
     Engine(String),
+    /// This colour scheme, which the preview already shows.
+    Theme,
 }
 
 /// What a menu draws: a title that names what is in force, one option row a choice, and the option the cursor is on.
@@ -78,6 +95,8 @@ pub(crate) struct Rows {
     pub(crate) options: Vec<Line>,
     /// The index of the option the cursor is on among the options.
     pub(crate) selected: usize,
+    /// A row under the options, shown when the terminal has room for it.
+    pub(crate) footer: Option<Line>,
 }
 
 /// How an option row is marked in its first two cells.

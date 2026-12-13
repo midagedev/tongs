@@ -42,6 +42,24 @@ pub(crate) const RULE_MIN_ROWS: u16 = 3;
 /// A terminal this tall or taller has the hint row for the answer to what is being typed (a command's completion, a file,
 /// a search), which is worth a row before the key hints are.
 pub(crate) const ANSWER_MIN_ROWS: u16 = 4;
+/// A terminal this tall or taller shows a multi-row inline popup for `/` commands and `@` file mentions above the
+/// status rule.
+pub(crate) const POPUP_MIN_ROWS: u16 = 14;
+/// Maximum rows an inline completion popup may take.
+pub(crate) const POPUP_MAX_ROWS: u16 = 5;
+
+/// Which slice of `0..count` fits inside `budget` rows around `selected`, and how many rows are hidden on each side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WindowSlice {
+    /// First visible option index.
+    pub(crate) start: usize,
+    /// Exclusive end of visible option indices.
+    pub(crate) end: usize,
+    /// Hidden options before `start` (drawn as one `… N more` row when non-zero).
+    pub(crate) above: usize,
+    /// Hidden options after `end` (drawn as one `… N more` row when non-zero).
+    pub(crate) below: usize,
+}
 
 /// What an open menu wants: its option rows (the selected one among them), a title, and the blank rows around it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -50,6 +68,8 @@ pub(crate) struct MenuWant {
     pub(crate) options: u16,
     /// Whether it has a title row.
     pub(crate) title: bool,
+    /// Preview/footer rows wanted below the options (0 or 1).
+    pub(crate) footer: u16,
     /// Whether a blank row sets it off from the text above.
     pub(crate) lead_blank: bool,
     /// Whether a blank row follows it.
@@ -77,6 +97,8 @@ pub(crate) struct Wants {
     pub(crate) settle: u16,
     /// An open menu.
     pub(crate) menu: Option<MenuWant>,
+    /// Rows wanted by an inline `/` or `@` popup above the status rule (0 when none).
+    pub(crate) popup: u16,
     /// Whether the hint row would hold the answer to what is being typed, not the key hints.
     pub(crate) answers: bool,
     /// How many rows of the answer the person just asked for are above the top of the screen, 0 when none: the one dim
@@ -91,6 +113,8 @@ pub(crate) struct MenuShare {
     pub(crate) options: u16,
     /// The title row is shown.
     pub(crate) title: bool,
+    /// Preview/footer rows shown below the options (0 or 1).
+    pub(crate) footer: u16,
     /// The blank row above.
     pub(crate) lead_blank: bool,
     /// The blank row below.
@@ -102,6 +126,7 @@ impl MenuShare {
     pub(crate) fn rows(self) -> u16 {
         self.options
             + u16::from(self.title)
+            + self.footer
             + u16::from(self.lead_blank)
             + u16::from(self.trail_blank)
     }
@@ -131,6 +156,8 @@ pub(crate) struct Shares {
     pub(crate) hint: u16,
     /// What an open menu gets.
     pub(crate) menu: MenuShare,
+    /// Rows given to an inline `/` or `@` popup above the status rule.
+    pub(crate) popup: u16,
     /// Rows the streaming tail may take.
     pub(crate) tail: u16,
 }
@@ -179,16 +206,21 @@ pub(crate) fn share(wants: &Wants) -> Shares {
         let whole = options == menu.options;
         shares.hint = take(u16::from(rows >= hint_from));
         let title = whole && menu.title && take(1) == 1;
+        let footer = if title && menu.footer > 0 { take(1) } else { 0 };
         let lead_blank = title && menu.lead_blank && take(1) == 1;
         let trail_blank = title && menu.trail_blank && take(1) == 1;
         shares.menu = MenuShare {
             options,
             title,
+            footer,
             lead_blank,
             trail_blank,
         };
     } else {
         shares.hint = take(u16::from(rows >= hint_from));
+        if rows >= POPUP_MIN_ROWS && wants.card == 0 && wants.popup > 0 {
+            shares.popup = take(wants.popup.min(POPUP_MAX_ROWS));
+        }
     }
     shares.tail = free;
     shares
@@ -197,6 +229,22 @@ pub(crate) fn share(wants: &Wants) -> Shares {
 /// `… 3 more`, in the dim tone, indented as the options are.
 pub(crate) fn more(count: usize, palette: Palette) -> Line {
     Line::styled(&format!("  … {count} more"), palette.style(Role::Dim))
+}
+
+/// [`more`], by the name the popups call it.
+pub(crate) fn more_row(count: usize, palette: Palette) -> Line {
+    more(count, palette)
+}
+
+/// [`span`] with one row an option, as the indices shown: the popups' window.
+pub(crate) fn window_slice(count: usize, selected: usize, budget: usize) -> WindowSlice {
+    let span = span(count, selected, budget, Cell::LINE);
+    WindowSlice {
+        start: span.first,
+        end: span.first + span.shown,
+        above: span.above,
+        below: span.below,
+    }
 }
 
 /// How many of `written` rows of an answer are above the screen when `room` rows are free for them above the live region:

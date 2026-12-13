@@ -34,3 +34,4 @@ cursor (0, 23) hidden
  3: [0..3) bold
  4: [0..3) bold
  5: [0..4) bold [5..15) bold+underline [18..19) bold
+21: [21..25) bold

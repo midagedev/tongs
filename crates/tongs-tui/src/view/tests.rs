@@ -927,7 +927,7 @@ fn hint_row(state: &State, width: u16, offer: Option<&Offer>) -> String {
     let mut buf = Buffer::new(width, 1);
     match offer {
         Some(offer) => draw_completion(state, &mut buf, 0, offer),
-        None => draw_hint(state, &mut buf, 0),
+        None => draw_hint(state, &mut buf, 0, false),
     }
     buf.row_text(0)
 }

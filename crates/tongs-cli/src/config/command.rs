@@ -129,7 +129,10 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "language_ignored",
         "only when `language` is set and `system` is none: `the system setting is none`; the language is a sentence of the system text, and none has no text of its own to carry it (a file of your own gets the sentence as its last line, unless the file is blank)",
     ),
-    ("theme", "dark or light, for tongs chat"),
+    (
+        "theme",
+        "dark, light, or a curated scheme (forge, tokyo-night, catppuccin, rose-pine, mono, with optional -dark/-light), for tongs chat",
+    ),
     (
         "theme_source",
         "flag, or the key of the file it came from; - when nothing set it",

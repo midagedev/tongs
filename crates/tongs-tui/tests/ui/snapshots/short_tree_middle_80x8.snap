@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|tongs · tree                                ↑↓ move  ⏎ switch  e edit  esc close
+ 0|tongs · tree                      ↑↓ move  / filter  ⏎ switch  e edit  esc close
  1|
  2|  … 28 more
  3|  …                                     └─● turn 29 of sixty          128k  warm

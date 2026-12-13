@@ -44,7 +44,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  4: [0..2) faint
  5: [0..2) faint
  6: [0..14) error+bold
- 9: [0..40) faint
+ 9: [0..16) faint [16..19) Rgb(160, 64, 42) [19..22) Rgb(194, 65, 42) [22..24) Rgb(232, 98, 44) [24..25) accent [25..26) Rgb(160, 64, 42) [26..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [26..40) ash
 
@@ -59,6 +59,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  4: [0..2) faint
  5: [0..2) faint
  6: [0..14) error+bold
- 9: [0..40) faint
+ 9: [0..16) faint [16..19) Rgb(196, 122, 94) [19..22) Rgb(194, 94, 53) [22..24) Rgb(186, 82, 26) [24..25) accent [25..26) Rgb(196, 122, 94) [26..40) faint
 10: [0..2) accent+bold
 11: [4..8) ash [13..20) ash [26..40) ash

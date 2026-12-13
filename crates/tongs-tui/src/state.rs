@@ -34,6 +34,7 @@ use crate::event::{
     Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, ShellEnd, Stop, Tokens, ToolOutcome,
     TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
+use crate::inspect::{InspectLog, InspectView};
 use crate::mention::{Arrival, Files, Mention};
 use crate::menu::OpenMenu;
 use crate::meter::meter_rows;
@@ -86,11 +87,125 @@ enum Last {
     Card,
 }
 
+/// Explicit state machine for stepping through the inline `/` command completion popup.
+///
+/// Storing the exact composer text (`for_text`) the pick belongs to makes stale selections across composer edits
+/// statically impossible even if a caller does not explicitly reset it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SlashPick {
+    /// No row highlighted; bare `/` Tab remains a choice.
+    #[default]
+    Idle,
+    /// Highlighted row `index` for exact composer text `for_text`.
+    Picked { for_text: String, index: usize },
+}
+
+impl SlashPick {
+    /// Returns the highlighted index when it matches the current composer `text` and fits in `0..count`.
+    pub(crate) fn index_for(&self, text: &str, count: usize) -> Option<usize> {
+        match self {
+            Self::Picked { for_text, index } if for_text == text && *index < count => Some(*index),
+            Self::Idle | Self::Picked { .. } => None,
+        }
+    }
+
+    /// Moves down one entry (entering at 0 when [`SlashPick::Idle`] or stale for `text`).
+    pub(crate) fn step_next(&mut self, text: &str, count: usize) {
+        if count == 0 {
+            *self = Self::Idle;
+            return;
+        }
+        let next = self
+            .index_for(text, count)
+            .map_or(0, |i| (i + 1).min(count - 1));
+        *self = Self::Picked {
+            for_text: text.to_owned(),
+            index: next,
+        };
+    }
+
+    /// Moves up one entry (clamping at 0).
+    pub(crate) fn step_prev(&mut self, text: &str, count: usize) {
+        if count == 0 {
+            *self = Self::Idle;
+            return;
+        }
+        let prev = self
+            .index_for(text, count)
+            .map_or(0, |i| i.saturating_sub(1));
+        *self = Self::Picked {
+            for_text: text.to_owned(),
+            index: prev,
+        };
+    }
+
+    /// Resets back to [`SlashPick::Idle`].
+    pub(crate) fn reset(&mut self) {
+        *self = Self::Idle;
+    }
+}
+
 /// Milliseconds between ticks while only an elapsed counter changes: it shows whole seconds.
 const COUNTER_MS: u64 = 1_000;
 
 /// Ticks a breadcrumb glows after the conversation moves to another node.
 pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
+
+/// Ticks a theme-switch horizon shimmer lasts before settling back to idle (`8 * 80 ms = 640 ms`).
+pub(crate) const THEME_PULSE_TICKS: u64 = 8;
+
+/// Explicit one-shot state machine for the horizon shimmer played on interactive theme changes.
+///
+/// Self-terminates back to [`ThemePulse::Still`] after [`THEME_PULSE_TICKS`] ticks so an idle UI returns to zero
+/// clock wakeups.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ThemePulse {
+    /// Quiet; no clock needed.
+    #[default]
+    Still,
+    /// Luminous sweep across the status rule started at `since`.
+    Shimmer { since: Mono },
+}
+
+impl ThemePulse {
+    /// Starts a one-shot shimmer at `now` under full motion; reduced motion stays [`ThemePulse::Still`].
+    pub(crate) const fn start(now: Mono, motion: Motion) -> Self {
+        match motion {
+            Motion::Full => Self::Shimmer { since: now },
+            Motion::Reduced => Self::Still,
+        }
+    }
+
+    /// Advances to `now`, settling back to [`ThemePulse::Still`] once [`THEME_PULSE_TICKS`] have elapsed.
+    pub(crate) fn tick(self, now: Mono) -> Self {
+        match self {
+            Self::Still => Self::Still,
+            Self::Shimmer { since } if now.since(since) / TICK_MS >= THEME_PULSE_TICKS => {
+                Self::Still
+            }
+            Self::Shimmer { since } => Self::Shimmer { since },
+        }
+    }
+
+    /// Whether the shimmer is still moving.
+    pub(crate) const fn is_active(self) -> bool {
+        matches!(self, Self::Shimmer { .. })
+    }
+
+    /// Current sweep step in `1..=THEME_PULSE_TICKS`, or `None` when still.
+    pub(crate) fn progress(self, now: Mono) -> Option<u16> {
+        match self {
+            Self::Still => None,
+            Self::Shimmer { since } => {
+                let elapsed = now.since(since) / TICK_MS;
+                (elapsed < THEME_PULSE_TICKS).then(|| {
+                    u16::try_from(elapsed + 1)
+                        .unwrap_or(u16::try_from(THEME_PULSE_TICKS).unwrap_or(8))
+                })
+            }
+        }
+    }
+}
 
 /// The breadcrumb's glow: white-hot when the conversation moves to another node, then cooling back to the ember.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -231,6 +346,10 @@ pub struct State {
     pub(crate) uncounted_images: u32,
     /// The session's title, when the core names it, for the status line.
     pub(crate) title: Option<String>,
+    /// Current git branch (or short detached SHA) discovered at chat start, if inside a git repository.
+    pub(crate) git_branch: Option<String>,
+    /// Loaded project instructions file name (`AGENTS.md` / `CLAUDE.md`), if any.
+    pub(crate) project_file: Option<String>,
     /// The last turn's reuse, for the gauge under the composer.
     pub(crate) last_usage: Option<Reuse>,
     /// The last turn's answer, for a copy while no turn runs.
@@ -246,15 +365,21 @@ pub struct State {
     /// hint row.
     earlier: Earlier,
     pub(crate) tree: TreeModel,
+    /// Bounded session inspector log recording thoughts, tool runs, and shell outputs (`Ctrl-X`, `/inspect`).
+    pub(crate) inspect: InspectLog,
     pub(crate) settle: Option<Settle>,
     /// The breadcrumb's glow, lit when the conversation moves to another node.
     pub(crate) crumb: Crumb,
+    /// One-shot horizon shimmer after switching or previewing a colour scheme.
+    pub(crate) theme_pulse: ThemePulse,
     last: Last,
     /// The menu that is open, if one ([`OpenMenu`]).
     pub(crate) menu: Option<OpenMenu>,
     /// How many rows of the answer the person last asked for are above the top of the screen, 0 when none or once a key
     /// was pressed: the view says so in one dim line ([`crate::layout`]).
     pub(crate) above: u16,
+    /// Explicit selection state for the inline `/` command completion popup.
+    pub(crate) slash_pick: SlashPick,
     pending: Vec<Line>,
     /// What the last row put in the transcript is, whether it has left for the scrollback or waits in `pending`
     /// ([`State::put`] is the one writer); [`State::ends_with_text`] is the one reader, which counts the settle slot
@@ -288,6 +413,8 @@ impl State {
             context: None,
             uncounted_images: 0,
             title: None,
+            git_branch: None,
+            project_file: None,
             last_usage: None,
             last_answer: String::new(),
             composer: Composer::default(),
@@ -296,11 +423,14 @@ impl State {
             remembered: Vec::new(),
             earlier: Earlier::default(),
             tree: TreeModel::default(),
+            inspect: InspectLog::default(),
             settle: None,
             crumb: Crumb::Cool,
+            theme_pulse: ThemePulse::Still,
             last: Last::Spaced,
             menu: None,
             above: 0,
+            slash_pick: SlashPick::Idle,
             pending: Vec::new(),
             tail: Tail::Blank,
         }
@@ -331,7 +461,10 @@ impl State {
     }
 
     fn animating(&self) -> bool {
-        self.settle.is_some() || self.crumb_heat().is_some() || self.mode.cooling()
+        self.settle.is_some()
+            || self.crumb_heat().is_some()
+            || self.mode.cooling()
+            || self.theme_pulse.is_active()
     }
 
     /// The clock reads `at`: every movement is at the step of that instant, and the last frame of each is final. Says
@@ -341,6 +474,7 @@ impl State {
         let moving = self.tick_interval().is_some();
         self.now = self.now.max(at);
         self.crumb = self.crumb.tick(self.now);
+        self.theme_pulse = self.theme_pulse.tick(self.now);
         self.mode.tick(self.now);
         if self
             .settle
@@ -362,6 +496,7 @@ impl State {
     pub(crate) fn end_motion(&mut self) {
         self.commit_settle();
         self.crumb = Crumb::Cool;
+        self.theme_pulse = ThemePulse::Still;
         self.mode.cooled();
     }
 
@@ -379,7 +514,7 @@ impl State {
                 ..
             } => (self.animating(), None),
             Mode::Idle {
-                overlay: Overlay::Tree | Overlay::Sessions(_),
+                overlay: Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_),
                 ..
             } => (false, None),
             Mode::Running(run) => match &run.activity {
@@ -397,7 +532,7 @@ impl State {
                     ..
                 } => (true, Some(run)),
                 Activity::Free {
-                    overlay: Overlay::Tree | Overlay::Sessions(_),
+                    overlay: Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_),
                     ..
                 } => (false, None),
             },
@@ -446,9 +581,16 @@ impl State {
         }
     }
 
-    /// Lines that are final: whatever is settling goes first, in its end state, so the transcript's order never
-    /// depends on how long an animation ran.
+    /// Lines that are final: any buffered streaming text settles first so transcript order matches eager layout, then
+    /// whatever is settling goes in its end state, so the transcript's order never depends on timing.
     fn push_lines(&mut self, lines: impl IntoIterator<Item = Line>) {
+        if self.stream.is_dirty() {
+            self.settle_stream();
+        }
+        self.push_lines_settled(lines);
+    }
+
+    fn push_lines_settled(&mut self, lines: impl IntoIterator<Item = Line>) {
         self.commit_settle();
         self.put(lines);
     }
@@ -502,19 +644,27 @@ impl State {
         }
     }
 
-    /// Re-fits the open block of the streaming message to the room the screen has now.
-    fn resettle(&mut self) {
+    /// Re-fits the open block of the streaming message to the room the screen has now, doing nothing when the stream is
+    /// empty or already settled at this layout.
+    pub(crate) fn settle_stream(&mut self) {
+        if self.stream.is_empty() {
+            return;
+        }
         let layout = self.stream_layout();
         let lines = self.stream.relayout(layout);
         if !lines.is_empty() {
-            self.push_lines(lines);
+            self.push_lines_settled(lines);
         }
     }
 
     fn flush_stream(&mut self) {
+        if self.stream.is_empty() {
+            self.commit_settle();
+            return;
+        }
         let layout = self.stream_layout();
         let lines = self.stream.finish(layout);
-        self.push_lines(lines);
+        self.push_lines_settled(lines);
     }
 
     /// Ends the prose so a card can follow it, with a blank row between the two.
@@ -579,6 +729,8 @@ impl State {
         let shown = reasoning.shown();
         if !shown.is_empty() {
             let took = self.now.since(reasoning.since);
+            self.inspect
+                .push_thought(reasoning.full(), reasoning.lines(), took);
             let line = reasoning_done(shown, reasoning.lines(), took, self.cols, self.palette);
             self.push_cards([line]);
         }
@@ -598,7 +750,7 @@ impl State {
     pub fn holds_keys(&self) -> bool {
         match self.mode.overlay() {
             Some(Overlay::Closed) => false,
-            Some(Overlay::Tree | Overlay::Sessions(_)) | None => true,
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => true,
         }
     }
 
@@ -691,7 +843,7 @@ impl State {
     pub fn tree_selection(&self) -> Option<NodeId> {
         match self.mode.overlay() {
             Some(Overlay::Tree) => self.tree.selected_id(),
-            Some(Overlay::Closed | Overlay::Sessions(_)) | None => None,
+            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => None,
         }
     }
 
@@ -700,7 +852,7 @@ impl State {
     pub fn tree_open(&self) -> bool {
         match self.mode.overlay() {
             Some(Overlay::Tree) => true,
-            Some(Overlay::Closed | Overlay::Sessions(_)) | None => false,
+            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => false,
         }
     }
 
@@ -712,7 +864,7 @@ impl State {
     pub fn tree_chosen(&self) -> Option<NodeId> {
         match self.mode.overlay() {
             Some(Overlay::Tree) => self.tree.chosen_id(),
-            Some(Overlay::Closed | Overlay::Sessions(_)) | None => None,
+            Some(Overlay::Closed | Overlay::Sessions(_) | Overlay::Inspect(_)) | None => None,
         }
     }
 
@@ -770,6 +922,17 @@ impl State {
                 Some(ms) => Took::Measured(ms),
                 None => Took::Clock(self.now.since(tool.since)),
             };
+            let recorded_ms = match time {
+                Took::Measured(ms) | Took::Clock(ms) => Some(ms),
+                Took::None => None,
+            };
+            let outcome_label = tool_outcome_label(&outcome);
+            self.inspect.push_tool(
+                &tool.name,
+                tool.command.as_deref(),
+                &outcome_label,
+                recorded_ms,
+            );
             let end = ToolEnd::Outcome(outcome);
             let command = tool.command.as_deref();
             tool_done(
@@ -821,6 +984,12 @@ impl State {
             }
             Some(_) | None => Took::None,
         };
+        let recorded_ms = match took {
+            Took::Measured(ms) | Took::Clock(ms) => Some(ms),
+            Took::None => None,
+        };
+        self.inspect
+            .push_shell(command, &shell_end_label(end), output, recorded_ms);
         let rows = shell_rows(command, end, output, took, self.cols, self.palette);
         self.card_follows();
         self.push_lines(rows);
@@ -1152,6 +1321,7 @@ impl State {
     /// for the card that says what a reopened one holds.
     fn forget_session(&mut self) {
         self.tree = TreeModel::default();
+        self.inspect.clear();
         self.last_usage = None;
         self.context = None;
         self.uncounted_images = 0;
@@ -1229,12 +1399,22 @@ impl State {
     /// decides ([`opening_form`]). It does not move, so it is final at once.
     fn open(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
         self.commit_settle();
+        let mut place = folder.to_owned();
+        if let Some(branch) = &self.git_branch {
+            place.push_str(" (");
+            place.push_str(branch);
+            place.push(')');
+        }
+        if let Some(project) = &self.project_file {
+            place.push_str(" ∙ ");
+            place.push_str(project);
+        }
         let rows = match opening_form(self.cols) {
             Opening::Drawing if self.show.row(ShowKey::Splash) == Row::Shown => {
-                splash(model, engine, folder, held, self.cols, self.palette)
+                splash(model, engine, &place, held, self.cols, self.palette)
             }
             Opening::Drawing | Opening::Header => vec![
-                header(model, engine, folder, self.cols, self.palette),
+                header(model, engine, &place, self.cols, self.palette),
                 Line::new(),
             ],
         };
@@ -1256,7 +1436,7 @@ impl State {
         opened
     }
 
-    /// More of the answer: the thought before it ends, and the text streams into the tail.
+    /// More of the answer: the thought before it ends, and the text buffers into the tail to be settled on commit.
     fn text(&mut self, text: &str) {
         self.step_over_edit(|mode, now| mode.text(text, now));
         self.flush_reasoning();
@@ -1264,11 +1444,7 @@ impl State {
             self.push_lines([Line::new()]);
         }
         self.last = Last::Prose;
-        let layout = self.stream_layout();
-        let lines = self.stream.push(text, layout);
-        if !lines.is_empty() {
-            self.push_lines(lines);
-        }
+        self.stream.push_delta(text);
     }
 
     /// The model's reasoning arrived. Hidden by the person's choice, the model's output has begun all the same: the turn's
@@ -1278,6 +1454,23 @@ impl State {
             Row::Shown => self.step_over_edit(|mode, now| mode.thought(text, now)),
             Row::Hidden => self.step_over_edit(Mode::thought_unseen),
         }
+    }
+
+    fn apply_show(&mut self, show: Show) {
+        self.show = show;
+        self.palette = self
+            .palette
+            .with_surfaces(show.row(ShowKey::Surfaces) == Row::Shown);
+    }
+
+    fn apply_workspace(&mut self, git_branch: Option<String>, project_file: Option<String>) {
+        self.git_branch = git_branch
+            .map(|b| crate::width::clean(&b))
+            .filter(|b| !b.is_empty())
+            .map(|b| b.chars().take(24).collect());
+        self.project_file = project_file
+            .map(|p| crate::width::clean(&p))
+            .filter(|p| !p.is_empty());
     }
 
     fn on_event(&mut self, event: UiEvent) -> Vec<Effect> {
@@ -1291,7 +1484,12 @@ impl State {
             UiEvent::McpListed { listing } => self.mcp_listed(&listing),
             UiEvent::StatsListed { card } => self.stats_listed(&card),
             UiEvent::ConfigListed { text } | UiEvent::SetDone { text } => self.config_listed(&text),
-            UiEvent::ShowIs { show } => self.show = show,
+            UiEvent::ShowIs { show } => self.apply_show(show),
+            UiEvent::SchemeIs { scheme } => self.palette = self.palette.with_scheme(scheme),
+            UiEvent::WorkspaceInfo {
+                git_branch,
+                project_file,
+            } => self.apply_workspace(git_branch, project_file),
             UiEvent::SetRefused { reason, next_step } => self.say_refusal(&(reason, next_step)),
             UiEvent::MemoryListed { text } => self.memory_listed(&text),
             UiEvent::FilesListed { listing } => self.files_listed(listing),
@@ -1362,10 +1560,7 @@ impl State {
                 model,
                 engine,
             } => self.engine_switched(name, model, engine),
-            UiEvent::ModeIs { mode } => {
-                self.shown_mode = ModeShown::Is(mode);
-                self.menu_follows(mode);
-            }
+            UiEvent::ModeIs { mode } => self.mode_is(mode),
             UiEvent::SandboxIs { shown } => self.shown_sandbox = shown,
             UiEvent::Context {
                 used,
@@ -1511,8 +1706,13 @@ impl State {
             return self.cycle_mode();
         }
         let screen = (self.cols, self.rows);
-        let (mode, keyed) =
-            mem::take(&mut self.mode).key((key, at), &mut self.tree, screen, self.palette);
+        let (mode, keyed) = mem::take(&mut self.mode).key(
+            (key, at),
+            &mut self.tree,
+            &self.inspect,
+            screen,
+            self.palette,
+        );
         self.mode = mode;
         match keyed {
             Keyed::Composer => self.composer_key(key),
@@ -1525,12 +1725,17 @@ impl State {
         }
     }
 
-    /// Whether the tree or the session list is up and has the keys: Shift-Tab is theirs then, as every key is.
+    /// Whether the tree, session list, or inspector is up and has the keys: Shift-Tab is theirs then, as every key is.
     fn overlay_is_up(&self) -> bool {
         matches!(
             self.mode.overlay(),
-            Some(Overlay::Tree | Overlay::Sessions(_))
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_))
         )
+    }
+
+    /// Opens the reasoning and tool-activity inspector overlay (`Ctrl-X` or `/inspect`).
+    pub(super) fn open_inspect(&mut self) -> Vec<Effect> {
+        self.open_overlay(Overlay::Inspect(InspectView::default()))
     }
 
     /// Shift-Tab: asks the host to move the mode one step of the cycle. It works while a card waits and while a tool
@@ -1562,6 +1767,9 @@ impl State {
         if let Some(effects) = self.mention_key(key) {
             return effects;
         }
+        if let Some(effects) = self.slash_popup_key(key) {
+            return effects;
+        }
         // The composer's text, as typed, goes to the editor: from a plain message composer and from a branch edit's.
         if opens_editor(key) {
             return vec![self.lend()];
@@ -1581,6 +1789,7 @@ impl State {
                 return vec![self.sessions_ask().unwrap_or(Effect::Bell)];
             }
             KeyCode::Char('y') if ctrl => return self.copy(),
+            KeyCode::Char('x') if ctrl && !key.mods.alt => return self.open_inspect(),
             KeyCode::Char('r') if ctrl && !key.mods.alt => return self.begin_search(),
             KeyCode::Tab if !key.mods.shift && !key.mods.alt && !ctrl => {
                 if self.complete() {
@@ -1603,9 +1812,7 @@ impl State {
                     compose: Compose::Message { .. },
                     ..
                 } => {
-                    // An open menu is put in the transcript and its rows are free again.
-                    if self.menu.is_some() {
-                        self.flush_menu();
+                    if self.dismiss_menu() {
                         return Vec::new();
                     }
                 }
@@ -1636,13 +1843,20 @@ impl State {
             | KeyCode::PageDown => {}
         }
         match self.composer.on_key(key, self.cols) {
-            Outcome::SubmitRequested => self.submit(),
+            Outcome::SubmitRequested => {
+                self.slash_pick.reset();
+                self.submit()
+            }
             // Up found nothing to recall: while the earlier prompts are being read the row says so.
             Outcome::Ignored if key.code == KeyCode::Up => {
                 self.earlier = self.earlier.asked();
                 Vec::new()
             }
-            Outcome::Edited | Outcome::Ignored => Vec::new(),
+            Outcome::Edited => {
+                self.slash_pick.reset();
+                Vec::new()
+            }
+            Outcome::Ignored => Vec::new(),
         }
     }
 
@@ -1657,6 +1871,10 @@ impl State {
             ),
             Some(Overlay::Sessions(_)) => (
                 "the session list is open",
+                "close it with Esc, then press Ctrl-G in the composer",
+            ),
+            Some(Overlay::Inspect(_)) => (
+                "the inspector is open",
                 "close it with Esc, then press Ctrl-G in the composer",
             ),
             Some(Overlay::Closed) | None => (
@@ -1750,7 +1968,9 @@ impl State {
     fn update(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
         // Only these can change the composer's text, its caret or who has the keys; a tick, a resize or a focus report
         // cannot, so they cost the mention nothing.
-        let may_move_mention = matches!(msg, Msg::Key(_) | Msg::Paste { .. } | Msg::Event(_));
+        let is_text_delta = matches!(msg, Msg::Event(UiEvent::TextDelta { .. }));
+        let may_move_mention =
+            !is_text_delta && matches!(msg, Msg::Key(_) | Msg::Paste { .. } | Msg::Event(_));
         let mut effects = match msg {
             Msg::Event(event) => self.on_event(event),
             Msg::Key(key) => {
@@ -1767,6 +1987,7 @@ impl State {
                     vec![Effect::Bell]
                 } else {
                     self.composer.insert(&text);
+                    self.slash_pick.reset();
                     Vec::new()
                 }
             }
@@ -1797,12 +2018,16 @@ impl State {
         if may_move_mention {
             effects.extend(self.follow_mention());
         }
-        self.resettle();
+        // Consecutive TextDeltas coalesce in `self.stream` and settle once in `commit()` (or before any other event
+        // writes to the transcript); non-delta messages re-check layout only when a stream is open.
+        if !is_text_delta {
+            self.settle_stream();
+        }
         effects
     }
 
     /// Whether an edit of an earlier message is in progress: its composer's text is what the branch will say, as it is.
-    fn is_editing(&self) -> bool {
+    pub(crate) fn is_editing(&self) -> bool {
         matches!(
             self.mode,
             Mode::Idle {
@@ -1827,6 +2052,32 @@ impl State {
     }
 }
 
+fn tool_outcome_label(outcome: &ToolOutcome) -> String {
+    match outcome {
+        ToolOutcome::Done {
+            exit: None | Some(0),
+        } => "ok".to_owned(),
+        ToolOutcome::Done { exit: Some(code) } => format!("exit {code}"),
+        ToolOutcome::Failed { name } => format!("failed: {name}"),
+        ToolOutcome::Rejected => "rejected".to_owned(),
+        ToolOutcome::DeniedByRule => "denied by rule".to_owned(),
+        ToolOutcome::PlanMode => "plan mode".to_owned(),
+        ToolOutcome::NeedsApproval => "needs approval".to_owned(),
+        ToolOutcome::Cancelled => "cancelled".to_owned(),
+        ToolOutcome::Interrupted => "interrupted".to_owned(),
+        ToolOutcome::NotRun => "not run".to_owned(),
+    }
+}
+
+fn shell_end_label(end: ShellEnd) -> String {
+    match end {
+        ShellEnd::Exited { code } => format!("exit {code}"),
+        ShellEnd::Signaled { signal } => format!("signal {signal}"),
+        ShellEnd::TimedOut { after_ms } => format!("timed out after {after_ms}ms"),
+        ShellEnd::Cancelled => "cancelled".to_owned(),
+    }
+}
+
 /// Applies one message and returns what the runtime must do about it. The message is read at the UI's clock.
 pub fn reduce(state: &mut State, msg: Msg) -> Vec<Effect> {
     let at = state.now;
@@ -1845,6 +2096,7 @@ pub fn reduce_at(state: &mut State, msg: Msg, at: Mono) -> Vec<Effect> {
 /// The lines take their rows from the live region's ([`State::release`] has the rule), which never holds fewer than
 /// the screen of this instant needs.
 pub fn commit(state: &mut State) -> Vec<Line> {
+    state.settle_stream();
     let lines = std::mem::take(&mut state.pending);
     let taken = u16::try_from(lines.len()).unwrap_or(u16::MAX);
     state.held = state
@@ -1918,7 +2170,7 @@ mod tests {
     fn inline(s: &State) -> bool {
         match s.mode.overlay() {
             Some(Overlay::Closed) => true,
-            Some(Overlay::Tree | Overlay::Sessions(_)) => false,
+            Some(Overlay::Tree | Overlay::Sessions(_) | Overlay::Inspect(_)) => false,
             None => card(s).is_some_and(|(_, view)| view == CardView::Inline),
         }
     }

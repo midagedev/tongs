@@ -229,6 +229,7 @@ pub(crate) fn mode_menu(shown: ApprovalMode, cursor: usize, width: u16, palette:
         title: title.truncated(width),
         options,
         selected: cursor.min(ApprovalMode::MODES.len() - 1),
+        footer: None,
     }
 }
 

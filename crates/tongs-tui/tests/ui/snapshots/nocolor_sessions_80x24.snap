@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
-tongs · sessions                                    ↑↓ move  ⏎ resume  esc close
+tongs · sessions                          ↑↓ move  / search  ⏎ resume  esc close
 
   fix the empty-input parse                                        3 turns · 36k
   ~/src/parser · qwen3.8-27b q4 · 5 min ago             ● warm · resumes at once

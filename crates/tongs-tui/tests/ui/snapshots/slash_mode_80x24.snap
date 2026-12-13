@@ -22,7 +22,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 
 
-─────────────────────────────────────────────────────────────────── mode edits ─
+─────────────────────────────────────────────────────────── ▪▪▫▫▫ · mode edits ─
 ›
   ↑↓ move  ⏎ choose  esc close      qwen3.8-27b q4 · 44k/131k ctx (33%) · parser
 --
@@ -41,7 +41,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  8: [9..72) ash
  9: [9..62) ash
 10: [9..22) ash
-21: [0..67) faint [68..73) ash [73..78) accent+bold [78..80) faint
+21: [0..59) faint [60..62) accent [62..68) faint [68..73) ash [73..78) accent+bold [78..80) faint
 22: [0..2) accent+bold
 23: [5..9) ash [13..19) ash [25..30) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash
 
@@ -58,6 +58,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  8: [9..72) ash
  9: [9..62) ash
 10: [9..22) ash
-21: [0..67) faint [68..73) ash [73..78) accent+bold [78..80) faint
+21: [0..59) faint [60..62) accent [62..68) faint [68..73) ash [73..78) accent+bold [78..80) faint
 22: [0..2) accent+bold
 23: [5..9) ash [13..19) ash [25..30) ash [36..50) ash [50..53) faint [56..57) faint [57..71) ash [71..74) faint [74..80) ash

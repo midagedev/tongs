@@ -21,6 +21,8 @@ fails by name when one of them disagrees with it.
 | `/stats` | last run and session speed: tokens a second, prompt processing, first token | the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript |
 | `/config` | the settings in force, each with where it came from | the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript |
 | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written | the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file |
+| `/theme [NAME]` | the colour palette in use; a name switches it for this chat | nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes |
+| `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) | nothing: opens the inspector overlay over this session's recorded thoughts and tool runs |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 
 - `/sessions` and `/tree` are Ctrl-O and Ctrl-T: the same request, by the same rule. With a turn running, Ctrl-O rings

@@ -20,6 +20,9 @@ pub(crate) const PROMPT_WIDTH: u16 = 2;
 // a scan of a few hundred kilobytes of text. The host reads at most this many from its file.
 pub const HISTORY_LIMIT: usize = 1000;
 
+/// Maximum undo snapshots kept per composer draft.
+const UNDO_LIMIT: usize = 64;
+
 /// What a key did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
@@ -68,6 +71,8 @@ enum Binding {
     DeleteWord,
     Backspace,
     Delete,
+    Undo,
+    Redo,
     Left,
     Right,
     Up,
@@ -89,6 +94,8 @@ impl Binding {
             KeyCode::Char('u') if mods.ctrl => Some(Binding::DeleteToLineStart),
             KeyCode::Char('k') if mods.ctrl => Some(Binding::DeleteToLineEnd),
             KeyCode::Char('w') if mods.ctrl => Some(Binding::DeleteWord),
+            KeyCode::Char('z' | '_') if mods.ctrl && !mods.alt => Some(Binding::Undo),
+            KeyCode::Char('z') if mods.alt && !mods.ctrl => Some(Binding::Redo),
             KeyCode::Char(_)
             | KeyCode::Tab
             | KeyCode::Esc
@@ -96,8 +103,11 @@ impl Binding {
             | KeyCode::PageDown => None,
             KeyCode::Enter if mods.shift || mods.alt => Some(Binding::NewLine),
             KeyCode::Enter => Some(Binding::Submit),
+            KeyCode::Backspace if mods.alt => Some(Binding::DeleteWord),
             KeyCode::Backspace => Some(Binding::Backspace),
             KeyCode::Delete => Some(Binding::Delete),
+            KeyCode::Left if mods.ctrl || mods.alt => Some(Binding::WordLeft),
+            KeyCode::Right if mods.ctrl || mods.alt => Some(Binding::WordRight),
             KeyCode::Left => Some(Binding::Left),
             KeyCode::Right => Some(Binding::Right),
             KeyCode::Home => Some(Binding::LineStart),
@@ -116,7 +126,9 @@ impl Binding {
             | Binding::DeleteToLineEnd
             | Binding::DeleteWord
             | Binding::Backspace
-            | Binding::Delete => KeyUse::Edits,
+            | Binding::Delete
+            | Binding::Undo
+            | Binding::Redo => KeyUse::Edits,
             Binding::LineStart
             | Binding::LineEnd
             | Binding::WordLeft
@@ -176,6 +188,90 @@ pub(crate) struct Composer {
     history: VecDeque<String>,
     /// Whether the text is the person's own or an entry of the history, as recalled.
     recall: Recall,
+    /// Bounded undo/redo edit history and word-coalescing state machine for the current draft.
+    edits: EditHistory,
+}
+
+/// Coalescing phase of [`EditHistory`]: contiguous non-whitespace character insertions share one undo entry.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Coalesce {
+    #[default]
+    Idle,
+    Word,
+}
+
+/// How an insertion records itself in [`EditHistory`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InsertRecord {
+    /// Snapshot was already recorded by the caller (e.g. compound `replace`).
+    AlreadyRecorded,
+    /// Discrete edit (paste, newline, whitespace) starting a fresh undo entry.
+    Discrete,
+    /// Single non-whitespace character eligible to coalesce with the current word entry.
+    WordChar,
+}
+
+/// Bounded undo/redo state machine owning `undo`, `redo`, and `coalesce` together behind total transitions.
+#[derive(Debug, Default)]
+struct EditHistory {
+    undo: Vec<(String, usize)>,
+    redo: Vec<(String, usize)>,
+    coalesce: Coalesce,
+}
+
+impl EditHistory {
+    fn record(&mut self, text: &str, cursor: usize, kind: InsertRecord) {
+        let coalesce_next = match kind {
+            InsertRecord::AlreadyRecorded => return,
+            InsertRecord::Discrete => Coalesce::Idle,
+            InsertRecord::WordChar => Coalesce::Word,
+        };
+        self.redo.clear();
+        if coalesce_next == Coalesce::Word && self.coalesce == Coalesce::Word {
+            return;
+        }
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push((text.to_owned(), cursor));
+        self.coalesce = coalesce_next;
+    }
+
+    fn undo(&mut self, text: &mut String, cursor: &mut usize) -> Outcome {
+        let Some((prev_text, prev_cursor)) = self.undo.pop() else {
+            return Outcome::Ignored;
+        };
+        if self.redo.len() >= UNDO_LIMIT {
+            self.redo.remove(0);
+        }
+        self.redo.push((mem::replace(text, prev_text), *cursor));
+        *cursor = prev_cursor.min(text.len());
+        self.coalesce = Coalesce::Idle;
+        Outcome::Edited
+    }
+
+    fn redo(&mut self, text: &mut String, cursor: &mut usize) -> Outcome {
+        let Some((next_text, next_cursor)) = self.redo.pop() else {
+            return Outcome::Ignored;
+        };
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push((mem::replace(text, next_text), *cursor));
+        *cursor = next_cursor.min(text.len());
+        self.coalesce = Coalesce::Idle;
+        Outcome::Edited
+    }
+
+    fn break_coalesce(&mut self) {
+        self.coalesce = Coalesce::Idle;
+    }
+
+    fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+        self.coalesce = Coalesce::Idle;
+    }
 }
 
 /// Where the composer's text came from.
@@ -553,9 +649,31 @@ impl Composer {
     /// Empties the text. A search that is open ends first ([`Composer::end_search`]).
     pub(crate) fn clear(&mut self) {
         self.end_search();
+        if !self.text.is_empty() {
+            self.edits
+                .record(&self.text, self.cursor, InsertRecord::Discrete);
+        }
         self.text.clear();
         self.cursor = 0;
         self.edited();
+    }
+
+    /// Reverts the last edit from the undo stack, pushing the current state to redo.
+    fn undo(&mut self) -> Outcome {
+        let outcome = self.edits.undo(&mut self.text, &mut self.cursor);
+        if outcome == Outcome::Edited {
+            self.edited();
+        }
+        outcome
+    }
+
+    /// Reapplies the last undone edit from the redo stack.
+    fn redo(&mut self) -> Outcome {
+        let outcome = self.edits.redo(&mut self.text, &mut self.cursor);
+        if outcome == Outcome::Edited {
+            self.edited();
+        }
+        outcome
     }
 
     /// The text was changed by hand, sent or cleared: it is the person's own now, and the draft a walk through the
@@ -568,11 +686,16 @@ impl Composer {
     /// before the caret is put in NFC again so a combining mark typed after its base joins it. A search that is open ends
     /// first ([`Composer::end_search`]), so the text inserted into is the draft, never a match the search shows.
     pub(crate) fn insert(&mut self, text: &str) {
+        self.insert_recorded(text, InsertRecord::Discrete);
+    }
+
+    fn insert_recorded(&mut self, text: &str, record: InsertRecord) {
         self.end_search();
         let inserted = normalise(text);
         if inserted.is_empty() {
             return;
         }
+        self.edits.record(&self.text, self.cursor, record);
         let after = self.text.split_off(self.cursor);
         self.text.push_str(&inserted);
         let composed: String = self.text.nfc().collect();
@@ -594,6 +717,7 @@ impl Composer {
         self.end_search();
         let text = std::mem::take(&mut self.text);
         self.cursor = 0;
+        self.edits.clear();
         self.edited();
         let pushed = if self.history.back() == Some(&line) {
             Pushed::Repeat
@@ -650,6 +774,8 @@ impl Composer {
 
     fn remove(&mut self, from: usize, to: usize) {
         if from < to && to <= self.text.len() {
+            self.edits
+                .record(&self.text, self.cursor, InsertRecord::Discrete);
             self.text.replace_range(from..to, "");
             self.cursor = from;
             self.edited();
@@ -734,6 +860,7 @@ impl Composer {
             at = row.start + i + g.len();
         }
         self.cursor = at;
+        self.edits.break_coalesce();
         true
     }
 
@@ -773,7 +900,12 @@ impl Composer {
         match binding {
             Binding::Insert(c) => {
                 let mut buf = [0u8; 4];
-                self.insert(c.encode_utf8(&mut buf));
+                let record = if c.is_whitespace() {
+                    InsertRecord::Discrete
+                } else {
+                    InsertRecord::WordChar
+                };
+                self.insert_recorded(c.encode_utf8(&mut buf), record);
                 Outcome::Edited
             }
             Binding::NewLine => {
@@ -814,6 +946,8 @@ impl Composer {
                 self.remove(self.cursor, self.next_boundary(self.cursor));
                 Outcome::Edited
             }
+            Binding::Undo => self.undo(),
+            Binding::Redo => self.redo(),
             Binding::Left => self.set_cursor(self.prev_boundary(self.cursor)),
             Binding::Right => self.set_cursor(self.next_boundary(self.cursor)),
             Binding::Up => {
@@ -835,6 +969,7 @@ impl Composer {
 
     fn set_cursor(&mut self, at: usize) -> Outcome {
         self.cursor = at.min(self.text.len());
+        self.edits.break_coalesce();
         Outcome::Edited
     }
 
@@ -852,9 +987,11 @@ impl Composer {
             && self.text.is_char_boundary(to)
             && to <= self.text.len()
         {
+            self.edits
+                .record(&self.text, self.cursor, InsertRecord::Discrete);
             self.text.replace_range(from..to, "");
             self.cursor = from;
-            self.insert(text);
+            self.insert_recorded(text, InsertRecord::AlreadyRecorded);
         }
     }
 
@@ -1654,5 +1791,56 @@ mod tests {
         c.replace(0, 0, ">");
         assert!(!c.is_searching(), "replace");
         assert_eq!(c.text, ">dra", "replace is made in the draft");
+    }
+
+    #[test]
+    fn word_navigation_and_undo_redo_work_with_bounded_history() {
+        use crate::msg::Mods;
+        let alt = |code| Key {
+            code,
+            mods: Mods {
+                alt: true,
+                ..Mods::default()
+            },
+        };
+        let ctrl = |code| Key {
+            code,
+            mods: Mods {
+                ctrl: true,
+                ..Mods::default()
+            },
+        };
+        let mut c = Composer::default();
+        for ch in "hello world".chars() {
+            c.on_key(Key::char(ch), 40);
+        }
+        assert_eq!(c.text(), "hello world");
+        // Ctrl-Left moves to start of "world"; Alt-Left moves to start of "hello".
+        c.on_key(ctrl(KeyCode::Left), 40);
+        assert_eq!(c.caret_byte(), 6);
+        c.on_key(alt(KeyCode::Left), 40);
+        assert_eq!(c.caret_byte(), 0);
+        c.on_key(ctrl(KeyCode::Right), 40);
+        assert_eq!(c.caret_byte(), 5);
+        // Alt-Backspace deletes "hello".
+        c.on_key(alt(KeyCode::Backspace), 40);
+        assert_eq!(c.text(), " world");
+        // Ctrl-Z undoes the deletion; Alt-Z redoes it.
+        assert_eq!(c.on_key(Key::ctrl('z'), 40), Outcome::Edited);
+        assert_eq!(c.text(), "hello world");
+        assert_eq!(c.on_key(alt(KeyCode::Char('z')), 40), Outcome::Edited);
+        assert_eq!(c.text(), " world");
+        // Undo back through coalesced word typing.
+        c.on_key(Key::ctrl('z'), 40);
+        assert_eq!(c.text(), "hello world");
+        c.on_key(Key::ctrl('z'), 40);
+        assert_eq!(c.text(), "hello ");
+        c.on_key(Key::ctrl('z'), 40);
+        assert_eq!(c.text(), "hello");
+        c.on_key(Key::ctrl('z'), 40);
+        assert_eq!(c.text(), "");
+        assert_eq!(c.on_key(Key::ctrl('z'), 40), Outcome::Ignored);
+        assert_eq!(key_use(Key::ctrl('z')), Some(KeyUse::Edits));
+        assert_eq!(key_use(ctrl(KeyCode::Left)), Some(KeyUse::Moves));
     }
 }

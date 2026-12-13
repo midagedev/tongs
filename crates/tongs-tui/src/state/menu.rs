@@ -6,12 +6,13 @@
 //! whole, as the answer of the command, however few of them the live region had room for. It never outlives what it
 //! lists: with no mode told to the UI (or no header, for the engines) it draws nothing and has no keys.
 
-use super::{Compose, Last, Mode, Overlay, State, Tail};
+use super::{Compose, Last, Mode, Overlay, State, Tail, ThemePulse};
 use crate::composer::{KeyUse, key_use};
 use crate::menu::{Choice, Kind, OpenMenu, Rows};
 use crate::msg::{Effect, Key, KeyCode};
 use crate::permission::{ApprovalMode, ModeShown, mode_index, mode_menu, mode_rows};
-use crate::slash::rows::{engine_menu, model_rows};
+use crate::slash::rows::{engine_menu, model_rows, theme_menu, theme_rows};
+use crate::style::{Palette, Scheme, Theme};
 use crate::text::Line;
 
 impl State {
@@ -43,6 +44,7 @@ impl State {
                     0
                 }
             }
+            Some(Kind::Theme { .. }) => Scheme::ALL.len(),
             None => 0,
         }
     }
@@ -58,6 +60,9 @@ impl State {
                 let chosen = self.chosen.as_deref()?;
                 self.engines.iter().position(|engine| engine.name == chosen)
             }
+            Kind::Theme { .. } => Scheme::ALL
+                .iter()
+                .position(|scheme| *scheme == self.palette.scheme()),
         }
     }
 
@@ -79,6 +84,7 @@ impl State {
                     self.palette,
                 ))
             }
+            Kind::Theme { .. } => Some(theme_menu(self.cols, self.palette, open.cursor)),
         }
     }
 
@@ -100,6 +106,7 @@ impl State {
                     self.palette,
                 ))
             }
+            Kind::Theme { .. } => Some(theme_rows(self.cols, self.palette)),
         }
     }
 
@@ -140,7 +147,8 @@ impl State {
 
     /// The mode in force changed (the host said so: a Shift-Tab, `/mode NAME`, a menu's own choice): an open `/mode` menu's
     /// cursor goes to it, so the mark follows the mode.
-    pub(super) fn menu_follows(&mut self, mode: ApprovalMode) {
+    pub(super) fn mode_is(&mut self, mode: ApprovalMode) {
+        self.shown_mode = ModeShown::Is(mode);
         if let Some(open) = self.menu.as_mut()
             && open.kind == Kind::Mode
         {
@@ -185,14 +193,65 @@ impl State {
         let len = self.menu_len();
         if key == Key::plain(KeyCode::Up) {
             self.menu = Some(open.up(len));
+            self.preview();
             Some(Vec::new())
         } else if key == Key::plain(KeyCode::Down) {
             self.menu = Some(open.down(len));
+            self.preview();
+            Some(Vec::new())
+        } else if matches!(open.kind, Kind::Theme { .. })
+            && [KeyCode::Left, KeyCode::Right, KeyCode::Tab]
+                .into_iter()
+                .any(|code| key == Key::plain(code))
+        {
+            let flipped = match self.palette.theme() {
+                Theme::Dark => Theme::Light,
+                Theme::Light => Theme::Dark,
+            };
+            self.repaint(self.palette.with_theme(flipped));
             Some(Vec::new())
         } else if self.chooses(key) {
             Some(self.choose())
         } else {
             None
+        }
+    }
+
+    /// The palette changes to `next`, with the one shimmer that says so.
+    pub(super) fn repaint(&mut self, next: Palette) {
+        if next != self.palette {
+            self.palette = next;
+            self.theme_pulse = ThemePulse::start(self.now, self.motion);
+        }
+    }
+
+    /// A `/theme` menu shows the scheme its cursor is on: the screen is the preview.
+    fn preview(&mut self) {
+        if let Some(open) = self.menu
+            && matches!(open.kind, Kind::Theme { .. })
+            && let Some(scheme) = Scheme::ALL.get(open.cursor)
+        {
+            self.repaint(self.palette.with_scheme(*scheme));
+        }
+    }
+
+    /// Esc on an open menu: a `/theme` menu goes back to the palette it opened with and leaves nothing; the others are
+    /// written to the transcript as the answer they are. Whether a menu was open.
+    pub(super) fn dismiss_menu(&mut self) -> bool {
+        match self.menu {
+            Some(OpenMenu {
+                kind: Kind::Theme { saved },
+                ..
+            }) => {
+                self.palette = saved;
+                self.menu = None;
+                true
+            }
+            Some(_) => {
+                self.flush_menu();
+                true
+            }
+            None => false,
         }
     }
 
@@ -206,6 +265,7 @@ impl State {
                 .engines
                 .get(at)
                 .map(|engine| Choice::Engine(engine.name.clone())),
+            Kind::Theme { .. } => Scheme::ALL.get(at).map(|_| Choice::Theme),
         }
     }
 }

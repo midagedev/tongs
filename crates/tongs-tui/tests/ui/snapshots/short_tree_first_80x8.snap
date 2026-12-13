@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|tongs · tree                                ↑↓ move  ⏎ switch  e edit  esc close
+ 0|tongs · tree                      ↑↓ move  / filter  ⏎ switch  e edit  esc close
  1|
  2|▸ ● turn 1 of sixty                                                   4.4k  warm
  3|  └─● turn 2 of sixty                                                 8.8k  warm

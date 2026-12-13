@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::permission::{ApprovalMode, SandboxShown};
 use crate::show::Show;
 pub use crate::speed::{DecodeRate, Figures, RateSource, StatsCard, StatsRequest, StatsSession};
+use crate::style::Scheme;
 
 /// A point on the UI's one monotonic clock, in milliseconds. The runtime counts it from its own start; the core of the
 /// UI never reads a clock (design §11.4 names `Tick(Instant)`: `std`'s `Instant` can be neither stored in a log nor
@@ -957,6 +958,21 @@ pub enum UiEvent {
         /// What the note says, without the opening words every note starts with ("Context from tongs, not from the user: "); the
         /// row cuts it to the screen's width.
         text: String,
+    },
+    /// The colour scheme chosen by `--theme` or the config file (`forge` when omitted).
+    SchemeIs {
+        /// The scheme.
+        scheme: Scheme,
+    },
+    /// Workspace metadata read once at chat start without spawning subprocesses: current git branch (from `.git/HEAD`)
+    /// and loaded project instructions file name (`AGENTS.md` / `CLAUDE.md`).
+    WorkspaceInfo {
+        /// Current git branch or short detached HEAD SHA, when inside a git repository.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        git_branch: Option<String>,
+        /// Name of the loaded project file, when present.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_file: Option<String>,
     },
 }
 

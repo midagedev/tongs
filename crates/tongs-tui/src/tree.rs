@@ -17,15 +17,17 @@
 
 use crate::buffer::Buffer;
 use crate::event::{Cost, NodeId, Price, Tail, Tokens, TreeNode, TreeSnapshot};
+use crate::fuzzy::{FilterStep, ListFilter, match_score, push_highlighted};
 use crate::layout::{Cell, lines, span};
 use crate::meter::{at_most, format_tokens};
 use crate::sessions::{hints, overlay_title};
-use crate::style::{Palette, Role, Style};
+use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width};
 use std::collections::BTreeMap;
 
-/// One displayed row of the tree.
+/// One displayed row of the tree, with its static display strings derived once when a snapshot arrives so each frame
+/// of the overlay allocates almost nothing.
 #[derive(Debug)]
 struct TreeRow {
     node: usize,
@@ -33,6 +35,19 @@ struct TreeRow {
     /// The guides' width: each guide character is one column, so this is their count, kept to spare a frame the
     /// grapheme walk over a deep row's guides.
     guides_width: u16,
+    /// The guides before the final two-character connector (used directly when the guides fit `w / 2`).
+    trunk: String,
+    /// The final connector (`├─` / `└─`, or empty for a root).
+    branch: String,
+    /// The node's label, already cleaned.
+    label: String,
+    /// The formatted token column text.
+    tokens: String,
+    /// The width of `tokens`.
+    tokens_width: u16,
+    /// The formatted price text and its role.
+    price_text: String,
+    price_role: Role,
     on_path: bool,
 }
 
@@ -71,6 +86,8 @@ pub(crate) struct TreeModel {
     crumbs: Crumbs,
     /// The widths of the size and price columns.
     columns: (u16, u16),
+    /// Explicit `/` live fuzzy filter state machine (`Off` when browsing normally).
+    filter: ListFilter,
 }
 
 /// The breadcrumb's labels, and where they come from.
@@ -104,6 +121,16 @@ fn crumb(label: &str) -> (String, u16) {
     (label, width)
 }
 
+fn score_tree_row(query: &str, row: &TreeRow, nodes: &[TreeNode]) -> Option<i32> {
+    let label_score = match_score(query, &row.label).map(|m| m.score);
+    let prompt_score = nodes
+        .get(row.node)
+        .and_then(|n| n.prompt.as_deref())
+        .and_then(|p| match_score(query, p))
+        .map(|m| m.score - 10);
+    label_score.into_iter().chain(prompt_score).max()
+}
+
 impl TreeModel {
     pub(crate) fn is_empty(&self) -> bool {
         self.snapshot.nodes.is_empty()
@@ -122,18 +149,16 @@ impl TreeModel {
                 .collect(),
         );
         self.columns = self.rows.iter().fold((0u16, 0u16), |(tw, pw), row| {
-            self.snapshot.nodes.get(row.node).map_or((tw, pw), |node| {
-                let active = node.id == self.snapshot.active;
-                (
-                    tw.max(display_width(&tokens_text(node.tokens))),
-                    pw.max(display_width(&price_text(node.price, active).0)),
-                )
-            })
+            (
+                tw.max(row.tokens_width),
+                pw.max(display_width(&row.price_text)),
+            )
         });
         self.selection = match (self.selection, keep.and_then(|id| self.row_of(id))) {
             (Selection::Chosen(_), Some(row)) => Selection::Chosen(row),
             (Selection::Active(_), _) | (Selection::Chosen(_), None) => self.on_active(),
         };
+        self.rebuild_filter();
     }
 
     fn id_of(&self, row: &TreeRow) -> Option<NodeId> {
@@ -231,10 +256,21 @@ impl TreeModel {
                 "├─"
             };
             let row_guides = format!("{guides}{connector}");
+            let active = node.id == self.snapshot.active;
+            let tokens = tokens_text(node.tokens);
+            let tokens_width = display_width(&tokens);
+            let (price_text, price_role) = price_text(node.price, active);
             rows.push(TreeRow {
                 node: index,
                 guides_width: u16::try_from(row_guides.chars().count()).unwrap_or(u16::MAX),
+                trunk: guides.clone(),
+                branch: connector.to_owned(),
                 guides: row_guides,
+                label: clean(&node.label),
+                tokens,
+                tokens_width,
+                price_text,
+                price_role,
                 on_path: on_path.contains(&node.id),
             });
             let child_guides = if is_root {
@@ -251,22 +287,78 @@ impl TreeModel {
     }
 
     pub(crate) fn selected_id(&self) -> Option<NodeId> {
-        self.rows
-            .get(self.selection.row())
-            .and_then(|row| self.id_of(row))
+        let row_idx = self.active_row_index()?;
+        self.rows.get(row_idx).and_then(|row| self.id_of(row))
     }
 
     /// The selected node, if the person moved the selection to it; `None` while it follows the active node.
     pub(crate) fn chosen_id(&self) -> Option<NodeId> {
+        if self.filter.is_on() {
+            return self.selected_id();
+        }
         match self.selection {
             Selection::Chosen(_) => self.selected_id(),
             Selection::Active(_) => None,
         }
     }
 
-    /// Opens the overlay with the selection on the active node.
+    /// Opens the overlay with the selection on the active node and any prior filter cleared.
     pub(crate) fn select_active(&mut self) {
+        self.filter.reset();
         self.selection = self.on_active();
+    }
+
+    /// Whether the `/` fuzzy filter bar is currently open in the tree overlay.
+    pub(crate) const fn is_filtering(&self) -> bool {
+        self.filter.is_on()
+    }
+
+    /// Opens the `/` fuzzy filter bar.
+    pub(crate) fn start_filter(&mut self) {
+        self.filter.start(self.rows.len(), self.selection.row());
+    }
+
+    /// Appends a character to the `/` filter query.
+    pub(crate) fn filter_push(&mut self, c: char) {
+        let rows = &self.rows;
+        let nodes = &self.snapshot.nodes;
+        let fallback = self.selection.row();
+        self.filter.push(c, rows.len(), fallback, |query, idx| {
+            score_tree_row(query, rows.get(idx)?, nodes)
+        });
+    }
+
+    /// Removes the last character from the `/` filter query.
+    pub(crate) fn filter_pop(&mut self) {
+        let rows = &self.rows;
+        let nodes = &self.snapshot.nodes;
+        let fallback = self.selection.row();
+        self.filter.pop(rows.len(), fallback, |query, idx| {
+            score_tree_row(query, rows.get(idx)?, nodes)
+        });
+    }
+
+    /// Closes the `/` filter bar, keeping selection on the currently highlighted match when one exists.
+    pub(crate) fn clear_filter(&mut self) {
+        if let Some(row_idx) = self.filter.close() {
+            self.selection = Selection::Chosen(row_idx);
+        }
+    }
+
+    fn rebuild_filter(&mut self) {
+        let rows = &self.rows;
+        let nodes = &self.snapshot.nodes;
+        let fallback = self.selection.row();
+        self.filter.rebuild(rows.len(), fallback, |query, idx| {
+            score_tree_row(query, rows.get(idx)?, nodes)
+        });
+    }
+
+    fn active_row_index(&self) -> Option<usize> {
+        match &self.filter {
+            ListFilter::On(active) => active.selected(),
+            ListFilter::Off => Some(self.selection.row()),
+        }
     }
 
     /// The selection on the active node's row, to follow it.
@@ -280,6 +372,9 @@ impl TreeModel {
     }
 
     pub(crate) fn move_selection(&mut self, down: bool) {
+        if self.filter.step(down) == FilterStep::Moved {
+            return;
+        }
         let last = self.rows.len().saturating_sub(1);
         let row = self.selection.row();
         self.selection = Selection::Chosen(if down {
@@ -291,8 +386,9 @@ impl TreeModel {
 
     /// The node the overlay's selection is on.
     pub(crate) fn selected_node(&self) -> Option<&TreeNode> {
+        let row_idx = self.active_row_index()?;
         self.rows
-            .get(self.selection.row())
+            .get(row_idx)
             .and_then(|row| self.snapshot.nodes.get(row.node))
     }
 
@@ -359,7 +455,7 @@ impl TreeModel {
     fn row_line(
         &self,
         row: &TreeRow,
-        index: usize,
+        selected: bool,
         columns: (u16, u16),
         w: u16,
         palette: Palette,
@@ -367,68 +463,98 @@ impl TreeModel {
         let Some(node) = self.snapshot.nodes.get(row.node) else {
             return Line::new();
         };
-        let selected = index == self.selection.row();
         let active = node.id == self.snapshot.active;
+        let on = |role: Role| {
+            if selected {
+                palette.on(role, Tint::Selected)
+            } else {
+                palette.style(role)
+            }
+        };
+        let space_style = if selected {
+            palette.surface_style(Tint::Selected)
+        } else {
+            Style::DEFAULT
+        };
         let mut line = if selected {
-            Line::styled("▸ ", palette.style(Role::Hot))
+            Line::styled("▸ ", on(Role::Hot))
         } else {
             Line::styled("  ", Style::DEFAULT)
         };
-        let guides = if row.guides_width > w / 2 {
+        let hot = if row.on_path {
+            on(Role::Accent)
+        } else {
+            on(Role::Faint)
+        };
+        if row.guides_width > w / 2 {
             let keep = usize::from(w / 2).saturating_sub(1);
             let tail: Vec<char> = row.guides.chars().rev().take(keep).collect();
-            format!("…{}", tail.into_iter().rev().collect::<String>())
+            let guides = format!("…{}", tail.into_iter().rev().collect::<String>());
+            let connector = guides.chars().rev().take(2).count();
+            let split = guides.chars().count().saturating_sub(connector);
+            let trunk: String = guides.chars().take(split).collect();
+            let branch: String = guides.chars().skip(split).collect();
+            line.push_known(trunk, on(Role::Faint));
+            line.push_known(branch, hot);
         } else {
-            row.guides.clone()
-        };
-        let connector = guides.chars().rev().take(2).count();
-        let split = guides.chars().count().saturating_sub(connector);
-        let (trunk, branch): (String, String) = (
-            guides.chars().take(split).collect(),
-            guides.chars().skip(split).collect(),
-        );
-        line.push_text(&trunk, palette.style(Role::Faint));
-        let hot = if row.on_path {
-            palette.style(Role::Accent)
-        } else {
-            palette.style(Role::Faint)
-        };
-        line.push_text(&branch, hot);
-        let (glyph, glyph_style) = if active {
-            ("◉", palette.style(Role::Hot))
-        } else if row.on_path {
-            ("●", palette.style(Role::Accent))
-        } else {
-            ("○", palette.style(Role::Faint))
-        };
-        line.push_text(glyph, glyph_style);
-        line.push_text(" ", Style::DEFAULT);
-        let mut label_style = if row.on_path {
-            palette.style(Role::Text)
-        } else {
-            palette.style(Role::Dim)
-        };
-        if selected {
-            label_style = palette.style(Role::Text).bold();
+            line.push_known(row.trunk.clone(), on(Role::Faint));
+            line.push_known(row.branch.clone(), hot);
         }
+        let (glyph, glyph_style) = if active {
+            ("◉", on(Role::Hot))
+        } else if row.on_path {
+            ("●", on(Role::Accent))
+        } else {
+            ("○", on(Role::Faint))
+        };
+        line.push_known(glyph.to_owned(), glyph_style);
+        line.push_known(" ".to_owned(), space_style);
+        let label_style = if selected {
+            on(Role::Text).bold()
+        } else if row.on_path {
+            on(Role::Text)
+        } else {
+            on(Role::Dim)
+        };
+        let hit_style = on(Role::Accent).bold();
+        let make_label = |room: u16| {
+            let mut label = Line::new();
+            if let Some(query) = self.filter.non_empty_query()
+                && let Some(matched) = match_score(query, &row.label)
+            {
+                push_highlighted(
+                    &mut label,
+                    &row.label,
+                    &matched.positions,
+                    label_style,
+                    hit_style,
+                );
+            } else {
+                label.push_known(row.label.clone(), label_style);
+            }
+            label.truncated(room)
+        };
         let (tokens_w, price_w) = columns;
         let right_w = tokens_w + 2 + price_w;
         let room = w.saturating_sub(line.width() + right_w + 2);
         if room >= 6 {
-            line.append(&Line::styled(&clean(&node.label), label_style).truncated(room));
+            line.append(&make_label(room));
             let pad = w.saturating_sub(line.width() + right_w);
-            line.push_text(&" ".repeat(usize::from(pad)), Style::DEFAULT);
-            let tokens = tokens_text(node.tokens);
-            let tokens_pad = tokens_w.saturating_sub(display_width(&tokens));
-            line.push_text(&" ".repeat(usize::from(tokens_pad)), Style::DEFAULT);
-            line.push_text(&tokens, palette.style(Role::Dim));
-            line.push_text("  ", Style::DEFAULT);
-            line.append(&price_line(node.price, active, palette));
+            line.push_known(" ".repeat(usize::from(pad)), space_style);
+            let tokens_pad = tokens_w.saturating_sub(row.tokens_width);
+            line.push_known(" ".repeat(usize::from(tokens_pad)), space_style);
+            line.push_known(row.tokens.clone(), on(Role::Dim));
+            line.push_known("  ".to_owned(), space_style);
+            line.push_known(row.price_text.clone(), on(row.price_role));
         } else {
             let room = w.saturating_sub(line.width());
-            line.append(&Line::styled(&clean(&node.label), label_style).truncated(room));
+            line.append(&make_label(room));
         }
-        line.truncated(w)
+        let mut line = line.truncated(w);
+        if selected {
+            line.pad_surface(w, Tint::Selected, palette);
+        }
+        line
     }
 
     /// Draws the overlay over the whole buffer: a title, the tree with the selected row in view, and the selected move
@@ -438,49 +564,98 @@ impl TreeModel {
         if h == 0 || w == 0 {
             return;
         }
-        let rows = &self.rows;
-        let keys = hints(
-            &[
-                ("↑↓", "move"),
-                ("⏎", "switch"),
-                ("e", "edit"),
-                ("esc", "close"),
-            ],
-            palette,
-        );
+        let active_filter = self.filter.active();
+        let keys = if active_filter.is_some() {
+            hints(
+                &[("↑↓", "move"), ("⏎", "switch"), ("esc", "clear")],
+                palette,
+            )
+        } else {
+            hints(
+                &[
+                    ("↑↓", "move"),
+                    ("/", "filter"),
+                    ("⏎", "switch"),
+                    ("e", "edit"),
+                    ("esc", "close"),
+                ],
+                palette,
+            )
+        };
         let title = overlay_title("tree", palette);
         buf.put_line(0, 0, &title.truncated(w), w);
         if title.width() + keys.width() + 2 <= w {
             buf.put_line(w - keys.width(), 0, &keys, w);
         }
-        let list_top = if h >= 6 { 2 } else { 1 };
-        let footer = if h >= 6 { 2 } else { u16::from(h >= 3) };
+        if let Some(active) = active_filter
+            && h >= 4
+        {
+            let mut bar = Line::styled("  / ", palette.style(Role::Accent).bold());
+            bar.push_text(&clean(active.query()), palette.style(Role::Text));
+            bar.push_text(
+                &format!("  ({}/{})", active.hits().len(), self.rows.len()),
+                palette.style(Role::Dim),
+            );
+            buf.put_line(0, 1, &bar.truncated(w), w);
+        }
+        let list_top = if h >= 6 || (active_filter.is_some() && h >= 4) {
+            2
+        } else {
+            1
+        };
+        let preview_row = (h >= 12)
+            .then(|| self.selected_node().and_then(|n| n.prompt.as_deref()))
+            .flatten()
+            .and_then(|p| p.lines().map(str::trim).find(|l| !l.is_empty()))
+            .map(clean);
+        let footer = if h >= 6 {
+            2 + u16::from(preview_row.is_some())
+        } else {
+            u16::from(h >= 3)
+        };
         let list_h = h.saturating_sub(list_top + footer).max(1);
-        if rows.is_empty() && list_top < h {
+
+        let (visible_len, cursor) = match active_filter {
+            Some(active) => (active.hits().len(), active.cursor()),
+            None => (self.rows.len(), self.selection.row()),
+        };
+
+        if self.rows.is_empty() && list_top < h {
             // No tree is read yet: the host reads it after the session opens, and the overlay says it is read. Enter
             // closes it, with nowhere to go.
             let reading = Line::styled("reading the tree…", palette.style(Role::Dim));
             buf.put_line(0, list_top, &reading.truncated(w), w);
+        } else if active_filter.is_some_and(|a| a.hits().is_empty()) && list_top < h {
+            let empty = Line::styled("  no matching turn", palette.style(Role::Dim));
+            buf.put_line(0, list_top, &empty.truncated(w), w);
         }
         // The rows the list holds are the layout owner's: the selected row is always among them, and a line says how many
         // rows are hidden above and below.
         let columns = self.columns;
-        let shown = span(
-            rows.len(),
-            self.selection.row(),
-            usize::from(list_h),
-            Cell::LINE,
-        );
-        let listed = lines(shown, palette, |index| {
-            rows.get(index).map_or_else(Line::new, |row| {
-                self.row_line(row, index, columns, w, palette)
-            })
+        let shown = span(visible_len, cursor, usize::from(list_h), Cell::LINE);
+        let listed = lines(shown, palette, |vis_idx| {
+            let row_idx = match active_filter {
+                Some(active) => active.hits().get(vis_idx).copied(),
+                None => Some(vis_idx),
+            };
+            row_idx
+                .and_then(|index| self.rows.get(index))
+                .map_or_else(Line::new, |row| {
+                    self.row_line(row, vis_idx == cursor, columns, w, palette)
+                })
         });
         for (slot, line) in listed.iter().enumerate() {
             let y = list_top + u16::try_from(slot).unwrap_or(0);
             if y < h {
                 buf.put_line(0, y, line, w);
             }
+        }
+        if let Some(prompt) = preview_row
+            && h >= 3
+        {
+            let mut line = Line::styled("› ", palette.style(Role::Accent));
+            line.push_text(&prompt, palette.style(Role::Dim));
+            buf.put_line(0, h - 2, &line.truncated(w), w);
         }
         if footer > 0
             && let Some(node) = self.selected_node()
@@ -584,11 +759,6 @@ fn price_text(price: Price, active: bool) -> (String, Role) {
         }
         Cost::Unknown => ("re-read ?".to_owned(), Role::Dim),
     }
-}
-
-fn price_line(price: Price, active: bool, palette: Palette) -> Line {
-    let (text, role) = price_text(price, active);
-    Line::styled(&text, palette.style(role))
 }
 
 #[cfg(test)]

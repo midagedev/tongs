@@ -19,9 +19,9 @@
 
 use std::mem;
 
-use crate::buffer::{Buffer, Cell};
+use crate::buffer::Buffer;
 use crate::esc;
-use crate::style::Style;
+use crate::style::{Color, Style};
 use crate::text::Line;
 
 /// What a screen of the UI is: how many rows of the buffer are the live region, where the caret goes and whether it
@@ -195,22 +195,20 @@ impl Presenter {
     /// Writes `scrollback` lines above the region (they are final) and brings the terminal to `frame`, which is the
     /// first `frame.rows` rows of `buf`. Returns the bytes, or nothing when the terminal already shows this.
     pub fn present(&mut self, scrollback: &[Line], buf: &Buffer, frame: Frame) -> Vec<u8> {
-        let mut draw = Vec::new();
         if self.cols == 0 || self.rows == 0 || buf.width() != self.cols {
-            return draw;
+            return Vec::new();
         }
+        let mut out = Vec::with_capacity(256);
+        out.extend_from_slice(esc::SYNC_BEGIN);
         let screen = mem::take(&mut self.screen);
         self.screen = if frame.overlay {
-            self.overlaid(screen, scrollback, buf, &mut draw)
+            self.overlaid(screen, scrollback, buf, &mut out)
         } else {
-            self.inlined(screen, scrollback, buf, frame, &mut draw)
+            self.inlined(screen, scrollback, buf, frame, &mut out)
         };
-        if draw.is_empty() {
-            return draw;
+        if out.len() == esc::SYNC_BEGIN.len() {
+            return Vec::new();
         }
-        let mut out = Vec::with_capacity(draw.len() + 16);
-        out.extend_from_slice(esc::SYNC_BEGIN);
-        out.extend(draw);
         out.extend_from_slice(esc::SYNC_END);
         out
     }
@@ -296,18 +294,42 @@ impl Presenter {
     }
 
     fn commit_line(&self, out: &mut Vec<u8>, line: &Line) {
+        let truncated;
         let line = if line.width() > self.cols {
-            line.truncated(self.cols)
+            truncated = line.truncated(self.cols);
+            &truncated
         } else {
-            line.clone()
+            line
         };
         let mut style = Style::DEFAULT;
+        let mut active_href: Option<&str> = None;
         for span in line.spans() {
+            if span.href() != active_href {
+                if active_href.is_some() {
+                    esc::osc8_close(out);
+                }
+                if let Some(url) = span.href() {
+                    esc::osc8_open(out, url);
+                }
+                active_href = span.href();
+            }
             if span.style() != style {
                 esc::sgr(out, span.style());
                 style = span.style();
             }
             out.extend_from_slice(span.text().as_bytes());
+        }
+        if active_href.is_some() {
+            esc::osc8_close(out);
+        }
+        let fill = line.fill();
+        if fill != Color::Default && line.width() < self.cols {
+            let fill_style = Style::DEFAULT.bg(fill);
+            if style != fill_style {
+                esc::sgr(out, fill_style);
+                style = fill_style;
+            }
+            out.extend_from_slice(esc::ERASE_LINE_END);
         }
         if style != Style::DEFAULT {
             out.extend_from_slice(esc::RESET);
@@ -368,10 +390,10 @@ impl Presenter {
         }
         let mut cells = Vec::new();
         for y in 0..rows {
-            if let Some((start, bytes)) = patch(shown.front.row(y), buf.row(y)) {
+            if let Some(span) = diff_span(&shown.front, buf, y) {
                 shown.move_to_row(&mut cells, y);
-                esc::column(&mut cells, start);
-                cells.extend(bytes);
+                esc::column(&mut cells, span.start);
+                write_patch(buf, y, span, &mut cells);
                 shown.col = None;
                 shown.front.copy_row_from(y, buf);
             }
@@ -438,9 +460,9 @@ impl Presenter {
             Painted::Shown(front) => front,
         };
         for y in 0..self.rows {
-            if let Some((start, bytes)) = patch(front.row(y), buf.row(y)) {
-                esc::position(draw, y, start);
-                draw.extend(bytes);
+            if let Some(span) = diff_span(&front, buf, y) {
+                esc::position(draw, y, span.start);
+                write_patch(buf, y, span, draw);
                 front.copy_row_from(y, buf);
             }
         }
@@ -452,15 +474,31 @@ impl Presenter {
     }
 }
 
-/// The bytes that turn the row `old` into the row `new`, and the column they start at; nothing when they are equal.
+/// Where a row changed: the first column to write, one past the last cell to emit, and whether to erase to end of line.
+#[derive(Clone, Copy)]
+struct DiffSpan {
+    start: u16,
+    end: usize,
+    erase_tail: bool,
+}
+
+/// Finds the changed range of row `y` in `old_buf` vs `new_buf`; `None` when the rows are identical.
 ///
 /// A wide cluster is always written whole (its head and, by position, its continuation), a continuation is never
 /// written alone, and a changed tail of blanks is erased to the end of the row instead of being printed.
-fn patch(old: &[Cell], new: &[Cell]) -> Option<(u16, Vec<u8>)> {
+fn diff_span(old_buf: &Buffer, new_buf: &Buffer, y: u16) -> Option<DiffSpan> {
+    let old = old_buf.row(y);
+    let new = new_buf.row(y);
+    let check_links = old_buf.has_links() || new_buf.has_links();
     let mut first = None;
     let mut last = 0usize;
     for (i, (before, after)) in old.iter().zip(new).enumerate() {
-        if before != after {
+        let same = if check_links {
+            before.same_visual(after) && old_buf.link_of(before) == new_buf.link_of(after)
+        } else {
+            before == after
+        };
+        if !same {
             first.get_or_insert(i);
             last = i;
         }
@@ -482,31 +520,54 @@ fn patch(old: &[Cell], new: &[Cell]) -> Option<(u16, Vec<u8>)> {
     } else {
         last + 1
     };
-    let mut out = Vec::new();
+    Some(DiffSpan {
+        start: u16::try_from(start).unwrap_or(u16::MAX),
+        end,
+        erase_tail,
+    })
+}
+
+/// Writes the cells described by `span` straight into `out`, with no per-row intermediate buffer.
+fn write_patch(new_buf: &Buffer, y: u16, span: DiffSpan, out: &mut Vec<u8>) {
+    let new = new_buf.row(y);
+    let start = usize::from(span.start);
     let mut style = Style::DEFAULT;
-    for (i, cell) in new.iter().enumerate().take(end).skip(start) {
+    let mut active_href: Option<&str> = None;
+    for (i, cell) in new.iter().enumerate().take(span.end).skip(start) {
         if cell.width() == 0 {
             continue;
         }
+        let href = new_buf.link_of(cell);
+        if href != active_href {
+            if active_href.is_some() {
+                esc::osc8_close(out);
+            }
+            if let Some(url) = href {
+                esc::osc8_open(out, url);
+            }
+            active_href = href;
+        }
         if cell.style() != style {
-            esc::sgr(&mut out, cell.style());
+            esc::sgr(out, cell.style());
             style = cell.style();
         }
-        cell.push_utf8(&mut out);
+        cell.push_utf8(out);
         if cell.needs_resync() {
             esc::column(
-                &mut out,
+                out,
                 u16::try_from(i + usize::from(cell.width())).unwrap_or(u16::MAX),
             );
         }
     }
+    if active_href.is_some() {
+        esc::osc8_close(out);
+    }
     if style != Style::DEFAULT {
         out.extend_from_slice(esc::RESET);
     }
-    if erase_tail {
+    if span.erase_tail {
         out.extend_from_slice(esc::ERASE_LINE_END);
     }
-    Some((u16::try_from(start).unwrap_or(u16::MAX), out))
 }
 
 #[cfg(test)]
@@ -840,6 +901,84 @@ mod tests {
             ),
             "the lines took the region's place: {:?}",
             pres.screen
+        );
+    }
+
+    #[test]
+    fn osc8_links_emit_open_and_close_in_scrollback_and_live_diff() {
+        let mut pres = Presenter::new(24, 4);
+        let mut committed = Line::new();
+        committed.push_link("docs", Style::DEFAULT, "https://example.com/docs");
+        let mut live = Buffer::new(24, 4);
+        let mut live_line = Line::new();
+        live_line.push_link("site", Style::DEFAULT, "https://example.com/a");
+        live.put_line(0, 0, &live_line, 24);
+        let first = pres.present(&[committed], &live, frame(1, false));
+        assert!(
+            contains(
+                &first,
+                b"\x1b]8;;https://example.com/docs\x1b\\docs\x1b]8;;\x1b\\"
+            ),
+            "committed line wraps link in OSC 8 open and close"
+        );
+        assert!(
+            contains(
+                &first,
+                b"\x1b]8;;https://example.com/a\x1b\\site\x1b]8;;\x1b\\"
+            ),
+            "live buffer wraps link in OSC 8 open and close"
+        );
+        // Same visible text, different href -> diff must detect the href change and re-emit!
+        let mut updated = Buffer::new(24, 4);
+        let mut line2 = Line::new();
+        line2.push_link("site", Style::DEFAULT, "https://example.com/b");
+        updated.put_line(0, 0, &line2, 24);
+        let second = pres.present(&[], &updated, frame(1, false));
+        assert!(
+            contains(
+                &second,
+                b"\x1b]8;;https://example.com/b\x1b\\site\x1b]8;;\x1b\\"
+            ),
+            "changing href alone must trigger a row patch: {second:?}"
+        );
+    }
+
+    #[test]
+    fn row_tint_fills_scrollback_tail_via_bce_without_erasing_full_width_lines() {
+        use crate::style::{Depth, Palette, Role, Theme, Tint};
+
+        let palette = Palette::new(Theme::Dark, Depth::TrueColor);
+        let short = Line::styled("hi", palette.on(Role::Text, Tint::Code))
+            .with_row_tint(Tint::Code, palette);
+        let exact = Line::styled("12345678", palette.on(Role::Text, Tint::Code))
+            .with_row_tint(Tint::Code, palette);
+        let mut pres = Presenter::new(8, 4);
+        let live = Buffer::new(8, 4);
+        let bytes = pres.present(&[short, exact], &live, frame(1, false));
+        let mut parser = vt100::Parser::new(
+            std::num::NonZero::new(4).expect("non-zero"),
+            std::num::NonZero::new(8).expect("non-zero"),
+            0,
+        );
+        parser.process(&bytes);
+        let screen = parser.screen();
+        let Color::Rgb(r, g, b) = palette.tint(Tint::Code) else {
+            panic!("TrueColor palette must resolve Tint::Code to RGB");
+        };
+        assert_eq!(
+            screen.cell(0, 7).expect("cell").bgcolor(),
+            vt100::Color::Rgb(r, g, b),
+            "short committed row must paint its tail with BCE"
+        );
+        assert_eq!(
+            screen.cell(1, 7).expect("cell").contents(),
+            "8",
+            "full-width committed row must not erase its final column"
+        );
+        assert_eq!(
+            screen.cell(2, 0).expect("cell").bgcolor(),
+            vt100::Color::Default,
+            "following row must reset background cleanly"
         );
     }
 }

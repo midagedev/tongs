@@ -11,7 +11,7 @@ tongs · tree
 
 
 
-
+› try nom, please
 ⏎ switches to turn 2 · try nom · price ?
 --
 cursor (40, 11) hidden
@@ -24,7 +24,8 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [2..3) accent [25..29) ash [31..35) accent
  3: [2..5) accent [25..29) ash [31..35) accent
  4: [2..4) faint [4..6) accent [6..7) hot+bold [26..29) ash [31..35) hot+bold
- 5: [0..2) hot+bold [2..5) faint [6..13) bold [25..29) ash [31..40) ash
+ 5: [0..2) hot+bg:selected+bold [2..5) faint+bg:selected [5..6) bg:selected [6..13) bg:selected+bold [13..25) bg:selected [25..29) ash+bg:selected [29..31) bg:selected [31..40) ash+bg:selected
+10: [0..2) accent [2..17) ash
 11: [2..20) ash [20..23) faint [30..33) faint [33..40) ash
 
 == styles, light ==
@@ -35,5 +36,6 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [2..3) accent [25..29) ash [31..35) accent
  3: [2..5) accent [25..29) ash [31..35) accent
  4: [2..4) faint [4..6) accent [6..7) hot+bold [26..29) ash [31..35) hot+bold
- 5: [0..2) hot+bold [2..5) faint [6..13) bold [25..29) ash [31..40) ash
+ 5: [0..2) hot+bg:selected+bold [2..5) faint+bg:selected [5..6) bg:selected [6..13) bg:selected+bold [13..25) bg:selected [25..29) ash+bg:selected [29..31) bg:selected [31..40) ash+bg:selected
+10: [0..2) accent [2..17) ash
 11: [2..20) ash [20..23) faint [30..33) faint [33..40) ash

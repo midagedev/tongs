@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|tongs · sessions                                    ↑↓ move  ⏎ resume  esc close
+ 0|tongs · sessions                          ↑↓ move  / search  ⏎ resume  esc close
  1|
  2|  … 49 more
  3|▸ session 50 of fifty                                              3 turns · 14k
