@@ -340,6 +340,14 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
         "deny.N",
         "the Nth deny rule as written (from 0), one line each; repeats for each rule",
     ),
+    (
+        "frozen_globs",
+        "how many frozen globs `permissions.frozen` lists, with those of --freeze",
+    ),
+    (
+        "frozen.N",
+        "the Nth frozen glob as written (from 0), one line each; repeats for each glob",
+    ),
     ("mcp_servers", "how many MCP servers the file lists"),
     ("mcp.NAME.command", "the program to start"),
     (
@@ -779,6 +787,14 @@ fn rule_lines(out: &mut String, rules: &Rules) {
     }
 }
 
+/// The lines of a list of globs as written: `PREFIX_globs` is its count, then `PREFIX.N` is each one, in order.
+fn list_lines(out: &mut String, prefix: &str, items: &[String]) {
+    line(out, &format!("{prefix}_globs"), &items.len().to_string());
+    for (index, item) in items.iter().enumerate() {
+        line(out, &format!("{prefix}.{index}"), item);
+    }
+}
+
 /// What the work folder of a chat started here holds of tongs's own, for the `sandbox_state` line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum KeptHere {
@@ -1011,6 +1027,7 @@ fn report(
     stop_checks_lines(&mut out, resolved);
     granted_lines(&mut out, &rows, resolved);
     rule_lines(&mut out, &resolved.rules);
+    list_lines(&mut out, "frozen", &resolved.frozen);
     line(
         &mut out,
         "mcp_servers",

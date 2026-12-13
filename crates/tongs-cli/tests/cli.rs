@@ -1116,7 +1116,12 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
         (
             r#"{"permissions": {"allw": []}}"#.to_owned(),
             "config_unknown_key",
-            "`permissions.allw` is not a key of permissions — its keys are allow, deny",
+            "`permissions.allw` is not a key of permissions — its keys are allow, deny, frozen",
+        ),
+        (
+            r#"{"permissions": {"frozen": ["tests/["]}}"#.to_owned(),
+            "config_bad_frozen_glob",
+            "`permissions.frozen[0]` is not a glob pattern (\"tests/[\": ",
         ),
         (
             "{\n  \"engines\": oops\n}".to_owned(),
@@ -1299,6 +1304,7 @@ ask_budget_source -
 add_dirs -
 allow_rules 0
 deny_rules 0
+frozen_globs 0
 mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2

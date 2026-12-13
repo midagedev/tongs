@@ -1,13 +1,14 @@
 //! Why the config file could not be found, read or used, as one enum (R3): each variant knows the line a person reads
-//! and the exit code a script reads. None quotes a value from the file but [`Error::BadRule`], which shows the rule
-//! (escaped, cut to one line) and the column of its fault; a key is named by its path (`engines.zai.endpoint`).
+//! and the exit code a script reads. None quotes a value from the file but [`Error::BadRule`] and
+//! [`Error::BadFrozenGlob`], which show the rule or pattern (escaped, cut to one line) and the column of its fault; a key
+//! is named by its path (`engines.zai.endpoint`).
 
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
 use std::path::PathBuf;
 
-use tongs_core::tools::RuleError;
+use tongs_core::tools::{FrozenGlobError, RuleError};
 
 use super::file::{Name, Shape};
 use super::keyboard_probe::Bound;
@@ -70,6 +71,13 @@ pub(crate) enum Error {
         path: PathBuf,
         key: String,
         error: RuleError,
+    },
+    /// A glob of `permissions.frozen` that does not parse: `key` is its place (`permissions.frozen[1]`), the error holds
+    /// the pattern as written and why the core refused it.
+    BadFrozenGlob {
+        path: PathBuf,
+        key: String,
+        error: FrozenGlobError,
     },
     /// An engine that the file does not list.
     UnknownEngine {
@@ -143,6 +151,7 @@ impl Error {
             | Self::BadValue { .. }
             | Self::BadBudgets { .. }
             | Self::BadRule { .. }
+            | Self::BadFrozenGlob { .. }
             | Self::UnknownEngine { .. }
             | Self::NoFile { .. }
             | Self::Exists { .. }
@@ -271,6 +280,14 @@ impl fmt::Display for Error {
                 "config_bad_rule: {}: {} is not a rule — {error}",
                 path.display(),
                 at(key)
+            ),
+            Self::BadFrozenGlob { path, key, error } => write!(
+                f,
+                "config_bad_frozen_glob: {}: {} is not a glob pattern ({}: {}) — write a glob of paths relative to the work folder, for example `tests/**` (a `!` before one carves a path out)",
+                path.display(),
+                at(key),
+                escaped(OsStr::new(error.pattern())),
+                error.detail()
             ),
             Self::UnknownEngine {
                 path,

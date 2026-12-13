@@ -182,6 +182,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) effort: Option<Effort>,
     /// Every `--add-dir`, in the order given.
     pub(crate) add_dirs: &'a [AddDir],
+    /// Every `--freeze`, in the order given.
+    pub(crate) freeze: &'a [String],
 }
 
 /// Where a setting's value came from, so a refusal names the place to change.
@@ -507,6 +509,9 @@ pub(crate) struct Resolved {
     pub(crate) budget_field: Option<BudgetField>,
     /// The folders granted beside the work folder: the file's `add_dirs`, then the flags' `--add-dir`, none twice.
     pub(crate) add_dirs: Vec<AddDir>,
+    /// The globs of frozen paths: the file's `permissions.frozen`, then the flags' `--freeze`, in that order (the last
+    /// match wins, so a flag can carve a path out of a file's glob with `!`).
+    pub(crate) frozen: Vec<String>,
     /// How the chat asks its terminal about the keyboard protocol: `$TONGS_KEYBOARD_PROBE`, else the file's
     /// `keyboard_probe`, else [`KeyboardProbe::DEFAULT`]. What set it is [`Resolved::origins`]' `keyboard_probe`.
     pub(crate) keyboard_probe: KeyboardProbe,
@@ -985,6 +990,17 @@ fn listed(loaded: &Loaded, flags: &Flags<'_>) -> (Vec<String>, Vec<AddDir>, Chec
     )
 }
 
+/// The frozen globs of a session: the file's `permissions.frozen`, then the flags' `--freeze`, in that order, so the
+/// last match wins and a flag can carve a path out of the file's glob with `!`. Each was checked where it was read.
+fn frozen_merged(loaded: &Loaded, flags: &Flags<'_>) -> Vec<String> {
+    let mut frozen: Vec<String> = loaded
+        .found()
+        .map(|(_, file)| file.frozen.clone())
+        .unwrap_or_default();
+    frozen.extend_from_slice(flags.freeze);
+    frozen
+}
+
 /// Whether a new session's place note shows the work folder's top level: the file's `overview`, else on.
 fn overview_of(loaded: &Loaded) -> Overview {
     loaded
@@ -1136,11 +1152,9 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         engines = file.engines.keys().map(ToString::to_string).collect();
     }
     let (shell_env, add_dirs, checks) = listed(loaded, flags);
-    let reduced_motion = layer
+    let (reduced_motion, reduced_motion_origin) = layer
         .reduced_motion
-        .as_ref()
-        .is_some_and(|switch| switch.on);
-    let reduced_motion_origin = layer.reduced_motion.map(|switch| switch.origin);
+        .map_or((false, None), |switch| (switch.on, Some(switch.origin)));
     Ok(Resolved {
         engine,
         endpoint: layer.endpoint,
@@ -1167,6 +1181,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         effort_budgets,
         budget_field,
         add_dirs,
+        frozen: frozen_merged(loaded, flags),
         stop_checks: stop_checks_of(loaded),
         keyboard_probe: keyboard_probe_of(loaded, vars.probing),
         history,

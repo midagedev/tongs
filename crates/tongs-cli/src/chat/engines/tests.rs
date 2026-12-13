@@ -18,7 +18,7 @@ use crate::effort::{Declaring, Learned};
 fn chat_args(line: &str) -> ChatArgs {
     let words: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
     match parse(&words, Attached::Elsewhere) {
-        Ok(Command::Chat(args)) => args,
+        Ok(Command::Chat(args)) => *args,
         other => panic!("{line}: not a chat: {other:?}"),
     }
 }

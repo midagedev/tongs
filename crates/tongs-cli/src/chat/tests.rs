@@ -118,7 +118,7 @@ mod protecting {
         let state = place.path().join("state");
         let config = place.path().join("tongs.json");
         let here = || Ok(place.path().to_path_buf());
-        let protected = protected_of(&work, Some(&config), &state, &here).expect("placed");
+        let protected = protected_of(&work, Some(&config), &state, &here, &[]).expect("placed");
         assert_eq!(
             protected.guard(&write_to(&work, "state/sessions/a/journal.jsonl")),
             Some(Guard::State)
@@ -129,7 +129,7 @@ mod protecting {
         );
         assert_eq!(protected.guard(&write_to(&work, "notes.txt")), None);
         let outside = elsewhere.path().join("state");
-        let nothing = protected_of(&work, None, &outside, &here).expect("placed");
+        let nothing = protected_of(&work, None, &outside, &here, &[]).expect("placed");
         assert_eq!(
             nothing.guard(&write_to(&work, "state/x")),
             None,
@@ -147,7 +147,8 @@ mod protecting {
         // The current directory is a folder below the work folder's root, so the flag's own text and the folder it
         // names differ: `my-state` read from the work folder's root would be another folder.
         let here = || Ok(below.clone());
-        let protected = protected_of(&work, None, Path::new("my-state"), &here).expect("placed");
+        let protected =
+            protected_of(&work, None, Path::new("my-state"), &here, &[]).expect("placed");
         assert_eq!(
             protected.guard(&write_to(&work, "below/my-state/x")),
             Some(Guard::State),
@@ -159,7 +160,7 @@ mod protecting {
             "and not the one at the work folder's root"
         );
         let lost = || Err(std::io::Error::other("no current directory"));
-        let refused = protected_of(&work, None, Path::new("my-state"), &lost);
+        let refused = protected_of(&work, None, Path::new("my-state"), &lost, &[]);
         assert!(
             matches!(refused, Err(Failure::CurrentDir { .. })),
             "a relative path with no current directory is a named failure, not a guess: {refused:?}"
@@ -177,7 +178,8 @@ mod protecting {
         let odd = place
             .path()
             .join(std::ffi::OsStr::from_bytes(b"state-\xff"));
-        let refused = protected_of(&work, None, &odd, &here).expect_err("a name that is not UTF-8");
+        let refused =
+            protected_of(&work, None, &odd, &here, &[]).expect_err("a name that is not UTF-8");
         assert!(matches!(refused, Failure::Protect(_)), "{refused:?}");
         assert_eq!(
             refused.exit(),

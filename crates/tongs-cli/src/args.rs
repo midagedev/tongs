@@ -10,11 +10,11 @@
 //!           [--work DIR]
 //!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--sandbox NAME] [--endpoint URL] [--engine NAME]
 //!           [--config FILE] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
-//!           [--no-project-file] [--system SETTING] [--language NAME] [--no-memory] [--no-page-check]
+//!           [--no-project-file] [--system SETTING] [--language NAME] [--no-memory] [--no-page-check] [--freeze GLOB]...
 //! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
 //!            [--no-tools] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME] [--reuse SPEC]
 //!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--system SETTING] [--language NAME]
-//!            [--no-mcp] [--allow-all] [--no-memory] [--no-page-check]
+//!            [--no-mcp] [--allow-all] [--no-memory] [--no-page-check] [--freeze GLOB]...
 //! tongs memory [--edit [--user]] [--work DIR] [--state-dir DIR]
 //! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
 //! tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME] [--state-dir DIR]
@@ -35,7 +35,7 @@ use std::path::PathBuf;
 
 use tongs_core::entry::EnvName;
 use tongs_core::ids::{ParseIdError, SessionId};
-use tongs_core::tools::{AllPermit, ApprovalMode};
+use tongs_core::tools::{AllPermit, ApprovalMode, Protected};
 
 use crate::adddir::{AddDir, Empty};
 use crate::completions::Shell;
@@ -152,7 +152,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 37] = [
+pub(crate) const RUN_FLAGS: [Flag; 38] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -375,10 +375,16 @@ pub(crate) const RUN_FLAGS: [Flag; 37] = [
         value: Some("PATH"),
         about: "with a PROMPT: also let the file tools read, list and search the folder PATH, and write and edit in it, beside the work folder; `PATH:ro` for reading only (a write, an edit or a move into or out of it is refused by name); repeat the flag for more; a relative PATH starts at the work folder; the config file's `add_dirs` lists folders too, and the two add up. The folder is recorded in the session, so a saved one is granted the same again, and a start that gives others is refused by name. A command the model runs with shell is held to the writable ones by the sandbox (`--sandbox off` leaves commands unconfined and holds nothing, and does not widen the file tools)",
     },
+    Flag {
+        name: "--freeze",
+        short: None,
+        value: Some("GLOB"),
+        about: "with a PROMPT: mark matching paths as protected (`protected: frozen path`) so writes, edits and moves ask in every mode but all (refused as `needs_approval` when unattended); repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
+    },
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 30] = [
+pub(crate) const CHAT_FLAGS: [Flag; 31] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -528,6 +534,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 30] = [
         short: None,
         value: Some("PATH"),
         about: "also let the file tools read, list and search the folder PATH, and write and edit in it, beside the work folder; `PATH:ro` for reading only (a write, an edit or a move into or out of it is refused by name); repeat the flag for more; a relative PATH starts at the work folder; the config file's `add_dirs` lists folders too, and the two add up. The folder is recorded in the session, so a saved one is granted the same again, and a start that gives others is refused by name. A command the model runs with shell is held to the writable ones by the sandbox (`--sandbox off` leaves commands unconfined and holds nothing, and does not widen the file tools)",
+    },
+    Flag {
+        name: "--freeze",
+        short: None,
+        value: Some("GLOB"),
+        about: "mark matching paths as protected (`protected: frozen path`) so writes, edits and moves ask in every mode but all; repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
     },
     Flag {
         name: "--model",
@@ -1090,6 +1102,8 @@ pub(crate) struct Agent {
     pub(crate) effort: Option<Effort>,
     /// Every `--add-dir`, in the order given.
     pub(crate) add_dirs: Vec<AddDir>,
+    /// Every `--freeze`, in the order given: globs of paths no tool may change, after the config file's list.
+    pub(crate) freeze: Vec<String>,
     /// What a new session's system text reads of the project file.
     pub(crate) project: ProjectFile,
     /// `--system`, when given: the config file's `system` and then the default stand behind it.
@@ -1159,6 +1173,7 @@ impl Agent {
             idle_timeout: self.idle_timeout,
             effort: self.effort,
             add_dirs: &self.add_dirs,
+            freeze: &self.freeze,
             ..Flags::default()
         }
     }
@@ -1216,6 +1231,8 @@ pub(crate) struct ChatArgs {
     pub(crate) effort: Option<Effort>,
     /// Every `--add-dir`, in the order given.
     pub(crate) add_dirs: Vec<AddDir>,
+    /// Every `--freeze`, in the order given: globs of paths no tool may change, after the config file's list.
+    pub(crate) freeze: Vec<String>,
     pub(crate) model: Option<String>,
     pub(crate) reuse: Option<String>,
     pub(crate) exclusive: bool,
@@ -1253,6 +1270,7 @@ impl ChatArgs {
             page_check: self.page_check.is_off().then_some(PageCheck::Off),
             effort: self.effort,
             add_dirs: &self.add_dirs,
+            freeze: &self.freeze,
             ..Flags::default()
         }
     }
@@ -1315,7 +1333,7 @@ pub(crate) enum Command {
     /// Run one prompt with the chat's tools and nobody to ask.
     Agent(Box<Agent>),
     /// Chat in the terminal.
-    Chat(ChatArgs),
+    Chat(Box<ChatArgs>),
     /// List the sessions, or write one out.
     Sessions(SessionsArgs),
     /// Show the notes earlier sessions saved, or open a notes file in the person's editor.
@@ -1722,7 +1740,7 @@ fn flag_named(verb: Verb, name: &str) -> Option<&'static Flag> {
 }
 
 /// The flags that may be given more than once: each occurrence adds a value.
-const REPEATABLE: [&str; 2] = ["--shell-env", "--add-dir"];
+const REPEATABLE: [&str; 3] = ["--shell-env", "--add-dir", "--freeze"];
 
 impl Given {
     fn set(&mut self, flag: &'static Flag, value: Option<OsString>) -> Result<(), ArgError> {
@@ -1843,7 +1861,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 23] = [
+const AGENT_ONLY: [&str; 24] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1865,6 +1883,7 @@ const AGENT_ONLY: [&str; 23] = [
     "--effort",
     "--language",
     "--add-dir",
+    "--freeze",
     "--inbox",
     "--outbox",
 ];
@@ -1933,6 +1952,25 @@ fn effort_of(given: &Given) -> Result<Option<Effort>, ArgError> {
             })
         })
         .transpose()
+}
+
+/// The globs `--freeze` was given, each checked to be a pattern the core accepts: one that is not is refused here, by
+/// flag, and not as a config defect where the session is about to start.
+fn freeze_of(given: &Given) -> Result<Vec<String>, ArgError> {
+    let globs = given.texts("--freeze")?;
+    for glob in &globs {
+        if Protected::git_only()
+            .with_frozen_globs([&glob.as_str()])
+            .is_err()
+        {
+            return Err(ArgError::BadValue {
+                flag: "--freeze",
+                given: glob.clone(),
+                expected: "a glob of paths relative to the work folder, for example `tests/**` (a `!` before one carves a path out)",
+            });
+        }
+    }
+    Ok(globs)
 }
 
 /// What `tongs run PROMPT` is, from the one word and the flags.
@@ -2029,6 +2067,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         shell_env: shell_env_of(given)?,
         effort: effort_of(given)?,
         add_dirs: add_dirs_of(given)?,
+        freeze: freeze_of(given)?,
         project: ProjectFile::of(given),
         system: system_of(given)?,
         language: language_of(given)?,
@@ -2186,6 +2225,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         shell_env: shell_env_of(&given)?,
         effort: effort_of(&given)?,
         add_dirs: add_dirs_of(&given)?,
+        freeze: freeze_of(&given)?,
         model: given.text("--model")?,
         reuse: given.text("--reuse")?,
         exclusive: given.has("--exclusive"),
@@ -2560,7 +2600,7 @@ pub(crate) fn missing_endpoint() -> ArgError {
 pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, ArgError> {
     let Some((first, rest)) = args.split_first() else {
         return match attached {
-            Attached::Terminal => parse_chat(&[]).map(Command::Chat),
+            Attached::Terminal => parse_chat(&[]).map(Box::new).map(Command::Chat),
             Attached::Elsewhere => Err(ArgError::NoCommand),
         };
     };
@@ -2583,7 +2623,7 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
         "chat" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Chat))
         }
-        "chat" => parse_chat(rest).map(Command::Chat),
+        "chat" => parse_chat(rest).map(Box::new).map(Command::Chat),
         "sessions" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Sessions))
         }

@@ -24,9 +24,20 @@ pub(super) enum Match {
     Whitelist,
 }
 
+/// Whether a glob override may match inside a directory subtree or unconditionally negates every path beneath it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SubtreeMatch {
+    /// This override has no opinion on descendants of the directory.
+    None,
+    /// A positive rule in this override can match at least one path beneath the directory.
+    MayMatch,
+    /// A negated rule in this override unconditionally matches every path beneath the directory.
+    UnmatchesAll,
+}
+
 /// Structured cause of a malformed glob pattern (R3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GlobErrorKind {
+pub(super) enum GlobErrorKind {
     /// Pattern was empty or had no path segments.
     Empty,
     /// Trailing backslash without an escaped character.
@@ -45,7 +56,7 @@ enum GlobErrorKind {
 
 impl GlobErrorKind {
     /// Human-readable cause for display messages.
-    const fn detail(self) -> &'static str {
+    pub(super) const fn detail(self) -> &'static str {
         match self {
             Self::Empty => "glob pattern is empty",
             Self::DanglingEscape => "dangling backslash escape in glob",
@@ -67,6 +78,11 @@ pub(super) struct GlobError {
 impl GlobError {
     const fn new(kind: GlobErrorKind) -> Self {
         Self { kind }
+    }
+
+    /// Structured cause of why the glob was rejected.
+    pub(super) const fn kind(self) -> GlobErrorKind {
+        self.kind
     }
 }
 
@@ -142,6 +158,35 @@ impl Rule {
             }
             false
         }
+    }
+
+    /// Whether there exists any non-empty relative path strictly beneath `dir_parts` that matches this rule.
+    fn could_match_under(&self, dir_parts: &[&str]) -> bool {
+        if !self.anchored {
+            // An unanchored basename/suffix pattern can match a descendant inside any directory.
+            return !self.segments.is_empty();
+        }
+        let reachable = reachable_after_prefix(&self.segments, dir_parts);
+        reachable.iter().take(self.segments.len()).any(|&ok| ok)
+    }
+
+    /// Whether this rule unconditionally matches every non-empty file path strictly beneath `dir_parts` (for example
+    /// `!tests/scratch/**` over `["tests", "scratch"]`).
+    fn covers_subtree(&self, dir_parts: &[&str]) -> bool {
+        if self.dir_only {
+            return false;
+        }
+        let Some(Segment::DoubleStar) = self.segments.last() else {
+            return false;
+        };
+        if !self.anchored {
+            return self.segments.len() == 1;
+        }
+        let reachable = reachable_after_prefix(&self.segments, dir_parts);
+        reachable
+            .get(self.segments.len().saturating_sub(1))
+            .copied()
+            .unwrap_or(false)
     }
 }
 
@@ -238,6 +283,26 @@ impl GlobOverride {
             }
         }
         Match::None
+    }
+
+    /// Evaluates how this override affects descendants of a directory at `dir_rel` (`""` for the root).
+    pub(super) fn subtree_effect(&self, dir_rel: &str) -> SubtreeMatch {
+        let parts: Vec<&str> = dir_rel
+            .trim_start_matches('/')
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect();
+        let mut effect = SubtreeMatch::None;
+        for rule in &self.rules {
+            if rule.negated {
+                if rule.covers_subtree(&parts) {
+                    effect = SubtreeMatch::UnmatchesAll;
+                }
+            } else if rule.could_match_under(&parts) {
+                effect = SubtreeMatch::MayMatch;
+            }
+        }
+        effect
     }
 }
 
@@ -518,6 +583,56 @@ fn split_brace_group(chars: &[char], start: usize) -> Result<(Vec<&[char]>, usiz
         }
     }
     Err(GlobError::new(GlobErrorKind::UnclosedBrace))
+}
+
+/// Computes the set of positions in `pattern` (`0..=pattern.len()`) reachable after consuming every directory segment
+/// in `dir_parts` (linear-space NFA simulation with zero backtracking).
+fn reachable_after_prefix(pattern: &[Segment], dir_parts: &[&str]) -> Vec<bool> {
+    let n = pattern.len();
+    let mut reachable = vec![false; n + 1];
+    if let Some(first) = reachable.first_mut() {
+        *first = true;
+    }
+    advance_double_stars(pattern, &mut reachable);
+    for &part in dir_parts {
+        let mut next = vec![false; n + 1];
+        for (i, seg) in pattern.iter().enumerate() {
+            if !reachable.get(i).copied().unwrap_or(false) {
+                continue;
+            }
+            match seg {
+                Segment::DoubleStar => {
+                    if let Some(slot) = next.get_mut(i) {
+                        *slot = true;
+                    }
+                }
+                Segment::Pattern(tokens) => {
+                    if match_segment(tokens, part)
+                        && let Some(slot) = next.get_mut(i + 1)
+                    {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+        advance_double_stars(pattern, &mut next);
+        reachable = next;
+    }
+    reachable
+}
+
+/// Propagates zero-segment transitions across non-trailing `**` segments in `pattern`.
+fn advance_double_stars(pattern: &[Segment], reachable: &mut [bool]) {
+    let last = pattern.len().saturating_sub(1);
+    for (i, seg) in pattern.iter().enumerate() {
+        if i < last
+            && matches!(seg, Segment::DoubleStar)
+            && reachable.get(i).copied().unwrap_or(false)
+            && let Some(next) = reachable.get_mut(i + 1)
+        {
+            *next = true;
+        }
+    }
 }
 
 /// Matches a compiled segment list (including `**`) against path components.

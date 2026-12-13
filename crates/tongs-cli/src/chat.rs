@@ -745,7 +745,13 @@ pub(crate) fn chat(
     #[cfg(debug_assertions)]
     let seam = term::Seam::new(env(term::SEAM_VAR));
     let editing = editing_of(env, &state, holder, &process.person);
-    let protected = protected_of(&work, settings.config_path.as_deref(), &state, here)?;
+    let protected = protected_of(
+        &work,
+        settings.config_path.as_deref(),
+        &state,
+        here,
+        &settings.frozen,
+    )?;
     let (tools, mcp, sandbox, shell_names) = tools_of(
         args.all,
         args.mcp,
@@ -825,12 +831,14 @@ pub(crate) fn chat(
 ///
 /// [`Failure::CurrentDir`] when a relative path needs the current directory and it cannot be read;
 /// [`Failure::Protect`] when a place that might lie inside the work folder cannot be placed there: the chat does not
-/// start with a protection it could not make.
+/// start with a protection it could not make; [`Failure::FrozenGlob`] when a frozen glob does not parse (each is
+/// checked where it is read, so this is the core disagreeing with that check).
 pub(crate) fn protected_of(
     work: &WorkFolder,
     config: Option<&Path>,
     state: &Path,
     here: Here<'_>,
+    frozen: &[String],
 ) -> Result<Protected, Failure> {
     let absolute = |path: &Path| -> Result<PathBuf, Failure> {
         if path.is_absolute() {
@@ -844,7 +852,11 @@ pub(crate) fn protected_of(
     };
     let config = config.map(absolute).transpose()?;
     let state = absolute(state)?;
-    Protected::new(work, config.as_deref(), Some(&state)).map_err(Failure::Protect)
+    let protected =
+        Protected::new(work, config.as_deref(), Some(&state)).map_err(Failure::Protect)?;
+    protected
+        .with_frozen_globs(frozen)
+        .map_err(Failure::FrozenGlob)
 }
 
 /// What the chat settled before it took the terminal, for the part that runs once the servers are up.

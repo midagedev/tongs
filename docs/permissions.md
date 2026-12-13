@@ -227,7 +227,7 @@ Stated once, in the doc comment of `ApprovalGate::judge_under`; the first step t
    earlier "always".
 3. **A protected path:** a write or a move whose target (a move: its source or its target) is a protected path asks,
    in `edits`, `ask` and under an allow rule alike. Only mode `all` skips this. The card says why: `protected: .git`,
-   `protected: tongs config` or `protected: tongs state`.
+   `protected: tongs config`, `protected: tongs state` or `protected: frozen path`.
 4. **An earlier rejection:** a "reject always" the host recorded in this gate refuses the call. It outranks an allow
    rule. It is held in the gate's memory only: it is not written to the journal, and a gate that is built again (a
    reopened session, a move to another branch) does not have it.
@@ -303,6 +303,11 @@ A call that changes a file a later command reads as instructions is a way past t
   and says why.
 - **The config file of tongs in force** (it holds the allow rules), when it lies inside the work folder.
 - **The state directory of tongs** (the journals hold the grants and the modes), when it lies inside the work folder.
+- **Frozen paths** (`permissions.frozen` in the config file and repeatable `--freeze GLOB` flags, appended in order):
+  globs relative to the work folder (`tests/**`, `*.lock`) where a leading `!` carves a path back out and the last
+  match wins (`protected: frozen path`). Reads stay allowed; writes, edits and moves ask in every mode except `all` (and in
+  `tongs run PROMPT` are refused as `needs_approval` unless `--mode all`). A move whose source or destination is a
+  folder containing a frozen path asks in the same way.
 
 A **move** is protected one level further: a move whose source or destination is a folder that holds the config file,
 the state directory or the directory a root `.git` leads to asks in the same way, with the same card (`protected: tongs

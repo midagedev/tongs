@@ -5840,3 +5840,78 @@ async fn a_tilde_path_is_the_home_the_environment_names_and_with_none_it_is_no_h
     assert!(!home.join("www").exists(), "nothing made in the home");
     Ok(())
 }
+
+#[tokio::test]
+async fn a_frozen_glob_blocks_writes_even_in_edits_while_reads_and_unfrozen_writes_succeed()
+-> Res<()> {
+    let rig = Rig::new()?;
+    fs::create_dir_all(rig.work().join("tests"))?;
+    fs::create_dir_all(rig.work().join("src"))?;
+    fs::write(rig.work().join("tests/locked.rs"), "keep\n")?;
+    fs::write(rig.work().join("tests/unfrozen.rs"), "before\n")?;
+    fs::write(rig.work().join("src/lib.rs"), "old\n")?;
+
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "tests/locked.rs"})),
+        call(
+            "c2",
+            "write",
+            &json!({"path": "src/lib.rs", "content": "new\n"}),
+        ),
+        call(
+            "c3",
+            "write",
+            &json!({"path": "tests/unfrozen.rs", "content": "after\n"}),
+        ),
+        call(
+            "c4",
+            "write",
+            &json!({"path": "tests/locked.rs", "content": "clobbered\n"}),
+        ),
+        Reply::text("done."),
+    ])
+    .await?;
+
+    let ran = rig
+        .run(
+            &server.url(),
+            &[
+                "--mode",
+                "edits",
+                "--freeze",
+                "tests/**",
+                "--freeze",
+                "!tests/unfrozen.rs",
+            ],
+            "update files",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(REFUSED),
+        "frozen write refused in edits mode (exit 80): stderr: {}",
+        ran.stderr
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("src/lib.rs"))?,
+        "new\n",
+        "unmatched write succeeds in edits mode"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/unfrozen.rs"))?,
+        "after\n",
+        "negated !glob carves the path back out of frozen"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/locked.rs"))?,
+        "keep\n",
+        "frozen file stays untouched"
+    );
+    let frozen_result = tool_result(&server, 4)?;
+    assert!(
+        frozen_result.contains("needs_approval")
+            && frozen_result.contains("(protected: frozen path)"),
+        "model sees needs_approval naming protected: frozen path: {frozen_result}"
+    );
+    Ok(())
+}

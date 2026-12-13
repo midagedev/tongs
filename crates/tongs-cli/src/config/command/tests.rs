@@ -250,6 +250,7 @@ allow_rules 1
 allow.0 read
 deny_rules 1
 deny.0 shell(rm *)
+frozen_globs 0
 mcp_servers 1
 mcp.files.command some-mcp-server
 mcp.files.args 2
@@ -600,6 +601,7 @@ ask_budget_source -
 add_dirs -
 allow_rules 0
 deny_rules 0
+frozen_globs 0
 mcp_servers 0
 "
         )
@@ -895,7 +897,7 @@ fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
     // 2026-12-13: a language beside `system` none adds `language_ignored`, as the engine named with the variable exported
     // adds `tongs_endpoint`: a third report, so the table's row for it is held to a line that is written.
     text.push_str(&shown(
-        r#"{"system": "none", "language": "Korean"}"#,
+        r#"{"system": "none", "language": "Korean", "permissions": {"frozen": ["tests/**"]}}"#,
         &Flags::default(),
         &[],
     ));
@@ -905,10 +907,10 @@ fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
         .lines()
         .filter_map(|line| line.split_once(' '))
         .map(|(key, _)| {
-            // `allow.0` and `deny.0` stand for the Nth rule of their list, as `mcp.files.…` for a server.
+            // `allow.0`, `deny.0` and `frozen.0` stand for the Nth item of their list, as `mcp.files.…` for a server.
             let key = key.replace("files", "NAME");
             match key.split_once('.') {
-                Some((list @ ("allow" | "deny"), index))
+                Some((list @ ("allow" | "deny" | "frozen"), index))
                     if index.chars().all(|c| c.is_ascii_digit()) =>
                 {
                     format!("{list}.N")

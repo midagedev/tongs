@@ -48,6 +48,7 @@ use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
 use tongs_core::events::{Event, EventStream, Wait};
+use tongs_core::memory::Notebook;
 use tongs_core::run::{
     Deadline, Harness, Limits, RunEnd, RunError, STREAM_IDLE, Session, Stop, TokioTimer, UserInput,
 };
@@ -58,6 +59,7 @@ use tongs_core::todo::Nudge;
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
 use tongs_core::units::Millis;
 use tongs_core::wire::ReasoningRule;
+use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{ToolOutcome, UiEvent};
 
 pub(crate) use self::report::RESULT;
@@ -85,7 +87,7 @@ use crate::reach;
 use crate::script::Place;
 use crate::served::ServedAs;
 use crate::signals::Signals;
-use crate::situation::{self, Also, Attention, Where};
+use crate::situation::{self, Also, Attention, Today, Where};
 use crate::system::{self, Choice, Listing};
 use crate::{eventlog, state_dir};
 
@@ -204,11 +206,14 @@ pub(crate) fn run(
     let mut basis = Basis::of_owing(settings, &args.flags(), env)?;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-    let protected = chat::protected_of(&work, basis.settings.config_path.as_deref(), &state, here)?;
-    let permit = match args.mode {
-        ApprovalMode::All => AllPermit::Granted,
-        ApprovalMode::Ask | ApprovalMode::Edits | ApprovalMode::Plan => AllPermit::Withheld,
-    };
+    let protected = chat::protected_of(
+        &work,
+        basis.settings.config_path.as_deref(),
+        &state,
+        here,
+        &basis.settings.frozen,
+    )?;
+    let permit = permit_for(args.mode);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -268,6 +273,7 @@ pub(crate) fn run(
     let sandboxing =
         Sandboxing::of(args.tooling.no_tools(), &sandbox.state()).map_err(Failure::SandboxRun)?;
     let limits = limits_of(&basis.settings);
+    let bounds = bounds_of(&limits, &basis.settings);
     let afloat = Afloat {
         agent: args,
         basis: &basis,
@@ -278,38 +284,71 @@ pub(crate) fn run(
         prompt: prompt.into_text(),
         sandbox: sandboxing,
         sandbox_row: sandbox.row(),
-        place: Where {
-            folder: root,
+        place: place_of(
+            root,
             today,
-            // The harness lists no tool exactly when `--no-tools` is given, which is also what picks the system text.
-            listing: if args.tooling.no_tools() {
-                Listing::NoTools
-            } else {
-                Listing::Tools
-            },
+            args.tooling.no_tools(),
             memory,
-            also: Also {
-                shell_names: shell_names.passed.clone(),
-                folders: chat::folders_text(&work),
-            },
-            overview: (basis.settings.overview == Overview::On && !args.tooling.no_tools())
-                .then(|| work.clone()),
-        },
+            &shell_names,
+            &work,
+            basis.settings.overview,
+        ),
         shell_row: shell_names.row(),
         mail,
         skills,
-        bounds: Bounds {
-            max_turns: limits.turns,
-            timeout: basis.settings.timeout.as_ref().map(|given| given.value),
-            repeats: limits.repeats,
-            slips: limits.slips,
-        },
+        bounds,
         limits,
         stdout,
     };
     let sailed = runtime.block_on(sail(basis.config.clone(), &mcp, tools, afloat, out, err));
     chat::end_runtime(runtime, chat::BLOCKING_GRACE);
     sailed
+}
+
+/// Whether `mode` grants `AllPermit` for a headless run.
+const fn permit_for(mode: ApprovalMode) -> AllPermit {
+    match mode {
+        ApprovalMode::All => AllPermit::Granted,
+        ApprovalMode::Ask | ApprovalMode::Edits | ApprovalMode::Plan => AllPermit::Withheld,
+    }
+}
+
+/// The bounds of a headless run from its settled limits and config settings.
+fn bounds_of(limits: &Limits, settings: &config::Resolved) -> Bounds {
+    Bounds {
+        max_turns: limits.turns,
+        timeout: settings.timeout.as_ref().map(|given| given.value),
+        repeats: limits.repeats,
+        slips: limits.slips,
+    }
+}
+
+/// The situation description handed to a headless run's opening turn.
+fn place_of(
+    folder: String,
+    today: Today,
+    no_tools: bool,
+    memory: Option<Arc<Notebook>>,
+    shell_names: &chat::ShellNames,
+    work: &WorkFolder,
+    overview: Overview,
+) -> Where {
+    Where {
+        folder,
+        today,
+        // The harness lists no tool exactly when `--no-tools` is given, which is also what picks the system text.
+        listing: if no_tools {
+            Listing::NoTools
+        } else {
+            Listing::Tools
+        },
+        memory,
+        also: Also {
+            shell_names: shell_names.passed.clone(),
+            folders: chat::folders_text(work),
+        },
+        overview: (overview == Overview::On && !no_tools).then(|| work.clone()),
+    }
 }
 
 /// Discovers Agent Skills for a headless `tongs run`.

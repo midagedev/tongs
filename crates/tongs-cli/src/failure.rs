@@ -16,7 +16,7 @@ use tongs_core::journal::JournalError;
 use tongs_core::mcp::McpError;
 use tongs_core::run::{ConfigError, RunError, SessionError};
 use tongs_core::store::StoreError;
-use tongs_core::tools::{ToolError, Unavailable};
+use tongs_core::tools::{FrozenGlobError, ToolError, Unavailable};
 use tongs_core::units::Bytes;
 use tongs_core::workfolder::WorkFolderError;
 
@@ -150,6 +150,10 @@ pub(crate) enum Failure {
     /// A place the tools are kept out of (the config file, the state directory) might lie inside the work folder and
     /// cannot be placed there, so the chat cannot promise to ask before a write to it.
     Protect(WorkFolderError),
+    /// A frozen glob (the config file's `permissions.frozen` or `--freeze`) does not parse where the session is made,
+    /// after it was taken in; the config file's and the flag's are each refused by name where they are read, so this is
+    /// the core's refusal of a pattern that passed both.
+    FrozenGlob(FrozenGlobError),
     /// The notes files cannot be used by `tongs memory`: a file that cannot be read or made, or an editor that cannot run.
     Memory(memory::Failed),
     /// The inbox or the outbox cannot be used, or `tongs send` cannot write its line.
@@ -544,6 +548,7 @@ impl Failure {
             | Self::SessionId(_)
             | Self::Work { .. }
             | Self::Protect(_)
+            | Self::FrozenGlob(_)
             | Self::NoSessionToContinue { .. }
             | Self::OtherFolder { .. }
             | Self::OtherRoots { .. }
@@ -963,6 +968,7 @@ impl fmt::Display for Failure {
             ),
             Self::Work { error, asker } => f.write_str(&inert(&work_refusal(error, *asker))),
             Self::Protect(error) => f.write_str(&protect_refusal(error)),
+            Self::FrozenGlob(error) => write!(f, "{}", inert(&error.to_string())),
             Self::Memory(error) => error.fmt(f),
             Self::Mail(error) => error.fmt(f),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),

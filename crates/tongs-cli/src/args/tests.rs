@@ -161,7 +161,8 @@ fn the_flag_table_and_the_parser_agree() {
             // 2026-12-12: the reasoning effort the requests ask for, and the folders the file tools reach beside the work
             // folder: both of a run with a prompt, after the flags that place its tools.
             "--effort",
-            "--add-dir"
+            "--add-dir",
+            "--freeze"
         ]
     );
     let switches: Vec<&str> = RUN_FLAGS
@@ -555,7 +556,7 @@ fn every_refusal_reads_name_what_dash_next_step() {
 
 fn chat(line: &str) -> Result<ChatArgs, ArgError> {
     match parse(&words(line), Attached::Elsewhere) {
-        Ok(Command::Chat(args)) => Ok(args),
+        Ok(Command::Chat(args)) => Ok(*args),
         Ok(other) => panic!("{line}: not a chat: {other:?}"),
         Err(error) => Err(error),
     }
@@ -567,6 +568,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
         chat("chat").unwrap_or_else(|error| panic!("{error}")),
         ChatArgs {
             add_dirs: Vec::new(),
+            freeze: Vec::new(),
             effort: None,
             endpoint: None,
             engine: None,
@@ -609,6 +611,7 @@ fn every_chat_flag_is_read() {
         args,
         ChatArgs {
             add_dirs: Vec::new(),
+            freeze: Vec::new(),
             effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: Some("e".to_owned()),
@@ -674,6 +677,7 @@ fn every_chat_flag_is_read() {
             "--shell-env",
             "--effort",
             "--add-dir",
+            "--freeze",
             "--model",
             "--reuse",
             "--exclusive",
@@ -1413,6 +1417,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
         args,
         Agent {
             add_dirs: Vec::new(),
+            freeze: Vec::new(),
             effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: None,
@@ -1457,6 +1462,7 @@ fn every_flag_of_a_prompt_run_is_read() {
         args,
         Agent {
             add_dirs: Vec::new(),
+            freeze: Vec::new(),
             effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: None,
@@ -2155,6 +2161,48 @@ fn add_dir_may_be_given_more_than_once_with_a_ro_suffix_and_goes_only_with_a_pro
             Err(ArgError::NeedsPrompt { flag: "--add-dir" })
         ),
         "a script or -p run has no file tools to grant"
+    );
+}
+
+// PIN(2026-12-12): `--freeze` is new; each branch of its parser is read here, and the refusals by name.
+#[test]
+fn freeze_may_be_given_more_than_once_takes_a_glob_and_goes_only_with_a_prompt_or_the_chat() {
+    let got = agent("run --endpoint http://h:1 --freeze tests/** --freeze=*.lock go")
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        got.freeze,
+        ["tests/**", "*.lock"],
+        "each occurrence adds a glob, in the order given, as written"
+    );
+    assert_eq!(
+        chat("chat --freeze src/**")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .freeze,
+        ["src/**"],
+        "tongs chat accepts --freeze GLOB and preserves the pattern"
+    );
+    assert!(
+        chat("chat")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .freeze
+            .is_empty(),
+        "without --freeze, chat starts with no frozen globs"
+    );
+    for bad in ["[", "a{b", "[]"] {
+        let mut line = vec!["chat", "--freeze"];
+        line.push(bad);
+        let Err(ArgError::BadValue { flag, given, .. }) = parse_words(&line) else {
+            panic!("{bad:?} is not a glob pattern");
+        };
+        assert_eq!(flag, "--freeze", "bad glob refusal names --freeze");
+        assert_eq!(given, bad, "bad glob refusal quotes the offending pattern");
+    }
+    assert!(
+        matches!(
+            run("run --endpoint http://h:1 -p hi --freeze tests/**"),
+            Err(ArgError::NeedsPrompt { flag: "--freeze" })
+        ),
+        "a script or -p run has no tools to hold"
     );
 }
 

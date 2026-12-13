@@ -95,7 +95,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `show.title` | `true` or `false`: the terminal's window or tab title, `tongs · <session name>`, and the terminal's own title put back at exit | shown |
 | `engines` | the named engines | structured |
 | `mcpServers` | the named MCP servers | structured |
-| `permissions` | the `allow` and `deny` rules | structured |
+| `permissions` | the `allow` and `deny` rules and `frozen` globs | structured |
 | `show` | the table of the `show.*` keys | structured |
 
 What a session sends is recorded with the session already (its header holds the system text and the tools), so a session
@@ -290,6 +290,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--idle-timeout` | `idle_timeout` |
 | `--shell-env` | `shell_env` |
 | `--add-dir` | `add_dirs` |
+| `--freeze` | `permissions.frozen` |
 | `--effort` | `effort` |
 | `--config` | none |
 | `--script` | none |
@@ -389,7 +390,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `default` | the engine used when `--engine` is not given: a name under `engines` |
 | `engines` | named engines, each with the keys of an engine below |
 | `mcpServers` | named MCP servers, each with the keys of an MCP server below (`tongs chat` and `tongs run PROMPT`) |
-| `permissions` | the `allow` and `deny` lists of rules (`tongs chat` and `tongs run PROMPT`) |
+| `permissions` | the `allow`, `deny` and `frozen` lists (`tongs chat` and `tongs run PROMPT`) |
 | `system` | `default`, `none` or the path of a text file: the system text of a new session of `tongs chat` and `tongs run` (`--system` wins) |
 | `language` | the language the model answers in, free text of one line and 1 to 40 characters with no control character (white space around it is cut): `Korean`, `한국어`, `Brazilian Portuguese` (`tongs chat` and `tongs run PROMPT`; `--language` wins). See "Reply language" below |
 | `theme` | `dark`, `light`, or a curated scheme (`forge`, `tokyo-night`, `catppuccin`, `rose-pine`, `mono`, with optional `-dark` or `-light`), for `tongs chat` |
@@ -467,6 +468,7 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 |---|---|
 | `allow` | an array of rules: a call one of them matches runs without asking |
 | `deny` | an array of rules: a call one of them matches is refused |
+| `frozen` | an array of work-folder globs (`tests/**`, `*.lock`, `!tests/tmp/**`, last match wins): matching paths are protected against writes and moves even in `edits` or under allow rules (`--freeze` appends after the file's) |
 
 ### Keys of a stop check
 

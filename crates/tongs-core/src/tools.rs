@@ -48,7 +48,7 @@ pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
     list_work_files, overview,
 };
-pub use guard::{Guard, Protected};
+pub use guard::{FrozenGlobError, Guard, Protected};
 pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;

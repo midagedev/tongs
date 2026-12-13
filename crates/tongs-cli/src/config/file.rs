@@ -43,7 +43,8 @@ use serde_json::{Map, Value};
 
 use tongs_core::entry::EnvName;
 use tongs_core::tools::{
-    BUILTIN, CheckTable, Rules, Sandbox, ShellConfig, StopCheckError, StopChecks, TableError,
+    BUILTIN, CheckTable, Protected, Rules, Sandbox, ShellConfig, StopCheckError, StopChecks,
+    TableError,
 };
 use tongs_core::units::Millis;
 use tongs_core::wire::{BudgetField, ReasoningBudget, ReasoningEffort, ReasoningRule, WireError};
@@ -108,7 +109,7 @@ pub(crate) const TOP: Shape = Shape {
         ),
         (
             "permissions",
-            "rules that settle a tool call before the mode and the person do, for tongs chat and tongs run PROMPT (which has no one to ask, so a call no rule allows and the mode does not run is refused and the model is told): allow and deny lists, with the keys below (rules in `tongs chat --help` and `tongs run --help`)",
+            "rules that settle a tool call before the mode and the person do, for tongs chat and tongs run PROMPT (which has no one to ask, so a call no rule allows and the mode does not run is refused and the model is told): allow and deny lists and the frozen list of globs, with the keys below (rules in `tongs chat --help` and `tongs run --help`)",
         ),
         (
             "system",
@@ -234,6 +235,10 @@ pub(crate) const PERMISSIONS: Shape = Shape {
         (
             "deny",
             "an array of rules; a call one of them matches is refused, and the model is told which rule",
+        ),
+        (
+            "frozen",
+            "an array of globs of paths relative to the work folder (`tests/**`, `*.lock`): a write, an edit or a move into a path one matches asks as `protected: frozen path` in every mode but all (refused as `needs_approval` in `tongs run PROMPT`); a `!` before a glob carves a path out, the last match wins, and --freeze GLOB adds globs after these",
         ),
     ],
 };
@@ -622,6 +627,8 @@ pub(crate) struct File {
     pub(crate) mcp_servers: Vec<McpServer>,
     /// The allow and deny rules, parsed; none when the file says nothing.
     pub(crate) rules: Rules,
+    /// The globs of `permissions.frozen`, each as written; none when the file says nothing.
+    pub(crate) frozen: Vec<String>,
     /// The `system` setting; `None` when the file says nothing, which is the default text.
     pub(crate) system: Option<system::Source>,
     /// The `language` setting; `None` when the file says nothing, which adds no sentence to the system text.
@@ -883,9 +890,9 @@ impl Reader<'_> {
             Some(value) => self.mcp_servers(value, &root_key.child("mcpServers"))?,
             None => Vec::new(),
         };
-        let rules = match map.get("permissions") {
+        let (rules, frozen) = match map.get("permissions") {
             Some(value) => self.permissions(value, &root_key.child("permissions"))?,
-            None => Rules::none(),
+            None => (Rules::none(), Vec::new()),
         };
         let (system, language) = self.system_text(map, &root_key)?;
         let theme = self.optional_text(map, "theme", &root_key)?;
@@ -954,6 +961,7 @@ impl Reader<'_> {
             engines,
             mcp_servers,
             rules,
+            frozen,
             system,
             language,
             theme,
@@ -1133,10 +1141,10 @@ impl Reader<'_> {
         }
     }
 
-    /// The rules of the `permissions` object at `key`: every item a string, then each parsed against the built-in
-    /// tools' names (this host has no tool of its own), the first that does not parse named by its place
-    /// (`permissions.allow[2]`).
-    fn permissions(&self, value: &Value, key: &Key) -> Result<Rules, Error> {
+    /// The rules and frozen globs of the `permissions` object at `key`: every item a string, then each rule parsed against
+    /// the built-in tools' names (this host has no tool of its own), the first that does not parse named by its place
+    /// (`permissions.allow[2]`), and each glob checked by the core's pattern parser the same way (`permissions.frozen[1]`).
+    fn permissions(&self, value: &Value, key: &Key) -> Result<(Rules, Vec<String>), Error> {
         let map = self.object(value, key, &PERMISSIONS)?;
         let list = |name: &str| match map.get(name) {
             // Any string: the rule's own parser judges it, so an empty one is its refusal, at its column.
@@ -1145,11 +1153,22 @@ impl Reader<'_> {
         };
         let allow = list("allow")?;
         let deny = list("deny")?;
-        Rules::parse(&allow, &deny, &BUILTIN).map_err(|bad| Error::BadRule {
+        let frozen = list("frozen")?;
+        for (index, glob) in frozen.iter().enumerate() {
+            if let Err(error) = Protected::git_only().with_frozen_globs([&glob.as_str()]) {
+                return Err(Error::BadFrozenGlob {
+                    path: self.path.to_path_buf(),
+                    key: key.child("frozen").item(index).0,
+                    error,
+                });
+            }
+        }
+        let rules = Rules::parse(&allow, &deny, &BUILTIN).map_err(|bad| Error::BadRule {
             path: self.path.to_path_buf(),
             key: key.child(bad.sense.word()).item(bad.index).0,
             error: bad.error,
-        })
+        })?;
+        Ok((rules, frozen))
     }
 
     fn default(

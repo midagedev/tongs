@@ -591,6 +591,7 @@ const FLAGS: &[(&str, Link)] = &[
     ("--idle-timeout", Link::Key("idle_timeout")),
     ("--shell-env", Link::Key("shell_env")),
     ("--add-dir", Link::Key("add_dirs")),
+    ("--freeze", Link::Key("permissions.frozen")),
     ("--effort", Link::Key("effort")),
     ("--config", Link::PerCommand("names the config file itself")),
     ("--script", Link::PerCommand("what to run: a task")),
@@ -708,14 +709,17 @@ fn pairs_under(text: &str, heading: &str) -> Option<Vec<(String, String)>> {
     )
 }
 
-/// Whether `path` is a key of the config file as a flag's row names it: a top-level key, a `show` key, or an engine's key
-/// written with the placeholder `NAME`.
+/// Whether `path` is a key of the config file as a flag's row names it: a top-level key, a `show` key, a `permissions`
+/// key, or an engine's key written with the placeholder `NAME`.
 fn is_key_path(path: &str) -> bool {
     if let Some(key) = path.strip_prefix("engines.NAME.") {
         return ENGINE.names().contains(&key);
     }
     if let Some(key) = path.strip_prefix("show.") {
         return SHOW.names().contains(&key);
+    }
+    if let Some(key) = path.strip_prefix("permissions.") {
+        return PERMISSIONS.names().contains(&key);
     }
     TOP.names().contains(&path)
 }
