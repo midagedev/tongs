@@ -53,6 +53,7 @@ use crate::units::{Millis, UnixMillis};
 use crate::wire::{RenderSettings, RequestFields, ToolSpecs, WireProfile};
 
 pub use folder::{Added, Folder, Standing};
+pub(crate) use line::FieldBuf;
 pub use line::{FORMAT_VERSION, FormatError};
 pub use names::{EnvName, ErrorName, FolderPath, HeadName, InboxPath, NameError};
 pub use tool::{ToolEntry, ToolResult};

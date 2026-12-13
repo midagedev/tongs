@@ -88,7 +88,9 @@ use std::sync::Arc;
 
 use crate::clock::Clock;
 use crate::engine::CallId;
-use crate::entry::{Class, Entry, EntryBody, Folder, FormatError, Kind, ToolEntry, ToolResult};
+use crate::entry::{
+    Class, Entry, EntryBody, FieldBuf, Folder, FormatError, Kind, ToolEntry, ToolResult,
+};
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::image::{
     BlobHash, CheckedImage, HELD_BYTES, IMAGES_PER_REQUEST, ImagesFull, Unavailability,
@@ -943,10 +945,7 @@ impl Journal {
 
 /// The part of `bytes` up to and including its last newline: every whole line.
 fn whole_lines(bytes: &[u8]) -> &[u8] {
-    let whole = bytes
-        .iter()
-        .rposition(|&byte| byte == b'\n')
-        .map_or(0, |at| at + 1);
+    let whole = memchr::memrchr(b'\n', bytes).map_or(0, |at| at + 1);
     bytes.get(..whole).unwrap_or_default()
 }
 
@@ -955,13 +954,27 @@ fn replay(lines: &[u8], session: SessionId) -> Result<Tree, JournalError> {
     let Some(lines) = lines.strip_suffix(b"\n") else {
         return Err(JournalError::Empty { session });
     };
-    let mut numbered = lines.split(|&byte| byte == b'\n').zip(1u64..);
-    let Some((first, _)) = numbered.next() else {
-        return Err(JournalError::Empty { session });
-    };
-    let mut tree = Tree::new(Arc::new(Entry::from_line(first, 1)?))?;
-    for (line, number) in numbered {
-        tree.push(Arc::new(Entry::from_line(line, number)?))?;
+    let line_count = memchr::memchr_iter(b'\n', lines).count().saturating_add(1);
+    let mut buf = FieldBuf::new();
+    let mut start = 0usize;
+    let mut nls = memchr::memchr_iter(b'\n', lines);
+    let first_end = nls.next().unwrap_or(lines.len());
+    let first = lines.get(start..first_end).unwrap_or_default();
+    let mut tree = Tree::with_capacity(
+        Arc::new(Entry::from_line_in(first, 1, &mut buf)?),
+        line_count,
+    )?;
+    if first_end < lines.len() {
+        start = first_end + 1;
+        let mut number = 2u64;
+        for nl in nls {
+            let line = lines.get(start..nl).unwrap_or_default();
+            tree.push(Arc::new(Entry::from_line_in(line, number, &mut buf)?))?;
+            start = nl + 1;
+            number += 1;
+        }
+        let last = lines.get(start..).unwrap_or_default();
+        tree.push(Arc::new(Entry::from_line_in(last, number, &mut buf)?))?;
     }
     Ok(tree)
 }

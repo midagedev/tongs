@@ -156,6 +156,15 @@ impl Tree {
     ///
     /// [`TreeError::BadRoot`] for any other entry.
     pub fn new(root: Arc<Entry>) -> Result<Self, TreeError> {
+        Self::with_capacity(root, 1)
+    }
+
+    /// Creates a tree starting at `root`, pre-sizing its entry storage for `capacity` lines.
+    ///
+    /// # Errors
+    ///
+    /// [`TreeError::BadRoot`] for any other entry.
+    pub(crate) fn with_capacity(root: Arc<Entry>, capacity: usize) -> Result<Self, TreeError> {
         if root.kind() != Kind::Header || root.parent.is_some() {
             return Err(TreeError::BadRoot {
                 line: 1,
@@ -165,10 +174,16 @@ impl Tree {
         }
         let mut heads = BTreeMap::new();
         heads.insert(HeadName::main(), root.id);
+        let cap = capacity.max(1);
+        let mut index = HashMap::with_capacity(cap);
+        index.insert(root.id, 0);
+        let mut entries = Vec::with_capacity(cap);
+        let tip = root.id;
+        entries.push(root);
         Ok(Self {
-            index: HashMap::from([(root.id, 0)]),
-            tip: root.id,
-            entries: vec![root],
+            index,
+            tip,
+            entries,
             heads,
             active: HeadName::main(),
             images: ImageSource::new(),
