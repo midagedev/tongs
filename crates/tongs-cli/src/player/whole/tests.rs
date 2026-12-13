@@ -230,10 +230,25 @@ fn every_case_has_its_name_its_exit_code_and_a_line_that_reads_as_a_refusal() {
             "{text}: one line with a next step"
         );
     }
+    // RE-PIN(2026-12-14): `slip_limit` and `repeat_limit` save the session up to the stop point, so directing the
+    // user to `tongs run -c PROMPT` (or `--session ID`) preserves the warm session instead of restarting from scratch.
     assert_eq!(
         Incomplete::Stopped(Stop::SlipLimit).to_string(),
-        "incomplete_answer: the run stopped at `slip_limit` before the model ended its turn, and what arrived is on stdout — run the prompt again",
-        "a stop that is not the length limit is named as the run spells it"
+        format!(
+            "incomplete_answer: the run stopped at `slip_limit` ({} turns in a row with no usable tool call) before the model ended its turn, and the session is saved up to there — `tongs run -c PROMPT` (or `--session ID`) goes on from it",
+            Limits::default().slips
+        ),
+        "slip_limit names the turn bound and directs the user to resume the saved session"
+    );
+    assert_eq!(
+        Incomplete::Stopped(Stop::RepeatLimit).to_string(),
+        "incomplete_answer: the run stopped at `repeat_limit` (the model repeated a tool call whose result it already had) before the model ended its turn, and the session is saved up to there — `tongs run -c PROMPT` (or `--session ID`) goes on from it",
+        "repeat_limit directs the user to resume the saved session"
+    );
+    assert_eq!(
+        Incomplete::Stopped(Stop::Cancelled).to_string(),
+        "incomplete_answer: the run stopped at `cancelled` before the model ended its turn, and what arrived is on stdout — run the prompt again",
+        "other stops remain named as the run spells them"
     );
 }
 

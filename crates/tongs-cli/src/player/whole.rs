@@ -127,7 +127,15 @@ impl fmt::Display for Incomplete {
                 "the run stopped at `turn_limit`, the bound on its turns (`--max-turns`, {} unless given), before the model ended its turn, and the session is saved up to there — raise --max-turns, or `tongs run -c PROMPT` goes on from it",
                 Limits::default().turns
             ),
-            Self::Stopped(stop) => write!(
+            Self::Stopped(Stop::SlipLimit) => write!(
+                f,
+                "the run stopped at `slip_limit` ({} turns in a row with no usable tool call) before the model ended its turn, and the session is saved up to there — `tongs run -c PROMPT` (or `--session ID`) goes on from it",
+                Limits::default().slips
+            ),
+            Self::Stopped(Stop::RepeatLimit) => f.write_str(
+                "the run stopped at `repeat_limit` (the model repeated a tool call whose result it already had) before the model ended its turn, and the session is saved up to there — `tongs run -c PROMPT` (or `--session ID`) goes on from it",
+            ),
+            Self::Stopped(stop @ (Stop::EndTurn | Stop::Cancelled | Stop::Compacted)) => write!(
                 f,
                 "the run stopped at `{}` before the model ended its turn, and what arrived is on stdout — run the prompt again",
                 stop.name()
