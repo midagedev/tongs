@@ -1213,6 +1213,9 @@ type Made = (
     Option<Arc<ModeSeat>>,
 );
 
+/// The chat's turn limit: none in practice (a run of 4 294 967 295 model turns). `max_turns` bounds `tongs run` only.
+const CHAT_TURNS: u32 = u32::MAX;
+
 /// The harness every command that runs a session on an engine starts from, and the store it keeps the session in: one
 /// directory holds the journals, the facts an engine's probe recorded and the images of a session (a blob file each,
 /// beside its journal, whether or not the engine takes them: the session's sight decides what is sent, and the blobs are
@@ -1237,9 +1240,12 @@ pub(crate) fn engine_harness(
     let store = Arc::new(DirStore::new(journal, holder));
     let ids = RandomIds::new().map_err(Failure::Ids)?;
     // Every command's stream may be silent for the idle limit and no longer; `tongs run PROMPT` replaces it with the
-    // person's own (`idle_timeout`, `--idle-timeout`).
+    // person's own (`idle_timeout`, `--idle-timeout`). The chat has no turn limit (docs/config.md, `max_turns`): the
+    // person watching it stops a run with Esc, and a long task must not stop by itself at the harness's 100 turns.
+    // `tongs run` and the script replace these limits with their own.
     let limits = Limits {
         idle: Some(STREAM_IDLE),
+        turns: CHAT_TURNS,
         ..Limits::default()
     };
     let mut config = HarnessConfig::new(Arc::clone(&store) as _, Arc::new(ids))

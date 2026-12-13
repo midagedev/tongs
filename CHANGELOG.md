@@ -14,6 +14,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## 0.1.1 — unreleased
 
+### The chat has no turn limit
+
+- chat: a run in the chat no longer stops by itself after 100 model turns (`cut short … turn limit, 101 model turns`).
+  The harness's limit of 100 applied to every client, while `max_turns` and docs/config.md said the chat had none; a
+  long task in the chat stopped in the middle. The person stops a chat's run with Esc. `tongs run` keeps its bound
+  (`--max-turns`, `max_turns`, 100 by default).
+
 ### The todo list
 
 - todo: the model keeps a short checklist with one tool. A call sends the whole list (at most 20 items of at most 120
