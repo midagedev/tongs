@@ -31,7 +31,9 @@ use tongs_core::wire::WireProfile;
 use self::current::Current;
 use self::input::{Input, Prompt};
 use self::project::{Presence, Project};
-use crate::args::{self, Attached, Command, ProjectFile, RunArgs, RunSource, Topic};
+use crate::args::{
+    self, Attached, Command, ProjectFile, RunArgs, RunSource, SessionsAction, Topic,
+};
 use crate::config::{self, Origin, Resolved, Setting};
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure, KeyError};
@@ -180,7 +182,12 @@ fn command(
         }
         Command::Agent(args) => return headless::run(&args, env, here, process, input, out, err),
         Command::Chat(args) => return chat::chat(&args, env, here, process, out, err),
-        Command::Sessions(args) => return sessions::list(&args, env, here, process, out),
+        Command::Sessions(args) => {
+            return match &args.action {
+                SessionsAction::List(list) => sessions::list(list, env, here, process, out),
+                SessionsAction::Export(export) => sessions::export(export, env, process, out),
+            };
+        }
         Command::Memory(args) => return memory::command(&args, env, here, process, out),
         Command::Config(args) => return config::show(&args, env, here, process.os, out, err),
         Command::Doctor(args) => return doctor::run(&args, env, process, out),

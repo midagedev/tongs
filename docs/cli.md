@@ -11,7 +11,7 @@ argument or after `=`.
 |---|---|
 | `tongs chat` | a terminal chat with tools in a work folder |
 | `tongs run` | one task with the chat's tools and nobody to ask (`PROMPT`); or a script, or one prompt with no tools, with an outcome line per model turn (`--script`, `-p`) |
-| `tongs sessions` | the sessions in the state directory, one line each (`tongs sessions list` is the same) |
+| `tongs sessions` | the sessions in the state directory, one line each (`tongs sessions list` is the same); `tongs sessions export ID` writes one out as a Markdown document or as JSON |
 | `tongs memory` | the notes earlier sessions saved: where the two files are and what they hold; `--edit` opens one in your editor |
 | `tongs config` | the config file and the settings it gives; `--init` writes a starter file |
 | `tongs doctor` | ask a server what it can do, in at most four small requests, and say what tongs will do about each gap; `--save` keeps what it measured |
@@ -106,9 +106,18 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 
 ### `tongs sessions`
 
+`tongs sessions` and `tongs sessions list` are the same command. `tongs sessions export ID [--format WORD] [--head NAME]`
+writes one session out instead: the path of one head of the session, read without its lock (so it works beside an open
+chat), to standard output. `md` (or `markdown`, the default) is a Markdown document: a title, what the journal records,
+then a section a path entry in order. `json` is one JSON object with sorted keys: the session, the head, the folder, the
+turns, and the entries with their id, time in UTC, kind and what each holds. An image is its hash and its size, never
+its bytes.
+
 | flag | what it does |
 |---|---|
 | `--state-dir DIR` | where the journals are kept |
+| `--format WORD` | with `export`: `md` (or `markdown`) for a Markdown document, `json` for one JSON object; default `md`; refused by name with the listing |
+| `--head NAME` | with `export`: the head whose path is written, default the active head; a head the session does not have is refused by name with the ones it has |
 | `-h, --help` | the help text |
 
 ### `tongs memory`

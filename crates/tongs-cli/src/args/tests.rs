@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use tongs_core::ids::ParseIdError;
 use tongs_core::tools::AllPermit;
 
 use crate::language::Language;
@@ -11,10 +12,11 @@ use crate::system;
 use tongs_core::tools::ApprovalMode;
 
 use super::{
-    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination, JsonDeltas,
-    McpUse, MemoryArgs, MemoryUse, Opening, Output, PageCheckUse, Placing, ProjectFile, RUN_FLAGS,
-    RunArgs, RunSource, Said, SendArgs, SendWords, SkillsUse, Tooling, Topic, Verb,
-    commands_in_words, missing_endpoint, parse,
+    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination,
+    ExportFormat, ExportWords, JsonDeltas, McpUse, MemoryArgs, MemoryUse, Opening, Output,
+    PageCheckUse, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, SendArgs, SendWords,
+    SessionsAction, SessionsArgs, SessionsExportArgs, SessionsListArgs, SkillsUse, Tooling, Topic,
+    Verb, commands_in_words, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -2194,6 +2196,187 @@ fn send_refuses_what_it_cannot_do_by_name() {
             "{name} reads `name: what — next step`: {said}"
         );
     }
+}
+
+/// A session id as the parser writes one: 32 lowercase hex digits.
+const SESSION: &str = "0123456789abcdef0123456789abcdef";
+
+/// `tongs sessions ...` as the command line reads it.
+fn sessions(line: &str) -> Result<SessionsArgs, ArgError> {
+    match parse(&words(line), Attached::Elsewhere) {
+        Ok(Command::Sessions(args)) => Ok(args),
+        Ok(other) => panic!("{line}: not a sessions command: {other:?}"),
+        Err(error) => Err(error),
+    }
+}
+
+/// `tongs sessions export ID` with `format`, `head` and `state_dir` as given.
+fn exported(format: ExportFormat, head: Option<&str>, state_dir: Option<PathBuf>) -> SessionsArgs {
+    let id = SESSION
+        .parse()
+        .unwrap_or_else(|error| panic!("{SESSION} is a session id: {error}"));
+    SessionsArgs {
+        action: SessionsAction::Export(SessionsExportArgs {
+            id,
+            format,
+            head: head.map(str::to_owned),
+            state_dir,
+        }),
+    }
+}
+
+#[test]
+fn export_names_a_session_and_reads_its_flags_in_either_form_and_any_order() {
+    assert_eq!(
+        sessions(&format!("sessions export {SESSION}")),
+        Ok(exported(ExportFormat::Markdown, None, None)),
+        "the id alone: Markdown, the active head, the default state directory"
+    );
+    assert_eq!(
+        sessions(&format!("sessions export {SESSION} --format markdown")),
+        Ok(exported(ExportFormat::Markdown, None, None)),
+        "`markdown` is `md`"
+    );
+    assert_eq!(
+        sessions(&format!(
+            "sessions --format=json --head=main export {SESSION} --state-dir /st"
+        )),
+        Ok(exported(
+            ExportFormat::Json,
+            Some("main"),
+            Some(PathBuf::from("/st"))
+        )),
+        "the flags may come before the id, and each value may follow `=`"
+    );
+    assert_eq!(
+        sessions(&format!("sessions export {SESSION} --head b1 --format md")),
+        Ok(exported(ExportFormat::Markdown, Some("b1"), None)),
+        "or after it, as the next argument"
+    );
+}
+
+#[test]
+fn export_refuses_by_name_what_it_cannot_do() {
+    assert_eq!(
+        sessions("sessions export").unwrap_err(),
+        ArgError::Export(Box::new(ExportWords::NoSession)),
+        "no id"
+    );
+    assert_eq!(
+        sessions(&format!("sessions export {SESSION} extra")).unwrap_err(),
+        ArgError::Export(Box::new(ExportWords::Several {
+            first: SESSION.to_owned(),
+            extra: "extra".to_owned(),
+            count: 2
+        })),
+        "a word after the id"
+    );
+    assert_eq!(
+        sessions("sessions export chit").unwrap_err(),
+        ArgError::Export(Box::new(ExportWords::NotSession(ParseIdError::NotHex {
+            what: "session id",
+            digits: 32,
+            text: "chit".to_owned()
+        }))),
+        "a word that is not a session id"
+    );
+    assert_eq!(
+        sessions(&format!("sessions export {SESSION} --format yaml")).unwrap_err(),
+        ArgError::BadValue {
+            flag: "--format",
+            given: "yaml".to_owned(),
+            expected: "`md` or `json`"
+        },
+        "a form that is not one of the two"
+    );
+    assert_eq!(
+        sessions(&format!("sessions export {SESSION} --format")).unwrap_err(),
+        ArgError::MissingValue {
+            flag: "--format",
+            value: "WORD"
+        },
+        "a flag that takes a value and was given none"
+    );
+    for (line, flag) in [
+        ("sessions --format md", "--format"),
+        ("sessions --head main", "--head"),
+        ("sessions list --format json", "--format"),
+        ("sessions list --head=main", "--head"),
+        ("sessions --state-dir /s --format md", "--format"),
+    ] {
+        assert_eq!(
+            sessions(line).unwrap_err(),
+            ArgError::NeedsFlag {
+                flag,
+                needs: "export"
+            },
+            "{line}: the two flags go with export alone"
+        );
+    }
+    for (line, name) in [
+        ("sessions export", "no_session_id"),
+        ("sessions export chit", "not_hex"),
+        ("sessions --format md", "needs_flag"),
+        ("sessions list --head main", "needs_flag"),
+    ] {
+        let said = sessions(line).unwrap_err().to_string();
+        assert!(
+            said.starts_with(&format!("{name}: ")) && said.contains(" — "),
+            "{name} reads `name: what — next step`: {said}"
+        );
+    }
+    let several = sessions(&format!("sessions export {SESSION} extra"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        several.starts_with("several_session_ids: ") && several.contains(" — "),
+        "several_session_ids reads `name: what — next step`: {several}"
+    );
+}
+
+#[test]
+fn the_listing_reads_as_it_did_before_export() {
+    let listed = |state_dir: Option<PathBuf>| {
+        Ok(SessionsArgs {
+            action: SessionsAction::List(SessionsListArgs { state_dir }),
+        })
+    };
+    assert_eq!(
+        sessions("sessions"),
+        listed(None),
+        "the word may be left out"
+    );
+    assert_eq!(sessions("sessions list"), listed(None), "or given");
+    assert_eq!(
+        sessions("sessions --state-dir /s"),
+        listed(Some(PathBuf::from("/s"))),
+        "the state directory as the next argument"
+    );
+    assert_eq!(
+        sessions("sessions list --state-dir=/s"),
+        listed(Some(PathBuf::from("/s"))),
+        "or after `=`"
+    );
+    for (line, given) in [
+        ("sessions --state-dir /s list", "list"),
+        ("sessions list list", "list"),
+        ("sessions show", "show"),
+        ("sessions list export", "export"),
+    ] {
+        assert_eq!(
+            sessions(line).unwrap_err(),
+            ArgError::UnexpectedArgument {
+                verb: Verb::Sessions,
+                given: given.to_owned()
+            },
+            "{line}: a word that is neither `list` nor a flag"
+        );
+    }
+    assert_eq!(
+        sessions("sessions export").unwrap_err().name(),
+        "no_session_id",
+        "every refusal of export has a name a script can match on"
+    );
 }
 
 // RE-PIN(2026-12-12): `--inbox` and `--outbox` are new flags of the run and the chat.

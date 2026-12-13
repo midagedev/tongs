@@ -20,6 +20,7 @@
 //! tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME] [--state-dir DIR]
 //!              [--json] [--save]
 //! tongs config (get KEY | set KEY VALUE | unset KEY) [--config FILE]
+//! tongs sessions ([list] | export ID [--format WORD] [--head NAME]) [--state-dir DIR]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
 //! ```
 //!
@@ -33,6 +34,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::path::PathBuf;
 
 use tongs_core::entry::EnvName;
+use tongs_core::ids::{ParseIdError, SessionId};
 use tongs_core::tools::{AllPermit, ApprovalMode};
 
 use crate::adddir::{AddDir, Empty};
@@ -50,7 +52,7 @@ pub(crate) enum Verb {
     Run,
     /// `tongs chat`.
     Chat,
-    /// `tongs sessions list`.
+    /// `tongs sessions`: the list, or one session written out.
     Sessions,
     /// `tongs memory`.
     Memory,
@@ -559,13 +561,28 @@ pub(crate) const CHAT_FLAGS: [Flag; 30] = [
     },
 ];
 
-/// The flags of `tongs sessions list`.
-pub(crate) const SESSIONS_FLAGS: [Flag; 1] = [Flag {
-    name: "--state-dir",
-    short: None,
-    value: Some("DIR"),
-    about: "where the journals live (default as for tongs run)",
-}];
+/// The flags of `tongs sessions`. `--format` and `--head` are `export`'s alone: with the listing, or with no word at all,
+/// each is refused by name.
+pub(crate) const SESSIONS_FLAGS: [Flag; 3] = [
+    Flag {
+        name: "--state-dir",
+        short: None,
+        value: Some("DIR"),
+        about: "where the journals live (default as for tongs run)",
+    },
+    Flag {
+        name: "--format",
+        short: None,
+        value: Some("WORD"),
+        about: "with export: md (or markdown) writes a Markdown document and json one JSON object; without it, md",
+    },
+    Flag {
+        name: "--head",
+        short: None,
+        value: Some("NAME"),
+        about: "with export: the head whose path is written; without it, the active head",
+    },
+];
 
 /// The flags of `tongs memory`.
 pub(crate) const MEMORY_FLAGS: [Flag; 4] = [
@@ -787,11 +804,50 @@ pub(crate) struct MemoryArgs {
     pub(crate) state_dir: Option<PathBuf>,
 }
 
+/// The arguments of `tongs sessions`: the listing, or one session written out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionsArgs {
+    /// What was asked for: the list, or an export.
+    pub(crate) action: SessionsAction,
+}
+
+/// What `tongs sessions` does: list the sessions, or write one out.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SessionsAction {
+    /// `tongs sessions [list]`: one line a session.
+    List(SessionsListArgs),
+    /// `tongs sessions export ID`: one session's path, as a document.
+    Export(SessionsExportArgs),
+}
+
 /// The arguments of `tongs sessions list`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct SessionsArgs {
+pub(crate) struct SessionsListArgs {
     /// `--state-dir`.
     pub(crate) state_dir: Option<PathBuf>,
+}
+
+/// The arguments of `tongs sessions export ID`, checked for shape; the session and the head are looked for where it runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionsExportArgs {
+    /// `ID`: the session to write out.
+    pub(crate) id: SessionId,
+    /// `--format`; `md` when not given.
+    pub(crate) format: ExportFormat,
+    /// `--head`, when given; the session's active head when not.
+    pub(crate) head: Option<String>,
+    /// `--state-dir`.
+    pub(crate) state_dir: Option<PathBuf>,
+}
+
+/// The form `tongs sessions export` writes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum ExportFormat {
+    /// `--format md` (or `markdown`): a Markdown document, the default.
+    #[default]
+    Markdown,
+    /// `--format json`: one JSON object.
+    Json,
 }
 
 /// Whether a new session reads the project's instruction file into its system text.
@@ -1251,7 +1307,7 @@ pub(crate) enum Command {
     Agent(Box<Agent>),
     /// Chat in the terminal.
     Chat(ChatArgs),
-    /// List the sessions.
+    /// List the sessions, or write one out.
     Sessions(SessionsArgs),
     /// Show the notes earlier sessions saved, or open a notes file in the person's editor.
     Memory(MemoryArgs),
@@ -1301,6 +1357,9 @@ pub(crate) enum ArgError {
     },
     /// `tongs send` was given no message, several, or nowhere to send it.
     Send(SendWords),
+    /// `tongs sessions export` was given no session, several, a word that is no session id, or a head the session
+    /// does not have.
+    Export(Box<ExportWords>),
     /// A flag whose value is not one the flag takes.
     BadValue {
         flag: &'static str,
@@ -1352,6 +1411,7 @@ impl ArgError {
             Self::NothingToRun => "nothing_to_run",
             Self::SeveralPrompts { .. } => "several_prompts",
             Self::Send(words) => words.name(),
+            Self::Export(words) => words.name(),
             Self::BadValue { .. } => "bad_value",
             Self::NeedsPrompt { .. } => "needs_prompt",
             Self::PromptRefuses { .. } => "prompt_refuses_flag",
@@ -1391,7 +1451,7 @@ fn unexpected_argument(verb: Verb, given: &str) -> String {
             quoted(given)
         ),
         Verb::Sessions => format!(
-            "`{}` is not `list` or a flag — `tongs sessions list` lists the sessions, and `tongs chat --session ID` opens one",
+            "`{}` is not `list`, `export` or a flag — `tongs sessions list` lists the sessions, `tongs sessions export ID` writes one out, and `tongs chat --session ID` opens one",
             quoted(given)
         ),
         Verb::Memory => format!(
@@ -1467,6 +1527,70 @@ impl fmt::Display for SendWords {
     }
 }
 
+/// What `tongs sessions export` was given wrong besides a flag (design §11.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExportWords {
+    /// No word after `export`.
+    NoSession,
+    /// More than one word after `export`: `first` and `extra`, `count` words in all.
+    Several {
+        first: String,
+        extra: String,
+        count: usize,
+    },
+    /// The word after `export` is not a session id.
+    NotSession(ParseIdError),
+    /// `--head` names a head the session does not have; `heads` are the ones it has, by name, the active one marked.
+    UnknownHead {
+        session: SessionId,
+        head: String,
+        heads: Vec<String>,
+    },
+}
+
+impl ExportWords {
+    /// The refusal's name.
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::NoSession => "no_session_id",
+            Self::Several { .. } => "several_session_ids",
+            Self::NotSession(_) => "not_hex",
+            Self::UnknownHead { .. } => "unknown_head",
+        }
+    }
+}
+
+impl fmt::Display for ExportWords {
+    /// The sentence after the name: what was wrong and the next step.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoSession => f.write_str(
+                "`tongs sessions export` was given no session — name it by its id (`tongs sessions export ID`); `tongs sessions` lists them",
+            ),
+            Self::Several {
+                first,
+                extra,
+                count,
+            } => write!(
+                f,
+                "`tongs sessions export` takes one session id, and {count} words were given (`{}` and `{}`…) — give the id alone, with the rest as flags (`tongs sessions export ID --format json`)",
+                quoted(first),
+                quoted(extra)
+            ),
+            Self::NotSession(error) => fmt::Display::fmt(error, f),
+            Self::UnknownHead {
+                session,
+                head,
+                heads,
+            } => write!(
+                f,
+                "unknown_head: session {session} has no head `{head}` — it has {}; pick one of them, or leave --head out for the active one",
+                heads.join(", ")
+            ),
+        }
+    }
+}
+
 impl fmt::Display for ArgError {
     /// `<name>: <what> — <next step>` (R3, design §12).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1503,6 +1627,7 @@ impl fmt::Display for ArgError {
                 f.write_str(&unexpected_argument(*verb, given))
             }
             Self::Send(words) => fmt::Display::fmt(words, f),
+            Self::Export(words) => fmt::Display::fmt(words, f),
             Self::NothingToRun => f.write_str(
                 "`tongs run` was given neither --script nor --prompt nor a prompt — pass `--script FILE` to run a script, `-p TEXT` (`--prompt TEXT`) to run one prompt with no tools, or a PROMPT (`tongs run \"fix the failing test\"`, or `-` to read it from standard input) for the chat's tools; standard input only goes with a prompt",
             ),
@@ -2194,6 +2319,104 @@ fn parse_memory(args: &[OsString]) -> Result<MemoryArgs, ArgError> {
     })
 }
 
+/// Reads the arguments after `tongs sessions`: `export ID` and its flags (in any order), or the listing (`list` may be
+/// left out). `list export` is not an export: the word is the listing's alone when it comes first.
+fn parse_sessions(args: &[OsString]) -> Result<SessionsArgs, ArgError> {
+    let (flags, words) = apart(Verb::Sessions, args)?;
+    if words.first().map(String::as_str) == Some("export") {
+        parse_export(&flags, words.get(1..).unwrap_or_default())
+    } else {
+        parse_listing(args)
+    }
+}
+
+/// Reads the arguments of the listing, `tongs sessions [list]`, which has no use for `export`'s two flags.
+fn parse_listing(args: &[OsString]) -> Result<SessionsArgs, ArgError> {
+    // `list` is the one listing there is; it may be left out.
+    let flags = args
+        .strip_prefix(&[OsString::from("list")][..])
+        .unwrap_or(args);
+    let given = parse_flags(Verb::Sessions, flags)?;
+    if let Some(flag) = EXPORT_ONLY.into_iter().find(|flag| given.has(flag)) {
+        return Err(ArgError::NeedsFlag {
+            flag,
+            needs: "export",
+        });
+    }
+    Ok(SessionsArgs {
+        action: SessionsAction::List(SessionsListArgs {
+            state_dir: given.value("--state-dir").map(PathBuf::from),
+        }),
+    })
+}
+
+/// The flags of `tongs sessions` that only `export` takes.
+const EXPORT_ONLY: [&str; 2] = ["--format", "--head"];
+
+/// Reads the flags and words after `tongs sessions export`: the id and the flags, in any order.
+fn parse_export(flags: &[OsString], words: &[String]) -> Result<SessionsArgs, ArgError> {
+    let given = parse_flags(Verb::Sessions, flags)?;
+    let id = match words {
+        [] => return Err(ArgError::Export(Box::new(ExportWords::NoSession))),
+        [one] => one
+            .parse::<SessionId>()
+            .map_err(|error| ArgError::Export(Box::new(ExportWords::NotSession(error))))?,
+        [first, extra, ..] => {
+            return Err(ArgError::Export(Box::new(ExportWords::Several {
+                first: first.clone(),
+                extra: extra.clone(),
+                count: words.len(),
+            })));
+        }
+    };
+    let format = match given.text("--format")?.as_deref() {
+        None | Some("md" | "markdown") => ExportFormat::Markdown,
+        Some("json") => ExportFormat::Json,
+        Some(word) => {
+            return Err(ArgError::BadValue {
+                flag: "--format",
+                given: word.to_owned(),
+                expected: "`md` or `json`",
+            });
+        }
+    };
+    Ok(SessionsArgs {
+        action: SessionsAction::Export(SessionsExportArgs {
+            id,
+            format,
+            head: given.text("--head")?,
+            state_dir: given.value("--state-dir").map(PathBuf::from),
+        }),
+    })
+}
+
+/// The flags and the words of `args` after `tongs <verb>`, apart: a flag that takes a value keeps the argument after
+/// it, and every other argument is a word. The flags are then read as everywhere ([`parse_flags`]), which refuses the
+/// ones the command does not have.
+fn apart(verb: Verb, args: &[OsString]) -> Result<(Vec<OsString>, Vec<String>), ArgError> {
+    let mut flags: Vec<OsString> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let Some(text) = arg.to_str() else {
+            return Err(ArgError::NotUnicode {
+                what: format!("the argument {}", arg.to_string_lossy()),
+            });
+        };
+        if text.starts_with("--") {
+            flags.push(arg.clone());
+            let name = text.split_once('=').map_or(text, |(name, _)| name);
+            let takes = flag_named(verb, name).is_some_and(|flag| flag.value.is_some());
+            if takes && !text.contains('=') {
+                flags.extend(rest.next().cloned());
+            }
+        } else {
+            words.push(text.to_owned());
+        }
+    }
+    Ok((flags, words))
+}
+
 /// Reads the arguments after `tongs config`.
 fn parse_config(args: &[OsString]) -> Result<ConfigArgs, ArgError> {
     let given = parse_flags(Verb::Config, args)?;
@@ -2351,16 +2574,7 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
         "sessions" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Sessions))
         }
-        "sessions" => {
-            // `list` is the one listing there is; it may be left out.
-            let flags = rest
-                .strip_prefix(&[OsString::from("list")][..])
-                .unwrap_or(rest);
-            let given = parse_flags(Verb::Sessions, flags)?;
-            Ok(Command::Sessions(SessionsArgs {
-                state_dir: given.value("--state-dir").map(PathBuf::from),
-            }))
-        }
+        "sessions" => parse_sessions(rest).map(Command::Sessions),
         "memory" if rest.iter().any(|arg| arg == "--help" || arg == "-h") => {
             Ok(Command::Help(Topic::Memory))
         }

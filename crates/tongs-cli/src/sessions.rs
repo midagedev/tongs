@@ -1,18 +1,20 @@
 //! `tongs sessions list`: one line a session of the state directory, read without its lock (design §11.2), as
-//! `Harness::sessions` reads them but with no engine to connect to; the one rule that says which session
-//! `tongs chat --continue` goes on from, made from the same reading; and the check that a session `--session` names
-//! belongs to the folder the chat works in. A session belongs to the folder its journal records
+//! `Harness::sessions` reads them but with no engine to connect to; `tongs sessions export ID`: one session's path
+//! written out as a document ([`fn@export`]), read the same way, so it works beside an open chat; the one rule that says
+//! which session `tongs chat --continue` goes on from, made from the same reading; and the check that a session
+//! `--session` names belongs to the folder the chat works in. A session belongs to the folder its journal records
 //! ([`Folder::standing`]); one of another folder, or one whose journal records none, is never taken for this one's,
 //! and the check's result is an [`Admitted`], the one value an opening path takes.
 
 mod admitted;
+mod export;
 
 use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::io::Write;
 use std::path::Path;
 
-use tongs_core::entry::{Added, Folder, Standing};
+use tongs_core::entry::{Added, EntryBody, Folder, FolderPath, HeadName, Standing};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::{Journal, JournalError};
 use tongs_core::run::SessionError;
@@ -23,7 +25,7 @@ use tongs_core::workfolder::{Access, WorkFolder};
 pub(crate) use self::admitted::{Admitted, Refused};
 use crate::app::current::Current;
 use crate::app::{Env, Here, Process, SESSIONS};
-use crate::args::SessionsArgs;
+use crate::args::{ArgError, ExportWords, SessionsExportArgs, SessionsListArgs};
 use crate::chat;
 use crate::civil::Date;
 use crate::exit::Exit;
@@ -51,7 +53,7 @@ pub(crate) struct Viewpoint<'a> {
 /// [`Failure::Output`] when a line cannot be written. A folder it is run in that cannot be read or granted is no
 /// failure: the list goes without its `(here)` marks ([`Current::work`]).
 pub(crate) fn list(
-    args: &SessionsArgs,
+    args: &SessionsListArgs,
     env: Env<'_>,
     here: Here<'_>,
     process: &Process,
@@ -75,6 +77,101 @@ pub(crate) fn list(
         writeln!(out, "{}", line(session, *lock, &viewpoint)).map_err(Failure::Output)?;
     }
     Ok(Exit::Ok)
+}
+
+/// Writes session `ID`'s path out as a document: the head `--head` names, else the session's active head. The journal
+/// is read without its lock ([`Journal::peek`]), as the list reads it, so a session a chat has open is written as it
+/// stands, a write in flight left out.
+///
+/// # Errors
+///
+/// [`Failure::StateDir`] when no state directory resolves; [`Failure::Runtime`] when the async runtime cannot start;
+/// [`Failure::Open`] when the session's journal is not there or cannot be read; [`Failure::Args`] when `--head` names a
+/// head the session does not have, which names the ones it has; [`Failure::Output`] when the document cannot be written.
+pub(crate) fn export(
+    args: &SessionsExportArgs,
+    env: Env<'_>,
+    process: &Process,
+    out: &mut dyn Write,
+) -> Result<Exit, Failure> {
+    let Process { os, holder, .. } = *process;
+    let state =
+        state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(Failure::Runtime)?;
+    let store = DirStore::new(state.join(SESSIONS), holder);
+    let document = runtime.block_on(document_of(&store, args))?;
+    out.write_all(document.as_bytes())
+        .map_err(Failure::Output)?;
+    Ok(Exit::Ok)
+}
+
+/// The document of session `args.id`'s path under the head `args.head` names (its active head when none is named), in
+/// the form `args.format` says.
+///
+/// # Errors
+///
+/// [`Failure::Open`] when the journal cannot be read; [`Failure::Args`] for a head the session does not have.
+async fn document_of(store: &DirStore, args: &SessionsExportArgs) -> Result<String, Failure> {
+    let (tree, _pending) = Journal::peek(store, args.id)
+        .await
+        .map_err(|error| Failure::Open(SessionError::from(error)))?;
+    // A name that breaks the rule of head names names no head, and is refused as one the session does not have.
+    let head = match &args.head {
+        Some(name) => HeadName::new(name.clone()).ok(),
+        None => Some(tree.active().clone()),
+    };
+    let path = head.as_ref().and_then(|head| tree.head_path(head));
+    let Some(path) = path else {
+        let active = tree.active();
+        let heads = tree
+            .heads()
+            .map(|(name, _)| {
+                let active = if name == active { " (active)" } else { "" };
+                format!("{name}{active}")
+            })
+            .collect();
+        return Err(Failure::Args(ArgError::Export(Box::new(
+            ExportWords::UnknownHead {
+                session: args.id,
+                head: args.head.clone().unwrap_or_else(|| active.to_string()),
+                heads,
+            },
+        ))));
+    };
+    let turns = path
+        .last()
+        .and_then(|last| tree.turn_of(last.id))
+        .unwrap_or(0);
+    let folder = path.first().and_then(|root| match &root.body {
+        EntryBody::Header(header) => header.folder.recorded().map(FolderPath::as_str),
+        EntryBody::User(_)
+        | EntryBody::Assistant(_)
+        | EntryBody::Tool(_)
+        | EntryBody::Command(_)
+        | EntryBody::Cut(_)
+        | EntryBody::Note(_)
+        | EntryBody::Partial(_)
+        | EntryBody::Refused(_)
+        | EntryBody::Empty(_)
+        | EntryBody::Head(_)
+        | EntryBody::Started(_)
+        | EntryBody::Fact(_)
+        | EntryBody::Policy(_)
+        | EntryBody::Engine(_)
+        | EntryBody::Inbox(_)
+        | EntryBody::Todo(_) => None,
+    });
+    Ok(export::document(
+        args.id,
+        head.as_ref().unwrap_or_else(|| tree.active()),
+        folder,
+        turns,
+        &path,
+        args.format,
+    ))
 }
 
 /// Whether a session has anything to go back to: it was asked something.

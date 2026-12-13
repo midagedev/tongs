@@ -20,5 +20,9 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
   journals without taking their locks, so it works beside an open chat.
 - `tongs sessions` prints one line for each session, in the order they were made: `ID LAST-ACTIVITY (UTC) TURNS HEADS
   LAST-VERDICT FOLDER TITLE`. A journal that cannot be read is listed with the reason.
+- `tongs sessions export ID` writes one session out instead: the path of one head (the active one, or the one `--head`
+  names), as a Markdown document (`--format md`, the default) or as one JSON object (`--format json`). It reads the
+  journal the way the list does, without its lock, and writes nothing to the state directory, so it works beside an open
+  chat. `docs/cli.md` has the flags.
 - The journals hold every message, every file the model read and the output of every command, as plain text; so does
   the history, and so do the notes files. `SECURITY.md` says who can read them and what that means.

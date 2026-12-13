@@ -318,9 +318,17 @@ fn every_tongs_command_a_document_runs_is_one_the_parser_has_with_flags_it_takes
                     );
                 };
                 seen += 1;
-                let mut rest = words.iter().skip(1).map(|word| bare(word));
                 let flags = flags_of(*verb);
-                for word in rest.by_ref() {
+                if *verb == Verb::Sessions {
+                    // `list` is the listing's word; `export` is followed by the session's id, then the flags.
+                    if let Err(wrong) =
+                        sessions_words(words.iter().skip(1).map(|word| bare(word)), flags)
+                    {
+                        panic!("{name}: `{chunk}` {wrong}");
+                    }
+                    continue;
+                }
+                for word in words.iter().skip(1).map(|word| bare(word)) {
                     let flag = word.split('=').next().unwrap_or(word);
                     let is_flag = flag.starts_with('-')
                         && flag
@@ -338,13 +346,6 @@ fn every_tongs_command_a_document_runs_is_one_the_parser_has_with_flags_it_takes
                             "{name}: `{chunk}` gives `tongs {}` the flag `{flag}`, which it does not take",
                             verb.word()
                         );
-                    } else if *verb == Verb::Sessions {
-                        assert!(
-                            word == "list"
-                                || word.is_empty()
-                                || !word.starts_with(|c: char| c.is_ascii_lowercase()),
-                            "{name}: `{chunk}` gives `tongs sessions` the word `{word}`: it takes `list` and flags"
-                        );
                     }
                 }
             }
@@ -354,6 +355,55 @@ fn every_tongs_command_a_document_runs_is_one_the_parser_has_with_flags_it_takes
         seen > 40,
         "the documents run `tongs` in many places and the scan saw {seen}: the scan itself is broken"
     );
+}
+
+/// Whether the words after `tongs sessions` are ones the parser takes: nothing or `list`, then flags; or `export`, one
+/// session id, then the flags, each followed by its value when it takes one. What is wrong is said for the panic.
+fn sessions_words<'a>(words: impl Iterator<Item = &'a str>, flags: &[Flag]) -> Result<(), String> {
+    let mut export = false;
+    let mut ids = 0;
+    let mut value_next = false;
+    for word in words {
+        if value_next {
+            value_next = false;
+            continue;
+        }
+        let is_flag = word.starts_with('-')
+            && word
+                .chars()
+                .nth(1)
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '-');
+        if is_flag {
+            let flag = word.split('=').next().unwrap_or(word);
+            if flag == "--help" || flag == "-h" {
+                continue;
+            }
+            let Some(known) = flags.iter().find(|f| f.name == flag) else {
+                return Err(format!(
+                    "gives `tongs sessions` the flag `{flag}`, which it does not take"
+                ));
+            };
+            value_next = known.value.is_some() && !word.contains('=');
+            continue;
+        }
+        if export {
+            ids += 1;
+            if ids > 1 {
+                return Err(format!(
+                    "gives `tongs sessions export` a second word, `{word}`: it takes one session id"
+                ));
+            }
+        } else if word == "list" || word.is_empty() {
+            // The listing's word, or a word the prose wrapped in punctuation.
+        } else if word == "export" {
+            export = true;
+        } else {
+            return Err(format!(
+                "gives `tongs sessions` the word `{word}`: it takes `list`, or `export ID`, and flags"
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -620,6 +670,14 @@ const FLAGS: &[(&str, Link)] = &[
     (
         "--from",
         Link::PerCommand("who one `tongs send` says it is from, each time"),
+    ),
+    (
+        "--format",
+        Link::PerCommand("the form of the one document `tongs sessions export` writes, each time"),
+    ),
+    (
+        "--head",
+        Link::PerCommand("which head of the session one `tongs sessions export` writes, each time"),
     ),
 ];
 

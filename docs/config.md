@@ -318,6 +318,8 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--outbox` | none |
 | `--to` | none |
 | `--from` | none |
+| `--format` | none |
+| `--head` | none |
 
 ## The config file
 

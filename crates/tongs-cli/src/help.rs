@@ -291,7 +291,7 @@ pub(crate) fn top(version: &str) -> String {
         ),
         (
             "tongs sessions [list] [--state-dir DIR]",
-            "the sessions, one line each (tongs sessions --help)",
+            "the sessions, one line each; `tongs sessions export ID` writes one out as a document (tongs sessions --help)",
         ),
         (
             "tongs memory [--edit [--user]] [--work DIR]",
@@ -520,23 +520,24 @@ pub(crate) fn chat(version: &str) -> String {
 /// `tongs sessions --help`.
 pub(crate) fn sessions(version: &str) -> String {
     let mut out = format!(
-        "tongs {version} sessions: the sessions in the state directory, read without their locks (one may be open in a chat)
+        "tongs {version} sessions: the sessions in the state directory, read without their locks (one may be open in a chat), listed one line each or written out as a document
 
 "
     );
     out.push_str(
         "usage: tongs sessions [list] [--state-dir DIR]
+       tongs sessions export ID [--format WORD] [--head NAME] [--state-dir DIR]
 
 ",
     );
     out.push_str(
-        "flags (a value is the next argument or follows `=`):
+        "flags (a value is the next argument or follows `=`; --format and --head go with export alone):
 ",
     );
     flag_rows(&mut out, &SESSIONS_FLAGS);
     out.push_str(
         "
-output: one line a session, in the order they were made:
+output of the list: one line a session, in the order they were made:
 ",
     );
     out.push_str(
@@ -552,6 +553,16 @@ output: one line a session, in the order they were made:
 `tongs chat --session ID` opens one.
 
 ",
+    );
+    out.push_str(
+        "output of export: the path of one head of the session, from its root, as --format says. Without --head it is the
+active head; a head the session does not have is refused by name, with the ones it has. Nothing is taken from the
+session's lock and nothing is written to the journal, so a session a chat has open is written as it stands.
+",
+    );
+    paragraph(
+        &mut out,
+        "md (or markdown, the default) writes a Markdown document: a title, what the journal records (the head, the folder, the counts), then a section a path entry in order, the user's words, the assistant's text and its tool calls, each tool's result, the commands the person ran, the notes and a compaction's summary. json writes one JSON object with sorted keys: the session, the head, the folder, the turns, and the entries in order, each with its id, its time in UTC, its kind and what it holds. An image is its hash and its size in both, never its bytes, and the journal's bookkeeping is left out of the document.",
     );
     exit_codes(&mut out);
     out
