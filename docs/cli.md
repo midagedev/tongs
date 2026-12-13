@@ -14,7 +14,7 @@ argument or after `=`.
 | `tongs sessions` | the sessions in the state directory, one line each (`tongs sessions list` is the same); `tongs sessions export ID` writes one out as a Markdown document or as JSON |
 | `tongs memory` | the notes earlier sessions saved: where the two files are and what they hold; `--edit` opens one in your editor |
 | `tongs config` | the config file and the settings it gives; `--init` writes a starter file |
-| `tongs doctor` | ask a server what it can do, in at most four small requests, and say what tongs will do about each gap; `--save` keeps what it measured |
+| `tongs doctor` | ask a server what it can do, in at most four small requests, and say what tongs will do about each gap; `--save` keeps what it measured; `--hosted-cache` measures a hosted prompt cache's rule where the four could not |
 | `tongs send` | one message to the inbox of a run or a chat that was started with `--inbox` |
 | `tongs completions` | print a shell completion script for `bash`, `zsh` or `fish` |
 | `tongs --help` | the help text (`-h` and `tongs help` print it too) |
@@ -165,6 +165,7 @@ its bytes.
 | `--state-dir DIR` | where `--save` keeps what it measured |
 | `--json` | print one JSON object with the same facts instead of the rows |
 | `--save` | keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed, and the thinking budget the server declares at `/props`, source declared; without it nothing is written |
+| `--hosted-cache` | where the reuse row failed because the repeat reused nothing of its short prompt (`no_reuse`) or its counts fit no rule (`no_rule_fits`), send further pairs of one longer prompt, each repeated exactly (at most 28 requests, under the same one-minute bound), to measure a hosted prompt cache's rule `granular:MIN:STEP` (nothing under MIN tokens, then whole steps of STEP); the `reuse` row says what came of it, and `--save` keeps a rule measured |
 | `-h, --help` | the help text |
 
 ### `tongs completions`

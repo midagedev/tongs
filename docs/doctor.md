@@ -84,6 +84,44 @@ declared`, and a stream count the server does not send is `not reported`.
 A server that is still loading its model, is busy or refuses the key is named, with the next step, by `tongs doctor`, by
 `tongs run` and by `tongs chat`: see `docs/servers.md`.
 
+## A hosted API's prompt cache: `--hosted-cache`
+
+A hosted API's prompt cache usually holds nothing of a prompt under a minimum (OpenAI documents 1,024 tokens) and then
+reuses whole steps of a fixed size (128): a `granular:MIN:STEP` rule. The four questions' prompts are a few hundred tokens,
+so on such a server the repeat reuses nothing, the `reuse` row fails as `no_reuse`, every verdict stays `no_floor`, and the
+line under `tongs will:` says why (hosted APIs often require at least 1,024 prompt tokens before caching engages) and names
+the next step:
+
+```
+$ tongs doctor --endpoint https://api.openai.com/v1 --hosted-cache --save
+```
+
+With the flag, where the reuse row failed that way or its counts fit no rule (`no_rule_fits`), the doctor sends further
+pairs of one longer prompt, from about 2,200 tokens and calibrated to the server's own count, each pair the same request
+twice: the repeat's cached count shows the rule's step and then its minimum. At most 14 pairs are sent (28 requests), under
+the same one-minute bound as the rest, and their count is added to the `requests` the object reports. The `reuse` row then
+says what came of it, and nothing falls back to the plain questions' row unsaid:
+
+- **A rule measured** (`✓ reuse granular:MIN:STEP (hosted granular probe: N samples, R requests)`): the rule is the run's
+  reuse fact, and `tongs will:` says sessions price a session by it and judge every request against its floor, as against
+  any measured rule. `--save` writes it as the engine's fact, source `probed` with the probe's requests, and the closing line
+  names it.
+- **Even the long prompt cached 0** (`✗ reuse hosted granular probe: even the hosted-length prompt of N tokens cached 0
+  tokens on its exact repeat`): no rule can be read, and the line says verdicts stay `no_floor`.
+- **The counts fit no granular rule** (`✗ reuse hosted granular probe: the counts of N samples fit no granular rule`): a
+  live-append slot, a whole-sequence cache or a count above its prompt, none of which a hosted cache's rule describes.
+- **No cached counts** (`– reuse not reported: the server reports no cached tokens on the hosted granular probe's repeats`):
+  the granularity could not be measured.
+- **A request failed** (`✗ reuse hosted granular probe, after N requests: ` and then the error): named as any request's
+  failure is.
+- **The bound was spent** (`– reuse not measured: the hosted granular probe stopped at its bound`): the minimum and the
+  step were not both pinned; run doctor again.
+
+`--json` writes the same under `checks.reuse` with `probe` `hosted_granular`: `status` `passed` with `model`, `samples` and
+`requests`; `failed` with `name` (`no_reuse`, `no_rule_fits`, `request_failed`); or `not_checked` with `why`
+(`counts_not_reported`, `bound`). The exit is the tool check's, as always: a server whose tools passed ends with code 0
+whatever the probe came to. Without the flag nothing more is asked than before.
+
 ## Which servers tongs has been run against
 
 Each run is recorded in `docs/records/`, made from one real run of `tongs doctor` against the server: the server's build as

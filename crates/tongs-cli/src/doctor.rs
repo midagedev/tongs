@@ -8,6 +8,10 @@
 //! A server that is loading its model, is busy or refuses the key is not waited for here: the connect says which,
 //! once, as a named failure.
 //!
+//! `--hosted-cache` asks more where the four left a hosted prompt cache's rule unread (`no_reuse` or `no_rule_fits`): pairs
+//! of one longer prompt, each repeated exactly ([`probe::probe_granular`]), which measure `granular:MIN:STEP`. A rule measured
+//! is the run's reuse fact, kept by `--save`; without the flag nothing more is asked.
+//!
 //! - [`report`]: the rows, the lines of what tongs will do, and the JSON object (pure).
 
 pub(crate) mod report;
@@ -21,10 +25,13 @@ use tongs_core::clock::{Clock, SystemClock};
 use tongs_core::engine::Engine;
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig, ServerState, Timeouts};
 use tongs_core::facts::{EngineFacts, Fact, ThinkingBudget};
-use tongs_core::probe::{self, Seats};
+use tongs_core::probe::{
+    self, BudgetAsked, Check, Findings, GranularOptions, GranularResult, Measured, Seats, Skipped,
+};
 use tongs_core::run::TokioTimer;
 use tongs_core::store::{DirStore, FactStore, Holder};
-use tongs_core::units::Tokens;
+use tongs_core::units::{Tokens, UnixMillis};
+use tongs_core::wire::ReasoningBudget;
 
 use self::report::{EntryBudget, Kept, Seen};
 use crate::app::{self, Env, Process, SESSIONS};
@@ -93,51 +100,22 @@ pub(crate) fn run(
             clock: &SystemClock,
             timer: &TokioTimer,
         };
-        let found = probe::run(&engine, &seats, began, settings.reasoning).await;
+        let mut found = probe::run(&engine, &seats, began, settings.reasoning).await;
         let build = engine
             .declared()
             .and_then(|declared| declared.build.as_deref())
             .unwrap_or(UNKNOWN_BUILD);
-        let mut measured = found.facts(build);
-        // How a server takes a thinking budget is declared when it says so in the one word read, and else shown by one request
-        // that carries the field, which a start makes too and asks only what it has no other answer to. The doctor asks again
-        // whatever is kept: it is how a refusal that was kept is undone. An entry whose `effort_field` says the engine
-        // takes its effort another way is not asked: tongs sends it no `reasoning_budget`, whatever the answer would be, and
-        // the report says the budget is not used, whatever the server declares.
-        let budget_ask = Ask::of(&settings);
-        let budget_tokens = budget_ask.default_budget();
-        let budget_field = settings.budget_field_name();
-        let entry_takes_budget = settings
-            .effort_field
-            .is_none_or(|field| field == EffortField::ReasoningBudget);
-        let entry_budget = if entry_takes_budget {
-            EntryBudget::Allowed
-        } else {
-            EntryBudget::OtherEffortField
-        };
-        let asked = if may_ask
-            && entry_budget == EntryBudget::Allowed
-            && Learned::of(None, Declaring::of(engine.declared())).may_be_asked()
-        {
-            Some(
-                probe::ask_budget(
-                    &engine,
-                    &TokioTimer,
-                    budget_tokens,
-                    budget_ask.budget_field(),
-                )
-                .await,
-            )
+        let hosted_cache = if args.hosted_cache {
+            hosted_probe(&engine, &seats, began, &mut found).await
         } else {
             None
         };
-        measured.budget = match asked {
-            Some(asked) => asked.fact(build),
-            None => engine
-                .declared()
-                .filter(|declared| declared.budget_per_request())
-                .map(|_| Fact::declared(ThinkingBudget::PerRequest, PROPS)),
-        };
+        let mut measured = found.facts(build);
+        if let Some(GranularResult::Measured(seen)) = &hosted_cache {
+            measured.reuse = Some(seen.fact(build));
+        }
+        let (entry_budget, budget_tokens, budget_field, asked) =
+            probe_budget(&engine, &settings, may_ask, build, &mut measured).await;
         let (reuse, rate, budget) = (
             measured.reuse.as_ref().map(|fact| fact.value),
             measured.prefill.as_ref().map(|fact| fact.value.get()),
@@ -169,6 +147,7 @@ pub(crate) fn run(
             budget_field,
             budget_tokens,
             entry_budget,
+            hosted_cache: hosted_cache.as_ref(),
         };
         let text = if args.json {
             format!("{}\n", report::json(&seen, &kept))
@@ -178,6 +157,131 @@ pub(crate) fn run(
         out.write_all(text.as_bytes()).map_err(Failure::Output)?;
         Ok(report::exit(&found))
     })
+}
+
+/// Resolves the engine's thinking-budget capability by declaration or one bounded probe request, updating
+/// `measured.budget` in place.
+///
+/// # Cancel safety
+///
+/// Cancel safe: [`probe::ask_budget`] is, and `measured.budget` is only updated after it returns.
+async fn probe_budget<'a>(
+    engine: &OpenAi,
+    settings: &'a config::Resolved,
+    may_ask: bool,
+    build: &str,
+    measured: &mut Measured,
+) -> (EntryBudget, ReasoningBudget, &'a str, Option<BudgetAsked>) {
+    // How a server takes a thinking budget is declared when it says so in the one word read, and else shown by one request
+    // that carries the field, which a start makes too and asks only what it has no other answer to. The doctor asks again
+    // whatever is kept: it is how a refusal that was kept is undone. An entry whose `effort_field` says the engine
+    // takes its effort another way is not asked: tongs sends it no `reasoning_budget`, whatever the answer would be, and
+    // the report says the budget is not used, whatever the server declares.
+    let budget_ask = Ask::of(settings);
+    let budget_tokens = budget_ask.default_budget();
+    let budget_field = settings.budget_field_name();
+    let entry_takes_budget = settings
+        .effort_field
+        .is_none_or(|field| field == EffortField::ReasoningBudget);
+    let entry_budget = if entry_takes_budget {
+        EntryBudget::Allowed
+    } else {
+        EntryBudget::OtherEffortField
+    };
+    let asked = if may_ask
+        && entry_budget == EntryBudget::Allowed
+        && Learned::of(None, Declaring::of(engine.declared())).may_be_asked()
+    {
+        Some(
+            probe::ask_budget(
+                engine,
+                &TokioTimer,
+                budget_tokens,
+                budget_ask.budget_field(),
+            )
+            .await,
+        )
+    } else {
+        None
+    };
+    measured.budget = match asked {
+        Some(asked) => asked.fact(build),
+        None => engine
+            .declared()
+            .filter(|declared| declared.budget_per_request())
+            .map(|_| Fact::declared(ThinkingBudget::PerRequest, PROPS)),
+    };
+    (entry_budget, budget_tokens, budget_field, asked)
+}
+
+/// `--hosted-cache`: where the plain questions left a hosted prompt cache's rule unread, the options of the granular probe
+/// that measures it, else `None`. A repeat that reused nothing of its short prompt is a lower bound on the rule's minimum,
+/// so it seeds the probe ([`GranularOptions::known_zero_at`]); counts that fit no rule give it nothing to seed. A rule the
+/// questions read, a check they could not make, and a failure that is not the cache's (the request itself failed) ask
+/// nothing more.
+fn hosted_options(found: &Findings) -> Option<GranularOptions> {
+    match &found.reuse {
+        Check::Failed(probe::Failure::NoReuse { prompt }) => Some(GranularOptions {
+            known_zero_at: Some(*prompt),
+            ..GranularOptions::default()
+        }),
+        Check::Failed(probe::Failure::NoRule { .. }) => Some(GranularOptions::default()),
+        Check::Passed(_)
+        | Check::NotDeclared
+        | Check::NotChecked(
+            Skipped::PlainRequestFailed
+            | Skipped::CountsNotReported
+            | Skipped::Bound
+            | Skipped::CutByLimit { .. }
+            | Skipped::HeldNothing
+            | Skipped::CutNoRule { .. },
+        )
+        | Check::Failed(
+            probe::Failure::Request(_)
+            | probe::Failure::NotBuilt(_)
+            | probe::Failure::NoUsage
+            | probe::Failure::UsageIncomplete
+            | probe::Failure::NoRate
+            | probe::Failure::TooFewTokens { .. }
+            | probe::Failure::NoCall
+            | probe::Failure::CallAsText
+            | probe::Failure::BadCall { .. }
+            | probe::Failure::CachedAbovePrompt,
+        ) => None,
+    }
+}
+
+/// `--hosted-cache`: measures a hosted prompt cache's `granular:MIN:STEP` rule where the plain questions left one unread
+/// ([`hosted_options`]), counts the probe's requests in `found`, and returns what it came to; `None` where nothing was
+/// asked, so the rows say what the questions showed.
+///
+/// # Cancel safety
+///
+/// Cancel safe: [`probe::probe_granular`] is, and nothing is kept here before it returns.
+async fn hosted_probe(
+    engine: &OpenAi,
+    seats: &Seats<'_>,
+    began: UnixMillis,
+    found: &mut Findings,
+) -> Option<GranularResult> {
+    let options = hosted_options(found)?;
+    // Boxed: the probe's future carries a request, its calibrator and its samples, and the run's one future already
+    // carries the plain questions'; `chat::runtime` boxes a large future the same way under `clippy::large_futures`.
+    let granular = Box::pin(probe::probe_granular(engine, seats, began, options)).await;
+    found.requests += granular_requests(&granular);
+    Some(granular)
+}
+
+/// The chat requests the granular probe sent, whichever way it came out: they are the run's too.
+fn granular_requests(granular: &GranularResult) -> u32 {
+    match granular {
+        GranularResult::Measured(seen) => seen.requests,
+        GranularResult::NoReuse { requests, .. }
+        | GranularResult::NoRule { requests, .. }
+        | GranularResult::CountsNotReported { requests }
+        | GranularResult::RequestFailed { requests, .. }
+        | GranularResult::Bound { requests, .. } => *requests,
+    }
 }
 
 /// `config` with the connect's wait for a first byte cut to the run's bound: a server that takes the connection and holds

@@ -18,7 +18,7 @@
 //! tongs memory [--edit [--user]] [--work DIR] [--state-dir DIR]
 //! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
 //! tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME] [--state-dir DIR]
-//!              [--json] [--save]
+//!              [--json] [--save] [--hosted-cache]
 //! tongs config (get KEY | set KEY VALUE | unset KEY) [--config FILE]
 //! tongs sessions ([list] | export ID [--format WORD] [--head NAME]) [--state-dir DIR]
 //! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
@@ -677,8 +677,9 @@ pub(crate) const CONFIG_FLAGS: [Flag; 5] = [
     },
 ];
 
-/// The flags of `tongs doctor`: the server's flags are `tongs run`'s, and the two that say what to do with what was found.
-pub(crate) const DOCTOR_FLAGS: [Flag; 8] = [
+/// The flags of `tongs doctor`: the server's flags are `tongs run`'s, and the ones that say what else to ask and what to do
+/// with what was found.
+pub(crate) const DOCTOR_FLAGS: [Flag; 9] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -727,6 +728,12 @@ pub(crate) const DOCTOR_FLAGS: [Flag; 8] = [
         value: None,
         about: "keep what was measured (the reuse rule, the prompt rate) as this engine's facts, source probed; without it nothing is written",
     },
+    Flag {
+        name: "--hosted-cache",
+        short: None,
+        value: None,
+        about: "where the reuse row failed because the repeat reused nothing of its short prompt (no_reuse) or its counts fit no rule (no_rule_fits), send further pairs of one longer prompt, each repeated exactly (at most 28 requests, under the same one-minute bound), to measure a hosted prompt cache's rule granular:MIN:STEP (nothing under MIN tokens, then whole steps of STEP; OpenAI documents 1,024 and 128); the row says what came of it, and --save keeps a rule measured; without the flag the four questions are all that is asked",
+    },
 ];
 
 /// The arguments of `tongs doctor`.
@@ -748,6 +755,8 @@ pub(crate) struct DoctorArgs {
     pub(crate) json: bool,
     /// `--save`.
     pub(crate) save: bool,
+    /// `--hosted-cache`.
+    pub(crate) hosted_cache: bool,
 }
 
 impl DoctorArgs {
@@ -2460,6 +2469,7 @@ fn parse_doctor(args: &[OsString]) -> Result<DoctorArgs, ArgError> {
         state_dir: given.value("--state-dir").map(PathBuf::from),
         json: given.has("--json"),
         save: given.has("--save"),
+        hosted_cache: given.has("--hosted-cache"),
     })
 }
 

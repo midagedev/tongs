@@ -7,7 +7,7 @@ use serde_json::Value;
 use tongs_core::engine::openai::{Declaration, Millis, OpenAiError, ServerError};
 use tongs_core::engine::{EngineId, ModelName};
 use tongs_core::facts::{ReuseModel, ThinkingBudget};
-use tongs_core::probe::PromptCounts;
+use tongs_core::probe::{GranularResult, GranularSample, GranularSeen, PromptCounts};
 
 use super::*;
 
@@ -17,6 +17,14 @@ fn tokens(count: u64) -> Tokens {
 
 fn counts(prompt: u64, cached: u64) -> PromptCounts {
     PromptCounts {
+        prompt: tokens(prompt),
+        cached: tokens(cached),
+    }
+}
+
+/// One exact-repeat sample of the hosted granular probe.
+fn sample(prompt: u64, cached: u64) -> GranularSample {
+    GranularSample {
         prompt: tokens(prompt),
         cached: tokens(cached),
     }
@@ -76,6 +84,7 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
         budget_field: "reasoning_budget",
         budget_tokens: ReasoningBudget::Tokens(4096),
         entry_budget: EntryBudget::Allowed,
+        hosted_cache: None,
     }
 }
 
@@ -1027,7 +1036,9 @@ fn a_repeat_that_reused_nothing_of_a_short_prompt_is_said_with_what_a_hosted_cac
     found.reuse = Check::Failed(Failure::NoReuse {
         prompt: tokens(256),
     });
-    let expected = "judge no request against a floor, so verdicts stay no_floor; pass --reuse SPEC if the server's documentation names a rule (hosted APIs often require at least 1024 prompt tokens before caching engages)";
+    // RE-PIN(2026-12-14): the note ends with the next step, `tongs doctor --hosted-cache`, whose longer pairs measure the
+    // rule the short questions cannot reach.
+    let expected = "judge no request against a floor, so verdicts stay no_floor; pass --reuse SPEC if the server's documentation names a rule (hosted APIs often require at least 1024 prompt tokens before caching engages; run `tongs doctor --hosted-cache` to measure the rule from longer prompts)";
     let lines = will(&seen(&engine, None, &found), &NOT_ASKED);
     assert!(
         lines.iter().any(|line| line.as_str() == expected),
@@ -1051,8 +1062,256 @@ fn a_repeat_that_reused_nothing_of_a_short_prompt_is_said_with_what_a_hosted_cac
     });
     let lines = will(&seen(&engine, None, &found), &NOT_ASKED);
     assert!(
-        lines.iter().any(|line| line.as_str() == NO_FLOOR)
+        lines
+            .iter()
+            .any(|line| line.as_str() == format!("{NO_FLOOR}; {PASS_REUSE_SPEC}"))
             && lines.iter().all(|line| !line.contains("hosted APIs")),
         "at the minimum itself the hint is not said: {lines:?}"
+    );
+}
+
+/// Every line of `text` fits the width.
+fn fits(text: &str) {
+    for line in text.lines() {
+        assert!(
+            line.chars().count() <= WIDTH,
+            "a line of {} columns, over the {WIDTH} the report fits in: {line}",
+            line.chars().count()
+        );
+    }
+}
+
+// 2026-12-14: `--hosted-cache` measured `granular:1024:128` over the plain questions' `no_reuse`: the row passes with the
+// rule and the probe's evidence, every line fits the width, `tongs will:` judges each request against that rule's floor
+// (as any measured rule, never no_floor), the object carries the rule, and the closing line names the fact --save keeps.
+#[test]
+fn a_measured_hosted_cache_rule_passes_the_reuse_row_names_its_floor_and_is_the_fact_kept() {
+    let engine = id();
+    let mut found = passing();
+    found.reuse = Check::Failed(Failure::NoReuse {
+        prompt: tokens(256),
+    });
+    let granular = GranularResult::Measured(GranularSeen {
+        model: model("granular:1024:128"),
+        samples: vec![
+            sample(2_210, 2_176),
+            sample(2_385, 2_304),
+            sample(1_088, 1_024),
+            sample(960, 0),
+        ],
+        requests: 8,
+    });
+    let mut asked = seen(&engine, None, &found);
+    asked.hosted_cache = Some(&granular);
+    let shown = text(&asked, &NOT_ASKED);
+    assert!(
+        flat(&shown)
+            .contains("✓ reuse granular:1024:128 (hosted granular probe: 4 samples, 8 requests)"),
+        "the row passes with the rule and what proved it: {shown}"
+    );
+    assert!(
+        !shown.contains("no_reuse") && !shown.contains("✗ reuse"),
+        "the plain questions' failure is not the row any more: {shown}"
+    );
+    fits(&shown);
+    let lines = will(&asked, &NOT_ASKED);
+    assert_eq!(
+        lines
+            .iter()
+            .find(|line| line.contains("granular:1024:128"))
+            .map(String::as_str),
+        Some(
+            "with --save, price a session and its tree by granular:1024:128, and judge each request against its granular:1024:128 floor"
+        ),
+        "the line is that of any measured rule, with the floor named, and waits for --save: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("no_floor")),
+        "a measured rule is a floor: no line says verdicts stay no_floor: {lines:?}"
+    );
+    let kept = Kept::Written {
+        reuse: Some(model("granular:1024:128")),
+        rate: None,
+        budget: None,
+        state: Path::new("state"),
+    };
+    let lines = will(&asked, &kept);
+    assert!(
+        lines.iter().any(|line| line.as_str()
+            == "price a session and its tree by granular:1024:128, and judge each request against its granular:1024:128 floor"),
+        "once kept, the line waits for nothing: {lines:?}"
+    );
+    assert_eq!(
+        closing(&kept),
+        "saved as this engine's facts, source probed: the reuse rule granular:1024:128, in state",
+        "the closing line names the fact the probe measured"
+    );
+    let object = parsed(&json(&asked, &kept));
+    assert_eq!(
+        object["checks"]["reuse"],
+        serde_json::json!({
+            "status": "passed",
+            "probe": "hosted_granular",
+            "model": "granular:1024:128",
+            "samples": 4,
+            "requests": 8,
+        }),
+        "the object's reuse check is the probe's: {object}"
+    );
+    assert_eq!(object["kept"]["reuse"], "granular:1024:128");
+    assert_eq!(
+        object["requests"], 4,
+        "the plain questions' count is the findings'"
+    );
+    assert_eq!(
+        exit(&found),
+        Exit::Ok,
+        "the tools passed, so the exit is 0 though the plain reuse row failed"
+    );
+}
+
+// 2026-12-14: the hosted granular probe found even its long prompt cached nothing: the row fails with the prompt's length
+// and the requests it cost, the line says no floor with that why, and the object names it. Nothing falls back to the plain
+// questions' row unsaid.
+#[test]
+fn a_hosted_probe_that_cached_nothing_even_of_its_long_prompt_fails_the_row_with_its_length() {
+    let engine = id();
+    let mut found = passing();
+    found.reuse = Check::Failed(Failure::NoReuse {
+        prompt: tokens(256),
+    });
+    let granular = GranularResult::NoReuse {
+        prompt: tokens(2_200),
+        requests: 2,
+    };
+    let mut asked = seen(&engine, None, &found);
+    asked.hosted_cache = Some(&granular);
+    let shown = text(&asked, &NOT_ASKED);
+    assert!(
+        flat(&shown).contains(
+            "✗ reuse hosted granular probe: even the hosted-length prompt of 2200 tokens cached 0 tokens on its exact repeat (2 requests), so no rule can be read"
+        ),
+        "the row fails and says even the hosted length cached nothing: {shown}"
+    );
+    fits(&shown);
+    let lines = will(&asked, &NOT_ASKED);
+    assert!(
+        lines.iter().any(|line| line.as_str()
+            == format!(
+                "{NO_FLOOR}: even the hosted granular probe's prompt of 2200 tokens cached 0 tokens on its exact repeat; {PASS_REUSE_SPEC}"
+            )),
+        "no floor, said with why and the way out: {lines:?}"
+    );
+    let object = parsed(&json(&asked, &NOT_ASKED));
+    assert_eq!(
+        object["checks"]["reuse"],
+        serde_json::json!({
+            "status": "failed",
+            "probe": "hosted_granular",
+            "name": "no_reuse",
+            "prompt": 2_200,
+            "requests": 2,
+        }),
+        "the object names the outcome: {object}"
+    );
+    assert_eq!(
+        object["kept"]["state"], "not_saved",
+        "no rule was measured, so there is no reuse fact"
+    );
+}
+
+// 2026-12-14: a probe that stopped at its bound is open (–, not_checked), one whose counts fit no granular rule fails (✗,
+// no_rule_fits), a request that failed is named, and one that saw no counts is not reported: each named, never silent.
+#[test]
+fn a_hosted_probe_that_stopped_at_its_bound_or_saw_counts_no_granular_rule_fits_is_named() {
+    let engine = id();
+    let mut found = passing();
+    found.reuse = Check::Failed(Failure::NoRule {
+        repeat: counts(256, 252),
+        extended: counts(289, 271),
+    });
+    let samples = vec![sample(2_210, 2_176), sample(2_385, 2_380)];
+    let bound = GranularResult::Bound {
+        samples: samples.clone(),
+        requests: 28,
+    };
+    let mut asked = seen(&engine, None, &found);
+    asked.hosted_cache = Some(&bound);
+    let shown = text(&asked, &NOT_ASKED);
+    assert!(
+        flat(&shown).contains(
+            "– reuse not measured: the hosted granular probe stopped at its bound after 2 samples and 28 requests, with the minimum and the step not both pinned"
+        ),
+        "the bound is open, and named: {shown}"
+    );
+    fits(&shown);
+    assert!(
+        will(&asked, &NOT_ASKED)
+            .iter()
+            .any(|line| line.contains("stopped at its bound") && line.contains("no_floor")),
+        "no rule was pinned, so the line says no floor with why"
+    );
+    let object = parsed(&json(&asked, &NOT_ASKED));
+    assert_eq!(
+        object["checks"]["reuse"],
+        serde_json::json!({
+            "status": "not_checked",
+            "probe": "hosted_granular",
+            "why": "bound",
+            "samples": 2,
+            "requests": 28,
+        }),
+        "{object}"
+    );
+
+    let no_rule = GranularResult::NoRule {
+        samples,
+        requests: 4,
+    };
+    let mut asked = seen(&engine, None, &found);
+    asked.hosted_cache = Some(&no_rule);
+    let shown = text(&asked, &NOT_ASKED);
+    assert!(
+        flat(&shown).contains(
+            "✗ reuse hosted granular probe: the counts of 2 samples fit no granular rule (4 requests): a live-append slot, a whole-sequence cache, or a count above its prompt"
+        ),
+        "counts that fit no granular rule are failed by name: {shown}"
+    );
+    fits(&shown);
+    let object = parsed(&json(&asked, &NOT_ASKED));
+    assert_eq!(object["checks"]["reuse"]["name"], "no_rule_fits");
+    assert_eq!(
+        exit(&found),
+        Exit::Ok,
+        "the tools passed; a rule left unread is no failure of the engine"
+    );
+
+    let failed = GranularResult::RequestFailed {
+        error: refused(503),
+        requests: 6,
+    };
+    let mut asked = seen(&engine, None, &found);
+    asked.hosted_cache = Some(&failed);
+    let shown = text(&asked, &NOT_ASKED);
+    assert!(
+        flat(&shown).contains("✗ reuse hosted granular probe, after 6 requests: http_503:"),
+        "a request that failed is named as the probe's, with the status: {shown}"
+    );
+    fits(&shown);
+
+    let unreported = GranularResult::CountsNotReported { requests: 4 };
+    let mut asked = seen(&engine, None, &found);
+    asked.hosted_cache = Some(&unreported);
+    let shown = text(&asked, &NOT_ASKED);
+    assert!(
+        flat(&shown).contains(
+            "– reuse not reported: the server reports no cached tokens on the hosted granular probe's repeats (4 requests), so its granularity could not be measured"
+        ),
+        "no counts is not reported, never a failed cache: {shown}"
+    );
+    fits(&shown);
+    assert_eq!(
+        parsed(&json(&asked, &NOT_ASKED))["checks"]["reuse"]["why"],
+        "counts_not_reported"
     );
 }

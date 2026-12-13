@@ -13,8 +13,8 @@ use tongs_core::engine::openai::Declaration;
 use tongs_core::facts::ReuseModel;
 use tongs_core::facts::ThinkingBudget;
 use tongs_core::probe::{
-    BudgetAsked, CachedSeen, Check, CountSource, Failure, Findings, Parallel, ReuseSeen, Skipped,
-    SpeedSeen, ToolsSeen, UsageSeen,
+    BudgetAsked, CachedSeen, Check, CountSource, Failure, Findings, GranularResult, Parallel,
+    ReuseSeen, Skipped, SpeedSeen, ToolsSeen, UsageSeen,
 };
 use tongs_core::run::PROBED_READ_MARGIN;
 use tongs_core::units::Tokens;
@@ -33,8 +33,16 @@ pub(crate) const WIDTH: usize = 80;
 /// The columns a row's mark and label take before its text.
 const LABEL: usize = 10;
 
-/// What tongs does with a reuse rule it could not read.
-const NO_FLOOR: &str = "judge no request against a floor, so verdicts stay no_floor; pass --reuse SPEC if the server's documentation names a rule";
+/// What tongs does with a reuse rule it could not read; [`PASS_REUSE_SPEC`] is the way out where the server documents one.
+const NO_FLOOR: &str = "judge no request against a floor, so verdicts stay no_floor";
+
+/// The way out of [`NO_FLOOR`], said after it: the person's word for the rule, where the server's documentation names one.
+const PASS_REUSE_SPEC: &str = "pass --reuse SPEC if the server's documentation names a rule";
+
+/// What `--hosted-cache` is to a short prompt that cached nothing: the next step, since a probe's short prompts cannot
+/// reach a hosted cache's minimum and the flag's longer pairs can.
+const HOSTED_PROBE_STEP: &str =
+    "run `tongs doctor --hosted-cache` to measure the rule from longer prompts";
 
 /// The fewest prompt tokens a hosted API's cache is documented to need before it holds anything (a
 /// `Granular` reuse rule counts 0 below its `min`). A probe's prompts are a few hundred tokens,
@@ -75,6 +83,10 @@ pub(crate) struct Seen<'a> {
     /// `reasoning_budget`, whatever the server declares of one, so the report says the budget is not used and asks for no
     /// entry line.
     pub(crate) entry_budget: EntryBudget,
+    /// What `--hosted-cache` came to, when the flag was given and the plain questions left a hosted prompt cache's rule
+    /// unread: the granular probe's result, whose requests are counted in [`Findings::requests`]. `None` when nothing was
+    /// asked, and the `reuse` row and its line say what the plain questions showed.
+    pub(crate) hosted_cache: Option<&'a GranularResult>,
 }
 
 /// Whether the engine's entry leaves a thinking budget to be sent, as [`Seen::budget`] and [`Seen::budget_field`] say, or
@@ -226,8 +238,63 @@ fn tools_text(seen: &ToolsSeen) -> String {
     format!("a native call with arguments that parse{rest}{clamped}")
 }
 
+/// The `reuse` row: what the plain questions showed, or, where `--hosted-cache` ran the granular probe over them
+/// ([`Seen::hosted_cache`]), what it came to: the rule measured, or the named way the rule stayed unread. The probe ran
+/// only where the questions could not read a hosted cache's rule, so its word stands over theirs, and nothing falls back
+/// to their row unsaid (R4).
+fn reuse_row(found: &Findings, hosted_cache: Option<&GranularResult>) -> Row {
+    match hosted_cache {
+        None => row("reuse", &found.reuse, reuse_text, "no rule can be read"),
+        Some(GranularResult::Measured(seen)) => Row {
+            mark: Mark::Passed,
+            label: "reuse",
+            text: format!(
+                "{} (hosted granular probe: {} samples, {} requests)",
+                seen.model,
+                seen.samples.len(),
+                seen.requests
+            ),
+        },
+        Some(GranularResult::NoReuse { prompt, requests }) => Row {
+            mark: Mark::Failed,
+            label: "reuse",
+            text: format!(
+                "hosted granular probe: even the hosted-length prompt of {prompt} cached 0 tokens on its exact repeat ({requests} requests), so no rule can be read"
+            ),
+        },
+        Some(GranularResult::NoRule { samples, requests }) => Row {
+            mark: Mark::Failed,
+            label: "reuse",
+            text: format!(
+                "hosted granular probe: the counts of {} samples fit no granular rule ({requests} requests): a live-append slot, a whole-sequence cache, or a count above its prompt",
+                samples.len()
+            ),
+        },
+        Some(GranularResult::CountsNotReported { requests }) => Row {
+            mark: Mark::Open,
+            label: "reuse",
+            text: format!(
+                "not reported: the server reports no cached tokens on the hosted granular probe's repeats ({requests} requests), so its granularity could not be measured"
+            ),
+        },
+        Some(GranularResult::RequestFailed { error, requests }) => Row {
+            mark: Mark::Failed,
+            label: "reuse",
+            text: format!("hosted granular probe, after {requests} requests: {error}"),
+        },
+        Some(GranularResult::Bound { samples, requests }) => Row {
+            mark: Mark::Open,
+            label: "reuse",
+            text: format!(
+                "not measured: the hosted granular probe stopped at its bound after {} samples and {requests} requests, with the minimum and the step not both pinned",
+                samples.len()
+            ),
+        },
+    }
+}
+
 /// The five rows, in the order a request settles them.
-fn rows(found: &Findings) -> [Row; 5] {
+fn rows(found: &Findings, hosted_cache: Option<&GranularResult>) -> [Row; 5] {
     [
         row(
             "usage",
@@ -247,7 +314,7 @@ fn rows(found: &Findings) -> [Row; 5] {
             speed_text,
             "the stream has no timings",
         ),
-        row("reuse", &found.reuse, reuse_text, "no rule can be read"),
+        reuse_row(found, hosted_cache),
         row("tools", &found.tools, tools_text, "no call was asked for"),
     ]
 }
@@ -535,8 +602,39 @@ fn about_speed(found: &Findings, kept: &Kept<'_>) -> Option<String> {
     }
 }
 
-/// What tongs does with the reuse rule.
-fn about_reuse(found: &Findings, kept: &Kept<'_>) -> Option<String> {
+/// What tongs does with the reuse rule. Where `--hosted-cache` ran the granular probe ([`Seen::hosted_cache`]), its word
+/// stands over the plain questions': a rule measured is used as any measured rule is, and every other outcome leaves no
+/// floor, said with why. A probe request that failed says its line nowhere, as a plain request that failed does.
+fn about_reuse(
+    found: &Findings,
+    kept: &Kept<'_>,
+    hosted_cache: Option<&GranularResult>,
+) -> Option<String> {
+    if let Some(granular) = hosted_cache {
+        return match granular {
+            GranularResult::Measured(seen) => Some(later(
+                kept,
+                &format!(
+                    "price a session and its tree by {}, and judge each request against its {model} floor",
+                    seen.model,
+                    model = seen.model
+                ),
+            )),
+            GranularResult::NoReuse { prompt, .. } => Some(no_floor_for(&format!(
+                "even the hosted granular probe's prompt of {prompt} cached 0 tokens on its exact repeat"
+            ))),
+            GranularResult::NoRule { .. } => Some(no_floor_for(
+                "the hosted granular probe's counts fit no granular rule",
+            )),
+            GranularResult::CountsNotReported { .. } => Some(no_floor_for(
+                "the server reports no cached tokens, so the hosted granular probe's repeats showed nothing",
+            )),
+            GranularResult::Bound { .. } => Some(no_floor_for(
+                "the hosted granular probe stopped at its bound before the rule was pinned; run doctor again",
+            )),
+            GranularResult::RequestFailed { .. } => None,
+        };
+    }
     match &found.reuse {
         Check::Passed(seen) => Some(later(
             kept,
@@ -561,16 +659,23 @@ fn about_reuse(found: &Findings, kept: &Kept<'_>) -> Option<String> {
 /// What tongs does with a reuse rule it could not read ([`NO_FLOOR`]). `reused_nothing_of` is the
 /// prompt of an exact repeat that reused nothing, where that is what failed: a prompt shorter than a
 /// hosted API's cache needs ([`HOSTED_CACHE_MINIMUM`]) is said with that, since a probe's prompts are
-/// a few hundred tokens and a session's are longer.
+/// a few hundred tokens and a session's are longer, and with `--hosted-cache` as the next step
+/// ([`HOSTED_PROBE_STEP`]).
 fn no_floor(reused_nothing_of: Option<Tokens>) -> String {
     let short = reused_nothing_of.is_some_and(|prompt| prompt.get() < HOSTED_CACHE_MINIMUM);
     if short {
         format!(
-            "{NO_FLOOR} (hosted APIs often require at least {HOSTED_CACHE_MINIMUM} prompt tokens before caching engages)"
+            "{NO_FLOOR}; {PASS_REUSE_SPEC} (hosted APIs often require at least {HOSTED_CACHE_MINIMUM} prompt tokens before caching engages; {HOSTED_PROBE_STEP})"
         )
     } else {
-        NO_FLOOR.to_owned()
+        format!("{NO_FLOOR}; {PASS_REUSE_SPEC}")
     }
+}
+
+/// [`NO_FLOOR`] said with why (`why`): the reason the hosted granular probe left no rule, between the sentence and
+/// [`PASS_REUSE_SPEC`].
+fn no_floor_for(why: &str) -> String {
+    format!("{NO_FLOOR}: {why}; {PASS_REUSE_SPEC}")
 }
 
 /// What tongs does with the window and the slots. Where the engine's entry names a window
@@ -655,7 +760,7 @@ fn will(seen: &Seen<'_>, kept: &Kept<'_>) -> Vec<String> {
     lines.push(about_tools(&found.tools));
     lines.extend(about_counts(found));
     lines.extend(about_speed(found, kept));
-    lines.extend(about_reuse(found, kept));
+    lines.extend(about_reuse(found, kept, seen.hosted_cache));
     lines.extend(about_window(seen.declared, seen.configured_window));
     lines.extend(about_budget(seen));
     lines
@@ -769,7 +874,10 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
         seen.budget_field,
         seen.entry_budget,
     );
-    for row in rows(seen.found).into_iter().chain([budget]) {
+    for row in rows(seen.found, seen.hosted_cache)
+        .into_iter()
+        .chain([budget])
+    {
         let first = format!(
             "{} {:<width$}",
             row.mark.glyph(),
@@ -890,6 +998,54 @@ fn kept_json(kept: &Kept<'_>) -> Value {
     })
 }
 
+/// What `--hosted-cache` came to, as the `reuse` check's object, in the shape of [`check_json`]'s: the rule measured,
+/// with the samples that proved it and the requests it cost, or the named way the rule stayed unread.
+fn hosted_json(granular: &GranularResult) -> Value {
+    match granular {
+        GranularResult::Measured(seen) => json!({
+            "status": "passed",
+            "probe": "hosted_granular",
+            "model": seen.model.to_string(),
+            "samples": seen.samples.len(),
+            "requests": seen.requests,
+        }),
+        GranularResult::NoReuse { prompt, requests } => json!({
+            "status": "failed",
+            "probe": "hosted_granular",
+            "name": "no_reuse",
+            "prompt": prompt.get(),
+            "requests": requests,
+        }),
+        GranularResult::NoRule { samples, requests } => json!({
+            "status": "failed",
+            "probe": "hosted_granular",
+            "name": "no_rule_fits",
+            "samples": samples.len(),
+            "requests": requests,
+        }),
+        GranularResult::CountsNotReported { requests } => json!({
+            "status": "not_checked",
+            "probe": "hosted_granular",
+            "why": "counts_not_reported",
+            "requests": requests,
+        }),
+        GranularResult::RequestFailed { error, requests } => json!({
+            "status": "failed",
+            "probe": "hosted_granular",
+            "name": "request_failed",
+            "detail": error.to_string(),
+            "requests": requests,
+        }),
+        GranularResult::Bound { samples, requests } => json!({
+            "status": "not_checked",
+            "probe": "hosted_granular",
+            "why": "bound",
+            "samples": samples.len(),
+            "requests": requests,
+        }),
+    }
+}
+
 /// The report as one JSON object on one line, with the same facts as the text: the server's declarations, each check, the
 /// lines of what tongs will do, and what was kept.
 pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
@@ -917,13 +1073,16 @@ pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
                 "prompt_tokens": seen.computed.get(),
                 "first_request_rate_left_out": seen.startup.map(Tokens::get),
             })),
-            "reuse": check_json(&found.reuse, |seen| json!({
-                "rule": seen.model.to_string(),
-                "first": {"prompt": seen.first.prompt.get(), "cached": seen.first.cached.get()},
-                "repeat": {"prompt": seen.repeat.prompt.get(), "cached": seen.repeat.cached.get()},
-                "extension": {"prompt": seen.extended.prompt.get(), "cached": seen.extended.cached.get()},
-                "answers_cut_at": seen.cut.map(Tokens::get),
-            })),
+            "reuse": match seen.hosted_cache {
+                Some(granular) => hosted_json(granular),
+                None => check_json(&found.reuse, |seen| json!({
+                    "rule": seen.model.to_string(),
+                    "first": {"prompt": seen.first.prompt.get(), "cached": seen.first.cached.get()},
+                    "repeat": {"prompt": seen.repeat.prompt.get(), "cached": seen.repeat.cached.get()},
+                    "extension": {"prompt": seen.extended.prompt.get(), "cached": seen.extended.cached.get()},
+                    "answers_cut_at": seen.cut.map(Tokens::get),
+                })),
+            },
             "tools": check_json(&found.tools, |seen| json!({
                 "calls": seen.calls,
                 "parallel": match seen.parallel {

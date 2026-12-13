@@ -314,6 +314,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--user` | none |
 | `--init` | none |
 | `--save` | none |
+| `--hosted-cache` | none |
 | `--inbox` | none |
 | `--outbox` | none |
 | `--to` | none |

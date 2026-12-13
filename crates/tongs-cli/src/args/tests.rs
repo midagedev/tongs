@@ -12,7 +12,7 @@ use crate::system;
 use tongs_core::tools::ApprovalMode;
 
 use super::{
-    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination,
+    Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination, DoctorArgs,
     ExportFormat, ExportWords, JsonDeltas, McpUse, MemoryArgs, MemoryUse, Opening, Output,
     PageCheckUse, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, SendArgs, SendWords,
     SessionsAction, SessionsArgs, SessionsExportArgs, SessionsListArgs, SkillsUse, Tooling, Topic,
@@ -968,6 +968,69 @@ fn config_takes_flags_only_and_names_the_word_it_refused() {
     );
     let error = config("config --engine").unwrap_err();
     assert!(error.to_string().contains("--engine"), "{error}");
+}
+
+/// `tongs doctor` as the command line reads it.
+fn doctor(line: &str) -> Result<DoctorArgs, ArgError> {
+    match parse(&words(line), Attached::Elsewhere) {
+        Ok(Command::Doctor(args)) => Ok(args),
+        Ok(other) => panic!("{line}: not a doctor: {other:?}"),
+        Err(error) => Err(error),
+    }
+}
+
+// 2026-12-14: `--hosted-cache` is a switch of `tongs doctor`, off unless given: the four questions stay the four questions,
+// and the granular probe is asked for by name.
+#[test]
+fn hosted_cache_is_a_switch_of_doctor_off_by_default_and_a_switch_still() {
+    let plain = doctor("doctor --endpoint http://h:1").unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        !plain.hosted_cache,
+        "without the flag no further pair is asked: {plain:?}"
+    );
+    assert_eq!(
+        plain,
+        DoctorArgs {
+            endpoint: Some("http://h:1".to_owned()),
+            engine: None,
+            config: None,
+            model: None,
+            key_env: None,
+            state_dir: None,
+            json: false,
+            save: false,
+            hosted_cache: false,
+        },
+        "the smallest doctor asks what it always asked"
+    );
+    let asked = doctor("doctor --endpoint http://h:1 --hosted-cache --save")
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        asked.hosted_cache && asked.save,
+        "the flag is read beside --save, which keeps what it measures: {asked:?}"
+    );
+    let repeated =
+        doctor("doctor --endpoint http://h:1 --hosted-cache --hosted-cache").unwrap_err();
+    assert_eq!(
+        repeated,
+        ArgError::RepeatedFlag {
+            flag: "--hosted-cache"
+        },
+        "a switch is not repeatable"
+    );
+    let valued = doctor("doctor --endpoint http://h:1 --hosted-cache=on").unwrap_err();
+    assert_eq!(
+        valued,
+        ArgError::UnexpectedValue {
+            flag: "--hosted-cache"
+        },
+        "a switch takes no value"
+    );
+    let elsewhere = run("run --endpoint http://h --script s.txt --hosted-cache").unwrap_err();
+    assert!(
+        matches!(elsewhere, ArgError::UnknownFlag { verb: Verb::Run, ref flag } if flag == "--hosted-cache"),
+        "the flag is the doctor's alone: {elsewhere:?}"
+    );
 }
 
 #[test]

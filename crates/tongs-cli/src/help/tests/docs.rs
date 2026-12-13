@@ -661,6 +661,13 @@ const FLAGS: &[(&str, Link)] = &[
             "an action of `tongs doctor`: whether what it measured is kept, each time",
         ),
     ),
+    // 2026-12-14: the probe of a hosted prompt cache's rule is asked for each time a server is checked.
+    (
+        "--hosted-cache",
+        Link::PerCommand(
+            "an action of `tongs doctor`: whether further pairs of a longer prompt measure a hosted prompt cache's rule, each time",
+        ),
+    ),
     ("--inbox", Link::PerCommand("names one run's files")),
     ("--outbox", Link::PerCommand("names one run's files")),
     (

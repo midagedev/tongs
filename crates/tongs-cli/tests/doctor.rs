@@ -2384,3 +2384,136 @@ async fn doctor_clamps_the_tools_probe_answer_limit_to_a_small_declared_window()
     four_k.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test]
+async fn doctor_hosted_cache_measures_granular_rule_saves_fact_and_skips_when_already_known()
+-> Res<()> {
+    // 1. Hosted granular server without --hosted-cache: fails reuse as no_reuse and names --hosted-cache.
+    let hosted_plain = FakeServer::builder(Profile::Hosted)
+        .replies(then(Reply::tool_call(weather("call_1", "Paris"))))
+        .start()
+        .await?;
+    let ran = doctor(&hosted_plain, &[]).await?;
+    assert_eq!(ran.code, Some(0), "tools pass: {}", ran.stderr);
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✗ reuse no_reuse:") && shown.contains("tongs doctor --hosted-cache"),
+        "without --hosted-cache, short-prompt no_reuse points to --hosted-cache: {}",
+        ran.stdout
+    );
+    assert_eq!(
+        counted(&hosted_plain).len(),
+        4,
+        "without --hosted-cache, only the four plain questions are sent"
+    );
+    hosted_plain.shutdown().await?;
+
+    // 2. Hosted granular server WITH --hosted-cache --save: measures granular:1024:128 and saves the fact.
+    let hosted_save = FakeServer::builder(Profile::Hosted)
+        .replies(
+            then(Reply::tool_call(weather("call_1", "Paris")))
+                .into_iter()
+                .chain((0..32).map(|_| Reply::text("ok"))),
+        )
+        .start()
+        .await?;
+    let state = Tmp::new()?;
+    let ran = doctor_in(
+        &hosted_save.url(),
+        &state,
+        &["--hosted-cache", "--save"],
+        &[],
+    )
+    .await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✓ reuse granular:1024:128 (hosted granular probe:")
+            && shown.contains(
+                "saved as this engine's facts, source probed: the reuse rule granular:1024:128"
+            ),
+        "hosted probe measures granular:1024:128 and saves it: {}",
+        ran.stdout
+    );
+    let dir = state.path().join("state").join("sessions").join("facts");
+    let files: Vec<_> = std::fs::read_dir(&dir)?.collect::<Result<_, _>>()?;
+    let [file] = files.as_slice() else {
+        return Err(format!("expected one saved fact file, got {files:?}").into());
+    };
+    let saved = std::fs::read_to_string(file.path())?;
+    assert!(
+        saved.contains("granular:1024:128") && saved.contains("probed"),
+        "saved fact file contains granular:1024:128: {saved}"
+    );
+    hosted_save.shutdown().await?;
+
+    // 3. Hosted granular server WITH --hosted-cache --json: reports hosted_granular JSON shape.
+    let hosted_json = FakeServer::builder(Profile::Hosted)
+        .replies(
+            then(Reply::tool_call(weather("call_1", "Paris")))
+                .into_iter()
+                .chain((0..32).map(|_| Reply::text("ok"))),
+        )
+        .start()
+        .await?;
+    let ran = doctor(&hosted_json, &["--hosted-cache", "--json"]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let object: Value = serde_json::from_str(&ran.stdout)?;
+    assert_eq!(
+        object["checks"]["reuse"]["status"], "passed",
+        "hosted reuse JSON passes: {object}"
+    );
+    assert_eq!(
+        object["checks"]["reuse"]["probe"], "hosted_granular",
+        "hosted reuse JSON names hosted_granular: {object}"
+    );
+    assert_eq!(
+        object["checks"]["reuse"]["model"], "granular:1024:128",
+        "hosted reuse JSON records granular:1024:128: {object}"
+    );
+    assert_eq!(
+        object["kept"]["reuse"], "granular:1024:128",
+        "hosted reuse JSON records kept reuse rule: {object}"
+    );
+    hosted_json.shutdown().await?;
+
+    // 4. Local live-append server WITH --hosted-cache: already measured in 4 requests, sends no extra requests.
+    let slot = full(then(two_calls())).await?;
+    let ran = doctor(&slot, &["--hosted-cache"]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    assert_eq!(
+        counted(&slot).len(),
+        4,
+        "when plain probe already measured live-append, --hosted-cache sends no extra requests"
+    );
+    assert!(
+        flat(&ran.stdout).contains("✓ reuse live-append:4"),
+        "plain live-append row is preserved: {}",
+        ran.stdout
+    );
+    slot.shutdown().await?;
+
+    // 5. Non-caching server WITH --hosted-cache: reports hosted NoReuse cleanly and still exits 0 on passing tools.
+    let plain = FakeServer::builder(Profile::Plain)
+        .replies(
+            then(Reply::tool_call(weather("call_1", "Paris")))
+                .into_iter()
+                .chain((0..8).map(|_| Reply::text("ok"))),
+        )
+        .start()
+        .await?;
+    let ran = doctor(&plain, &["--hosted-cache"]).await?;
+    assert_eq!(ran.code, Some(0), "tools still pass: {}", ran.stderr);
+    fits(&ran.stdout);
+    let shown = flat(&ran.stdout);
+    assert!(
+        shown.contains("✗ reuse hosted granular probe: even the hosted-length prompt of")
+            && shown.contains("cached 0 tokens"),
+        "non-caching server reports hosted NoReuse clearly: {}",
+        ran.stdout
+    );
+    plain.shutdown().await?;
+    Ok(())
+}

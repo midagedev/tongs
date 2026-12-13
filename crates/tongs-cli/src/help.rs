@@ -672,7 +672,7 @@ pub(crate) fn doctor(version: &str) -> String {
         "tongs {version} doctor: ask a server what it can do, in at most four small requests, and say what tongs will do about each gap\n\n"
     );
     out.push_str("usage: tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME]\n");
-    out.push_str("                    [--state-dir DIR] [--json] [--save]\n\n");
+    out.push_str("                    [--state-dir DIR] [--json] [--save] [--hosted-cache]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &DOCTOR_FLAGS);
     out.push('\n');
@@ -693,6 +693,10 @@ pub(crate) fn doctor(version: &str) -> String {
         "exit: 0 when the engine can run a tool session (a native call came back). Otherwise the exit of what stopped it: 75 (try_again) for a server that is loading, busy or cut, or when the run's bound was spent; 77 (no_permission) for a refused key; 69 (unavailable) for a server that is not there, that refuses the request with tools in it, or whose model writes a call as text or never calls; 79 (incomplete) when the tool question's answer was cut by its length limit, so the call could not be judged; 76 (protocol) for bytes that are not an OpenAI chat stream; 73 (cant_create) for a fact file that cannot be read or written; 78 (config) and 64 (usage) as for every command.",
     );
     out.push_str("state directory: as for tongs run (tongs run --help); `tongs doctor --save` writes the engine's facts beside the journals.\n\n");
+    paragraph(
+        &mut out,
+        "--hosted-cache: a hosted API's prompt cache often holds nothing under a minimum (OpenAI documents 1,024 tokens) and then whole steps (128), which the four questions' short prompts cannot show: their repeat reuses nothing, the reuse row fails (no_reuse) and every verdict stays no_floor. With the flag, where the reuse row failed that way or its counts fit no rule (no_rule_fits), the doctor sends further pairs of one longer prompt (from about 2,200 tokens, calibrated to the server's own count), each pair the same request twice, so the repeat's cached count shows the rule's step and then its minimum; at most 14 pairs (28 requests), under the same one-minute bound as the rest. The row then passes with the rule and what proved it (✓ reuse granular:MIN:STEP (hosted granular probe: N samples, R requests)), or says what else came of it: even the long prompt cached 0 (✗), the counts fit no granular rule such as a live-append slot's or a whole-sequence cache's (✗), the server reported no cached counts (– not reported), a request failed (✗), or the bound or the pair budget was spent first (– not measured). A rule measured is kept by --save as the engine's fact, source probed with the probe's requests, and sessions then judge every request against its floor, as against any measured rule. Without the flag nothing more is asked: the row and its line are as they were, and the line names the flag as the next step where the server's failure was a short prompt's.",
+    );
     config_file(&mut out);
     exit_codes(&mut out);
     out
