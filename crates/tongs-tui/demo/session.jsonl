@@ -193,143 +193,143 @@
 {"msg":"tick","at":8315}
 {"msg":"tick","at":8395}
 {"msg":"tick","at":8415}
-{"msg":"event","event":"reasoning_delta","text":"The failing test is "}
+{"msg":"event","event":"reasoning_delta","text":"Look at the failing test first.\n"}
 {"msg":"tick","at":8495}
 {"msg":"tick","at":8575}
 {"msg":"tick","at":8655}
-{"msg":"event","event":"reasoning_delta","text":"parse_empty_input. "}
+{"msg":"event","event":"reasoning_delta","text":"It calls parse with an empty string, and the test expects Ok(vec![]) for it.\n"}
 {"msg":"tick","at":8735}
 {"msg":"tick","at":8815}
 {"msg":"tick","at":8895}
-{"msg":"event","event":"reasoning_delta","text":"It calls parse(\"\")"}
+{"msg":"event","event":"reasoning_delta","text":"The parser fails on the empty input case: the loop starts before anything checks the source.\n"}
 {"msg":"tick","at":8975}
 {"msg":"tick","at":9055}
 {"msg":"tick","at":9135}
-{"msg":"event","event":"reasoning_delta","text":" and expects an empty list.\n"}
+{"msg":"event","event":"reasoning_delta","text":"So parse(\"\") returns the error the scanner makes of an empty source, Err before the loop starts.\n"}
 {"msg":"tick","at":9215}
 {"msg":"tick","at":9295}
 {"msg":"tick","at":9375}
-{"msg":"event","event":"reasoning_delta","text":"scan() returns Err(Empty) "}
+{"msg":"event","event":"reasoning_delta","text":"Let me check the scanner: it reads the first grapheme and errors when there is none.\n"}
 {"msg":"tick","at":9455}
 {"msg":"tick","at":9535}
 {"msg":"tick","at":9615}
-{"msg":"event","event":"reasoning_delta","text":"when the input has no tokens"}
+{"msg":"event","event":"reasoning_delta","text":"The fix is an early return for an empty source, before the scanner is asked for anything.\n"}
 {"msg":"tick","at":9695}
 {"msg":"tick","at":9775}
 {"msg":"tick","at":9855}
-{"msg":"event","event":"tool_started","id":1,"name":"shell","command":"cargo test parser"}
+{"msg":"event","event":"reasoning_delta","text":"I will read the parser, then run the test to see the failure as the test prints it.\n"}
 {"msg":"tick","at":9935}
 {"msg":"tick","at":10015}
 {"msg":"tick","at":10095}
+{"msg":"event","event":"reasoning_delta","text":"Then the answer says what the parser returned, what the test expected, and the fix with its code.\n"}
 {"msg":"tick","at":10175}
 {"msg":"tick","at":10255}
 {"msg":"tick","at":10335}
+{"msg":"event","event":"reasoning_delta","text":"The docs of the chat also say the test expects Ok for the empty input, so the test is right.\n"}
 {"msg":"tick","at":10415}
 {"msg":"tick","at":10495}
 {"msg":"tick","at":10575}
+{"msg":"event","event":"reasoning_delta","text":"Nothing else calls parse with an empty source, so the early return changes no other caller.\n"}
 {"msg":"tick","at":10655}
 {"msg":"tick","at":10735}
 {"msg":"tick","at":10815}
+{"msg":"event","event":"reasoning_delta","text":"Let me look at the test file too, to be sure the empty case is the one that fails and not a second one.\n"}
 {"msg":"tick","at":10895}
 {"msg":"tick","at":10975}
 {"msg":"tick","at":11055}
+{"msg":"event","event":"reasoning_delta","text":"The second case in the file is a single item, and it passes, so the empty case is the one to fix."}
 {"msg":"tick","at":11135}
 {"msg":"tick","at":11215}
-{"msg":"tick","at":11255}
+{"msg":"tick","at":11295}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":true,"alt":false}}
+{"msg":"tick","at":11375}
+{"msg":"tick","at":11455}
+{"msg":"tick","at":11535}
+{"msg":"tick","at":11615}
+{"msg":"tick","at":11695}
+{"msg":"tick","at":11775}
+{"msg":"tick","at":11855}
+{"msg":"tick","at":11935}
+{"msg":"tick","at":12015}
+{"msg":"tick","at":12095}
+{"msg":"tick","at":12175}
+{"msg":"tick","at":12195}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":true,"alt":false}}
+{"msg":"tick","at":12275}
+{"msg":"tick","at":12355}
+{"msg":"tick","at":12435}
+{"msg":"tick","at":12495}
+{"msg":"event","event":"tool_started","id":1,"name":"shell","command":"cargo test parser"}
+{"msg":"tick","at":12575}
+{"msg":"tick","at":12655}
+{"msg":"tick","at":12735}
+{"msg":"tick","at":12815}
+{"msg":"tick","at":12895}
+{"msg":"tick","at":12975}
+{"msg":"tick","at":13055}
+{"msg":"tick","at":13135}
+{"msg":"tick","at":13215}
+{"msg":"tick","at":13295}
+{"msg":"tick","at":13375}
+{"msg":"tick","at":13455}
+{"msg":"tick","at":13535}
+{"msg":"tick","at":13615}
+{"msg":"tick","at":13695}
+{"msg":"tick","at":13775}
+{"msg":"tick","at":13855}
+{"msg":"tick","at":13895}
 {"msg":"event","event":"tool_finished","id":1,"outcome":{"outcome":"done","exit":101},"took_ms":1380}
-{"msg":"tick","at":11335}
-{"msg":"tick","at":11415}
+{"msg":"tick","at":13975}
+{"msg":"tick","at":14055}
 {"msg":"event","event":"usage","reused":36000,"reread":0,"verdict":{"verdict":"met"}}
 {"msg":"event","event":"text_delta","text":"`parse(\"\")` "}
-{"msg":"tick","at":11460}
+{"msg":"tick","at":14100}
 {"msg":"event","event":"text_delta","text":"returns "}
-{"msg":"tick","at":11505}
+{"msg":"tick","at":14145}
 {"msg":"event","event":"text_delta","text":"`Err(Empty)` "}
-{"msg":"tick","at":11550}
+{"msg":"tick","at":14190}
 {"msg":"event","event":"text_delta","text":"before "}
-{"msg":"tick","at":11595}
+{"msg":"tick","at":14235}
 {"msg":"event","event":"text_delta","text":"the "}
-{"msg":"tick","at":11640}
+{"msg":"tick","at":14280}
 {"msg":"event","event":"text_delta","text":"scan "}
-{"msg":"tick","at":11685}
+{"msg":"tick","at":14325}
 {"msg":"event","event":"text_delta","text":"loop "}
-{"msg":"tick","at":11730}
+{"msg":"tick","at":14370}
 {"msg":"event","event":"text_delta","text":"starts, "}
-{"msg":"tick","at":11775}
+{"msg":"tick","at":14415}
 {"msg":"event","event":"text_delta","text":"and "}
-{"msg":"tick","at":11820}
+{"msg":"tick","at":14460}
 {"msg":"event","event":"text_delta","text":"the "}
-{"msg":"tick","at":11865}
+{"msg":"tick","at":14505}
 {"msg":"event","event":"text_delta","text":"new "}
-{"msg":"tick","at":11910}
+{"msg":"tick","at":14550}
 {"msg":"event","event":"text_delta","text":"test "}
-{"msg":"tick","at":11955}
+{"msg":"tick","at":14595}
 {"msg":"event","event":"text_delta","text":"expects "}
-{"msg":"tick","at":12000}
+{"msg":"tick","at":14640}
 {"msg":"event","event":"text_delta","text":"`Ok(vec![])`. "}
-{"msg":"tick","at":12045}
+{"msg":"tick","at":14685}
 {"msg":"event","event":"text_delta","text":"The "}
-{"msg":"tick","at":12090}
+{"msg":"tick","at":14730}
 {"msg":"event","event":"text_delta","text":"guard "}
-{"msg":"tick","at":12135}
+{"msg":"tick","at":14775}
 {"msg":"event","event":"text_delta","text":"belongs "}
-{"msg":"tick","at":12180}
+{"msg":"tick","at":14820}
 {"msg":"event","event":"text_delta","text":"in "}
-{"msg":"tick","at":12225}
+{"msg":"tick","at":14865}
 {"msg":"event","event":"text_delta","text":"`parse`, "}
-{"msg":"tick","at":12270}
+{"msg":"tick","at":14910}
 {"msg":"event","event":"text_delta","text":"not "}
-{"msg":"tick","at":12315}
+{"msg":"tick","at":14955}
 {"msg":"event","event":"text_delta","text":"in "}
-{"msg":"tick","at":12360}
+{"msg":"tick","at":15000}
 {"msg":"event","event":"text_delta","text":"`scan`:\n\n"}
-{"msg":"tick","at":12405}
-{"msg":"event","event":"approval_requested","id":2,"tool":"edit","ask":{"kind":"diff","path":"src/parse.rs","diff":"@@ -12,6 +12,9 @@\n fn parse(src: &str) -> Result<Vec<Item>, Error> {\n+    if src.is_empty() {\n+        return Ok(Vec::new());\n+    }\n     scan(src)\n }"},"always":"edits under src/"}
-{"msg":"tick","at":12485}
-{"msg":"tick","at":12565}
-{"msg":"tick","at":12645}
-{"msg":"tick","at":12725}
-{"msg":"tick","at":12805}
-{"msg":"tick","at":12885}
-{"msg":"tick","at":12965}
-{"msg":"tick","at":13045}
-{"msg":"tick","at":13125}
-{"msg":"tick","at":13205}
-{"msg":"tick","at":13285}
-{"msg":"tick","at":13365}
-{"msg":"tick","at":13445}
-{"msg":"tick","at":13525}
-{"msg":"tick","at":13605}
-{"msg":"tick","at":13685}
-{"msg":"tick","at":13765}
-{"msg":"tick","at":13805}
-{"msg":"key","code":"right","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":13885}
-{"msg":"tick","at":13965}
-{"msg":"tick","at":14045}
-{"msg":"tick","at":14125}
-{"msg":"tick","at":14205}
-{"msg":"tick","at":14285}
-{"msg":"tick","at":14305}
-{"msg":"key","code":"left","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":14385}
-{"msg":"tick","at":14465}
-{"msg":"tick","at":14545}
-{"msg":"tick","at":14625}
-{"msg":"tick","at":14705}
-{"msg":"tick","at":14785}
-{"msg":"tick","at":14805}
-{"msg":"key","code":{"char":"y"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":14885}
-{"msg":"tick","at":14965}
-{"msg":"event","event":"tool_started","id":2,"name":"edit","command":"src/parse.rs"}
 {"msg":"tick","at":15045}
+{"msg":"event","event":"approval_requested","id":2,"tool":"edit","ask":{"kind":"diff","path":"src/parse.rs","diff":"@@ -12,6 +12,9 @@\n fn parse(src: &str) -> Result<Vec<Item>, Error> {\n+    if src.is_empty() {\n+        return Ok(Vec::new());\n+    }\n     scan(src)\n }"},"always":"edits under src/"}
 {"msg":"tick","at":15125}
 {"msg":"tick","at":15205}
-{"msg":"event","event":"tool_finished","id":2,"outcome":{"outcome":"done","exit":null},"took_ms":38}
 {"msg":"tick","at":15285}
-{"msg":"event","event":"usage","reused":36000,"reread":0,"verdict":{"verdict":"met"}}
-{"msg":"event","event":"tool_started","id":3,"name":"shell","command":"cargo test parser"}
 {"msg":"tick","at":15365}
 {"msg":"tick","at":15445}
 {"msg":"tick","at":15525}
@@ -343,45 +343,35 @@
 {"msg":"tick","at":16165}
 {"msg":"tick","at":16245}
 {"msg":"tick","at":16325}
-{"msg":"tick","at":16385}
-{"msg":"event","event":"tool_finished","id":3,"outcome":{"outcome":"done","exit":0},"took_ms":1060}
-{"msg":"tick","at":16465}
-{"msg":"event","event":"usage","reused":36000,"reread":0,"verdict":{"verdict":"met"}}
-{"msg":"event","event":"text_delta","text":"All "}
+{"msg":"tick","at":16405}
+{"msg":"tick","at":16445}
+{"msg":"key","code":"right","mods":{"shift":false,"ctrl":false,"alt":false}}
 {"msg":"tick","at":16525}
-{"msg":"event","event":"text_delta","text":"14 "}
-{"msg":"tick","at":16585}
-{"msg":"event","event":"text_delta","text":"parser "}
-{"msg":"tick","at":16645}
-{"msg":"event","event":"text_delta","text":"tests "}
-{"msg":"tick","at":16705}
-{"msg":"event","event":"text_delta","text":"pass. "}
+{"msg":"tick","at":16605}
+{"msg":"tick","at":16685}
 {"msg":"tick","at":16765}
-{"msg":"event","event":"text_delta","text":"빈 "}
-{"msg":"tick","at":16825}
-{"msg":"event","event":"text_delta","text":"입력은 "}
-{"msg":"tick","at":16885}
-{"msg":"event","event":"text_delta","text":"이제 "}
+{"msg":"tick","at":16845}
+{"msg":"tick","at":16925}
 {"msg":"tick","at":16945}
-{"msg":"event","event":"text_delta","text":"빈 "}
-{"msg":"tick","at":17005}
-{"msg":"event","event":"text_delta","text":"목록을 "}
-{"msg":"tick","at":17065}
-{"msg":"event","event":"text_delta","text":"돌려줍니다."}
-{"msg":"tick","at":17125}
-{"msg":"event","event":"usage","reused":36000,"reread":312,"verdict":{"verdict":"met"}}
-{"msg":"event","event":"turn_ended","stop":{"stop":"done"}}
-{"msg":"event","event":"context","used":44000,"window":131072}
-{"msg":"tick","at":17205}
-{"msg":"tick","at":17285}
-{"msg":"tick","at":17365}
+{"msg":"key","code":"left","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":17025}
+{"msg":"tick","at":17105}
+{"msg":"tick","at":17185}
+{"msg":"tick","at":17265}
+{"msg":"tick","at":17345}
+{"msg":"tick","at":17425}
 {"msg":"tick","at":17445}
+{"msg":"key","code":{"char":"y"},"mods":{"shift":false,"ctrl":false,"alt":false}}
 {"msg":"tick","at":17525}
 {"msg":"tick","at":17605}
+{"msg":"event","event":"tool_started","id":2,"name":"edit","command":"src/parse.rs"}
 {"msg":"tick","at":17685}
 {"msg":"tick","at":17765}
 {"msg":"tick","at":17845}
+{"msg":"event","event":"tool_finished","id":2,"outcome":{"outcome":"done","exit":null},"took_ms":38}
 {"msg":"tick","at":17925}
+{"msg":"event","event":"usage","reused":36000,"reread":0,"verdict":{"verdict":"met"}}
+{"msg":"event","event":"tool_started","id":3,"name":"shell","command":"cargo test parser"}
 {"msg":"tick","at":18005}
 {"msg":"tick","at":18085}
 {"msg":"tick","at":18165}
@@ -395,31 +385,47 @@
 {"msg":"tick","at":18805}
 {"msg":"tick","at":18885}
 {"msg":"tick","at":18965}
-{"msg":"tick","at":19045}
-{"msg":"tick","at":19125}
-{"msg":"tick","at":19205}
+{"msg":"tick","at":19025}
+{"msg":"event","event":"tool_finished","id":3,"outcome":{"outcome":"done","exit":0},"took_ms":1060}
+{"msg":"tick","at":19105}
+{"msg":"event","event":"usage","reused":36000,"reread":0,"verdict":{"verdict":"met"}}
+{"msg":"event","event":"text_delta","text":"All "}
+{"msg":"tick","at":19165}
+{"msg":"event","event":"text_delta","text":"14 "}
+{"msg":"tick","at":19225}
+{"msg":"event","event":"text_delta","text":"parser "}
 {"msg":"tick","at":19285}
-{"msg":"tick","at":19325}
-{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":true,"alt":false}}
+{"msg":"event","event":"text_delta","text":"tests "}
+{"msg":"tick","at":19345}
+{"msg":"event","event":"text_delta","text":"pass. "}
 {"msg":"tick","at":19405}
-{"msg":"tick","at":19485}
-{"msg":"tick","at":19565}
+{"msg":"event","event":"text_delta","text":"빈 "}
+{"msg":"tick","at":19465}
+{"msg":"event","event":"text_delta","text":"입력은 "}
+{"msg":"tick","at":19525}
+{"msg":"event","event":"text_delta","text":"이제 "}
+{"msg":"tick","at":19585}
+{"msg":"event","event":"text_delta","text":"빈 "}
 {"msg":"tick","at":19645}
-{"msg":"tick","at":19725}
-{"msg":"tick","at":19805}
-{"msg":"tick","at":19885}
-{"msg":"tick","at":19965}
-{"msg":"tick","at":20045}
-{"msg":"tick","at":20125}
-{"msg":"tick","at":20205}
-{"msg":"tick","at":20285}
-{"msg":"tick","at":20365}
-{"msg":"tick","at":20445}
-{"msg":"tick","at":20525}
-{"msg":"tick","at":20605}
-{"msg":"tick","at":20685}
+{"msg":"event","event":"text_delta","text":"목록을 "}
+{"msg":"tick","at":19705}
+{"msg":"event","event":"text_delta","text":"돌려줍니다."}
+{"msg":"tick","at":19765}
+{"msg":"event","event":"usage","reused":36000,"reread":312,"verdict":{"verdict":"met"}}
+{"msg":"event","event":"turn_ended","stop":{"stop":"done"}}
+{"msg":"event","event":"context","used":44000,"window":131072}
+{"msg":"tick","at":19845}
+{"msg":"tick","at":19925}
+{"msg":"tick","at":20005}
+{"msg":"tick","at":20085}
+{"msg":"tick","at":20165}
+{"msg":"tick","at":20245}
+{"msg":"tick","at":20325}
+{"msg":"tick","at":20405}
+{"msg":"tick","at":20485}
+{"msg":"tick","at":20565}
+{"msg":"tick","at":20645}
 {"msg":"tick","at":20725}
-{"msg":"key","code":"up","mods":{"shift":false,"ctrl":false,"alt":false}}
 {"msg":"tick","at":20805}
 {"msg":"tick","at":20885}
 {"msg":"tick","at":20965}
@@ -431,451 +437,487 @@
 {"msg":"tick","at":21445}
 {"msg":"tick","at":21525}
 {"msg":"tick","at":21605}
-{"msg":"tick","at":21625}
+{"msg":"tick","at":21685}
+{"msg":"tick","at":21765}
+{"msg":"tick","at":21845}
+{"msg":"tick","at":21925}
+{"msg":"tick","at":21965}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":true,"alt":false}}
+{"msg":"tick","at":22045}
+{"msg":"tick","at":22125}
+{"msg":"tick","at":22205}
+{"msg":"tick","at":22285}
+{"msg":"tick","at":22365}
+{"msg":"tick","at":22445}
+{"msg":"tick","at":22525}
+{"msg":"tick","at":22605}
+{"msg":"tick","at":22685}
+{"msg":"tick","at":22765}
+{"msg":"tick","at":22845}
+{"msg":"tick","at":22925}
+{"msg":"tick","at":23005}
+{"msg":"tick","at":23085}
+{"msg":"tick","at":23165}
+{"msg":"tick","at":23245}
+{"msg":"tick","at":23325}
+{"msg":"tick","at":23365}
 {"msg":"key","code":"up","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":21705}
-{"msg":"tick","at":21785}
-{"msg":"tick","at":21865}
-{"msg":"tick","at":21945}
-{"msg":"tick","at":22025}
-{"msg":"tick","at":22105}
-{"msg":"tick","at":22185}
-{"msg":"tick","at":22265}
-{"msg":"tick","at":22325}
-{"msg":"key","code":"down","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":22405}
-{"msg":"tick","at":22485}
-{"msg":"tick","at":22565}
-{"msg":"tick","at":22645}
-{"msg":"tick","at":22725}
-{"msg":"tick","at":22805}
-{"msg":"tick","at":22885}
-{"msg":"tick","at":22965}
-{"msg":"tick","at":23025}
-{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":23105}
-{"msg":"tick","at":23185}
-{"msg":"tick","at":23265}
-{"msg":"tick","at":23345}
-{"msg":"tick","at":23425}
-{"msg":"tick","at":23505}
-{"msg":"tick","at":23585}
-{"msg":"tick","at":23665}
-{"msg":"tick","at":23745}
-{"msg":"tick","at":23825}
-{"msg":"tick","at":23905}
+{"msg":"tick","at":23445}
+{"msg":"tick","at":23525}
+{"msg":"tick","at":23605}
+{"msg":"tick","at":23685}
+{"msg":"tick","at":23765}
+{"msg":"tick","at":23845}
 {"msg":"tick","at":23925}
-{"msg":"key","code":{"char":","},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":23970}
-{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24015}
-{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24060}
-{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24105}
-{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24150}
-{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24195}
-{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24240}
-{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24285}
-{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24330}
-{"msg":"key","code":{"char":"u"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24375}
-{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24420}
-{"msg":"key","code":{"char":"w"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24465}
-{"msg":"key","code":{"char":"r"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24510}
-{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24555}
-{"msg":"key","code":{"char":"p"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24600}
-{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":24645}
-{"msg":"tick","at":24725}
-{"msg":"tick","at":24805}
-{"msg":"tick","at":24885}
+{"msg":"tick","at":24005}
+{"msg":"tick","at":24085}
+{"msg":"tick","at":24165}
+{"msg":"tick","at":24245}
+{"msg":"tick","at":24265}
+{"msg":"key","code":"up","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":24345}
+{"msg":"tick","at":24425}
+{"msg":"tick","at":24505}
+{"msg":"tick","at":24585}
+{"msg":"tick","at":24665}
+{"msg":"tick","at":24745}
+{"msg":"tick","at":24825}
+{"msg":"tick","at":24905}
 {"msg":"tick","at":24965}
+{"msg":"key","code":"down","mods":{"shift":false,"ctrl":false,"alt":false}}
 {"msg":"tick","at":25045}
 {"msg":"tick","at":25125}
 {"msg":"tick","at":25205}
 {"msg":"tick","at":25285}
-{"msg":"tick","at":25345}
-{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":25425}
-{"msg":"tick","at":25505}
-{"msg":"event","event":"forked","from_turn":2,"kept_tokens":30000}
-{"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"map the lexer","turn":1,"tokens":12400,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"map how the lexer feeds the parser"},{"id":2,"parent":1,"label":"nom spike","turn":2,"tokens":19000,"price":{"reread":6600,"kept":null,"seconds":3},"prompt":"sketch a nom version of scan()"},{"id":3,"parent":1,"label":"error type","turn":2,"tokens":30000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"give the parser a real error type"},{"id":4,"parent":3,"label":"wire errors","turn":3,"tokens":36000,"price":{"reread":6000,"kept":null,"seconds":3},"prompt":"wire the new errors through main"},{"id":5,"parent":4,"label":"파서 테스트 실패","turn":4,"tokens":44000,"price":{"reread":14000,"kept":null,"seconds":7},"prompt":"파서 테스트가 왜 실패하나요? why does the parser test fail?"},{"id":6,"parent":3,"label":"no unwraps","turn":3,"tokens":33000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"wire the new errors through main, and no unwraps"}],"active":6}}
-{"msg":"tick","at":25585}
+{"msg":"tick","at":25365}
+{"msg":"tick","at":25445}
+{"msg":"tick","at":25525}
+{"msg":"tick","at":25605}
 {"msg":"tick","at":25665}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
 {"msg":"tick","at":25745}
 {"msg":"tick","at":25825}
 {"msg":"tick","at":25905}
-{"msg":"event","event":"text_delta","text":"Done: "}
-{"msg":"tick","at":25955}
-{"msg":"event","event":"text_delta","text":"`main` "}
-{"msg":"tick","at":26005}
-{"msg":"event","event":"text_delta","text":"now "}
-{"msg":"tick","at":26055}
-{"msg":"event","event":"text_delta","text":"returns "}
-{"msg":"tick","at":26105}
-{"msg":"event","event":"text_delta","text":"`Result<(), "}
-{"msg":"tick","at":26155}
-{"msg":"event","event":"text_delta","text":"ParseError>` "}
-{"msg":"tick","at":26205}
-{"msg":"event","event":"text_delta","text":"and "}
-{"msg":"tick","at":26255}
-{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":25985}
+{"msg":"tick","at":26065}
+{"msg":"tick","at":26145}
+{"msg":"tick","at":26225}
 {"msg":"tick","at":26305}
+{"msg":"tick","at":26385}
+{"msg":"tick","at":26465}
+{"msg":"tick","at":26545}
+{"msg":"tick","at":26565}
+{"msg":"key","code":{"char":","},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26610}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26655}
+{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26700}
+{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26745}
+{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26790}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26835}
+{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26880}
+{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26925}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":26970}
+{"msg":"key","code":{"char":"u"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":27015}
+{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":27060}
+{"msg":"key","code":{"char":"w"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":27105}
+{"msg":"key","code":{"char":"r"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":27150}
+{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":27195}
+{"msg":"key","code":{"char":"p"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":27240}
+{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":27285}
+{"msg":"tick","at":27365}
+{"msg":"tick","at":27445}
+{"msg":"tick","at":27525}
+{"msg":"tick","at":27605}
+{"msg":"tick","at":27685}
+{"msg":"tick","at":27765}
+{"msg":"tick","at":27845}
+{"msg":"tick","at":27925}
+{"msg":"tick","at":27985}
+{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":28065}
+{"msg":"tick","at":28145}
+{"msg":"event","event":"forked","from_turn":2,"kept_tokens":30000}
+{"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"map the lexer","turn":1,"tokens":12400,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"map how the lexer feeds the parser"},{"id":2,"parent":1,"label":"nom spike","turn":2,"tokens":19000,"price":{"reread":6600,"kept":null,"seconds":3},"prompt":"sketch a nom version of scan()"},{"id":3,"parent":1,"label":"error type","turn":2,"tokens":30000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"give the parser a real error type"},{"id":4,"parent":3,"label":"wire errors","turn":3,"tokens":36000,"price":{"reread":6000,"kept":null,"seconds":3},"prompt":"wire the new errors through main"},{"id":5,"parent":4,"label":"파서 테스트 실패","turn":4,"tokens":44000,"price":{"reread":14000,"kept":null,"seconds":7},"prompt":"파서 테스트가 왜 실패하나요? why does the parser test fail?"},{"id":6,"parent":3,"label":"no unwraps","turn":3,"tokens":33000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"wire the new errors through main, and no unwraps"}],"active":6}}
+{"msg":"tick","at":28225}
+{"msg":"tick","at":28305}
+{"msg":"tick","at":28385}
+{"msg":"tick","at":28465}
+{"msg":"tick","at":28545}
+{"msg":"event","event":"text_delta","text":"Done: "}
+{"msg":"tick","at":28595}
+{"msg":"event","event":"text_delta","text":"`main` "}
+{"msg":"tick","at":28645}
+{"msg":"event","event":"text_delta","text":"now "}
+{"msg":"tick","at":28695}
+{"msg":"event","event":"text_delta","text":"returns "}
+{"msg":"tick","at":28745}
+{"msg":"event","event":"text_delta","text":"`Result<(), "}
+{"msg":"tick","at":28795}
+{"msg":"event","event":"text_delta","text":"ParseError>` "}
+{"msg":"tick","at":28845}
+{"msg":"event","event":"text_delta","text":"and "}
+{"msg":"tick","at":28895}
+{"msg":"event","event":"text_delta","text":"the "}
+{"msg":"tick","at":28945}
 {"msg":"event","event":"text_delta","text":"three "}
-{"msg":"tick","at":26355}
+{"msg":"tick","at":28995}
 {"msg":"event","event":"text_delta","text":"`unwrap()` "}
-{"msg":"tick","at":26405}
+{"msg":"tick","at":29045}
 {"msg":"event","event":"text_delta","text":"calls "}
-{"msg":"tick","at":26455}
+{"msg":"tick","at":29095}
 {"msg":"event","event":"text_delta","text":"are "}
-{"msg":"tick","at":26505}
+{"msg":"tick","at":29145}
 {"msg":"event","event":"text_delta","text":"`?`."}
-{"msg":"tick","at":26555}
+{"msg":"tick","at":29195}
 {"msg":"event","event":"usage","reused":30000,"reread":0,"verdict":{"verdict":"met"}}
 {"msg":"event","event":"turn_ended","stop":{"stop":"done"}}
 {"msg":"event","event":"context","used":33000,"window":131072}
-{"msg":"tick","at":26635}
-{"msg":"tick","at":26715}
-{"msg":"tick","at":26795}
-{"msg":"tick","at":26875}
-{"msg":"tick","at":26955}
-{"msg":"tick","at":27035}
-{"msg":"tick","at":27115}
-{"msg":"tick","at":27195}
-{"msg":"tick","at":27275}
-{"msg":"tick","at":27355}
-{"msg":"tick","at":27435}
-{"msg":"tick","at":27515}
-{"msg":"tick","at":27595}
-{"msg":"tick","at":27675}
-{"msg":"tick","at":27755}
-{"msg":"tick","at":27835}
-{"msg":"tick","at":27915}
-{"msg":"tick","at":27995}
-{"msg":"tick","at":28075}
-{"msg":"tick","at":28155}
-{"msg":"tick","at":28235}
-{"msg":"tick","at":28315}
-{"msg":"tick","at":28355}
-{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":true,"alt":false}}
-{"msg":"tick","at":28435}
-{"msg":"tick","at":28515}
-{"msg":"tick","at":28595}
-{"msg":"tick","at":28675}
-{"msg":"tick","at":28755}
-{"msg":"tick","at":28835}
-{"msg":"tick","at":28915}
-{"msg":"tick","at":28995}
-{"msg":"tick","at":29075}
-{"msg":"tick","at":29155}
-{"msg":"tick","at":29235}
-{"msg":"tick","at":29255}
-{"msg":"key","code":"up","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":29335}
-{"msg":"tick","at":29415}
-{"msg":"tick","at":29495}
-{"msg":"tick","at":29575}
-{"msg":"tick","at":29655}
-{"msg":"tick","at":29735}
-{"msg":"tick","at":29815}
-{"msg":"tick","at":29895}
-{"msg":"tick","at":29975}
-{"msg":"tick","at":30055}
-{"msg":"tick","at":30135}
-{"msg":"tick","at":30215}
-{"msg":"tick","at":30295}
-{"msg":"tick","at":30375}
-{"msg":"tick","at":30455}
-{"msg":"tick","at":30535}
+{"msg":"tick","at":29275}
+{"msg":"tick","at":29355}
+{"msg":"tick","at":29435}
+{"msg":"tick","at":29515}
+{"msg":"tick","at":29595}
+{"msg":"tick","at":29675}
+{"msg":"tick","at":29755}
+{"msg":"tick","at":29835}
+{"msg":"tick","at":29915}
+{"msg":"tick","at":29995}
+{"msg":"tick","at":30075}
+{"msg":"tick","at":30155}
+{"msg":"tick","at":30235}
+{"msg":"tick","at":30315}
+{"msg":"tick","at":30395}
+{"msg":"tick","at":30475}
 {"msg":"tick","at":30555}
-{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
 {"msg":"tick","at":30635}
 {"msg":"tick","at":30715}
+{"msg":"tick","at":30795}
+{"msg":"tick","at":30875}
+{"msg":"tick","at":30955}
+{"msg":"tick","at":30995}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":true,"alt":false}}
+{"msg":"tick","at":31075}
+{"msg":"tick","at":31155}
+{"msg":"tick","at":31235}
+{"msg":"tick","at":31315}
+{"msg":"tick","at":31395}
+{"msg":"tick","at":31475}
+{"msg":"tick","at":31555}
+{"msg":"tick","at":31635}
+{"msg":"tick","at":31715}
+{"msg":"tick","at":31795}
+{"msg":"tick","at":31875}
+{"msg":"tick","at":31895}
+{"msg":"key","code":"up","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":31975}
+{"msg":"tick","at":32055}
+{"msg":"tick","at":32135}
+{"msg":"tick","at":32215}
+{"msg":"tick","at":32295}
+{"msg":"tick","at":32375}
+{"msg":"tick","at":32455}
+{"msg":"tick","at":32535}
+{"msg":"tick","at":32615}
+{"msg":"tick","at":32695}
+{"msg":"tick","at":32775}
+{"msg":"tick","at":32855}
+{"msg":"tick","at":32935}
+{"msg":"tick","at":33015}
+{"msg":"tick","at":33095}
+{"msg":"tick","at":33175}
+{"msg":"tick","at":33195}
+{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33275}
+{"msg":"tick","at":33355}
 {"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"map the lexer","turn":1,"tokens":12400,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"map how the lexer feeds the parser"},{"id":2,"parent":1,"label":"nom spike","turn":2,"tokens":19000,"price":{"reread":6600,"kept":null,"seconds":3},"prompt":"sketch a nom version of scan()"},{"id":3,"parent":1,"label":"error type","turn":2,"tokens":30000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"give the parser a real error type"},{"id":4,"parent":3,"label":"wire errors","turn":3,"tokens":36000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"wire the new errors through main"},{"id":5,"parent":4,"label":"파서 테스트 실패","turn":4,"tokens":44000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"파서 테스트가 왜 실패하나요? why does the parser test fail?"},{"id":6,"parent":3,"label":"no unwraps","turn":3,"tokens":33000,"price":{"reread":3000,"kept":null,"seconds":2},"prompt":"wire the new errors through main, and no unwraps"}],"active":5}}
 {"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":30760}
+{"msg":"tick","at":33400}
 {"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":30805}
+{"msg":"tick","at":33445}
 {"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":30850}
+{"msg":"tick","at":33490}
 {"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":30895}
+{"msg":"tick","at":33535}
 {"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":30940}
-{"msg":"key","code":{"char":"h"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":30985}
-{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":31030}
-{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":31075}
-{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":31120}
-{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":31165}
-{"msg":"key","code":{"char":"c"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":31210}
-{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":31255}
-{"msg":"key","code":{"char":"?"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":31300}
-{"msg":"tick","at":31380}
-{"msg":"tick","at":31460}
-{"msg":"tick","at":31500}
-{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":31580}
-{"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"map the lexer","turn":1,"tokens":12400,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"map how the lexer feeds the parser"},{"id":2,"parent":1,"label":"nom spike","turn":2,"tokens":19000,"price":{"reread":6600,"kept":null,"seconds":3},"prompt":"sketch a nom version of scan()"},{"id":3,"parent":1,"label":"error type","turn":2,"tokens":30000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"give the parser a real error type"},{"id":4,"parent":3,"label":"wire errors","turn":3,"tokens":36000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"wire the new errors through main"},{"id":5,"parent":4,"label":"파서 테스트 실패","turn":4,"tokens":44000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"파서 테스트가 왜 실패하나요? why does the parser test fail?"},{"id":6,"parent":3,"label":"no unwraps","turn":3,"tokens":33000,"price":{"reread":3000,"kept":null,"seconds":2},"prompt":"wire the new errors through main, and no unwraps"},{"id":7,"parent":5,"label":"and the docs","turn":5,"tokens":45000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"and the docs?"}],"active":7}}
-{"msg":"event","event":"wait","kind":{"for":"engine","reread":14000},"since":31580}
-{"msg":"tick","at":31660}
-{"msg":"tick","at":31740}
-{"msg":"tick","at":31820}
-{"msg":"tick","at":31900}
-{"msg":"tick","at":31980}
-{"msg":"tick","at":32060}
-{"msg":"tick","at":32140}
-{"msg":"tick","at":32220}
-{"msg":"tick","at":32300}
-{"msg":"tick","at":32380}
-{"msg":"tick","at":32460}
-{"msg":"tick","at":32540}
-{"msg":"tick","at":32620}
-{"msg":"tick","at":32700}
-{"msg":"tick","at":32780}
-{"msg":"tick","at":32860}
-{"msg":"tick","at":32940}
-{"msg":"tick","at":33020}
-{"msg":"tick","at":33100}
-{"msg":"tick","at":33180}
-{"msg":"tick","at":33260}
-{"msg":"tick","at":33340}
-{"msg":"tick","at":33420}
-{"msg":"tick","at":33500}
 {"msg":"tick","at":33580}
-{"msg":"tick","at":33660}
-{"msg":"tick","at":33740}
-{"msg":"tick","at":33820}
-{"msg":"tick","at":33880}
-{"msg":"event","event":"wait_ended"}
-{"msg":"tick","at":33960}
-{"msg":"tick","at":34040}
-{"msg":"tick","at":34120}
-{"msg":"tick","at":34180}
-{"msg":"event","event":"text_delta","text":"Updated "}
-{"msg":"tick","at":34230}
-{"msg":"event","event":"text_delta","text":"`docs/parser.md`: "}
-{"msg":"tick","at":34280}
-{"msg":"event","event":"text_delta","text":"empty "}
-{"msg":"tick","at":34330}
-{"msg":"event","event":"text_delta","text":"input "}
+{"msg":"key","code":{"char":"h"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33625}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33670}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33715}
+{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33760}
+{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33805}
+{"msg":"key","code":{"char":"c"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33850}
+{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33895}
+{"msg":"key","code":{"char":"?"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":33940}
+{"msg":"tick","at":34020}
+{"msg":"tick","at":34100}
+{"msg":"tick","at":34140}
+{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":34220}
+{"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"map the lexer","turn":1,"tokens":12400,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"map how the lexer feeds the parser"},{"id":2,"parent":1,"label":"nom spike","turn":2,"tokens":19000,"price":{"reread":6600,"kept":null,"seconds":3},"prompt":"sketch a nom version of scan()"},{"id":3,"parent":1,"label":"error type","turn":2,"tokens":30000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"give the parser a real error type"},{"id":4,"parent":3,"label":"wire errors","turn":3,"tokens":36000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"wire the new errors through main"},{"id":5,"parent":4,"label":"파서 테스트 실패","turn":4,"tokens":44000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"파서 테스트가 왜 실패하나요? why does the parser test fail?"},{"id":6,"parent":3,"label":"no unwraps","turn":3,"tokens":33000,"price":{"reread":3000,"kept":null,"seconds":2},"prompt":"wire the new errors through main, and no unwraps"},{"id":7,"parent":5,"label":"and the docs","turn":5,"tokens":45000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"and the docs?"}],"active":7}}
+{"msg":"event","event":"wait","kind":{"for":"engine","reread":14000},"since":34220}
+{"msg":"tick","at":34300}
 {"msg":"tick","at":34380}
-{"msg":"event","event":"text_delta","text":"is "}
-{"msg":"tick","at":34430}
-{"msg":"event","event":"text_delta","text":"an "}
-{"msg":"tick","at":34480}
+{"msg":"tick","at":34460}
+{"msg":"tick","at":34540}
+{"msg":"tick","at":34620}
+{"msg":"tick","at":34700}
+{"msg":"tick","at":34780}
+{"msg":"tick","at":34860}
+{"msg":"tick","at":34940}
+{"msg":"tick","at":35020}
+{"msg":"tick","at":35100}
+{"msg":"tick","at":35180}
+{"msg":"tick","at":35260}
+{"msg":"tick","at":35340}
+{"msg":"tick","at":35420}
+{"msg":"tick","at":35500}
+{"msg":"tick","at":35580}
+{"msg":"tick","at":35660}
+{"msg":"tick","at":35740}
+{"msg":"tick","at":35820}
+{"msg":"tick","at":35900}
+{"msg":"tick","at":35980}
+{"msg":"tick","at":36060}
+{"msg":"tick","at":36140}
+{"msg":"tick","at":36220}
+{"msg":"tick","at":36300}
+{"msg":"tick","at":36380}
+{"msg":"tick","at":36460}
+{"msg":"tick","at":36520}
+{"msg":"event","event":"wait_ended"}
+{"msg":"tick","at":36600}
+{"msg":"tick","at":36680}
+{"msg":"tick","at":36760}
+{"msg":"tick","at":36820}
+{"msg":"event","event":"text_delta","text":"Updated "}
+{"msg":"tick","at":36870}
+{"msg":"event","event":"text_delta","text":"`docs/parser.md`: "}
+{"msg":"tick","at":36920}
 {"msg":"event","event":"text_delta","text":"empty "}
-{"msg":"tick","at":34530}
+{"msg":"tick","at":36970}
+{"msg":"event","event":"text_delta","text":"input "}
+{"msg":"tick","at":37020}
+{"msg":"event","event":"text_delta","text":"is "}
+{"msg":"tick","at":37070}
+{"msg":"event","event":"text_delta","text":"an "}
+{"msg":"tick","at":37120}
+{"msg":"event","event":"text_delta","text":"empty "}
+{"msg":"tick","at":37170}
 {"msg":"event","event":"text_delta","text":"list."}
-{"msg":"tick","at":34580}
+{"msg":"tick","at":37220}
 {"msg":"event","event":"usage","reused":30000,"reread":14000,"verdict":{"verdict":"displaced","why":"branch switch"}}
 {"msg":"event","event":"turn_ended","stop":{"stop":"done"}}
 {"msg":"event","event":"context","used":45000,"window":131072}
-{"msg":"tick","at":34660}
-{"msg":"tick","at":34740}
-{"msg":"tick","at":34820}
-{"msg":"tick","at":34900}
-{"msg":"tick","at":34980}
-{"msg":"tick","at":35060}
-{"msg":"tick","at":35140}
-{"msg":"tick","at":35220}
-{"msg":"tick","at":35300}
-{"msg":"tick","at":35380}
-{"msg":"tick","at":35460}
-{"msg":"tick","at":35540}
-{"msg":"tick","at":35620}
-{"msg":"tick","at":35700}
-{"msg":"tick","at":35780}
-{"msg":"tick","at":35860}
-{"msg":"tick","at":35940}
-{"msg":"tick","at":36020}
-{"msg":"tick","at":36100}
-{"msg":"tick","at":36180}
-{"msg":"tick","at":36260}
-{"msg":"tick","at":36340}
-{"msg":"tick","at":36420}
-{"msg":"tick","at":36500}
-{"msg":"tick","at":36580}
-{"msg":"tick","at":36660}
-{"msg":"tick","at":36740}
-{"msg":"tick","at":36820}
-{"msg":"tick","at":36900}
-{"msg":"tick","at":36980}
-{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37025}
-{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37070}
-{"msg":"key","code":{"char":"w"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37115}
-{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37160}
-{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37205}
-{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37250}
-{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37295}
-{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37340}
-{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37385}
-{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37430}
-{"msg":"key","code":{"char":"f"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37475}
-{"msg":"key","code":{"char":"u"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37520}
-{"msg":"key","code":{"char":"z"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37565}
-{"msg":"key","code":{"char":"z"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37610}
-{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37655}
-{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":37300}
+{"msg":"tick","at":37380}
+{"msg":"tick","at":37460}
+{"msg":"tick","at":37540}
+{"msg":"tick","at":37620}
 {"msg":"tick","at":37700}
-{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37745}
-{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37790}
-{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":37835}
-{"msg":"tick","at":37915}
-{"msg":"tick","at":37995}
-{"msg":"tick","at":38035}
-{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":38115}
-{"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"map the lexer","turn":1,"tokens":12400,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"map how the lexer feeds the parser"},{"id":2,"parent":1,"label":"nom spike","turn":2,"tokens":19000,"price":{"reread":6600,"kept":null,"seconds":3},"prompt":"sketch a nom version of scan()"},{"id":3,"parent":1,"label":"error type","turn":2,"tokens":30000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"give the parser a real error type"},{"id":4,"parent":3,"label":"wire errors","turn":3,"tokens":36000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"wire the new errors through main"},{"id":5,"parent":4,"label":"파서 테스트 실패","turn":4,"tokens":44000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"파서 테스트가 왜 실패하나요? why does the parser test fail?"},{"id":6,"parent":3,"label":"no unwraps","turn":3,"tokens":33000,"price":{"reread":3000,"kept":null,"seconds":2},"prompt":"wire the new errors through main, and no unwraps"},{"id":7,"parent":5,"label":"and the docs","turn":5,"tokens":45000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"and the docs?"},{"id":8,"parent":7,"label":"fuzz test","turn":6,"tokens":45900,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"now add a fuzz test"}],"active":8}}
-{"msg":"tick","at":38195}
-{"msg":"tick","at":38275}
-{"msg":"tick","at":38355}
-{"msg":"tick","at":38435}
-{"msg":"event","event":"text_delta","text":"Here "}
-{"msg":"tick","at":38480}
-{"msg":"event","event":"text_delta","text":"is "}
-{"msg":"tick","at":38525}
-{"msg":"event","event":"text_delta","text":"a "}
-{"msg":"tick","at":38570}
-{"msg":"event","event":"text_delta","text":"fuzz "}
-{"msg":"tick","at":38615}
-{"msg":"event","event":"text_delta","text":"target "}
+{"msg":"tick","at":37780}
+{"msg":"tick","at":37860}
+{"msg":"tick","at":37940}
+{"msg":"tick","at":38020}
+{"msg":"tick","at":38100}
+{"msg":"tick","at":38180}
+{"msg":"tick","at":38260}
+{"msg":"tick","at":38340}
+{"msg":"tick","at":38420}
+{"msg":"tick","at":38500}
+{"msg":"tick","at":38580}
 {"msg":"tick","at":38660}
-{"msg":"event","event":"text_delta","text":"that "}
-{"msg":"tick","at":38705}
-{"msg":"event","event":"text_delta","text":"feeds "}
-{"msg":"tick","at":38750}
-{"msg":"event","event":"text_delta","text":"`parse` "}
-{"msg":"tick","at":38795}
-{"msg":"event","event":"text_delta","text":"random "}
-{"msg":"tick","at":38840}
-{"msg":"event","event":"text_delta","text":"bytes "}
-{"msg":"tick","at":38885}
-{"msg":"event","event":"text_delta","text":"and "}
-{"msg":"tick","at":38930}
-{"msg":"event","event":"text_delta","text":"checks "}
-{"msg":"tick","at":38975}
-{"msg":"event","event":"text_delta","text":"it "}
-{"msg":"tick","at":39020}
-{"msg":"event","event":"text_delta","text":"never "}
-{"msg":"tick","at":39065}
-{"msg":"event","event":"text_delta","text":"panics:\n\n```rust\nfuzz_target!(|data: "}
-{"msg":"tick","at":39110}
-{"msg":"event","event":"text_delta","text":"&[u8]| "}
-{"msg":"tick","at":39155}
-{"msg":"event","event":"text_delta","text":"{\n "}
-{"msg":"tick","at":39200}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39245}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39290}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39335}
-{"msg":"event","event":"text_delta","text":"if "}
+{"msg":"tick","at":38740}
+{"msg":"tick","at":38820}
+{"msg":"tick","at":38900}
+{"msg":"tick","at":38980}
+{"msg":"tick","at":39060}
+{"msg":"tick","at":39140}
+{"msg":"tick","at":39220}
+{"msg":"tick","at":39300}
 {"msg":"tick","at":39380}
-{"msg":"event","event":"text_delta","text":"let "}
-{"msg":"tick","at":39425}
-{"msg":"event","event":"text_delta","text":"Ok(src) "}
-{"msg":"tick","at":39470}
-{"msg":"event","event":"text_delta","text":"= "}
-{"msg":"tick","at":39515}
-{"msg":"event","event":"text_delta","text":"std::str::from_utf8(data) "}
-{"msg":"tick","at":39560}
-{"msg":"event","event":"text_delta","text":"{\n "}
-{"msg":"tick","at":39605}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39650}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39695}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39740}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39785}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39830}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39875}
-{"msg":"event","event":"text_delta","text":" "}
-{"msg":"tick","at":39920}
-{"msg":"event","event":"text_delta","text":"let "}
-{"msg":"tick","at":39965}
-{"msg":"event","event":"text_delta","text":"_ "}
-{"msg":"tick","at":40010}
-{"msg":"event","event":"text_delta","text":"= "}
-{"msg":"tick","at":40055}
-{"msg":"key","code":"esc","mods":{"shift":false,"ctrl":false,"alt":false}}
-{"msg":"tick","at":40135}
-{"msg":"tick","at":40215}
+{"msg":"tick","at":39460}
+{"msg":"tick","at":39540}
+{"msg":"tick","at":39620}
+{"msg":"key","code":{"char":"n"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":39665}
+{"msg":"key","code":{"char":"o"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":39710}
+{"msg":"key","code":{"char":"w"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":39755}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":39800}
+{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":39845}
+{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":39890}
+{"msg":"key","code":{"char":"d"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":39935}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":39980}
+{"msg":"key","code":{"char":"a"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40025}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40070}
+{"msg":"key","code":{"char":"f"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40115}
+{"msg":"key","code":{"char":"u"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40160}
+{"msg":"key","code":{"char":"z"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40205}
+{"msg":"key","code":{"char":"z"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40250}
+{"msg":"key","code":{"char":" "},"mods":{"shift":false,"ctrl":false,"alt":false}}
 {"msg":"tick","at":40295}
-{"msg":"tick","at":40375}
-{"msg":"tick","at":40455}
-{"msg":"tick","at":40535}
-{"msg":"tick","at":40615}
-{"msg":"tick","at":40695}
-{"msg":"tick","at":40775}
-{"msg":"tick","at":40855}
-{"msg":"tick","at":40935}
-{"msg":"tick","at":41015}
-{"msg":"tick","at":41055}
-{"msg":"event","event":"turn_ended","stop":{"stop":"cancelled"}}
-{"msg":"tick","at":41135}
-{"msg":"tick","at":41215}
-{"msg":"tick","at":41295}
-{"msg":"tick","at":41375}
-{"msg":"tick","at":41455}
-{"msg":"tick","at":41535}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40340}
+{"msg":"key","code":{"char":"e"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40385}
+{"msg":"key","code":{"char":"s"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40430}
+{"msg":"key","code":{"char":"t"},"mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40475}
+{"msg":"tick","at":40555}
+{"msg":"tick","at":40635}
+{"msg":"tick","at":40675}
+{"msg":"key","code":"enter","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":40755}
+{"msg":"event","event":"tree_changed","tree":{"nodes":[{"id":1,"parent":null,"label":"map the lexer","turn":1,"tokens":12400,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"map how the lexer feeds the parser"},{"id":2,"parent":1,"label":"nom spike","turn":2,"tokens":19000,"price":{"reread":6600,"kept":null,"seconds":3},"prompt":"sketch a nom version of scan()"},{"id":3,"parent":1,"label":"error type","turn":2,"tokens":30000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"give the parser a real error type"},{"id":4,"parent":3,"label":"wire errors","turn":3,"tokens":36000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"wire the new errors through main"},{"id":5,"parent":4,"label":"파서 테스트 실패","turn":4,"tokens":44000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"파서 테스트가 왜 실패하나요? why does the parser test fail?"},{"id":6,"parent":3,"label":"no unwraps","turn":3,"tokens":33000,"price":{"reread":3000,"kept":null,"seconds":2},"prompt":"wire the new errors through main, and no unwraps"},{"id":7,"parent":5,"label":"and the docs","turn":5,"tokens":45000,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"and the docs?"},{"id":8,"parent":7,"label":"fuzz test","turn":6,"tokens":45900,"price":{"reread":0,"kept":null,"seconds":null},"prompt":"now add a fuzz test"}],"active":8}}
+{"msg":"tick","at":40835}
+{"msg":"tick","at":40915}
+{"msg":"tick","at":40995}
+{"msg":"tick","at":41075}
+{"msg":"event","event":"text_delta","text":"Here "}
+{"msg":"tick","at":41120}
+{"msg":"event","event":"text_delta","text":"is "}
+{"msg":"tick","at":41165}
+{"msg":"event","event":"text_delta","text":"a "}
+{"msg":"tick","at":41210}
+{"msg":"event","event":"text_delta","text":"fuzz "}
+{"msg":"tick","at":41255}
+{"msg":"event","event":"text_delta","text":"target "}
+{"msg":"tick","at":41300}
+{"msg":"event","event":"text_delta","text":"that "}
+{"msg":"tick","at":41345}
+{"msg":"event","event":"text_delta","text":"feeds "}
+{"msg":"tick","at":41390}
+{"msg":"event","event":"text_delta","text":"`parse` "}
+{"msg":"tick","at":41435}
+{"msg":"event","event":"text_delta","text":"random "}
+{"msg":"tick","at":41480}
+{"msg":"event","event":"text_delta","text":"bytes "}
+{"msg":"tick","at":41525}
+{"msg":"event","event":"text_delta","text":"and "}
+{"msg":"tick","at":41570}
+{"msg":"event","event":"text_delta","text":"checks "}
 {"msg":"tick","at":41615}
-{"msg":"tick","at":41695}
-{"msg":"tick","at":41775}
-{"msg":"tick","at":41855}
-{"msg":"tick","at":41935}
-{"msg":"tick","at":42015}
-{"msg":"tick","at":42095}
-{"msg":"tick","at":42175}
-{"msg":"tick","at":42255}
+{"msg":"event","event":"text_delta","text":"it "}
+{"msg":"tick","at":41660}
+{"msg":"event","event":"text_delta","text":"never "}
+{"msg":"tick","at":41705}
+{"msg":"event","event":"text_delta","text":"panics:\n\n```rust\nfuzz_target!(|data: "}
+{"msg":"tick","at":41750}
+{"msg":"event","event":"text_delta","text":"&[u8]| "}
+{"msg":"tick","at":41795}
+{"msg":"event","event":"text_delta","text":"{\n "}
+{"msg":"tick","at":41840}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":41885}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":41930}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":41975}
+{"msg":"event","event":"text_delta","text":"if "}
+{"msg":"tick","at":42020}
+{"msg":"event","event":"text_delta","text":"let "}
+{"msg":"tick","at":42065}
+{"msg":"event","event":"text_delta","text":"Ok(src) "}
+{"msg":"tick","at":42110}
+{"msg":"event","event":"text_delta","text":"= "}
+{"msg":"tick","at":42155}
+{"msg":"event","event":"text_delta","text":"std::str::from_utf8(data) "}
+{"msg":"tick","at":42200}
+{"msg":"event","event":"text_delta","text":"{\n "}
+{"msg":"tick","at":42245}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":42290}
+{"msg":"event","event":"text_delta","text":" "}
 {"msg":"tick","at":42335}
-{"msg":"tick","at":42415}
-{"msg":"tick","at":42495}
-{"msg":"tick","at":42575}
-{"msg":"tick","at":42655}
-{"msg":"tick","at":42735}
-{"msg":"tick","at":42815}
-{"msg":"tick","at":42895}
-{"msg":"tick","at":42975}
-{"msg":"tick","at":43055}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":42380}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":42425}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":42470}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":42515}
+{"msg":"event","event":"text_delta","text":" "}
+{"msg":"tick","at":42560}
+{"msg":"event","event":"text_delta","text":"let "}
+{"msg":"tick","at":42605}
+{"msg":"event","event":"text_delta","text":"_ "}
+{"msg":"tick","at":42650}
+{"msg":"event","event":"text_delta","text":"= "}
+{"msg":"tick","at":42695}
+{"msg":"key","code":"esc","mods":{"shift":false,"ctrl":false,"alt":false}}
+{"msg":"tick","at":42775}
+{"msg":"tick","at":42855}
+{"msg":"tick","at":42935}
+{"msg":"tick","at":43015}
+{"msg":"tick","at":43095}
+{"msg":"tick","at":43175}
+{"msg":"tick","at":43255}
+{"msg":"tick","at":43335}
+{"msg":"tick","at":43415}
+{"msg":"tick","at":43495}
+{"msg":"tick","at":43575}
+{"msg":"tick","at":43655}
+{"msg":"tick","at":43695}
+{"msg":"event","event":"turn_ended","stop":{"stop":"cancelled"}}
+{"msg":"tick","at":43775}
+{"msg":"tick","at":43855}
+{"msg":"tick","at":43935}
+{"msg":"tick","at":44015}
+{"msg":"tick","at":44095}
+{"msg":"tick","at":44175}
+{"msg":"tick","at":44255}
+{"msg":"tick","at":44335}
+{"msg":"tick","at":44415}
+{"msg":"tick","at":44495}
+{"msg":"tick","at":44575}
+{"msg":"tick","at":44655}
+{"msg":"tick","at":44735}
+{"msg":"tick","at":44815}
+{"msg":"tick","at":44895}
+{"msg":"tick","at":44975}
+{"msg":"tick","at":45055}
+{"msg":"tick","at":45135}
+{"msg":"tick","at":45215}
+{"msg":"tick","at":45295}
+{"msg":"tick","at":45375}
+{"msg":"tick","at":45455}
+{"msg":"tick","at":45535}
+{"msg":"tick","at":45615}
+{"msg":"tick","at":45695}

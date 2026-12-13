@@ -296,6 +296,35 @@ fn every_screen_at_every_size_in_both_palettes() {
     }
 }
 
+/// A thought shown whole (`show.thinking` `full`) at 100 and 60 columns: while the model thinks (the head row
+/// `· thinking…` and the newest of its rows under it) and after the thought ended (its last rows in the scrollback under
+/// `· thought for 3s`, between the tool rows).
+#[test]
+fn a_thought_shown_whole_at_100_and_60_columns() {
+    for cols in [100u16, 60] {
+        for (name, msgs) in [
+            ("thinking", scenes::thinking()),
+            ("thinking_open", scenes::thinking_all()),
+            ("thought_done", scenes::thought_done()),
+        ] {
+            let mut played = play(&msgs, cols, 30, Theme::Dark, Depth::TrueColor);
+            let snapshot = format!(
+                "{}\n\n== styles, dark ==\n{}",
+                text_plane(&mut played.term),
+                style_plane(
+                    &played.term,
+                    Palette::new(Theme::Dark, Depth::TrueColor),
+                    cols,
+                    30
+                )
+            );
+            insta::with_settings!({ snapshot_path => "snapshots", prepend_module_to_snapshot => false, omit_expression => true }, {
+                insta::assert_snapshot!(format!("{name}_full_{cols}x30"), snapshot);
+            });
+        }
+    }
+}
+
 fn sgr_params(bytes: &[u8]) -> Vec<Vec<u32>> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -366,7 +395,14 @@ fn no_screen_paints_a_background_outside_truecolour_surfaces_and_each_depth_uses
                 }
             }
         }
-        // TrueColor with show.surfaces = false must paint zero backgrounds anywhere.
+        // TrueColor with show.surfaces = false must paint zero backgrounds anywhere. A scene that sets the whole show
+        // (`thinking_line`) replaces the one set here, so it is not a screen with the surfaces off.
+        if msgs
+            .iter()
+            .any(|msg| matches!(msg, Msg::Event(UiEvent::ShowIs { .. })))
+        {
+            continue;
+        }
         let transparent = Show::default()
             .set(ShowKey::Surfaces, "false")
             .unwrap_or_default();

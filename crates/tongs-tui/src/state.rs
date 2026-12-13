@@ -24,9 +24,10 @@ use self::todo::Todo;
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView};
 use crate::cards::{
-    ForkNote, MoveRead, Opening, Took, ToolEnd, check_rows, compaction_rows, fork_rows, header,
-    info_rows, move_read_row, note_row, opening_form, prompt_echo, reasoning_done, refusal_rows,
-    resume_card, splash, stopped_line, switched_line, tool_done, tool_reason,
+    ForkNote, MoveRead, Opening, THOUGHT_ROWS, Took, ToolEnd, check_rows, compaction_rows,
+    fork_rows, header, info_rows, move_read_row, note_row, opening_form, prompt_echo,
+    reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, thought_head,
+    thought_room, thought_rows, tool_done, tool_reason,
 };
 use crate::composer::{
     Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
@@ -45,7 +46,7 @@ use crate::permission::{ModeShown, SandboxShown, cycles_mode};
 use crate::sessions::SessionsModel;
 use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
-use crate::show::{Row, Show, ShowKey};
+use crate::show::{Row, Show, ShowKey, Thinking};
 use crate::slash;
 use crate::slash::rows::{engine_rows, mcp_rows, memory_rows, stats_rows};
 use crate::speed::{Figures, StatsCard};
@@ -325,6 +326,9 @@ pub struct State {
     /// [`crate::todo::TodoChange::Is`]). Whether a run is
     /// working on it is the running turn's ([`Run::todo`]).
     pub(crate) todo: Todo,
+    /// Whether `Ctrl-E` holds the live thought open in place, with every row the screen has ([`State::thought_all`]).
+    /// It folds when the thought ends.
+    pub(crate) thought_all: bool,
     pub(crate) now: Mono,
     /// Whether the person sees the window, and whether a card has called them since they looked away
     /// ([`Window`]): what the clock's pace and the notices read.
@@ -432,6 +436,7 @@ impl State {
             earlier: Earlier::default(),
             tree: TreeModel::default(),
             inspect: InspectLog::default(),
+            thought_all: false,
             settle: None,
             crumb: Crumb::Cool,
             theme_pulse: ThemePulse::Still,
@@ -734,15 +739,38 @@ impl State {
         }
     }
 
+    ///
+    /// Shown whole, the thought's head row says how long it took and how many earlier lines the scrollback does not
+    /// hold, and its last rows stand under it, dim and italic; shown as one row, the row says its first line.
     fn thought_row(&mut self, reasoning: &Reasoning) {
-        let shown = reasoning.shown();
-        if !shown.is_empty() {
-            let took = self.now.since(reasoning.since);
-            self.inspect
-                .push_thought(reasoning.full(), reasoning.lines(), took);
-            let line = reasoning_done(shown, reasoning.lines(), took, self.cols, self.palette);
-            self.push_cards([line]);
+        // The thought is final: what `Ctrl-E` held open folds.
+        self.thought_all = false;
+        if reasoning.full().trim().is_empty() {
+            return;
         }
+        let took = self.now.since(reasoning.since);
+        self.inspect
+            .push_thought(reasoning.full(), reasoning.lines(), took);
+        let lines = match self.show.thinking() {
+            Thinking::Full => {
+                let mut rows = thought_rows(reasoning.full(), self.cols, self.palette);
+                let cut = rows.len().saturating_sub(THOUGHT_ROWS);
+                let kept = rows.split_off(cut);
+                let earlier = cut.saturating_add(reasoning.dropped());
+                std::iter::once(thought_head(took, earlier, self.cols, self.palette))
+                    .chain(kept)
+                    .collect()
+            }
+            Thinking::Line => vec![reasoning_done(
+                reasoning.headline(),
+                reasoning.lines(),
+                took,
+                self.cols,
+                self.palette,
+            )],
+            Thinking::Off => return,
+        };
+        self.push_cards(lines);
     }
 
     /// The lines the composer's history gained since the last call, oldest first, for the host to keep across chats: a line
@@ -1493,12 +1521,14 @@ impl State {
         self.stream.push_delta(text);
     }
 
-    /// The model's reasoning arrived. Hidden by the person's choice, the model's output has begun all the same: the turn's
-    /// stage moves, and no row opens.
+    /// The model's reasoning arrived. Not drawn by the person's choice, the model's output has begun all the same:
+    /// the turn's stage moves, and no thought opens.
     fn reasoned(&mut self, text: &str) {
-        match self.show.row(ShowKey::Thinking) {
-            Row::Shown => self.step_over_edit(|mode, now| mode.thought(text, now)),
-            Row::Hidden => self.step_over_edit(Mode::thought_unseen),
+        match self.show.thinking() {
+            Thinking::Line | Thinking::Full => {
+                self.step_over_edit(|mode, now| mode.thought(text, now));
+            }
+            Thinking::Off => self.step_over_edit(Mode::thought_unseen),
         }
     }
 
@@ -1785,6 +1815,34 @@ impl State {
         self.open_overlay(Overlay::Inspect(InspectView::default()))
     }
 
+    /// `Ctrl-E`: the live thought, shown whole and cut by the screen's height, opens in place for as many rows as the
+    /// screen has, and the next press folds it; with no such thought the inspector opens on the newest thought it
+    /// holds, where an older thought is read whole; with neither, the bell.
+    fn thought_all(&mut self) -> Vec<Effect> {
+        if self.thought_hint().is_some() {
+            self.thought_all = !self.thought_all;
+            return Vec::new();
+        }
+        match InspectView::at_last_thought(&self.inspect) {
+            Some(view) => self.open_overlay(Overlay::Inspect(view)),
+            None => vec![Effect::Bell],
+        }
+    }
+
+    /// What `Ctrl-E` offers on the hint row: `all` while a live thought shown whole is cut by the screen's height,
+    /// `fold` while it is open in place; `None` with nothing to open, when the key is the composer's.
+    pub(crate) fn thought_hint(&self) -> Option<&'static str> {
+        if self.thought_all {
+            return Some("fold");
+        }
+        if self.show.thinking() != Thinking::Full {
+            return None;
+        }
+        let reasoning = self.mode.run().and_then(|run| run.reasoning.as_ref())?;
+        let rows = thought_rows(reasoning.full(), self.cols, self.palette).len();
+        (rows > thought_room(self.rows)).then_some("all")
+    }
+
     /// Shift-Tab: asks the host to move the mode one step of the cycle. It works while a card waits and while a tool
     /// runs, and it changes nothing there: the card stays the question it was, and the new mode judges the calls that
     /// come after it. With no modes to cycle (the host sent none) it rings the bell, as any key the chat cannot act on.
@@ -1824,6 +1882,11 @@ impl State {
         let ctrl = key.mods.ctrl;
         match key.code {
             KeyCode::Char('c') if ctrl => return self.ctrl_c(),
+            // `Ctrl-E` is the composer's end of line, and a line with nothing typed has no end to go to: a thought shown
+            // whole takes the key, and opens in place or folds.
+            KeyCode::Char('e') if ctrl && !key.mods.alt && self.composer.is_empty() => {
+                return self.thought_all();
+            }
             // Before the tree is read (a chat's first read, a session just opened) it opens empty and shows the tree
             // when it arrives: the keys meant for it stay with it meanwhile, never reaching the composer.
             KeyCode::Char('t') if ctrl => {
@@ -3177,8 +3240,14 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_shows_its_last_line_and_collapses_to_one() {
+    fn reasoning_shows_its_first_line_and_collapses_to_one() {
         let mut s = state(60, 12);
+        event(
+            &mut s,
+            UiEvent::ShowIs {
+                show: Show::default().thinking_cycled().thinking_cycled(),
+            },
+        );
         type_text(&mut s, "q");
         enter(&mut s);
         committed(&mut s);
@@ -3198,8 +3267,202 @@ mod tests {
         event(&mut s, delta("Answer."));
         assert_eq!(
             committed(&mut s),
-            ["· thought for 2s: third thou (+2 more)", ""],
-            "when the answer starts it collapses to its last line, a blank row above the prose"
+            ["· thought for 2s: first thought (+2 more)", ""],
+            "when the answer starts it collapses to its first line, a blank row above the prose"
+        );
+    }
+
+    #[test]
+    fn a_thought_shown_whole_streams_in_rows_and_ends_in_the_scrollback_between_the_tool_rows() {
+        let mut s = state(40, 30);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        event(
+            &mut s,
+            UiEvent::ReasoningDelta {
+                text: "Look at the failing test first.\nIt calls parse with an empty string.\n\nSo the parser fails before the loop starts."
+                    .to_owned(),
+            },
+        );
+        at(&mut s, 3_000);
+        let (rows, _) = screen(&s);
+        let head = rows
+            .iter()
+            .position(|row| row.contains("· thinking…"))
+            .unwrap_or(rows.len());
+        assert!(head < rows.len(), "the head row is on screen: {rows:?}");
+        assert!(
+            rows[head + 1].starts_with("  Look at the failing test")
+                && rows[head + 2].starts_with("  It calls parse"),
+            "the thought's rows, two cells in, under the head: {:?}",
+            &rows[head..(head + 4).min(rows.len())]
+        );
+        // The tool row that follows makes the thought final: its head says how long, and its rows stand in the scrollback.
+        event(
+            &mut s,
+            UiEvent::ToolStarted {
+                id: 1,
+                name: "shell".to_owned(),
+                command: Some("cargo test parser".to_owned()),
+            },
+        );
+        let shown = committed(&mut s);
+        let thought = shown
+            .iter()
+            .position(|row| row.contains("· thought for 3s"))
+            .unwrap_or(shown.len());
+        assert!(
+            thought + 4 <= shown.len()
+                && shown[thought + 1].starts_with("  Look at the failing test")
+                && shown[thought + 2].starts_with("  It calls parse")
+                && shown[thought + 3].starts_with("  So the parser fails")
+                && !shown[thought + 1].trim_end().is_empty()
+                && !shown[thought + 3].trim_end().is_empty(),
+            "the head, then the whole thought's rows with no blank one: {shown:?}"
+        );
+    }
+
+    #[test]
+    fn a_thought_longer_than_its_room_keeps_its_last_rows_and_says_how_many_left() {
+        let mut s = state(60, 30);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let line = "a line of the thought ";
+        let text = line.repeat(40).trim_end().to_owned();
+        assert!(
+            thought_rows(&text, 60, s.palette).len() > THOUGHT_ROWS,
+            "the thought has more rows than its room"
+        );
+        event(&mut s, UiEvent::ReasoningDelta { text });
+        at(&mut s, 1_000);
+        let (rows, _) = screen(&s);
+        let head = rows
+            .iter()
+            .position(|row| row.contains("· thinking…"))
+            .unwrap_or(rows.len());
+        let text: Vec<&String> = rows
+            .iter()
+            .skip(head + 1)
+            .take_while(|row| row.starts_with("  ") && !row.trim().is_empty())
+            .collect();
+        let joined = text
+            .iter()
+            .map(|row| row.trim())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            text.len() == 10 && joined.ends_with("the thought"),
+            "ten rows live, the newest (the oldest have left the top): {text:?}"
+        );
+        event(&mut s, delta("Answer."));
+        let shown = committed(&mut s);
+        assert!(
+            shown[0].starts_with("· thought for 1s (+")
+                && shown[0].ends_with(" earlier lines)")
+                && shown[1].starts_with("  ")
+                && shown.iter().filter(|row| row.starts_with("  ")).count() == 10,
+            "the last ten rows under a head that says what was left out: {shown:?}"
+        );
+    }
+
+    #[test]
+    fn thinking_asks_the_host_for_the_next_value_of_the_cycle() {
+        let mut s = state(80, 24);
+        for (from, value) in [
+            (Show::default(), "off"),
+            (Show::default().thinking_cycled(), "line"),
+            (Show::default().thinking_cycled().thinking_cycled(), "full"),
+        ] {
+            event(&mut s, UiEvent::ShowIs { show: from });
+            type_text(&mut s, "/thinking");
+            assert_eq!(
+                enter(&mut s),
+                [Effect::Set {
+                    key: "thinking".to_owned(),
+                    value: value.to_owned()
+                }],
+                "the host keeps the choice, as a /set: {value}"
+            );
+        }
+    }
+
+    #[test]
+    fn ctrl_e_opens_a_cut_thought_in_place_and_folds_it_again() {
+        let mut s = state(80, 24);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let line = "a row of the thought, long enough to be a row of its own\n";
+        event(
+            &mut s,
+            UiEvent::ReasoningDelta {
+                text: line.repeat(30),
+            },
+        );
+        at(&mut s, 1_000);
+        let text_rows = |rows: &[String]| {
+            let head = rows
+                .iter()
+                .position(|row| row.contains("· thinking…"))
+                .unwrap_or(rows.len());
+            rows.iter()
+                .skip(head + 1)
+                .take_while(|row| row.starts_with("  ") && !row.trim().is_empty())
+                .count()
+        };
+        let (rows, _) = screen(&s);
+        assert_eq!(text_rows(&rows), 4, "the room at 24 rows, the thought cut");
+        assert!(
+            rows.last().is_some_and(|row| row.contains("^E all")),
+            "the hint names the key: {rows:?}"
+        );
+        assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
+        let (rows, _) = screen(&s);
+        assert!(
+            text_rows(&rows) > 10 && rows.last().is_some_and(|row| row.contains("^E fold")),
+            "open in place, with every row the screen has: {rows:?}"
+        );
+        assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
+        let (rows, _) = screen(&s);
+        assert_eq!(text_rows(&rows), 4, "folded again");
+        // With text typed the key is the composer's end of line: nothing opens, and the hint row does not name it.
+        type_text(&mut s, "x");
+        assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
+        let (rows, _) = screen(&s);
+        assert_eq!(text_rows(&rows), 4, "the composer keeps its key");
+        assert!(
+            !rows.last().is_some_and(|row| row.contains("^E")),
+            "no hint for a key the composer has: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn ctrl_e_with_no_live_thought_opens_the_inspector_on_the_newest_thought_and_rings_with_none() {
+        let mut s = state(80, 24);
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('e'))),
+            [Effect::Bell],
+            "nothing to open"
+        );
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        event(
+            &mut s,
+            UiEvent::ReasoningDelta {
+                text: "the older thought".to_owned(),
+            },
+        );
+        let _ = committed(&mut s);
+        event(&mut s, delta("Answer."));
+        committed(&mut s);
+        assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
+        let (rows, _) = screen(&s);
+        assert!(
+            rows.iter().any(|row| row.contains("the older thought")),
+            "the inspector is open on the thought: {rows:?}"
         );
     }
 
@@ -4228,7 +4491,8 @@ mod tests {
                 "Let me look.",
                 "",
                 "✓ read  12 ms",
-                "· thought: now run it",
+                "· thought",
+                "  now run it",
                 "✓ shell  12 ms",
                 "",
                 "The parser drops the last token.",

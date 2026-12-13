@@ -180,6 +180,52 @@ impl SpeedParts {
     }
 }
 
+/// How the model's reasoning is drawn ([`ShowKey::Thinking`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Thinking {
+    /// One row for a thought: the line being written while it runs, and its first line once it has ended.
+    Line,
+    /// Whole: its text in rows under a head row while it runs, and all of it in the scrollback, under `thought for 3s`,
+    /// once it has ended.
+    #[default]
+    Full,
+    /// Not at all.
+    Off,
+}
+
+impl Thinking {
+    /// The word the value is written with.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Thinking::Line => "line",
+            Thinking::Full => "full",
+            Thinking::Off => "off",
+        }
+    }
+
+    /// The value a word names, when it names one. `true` and `false` are `line` and `off`: the words a file written
+    /// before `full` existed says, which must keep working.
+    fn parse(text: &str) -> Option<Thinking> {
+        match text {
+            "line" | "true" => Some(Thinking::Line),
+            "full" => Some(Thinking::Full),
+            "off" | "false" => Some(Thinking::Off),
+            _ => None,
+        }
+    }
+
+    /// The next value of the cycle `/thinking` walks, `line → full → off → line`.
+    #[must_use]
+    pub const fn next(self) -> Thinking {
+        match self {
+            Thinking::Line => Thinking::Full,
+            Thinking::Full => Thinking::Off,
+            Thinking::Off => Thinking::Line,
+        }
+    }
+}
+
 /// How a choice's value is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
@@ -187,6 +233,9 @@ pub enum Form {
     Parts,
     /// A row or a drawing shown or not: `true` or `false`.
     Row,
+    /// How the model's reasoning is drawn: `line`, `full` or `off`, or `true` and `false` for `line` and `off` (only
+    /// `thinking` has it).
+    Thinking,
 }
 
 impl Form {
@@ -196,6 +245,7 @@ impl Form {
         match self {
             Form::Parts => "is not all, off, or a list of decode, prompt and first_token",
             Form::Row => "is not true or false",
+            Form::Thinking => "is not line, full, off, true or false",
         }
     }
 }
@@ -267,8 +317,8 @@ choices! {
         "all (the default), off, or a list of decode, prompt and first_token: which parts of the speed figures stand after `done in` on the end-of-turn line and in the summary of tongs run; /stats and --json always carry every figure";
     Meter: "meter", Row,
         "true (the default) or false: the reuse meter row after a turn; a turn whose reuse fell below the floor is drawn whatever this says";
-    Thinking: "thinking", Row,
-        "true (the default) or false: the rows of the model's reasoning, live and as `thought for 3s`";
+    Thinking: "thinking", Thinking,
+        "full (the default), line or off (true and false are line and off): the model's reasoning, whole while it is thought and in the scrollback after under `thought for 3s`; one row a thought; or none";
     Notes: "notes", Row,
         "true (the default) or false: the dim rows that say what tongs told the model (where the work folder is, that nobody is at the terminal)";
     Splash: "splash", Row,
@@ -302,8 +352,8 @@ impl ShowKey {
     }
 }
 
-/// The rows that are not drawn: a set of the choices whose [`Form`] is [`Form::Row`] that were set to `false`. It is
-/// written as the list of their words, so a log says which.
+/// The rows that are not drawn: a set of the choices whose [`Form`] is [`Form::Row`] that were set to `false`, and
+/// `thinking` when it is `off`. It is written as the list of their words, so a log says which.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "Vec<ShowKey>", into = "Vec<ShowKey>")]
 struct Hidden(u32);
@@ -323,24 +373,75 @@ impl From<Hidden> for Vec<ShowKey> {
     }
 }
 
+/// Whether a flag is set: a `show` that draws the reasoning whole writes no `whole` figure, so a log made before the
+/// value existed and one written with it are the same bytes.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if takes the field by reference"
+)]
+fn is_true(flag: &bool) -> bool {
+    *flag
+}
+
 /// What the screen shows, as the person chose it. The default is everything.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Show {
     /// Which speed parts the end-of-turn line says.
     pub speed: SpeedParts,
+    /// Whether the model's reasoning is drawn whole ([`Thinking::Full`]); `line` clears it, and `off` is the row's bit
+    /// in `hidden`. A log without the figure reads as whole, the default.
+    #[serde(default = "whole_by_default", skip_serializing_if = "is_true")]
+    whole: bool,
     /// The rows set to `false`.
     hidden: Hidden,
 }
 
+/// A log without the figure was written when the reasoning was shown whole, the default.
+fn whole_by_default() -> bool {
+    true
+}
+
+impl Default for Show {
+    /// Everything, the reasoning whole.
+    fn default() -> Self {
+        Self {
+            speed: SpeedParts::default(),
+            whole: true,
+            hidden: Hidden::default(),
+        }
+    }
+}
+
 impl Show {
     /// Whether the row or drawing `key` names is drawn. `speed` is no row: it is always `Shown` here, and
-    /// [`Show::speed`] says what it holds.
+    /// [`Show::speed`] says what it holds. `thinking` is `Hidden` when it is `off`, and [`Show::thinking`] says which
+    /// of the others it is.
     #[must_use]
     pub const fn row(self, key: ShowKey) -> Row {
-        match key.form() {
-            Form::Row if self.hidden.0 & key.bit() != 0 => Row::Hidden,
-            Form::Row | Form::Parts => Row::Shown,
+        if self.hidden.0 & key.bit() != 0 {
+            Row::Hidden
+        } else {
+            Row::Shown
         }
+    }
+
+    /// How the model's reasoning is drawn.
+    #[must_use]
+    pub const fn thinking(self) -> Thinking {
+        if self.hidden.0 & ShowKey::Thinking.bit() != 0 {
+            Thinking::Off
+        } else if self.whole {
+            Thinking::Full
+        } else {
+            Thinking::Line
+        }
+    }
+
+    /// This choice with `thinking` moved one step of the cycle `/thinking` walks (`Thinking::next`).
+    #[must_use]
+    pub fn thinking_cycled(self) -> Show {
+        let next = self.thinking().next();
+        self.set(ShowKey::Thinking, next.word()).unwrap_or(self)
     }
 
     /// This choice with `key` set as `text` says.
@@ -356,6 +457,20 @@ impl Show {
                 Row::Shown => self.hidden.0 &= !key.bit(),
                 Row::Hidden => self.hidden.0 |= key.bit(),
             },
+            Form::Thinking => match Thinking::parse(text).ok_or(refused)? {
+                Thinking::Full => {
+                    self.hidden.0 &= !key.bit();
+                    self.whole = true;
+                }
+                Thinking::Line => {
+                    self.hidden.0 &= !key.bit();
+                    self.whole = false;
+                }
+                Thinking::Off => {
+                    self.hidden.0 |= key.bit();
+                    self.whole = false;
+                }
+            },
         }
         Ok(self)
     }
@@ -366,6 +481,7 @@ impl Show {
         match key.form() {
             Form::Parts => self.speed.words(),
             Form::Row => self.row(key).word().to_owned(),
+            Form::Thinking => self.thinking().word().to_owned(),
         }
     }
 
@@ -441,6 +557,85 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn thinking_is_whole_by_default_takes_line_full_and_off_and_the_old_true_and_false() {
+        assert_eq!(
+            Show::default().thinking(),
+            Thinking::Full,
+            "readable by default"
+        );
+        assert_eq!(Show::default().value(ShowKey::Thinking), "full");
+        let set = |text| {
+            Show::default()
+                .set(ShowKey::Thinking, text)
+                .map(Show::thinking)
+        };
+        for (text, value, word) in [
+            ("line", Thinking::Line, "line"),
+            ("full", Thinking::Full, "full"),
+            ("off", Thinking::Off, "off"),
+            ("true", Thinking::Line, "line"),
+            ("false", Thinking::Off, "off"),
+        ] {
+            assert_eq!(set(text), Ok(value), "`{text}` names {word}");
+            assert_eq!(
+                Show::default()
+                    .set(ShowKey::Thinking, text)
+                    .unwrap_or_default()
+                    .value(ShowKey::Thinking),
+                word,
+                "`{text}` is printed back as the value's own word"
+            );
+        }
+        assert_eq!(set("Line"), Err(ShowKey::Thinking.rule()));
+        for bad in ["on", "yes", "whole", "all", ""] {
+            assert_eq!(
+                set(bad),
+                Err("is not line, full, off, true or false"),
+                "`{bad}` is none of the words thinking takes"
+            );
+        }
+        // The cycle, and that it changes nothing else.
+        let line = Show::default()
+            .set(ShowKey::Meter, "false")
+            .unwrap_or_default()
+            .thinking_cycled();
+        assert_eq!(line.thinking(), Thinking::Off, "full, then off");
+        assert_eq!(line.row(ShowKey::Meter), Row::Hidden);
+        assert_eq!(
+            line.thinking_cycled().thinking(),
+            Thinking::Line,
+            "then line"
+        );
+        assert_eq!(
+            line.thinking_cycled().thinking_cycled().thinking(),
+            Thinking::Full,
+            "and back to full"
+        );
+    }
+
+    #[test]
+    fn a_log_without_the_figure_reads_whole_and_one_that_hid_the_thought_still_hides_it() {
+        // A log without the figure is the default; one that hid the thought by its old word still hides it.
+        let old_hidden: Show = serde_json::from_str(
+            r#"{"speed":["decode","prompt","first_token"],"hidden":["thinking"]}"#,
+        )
+        .unwrap_or_default();
+        assert_eq!(old_hidden.thinking(), Thinking::Off);
+        let old_shown: Show =
+            serde_json::from_str(r#"{"speed":["decode","prompt","first_token"],"hidden":[]}"#)
+                .unwrap_or_default();
+        assert_eq!(old_shown, Show::default(), "no figure: the default, whole");
+        let whole = serde_json::to_string(&Show::default()).unwrap_or_default();
+        assert!(
+            !whole.contains("whole"),
+            "the default writes no figure, so the log is as it was: {whole}"
+        );
+        let line = serde_json::to_string(&Show::default().thinking_cycled().thinking_cycled())
+            .unwrap_or_default();
+        assert!(line.contains("\"whole\":false"), "{line}");
     }
 
     #[test]

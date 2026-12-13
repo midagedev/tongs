@@ -57,6 +57,12 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /theme [NAME]   the colour palette in
                   use; a name switches
                   it for this chat
+  /thinking       how the model's
+                  reasoning is shown:
+                  whole, one row a
+                  thought, or not at all
+                  (show.thinking); each
+                  press is the next
   /inspect        inspect reasoning and
                   tool activity from
                   this session (Ctrl-X)
@@ -66,7 +72,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                   message, not as a
                   command
 
-  ↑ 51 lines above
+  ↑ 57 lines above
 ────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline      qwen3.8-27b q4

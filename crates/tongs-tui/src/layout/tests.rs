@@ -98,7 +98,7 @@ fn under_three_rows_the_input_line_stands_alone() {
                 composer: 4,
                 card: 9,
                 tools: 2,
-                reasoning: true,
+                reasoning: 9,
                 queued: 2,
                 settle: 3,
                 menu: menu(4).menu,
@@ -162,7 +162,7 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
         composer: 7,
         card: 10,
         tools: 5,
-        reasoning: true,
+        reasoning: 9,
         queued: 5,
         settle: 1,
         ..Wants::default()
@@ -175,7 +175,7 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
             composer: COMPOSER_MAX_ROWS,
             card: 10,
             tools: TOOL_ROWS,
-            reasoning: 1,
+            reasoning: 2,
             queued: QUEUED_ROWS,
             settle: 1,
             note: 0,
@@ -184,7 +184,7 @@ fn nothing_but_a_menu_changes_what_the_other_parts_get() {
             popup: 0,
             todo: 0,
             todo_blank: 0,
-            tail: 1,
+            tail: 0,
         }
     );
     assert_eq!(
@@ -236,7 +236,7 @@ fn no_height_hands_out_more_rows_than_the_terminal_has() {
             card: next(30),
             deciding: next(2) == 1,
             tools: next(4),
-            reasoning: next(2) == 1,
+            reasoning: u16::from(next(2) == 1) * (1 + next(9)),
             queued: next(4),
             settle: next(5),
             menu: (next(3) > 0).then(|| MenuWant {
@@ -558,4 +558,72 @@ fn a_span_with_one_row_an_option_is_what_a_window_draws() {
             );
         }
     }
+}
+
+#[test]
+fn the_thinking_rows_yield_first_before_the_card_the_input_the_rule_and_the_tools() {
+    // A thought shown whole wants a head row and ten rows of text; the terminal's height caps it first (four rows of
+    // text at 24 rows, two at 12, none at 6), and it gets them with nothing else on screen.
+    for (rows, text_rows) in [(40u16, 10u16), (24, 4), (12, 2), (6, 0)] {
+        let wants = Wants {
+            rows,
+            composer: 1,
+            reasoning: u16::try_from(1 + crate::cards::thought_room(rows)).unwrap_or(1),
+            ..Wants::default()
+        };
+        let shares = share(&wants);
+        assert_eq!(
+            shares.reasoning,
+            1 + text_rows,
+            "{rows} rows: the head and the room the height leaves"
+        );
+        assert_eq!(
+            total(&shares),
+            rows,
+            "{rows} rows: every row is handed out once"
+        );
+    }
+    // At 12 rows with everything else on screen, the thought loses its rows before any of them: the status rule, the
+    // three input rows, the card's six (half of 12) and two tool rows fill twelve, and the thought, the queue and the
+    // hint row get none.
+    let crowded = Wants {
+        rows: 12,
+        composer: 3,
+        card: 8,
+        tools: 2,
+        reasoning: 11,
+        queued: 2,
+        ..Wants::default()
+    };
+    let shares = share(&crowded);
+    assert_eq!(
+        (
+            shares.status,
+            shares.composer,
+            shares.card,
+            shares.tools,
+            shares.queued,
+            shares.hint,
+            shares.reasoning,
+            shares.tail
+        ),
+        (1, 3, 6, 2, 0, 0, 0, 0),
+        "the thought yields first: {shares:?}"
+    );
+    // With three rows more than the rest takes, the thought has its head row alone: the queue's two rows and the hint
+    // row are ahead of it in the order.
+    let mut room_for_one = crowded;
+    room_for_one.card = 2;
+    let shares = share(&room_for_one);
+    assert_eq!(
+        (
+            shares.card,
+            shares.tools,
+            shares.queued,
+            shares.hint,
+            shares.reasoning
+        ),
+        (2, 2, 2, 1, 1),
+        "the head row is the thought's last row: {shares:?}"
+    );
 }

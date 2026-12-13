@@ -215,7 +215,7 @@ show.speed all
 show.speed_source -
 show.meter true
 show.meter_source -
-show.thinking true
+show.thinking full
 show.thinking_source -
 show.notes true
 show.notes_source -
@@ -535,7 +535,7 @@ show.speed all
 show.speed_source -
 show.meter true
 show.meter_source -
-show.thinking true
+show.thinking full
 show.thinking_source -
 show.notes true
 show.notes_source -

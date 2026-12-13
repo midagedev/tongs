@@ -283,7 +283,11 @@ fn a_verdict_of_missed_is_drawn_when_the_meter_is_hidden_and_a_named_cause_is_no
 
 #[test]
 fn thinking_hidden_removes_the_thought_row_and_nothing_else() {
-    let shown = scenario(None, Some(UiVerdict::Met), 17_000);
+    let shown = scenario(
+        Some(with(Show::default(), ShowKey::Thinking, "line")),
+        Some(UiVerdict::Met),
+        17_000,
+    );
     let hidden = scenario(
         Some(with(Show::default(), ShowKey::Thinking, "false")),
         Some(UiVerdict::Met),
@@ -367,7 +371,13 @@ fn everything_chosen_away_still_leaves_a_refusal_a_host_note_and_the_rest_of_the
     let nothing = ShowKey::ALL.into_iter().fold(Show::default(), |show, key| {
         let away = match key.form() {
             Form::Parts => "off",
-            Form::Row => "false",
+            Form::Row | Form::Thinking => {
+                if key.form() == Form::Row {
+                    "false"
+                } else {
+                    "off"
+                }
+            }
         };
         show.set(key, away).unwrap_or_default()
     });
@@ -518,7 +528,7 @@ fn thinking_hidden_shows_the_turn_as_working_with_the_elapsed_time_still_countin
         screen(&s).0.join("\n")
     };
     let hidden = with(Show::default(), ShowKey::Thinking, "false");
-    let shown = live(Show::default(), 5_000);
+    let shown = live(with(Show::default(), ShowKey::Thinking, "line"), 5_000);
     assert!(
         shown.contains("thinking (5s) · weigh"),
         "the control: the default draws the reasoning live: {shown}"

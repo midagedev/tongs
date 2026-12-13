@@ -83,7 +83,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `stop_checks` | a list of checks, each a command tongs runs before a model's turn ends when a file its glob names changed or a `shell` or MCP call ran (see below) | structured |
 | `show.speed` | `all`, `off` or a list of `decode`, `prompt` and `first_token` | shown |
 | `show.meter` | `true` or `false`: the reuse meter row after a turn | shown |
-| `show.thinking` | `true` or `false`: the rows of the model's reasoning | shown |
+| `show.thinking` | `full`, `line` or `off` (`true` and `false` are `line` and `off`): how the model's reasoning is drawn | shown |
 | `show.notes` | `true` or `false`: the dim rows that say what tongs told the model | shown |
 | `show.splash` | `true` or `false`: the drawing that opens a chat | shown |
 | `show.eyes` | `true` or `false`: Gleed's eyes at the left of the status rule | shown |
@@ -219,14 +219,15 @@ line (`passed`), and so does a fix (`no findings now; N were open`). The check i
 ## What is shown
 
 `show` is a closed table: a key or a value it does not list is refused by name, with the keys and values it does. Every
-key defaults to showing what has always been shown, so a file without `show` draws exactly what it did before it
-existed.
+key defaults to showing what has always been shown, so a file without `show` draws what it did before it existed, with
+one change of 0.1.1: the model's reasoning is drawn whole by default (`show.thinking` `full`; `line` is the one row a
+thought that was always shown, `true` in an older file).
 
 | key | what it removes when it is off | what it never removes |
 |---|---|---|
 | `speed` | the parts of the speed figures after `done in` on the end-of-turn line and in the summary of `tongs run`: `off` leaves `done in 17s`; a list keeps the parts it names | the time itself; `/stats` and `--json` carry every figure whatever this says |
 | `meter` | the reuse meter row after a turn | a turn whose reuse fell below the floor the engine promised is drawn as `missed` whatever this says, and the row that reads a move of the conversation |
-| `thinking` | the rows of the model's reasoning, live and as `thought for 3s` | the answer; the elapsed time on the status rule keeps counting |
+| `thinking` | the model's reasoning: `full` (the default) draws its text as it arrives, in rows under `· thinking…`, and its last ten rows in the scrollback under `thought for 3s`; `line` is one row a thought; `off` none | the answer; the elapsed time on the status rule keeps counting; the whole of every thought is in `/inspect` |
 | `notes` | the dim `note:` rows that say what tongs told the model | the model is still told: a note is journaled whether it is drawn or not |
 | `splash` | the drawing that opens a chat: it opens with the one-row header instead | the header |
 | `eyes` | Gleed's eyes at the left of the status rule: the rule is drawn as a narrow terminal's is, its words from the first cell, at every width | the words, and the rule's own glow |
@@ -407,7 +408,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 |---|---|
 | `speed` | `all` (the default), `off`, or a list of `decode`, `prompt` and `first_token`: which parts of the speed figures stand after `done in` on the end-of-turn line and in the summary of `tongs run`; `/stats` and `--json` always carry every figure |
 | `meter` | `true` (the default) or `false`: the reuse meter row after a turn; a turn whose reuse fell below the floor is drawn whatever this says |
-| `thinking` | `true` (the default) or `false`: the rows of the model's reasoning, live and as `thought for 3s` |
+| `thinking` | `full` (the default), `line` or `off` (`true` and `false` in a file written before `full` existed are `line` and `off`): the model's reasoning, whole while it is thought and in the scrollback after under `thought for 3s`; one row a thought; or none. `/thinking` moves to the next for this chat only |
 | `notes` | `true` (the default) or `false`: the dim rows that say what tongs told the model |
 | `splash` | `true` (the default) or `false`: the drawing that opens a chat; `false` opens it with the one-row header |
 | `eyes` | `true` (the default) or `false`: Gleed's eyes at the left of the status rule; `false` draws the rule as a narrow terminal has it, the words from its first cell |

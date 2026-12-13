@@ -269,6 +269,18 @@ impl InspectLog {
 }
 
 impl InspectView {
+    /// The view on its thoughts tab with the newest thought chosen: what a key that opens the inspector at the
+    /// thought starts from (`Ctrl-E` with no live thought, [`crate::State::thought_all`]). `None` when the log holds
+    /// no thought.
+    pub(crate) fn at_last_thought(log: &InspectLog) -> Option<InspectView> {
+        let selected = log.visible(InspectTab::Thoughts).len().checked_sub(1)?;
+        Some(InspectView {
+            tab: InspectTab::Thoughts,
+            selected,
+            scroll: 0,
+        })
+    }
+
     /// Handles a key while the inspector overlay is open.
     pub(crate) fn key(&mut self, log: &InspectLog, key: Key) -> InspectStep {
         let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))

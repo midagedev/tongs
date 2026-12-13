@@ -9,7 +9,8 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 › why does the parser test fail?
 
-· thought: Look at the failing test fir…
+· thought
+  Look at the failing test first.
 ✓ read tests/parse.rs  12 ms
 ✗ shell cargo test parser  exit 101  1s
 

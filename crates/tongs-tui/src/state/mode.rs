@@ -697,8 +697,9 @@ pub(crate) enum Ember {
     Status,
 }
 
-/// Reasoning in progress: only its last line is shown inline, while a bounded copy of its full text is retained for
-/// the inspector (`Ctrl-X`, `/inspect`).
+/// Reasoning in progress: its line being written is the live row, a bounded copy of its whole text is the rows a
+/// thought shown whole draws and what the inspector keeps (`Ctrl-X`, `/inspect`), and its first line is what the one
+/// row of a thought says once it has ended.
 #[derive(Debug)]
 pub(crate) struct Reasoning {
     /// When the first of it arrived.
@@ -709,12 +710,19 @@ pub(crate) struct Reasoning {
     pub(crate) done: usize,
     /// The last of those.
     pub(crate) last_done: String,
-    /// Bounded full text kept for the inspector overlay.
+    /// The first line that ended with content.
+    pub(crate) first_done: String,
+    /// The thought's text, its last [`REASONING_FULL_CAP`] bytes at most, cut at a line: what a thought shown whole
+    /// draws (its last rows) and what the inspector keeps.
     full: String,
+    /// Lines dropped from the front of `full` to keep it under the cap, counted among a whole thought's earlier lines.
+    dropped: usize,
 }
 
 const REASONING_LINE_CAP: usize = 4096;
 const REASONING_FULL_CAP: usize = 16 * 1024;
+/// How far past the cap's cut [`Reasoning::push`] looks for a line break to cut after.
+const REASONING_SNAP: usize = 1024;
 
 impl Reasoning {
     fn new(since: Mono) -> Reasoning {
@@ -723,24 +731,34 @@ impl Reasoning {
             current: String::new(),
             done: 0,
             last_done: String::new(),
+            first_done: String::new(),
             full: String::new(),
+            dropped: 0,
         }
     }
 
     fn push(&mut self, text: &str) {
-        if self.full.len() < REASONING_FULL_CAP {
-            let room = REASONING_FULL_CAP - self.full.len();
-            if text.len() <= room {
-                self.full.push_str(text);
-            } else {
-                let mut cut = room;
-                while cut > 0 && !text.is_char_boundary(cut) {
-                    cut -= 1;
-                }
-                if let Some(head) = text.get(..cut) {
-                    self.full.push_str(head);
-                }
+        self.full.push_str(text);
+        if self.full.len() > REASONING_FULL_CAP {
+            // Keep the end: a thought shown whole draws its last rows. Cut after the next line break when it comes
+            // within REASONING_SNAP bytes, so the first kept row is a whole line; else at a character.
+            let mut cut = self.full.len() - REASONING_FULL_CAP;
+            while cut < self.full.len() && !self.full.is_char_boundary(cut) {
+                cut += 1;
             }
+            if let Some(newline) = self
+                .full
+                .get(cut..)
+                .and_then(|rest| rest.find('\n'))
+                .filter(|&at| at < REASONING_SNAP)
+            {
+                cut += newline + 1;
+            }
+            self.dropped += self
+                .full
+                .get(..cut)
+                .map_or(0, |gone| gone.matches('\n').count());
+            self.full.drain(..cut);
         }
         for (index, part) in text.split('\n').enumerate() {
             if index > 0 {
@@ -749,6 +767,9 @@ impl Reasoning {
                 } else {
                     self.done += 1;
                     self.last_done = mem::take(&mut self.current);
+                    if self.first_done.trim().is_empty() {
+                        self.first_done = self.last_done.clone();
+                    }
                 }
             }
             self.current.push_str(part);
@@ -767,6 +788,11 @@ impl Reasoning {
         &self.full
     }
 
+    /// Lines the cap dropped from the front of [`Reasoning::full`].
+    pub(crate) const fn dropped(&self) -> usize {
+        self.dropped
+    }
+
     /// The line to show: the one being written, or the last that ended.
     pub(crate) fn shown(&self) -> &str {
         if self.current.trim().is_empty() {
@@ -778,6 +804,15 @@ impl Reasoning {
 
     pub(crate) fn lines(&self) -> usize {
         self.done + usize::from(!self.current.trim().is_empty())
+    }
+
+    /// The first line with content: what a thought shown as one row says once it has ended.
+    pub(crate) fn headline(&self) -> &str {
+        if self.first_done.trim().is_empty() {
+            self.current.trim()
+        } else {
+            self.first_done.trim()
+        }
     }
 }
 
@@ -1622,6 +1657,36 @@ mod tests {
     use crate::stream::Layout;
     use crate::style::{Depth, Theme};
 
+    #[test]
+    fn a_thought_over_the_cap_keeps_its_end_and_counts_the_lines_it_dropped() {
+        let mut reasoning = Reasoning::new(Mono(0));
+        let lines: Vec<String> = (0..2000)
+            .map(|n| format!("line {n:04} of the thought"))
+            .collect();
+        for line in &lines {
+            reasoning.push(line);
+            reasoning.push("\n");
+        }
+        let full = reasoning.full();
+        assert!(
+            full.len() <= REASONING_FULL_CAP,
+            "the copy stays under the cap"
+        );
+        assert!(
+            full.ends_with("line 1999 of the thought\n"),
+            "the end is kept, not the head"
+        );
+        assert!(
+            full.starts_with("line "),
+            "the first kept row is a whole line"
+        );
+        let kept = full.matches('\n').count();
+        assert_eq!(
+            kept + reasoning.dropped(),
+            2000,
+            "every line is kept or counted as dropped"
+        );
+    }
     fn card(id: u64) -> Approval {
         Approval::new(
             id,

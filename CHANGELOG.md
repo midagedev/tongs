@@ -47,6 +47,21 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `todo_edited` and `todo_nudge`. A build before this one refuses a journal that holds a `todo` entry by name
   (`unknown_kind`), as it does any entry it does not know. No wire version moves.
 - `tongs run`: a `todo` call is a tool call like any other in each output format; there is no checklist.
+### Thinking you can read, tool rows without noise
+
+- chat: the model's reasoning is drawn whole by default (`show.thinking` `full`): while it thinks, its text streams in
+  place, dim and italic two cells in under a head row `· thinking…`, wrapped at words, in a section of ten rows the newest
+  text scrolls up through; when the thought ends, its last ten rows stay in the scrollback under `· thought for 3s`
+  (`(+K earlier lines)` when rows were left out), between the tool rows with no blank row around it. `line` is the one
+  row a thought there was before, now its first line once the thought has ended (what it set out to do, and the title of
+  its entry in `/inspect`); `off` draws nothing; `true` and `false` in an older file are `line` and `off`. On a short
+  screen the thinking rows give up their rows first: at most four rows at 24 rows or fewer, two at 12 or fewer, the head
+  row alone at 6 or fewer, before an approval card, the input line, the status rule and the tool rows.
+- chat: `Ctrl-E` with nothing typed opens a thought cut by the screen's height in place, every row the screen has
+  (`^E all` on the hint row), and folds it on the next press; with no live thought it opens `/inspect` on the newest
+  thought.
+- chat: `/thinking` moves `show.thinking` to its next value (`line → full → off → line`) for this chat only, as
+  `/set thinking VALUE` does; the config file is not written.
 
 ### Summaries that are no summary
 

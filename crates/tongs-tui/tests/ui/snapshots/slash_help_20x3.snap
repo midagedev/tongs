@@ -89,6 +89,16 @@ tongs
     palette in use;
     a name switches
     it for this chat
+  /thinking
+    how the model's
+    reasoning is
+    shown: whole,
+    one row a
+    thought, or not
+    at all
+    (show.thinking);
+    each press is
+    the next
   /inspect
     inspect
     reasoning and
@@ -103,7 +113,7 @@ tongs
     message, not as
     a command
 
-  ↑ 100 lines above
+  ↑ 110 lines above
 ────────────────────
 ›
 --

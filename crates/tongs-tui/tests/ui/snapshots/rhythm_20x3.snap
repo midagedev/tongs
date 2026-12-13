@@ -6,7 +6,10 @@ tongs
 › why does the
   parser test fail?
 
-· thought: Look at …
+· thought
+  Look at the
+  failing test
+  first.
 ✓ read tests…  12 ms
 ✗ shell  exit 101
 

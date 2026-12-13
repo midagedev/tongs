@@ -266,6 +266,12 @@ impl State {
                 }
                 None => self.refuse(&unknown_theme_refusal(word.as_str())),
             },
+            // The next way of showing the reasoning, for this chat: the host keeps the choice as it keeps a `/set`, so
+            // `/config` lists it and the row that says it is the host's.
+            Command::Thinking => Answered::Used(vec![Effect::Set {
+                key: Name::Thinking.word().to_owned(),
+                value: self.show.thinking().next().word().to_owned(),
+            }]),
             Command::Inspect => Answered::Used(self.open_inspect()),
             Command::Sessions => match self.sessions_ask() {
                 Some(effect) => Answered::Used(vec![effect]),

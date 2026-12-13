@@ -64,6 +64,19 @@ is built.
   the window is read as seen. In tmux the reports need `set -g focus-events on`, and `osc9` does not
   arrive at all (tmux drops it without a word): use `bell` there. Focus reports are off while your editor has
   the terminal.
+- **Thinking you can read.** While the model reasons, its text is drawn as it arrives: dim, italic, two cells in under a
+  head row `· thinking…`, wrapped at words, in a section of ten rows that the newest text scrolls up through (the oldest
+  rows leave the top), on a terminal with more than 24 rows; four rows at 24 or fewer, two at 12 or fewer, and the head
+  row alone at 6 or fewer. When the thought ends, its last ten rows stay in the scrollback under `· thought for 3s`, which
+  says `(+K earlier lines)` when earlier rows were left out, between the tool rows as they are, with no blank row around
+  it. `show.thinking` in the config file chooses: `full` (the default) is this; `line` is one row a thought, the line being
+  written while it runs and its first line once it has ended (`· thought for 3s: Let me look at the failing test… (+2 more)`;
+  the first line, because it is what the thought set out to do and the title of its entry in `/inspect`); `off` draws
+  nothing (`true` and `false` in an older file are `line` and `off`). `/thinking` moves to the next value for this chat
+  only. When the screen is short the thinking rows give up their rows first, before an approval card, the input line,
+  the status rule and the tool rows. The whole thought is always in `/inspect` (Ctrl-X). `Ctrl-E` with nothing typed
+  opens a thought cut by the screen's height in place, with every row the screen has, and the next press folds it (the
+  hint row says `^E all` and then `^E fold`); with no live thought it opens `/inspect` on the newest one.
 - **Approval before effect.** A write shows the diff it would make and a command shows itself; `y` allows once, `a`
   allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
   folder; that one tool of that MCP server), `n` rejects. Nothing is written or run before the answer, unless the mode
@@ -121,6 +134,7 @@ is built.
   | `/config` | the settings in force, each with where it came from |
   | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
   | `/theme [NAME]` | the colour palette in use; a name switches it for this chat |
+  | `/thinking` | how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next |
   | `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) |
   | `/quit` | leave the chat (Ctrl-D) |
 

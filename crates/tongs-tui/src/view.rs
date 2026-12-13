@@ -22,6 +22,7 @@ use std::borrow::Cow;
 
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
+use crate::cards::{thinking_head, thought_room, thought_rows};
 use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
@@ -36,7 +37,7 @@ use crate::meter::{at_most, format_tokens, percent_warm};
 use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
-use crate::show::{Row, ShowKey};
+use crate::show::{Row, ShowKey, Thinking};
 use crate::slash::Offer;
 use crate::slash::rows::{Form, command_popup_rows, completion_forms};
 use crate::state::{
@@ -60,7 +61,7 @@ pub(crate) struct Plan {
     pub(crate) settle: u16,
     /// Rows the streaming tail may take.
     pub(crate) tail: u16,
-    /// A thinking row (0 or 1).
+    /// Thinking rows: a thought's head and the text rows under it (0 with none).
     pub(crate) reasoning: u16,
     /// Running-tool rows.
     pub(crate) tools: u16,
@@ -120,7 +121,7 @@ fn wants(state: &State) -> Wants {
         }),
         deciding: run.and_then(Run::card).is_some(),
         tools: count(running_tools(state).len() + usize::from(work_row(state).is_some())),
-        reasoning: run.is_some_and(|run| run.reasoning.is_some()),
+        reasoning: thought_want(state),
         queued: count(queued(state).len()),
         settle: count(settle_rows(state).len()),
         menu: state
@@ -142,6 +143,30 @@ fn wants(state: &State) -> Wants {
         // Only a short terminal asks: from eight rows the hint row is there for every state.
         answers: state.rows < HINT_MIN_ROWS && hint_answers(state),
     }
+}
+
+/// The thinking rows wanted: none with no thought or with the reasoning not drawn; one row for a thought shown as a
+/// row; a thought shown whole wants its head row and as many of its text rows as the screen's height leaves
+/// ([`thought_room`]), never more than it has.
+fn thought_want(state: &State) -> u16 {
+    let Some(reasoning) = state.mode.run().and_then(|run| run.reasoning.as_ref()) else {
+        return 0;
+    };
+    let text = match state.show.thinking() {
+        Thinking::Off => return 0,
+        Thinking::Line => 0,
+        Thinking::Full => {
+            let rows = thought_rows(reasoning.full(), state.cols, state.palette).len();
+            // Held open by `Ctrl-E`, the thought takes what the screen has left; the shares give it no more.
+            let room = if state.thought_all {
+                usize::MAX
+            } else {
+                thought_room(state.rows)
+            };
+            rows.min(room)
+        }
+    };
+    u16::try_from(1 + text).unwrap_or(1)
 }
 
 /// Whether the hint row holds the answer to what is being typed: a search through the earlier prompts, the files an `@`
@@ -636,25 +661,29 @@ fn attach_cockpit_badges(
 /// is named from the terminal's keys ([`crate::Keys::newline`]), the one owner of those words.
 fn hint_pairs(state: &State) -> Cow<'static, [(&'static str, &'static str)]> {
     match &state.mode {
-        Mode::Running(run) => Cow::Borrowed(match &run.activity {
-            Activity::Deciding { .. } => &[("←→", "choose"), ("⏎", "confirm")],
+        Mode::Running(run) => match &run.activity {
+            Activity::Deciding { .. } => Cow::Borrowed(&[("←→", "choose"), ("⏎", "confirm")]),
             Activity::Free {
                 stage: Stage::Stopping,
                 ..
-            } => &[],
+            } => Cow::Borrowed(&[]),
             Activity::Free {
                 stage: Stage::Working | Stage::Waiting { .. },
                 ..
             } => {
                 if !state.composer.is_empty() {
-                    &[("⏎", "queue"), ("esc", "stop")]
+                    Cow::Borrowed(&[("⏎", "queue"), ("esc", "stop")])
                 } else if !run.queued.is_empty() {
-                    &[("↑", "edit queued"), ("esc", "stop")]
+                    Cow::Borrowed(&[("↑", "edit queued"), ("esc", "stop")])
+                } else if let Some(offer) = state.thought_hint() {
+                    // A thought shown whole and cut names the key that opens it in place; the hint is the last, so a
+                    // short screen drops it first.
+                    Cow::Owned(vec![("esc", "stop"), ("^T", "tree"), ("^E", offer)])
                 } else {
-                    &[("esc", "stop"), ("^T", "tree")]
+                    Cow::Borrowed(&[("esc", "stop"), ("^T", "tree")])
                 }
             }
-        }),
+        },
         Mode::Idle {
             compose: Compose::Branch(_),
             ..
@@ -1574,16 +1603,39 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     if plan.reasoning > 0
         && let Some(reasoning) = run.and_then(|run| run.reasoning.as_ref())
     {
-        let line = thinking_line(
-            reasoning.shown(),
-            state.now.since(reasoning.since),
-            state.now,
-            state.motion,
-            width,
-            palette,
-        );
-        buf.put_line(0, y, &line, width);
-        y += 1;
+        match state.show.thinking() {
+            // The head row, then the newest of the thought's rows: what does not fit has left the top.
+            Thinking::Full => {
+                buf.put_line(
+                    0,
+                    y,
+                    &thinking_head(state.now, state.motion, width, palette),
+                    width,
+                );
+                y += 1;
+                let rows = thought_rows(reasoning.full(), width, palette);
+                let shown = usize::from(plan.reasoning)
+                    .saturating_sub(1)
+                    .min(rows.len());
+                let skip = rows.len() - shown;
+                for row in rows.iter().skip(skip) {
+                    buf.put_line(0, y, row, width);
+                    y += 1;
+                }
+            }
+            Thinking::Line | Thinking::Off => {
+                let line = thinking_line(
+                    reasoning.shown(),
+                    state.now.since(reasoning.since),
+                    state.now,
+                    state.motion,
+                    width,
+                    palette,
+                );
+                buf.put_line(0, y, &line, width);
+                y += 1;
+            }
+        }
     }
     draw_tools(state, buf, y, plan.tools);
     y += plan.tools;

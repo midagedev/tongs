@@ -5,10 +5,12 @@
 //! exit code, the turn number).
 
 use crate::art::Art;
-use crate::event::{Cost, Held, KeptTurn, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage};
+use crate::event::{
+    Cost, Held, KeptTurn, Mono, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage,
+};
 use crate::gleed::{self, GLEED_COLS, Pose};
 use crate::meter::{at_most, format_tokens};
-use crate::status::elapsed;
+use crate::status::{Motion, elapsed, ember};
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width, wrap_words};
@@ -858,9 +860,12 @@ pub(crate) fn tool_reason<'a>(
     )
 }
 
-/// Reasoning, collapsed to its last line when it is done: `· thought for 3s: <last line> (+2 more)`.
+/// Reasoning shown one row, collapsed to its first line when it is done: `· thought for 3s: <first line> (+2 more)`.
+/// The first line, not the last: it is what the thought set out to do (and the title of its entry in `/inspect`), which
+/// is what a watcher needs to tell one thought from the next; the last is where it stopped, the words the live row
+/// showed a moment before and usually a step before the tool row that follows.
 pub(crate) fn reasoning_done(
-    last_line: &str,
+    first_line: &str,
     lines: usize,
     took_ms: u64,
     width: u16,
@@ -874,9 +879,77 @@ pub(crate) fn reasoning_done(
         format!("thought for {}: ", elapsed(took_ms))
     };
     line.push_text(&took, dim);
-    line.push_text(last_line.trim(), dim);
+    line.push_text(first_line.trim(), dim);
     if lines > 1 {
         line.push_text(&format!(" (+{} more)", lines - 1), palette.style(Role::Dim));
+    }
+    line.truncated(width)
+}
+
+/// The most rows a thought's text takes under its head row, live and in the scrollback.
+// PIN(2026-12-13): design value (the user's, 2026-12-13), not a timing: ten rows of the newest text let a watcher
+/// follow the reasoning where one cut row did not, without pushing the tool rows off a 24-row terminal.
+pub(crate) const THOUGHT_ROWS: usize = 10;
+/// The cells a thought's text rows are indented, under the head row's text.
+const THOUGHT_INDENT: u16 = 2;
+
+/// The rows a screen of `rows` rows gives a thought's text under its head: whole above 24 rows, then the first thing
+/// to yield: at most four rows at 24, two at 12, and none at 6, where the head row alone says the model thinks.
+pub(crate) const fn thought_room(rows: u16) -> usize {
+    if rows <= 6 {
+        0
+    } else if rows <= 12 {
+        2
+    } else if rows <= 24 {
+        4
+    } else {
+        THOUGHT_ROWS
+    }
+}
+
+/// A thought's whole text as rows: each of its lines wrapped at words by display width, dim, italic, indented under the
+/// head row's text. A blank line of the thought draws none: the rows sit between the tool rows as they do.
+pub(crate) fn thought_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    let dim = palette.style(Role::Dim).italic();
+    let room = width.saturating_sub(THOUGHT_INDENT).max(1);
+    text.split('\n')
+        .filter(|line| !line.trim().is_empty())
+        .flat_map(|line| wrap_words(&clean(line), room))
+        .map(|row| {
+            let mut line = Line::styled(&" ".repeat(usize::from(THOUGHT_INDENT)), Style::DEFAULT);
+            line.push_text(&row, dim);
+            line
+        })
+        .collect()
+}
+
+/// The head row of a thought while the model thinks: `· thinking…`, the ellipsis carrying the ember (the one on screen
+/// while the thought is the live row), so the row says it is alive without a clock of its own.
+pub(crate) fn thinking_head(now: Mono, motion: Motion, width: u16, palette: Palette) -> Line {
+    let (_, ember) = ember(now, motion, palette);
+    let mut line = Line::styled("· ", palette.style(Role::Faint));
+    line.push_text("thinking", palette.style(Role::Dim));
+    line.push_text("…", ember);
+    line.truncated(width)
+}
+
+/// The head row of a thought that ended: `· thought for 3s`, and ` (+K earlier lines)` when the scrollback keeps only
+/// the last rows of it, so what was left out is said.
+pub(crate) fn thought_head(took_ms: u64, earlier: usize, width: u16, palette: Palette) -> Line {
+    let dim = palette.style(Role::Dim).italic();
+    let mut line = Line::styled("· ", palette.style(Role::Faint));
+    let took = if took_ms < 1_000 {
+        "thought".to_owned()
+    } else {
+        format!("thought for {}", elapsed(took_ms))
+    };
+    line.push_text(&took, dim);
+    if earlier > 0 {
+        let noun = if earlier == 1 { "line" } else { "lines" };
+        line.push_text(
+            &format!(" (+{earlier} earlier {noun})"),
+            palette.style(Role::Dim),
+        );
     }
     line.truncated(width)
 }
@@ -1582,7 +1655,9 @@ mod tests {
     /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
     const STILL_AMBIGUOUS: [(&str, &str); 17] = [
         ("approval.rs", "·…↑↓─│╭╰"),
-        ("cards.rs", "·─┬┴╰○◐"),
+        // 2026-12-13: the `· thinking…` head of a thought shown whole ([`thinking_head`]), the mark `approval.rs` and
+        // `mention.rs` already draw.
+        ("cards.rs", "·─┬┴╰○◐…"),
         ("esc.rs", "⇧"),
         // 2026-12-13: the `… N more` line of a menu's window ([`crate::layout::window`]), the same mark `approval.rs` draws
         // for the rows of a card it cuts, and the `↑ N lines above` line over the status rule ([`crate::layout`]): the arrow
@@ -2066,11 +2141,65 @@ mod tests {
     }
 
     #[test]
-    fn reasoning_collapses_to_its_last_line() {
+    fn reasoning_collapses_to_its_first_line() {
         assert_eq!(
             reasoning_done("so the answer is 4", 5, 3_100, 60, palette()).plain(),
             "· thought for 3s: so the answer is 4 (+4 more)",
-            "last line, and how much was folded"
+            "the first line, and how much was folded"
         );
+    }
+
+    #[test]
+    fn a_thought_is_dim_italic_indented_wrapped_at_words_and_without_blank_rows() {
+        let text = "First line of the thought.\n\nsecond line that is long enough to wrap on a narrow screen by words\nthird";
+        let rows = thought_rows(text, 40, palette());
+        let plain: Vec<String> = rows.iter().map(Line::plain).collect();
+        assert_eq!(
+            plain,
+            [
+                "  First line of the thought.",
+                "  second line that is long enough to",
+                "  wrap on a narrow screen by words",
+                "  third"
+            ],
+            "two cells in, wrapped at words, the blank line drawn none: {plain:?}"
+        );
+        for row in &rows {
+            assert!(row.width() <= 40, "{row:?}");
+            for span in row
+                .spans()
+                .iter()
+                .filter(|span| !span.text().trim().is_empty())
+            {
+                let style = span.style();
+                assert_eq!(style.fg, palette().style(Role::Dim).fg, "dim: {row:?}");
+                assert!(style.attrs.contains(Attrs::ITALIC), "italic: {row:?}");
+            }
+        }
+        assert!(
+            thought_rows(
+                "한글 생각은 두 칸씩 차지하는 글자로 길게 쓰여도 글자 경계에서 잘리지 않습니다",
+                20,
+                palette()
+            )
+            .iter()
+            .all(|row| row.width() <= 20),
+            "wide glyphs are not cut"
+        );
+        assert_eq!(thought_room(7), 2, "at most two rows at 12 rows or fewer");
+        assert_eq!(thought_room(6), 0, "the head row alone at 6 or fewer");
+        assert_eq!(thought_room(24), 4);
+        assert_eq!(thought_room(25), THOUGHT_ROWS);
+        assert_eq!(
+            thought_head(3_100, 0, 60, palette()).plain(),
+            "· thought for 3s",
+            "nothing left out, nothing said of it"
+        );
+        assert_eq!(
+            thought_head(3_100, 12, 60, palette()).plain(),
+            "· thought for 3s (+12 earlier lines)",
+            "what the scrollback left out is said"
+        );
+        assert_eq!(thought_head(400, 0, 60, palette()).plain(), "· thought");
     }
 }

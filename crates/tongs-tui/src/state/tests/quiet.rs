@@ -130,6 +130,13 @@ fn a_running_shell_stands_on_no_band_and_times_quietly() {
 #[test]
 fn the_thinking_row_stands_on_no_band_and_times_quietly() {
     let mut s = running();
+    // The clock is the line's: two steps of the cycle from the default, which shows the thought whole.
+    event(
+        &mut s,
+        UiEvent::ShowIs {
+            show: Show::default().thinking_cycled().thinking_cycled(),
+        },
+    );
     event(
         &mut s,
         UiEvent::ReasoningDelta {

@@ -23,6 +23,7 @@ fails by name when one of them disagrees with it.
 | `/config` | the settings in force, each with where it came from | the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript |
 | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written | the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file |
 | `/theme [NAME]` | the colour palette in use; a name switches it for this chat | nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes |
+| `/thinking` | how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next | the next value of show.thinking for this chat only, as /set thinking VALUE makes it: the chat answers with the choice in a row, and nothing is written to the config file |
 | `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) | nothing: opens the inspector overlay over this session's recorded thoughts and tool runs |
 | `/quit` | leave the chat (Ctrl-D) | the chat ended, as Ctrl-D on an empty composer ends it |
 

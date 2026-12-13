@@ -10,16 +10,18 @@
 //! 2. a menu's selected row, and an approval card's question and choices;
 //! 3. the status rule;
 //! 4. the approval card's other rows, then the dim line that says how many rows of an answer scrolled out of sight
-//!    above ([`Wants::above`]), then the running tools, the thinking row, queued messages and the settling piece, in
-//!    that order, then a menu's other rows as a window around the selected one ([`window`]), which says what it hides
-//!    with one dim line `… N more` above and below, each counted in the rows;
+//!    above ([`Wants::above`]), then the running tools, queued messages and the settling piece, in that order, then a
+//!    menu's other rows as a window around the selected one ([`window`]), which says what it hides with one dim line
+//!    `… N more` above and below, each counted in the rows;
 //! 5. the hint row, from [`HINT_MIN_ROWS`] rows up, or from [`ANSWER_MIN_ROWS`] when it holds the answer to what is
 //!    being typed; while a menu has the keys the hint row is the menu's how-to (move, choose, close);
 //! 6. a menu's title, then the blank row that sets it off above and the one below;
-//! 7. the todo checklist ([`Wants::todo`], docked above the popup and the status rule), then the blank row above it from
+//! 7. the thinking rows (a thought's head and the newest of its text), after everything above: they yield before the
+//!    card, the input line, the rule and the tool rows;
+//! 8. the todo checklist ([`Wants::todo`], docked above the popup and the status rule), then the blank row above it from
 //!    [`crate::todo::BLANK_FROM`] rows: it gives way before every part above, and never takes the streaming answer's
 //!    last row ([`Wants::answer`]);
-//! 8. the streaming tail, with what is left.
+//! 9. the streaming tail, with what is left.
 //!
 //! The overlays (the conversation tree and the session list) take the whole screen and share it by the same rule for
 //! their lists: [`span`] says which options show and what is hidden, whatever height an option has.
@@ -101,8 +103,8 @@ pub(crate) struct Wants {
     pub(crate) deciding: bool,
     /// Running-tool rows wanted.
     pub(crate) tools: u16,
-    /// Whether a thinking row is wanted.
-    pub(crate) reasoning: bool,
+    /// Thinking rows wanted: a thought's head row and the text rows under it, 0 with none.
+    pub(crate) reasoning: u16,
     /// Queued messages.
     pub(crate) queued: u16,
     /// The settling piece's rows.
@@ -160,7 +162,7 @@ pub(crate) struct Shares {
     pub(crate) card: u16,
     /// Running-tool rows.
     pub(crate) tools: u16,
-    /// A thinking row (0 or 1).
+    /// Thinking rows: the head and the text rows under it (0 with no thought shown).
     pub(crate) reasoning: u16,
     /// Rows of messages queued behind the running turn.
     pub(crate) queued: u16,
@@ -216,7 +218,6 @@ pub(crate) fn share(wants: &Wants) -> Shares {
     shares.card = take(wants.card.min((rows / 2).max(CARD_MIN_ROWS)));
     shares.note = take(u16::from(wants.above > 0));
     shares.tools = take(wants.tools.min(TOOL_ROWS));
-    shares.reasoning = take(u16::from(wants.reasoning));
     shares.queued = take(wants.queued.min(QUEUED_ROWS));
     shares.settle = take(wants.settle);
     if let Some(menu) = menu {
@@ -242,6 +243,8 @@ pub(crate) fn share(wants: &Wants) -> Shares {
             shares.popup = take(wants.popup.min(POPUP_MAX_ROWS));
         }
     }
+    // The thinking rows are the last to get a row before the tail's leftover, so they are the first to lose one.
+    shares.reasoning = take(wants.reasoning);
     // The todo checklist gives way first: what is left after every part above, less the streaming answer's last row.
     let keep = wants.answer;
     shares.todo = wants.todo.min(free.saturating_sub(keep));

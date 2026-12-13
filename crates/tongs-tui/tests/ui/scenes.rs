@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use tongs_tui::{
     ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mark, Mono,
-    MoveKind, Msg, NodeId, Price, Reason, SessionCard, SessionId, ShellEnd, Stop, TodoChange,
+    MoveKind, Msg, NodeId, Price, Reason, SessionCard, SessionId, ShellEnd, Show, Stop, TodoChange,
     TodoItem, TodoList, TodoSwitch, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage,
     UiVerdict, WaitKind,
 };
@@ -263,11 +263,71 @@ pub(crate) fn streaming_markdown() -> Vec<Msg> {
     s.msgs
 }
 
+/// A thought long enough to fill the live section and push its oldest rows out of the top.
+const LONG_THOUGHT: &str = "Look at the failing test first.\n\
+It calls parse with an empty string, and the test expects Ok(vec![]) for it.\n\
+The parser fails on the empty input case: the loop starts before anything checks the source.\n\
+So parse(\"\") returns the error the scanner makes of an empty source, Err before the loop starts.\n\
+Let me check the scanner: it reads the first grapheme and errors when there is none.\n\
+The fix is an early return for an empty source, before the scanner is asked for anything.\n\
+I will read the parser, then run the test to see the failure as the test prints it.\n\
+Then the answer says what the parser returned, what the test expected, and the fix with its code.\n\
+The docs of the chat also say the test expects Ok for the empty input, so the test is right.\n\
+Nothing else calls parse with an empty source, so the early return changes no other caller.\n\
+Let me look at the test file too, to be sure the empty case is the one that fails and not a second one.\n\
+The second case in the file is a single item, and it passes, so the empty case is the one to fix.";
+
+/// A thought shown whole (`show.thinking` `full`, the default) while the model thinks: the head row `· thinking…` and
+/// the newest rows of its text under it.
 pub(crate) fn thinking() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
+    s.think(LONG_THOUGHT).wait(2_400);
+    s.msgs
+}
+
+/// The same thought held open in place by `Ctrl-E`: every row the screen has under the head, and the hint row says
+/// `^E fold`.
+pub(crate) fn thinking_all() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.think(LONG_THOUGHT).wait(2_400);
+    s.key(Key::ctrl('e')).wait(400);
+    s.msgs
+}
+
+/// The same thought as one row (`show.thinking` `line`): the line being written, cut from its start.
+pub(crate) fn thinking_line() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.ev(UiEvent::ShowIs {
+        show: Show::default().thinking_cycled().thinking_cycled(),
+    });
+    s.typed("why does the parser test fail?").enter().wait(160);
     s.think("Look at the failing test first.\nIt calls parse with an empty str")
         .wait(2_400);
+    s.msgs
+}
+
+/// A thought shown whole after it ended, between the tool rows: `· thought for 3s (+K earlier lines)` and its last
+/// rows in the scrollback, then the tool row that made it final.
+pub(crate) fn thought_done() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.think(LONG_THOUGHT).wait(3_000);
+    s.ev(UiEvent::ToolStarted {
+        id: 1,
+        name: "shell".to_owned(),
+        command: Some("cargo test parser".to_owned()),
+    })
+    .wait(1_200);
+    s.ev(UiEvent::ToolFinished {
+        id: 1,
+        outcome: ToolOutcome::Done { exit: Some(101) },
+        took_ms: None,
+        images: Vec::new(),
+        reason: Reason::Unsaid,
+    })
+    .wait(80);
     s.msgs
 }
 
@@ -741,6 +801,9 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("typing_korean", typing_korean()),
         ("streaming_markdown", streaming_markdown()),
         ("thinking", thinking()),
+        ("thinking_line", thinking_line()),
+        ("thinking_all", thinking_all()),
+        ("thought_done", thought_done()),
         ("turn_done", turn_done()),
         ("meter_good", meter_good()),
         ("meter_settling", meter_settling()),
@@ -1899,8 +1962,8 @@ The guard belongs in `parse`, not in `scan`:\n\n";
 
 const FIXED: &str = "All 14 parser tests pass. 빈 입력은 이제 빈 목록을 돌려줍니다.";
 
-/// The demo session, moment by moment: the header lights, the session list resumes a warm session, a turn thinks,
-/// runs a failing test, asks to edit (a diff), passes and fills the reuse meter; the tree edits an earlier turn into a
+/// The demo session, moment by moment: the header lights, the session list resumes a warm session, a turn thinks (its
+/// thought shown whole, opened by `Ctrl-E` and folded), runs a failing test, asks to edit (a diff), passes and fills the reuse meter; the tree edits an earlier turn into a
 /// branch; switching back pays its re-read, honestly; and a last answer is stopped mid-stream.
 pub(crate) fn demo() -> Vec<Msg> {
     let mut s = Script::new();
@@ -1983,16 +2046,13 @@ fn demo_turn(s: &mut Script) {
         since,
     })
     .wait(500);
-    for piece in [
-        "The failing test is ",
-        "parse_empty_input. ",
-        "It calls parse(\"\")",
-        " and expects an empty list.\n",
-        "scan() returns Err(Empty) ",
-        "when the input has no tokens",
-    ] {
+    // The thought is shown whole (the default): its rows stream under `· thinking…`, `Ctrl-E` holds it open with every
+    // row the screen has, and the next press folds it, before the tool row makes it final.
+    for piece in LONG_THOUGHT.split_inclusive('\n') {
         s.think(piece).wait(240);
     }
+    s.key(Key::ctrl('e')).wait(900);
+    s.key(Key::ctrl('e')).wait(300);
     s.ev(UiEvent::ToolStarted {
         id: 1,
         name: "shell".to_owned(),

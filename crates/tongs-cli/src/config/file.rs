@@ -987,8 +987,9 @@ impl Reader<'_> {
         Ok(made)
     }
 
-    /// The words a `show` member is written with: a boolean for a row, and for `speed` a string or an array of strings
-    /// (joined by commas, which is how a list is typed in the chat). A string is `all` or `off`: a list is never a string.
+    /// The words a `show` member is written with: a boolean for a row, a word for `thinking` (or the boolean an older
+    /// file wrote), and for `speed` a string or an array of strings (joined by commas, which is how a list is typed in
+    /// the chat). A string is `all` or `off`: a list is never a string.
     fn show_words(&self, choice: ShowKey, value: &Value, key: &Key) -> Result<String, Error> {
         match (choice.form(), value) {
             (Form::Parts, Value::String(word)) if matches!(word.as_str(), "all" | "off") => {
@@ -1012,8 +1013,11 @@ impl Reader<'_> {
             (Form::Parts, other) => {
                 Err(self.wrong(key, "a string or an array of strings", other))
             }
-            (Form::Row, Value::Bool(flag)) => Ok(flag.to_string()),
+            // `thinking` is a word, or the boolean an older file wrote: `Show::set` reads `true` as `line`.
+            (Form::Row | Form::Thinking, Value::Bool(flag)) => Ok(flag.to_string()),
             (Form::Row, other) => Err(self.wrong(key, "true or false", other)),
+            (Form::Thinking, Value::String(word)) => Ok(word.clone()),
+            (Form::Thinking, other) => Err(self.wrong(key, "line, full, off, true or false", other)),
         }
     }
 

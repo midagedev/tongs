@@ -178,6 +178,9 @@ table! {
     Theme: "theme", Shape::OptionalWord("NAME"),
         "the colour palette in use; a name switches it for this chat",
         "nothing: the palette changes in this chat's screen at once, or a bare /theme lists the palettes";
+    Thinking: "thinking", Shape::NoArgument,
+        "how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next",
+        "the next value of show.thinking for this chat only, as /set thinking VALUE makes it: the chat answers with the choice in a row, and nothing is written to the config file";
     Inspect: "inspect", Shape::NoArgument,
         "inspect reasoning and tool activity from this session (Ctrl-X)",
         "nothing: opens the inspector overlay over this session's recorded thoughts and tool runs";
@@ -251,6 +254,8 @@ pub(crate) enum Command {
     Set(Option<(Word, Word)>),
     /// `/theme` with the palette or mode name asked for, when one was.
     Theme(Option<Word>),
+    /// `/thinking`.
+    Thinking,
     /// `/inspect`.
     Inspect,
     /// `/quit`.
@@ -279,6 +284,7 @@ impl Command {
                     .map(|(key, value)| (Word(key.to_owned()), Word(value.trim().to_owned())))
             })),
             Name::Theme => Command::Theme(argument.map(|word| Word(word.to_owned()))),
+            Name::Thinking => Command::Thinking,
             Name::Inspect => Command::Inspect,
             Name::Quit => Command::Quit,
         }

@@ -32,6 +32,7 @@ fn name_of(command: &Command) -> Name {
         Command::New => Name::New,
         Command::Edit => Name::Edit,
         Command::Compact => Name::Compact,
+        Command::Thinking => Name::Thinking,
         Command::Model(_) => Name::Model,
         Command::Mode(_) => Name::Mode,
         Command::Mcp => Name::Mcp,

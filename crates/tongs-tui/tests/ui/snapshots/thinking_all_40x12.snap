@@ -1,0 +1,53 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› why does the parser test fail?
+
+· thinking…
+  source, so the early return changes no
+  other caller.
+  Let me look at the test file too, to
+  be sure the empty case is the one that
+  fails and not a second one.
+  The second case in the file is a
+  single item, and it passes, so the
+  empty case is the one to fix.
+2s ─────────────────────────────────────
+›
+  esc stop  ^T tree  ^E fold
+--
+cursor (2, 10)
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) faint [2..10) ash [10..11) Rgb(255, 196, 107)
+ 1: [2..40) ash+italic
+ 2: [2..15) ash+italic
+ 3: [2..38) ash+italic
+ 4: [2..40) ash+italic
+ 5: [2..29) ash+italic
+ 6: [2..34) ash+italic
+ 7: [2..36) ash+italic
+ 8: [2..31) ash+italic
+ 9: [0..2) ash [3..5) accent [5..7) Rgb(232, 98, 44) [7..9) Rgb(194, 65, 42) [9..11) Rgb(160, 64, 42) [11..18) faint [18..21) Rgb(160, 64, 42) [21..23) Rgb(194, 65, 42) [23..25) Rgb(232, 98, 44) [25..27) accent [27..28) Rgb(255, 196, 107) [28..29) Rgb(255, 235, 200) [29..30) accent [30..31) Rgb(194, 65, 42) [31..40) faint
+10: [0..2) faint
+11: [6..10) ash [15..19) ash [24..28) ash
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 0: [0..2) faint [2..10) ash [10..11) Rgb(156, 58, 0)
+ 1: [2..40) ash+italic
+ 2: [2..15) ash+italic
+ 3: [2..38) ash+italic
+ 4: [2..40) ash+italic
+ 5: [2..29) ash+italic
+ 6: [2..34) ash+italic
+ 7: [2..36) ash+italic
+ 8: [2..31) ash+italic
+ 9: [0..2) ash [3..5) accent [5..7) Rgb(186, 82, 26) [7..9) Rgb(194, 94, 53) [9..11) Rgb(196, 122, 94) [11..18) faint [18..21) Rgb(196, 122, 94) [21..23) Rgb(194, 94, 53) [23..25) Rgb(186, 82, 26) [25..27) accent [27..28) Rgb(156, 58, 0) [28..29) hot [29..30) accent [30..31) Rgb(194, 94, 53) [31..40) faint
+10: [0..2) faint
+11: [6..10) ash [15..19) ash [24..28) ash
