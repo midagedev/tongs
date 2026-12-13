@@ -427,6 +427,10 @@ impl<T: Tty> Shared<T> {
             held.surface = held.surface.after(last);
         }
         let undone = self.tty.write_all(&held.undo());
+        if undone.is_ok() {
+            // `held.undo()` popped the saved title; the controller pushes and sets it again on the first frame back.
+            held.title = false;
+        }
         let off = self.tty.raw_off();
         // Read once raw mode is off: these are the attributes raw mode's own undoing restored, the chat's original ones.
         let kept = wrote.and(undone).and(off).and_then(|()| self.tty.cooked());
@@ -468,16 +472,7 @@ impl<T: Tty> Shared<T> {
             })
             .and_then(|()| self.tty.raw_on())
             .and_then(|()| self.tty.flush_input())
-            .and_then(|()| self.tty.write_all(&setup(held.keys)))
-            // The editor's return undid the saved title with the rest ([`Held::undo`]): it is saved again, and the chat
-            // writes its title anew.
-            .and_then(|()| {
-                if held.title {
-                    self.tty.write_all(title::PUSH)
-                } else {
-                    Ok(())
-                }
-            });
+            .and_then(|()| self.tty.write_all(&setup(held.keys)));
         match taken {
             Ok(()) => {
                 *phase = Phase::Held(held);

@@ -787,3 +787,45 @@ fn a_hand_over_whose_attributes_cannot_be_read_gives_the_terminal_back() {
         "it was given back, not held and not handed over"
     );
 }
+
+#[test]
+fn editor_round_trip_pushes_and_pops_terminal_title_once_per_cycle() {
+    let count = |haystack: &[u8], needle: &[u8]| -> usize {
+        haystack
+            .windows(needle.len())
+            .filter(|w| *w == needle)
+            .count()
+    };
+
+    let shared = held(Keys::Legacy);
+    let mut set_title = title::PUSH.to_vec();
+    set_title.extend(title::set("tongs · work"));
+    shared.write(&set_title).expect("initial title");
+
+    // Three editor round trips: each hand_over pops, take_back does not push a duplicate, and the
+    // controller's next frame pushes + sets the title once (issue #28).
+    for _ in 0..3 {
+        shared.hand_over(&[]).expect("hand over");
+        shared.take_back(Parting::Clean).expect("take back");
+        let mid = shared.tty.bytes();
+        assert_eq!(
+            count(&mid, title::PUSH),
+            count(&mid, title::POP),
+            "after take_back before next frame, title stack must be balanced (depth 0)"
+        );
+        shared.write(&set_title).expect("frame restores title");
+    }
+
+    shared.give_back(&[], &[]).expect("give back");
+    let all = shared.tty.bytes();
+    assert_eq!(
+        count(&all, title::PUSH),
+        4,
+        "initial frame + 3 post-editor frames = 4 pushes total"
+    );
+    assert_eq!(
+        count(&all, title::POP),
+        4,
+        "3 hand_overs + final give_back = 4 pops total (stack depth returns to 0)"
+    );
+}
