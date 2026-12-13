@@ -326,6 +326,7 @@ pub(crate) fn thought_done() -> Vec<Msg> {
         took_ms: None,
         images: Vec::new(),
         reason: Reason::Unsaid,
+        change: None,
     })
     .wait(80);
     s.msgs
