@@ -11,7 +11,6 @@ use tongs_core::tools::RuleError;
 
 use super::file::{Name, Shape};
 use super::keyboard_probe::Bound;
-use super::keys::{self, Kind};
 use super::path::{Named, NoPlace, VARIABLE};
 use super::resolve::{
     ASK_BUDGET_VAR, BROWSER_GPU_VAR, ENDPOINT_VAR, KEYBOARD_PROBE_VAR, MOTION_WORDS, Pick,
@@ -106,7 +105,11 @@ pub(crate) enum Error {
 #[derive(Debug)]
 pub(crate) enum EditRefused {
     /// The key is not one the command takes.
-    Key { key: String, why: &'static str },
+    Key {
+        key: String,
+        why: String,
+        next: String,
+    },
     /// The value cannot be written as the key's value.
     Value { key: String, why: &'static str },
     /// The key is not in the file, or the file is not there.
@@ -330,18 +333,7 @@ impl fmt::Display for EditRefused {
     /// `<name>: <what> — <next step>` (R3, design §12).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Key { key, why } => {
-                let keys: Vec<&str> = keys::every_key()
-                    .into_iter()
-                    .filter(|(_, kind)| *kind != Kind::Structured)
-                    .map(|(name, _)| name)
-                    .collect();
-                write!(
-                    f,
-                    "config_edit_key: `{key}` {why} — the keys are {}",
-                    keys.join(", ")
-                )
-            }
+            Self::Key { key, why, next } => write!(f, "config_edit_key: `{key}` {why} — {next}"),
             Self::Value { key, why } => write!(
                 f,
                 "config_edit_value: the value for `{key}` {why} — write one word, a number, or true or false"

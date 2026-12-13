@@ -1991,3 +1991,414 @@ fn get_effort_says_the_level_in_force_and_where_it_was_written() {
     assert_eq!(out, "-\n", "none in force");
     assert_eq!(err, "effort: not set: the default holds\n");
 }
+
+#[test]
+fn every_documented_engine_key_round_trips_through_set_get_and_unset() {
+    use crate::args::ConfigEdit::{Get, Set, Unset};
+    use crate::config::ENGINE;
+
+    let dir = Dir::new("edit-engine-roundtrip");
+    let path = dir.0.join("c.json");
+    let original = r#"{
+  "default": "local",
+  "engines": {
+    "local": { "endpoint": "http://127.0.0.1:8080" },
+    "glm": {}
+  }
+}
+"#;
+    fs::write(&path, original).unwrap_or_else(|error| panic!("{error}"));
+
+    // Ordered so `context` precedes `compact_at` and `effort_field` precedes `effort_budgets`.
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "endpoint",
+            "https://api.example.com/v1",
+            "https://api.example.com/v1",
+        ),
+        ("model", "glm-5.4", "glm-5.4"),
+        ("reuse", "live-append:1", "live-append:1"),
+        ("exclusive", "true", "true"),
+        ("key_env", "ZAI_API_KEY", "ZAI_API_KEY"),
+        ("context", "1000000", "1000000"),
+        ("compact_at", "80", "80"),
+        ("reasoning", "drop", "drop"),
+        ("effort", "high", "high"),
+        ("effort_levels", "low,high", "low,high"),
+        ("effort_field", "reasoning_budget", "reasoning_budget"),
+        (
+            "effort_budgets",
+            "low=2048,max=65536",
+            "low=2048,medium=4096,high=16384,xhigh=32768,max=65536",
+        ),
+        ("vision", "true", "true"),
+    ];
+    let tested: BTreeSet<&str> = cases.iter().map(|(field, _, _)| *field).collect();
+    let documented: BTreeSet<&str> = ENGINE.names().into_iter().collect();
+    assert_eq!(
+        tested, documented,
+        "every key of ENGINE is tested in the round-trip table"
+    );
+
+    for &(field, value, want) in cases {
+        let full = format!("engines.glm.{field}");
+        let (exit, out, _) = edit_run(
+            Set {
+                key: full.clone(),
+                value: value.to_owned(),
+            },
+            &path,
+        );
+        assert!(matches!(exit, Ok(Exit::Ok)), "set {full} {value}: {exit:?}");
+        assert!(out.contains(&full), "set output names {full}: {out}");
+
+        let (exit, out, err) = edit_run(Get { key: full.clone() }, &path);
+        assert!(matches!(exit, Ok(Exit::Ok)), "get {full}: {exit:?}");
+        assert_eq!(
+            out,
+            format!("{want}\n"),
+            "get {full} reads back what was set"
+        );
+        assert_eq!(
+            err,
+            format!("{full}: set in {}\n", path.display()),
+            "get {full} names the config file as source"
+        );
+    }
+
+    // Unset every key in reverse order (so `effort_budgets` leaves before `effort_field` and `compact_at` before `context`).
+    for &(field, _, _) in cases.iter().rev() {
+        let full = format!("engines.glm.{field}");
+        let (exit, _, _) = edit_run(Unset { key: full.clone() }, &path);
+        assert!(matches!(exit, Ok(Exit::Ok)), "unset {full}: {exit:?}");
+        let (exit, _, err) = edit_run(Get { key: full.clone() }, &path);
+        assert!(
+            matches!(exit, Ok(Exit::Ok)),
+            "get after unset {full}: {exit:?}"
+        );
+        assert_eq!(
+            err,
+            format!("{full}: not set: the default holds\n"),
+            "after unset {full} falls back to default"
+        );
+    }
+}
+
+#[test]
+fn effort_budgets_round_trips_as_json_object_and_per_level_key() {
+    use crate::args::ConfigEdit::{Get, Set, Unset};
+
+    let dir = Dir::new("edit-engine-budgets");
+    let path = dir.0.join("c.json");
+    let original =
+        "{\n  \"engines\": {\n    \"glm\": { \"effort_field\": \"reasoning_budget\" }\n  }\n}\n";
+    fs::write(&path, original).unwrap_or_else(|error| panic!("{error}"));
+
+    let (exit, _, _) = edit_run(
+        Set {
+            key: "engines.glm.effort_budgets".to_owned(),
+            value: r#"{"low": 512, "max": -1}"#.to_owned(),
+        },
+        &path,
+    );
+    assert!(
+        matches!(exit, Ok(Exit::Ok)),
+        "json effort_budgets: {exit:?}"
+    );
+    let (_, out, _) = edit_run(
+        Get {
+            key: "engines.glm.effort_budgets.low".to_owned(),
+        },
+        &path,
+    );
+    assert_eq!(out, "512\n", "get effort_budgets.low reads the level");
+
+    let (exit, _, _) = edit_run(
+        Set {
+            key: "engines.glm.effort_budgets.low".to_owned(),
+            value: "2048".to_owned(),
+        },
+        &path,
+    );
+    assert!(
+        matches!(exit, Ok(Exit::Ok)),
+        "set effort_budgets.low: {exit:?}"
+    );
+    let (_, out, _) = edit_run(
+        Get {
+            key: "engines.glm.effort_budgets.low".to_owned(),
+        },
+        &path,
+    );
+    assert_eq!(out, "2048\n", "get effort_budgets.low reads updated value");
+
+    let (exit, _, _) = edit_run(
+        Unset {
+            key: "engines.glm.effort_budgets.low".to_owned(),
+        },
+        &path,
+    );
+    assert!(
+        matches!(exit, Ok(Exit::Ok)),
+        "unset effort_budgets.low: {exit:?}"
+    );
+    let (_, out, _) = edit_run(
+        Get {
+            key: "engines.glm.effort_budgets.low".to_owned(),
+        },
+        &path,
+    );
+    assert_eq!(out, "1024\n", "after unset, the default budget holds");
+}
+
+#[test]
+fn setting_one_engine_key_changes_no_other_byte_of_a_file_with_two_engines() {
+    use crate::args::ConfigEdit::{Set, Unset};
+
+    let dir = Dir::new("edit-engine-bytes");
+    let path = dir.0.join("c.json");
+    let original = r#"{
+  // default engine
+  "default": "local",
+  "engines": {
+    "local": {
+      "endpoint": "http://127.0.0.1:8080",
+      // local stays untouched
+      "reuse": "live-append:1",
+      "exclusive": true
+    },
+    "glm": {
+      "endpoint": "https://api.example.com/v1",
+      "model": "glm-4"
+    }
+  },
+  // trailing setting
+  "theme": "dark"
+}
+"#;
+    fs::write(&path, original).unwrap_or_else(|error| panic!("{error}"));
+
+    let (exit, _, _) = edit_run(
+        Set {
+            key: "engines.glm.context".to_owned(),
+            value: "1000000".to_owned(),
+        },
+        &path,
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    let after_add = fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        after_add,
+        original.replace(
+            "      \"model\": \"glm-4\"\n",
+            "      \"model\": \"glm-4\",\n      \"context\": 1000000\n"
+        ),
+        "adding one key to glm changes no other byte of the two-engine file"
+    );
+
+    let (exit, _, _) = edit_run(
+        Set {
+            key: "engines.glm.model".to_owned(),
+            value: "glm-5.4".to_owned(),
+        },
+        &path,
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    let after_replace = fs::read_to_string(&path).unwrap_or_default();
+    assert_eq!(
+        after_replace,
+        after_add.replace("\"model\": \"glm-4\"", "\"model\": \"glm-5.4\""),
+        "updating one key in glm changes only its value bytes"
+    );
+
+    let (exit, _, _) = edit_run(
+        Unset {
+            key: "engines.glm.context".to_owned(),
+        },
+        &path,
+    );
+    assert!(matches!(exit, Ok(Exit::Ok)), "{exit:?}");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap_or_default(),
+        original.replace("\"model\": \"glm-4\"", "\"model\": \"glm-5.4\""),
+        "unsetting the added key leaves every other byte intact"
+    );
+}
+
+#[test]
+fn an_unknown_engine_key_is_refused_naming_the_closest_valid_keys() {
+    use crate::args::ConfigEdit::Set;
+
+    let dir = Dir::new("edit-engine-unknown");
+    let path = dir.0.join("c.json");
+    let original = "{\n  \"engines\": {\n    \"glm\": { \"endpoint\": \"https://api.example.com/v1\" }\n  }\n}\n";
+    fs::write(&path, original).unwrap_or_else(|error| panic!("{error}"));
+
+    for (key, expected_closest) in [
+        ("engines.glm.contxt", "engines.glm.context"),
+        ("engines.glm.compact", "engines.glm.compact_at"),
+        ("engines.glm.budget", "engines.glm.effort_budgets"),
+        (
+            "engines.glm.effort_budgets.med",
+            "engines.glm.effort_budgets.medium",
+        ),
+        ("context", "engines.NAME.context"),
+        ("engine.glm.context", "engines.glm.context"),
+    ] {
+        let (exit, out, _) = edit_run(
+            Set {
+                key: key.to_owned(),
+                value: "1".to_owned(),
+            },
+            &path,
+        );
+        let Err(failure) = exit else {
+            panic!("set {key} was accepted");
+        };
+        let said = failure.to_string();
+        assert!(
+            said.starts_with("config_edit_key: ") && said.contains(expected_closest),
+            "set {key} refusal must start with config_edit_key and name `{expected_closest}`: {said}"
+        );
+        assert_eq!(out, "", "nothing printed on stdout for refused {key}");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            original,
+            "refused {key} left the file unchanged"
+        );
+    }
+
+    for (key, must_contain) in [
+        ("engines.glm", "engines.glm.endpoint"),
+        ("engines.bad name.context", "1 to 64"),
+    ] {
+        let (exit, _, _) = edit_run(
+            Set {
+                key: key.to_owned(),
+                value: "1".to_owned(),
+            },
+            &path,
+        );
+        let Err(failure) = exit else {
+            panic!("set {key} was accepted");
+        };
+        let said = failure.to_string();
+        assert!(
+            said.starts_with("config_edit_key: ") && said.contains(must_contain),
+            "set {key}: {said}"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            original,
+            "refused {key} left the file unchanged"
+        );
+    }
+}
+
+#[test]
+fn a_bad_engine_value_is_refused_with_the_loaders_message_and_the_file_stays_unchanged() {
+    use crate::args::ConfigEdit::Set;
+
+    let dir = Dir::new("edit-engine-bad-values");
+    let path = dir.0.join("c.json");
+    let plain = "{\n  \"engines\": {\n    \"glm\": { \"endpoint\": \"https://api.example.com/v1\" }\n  }\n}\n";
+    fs::write(&path, plain).unwrap_or_else(|error| panic!("{error}"));
+
+    for (key, value, loader_phrase) in [
+        (
+            "engines.glm.context",
+            "0",
+            "is not a whole number of tokens from 1 to 1000000000",
+        ),
+        (
+            "engines.glm.context",
+            "1000000001",
+            "is not a whole number of tokens from 1 to 1000000000",
+        ),
+        ("engines.glm.context", "big", "must be a whole number"),
+        ("engines.glm.compact_at", "80", "is a share of `context`"),
+        ("engines.glm.reasoning", "keep", "is not send or drop"),
+        ("engines.glm.vision", "maybe", "must be true or false"),
+        ("engines.glm.exclusive", "yes", "must be true or false"),
+        (
+            "engines.glm.effort",
+            "extreme",
+            "is not off, low, medium, high, xhigh or max",
+        ),
+        (
+            "engines.glm.effort_field",
+            "guess",
+            "is not reasoning_effort, thinking, template_kwargs or reasoning_budget",
+        ),
+        (
+            "engines.glm.effort_levels",
+            "low,bogus",
+            "is not low, medium, high, xhigh or max",
+        ),
+        ("engines.glm.effort_budgets", "low=2048", "reasoning_budget"),
+        ("engines.glm.endpoint", "", "is empty"),
+    ] {
+        let (exit, out, _) = edit_run(
+            Set {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            },
+            &path,
+        );
+        let Err(failure) = exit else {
+            panic!("set {key} {value} was accepted");
+        };
+        let said = failure.to_string();
+        assert!(
+            said.starts_with("config_edit_refused: ") && said.contains(loader_phrase),
+            "set {key} {value} must refuse with loader phrase `{loader_phrase}`: {said}"
+        );
+        assert_eq!(
+            out, "",
+            "nothing printed on stdout for refused {key} {value}"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            plain,
+            "refused {key} {value} left the file unchanged"
+        );
+    }
+
+    // With `context` and `effort_field: reasoning_budget` set, test range and ordering checks.
+    let budgeted = "{\n  \"engines\": {\n    \"glm\": { \"context\": 32768, \"effort_field\": \"reasoning_budget\" }\n  }\n}\n";
+    fs::write(&path, budgeted).unwrap_or_else(|error| panic!("{error}"));
+    for (key, value, loader_phrase) in [
+        ("engines.glm.compact_at", "100", "1 to 99"),
+        (
+            "engines.glm.effort_budgets",
+            "low=8192",
+            "each level must take more tokens",
+        ),
+        (
+            "engines.glm.effort_budgets.low",
+            "-2",
+            "is not a whole number of tokens from 0 to 4294967295, or -1 for no cap",
+        ),
+    ] {
+        let (exit, _, _) = edit_run(
+            Set {
+                key: key.to_owned(),
+                value: value.to_owned(),
+            },
+            &path,
+        );
+        let Err(failure) = exit else {
+            panic!("set {key} {value} was accepted");
+        };
+        let said = failure.to_string();
+        assert!(
+            said.starts_with("config_edit_refused: ") && said.contains(loader_phrase),
+            "set {key} {value} must refuse with loader phrase `{loader_phrase}`: {said}"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap_or_default(),
+            budgeted,
+            "refused {key} {value} left the file unchanged"
+        );
+    }
+}

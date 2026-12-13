@@ -20,9 +20,9 @@ use tongs_core::tools::{FoundBy, Kept, Located, Probe, Protected, Rules, Sandbox
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::ShowKey;
 
-use super::edit::{self, Op};
+use super::edit::{self, Op, Target};
 use super::error::{EditRefused, Error};
-use super::file::File;
+use super::file::{Engine, File, budget_pairs};
 use super::keys::{Listed, listed};
 use super::load::{self, Loaded};
 use super::path::{self, Named, Place};
@@ -32,13 +32,12 @@ use crate::app::project::{Presence, Project};
 use crate::app::{Env, Here};
 use crate::args::{ConfigArgs, ConfigEdit, ProjectFile};
 use crate::chat;
-use crate::effort::{Budgets, EffortField};
+use crate::effort::EffortField;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 use crate::printed::inert;
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Carry, Listing, Parts};
-use tongs_core::wire::ReasoningEffort;
 
 /// The lines of `tongs config` before those of `show`, in order, with what each says; `mcp.NAME.…` repeats for each
 /// server. [`lines`] is the whole table.
@@ -434,25 +433,10 @@ fn edited(
     let refused = Failure::ConfigFile;
     match edit {
         ConfigEdit::Get { key } => {
-            let path = edit::settable_path(key).map_err(refused)?;
+            let target = Target::parse(key).map_err(refused)?;
+            let path = target.path();
             let loaded = load::load(os, args.config.as_deref(), env).map_err(refused)?;
-            let resolved = resolve(&loaded, &Flags::default(), env).map_err(refused)?;
-            let (value, source) = if path == "default" {
-                let named = loaded
-                    .found()
-                    .and_then(|(place, file)| file.default.as_ref().map(|name| (place, name)));
-                (
-                    named.map_or("-", |(_, name)| name.as_str()).to_owned(),
-                    named.map(|_| "default".to_owned()),
-                )
-            } else {
-                let row = listed(&resolved).into_iter().find(|row| row.key == path);
-                (
-                    row.as_ref()
-                        .map_or_else(|| "-".to_owned(), |row| row.value.clone()),
-                    row.and_then(|row| row.source),
-                )
-            };
+            let (value, source) = read_setting(&target, &path, &loaded, env).map_err(refused)?;
             writeln!(out, "{}", inert(&value)).map_err(Failure::Output)?;
             let said = match (source.as_deref(), loaded.found()) {
                 (None, _) => "not set: the default holds".to_owned(),
@@ -464,8 +448,9 @@ fn edited(
             Ok(Exit::Ok)
         }
         ConfigEdit::Set { key, value } => {
-            let path = edit::settable_path(key).map_err(refused)?;
-            let literal = edit::literal(&path, value).map_err(refused)?;
+            let target = Target::parse(key).map_err(refused)?;
+            let path = target.path();
+            let literal = edit::literal(&target, value).map_err(refused)?;
             let place = path::resolve(os, args.config.as_deref(), env)
                 .map_err(|error| refused(Error::NoPlace(error)))?;
             let existing = edit::read_text(&place).map_err(refused)?;
@@ -484,7 +469,8 @@ fn edited(
             Ok(Exit::Ok)
         }
         ConfigEdit::Unset { key } => {
-            let path = edit::settable_path(key).map_err(refused)?;
+            let target = Target::parse(key).map_err(refused)?;
+            let path = target.path();
             let place = path::resolve(os, args.config.as_deref(), env)
                 .map_err(|error| refused(Error::NoPlace(error)))?;
             let existing = edit::read_text(&place).map_err(refused)?;
@@ -494,6 +480,53 @@ fn edited(
             writeln!(out, "{path} removed from {}", place.path.display())
                 .map_err(Failure::Output)?;
             Ok(Exit::Ok)
+        }
+    }
+}
+
+/// The value and source `tongs config get` prints for `target`.
+fn read_setting(
+    target: &Target,
+    path: &str,
+    loaded: &Loaded,
+    env: Env<'_>,
+) -> Result<(String, Option<String>), Error> {
+    match target {
+        Target::Engine { name, key } => {
+            let default_engine = Engine::default();
+            let engine = loaded
+                .found()
+                .and_then(|(_, file)| file.engines.get(name))
+                .unwrap_or(&default_engine);
+            let (value, is_set) = engine.value(*key);
+            Ok((value, is_set.then(|| path.to_owned())))
+        }
+        Target::EngineBudget { name, level } => {
+            let default_engine = Engine::default();
+            let engine = loaded
+                .found()
+                .and_then(|(_, file)| file.engines.get(name))
+                .unwrap_or(&default_engine);
+            let (value, is_set) = engine.budget_value(*level);
+            Ok((value, is_set.then(|| path.to_owned())))
+        }
+        Target::Top("default") => {
+            let named = loaded
+                .found()
+                .and_then(|(place, file)| file.default.as_ref().map(|name| (place, name)));
+            Ok((
+                named.map_or("-", |(_, name)| name.as_str()).to_owned(),
+                named.map(|_| "default".to_owned()),
+            ))
+        }
+        Target::Top(_) | Target::Show(_) => {
+            let resolved = resolve(loaded, &Flags::default(), env)?;
+            let row = listed(&resolved).into_iter().find(|row| row.key == path);
+            Ok((
+                row.as_ref()
+                    .map_or_else(|| "-".to_owned(), |row| row.value.clone()),
+                row.and_then(|row| row.source),
+            ))
         }
     }
 }
@@ -1029,7 +1062,7 @@ fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
         out,
         "effort_budgets",
         (resolved.effort_field == Some(EffortField::ReasoningBudget))
-            .then(|| budgets_text(resolved.effort_budgets))
+            .then(|| budget_pairs(resolved.effort_budgets))
             .as_deref(),
     );
     pair_lines(out, rows, "ask_budget");
@@ -1040,15 +1073,6 @@ fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
         .collect::<Vec<_>>()
         .join(",");
     optional(out, "add_dirs", (!dirs.is_empty()).then_some(dirs.as_str()));
-}
-
-/// `budgets` as the `effort_budgets` line says it: `level=tokens`, comma-separated, the lowest level first.
-fn budgets_text(budgets: Budgets) -> String {
-    ReasoningEffort::ALL
-        .iter()
-        .map(|level| format!("{}={}", level.word(), budgets.of(*level).wire()))
-        .collect::<Vec<_>>()
-        .join(",")
 }
 
 /// The three lines of each MCP server the file names: its command, how many arguments it has, and the names (never the

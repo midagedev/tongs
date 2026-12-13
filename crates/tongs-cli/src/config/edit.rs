@@ -16,13 +16,298 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
+use tongs_core::wire::ReasoningEffort;
 use tongs_tui::ShowKey;
 
 use super::error::{EditRefused, Error};
-use super::file::File;
-use super::keys::{Kind, kind_of, path_of};
+use super::file::{EFFORT_BUDGETS, EngineKey, File, Name};
+use super::keys::{self, KEYS, Kind};
 use super::path::Place;
-use super::resolve::show_key;
+
+/// A validated key target that `tongs config get|set|unset` reads, writes or removes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Target {
+    /// A top-level key (`default`, `theme`, `memory`, …).
+    Top(&'static str),
+    /// A choice under `show` (`show.speed`, `show.meter`, …).
+    Show(ShowKey),
+    /// One key of an engine entry (`engines.NAME.KEY`), validated against [`EngineKey`].
+    Engine { name: Name, key: EngineKey },
+    /// One level of an engine's `effort_budgets` (`engines.NAME.effort_budgets.LEVEL`).
+    EngineBudget { name: Name, level: ReasoningEffort },
+}
+
+impl Target {
+    /// The canonical dotted path of this key in the config file.
+    pub(crate) fn path(&self) -> String {
+        match self {
+            Self::Top(name) => (*name).to_owned(),
+            Self::Show(choice) => choice.path().to_owned(),
+            Self::Engine { name, key } => format!("engines.{name}.{}", key.word()),
+            Self::EngineBudget { name, level } => {
+                format!("engines.{name}.effort_budgets.{}", level.word())
+            }
+        }
+    }
+
+    /// Resolves `key` into a settable target, or refuses it by name with the closest valid keys.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::EditRefused`] with [`EditRefused::Key`] when `key` holds several values, names an invalid engine name,
+    /// or is not a key of the config file.
+    pub(crate) fn parse(key: &str) -> Result<Self, Error> {
+        if let Some(rest) = key.strip_prefix("engines.") {
+            return parse_engine_target(key, rest);
+        }
+        let bare = key.strip_prefix("show.").unwrap_or(key);
+        if let Some(choice) = ShowKey::parse(bare) {
+            return Ok(Self::Show(choice));
+        }
+        if let Some(&(name, kind)) = KEYS.iter().find(|(name, _)| *name == key) {
+            return match kind {
+                Kind::Shown(choice) => Ok(Self::Show(choice)),
+                Kind::Start | Kind::Session => Ok(Self::Top(name)),
+                Kind::Structured => Err(structured_key(key, name)),
+            };
+        }
+        Err(unknown_key(key))
+    }
+}
+
+/// Parses `engines.<rest>` against [`Name`], [`EngineKey`] and [`EFFORT_BUDGETS`].
+fn parse_engine_target(key: &str, rest: &str) -> Result<Target, Error> {
+    let parts: Vec<&str> = rest.split('.').collect();
+    let raw_name = parts.first().copied().unwrap_or_default();
+    let name = Name::new(raw_name).map_err(|rule| {
+        Error::EditRefused(EditRefused::Key {
+            key: key.to_owned(),
+            why: format!("has an engine name `{raw_name}` that {rule}"),
+            next: "write it as `engines.NAME.KEY` with a valid engine name".to_owned(),
+        })
+    })?;
+    match parts.as_slice() {
+        [] | [_] => {
+            let keys: Vec<String> = EngineKey::ALL
+                .iter()
+                .map(|field| format!("engines.{name}.{}", field.word()))
+                .collect();
+            Err(Error::EditRefused(EditRefused::Key {
+                key: key.to_owned(),
+                why: "holds an engine's settings".to_owned(),
+                next: format!(
+                    "set one of its keys ({}), or edit the config file",
+                    keys.join(", ")
+                ),
+            }))
+        }
+        [_, field] => match EngineKey::parse(field) {
+            Some(engine_key) => Ok(Target::Engine {
+                name,
+                key: engine_key,
+            }),
+            None => Err(unknown_engine_key(key, &name, field)),
+        },
+        [_, "effort_budgets", level] if EFFORT_BUDGETS.has(level) => {
+            match ReasoningEffort::from_word(level) {
+                Some(budget_level) => Ok(Target::EngineBudget {
+                    name,
+                    level: budget_level,
+                }),
+                None => Err(unknown_budget_key(key, &name, level)),
+            }
+        }
+        [_, "effort_budgets", ..] => {
+            let tail = rest
+                .strip_prefix(&format!("{name}.effort_budgets."))
+                .unwrap_or(rest);
+            Err(unknown_budget_key(key, &name, tail))
+        }
+        [_, ..] => {
+            let tail = rest.strip_prefix(&format!("{name}.")).unwrap_or(rest);
+            Err(unknown_engine_key(key, &name, tail))
+        }
+    }
+}
+
+/// Refusal for a structured top-level key (`engines`, `show`, `mcpServers`, …).
+fn structured_key(key: &str, name: &str) -> Error {
+    let next = match name {
+        "engines" => "set one of an engine's keys (`engines.NAME.KEY`, e.g. `engines.NAME.endpoint`, `engines.NAME.context`), or edit the config file".to_owned(),
+        "show" => {
+            let keys: Vec<&str> = ShowKey::ALL.into_iter().map(ShowKey::path).collect();
+            format!("set one of its keys ({}), or edit the config file", keys.join(", "))
+        }
+        _ => "edit the config file (`tongs config` says where it is)".to_owned(),
+    };
+    Error::EditRefused(EditRefused::Key {
+        key: key.to_owned(),
+        why: "holds several values".to_owned(),
+        next,
+    })
+}
+
+/// How many closest valid keys a refusal names.
+// PIN(2026-12-13): design value; three names fit on one line without dumping the whole table.
+const CLOSEST_LIMIT: usize = 3;
+
+/// Refusal for an unknown engine key under `engines.<name>`.
+fn unknown_engine_key(key: &str, name: &Name, field: &str) -> Error {
+    let candidates: Vec<(String, &str)> = EngineKey::ALL
+        .iter()
+        .map(|each| (format!("engines.{name}.{}", each.word()), each.word()))
+        .collect();
+    let near = closest_keys(field, &candidates, CLOSEST_LIMIT);
+    Error::EditRefused(EditRefused::Key {
+        key: key.to_owned(),
+        why: "is not a key of an engine".to_owned(),
+        next: format!(
+            "closest: {} (`tongs config --help` lists every key)",
+            near.join(", ")
+        ),
+    })
+}
+
+/// Refusal for an unknown level under `engines.<name>.effort_budgets`.
+fn unknown_budget_key(key: &str, name: &Name, level: &str) -> Error {
+    let candidates: Vec<(String, &str)> = EFFORT_BUDGETS
+        .names()
+        .into_iter()
+        .map(|each| (format!("engines.{name}.effort_budgets.{each}"), each))
+        .collect();
+    let near = closest_keys(level, &candidates, CLOSEST_LIMIT);
+    Error::EditRefused(EditRefused::Key {
+        key: key.to_owned(),
+        why: "is not a key of effort_budgets".to_owned(),
+        next: format!(
+            "closest: {} (`tongs config --help` lists every key)",
+            near.join(", ")
+        ),
+    })
+}
+
+/// Refusal for an unknown key outside `engines.*`.
+fn unknown_key(key: &str) -> Error {
+    if let Some(rest) = key.strip_prefix("show.") {
+        let candidates: Vec<(String, &str)> = ShowKey::ALL
+            .into_iter()
+            .map(|choice| (choice.path().to_owned(), choice.word()))
+            .collect();
+        let near = closest_keys(rest, &candidates, CLOSEST_LIMIT);
+        return Error::EditRefused(EditRefused::Key {
+            key: key.to_owned(),
+            why: "is not a key of show".to_owned(),
+            next: format!(
+                "closest: {} (`tongs config --help` lists every key)",
+                near.join(", ")
+            ),
+        });
+    }
+    if let Some(rest) = key.strip_prefix("engine.")
+        && let Some((raw_name, tail)) = rest.split_once('.')
+        && let Ok(name) = Name::new(raw_name)
+    {
+        let candidates: Vec<(String, &str)> = EngineKey::ALL
+            .iter()
+            .map(|each| (format!("engines.{name}.{}", each.word()), each.word()))
+            .collect();
+        let near = closest_keys(tail, &candidates, CLOSEST_LIMIT);
+        return Error::EditRefused(EditRefused::Key {
+            key: key.to_owned(),
+            why: "is not a key of the config file".to_owned(),
+            next: format!(
+                "closest: {} (`tongs config --help` lists every key)",
+                near.join(", ")
+            ),
+        });
+    }
+    let mut candidates: Vec<(String, &str)> = keys::every_key()
+        .into_iter()
+        .filter(|(_, kind)| *kind != Kind::Structured)
+        .map(|(name, kind)| {
+            let leaf = match kind {
+                Kind::Shown(choice) => choice.word(),
+                Kind::Start | Kind::Session | Kind::Structured => name,
+            };
+            (name.to_owned(), leaf)
+        })
+        .collect();
+    candidates.extend(
+        EngineKey::ALL
+            .iter()
+            .map(|each| (format!("engines.NAME.{}", each.word()), each.word())),
+    );
+    let near = closest_keys(key, &candidates, CLOSEST_LIMIT);
+    Error::EditRefused(EditRefused::Key {
+        key: key.to_owned(),
+        why: "is not a key of the config file".to_owned(),
+        next: format!(
+            "closest: {} (`tongs config --help` lists every key)",
+            near.join(", ")
+        ),
+    })
+}
+
+/// Up to `limit` candidates closest to `query`, ties broken by candidate order.
+fn closest_keys(query: &str, candidates: &[(String, &str)], limit: usize) -> Vec<String> {
+    let mut ranked: Vec<((usize, usize), usize, &str)> = candidates
+        .iter()
+        .enumerate()
+        .map(|(index, (full, leaf))| {
+            let score = closeness(query, full).min(closeness(query, leaf));
+            (score, index, full.as_str())
+        })
+        .collect();
+    ranked.sort_by_key(|(score, index, _)| (*score, *index));
+    ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, full)| full.to_owned())
+        .collect()
+}
+
+/// Closeness of `query` to `word` (smaller is closer): exact/substring matches and underscore-segment matches rank ahead
+/// of unrelated words of similar length.
+fn closeness(query: &str, word: &str) -> (usize, usize) {
+    let q = query.to_ascii_lowercase();
+    let w = word.to_ascii_lowercase();
+    let whole = edit_distance(&q, &w);
+    let part = w
+        .split(['_', '.'])
+        .map(|segment| edit_distance(&q, segment))
+        .min()
+        .unwrap_or(whole);
+    let best = if q.len() >= 3 && w.contains(&q) {
+        whole.min(1)
+    } else if w.len() >= 3 && q.contains(&w) {
+        whole.min(2)
+    } else {
+        whole.min(part.saturating_add(1))
+    };
+    (best, whole)
+}
+
+/// Levenshtein edit distance between `a` and `b`.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (row, ca) in a.chars().enumerate() {
+        let mut current = Vec::with_capacity(previous.len());
+        current.push(row + 1);
+        for (column, cb) in b.iter().enumerate() {
+            let left = current.last().copied().unwrap_or(0);
+            let up = previous.get(column + 1).copied().unwrap_or(0);
+            let diagonal = previous.get(column).copied().unwrap_or(0);
+            current.push(
+                (diagonal + usize::from(ca != *cb))
+                    .min(left + 1)
+                    .min(up + 1),
+            );
+        }
+        previous = current;
+    }
+    previous.last().copied().unwrap_or(0)
+}
 
 /// What a change does to the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -33,46 +318,121 @@ pub(crate) enum Op {
     Unset,
 }
 
-/// The JSON text `value` is written as for the key `path` (a path of [`KEYS`](super::keys::KEYS), as [`path_of`] gives
-/// it): what is typed is a JSON boolean or whole number as it is, a list of words for `show.speed` an array, and anything
-/// else a string.
+/// The JSON text `value` is written as for `target`: a JSON boolean or whole number as it is, a list of words for
+/// `show.speed` or `engines.NAME.effort_levels` an array, a `level=tokens` list or JSON object for
+/// `engines.NAME.effort_budgets`, and anything else a string.
 ///
 /// # Errors
 ///
-/// [`EditRefused::Value`] for `null`, an array or an object typed as the value of a key that is not `show.speed`.
-pub(crate) fn literal(path: &str, value: &str) -> Result<String, Error> {
+/// [`EditRefused::Value`] for `null`, a fractional number on a scalar key, or an array/object typed for a scalar key.
+pub(crate) fn literal(target: &Target, value: &str) -> Result<String, Error> {
+    let path = target.path();
     let refused = |why: &'static str| {
         Error::EditRefused(EditRefused::Value {
-            key: path.to_owned(),
+            key: path.clone(),
             why,
         })
     };
-    if path == show_key(ShowKey::Speed) && !matches!(value, "all" | "off") {
-        // `all` and `off` are words; anything else is a list of parts, however many, typed with commas.
-        let words: Vec<&str> = value.split(',').map(str::trim).collect();
-        return serde_json::to_string(&words).map_err(|_| refused("is not a list of words"));
+    match target {
+        Target::Show(ShowKey::Speed) if !matches!(value, "all" | "off") => {
+            // `all` and `off` are words; anything else is a list of parts, however many, typed with commas.
+            let words: Vec<&str> = value.split(',').map(str::trim).collect();
+            serde_json::to_string(&words).map_err(|_| refused("is not a list of words"))
+        }
+        Target::Engine {
+            key: EngineKey::EffortLevels,
+            ..
+        } => effort_levels_literal(value).map_err(refused),
+        Target::Engine {
+            key: EngineKey::EffortBudgets,
+            ..
+        } => effort_budgets_literal(value).map_err(refused),
+        Target::Top(_) | Target::Show(_) | Target::Engine { .. } | Target::EngineBudget { .. } => {
+            scalar_literal(value).map_err(refused)
+        }
     }
+}
+
+/// One scalar value (boolean, whole number or text) as JSON text.
+fn scalar_literal(value: &str) -> Result<String, &'static str> {
     match serde_json::from_str::<serde_json::Value>(value) {
         Ok(serde_json::Value::Bool(flag)) => Ok(flag.to_string()),
         Ok(serde_json::Value::Number(number)) if number.is_u64() || number.is_i64() => {
             Ok(number.to_string())
         }
-        Ok(serde_json::Value::Number(_)) => Err(refused("is not a whole number")),
+        Ok(serde_json::Value::Number(_)) => Err("is not a whole number"),
         Ok(serde_json::Value::String(text)) => {
-            serde_json::to_string(&text).map_err(|_| refused("is not text"))
+            serde_json::to_string(&text).map_err(|_| "is not text")
         }
-        Ok(serde_json::Value::Null) => {
-            Err(refused("is null: `tongs config unset KEY` removes a key"))
-        }
-        Ok(serde_json::Value::Array(_) | serde_json::Value::Object(_)) => Err(refused(
-            "is a list or an object: a key takes one word (`show.speed` takes words separated by commas)",
-        )),
-        Err(_) => serde_json::to_string(value).map_err(|_| refused("is not text")),
+        Ok(serde_json::Value::Null) => Err("is null: `tongs config unset KEY` removes a key"),
+        Ok(serde_json::Value::Array(_) | serde_json::Value::Object(_)) => Err(
+            "is a list or an object: a key takes one word (`show.speed` and `effort_levels` take words separated by commas)",
+        ),
+        Err(_) => serde_json::to_string(value).map_err(|_| "is not text"),
     }
 }
 
-/// `text` changed by `op` at the key `path` (dotted, one level deep at most), as the typed parser reads it for the file at
-/// `place`; `text` is `None` for a file that is not there yet.
+/// `engines.NAME.effort_levels` as a JSON array: accepts a JSON array (`["low","high"]`) or comma-separated words
+/// (`low,high`).
+fn effort_levels_literal(value: &str) -> Result<String, &'static str> {
+    let trimmed = value.trim();
+    if trimmed == "null" {
+        return Err("is null: `tongs config unset KEY` removes a key");
+    }
+    if let Ok(serde_json::Value::Array(items)) = serde_json::from_str::<serde_json::Value>(trimmed)
+    {
+        return serde_json::to_string(&items).map_err(|_| "is not a list of levels");
+    }
+    let words: Vec<&str> = value.split(',').map(str::trim).collect();
+    serde_json::to_string(&words).map_err(|_| "is not a list of levels")
+}
+
+/// `engines.NAME.effort_budgets` as JSON: accepts a JSON object (`{"low": 2048}`) or comma-separated `level=tokens`
+/// pairs (`low=2048,max=-1`); any other value is passed as JSON so [`File::parse`] refuses it with the loader's message.
+fn effort_budgets_literal(value: &str) -> Result<String, &'static str> {
+    let trimmed = value.trim();
+    if trimmed == "null" {
+        return Err("is null: `tongs config unset KEY` removes a key");
+    }
+    if matches!(
+        serde_json::from_str::<serde_json::Value>(trimmed),
+        Ok(serde_json::Value::Object(_) | serde_json::Value::Array(_))
+    ) {
+        return Ok(trimmed.to_owned());
+    }
+    if trimmed.contains('=') {
+        let mut out = String::from("{");
+        for (index, entry) in trimmed.split(',').enumerate() {
+            let Some((level, raw)) = entry.split_once('=') else {
+                return serde_json::to_string(value).map_err(|_| "is not text");
+            };
+            let quoted_key = serde_json::to_string(level.trim()).map_err(|_| "is not text")?;
+            let raw = raw.trim();
+            let json_val = match serde_json::from_str::<serde_json::Value>(raw) {
+                Ok(serde_json::Value::Number(number)) => number.to_string(),
+                Ok(serde_json::Value::Bool(flag)) => flag.to_string(),
+                Ok(serde_json::Value::Null) => "null".to_owned(),
+                Ok(serde_json::Value::String(text)) => {
+                    serde_json::to_string(&text).map_err(|_| "is not text")?
+                }
+                Ok(serde_json::Value::Array(_) | serde_json::Value::Object(_)) => raw.to_owned(),
+                Err(_) => serde_json::to_string(raw).map_err(|_| "is not text")?,
+            };
+            if index > 0 {
+                out.push(',');
+            }
+            out.push_str(&quoted_key);
+            out.push(':');
+            out.push_str(&json_val);
+        }
+        out.push('}');
+        return Ok(out);
+    }
+    scalar_literal(value)
+}
+
+/// `text` changed by `op` at the dotted key `path`, as the typed parser reads it for the file at `place`; `text` is
+/// `None` for a file that is not there yet.
 ///
 /// # Errors
 ///
@@ -124,13 +484,15 @@ pub(crate) fn changed(
 fn fresh(path: &str, literal: &str, place: &Path, key: &str) -> Result<String, Error> {
     let mut inner = literal.to_owned();
     let parts: Vec<&str> = path.split('.').collect();
-    for name in parts.iter().skip(1).rev() {
-        inner = format!("{{\n    \"{name}\": {inner}\n  }}");
+    for (level, name) in parts.iter().enumerate().skip(1).rev() {
+        let indent = "  ".repeat(level + 1);
+        let close = "  ".repeat(level);
+        let quoted = serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""));
+        inner = format!("{{\n{indent}{quoted}: {inner}\n{close}}}");
     }
-    let text = format!(
-        "{{\n  \"{}\": {inner}\n}}\n",
-        parts.first().copied().unwrap_or(path)
-    );
+    let root = parts.first().copied().unwrap_or(path);
+    let quoted_root = serde_json::to_string(root).unwrap_or_else(|_| format!("\"{root}\""));
+    let text = format!("{{\n  {quoted_root}: {inner}\n}}\n");
     File::parse(&text, place).map_err(|error| {
         Error::EditRefused(EditRefused::Result {
             key: key.to_owned(),
@@ -357,8 +719,10 @@ impl Splicer<'_> {
                 for (level, name) in rest.iter().enumerate().rev() {
                     let indent = self.unit.repeat(depth + 2 + level);
                     let close = self.unit.repeat(depth + 1 + level);
+                    let quoted =
+                        serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""));
                     inner = format!(
-                        "{{{eol}{indent}\"{name}\": {inner}{eol}{close}}}",
+                        "{{{eol}{indent}{quoted}: {inner}{eol}{close}}}",
                         eol = self.eol
                     );
                 }
@@ -567,25 +931,6 @@ pub(crate) fn read_text(place: &Place) -> Result<Option<String>, Error> {
             path: place.path.clone(),
             valid_up_to: error.utf8_error().valid_up_to(),
         })
-}
-
-/// Whether `key` is one `get`, `set` and `unset` take, and its path in the file.
-///
-/// # Errors
-///
-/// [`EditRefused::Key`] for a key that is not one, or that holds several values.
-pub(crate) fn settable_path(key: &str) -> Result<String, Error> {
-    match kind_of(key) {
-        Some(Kind::Shown(_) | Kind::Start | Kind::Session) => Ok(path_of(key)),
-        Some(Kind::Structured) => Err(Error::EditRefused(EditRefused::Key {
-            key: key.to_owned(),
-            why: "holds several values: edit the config file",
-        })),
-        None => Err(Error::EditRefused(EditRefused::Key {
-            key: key.to_owned(),
-            why: "is not a key of the config file (`tongs config` lists them)",
-        })),
-    }
 }
 
 #[cfg(test)]

@@ -241,14 +241,21 @@ outcome of a tool call. Those are not choices.
 ## Changing a setting
 
 - **`tongs config get KEY`** prints the value in force alone on standard output, and on standard error what set it.
-- **`tongs config set KEY VALUE`** writes the key in the config file, **`tongs config unset KEY`** removes it. The change
-  is made in the text of the file: a comment, the order and the spacing of the rest stay exactly as they were, a key a
-  comment line only mentions is not a key, and a file that does not exist yet is made. The file is checked again as the
-  typed parser reads it before anything is written, and replaced by a rename of a finished file, so a refusal leaves the
-  old file. A key that holds several values (`engines`, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `show` as a whole), a file whose top
-  level is not one object and a file that is a symbolic link are refused by name.
-- A VALUE is read as JSON when it is a boolean or a whole number and as text otherwise; `show.speed` takes words
-  separated by commas (`decode,first_token`). `speed` is also `show.speed`, as the chat takes it.
+- **`tongs config set KEY VALUE`** writes the key in the config file, **`tongs config unset KEY`** removes it. This works
+  for top-level keys, `show.*` keys and every documented key of an engine (`engines.NAME.KEY`, such as
+  `engines.glm.context`, `engines.glm.compact_at`, `engines.glm.effort`, `engines.glm.model`, `engines.glm.effort_field`,
+  `engines.glm.effort_levels` and `engines.glm.effort_budgets`, as well as one budget level at
+  `engines.NAME.effort_budgets.LEVEL`). The change is made in the text of the file: a comment, the order and the spacing
+  of the rest stay exactly as they were, a key a comment line only mentions is not a key, and a file that does not exist
+  yet is made. The file is checked again as the typed parser reads it before anything is written, and replaced by a
+  rename of a finished file, so a refusal leaves the old file. A key that holds several values (`engines` or
+  `engines.NAME` as a whole, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `show` as a
+  whole), an unknown key (whose refusal names the closest valid keys), a file whose top level is not one object and a
+  file that is a symbolic link are refused by name.
+- A VALUE is read as JSON when it is a boolean or a whole number and as text otherwise; `show.speed` and
+  `engines.NAME.effort_levels` take words separated by commas (`decode,first_token`, `low,high`), and
+  `engines.NAME.effort_budgets` takes comma-separated `level=tokens` pairs (`low=2048,max=-1`) or a JSON object. `speed`
+  is also `show.speed`, as the chat takes it.
 - **`/config`** lists every setting with where its value came from. **`/set KEY VALUE`** changes one `show` key for this
   chat only: the screen takes it at once, the file is not written, and the next chat starts from the file. A key that is
   not a `show` key is refused by name with the reason (a session key changes what the session sends and is read once, so

@@ -1515,6 +1515,97 @@ async fn tongs_config_refuses_a_bad_file_and_init_with_an_engine_is_a_usage_erro
 }
 
 #[tokio::test]
+async fn tongs_config_set_get_and_unset_work_for_engine_keys_on_the_cli() -> Res<()> {
+    let original = "{\n  \"engines\": {\n    \"local\": { \"endpoint\": \"http://127.0.0.1:8080\" },\n    \"glm\": { \"endpoint\": \"https://api.example.com/v1\" }\n  }\n}\n";
+    let setup = Setup::new(original)?;
+    let config = setup.path("c.json");
+
+    let ran = run(&[
+        "config",
+        "set",
+        "engines.glm.context",
+        "1000000",
+        "--config",
+        &config,
+    ])
+    .await?;
+    assert_eq!(ran.code, Some(0), "set context stderr: {}", ran.stderr);
+    let ran = run(&["config", "get", "engines.glm.context", "--config", &config]).await?;
+    assert_eq!(ran.code, Some(0), "get context stderr: {}", ran.stderr);
+    assert_eq!(ran.stdout, "1000000\n");
+
+    let ran = run(&[
+        "config",
+        "set",
+        "engines.glm.effort_field",
+        "reasoning_budget",
+        "--config",
+        &config,
+    ])
+    .await?;
+    assert_eq!(ran.code, Some(0), "set effort_field stderr: {}", ran.stderr);
+    let ran = run(&[
+        "config",
+        "set",
+        "engines.glm.effort_budgets.max",
+        "-1",
+        "--config",
+        &config,
+    ])
+    .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "set negative budget stderr: {}",
+        ran.stderr
+    );
+    let ran = run(&[
+        "config",
+        "get",
+        "engines.glm.effort_budgets.max",
+        "--config",
+        &config,
+    ])
+    .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "get negative budget stderr: {}",
+        ran.stderr
+    );
+    assert_eq!(ran.stdout, "-1\n");
+
+    let bad = run(&[
+        "config",
+        "set",
+        "engines.glm.contxt",
+        "1000",
+        "--config",
+        &config,
+    ])
+    .await?;
+    let line = refusal(&bad, 64, "config_edit_key");
+    assert!(
+        line.contains("engines.glm.context"),
+        "closest valid key named on CLI refusal: {line}"
+    );
+
+    let ran = run(&[
+        "config",
+        "unset",
+        "engines.glm.context",
+        "--config",
+        &config,
+    ])
+    .await?;
+    assert_eq!(ran.code, Some(0), "unset context stderr: {}", ran.stderr);
+    let ran = run(&["config", "get", "engines.glm.context", "--config", &config]).await?;
+    assert_eq!(ran.code, Some(0));
+    assert_eq!(ran.stdout, "-\n");
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_chat_takes_its_server_and_its_look_from_the_config_file_before_it_asks_for_a_terminal()
 -> Res<()> {
     let setup =

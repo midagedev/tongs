@@ -85,6 +85,20 @@ fn set_takes_a_show_choice_and_refuses_every_other_key_by_name_with_its_reason()
         next.contains(&ShowKey::ALL.map(ShowKey::word).join(", ")),
         "an unknown key is answered with the keys it takes: {next}"
     );
+    let (reason, next) = said("engines.glm.context");
+    assert!(
+        reason.contains("`engines.glm.context` changes what the session"),
+        "engine keys are session keys: {reason}"
+    );
+    assert!(
+        next.contains("tongs config set engines.glm.context VALUE"),
+        "refusal points to tongs config set: {next}"
+    );
+    let (reason, _) = said("engines.glm");
+    assert!(
+        reason.contains("`engines.glm` holds several values"),
+        "an engine entry as a whole is structured: {reason}"
+    );
 }
 
 #[test]

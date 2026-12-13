@@ -4,7 +4,7 @@
 use std::io;
 use std::path::PathBuf;
 
-use super::Error;
+use super::{EditRefused, Error};
 use crate::config::file::{ENGINE, Name, TOP};
 use crate::config::path::Named;
 use crate::config::resolve::Pick;
@@ -22,6 +22,14 @@ fn names(list: &[&str]) -> Vec<Name> {
 
 fn json_error() -> serde_json::Error {
     serde_json::from_str::<serde_json::Value>("{").unwrap_err()
+}
+
+fn edit_key_refusal() -> Error {
+    Error::EditRefused(EditRefused::Key {
+        key: "engines.glm.contxt".to_owned(),
+        why: "is not a key of an engine".to_owned(),
+        next: "closest: engines.glm.context (`tongs config --help` lists every key)".to_owned(),
+    })
 }
 
 /// One value of every variant, with the exit code each gives.
@@ -123,6 +131,7 @@ fn table() -> Vec<(Error, Exit)> {
         ),
         (Error::EndpointNotUnicode, Exit::Usage),
     ];
+    table.push((edit_key_refusal(), Exit::Usage));
     // The variables that hold a value that is none of the words they take.
     table.extend(
         [

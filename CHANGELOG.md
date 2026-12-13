@@ -119,6 +119,15 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   as 60 starts of JSON). The tool's description says that long lines are cut and `read` shows them whole: 267 bytes
   before, 348 after, in every request that lists the tools.
 
+### Config
+
+- `tongs config set`, `get` and `unset` now take every documented key of an engine at `engines.NAME.KEY` (`endpoint`,
+  `model`, `reuse`, `exclusive`, `key_env`, `context`, `compact_at`, `reasoning`, `effort`, `effort_levels`,
+  `effort_field`, `effort_budgets` and `vision`, plus one budget level at `engines.NAME.effort_budgets.LEVEL`), read from
+  the file loader's own key table and checked by the file loader before writing. A splice changes only the named engine
+  key, leaving every other engine, comment and byte untouched; an unknown key is refused naming the closest valid keys
+  (#21).
+
 ### tongs-core
 
 - `Said::Sandbox` carries both forms of the sandbox's hint for a screen, a `[&'static str; 2]` with the longer first,

@@ -7,8 +7,10 @@
 use std::fmt::Write as _;
 use std::num::NonZeroU64;
 
+use tongs_core::wire::ReasoningEffort;
 use tongs_tui::{Show, ShowKey};
 
+use super::file::{EngineKey, Name};
 use super::resolve::{Given, Origin, Pick, Resolved, show_key};
 
 /// What a change of a key does.
@@ -68,8 +70,12 @@ pub(crate) fn every_key() -> Vec<(&'static str, Kind)> {
 }
 
 /// What a change of `key` does, or `None` for a name that is not a key. A choice of `show` is also known by its bare name
-/// (`speed` for `show.speed`), as `/set` takes it.
+/// (`speed` for `show.speed`), as `/set` takes it; an engine's key (`engines.NAME.KEY` or
+/// `engines.NAME.effort_budgets.LEVEL`) is a session key, and an engine entry as a whole (`engines.NAME`) is structured.
 pub(crate) fn kind_of(key: &str) -> Option<Kind> {
+    if let Some(rest) = key.strip_prefix("engines.") {
+        return engine_kind(rest);
+    }
     let bare = key.strip_prefix("show.").unwrap_or(key);
     match ShowKey::parse(bare) {
         Some(choice) => Some(Kind::Shown(choice)),
@@ -77,6 +83,21 @@ pub(crate) fn kind_of(key: &str) -> Option<Kind> {
             .iter()
             .find(|(name, _)| *name == key)
             .map(|(_, kind)| *kind),
+    }
+}
+
+/// The kind of a key under `engines.` (`rest` after the prefix), read from [`EngineKey`] and [`ReasoningEffort`].
+fn engine_kind(rest: &str) -> Option<Kind> {
+    let parts: Vec<&str> = rest.split('.').collect();
+    let name = parts.first().copied()?;
+    Name::new(name).ok()?;
+    match parts.as_slice() {
+        [_] => Some(Kind::Structured),
+        [_, field] if EngineKey::parse(field).is_some() => Some(Kind::Session),
+        [_, "effort_budgets", level] if ReasoningEffort::from_word(level).is_some() => {
+            Some(Kind::Session)
+        }
+        _ => None,
     }
 }
 

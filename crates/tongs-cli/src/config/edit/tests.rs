@@ -5,7 +5,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{Op, changed, literal, read_text, write_atomic};
+use super::{Op, Target, changed, literal, read_text, write_atomic};
 use crate::app::tests::dir::TempDir;
 use crate::config::error::{EditRefused, Error};
 use crate::config::path::{Named, Place};
@@ -13,13 +13,15 @@ use crate::config::path::{Named, Place};
 const PATH: &str = "/home/u/.config/tongs/config.json";
 
 fn set(text: Option<&str>, key: &str, value: &str) -> Result<String, Error> {
-    let path = crate::config::keys::path_of(key);
-    let literal = literal(&path, value)?;
+    let target = Target::parse(key)?;
+    let path = target.path();
+    let literal = literal(&target, value)?;
     changed(text, &path, &Op::Set(literal), Path::new(PATH), key)
 }
 
 fn unset(text: Option<&str>, key: &str) -> Result<String, Error> {
-    let path = crate::config::keys::path_of(key);
+    let target = Target::parse(key)?;
+    let path = target.path();
     changed(text, &path, &Op::Unset, Path::new(PATH), key)
 }
 
@@ -51,8 +53,31 @@ fn a_value_is_written_as_the_json_it_is_typed_as() {
             "decode, first_token",
             "[\"decode\",\"first_token\"]",
         ),
+        ("engines.glm.context", "1000000", "1000000"),
+        (
+            "engines.glm.effort_levels",
+            "low, high",
+            "[\"low\",\"high\"]",
+        ),
+        (
+            "engines.glm.effort_levels",
+            "[\"low\",\"max\"]",
+            "[\"low\",\"max\"]",
+        ),
+        (
+            "engines.glm.effort_budgets",
+            "low=2048, max=-1",
+            "{\"low\":2048,\"max\":-1}",
+        ),
+        (
+            "engines.glm.effort_budgets",
+            "{\"low\": 2048}",
+            "{\"low\": 2048}",
+        ),
+        ("engines.glm.effort_budgets.max", "-1", "-1"),
     ] {
-        assert_eq!(literal(path, typed).unwrap(), written, "{path} {typed}");
+        let target = Target::parse(path).unwrap();
+        assert_eq!(literal(&target, typed).unwrap(), written, "{path} {typed}");
     }
     for (path, typed) in [
         ("theme", "null"),
@@ -60,13 +85,16 @@ fn a_value_is_written_as_the_json_it_is_typed_as() {
         ("theme", "{}"),
         ("max_turns", "1.5"),
         ("system", "a,b"),
+        ("engines.glm.effort_levels", "null"),
+        ("engines.glm.effort_budgets", "null"),
     ] {
+        let target = Target::parse(path).unwrap();
         if path == "system" {
             // A comma is only a list for `show.speed`; for another key it is part of the text.
-            assert_eq!(literal(path, typed).unwrap(), "\"a,b\"");
+            assert_eq!(literal(&target, typed).unwrap(), "\"a,b\"");
             continue;
         }
-        let error = literal(path, typed).unwrap_err();
+        let error = literal(&target, typed).unwrap_err();
         assert!(
             matches!(error, Error::EditRefused(EditRefused::Value { .. })),
             "{path} {typed}: {error}"
@@ -217,6 +245,10 @@ fn a_file_that_is_not_there_is_made_by_a_set_and_has_nothing_to_remove() {
     assert_eq!(
         set(None, "show.speed", "off").unwrap(),
         "{\n  \"show\": {\n    \"speed\": \"off\"\n  }\n}\n"
+    );
+    assert_eq!(
+        set(None, "engines.glm.context", "1000000").unwrap(),
+        "{\n  \"engines\": {\n    \"glm\": {\n      \"context\": 1000000\n    }\n  }\n}\n"
     );
     let error = unset(None, "memory").unwrap_err();
     assert!(

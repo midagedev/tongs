@@ -79,7 +79,7 @@ pub(crate) struct Shape {
 
 impl Shape {
     /// Whether `name` is one of the keys.
-    fn has(&self, name: &str) -> bool {
+    pub(crate) fn has(&self, name: &str) -> bool {
         self.keys.iter().any(|(key, _)| *key == name)
     }
 
@@ -233,58 +233,58 @@ pub(crate) const PERMISSIONS: Shape = Shape {
     ],
 };
 
-/// One entry of `engines`.
-pub(crate) const ENGINE: Shape = Shape {
-    of: "an engine",
-    keys: &[
-        ("endpoint", "the server's address, as --endpoint"),
-        ("model", "the model to ask for, as --model"),
-        (
-            "reuse",
-            "the reuse fact, as --reuse; llama-server and bloomery-serve both want live-append:1",
-        ),
-        (
-            "exclusive",
-            "true when tongs is the server's only client, as --exclusive; llama-server and bloomery-serve both want it, or a request below its floor is unknown and not missed",
-        ),
-        (
-            "key_env",
-            "the variable that holds the bearer key, as --key-env; the key itself is never in the file",
-        ),
-        (
-            "context",
-            "the server's context window in tokens (a whole number from 1 to 1000000000), for tongs chat and tongs run PROMPT: tongs chat shows how full the context is and lets either compact on its own; with none written, tongs chat reads it from the server's /props (llama-server and bloomery-serve both report it) and says where the number came from, while a tongs run PROMPT compacts by itself only with a window written here; a window written here that differs from the server's is shown by name, and this one is used; with neither, the chat shows the count alone and nothing compacts on its own",
-        ),
-        (
-            "compact_at",
-            "the share of `context` (a whole number from 1 to 99, in percent) at which tongs chat compacts on its own between turns, and tongs run PROMPT after a whole answer, or \"off\"; 75 when it says nothing; needs `context`",
-        ),
-        (
-            "reasoning",
-            "send (the default) or drop: whether a model's reasoning text goes back to the server with the answer it came in, for sessions started on this engine; drop is for a server that refuses the field (a session keeps the rule it started with)",
-        ),
-        (
-            "effort",
-            "off, low, medium, high, xhigh or max: what this engine's requests ask for when `--effort` says none; wins over the top-level `effort`; must be a value the engine declares it takes (`effort_field`, and for a level `effort_levels`)",
-        ),
-        (
-            "effort_levels",
-            "an array of the words low, medium, high, xhigh and max: the values of `reasoning_effort` this server is known to take, which only the person who set the engine up can say (no server is asked); read when `effort_field` is reasoning_effort, and with none listed a level is refused by name",
-        ),
-        (
-            "effort_field",
-            "reasoning_effort, thinking, template_kwargs or reasoning_budget: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; reasoning_budget sends the request field of that name, a count of tokens of thinking for each level (`effort_budgets`, and `-1` for no cap), and takes `off` as template_kwargs does; with none declared `--effort` is refused by name, unless the server's own /props declares reasoning_budget as request at the start, or the engine's kept facts say it takes a budget (`tongs doctor --save` of such a server, or the one request a start made, see `ask_budget`), which reads as reasoning_budget where the entry declares no field (and with none of those the start asks the server once, and where that settles nothing no budget is sent and the start says so once); and an engine that takes reasoning_budget and has no effort set is asked for `medium`",
-        ),
-        (
-            "effort_budgets",
-            "an object of the levels low, medium, high, xhigh and max, each a whole number of tokens of thinking from 0, or -1 for no cap: the `reasoning_budget` each level asks for, over the defaults (low 1024, medium 4096, high 16384, xhigh 32768, max -1); the merged table must rise with the level, -1 counting above every number and only for the last; read when `effort_field` is reasoning_budget, and refused by name where it is not",
-        ),
-        (
-            "vision",
-            "true when the server takes images, false when it does not (then no image is sent to it); a server that declares it (llama-server and bloomery do, at /props) is believed over true, and false here wins over its declaration; with none, no image is sent and the read tool says how to set this",
-        ),
-    ],
-};
+/// The keys of an engine entry: one row per key, generating both [`EngineKey`] and [`ENGINE`] so the parser,
+/// `--help`, `docs/config.md`, and `tongs config get|set|unset` all read one table.
+macro_rules! engine_keys {
+    ($($variant:ident: $word:literal, $about:literal;)+) => {
+        /// One key of an engine's entry under `engines.NAME`, one variant per row of [`ENGINE`].
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub(crate) enum EngineKey {
+            $($variant,)+
+        }
+
+        const ENGINE_KEYS: usize = [$($word),+].len();
+
+        impl EngineKey {
+            /// Every key of an engine, in the order [`ENGINE`] lists them.
+            pub(crate) const ALL: [Self; ENGINE_KEYS] = [$(Self::$variant),+];
+
+            /// The word the key is written with in an engine's entry.
+            pub(crate) const fn word(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $word,)+
+                }
+            }
+
+            /// The key `word` names, when it names one.
+            pub(crate) fn parse(word: &str) -> Option<Self> {
+                Self::ALL.into_iter().find(|key| key.word() == word)
+            }
+        }
+
+        /// One entry of `engines`.
+        pub(crate) const ENGINE: Shape = Shape {
+            of: "an engine",
+            keys: &[$(($word, $about)),+],
+        };
+    };
+}
+
+engine_keys! {
+    Endpoint: "endpoint", "the server's address, as --endpoint";
+    Model: "model", "the model to ask for, as --model";
+    Reuse: "reuse", "the reuse fact, as --reuse; llama-server and bloomery-serve both want live-append:1";
+    Exclusive: "exclusive", "true when tongs is the server's only client, as --exclusive; llama-server and bloomery-serve both want it, or a request below its floor is unknown and not missed";
+    KeyEnv: "key_env", "the variable that holds the bearer key, as --key-env; the key itself is never in the file";
+    Context: "context", "the server's context window in tokens (a whole number from 1 to 1000000000), for tongs chat and tongs run PROMPT: tongs chat shows how full the context is and lets either compact on its own; with none written, tongs chat reads it from the server's /props (llama-server and bloomery-serve both report it) and says where the number came from, while a tongs run PROMPT compacts by itself only with a window written here; a window written here that differs from the server's is shown by name, and this one is used; with neither, the chat shows the count alone and nothing compacts on its own";
+    CompactAt: "compact_at", "the share of `context` (a whole number from 1 to 99, in percent) at which tongs chat compacts on its own between turns, and tongs run PROMPT after a whole answer, or \"off\"; 75 when it says nothing; needs `context`";
+    Reasoning: "reasoning", "send (the default) or drop: whether a model's reasoning text goes back to the server with the answer it came in, for sessions started on this engine; drop is for a server that refuses the field (a session keeps the rule it started with)";
+    Effort: "effort", "off, low, medium, high, xhigh or max: what this engine's requests ask for when `--effort` says none; wins over the top-level `effort`; must be a value the engine declares it takes (`effort_field`, and for a level `effort_levels`)";
+    EffortLevels: "effort_levels", "an array of the words low, medium, high, xhigh and max: the values of `reasoning_effort` this server is known to take, which only the person who set the engine up can say (no server is asked); read when `effort_field` is reasoning_effort, and with none listed a level is refused by name";
+    EffortField: "effort_field", "reasoning_effort, thinking, template_kwargs or reasoning_budget: how this server takes an effort, declared and never guessed from the address: reasoning_effort sends the request field of that name for each level in `effort_levels`; thinking sends `\"thinking\":{\"type\":\"disabled\"}` for `off`; template_kwargs writes `{\"enable_thinking\":false}` as the session's render settings (`chat_template_kwargs`) for `off`, in the first header, so only a session's start can ask for it; reasoning_budget sends the request field of that name, a count of tokens of thinking for each level (`effort_budgets`, and `-1` for no cap), and takes `off` as template_kwargs does; with none declared `--effort` is refused by name, unless the server's own /props declares reasoning_budget as request at the start, or the engine's kept facts say it takes a budget (`tongs doctor --save` of such a server, or the one request a start made, see `ask_budget`), which reads as reasoning_budget where the entry declares no field (and with none of those the start asks the server once, and where that settles nothing no budget is sent and the start says so once); and an engine that takes reasoning_budget and has no effort set is asked for `medium`";
+    EffortBudgets: "effort_budgets", "an object of the levels low, medium, high, xhigh and max, each a whole number of tokens of thinking from 0, or -1 for no cap: the `reasoning_budget` each level asks for, over the defaults (low 1024, medium 4096, high 16384, xhigh 32768, max -1); the merged table must rise with the level, -1 counting above every number and only for the last; read when `effort_field` is reasoning_budget, and refused by name where it is not";
+    Vision: "vision", "true when the server takes images, false when it does not (then no image is sent to it); a server that declares it (llama-server and bloomery do, at /props) is believed over true, and false here wins over its declaration; with none, no image is sent and the read tool says how to set this";
+}
 
 /// The `effort_budgets` object of an engine: one key for each level, in the order of the levels.
 pub(crate) const EFFORT_BUDGETS: Shape = Shape {
@@ -418,6 +418,86 @@ pub(crate) struct Engine {
     /// The tokens each level asks for when the engine's `effort_field` is `reasoning_budget`: the file's `effort_budgets`
     /// merged over the defaults and checked as a whole; `None` when the entry gives none.
     pub(crate) effort_budgets: Option<Budgets>,
+}
+
+/// `budgets` as `level=tokens` pairs, comma-separated, lowest level first: the form `tongs config` and `tongs config
+/// get engines.NAME.effort_budgets` print and `tongs config set` takes back.
+pub(crate) fn budget_pairs(budgets: Budgets) -> String {
+    ReasoningEffort::ALL
+        .iter()
+        .map(|level| format!("{}={}", level.word(), budgets.of(*level).wire()))
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+impl Engine {
+    /// The printed value of `key` on this engine and whether the entry itself sets it (rather than a default holding).
+    pub(crate) fn value(&self, key: EngineKey) -> (String, bool) {
+        let optional = |text: Option<&str>| {
+            text.map_or_else(|| ("-".to_owned(), false), |value| (value.to_owned(), true))
+        };
+        match key {
+            EngineKey::Endpoint => optional(self.endpoint.as_deref()),
+            EngineKey::Model => optional(self.model.as_deref()),
+            EngineKey::Reuse => optional(self.reuse.as_deref()),
+            EngineKey::Exclusive => (self.exclusive.to_string(), self.exclusive),
+            EngineKey::KeyEnv => optional(self.key_env.as_deref()),
+            EngineKey::Context => self.context.map_or_else(
+                || ("-".to_owned(), false),
+                |tokens| (tokens.to_string(), true),
+            ),
+            EngineKey::CompactAt => self.compact_at.map_or_else(
+                || (CompactAt::DEFAULT.words(), false),
+                |share| (share.words(), true),
+            ),
+            EngineKey::Reasoning => self.reasoning.map_or_else(
+                || (ReasoningRule::default().word().to_owned(), false),
+                |rule| (rule.word().to_owned(), true),
+            ),
+            EngineKey::Effort => self.effort.map_or_else(
+                || ("-".to_owned(), false),
+                |effort| (effort.word().to_owned(), true),
+            ),
+            EngineKey::EffortLevels => {
+                if self.effort_levels.is_empty() {
+                    ("-".to_owned(), false)
+                } else {
+                    let levels = self
+                        .effort_levels
+                        .iter()
+                        .map(|level| level.word())
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    (levels, true)
+                }
+            }
+            EngineKey::EffortField => self.effort_field.map_or_else(
+                || ("-".to_owned(), false),
+                |field| (field.word().to_owned(), true),
+            ),
+            EngineKey::EffortBudgets => match self.effort_budgets {
+                Some(budgets) => (budget_pairs(budgets), true),
+                None if self.effort_field == Some(EffortField::ReasoningBudget) => {
+                    (budget_pairs(Budgets::standard()), false)
+                }
+                None => ("-".to_owned(), false),
+            },
+            EngineKey::Vision => self
+                .vision
+                .map_or_else(|| ("-".to_owned(), false), |flag| (flag.to_string(), true)),
+        }
+    }
+
+    /// The printed value of `effort_budgets.<level>` on this engine and whether the entry's `effort_budgets` table sets it.
+    pub(crate) fn budget_value(&self, level: ReasoningEffort) -> (String, bool) {
+        match self.effort_budgets {
+            Some(budgets) => (budgets.of(level).wire().to_string(), true),
+            None if self.effort_field == Some(EffortField::ReasoningBudget) => {
+                (Budgets::standard().of(level).wire().to_string(), false)
+            }
+            None => ("-".to_owned(), false),
+        }
+    }
 }
 
 /// The largest context window the file may name, in tokens: a typo's guard (a count with an extra digit), not a claim
