@@ -191,29 +191,59 @@ pub(crate) fn mode_fitting(mode: ApprovalMode, room: u16, palette: Palette) -> O
         .find(|form| form.width() <= room)
 }
 
-/// `/mode`'s answer: the mode in force and one row a mode, each with what it means.
-pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Vec<Line> {
+/// `/mode`'s answer as a menu: a title that names the mode in force, and one option row a mode, each with what it means,
+/// the one in force marked `▸`.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ModeMenu {
+    /// `mode edits`.
+    pub(crate) title: Line,
+    /// One row a mode, in the order of [`ApprovalMode::MODES`].
+    pub(crate) options: Vec<Line>,
+    /// The index of the mode in force among the options.
+    pub(crate) selected: usize,
+}
+
+/// `/mode`'s menu for the mode in force, each row cut to `width`.
+pub(crate) fn mode_menu(shown: ApprovalMode, width: u16, palette: Palette) -> ModeMenu {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
-    let mut rows = Vec::new();
-    let mut put = |pieces: &[(String, Style)]| {
+    let row = |pieces: &[(String, Style)]| {
         let mut line = Line::styled("  ", Style::DEFAULT);
         for (piece, style) in pieces {
             line.push_text(piece, *style);
         }
-        rows.push(line.truncated(width));
+        line.truncated(width)
     };
-    put(&[
+    let title = row(&[
         ("mode".to_owned(), ash),
         (format!(" {}", shown.word()), text.bold()),
     ]);
-    for mode in ApprovalMode::MODES {
-        let mark = if mode == shown { "▸ " } else { "  " };
-        put(&[
-            (format!("{mark}{:<5}", mode.word()), text),
-            (format!(" {}", mode.means()), ash),
-        ]);
+    let options = ApprovalMode::MODES
+        .into_iter()
+        .map(|mode| {
+            let mark = if mode == shown { "▸ " } else { "  " };
+            row(&[
+                (format!("{mark}{:<5}", mode.word()), text),
+                (format!(" {}", mode.means()), ash),
+            ])
+        })
+        .collect();
+    let selected = ApprovalMode::MODES
+        .iter()
+        .position(|mode| *mode == shown)
+        .unwrap_or(0);
+    ModeMenu {
+        title,
+        options,
+        selected,
     }
+}
+
+/// `/mode`'s answer as the rows the transcript keeps: the title, then one row a mode.
+pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Vec<Line> {
+    let menu = mode_menu(shown, width, palette);
+    let mut rows = vec![menu.title];
+    rows.extend(menu.options);
     rows
 }
 

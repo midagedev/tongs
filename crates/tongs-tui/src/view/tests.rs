@@ -1817,3 +1817,73 @@ fn the_opening_s_rule_by_width_is_one_for_gleed_and_the_served_pieces_go_from_th
         "a 47-column header would say all three: 7 + 14 + 3 + 8 + 3 + 12"
     );
 }
+
+/// A small repeatable generator: the same sequence every run.
+struct Dice(u64);
+
+impl Dice {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(self.0 >> 33).unwrap_or(0) % n.max(1)
+    }
+}
+
+#[test]
+fn whatever_the_rows_and_the_content_the_region_fits_and_draws_the_caret_row_and_the_selected_row()
+{
+    let mut dice = Dice(41);
+    for round in 0..800 {
+        let rows = u16::try_from(1 + dice.below(40)).unwrap_or(1);
+        let cols = u16::try_from(20 + dice.below(70)).unwrap_or(20);
+        let mut s = State::new(Config {
+            cols,
+            rows,
+            theme: Theme::Dark,
+            depth: Depth::TrueColor,
+            motion: Motion::Full,
+            keys: Keys::Disambiguated,
+        });
+        let mode = ApprovalMode::MODES[dice.below(4)];
+        event(&mut s, UiEvent::ModeIs { mode });
+        let menu = dice.below(2) == 1;
+        if menu {
+            for c in "/mode".chars() {
+                reduce(&mut s, Msg::Key(Key::char(c)));
+            }
+            reduce(&mut s, Msg::Key(Key::plain(KeyCode::Enter)));
+        }
+        let lines = 1 + dice.below(12);
+        let text: String = (1..lines)
+            .map(|n| format!("input line {n}\n"))
+            .chain(["the last line Z".to_owned()])
+            .collect();
+        reduce(&mut s, Msg::Paste { text });
+        drop(commit(&mut s));
+        let mut buf = Buffer::new(cols, rows);
+        let frame = view(&s, &mut buf);
+        let what = format!("round {round}: {cols}x{rows}, {lines} input lines, menu {menu}");
+        assert!(frame.rows <= rows, "{what}: {} rows drawn", frame.rows);
+        let (_, caret) = frame
+            .cursor
+            .unwrap_or_else(|| panic!("{what}: an idle composer has a caret"));
+        assert!(caret < frame.rows, "{what}: the caret is inside the region");
+        assert!(
+            buf.row_text(caret).ends_with('Z'),
+            "{what}: the caret's row is drawn: {:?}",
+            buf.row_text(caret)
+        );
+        if menu && rows >= 3 {
+            let marked = (0..rows).any(|y| buf.row_text(y).contains("▸ "));
+            assert!(marked, "{what}: the selected option is drawn");
+        }
+        if rows >= 3 {
+            let rules = (0..frame.rows)
+                .filter(|y| buf.row_text(*y).contains("──"))
+                .count();
+            assert_eq!(rules, 1, "{what}: one status rule");
+        }
+    }
+}

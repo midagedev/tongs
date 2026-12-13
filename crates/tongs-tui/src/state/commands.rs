@@ -5,7 +5,9 @@
 //! A command answers in one of three ways, by its table row ([`slash::Name::asks`]): rows in the transcript that no one
 //! else sees (`/help`, `/model`, and every refusal), an effect the chat carries out (`/sessions`, `/tree`, `/new`,
 //! `/quit`), or both. The rows are drawn beside whatever is running and never end the turn; they are not events of the
-//! core's, so nothing about them is written to the journal or sent to the model.
+//! core's, so nothing about them is written to the journal or sent to the model. `/mode` is the one answer that is not
+//! rows at once: while the chat is idle it opens a menu over the status rule ([`State::open_mode_menu`]), which goes into
+//! the transcript when anything else is written or Esc is pressed.
 //!
 //! What becomes of the composer's line is one decision, [`Answered`]: a line that was used leaves the composer (and
 //! enters the history), a line that was refused stays in it exactly as typed. Every function that answers a line returns
@@ -288,8 +290,14 @@ impl State {
     fn say_mode(&mut self) -> Answered {
         match self.shown_mode {
             ModeShown::Is(mode) => {
-                let rows = mode_rows(mode, self.cols, self.palette);
-                self.put_notice(rows);
+                // Idle, the menu stays over the status rule, windowed to the rows the terminal has; while a turn runs the
+                // answer goes into the transcript at once, beside the answer that is being written.
+                if self.mode.run().is_none() {
+                    self.open_mode_menu();
+                } else {
+                    let rows = mode_rows(mode, self.cols, self.palette);
+                    self.put_notice(rows);
+                }
                 Answered::Used(Vec::new())
             }
             ModeShown::Hidden => self.refuse(&no_modes_refusal()),

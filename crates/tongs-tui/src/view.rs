@@ -4,9 +4,11 @@
 //! a settling piece (the reuse meter while it fills), the tail of the streaming message with its
 //! cursor, the thinking row, running tools, the approval card. Its last rows are the status rule, the composer and
 //! the hint row, there from the first frame; the rows between are blank (`State::held`). A terminal with few rows
-//! keeps the pieces in order of importance: the composer and the status rule first, then the approval card, running
-//! tools, the thinking row, the settling piece, the hint row (only from eight rows up), and what is left is the tail.
-//! With an overlay open the whole screen is the overlay.
+//! keeps the pieces in order of importance, which [`crate::layout`] states once: the input line, an open menu's
+//! selected option, the status rule, then the approval card, running tools, the thinking row, the settling piece, the
+//! menu's other options (a window with a `… N more` line), the hint row (from eight rows up), the menu's title, and what
+//! is left is the tail. Under three rows only the input line is drawn. With an overlay open the whole screen is the
+//! overlay.
 //!
 //! ```text
 //! The parser fails on the empty input case.▍
@@ -23,9 +25,12 @@ use crate::buffer::Buffer;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
+use crate::layout::{HINT_MIN_ROWS, MenuShare, MenuWant, Wants, share, window};
 use crate::mention::forms as mention_forms;
 use crate::meter::{at_most, format_tokens, percent_warm};
-use crate::permission::{ModeShown, SEPARATOR, mode_fitting, mode_line, with_sandbox};
+use crate::permission::{
+    ApprovalMode, ModeMenu, ModeShown, SEPARATOR, mode_fitting, mode_line, mode_menu, with_sandbox,
+};
 use crate::present::Frame;
 use crate::sessions::{SessionsModel, hints};
 use crate::show::{Row, ShowKey};
@@ -66,20 +71,14 @@ pub(crate) struct Plan {
     pub(crate) queued: u16,
     /// The hint row under the composer (0 or 1).
     pub(crate) hint: u16,
+    /// What an open menu was given ([`crate::layout`]).
+    pub(crate) menu: MenuShare,
 }
 
-const COMPOSER_MAX_ROWS: u16 = 5;
 /// The session title's most cells in the status line.
 const TITLE_CELLS: u16 = 24;
 /// The hint row keeps this many keys before the status line takes room from the rest.
 const MIN_KEYS: usize = 2;
-/// Queued messages shown one per row; more than this fold into the last row's count.
-const QUEUED_ROWS: u16 = 2;
-const TOOL_ROWS: u16 = 2;
-/// The approval card's fewest rows when the terminal has them: the head, a few lines of the call and the choices.
-const CARD_MIN_ROWS: u16 = 6;
-/// A terminal this tall or taller has a hint row under the composer.
-const HINT_MIN_ROWS: u16 = 8;
 
 /// The settling piece's rows at this instant.
 fn settle_rows(state: &State) -> Vec<Line> {
@@ -88,55 +87,71 @@ fn settle_rows(state: &State) -> Vec<Line> {
     })
 }
 
-/// Shares out the rows of a terminal.
-pub(crate) fn plan(state: &State) -> Plan {
-    let rows = state.rows;
-    let status = u16::from(rows >= 2);
-    let wanted = u16::try_from(state.composer.rows(state.cols).len()).unwrap_or(u16::MAX);
-    let cap = rows.saturating_sub(status + 1).clamp(1, COMPOSER_MAX_ROWS);
-    let composer = wanted.clamp(1, cap);
-    let mut free = rows.saturating_sub(status + composer);
-    // The card takes about half the terminal at most: the live region is drawn below the conversation, so a card as
-    // tall as the screen scrolls the conversation into the scrollback, and once it is answered the screen is empty
-    // above the composer. What does not fit is cut with a count, and `v` shows all of it.
+/// What the widgets want of the terminal's rows.
+fn wants(state: &State) -> Wants {
     let run = state.mode.run();
-    let approval = run.and_then(Run::card).map_or(0, |(card, _)| {
-        approval_height(card, state.cols, state.palette)
-            .min((rows / 2).max(CARD_MIN_ROWS))
-            .min(free)
-    });
-    free -= approval;
-    let tools = u16::try_from(running_tools(state).len() + usize::from(work_row(state).is_some()))
-        .unwrap_or(TOOL_ROWS)
-        .min(TOOL_ROWS)
-        .min(free);
-    free -= tools;
-    let reasoning = u16::from(run.is_some_and(|run| run.reasoning.is_some())).min(free);
-    free -= reasoning;
-    let queued = u16::try_from(queued(state).len())
-        .unwrap_or(QUEUED_ROWS)
-        .min(QUEUED_ROWS)
-        .min(free);
-    free -= queued;
-    let settle = u16::try_from(settle_rows(state).len())
-        .unwrap_or(0)
-        .min(free);
-    free -= settle;
-    let hint = u16::from(rows >= HINT_MIN_ROWS).min(free);
-    free -= hint;
+    let count = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
+    Wants {
+        rows: state.rows,
+        composer: count(state.composer.rows(state.cols).len()),
+        card: run.and_then(Run::card).map_or(0, |(card, _)| {
+            approval_height(card, state.cols, state.palette)
+        }),
+        deciding: run.and_then(Run::card).is_some(),
+        tools: count(running_tools(state).len() + usize::from(work_row(state).is_some())),
+        reasoning: run.is_some_and(|run| run.reasoning.is_some()),
+        queued: count(queued(state).len()),
+        settle: count(settle_rows(state).len()),
+        menu: menu_is_open(state).then(|| MenuWant {
+            options: count(ApprovalMode::MODES.len()),
+            title: true,
+            lead_blank: state.menu.is_some_and(|open| open.lead_blank),
+            trail_blank: true,
+        }),
+        // Only a short terminal asks: from eight rows the hint row is there for every state.
+        answers: state.rows < HINT_MIN_ROWS && hint_answers(state),
+    }
+}
+
+/// Whether the hint row holds the answer to what is being typed: a search through the earlier prompts, the files an `@`
+/// offers, the commands a `/` completes, or the wait for the earlier prompts to be read ([`draw_hint`] draws each).
+fn hint_answers(state: &State) -> bool {
+    state.composer.search_view().is_some()
+        || state.mention_row().is_some()
+        || state.offer().is_some()
+        || state.earlier_awaited()
+}
+
+/// Whether `/mode`'s menu is open and the host has said which mode is in force.
+fn menu_is_open(state: &State) -> bool {
+    state.menu.is_some() && matches!(state.shown_mode, ModeShown::Is(_))
+}
+
+/// The open menu's lines at the width and palette of this instant, for the mode in force.
+fn open_menu(state: &State) -> Option<ModeMenu> {
+    match (state.menu, state.shown_mode) {
+        (Some(_), ModeShown::Is(mode)) => Some(mode_menu(mode, state.cols, state.palette)),
+        (Some(_), ModeShown::Hidden) | (None, _) => None,
+    }
+}
+
+/// Shares out the rows of a terminal: [`crate::layout::share`] decides, this says what the state wants.
+pub(crate) fn plan(state: &State) -> Plan {
+    let shares = share(&wants(state));
     let (_, caret_row) = state.composer.caret(state.cols);
-    let composer_first = (caret_row + 1).saturating_sub(usize::from(composer));
+    let composer_first = (caret_row + 1).saturating_sub(usize::from(shares.composer));
     Plan {
-        settle,
-        tail: free,
-        reasoning,
-        tools,
-        approval,
-        status,
-        composer,
+        settle: shares.settle,
+        tail: shares.tail,
+        reasoning: shares.reasoning,
+        tools: shares.tools,
+        approval: shares.card,
+        status: shares.status,
+        composer: shares.composer,
         composer_first,
-        queued,
-        hint,
+        queued: shares.queued,
+        hint: shares.hint,
+        menu: shares.menu,
     }
 }
 
@@ -924,7 +939,9 @@ pub(crate) fn needed(state: &State) -> u16 {
     let tail = tail_len(state).min(usize::from(plan.tail));
     u16::try_from(settle + tail)
         .unwrap_or(u16::MAX)
-        .saturating_add(plan.reasoning + plan.tools + plan.approval + bottom_rows(plan))
+        .saturating_add(
+            plan.reasoning + plan.tools + plan.approval + plan.menu.rows() + bottom_rows(plan),
+        )
         .min(state.rows)
 }
 
@@ -1010,6 +1027,35 @@ fn draw_composer(state: &State, buf: &mut Buffer, y: u16, plan: Plan) -> Option<
     })
 }
 
+/// Draws the open menu at row `y` in the rows it was given and returns how many it took: the blank row above, the
+/// title, the options (a window around the selected one when not all fit), the blank row below.
+fn draw_menu(state: &State, buf: &mut Buffer, y: u16, share: MenuShare) -> u16 {
+    let Some(menu) = open_menu(state) else {
+        return 0;
+    };
+    let width = buf.width();
+    let mut lines = Vec::new();
+    if share.lead_blank {
+        lines.push(Line::new());
+    }
+    if share.title {
+        lines.push(menu.title.clone());
+    }
+    lines.extend(window(
+        &menu.options,
+        menu.selected,
+        usize::from(share.options),
+        state.palette,
+    ));
+    if share.trail_blank {
+        lines.push(Line::new());
+    }
+    for (slot, line) in lines.iter().enumerate() {
+        buf.put_line(0, y + u16::try_from(slot).unwrap_or(0), line, width);
+    }
+    u16::try_from(lines.len()).unwrap_or(0)
+}
+
 /// What covers the whole screen, on the alternate screen.
 enum Cover<'a> {
     /// The conversation tree.
@@ -1089,6 +1135,9 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
             buf.put_line(0, y + u16::try_from(slot).unwrap_or(0), line, width);
         }
         y += plan.approval;
+    }
+    if plan.menu.rows() > 0 {
+        y += draw_menu(state, buf, y, plan.menu);
     }
     // The rows the region holds and the top stack does not use stay blank here, so the status rule, the composer and
     // the hint row are the region's last rows: the terminal's last rows.

@@ -1368,10 +1368,13 @@ mod tests {
     /// (`2500..254B`), `╭ ╰` 1155 (`2550..2573`), `█ ▍ ▎ ▏` 1157 (`2580..258F`), `○` 1177 (`25CB`), `◐ ●` 1179
     /// (`25CE..25D1`). The narrow glyphs the drawings use, all `N`: `∙` 1077 (`2216..2219`), `╸ ╺` 1156 (`2574..257F`),
     /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
-    const STILL_AMBIGUOUS: [(&str, &str); 14] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 15] = [
         ("approval.rs", "·…↑↓─│╭╰"),
         ("cards.rs", "·─┬┴╰○◐"),
         ("esc.rs", "⇧"),
+        // 2026-12-13: the `… N more` line of a menu's window ([`crate::layout::window`]), the same mark `approval.rs` draws
+        // for the rows of a card it cuts.
+        ("layout.rs", "…"),
         ("markdown.rs", "•─▎▏"),
         ("mention.rs", "·…"),
         ("meter.rs", "·—█"),

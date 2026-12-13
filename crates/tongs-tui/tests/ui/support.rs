@@ -64,6 +64,26 @@ impl Term {
         lines
     }
 
+    /// The rows that have left the screen for the scrollback, oldest first.
+    pub(crate) fn scrollback_rows(&mut self) -> Vec<String> {
+        let back = self.parser.screen().scrollback_len();
+        let mut rows = Vec::new();
+        for r in 0..back {
+            self.parser.screen_mut().set_scrollback(back - r);
+            rows.push(
+                self.parser
+                    .screen()
+                    .rows(0, self.cols)
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end()
+                    .to_owned(),
+            );
+        }
+        self.parser.screen_mut().set_scrollback(0);
+        rows
+    }
+
     /// The cursor as (column, row) on the visible screen.
     pub(crate) fn cursor(&self) -> (u16, u16) {
         let (row, col) = self.parser.screen().cursor_position();

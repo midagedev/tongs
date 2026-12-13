@@ -269,6 +269,19 @@ fn the_mode_command_asks_the_host_lists_the_modes_and_refuses_what_is_no_mode() 
     );
     type_text(&mut s, "/mode");
     assert_eq!(enter(&mut s), [], "a bare /mode asks nothing of the host");
+    // 2026-12-13: the answer is a menu over the status rule, windowed to the rows the terminal has, until Esc (or any
+    // other row of the transcript) puts it there whole. What the transcript holds of it is asserted below, as before.
+    assert_eq!(
+        committed(&mut s),
+        Vec::<String>::new(),
+        "the menu is open, not written"
+    );
+    assert!(
+        screen(&s).0.iter().any(|row| row.contains("▸ edits")),
+        "the menu is on the screen: {:?}",
+        screen(&s).0
+    );
+    press(&mut s, Key::plain(KeyCode::Esc));
     let rows = committed(&mut s);
     for mode in ApprovalMode::MODES {
         assert!(
@@ -443,4 +456,45 @@ fn a_question_on_the_rule_is_whole_and_the_mode_word_gives_way_only_when_they_ca
             "the label never takes cells from the question: {labelled:?} against {bare:?}"
         );
     }
+}
+
+#[test]
+fn the_open_menu_follows_the_mode_in_force_and_keeps_its_option_in_view_on_a_short_terminal() {
+    // Five rows: the input, the rule and three rows of the menu, which are a window around the marked option.
+    let mut s = opened(80, 5, Some(ApprovalMode::Ask));
+    type_text(&mut s, "/mode");
+    enter(&mut s);
+    let rows = screen(&s).0;
+    assert!(
+        rows.iter().any(|row| row.contains("▸ ask")),
+        "the first option is marked and in view: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("… 2 more")),
+        "what is below it is counted: {rows:?}"
+    );
+    // The host says the mode is `all` (Shift-Tab went round): the mark moves, and the window with it.
+    event(
+        &mut s,
+        UiEvent::ModeIs {
+            mode: ApprovalMode::All,
+        },
+    );
+    let rows = screen(&s).0;
+    assert!(
+        rows.iter().any(|row| row.contains("▸ all"))
+            && !rows.iter().any(|row| row.contains("▸ ask")),
+        "the mark follows the mode in force, and the last option is in view: {rows:?}"
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("… 2 more")),
+        "what is above it is counted: {rows:?}"
+    );
+    // Esc puts the menu in the transcript, whole, as the mode in force reads now.
+    press(&mut s, Key::plain(KeyCode::Esc));
+    let written = committed(&mut s);
+    assert!(
+        written.iter().any(|row| row.contains("▸ all")) && written.len() >= 6,
+        "the transcript has the whole menu: {written:?}"
+    );
 }

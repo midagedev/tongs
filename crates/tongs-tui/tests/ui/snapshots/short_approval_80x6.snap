@@ -1,0 +1,10 @@
+---
+source: crates/tongs-tui/tests/ui/short.rs
+---
+ 0|╭─ shell wants to run
+ 1|│  $ rm -rf target && cargo build --release
+ 2|│    in ~/src/parser
+ 3|╰─ y allow once   a always   n reject
+ 4|▐▐ waiting: approval (2s) ──────────────────────────────────────────────────────
+ 5|›
+cursor (0, 5)

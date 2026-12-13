@@ -1,0 +1,12 @@
+---
+source: crates/tongs-tui/tests/ui/short.rs
+---
+ 0|  mode edits
+ 1|    ask   asks before anything that changes something
+ 2|  ▸ edits writes and moves in the folder run; commands and MCP calls ask
+ 3|    plan  nothing that changes anything runs, and nothing asks
+ 4|    all   nothing asks
+ 5|─────────────────────────────────────────────────────────────────── mode edits ─
+ 6|›
+ 7|  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions   qwen3.8-27b q4 · 44k/131k ctx (33%)
+cursor (2, 6)

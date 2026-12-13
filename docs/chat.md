@@ -82,6 +82,11 @@ is built.
   text with one slash dropped (`//help` sends `/help`), and a path such as `/usr/bin` is a message. Type `/` and the
   hint row lists them; Tab writes out the one that matches. The rules are in `docs/commands.md`.
 
+  `/mode` answers with a menu over the status rule, which stays until anything else is written or `Esc` is pressed and then
+  goes into the transcript whole. On a short terminal (a phone with its keyboard open) one priority shares the rows: the
+  input line, the menu's selected option and the status rule stay, the other options become a window with a `… N more`
+  line, the hint row and the menu's title go first, and under three rows only the input line is drawn.
+
   | command | what it does |
   |---|---|
   | `/help` | list these commands |

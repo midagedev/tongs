@@ -86,6 +86,10 @@
 //! - The resize path is verified against an xterm-style emulator (rows are kept as they were). A terminal that
 //!   re-wraps its rows on a narrower window can leave orphan rows of the old live region above the new one; that
 //!   needs a hand check on real terminals and is not asserted here.
+//! - A terminal that gets shorter (a phone's keyboard opening) pushes the top rows of the old live region into its own
+//!   scrollback before it says so, and no escape sequence reaches them: a menu that was open leaves a stale copy of its
+//!   rows there. What is on the screen is redrawn at once from where the region began, and whatever the rows, the live
+//!   region is no taller than the terminal (one priority, in `layout`, shares the rows).
 //! - Composed input (Korean and other input methods) is verified through the cursor placement the composer computes;
 //!   how a given terminal draws the input method's preedit text at that cursor is a hand check.
 //! - A setext underline (`---` under a line) that arrives after the paragraph's first rows were committed does not
@@ -103,6 +107,7 @@ mod composer;
 mod esc;
 mod event;
 mod gleed;
+mod layout;
 mod log;
 mod markdown;
 mod mention;
