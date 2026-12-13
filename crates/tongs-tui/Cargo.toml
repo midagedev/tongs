@@ -8,7 +8,7 @@ license.workspace = true
 repository.workspace = true
 homepage.workspace = true
 readme.workspace = true
-# Never published (README, "Install"): the release is the binary archives, and the name `tongs` on crates.io is another
+# Never published (`docs/install.md`): the release is the binary archives, and the name `tongs` on crates.io is another
 # project's. `publish = false` makes an accidental `cargo publish` refuse by name.
 keywords = ["tui", "terminal", "llm", "agent"]
 categories = ["command-line-interface"]

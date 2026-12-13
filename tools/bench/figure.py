@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""The README's benchmark figure, drawn from its data file.
+"""The benchmark figure, drawn from its data file.
 
-    python3 tools/bench/figure.py           write docs/assets/bench-page.svg, bench-page-dark.svg, the README's alt text
-    python3 tools/bench/figure.py --check   exit 1 when a figure file or the README's alt text is out of date
-    python3 tools/bench/figure.py --alt     print the alt text the README's <picture> carries
+    python3 tools/bench/figure.py           write docs/assets/bench-page.svg, bench-page-dark.svg, and the alt text of
+                                            each page in PAGES that shows the figure
+    python3 tools/bench/figure.py --check   exit 1 when a figure file or a page's alt text is out of date
+    python3 tools/bench/figure.py --alt     print the alt text a page's <picture> of the figure carries
 
 The data file, docs/assets/bench-page.json, holds one row per run and the figure's words. Every median, axis and label
 is computed here from the rows, so a new run is a new row and this one command; nothing in the drawing is typed by hand.
@@ -39,7 +40,7 @@ OUT = {
     "dark": ROOT / "docs" / "assets" / "bench-page-dark.svg",
 }
 
-# Colours per theme. Surfaces are GitHub's page colours, so the figure sits on the README as part of it. The accent is
+# Colours per theme. Surfaces are GitHub's page colours, so the figure sits on a page there as part of it. The accent is
 # Gleed's ember (docs/assets/gleed.svg) in light; in dark, Gleed's own #ff8f40 is above the dark lightness band of the
 # palette check (OKLCH L 0.758 against 0.48-0.70), so the accent is the same hue and chroma stepped to L 0.68.
 THEMES = {
@@ -257,17 +258,30 @@ def footprint_note(data, runs):
     return out
 
 
-# The README's figure: its <img> carries the alt text, which this script keeps equal to the data.
-README = ROOT / "README.md"
-README_IMG = re.compile(r'(<img src="docs/assets/bench-page\.svg"[^>]*? alt=")([^"]*)(")')
+# The pages that show the figure, from the repository's root. Each holds exactly one <img> of it, whose alt text this
+# script keeps equal to the data. 2026-12-13: the README no longer shows the figure, and no other page does yet, so the
+# list is empty; a page that shows it is added here. A page that shows it and is not listed stops the script by name, so
+# no copy of the alt text goes unchecked.
+PAGES = []
+FIGURE_IMG = re.compile(r'(<img src="[^"]*assets/bench-page\.svg"[^>]*? alt=")([^"]*)(")')
 
 
-def readme_with_alt(alt):
-    text = README.read_text()
-    found = README_IMG.findall(text)
-    if len(found) != 1:
-        fail(f"README.md has {len(found)} <img> of docs/assets/bench-page.svg with an alt; it needs exactly one")
-    return text, README_IMG.sub(lambda m: m.group(1) + html.escape(alt, quote=True) + m.group(3), text)
+def pages_with_alt(alt):
+    """(path, its text, its text with the alt text the data gives) for each page in PAGES."""
+    candidates = [ROOT / "README.md", *sorted((ROOT / "docs").rglob("*.md"))]
+    shown = [path.relative_to(ROOT).as_posix() for path in candidates if FIGURE_IMG.search(path.read_text())]
+    unlisted = [name for name in shown if name not in PAGES]
+    if unlisted:
+        fail(f"a page shows the figure and is not in PAGES, whose alt text this script keeps: {', '.join(unlisted)}")
+    out = []
+    for name in PAGES:
+        path = ROOT / name
+        text = path.read_text()
+        found = FIGURE_IMG.findall(text)
+        if len(found) != 1:
+            fail(f"{name} has {len(found)} <img> of the figure with an alt; it needs exactly one")
+        out.append((path, text, FIGURE_IMG.sub(lambda m: m.group(1) + html.escape(alt, quote=True) + m.group(3), text)))
+    return out
 
 
 def swarm(xs):
@@ -523,7 +537,7 @@ def draw(data, runs, theme_name):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--check", action="store_true", help="exit 1 when an output is not what the data draws")
-    parser.add_argument("--alt", action="store_true", help="print the alt text for the README")
+    parser.add_argument("--alt", action="store_true", help="print the alt text for a page that shows the figure")
     parser.add_argument("--data", type=Path, default=DATA, help="the data file (default: %(default)s)")
     args = parser.parse_args()
 
@@ -540,13 +554,14 @@ def main():
         else:
             path.write_text(drawn)
             print(f"wrote {path.relative_to(ROOT)} ({len(drawn.encode()):,} bytes)")
-    before, after = readme_with_alt(alt_text(data, runs))
-    if before != after:
-        if args.check:
-            stale.append("README.md (the figure's alt text)")
-        else:
-            README.write_text(after)
-            print("wrote README.md (the figure's alt text)")
+    for path, before, after in pages_with_alt(alt_text(data, runs)):
+        if before != after:
+            name = path.relative_to(ROOT)
+            if args.check:
+                stale.append(f"{name} (the figure's alt text)")
+            else:
+                path.write_text(after)
+                print(f"wrote {name} (the figure's alt text)")
     if stale:
         names = ", ".join(map(str, stale))
         print(f"figure: out of date, run `python3 tools/bench/figure.py`: {names}", file=sys.stderr)

@@ -31,12 +31,15 @@ const SESSIONS: &str = include_str!("../../../../../docs/sessions.md");
 const COMPARED: &str = include_str!("../../../../../docs/compared.md");
 // 2026-12-13: the benchmark document names the command lines each run used; they are held to the parser too.
 const BENCHMARKS: &str = include_str!("../../../../../docs/benchmarks.md");
+// 2026-12-13: the README's install lines (archives, checksums, signatures, building) now live only here; they are held
+// to the parser as the README's were.
+const INSTALL: &str = include_str!("../../../../../docs/install.md");
 
 /// Every document that says what the program does, with whether its prose is about tongs alone: a document that is not
 /// (the contract's `cargo` lines) has its `tongs …` lines held to the parser and its other `--flags` left alone.
 /// `docs/design.md` and `docs/ideas.md` are not here: they say what is planned or was designed, and name commands that
 /// are not built (`tongs acp`).
-const DOCS: [(&str, &str, bool); 19] = [
+const DOCS: [(&str, &str, bool); 20] = [
     ("README.md", README, true),
     ("AGENTS.md", AGENTS, false),
     ("SECURITY.md", SECURITY, true),
@@ -56,10 +59,11 @@ const DOCS: [(&str, &str, bool); 19] = [
     ("docs/sessions.md", SESSIONS, true),
     ("docs/compared.md", COMPARED, true),
     ("docs/benchmarks.md", BENCHMARKS, false),
+    ("docs/install.md", INSTALL, true),
 ];
 
 /// The flags the documents name that no tongs command has, each with whose it is.
-const FOREIGN: [(&str, &str); 16] = [
+const FOREIGN: [(&str, &str); 20] = [
     (
         "--no-reasoning-preserve",
         "llama-server's, in `docs/servers.md`'s section on attaching to it",
@@ -68,17 +72,42 @@ const FOREIGN: [(&str, &str); 16] = [
         "--root",
         "the example MCP server's own flag, in `docs/config.md`'s config file",
     ),
-    ("--release", "cargo's, in the README's build lines"),
-    ("--locked", "cargo's, in the README's build lines"),
-    // 2026-12-12: the README's install lines, copied from `docs/install.md`, name these programs' own flags.
+    // 2026-12-13: the install and build lines left the README for `docs/install.md`, which now names these flags.
+    ("--release", "cargo's, in `docs/install.md`'s build lines"),
+    ("--locked", "cargo's, in `docs/install.md`'s build lines"),
+    (
+        "--git",
+        "cargo install's, in `docs/install.md`'s build lines",
+    ),
+    (
+        "--tag",
+        "cargo install's, in `docs/install.md`'s build lines",
+    ),
     (
         "--check",
-        "sha256sum's and shasum's, in the README's install lines",
+        "sha256sum's and shasum's, in `docs/install.md`'s archive lines",
     ),
-    ("--repo", "gh's, in the README's install lines"),
-    ("--verify", "codesign's, in the README's install lines"),
-    ("--strict", "codesign's, in the README's install lines"),
-    ("--verbose", "codesign's, in the README's install lines"),
+    ("--repo", "gh's, in `docs/install.md`'s archive lines"),
+    (
+        "--verify",
+        "codesign's, in `docs/install.md`'s archive lines",
+    ),
+    (
+        "--strict",
+        "codesign's, in `docs/install.md`'s archive lines",
+    ),
+    (
+        "--verbose",
+        "codesign's, in `docs/install.md`'s archive lines",
+    ),
+    (
+        "--assess",
+        "spctl's, in `docs/install.md`'s section on signing",
+    ),
+    (
+        "--dry-run",
+        "the install script's own, in `docs/install.md`",
+    ),
     ("--wait", "an editor's, in `VISUAL='code --wait'`"),
     (
         "--output",
@@ -713,6 +742,8 @@ fn every_key_of_the_config_file_has_a_row_in_the_config_doc() {
     }
 }
 
+// 2026-12-13: the README's "Make it yours" example left the README; this example holds every key it had, with the same
+// values, so the checks it had are these.
 #[test]
 fn the_config_doc_s_example_file_is_one_the_parser_takes() {
     let start = CONFIG_DOC.find("```json\n").map(|at| at + 8);
@@ -729,28 +760,6 @@ fn the_config_doc_s_example_file_is_one_the_parser_takes() {
     assert_eq!(file.max_turns.map(std::num::NonZeroU32::get), Some(40));
     assert_eq!(file.timeout.map(std::num::NonZeroU64::get), Some(900));
     assert_eq!(file.show.len(), 3, "the example sets three show keys");
-}
-
-#[test]
-fn the_readme_s_make_it_yours_example_is_one_the_parser_takes() {
-    let section = README
-        .split("## Make it yours")
-        .nth(1)
-        .and_then(|rest| rest.split("\n## ").next())
-        .unwrap_or_default();
-    let text = section
-        .split("```json\n")
-        .nth(1)
-        .and_then(|rest| rest.split("```").next())
-        .unwrap_or_default();
-    let file = crate::config::File::parse(text, std::path::Path::new("config.json"))
-        .unwrap_or_else(|error| panic!("the README's example is refused: {error}"));
-    assert_eq!(file.max_turns.map(std::num::NonZeroU32::get), Some(40));
-    assert_eq!(file.show.len(), 3);
-    assert!(
-        section.contains("docs/config.md"),
-        "the section points to the whole list of keys"
-    );
 }
 
 // 2026-12-12: the budgets and the default the documents give are the table's and the code's own words, so a level moved in
@@ -771,8 +780,9 @@ fn the_documents_say_the_budget_table_and_the_default_the_code_holds() {
     .ok()
     .and_then(crate::effort::Settled::default_line)
     .unwrap_or_else(|| panic!("a budget engine with no effort has a default line"));
+    // 2026-12-13: the README no longer gives the table (it says only that a budget is sent, and points to
+    // `docs/servers.md`); every document that gives it is still held here.
     for (name, text) in [
-        ("README.md", README),
         ("CHANGELOG.md", CHANGELOG),
         ("docs/commands.md", COMMANDS),
         ("docs/config.md", CONFIG_DOC),

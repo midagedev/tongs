@@ -142,3 +142,50 @@ says; tongs does not start or stop one.
   answer is readable. A second empty answer in the turn ends the run: exit 79, and the line says it was asked twice. The
   re-ask counts as a turn toward `--max-turns` and as a request in the speed figures. It is shown: one row in the chat,
   an outcome line of `tongs run` that ends `empty:asked`, and the same word on `turn_ended` in `--json`.
+
+## Which servers and models it was run against
+
+Source: [`records/2026-12-12-servers.md`](records/2026-12-12-servers.md), runs R1 to R4 and R6. 2026-12-12; R1 to R4
+with tongs 0.1.0 (commit `637b712172e9`, built from source on aarch64 Linux), R6 with `b48cb2c8a`; one NVIDIA RTX 5090
+(32 GB) on another machine, reached over a TCP forwarder; the model is Qwen4-35B-A3B in the `UD-Q4_K_XL` quantization; one
+server at a time, one request at a time. A request is judged only where a reuse floor exists, so the first request of a
+session is not.
+
+| | `bloomery-serve` 0.4.6 (abc85f3b6ee7), MTP draft, 4 slots | `llama-server` b1-59b7165, 1 slot |
+|---|---|---|
+| `tongs doctor` (R1 to R4): exit, wall time | 0, 0.75 s (freshly started server) | 0, 4.19 s (first start), 1.02 s (again) |
+| same: rows `usage`, `cached`, `tools` | all `✓` (2 calls in one turn) | all `✓` (2 calls in one turn) |
+| same: row `reuse` | `✗ no_rule_fits` | `✗ no_rule_fits` |
+| `tongs doctor --save` after the doctor fixes (R6, `bloomery-serve` 0.4.7 `648b5ef5-dirty`) | all five rows `✓`, `reuse` is `live-append:1`, 3331 tokens a second | not run |
+| a chat with tools, `--reuse live-append:1 --exclusive`: the meter after each turn | 4 prompts: 90, 98, 98, 99 % warm | 3 prompts: 90, 98, 98 % warm |
+| requests judged against the floor that missed it | 0 of 11 (the chat; its first request has no floor) | default flags: 0 of 38 in 5 sessions |
+| same, `llama-server` started with `--no-reasoning-preserve` | not run | 6 of 39 in 5 sessions, each the first request after a new prompt |
+| journal against the server's own log, per request (reread, reused, generated tokens) | 12 of 12 equal | 10 of 10 and 8 of 8 equal (two chats) |
+
+What these runs do not show. One machine, one model and a few sessions each: not a benchmark, not a ranking of servers or
+models. With the build of R1 to R4 the doctor's `reuse` row failed on both servers. On `bloomery-serve` the record traces
+it to the probe: its first 32-token answer was all reasoning, so the extension request was not the sequence the server
+held; sessions with the rule given by hand were judged `met`. Commit `b48cb2c` changed the probe and R6 passed, but R6 also
+ran a newer server build, so it does not say which change mattered. `llama-server` was not run again, and the record gives
+no cause for its failure. Only the `--no-reasoning-preserve` row has misses, and the record reads their cause as an
+inference from the journal, not from the server's code.
+
+Hosted models: the same record, run R5. 2026-12-12; tongs 0.1.0 (`9d3702136`, aarch64 macOS, CI release build) against
+`https://openrouter.ai/api`. The task was one prompt, `tongs run "<fix stats.py's median for even lengths, add
+test_stats.py with three asserts, run it>" --mode all`, with the sandbox on. The check ran outside tongs:
+`median([1,2,3,4]) == 2.5`, `median([3,1,2]) == 2`, and the model's own test file exits 0.
+
+| model | exit | turns | tool calls | independent check | cached of prompt |
+|---|---|---|---|---|---|
+| meta/muse-ember-1.1:free | 0 | 5 | 5 | pass | 10,820 of 14,086 |
+| nvidia/nemotron-3.5-super-vl:free | 0 | 5 | 4 | pass | 0 of 14,706 |
+| nvidia/nemotron-3-ultra-550b-a55b:free | 0 | 5 | 4 | pass | 0 of 15,438 |
+| recursive/flint-v1.1:free | 0 | 6 | 6 | pass (one `shell` call `bad_arguments`, recovered) | 13,184 of 15,994 |
+| liquid/lfm-3-1.7b:free | 0 | 6 | 5 | pass | 15,360 of 18,221 |
+
+Each of the five finished the task and passed the check. Three more were not usable: `scaledown/toolcall:free` refuses a
+request that has no tools (HTTP 400), `google/gemma-4-26b/31b:free` answered 429, and `nvidia/nemotron-3-nano-omni:free`
+gave no answer in 90 s. One run each shows that the wire works against these models, not how good any of them is. In this
+run the doctor's tool check wrongly failed for `meta/muse-ember-1.1:free`, whose answer it cut at 128 tokens; commit
+`b48cb2c` gives that question room for 512 and reports a cut answer as not checked, and no run against a hosted model
+since is recorded.

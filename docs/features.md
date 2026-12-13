@@ -102,3 +102,38 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Empty answer asked again | a model that thinks and then ends its turn with nothing is asked once more, visibly, instead of ending the run | - | yes (an answer that ends with `stop` and holds no text and no call is kept off the path as an `empty` entry, and the run asks once more after an `empty` note, with the answer and its reasoning in no request; a second empty answer in the turn ends the run, `tongs run` exit 79 saying it was asked twice; the chat shows one row, `tongs run` an outcome line ending `empty:asked`, `empty:twice` or `empty:barred`, `--json` the same word on `turn_ended` and a `noted` event; each request counts in the speed figures; the re-ask counts toward `--max-turns`) | - |
 
 85 rows: 49 yes, 12 partial, 0 in progress, 24 no.
+
+## What works, and what does not exist yet
+
+The README gives these two lists in short. Here they are in full; the table above has every feature row by row.
+
+Works today ([`chat.md`](chat.md) describes each part):
+
+- **Tools in a folder you choose:** `read`, `list`, `grep`, `edit`, `write`, `move`, `shell`, and the tools of the MCP
+  servers your config file lists. A `png` or `jpeg` that `read` opens is shown to an engine that takes images.
+  `remember` and `forget` (notes that outlive a session) and `tell` (`--outbox`) are there when that feature is on.
+- **A check of the file after `write` and `edit`:** a built-in scan for unclosed brackets, strings and comments, and the
+  machine's own parser where there is one; at most five findings go back to the model in the tool's result.
+- **A look at the page it made (experimental in 0.1.0: its default may change):** the `page` tool opens a work-folder
+  page or a `localhost` address in a headless Chrome, Chromium, Edge or Brave that is already on the machine and
+  reports errors, failed requests and a blank screen. Before a turn ends, tongs opens the pages the turn wrote, where a
+  `page` call would run without asking (`--mode all`, or an allow rule `page`); elsewhere the turn says `not checked:`
+  (`--no-page-check` turns the check off). It needs one of those browsers, and says so when there is none.
+- **Approval before effect:** a write shows its diff and a command shows itself. Four modes (`ask`, `edits`, `plan`,
+  `all`), allow and deny rules in the config file ([`permissions.md`](permissions.md)).
+- **The conversation is a tree** in an append-only journal on disk. Edit an earlier message to branch, reopen a session
+  where it stopped, and see how much a move would make the server read again before you make it.
+- **The reuse meter and a speed line** after each turn: tokens the server reused and read again, decode and prompt rates
+  and first-token time, each with a named source.
+- **A server that says "not now" is waited for:** `429`, `529` and `502` to `504` are retried with backoff and shown; a
+  server that is still loading its model is told apart from a dead one ([`servers.md`](servers.md)).
+- **Headless runs for scripts:** bounds (`--max-turns`, `--timeout`), JSON events, named exit codes, messages into and out
+  of a running session (`--inbox`, `--outbox`) ([`run.md`](run.md)).
+- **Notes that outlive a session** in two plain text files you own, compaction when the context window fills, and
+  `AGENTS.md` (else `CLAUDE.md`) read into a new session ([`model-context.md`](model-context.md)).
+
+Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, skills, hooks, plugins, background jobs, git
+awareness beyond `.gitignore` and one line saying whether the folder is a repository, web fetch and search, IDE
+integration, and any use of what a server offers beyond the OpenAI API (forked and saved cache states). Tool calls that
+change files are not undone when you switch branches: a branch is of the conversation, not of the folder.
+[`ideas.md`](ideas.md) holds what is planned and not built.
