@@ -1031,8 +1031,17 @@ impl Session {
     ///
     /// Read-only; dropping this future leaves the session and journal unchanged.
     pub async fn tree(&self) -> Result<TreeView, SessionError> {
-        let snapshot = self.snapshot()?;
-        Ok(snapshot.tree().await?)
+        let mut snapshot = self.snapshot()?;
+        crate::journal::hydrate_tree_in_place(
+            snapshot.store.as_ref(),
+            snapshot.session,
+            &mut snapshot.tree,
+        )
+        .await?;
+        Ok(
+            TreeView::new(snapshot.session, snapshot.tree, Bytes::new(0))
+                .map_err(JournalError::from)?,
+        )
     }
 
     /// The price of a request on `target` against what the session's engine holds, under its facts
@@ -1064,8 +1073,18 @@ impl Session {
     ///
     /// Read-only; dropping this future leaves the session and journal unchanged.
     pub async fn prices(&self) -> Result<Vec<(EntryId, Price)>, SessionError> {
-        let snapshot = self.snapshot()?;
-        Ok(snapshot.prices().await?)
+        let mut snapshot = self.snapshot()?;
+        crate::journal::hydrate_tree_in_place(
+            snapshot.store.as_ref(),
+            snapshot.session,
+            &mut snapshot.tree,
+        )
+        .await?;
+        Ok(price::prices(
+            &snapshot.tree,
+            &snapshot.cached,
+            &snapshot.facts,
+        ))
     }
 
     /// Copies of what a read of the state needs, as one state of the journal: the tree (with any inactive entries still
@@ -1324,8 +1343,9 @@ impl Snapshot {
     ///
     /// Read-only; dropping this future leaves the snapshot and store unchanged.
     pub async fn tree(&self) -> Result<TreeView, JournalError> {
-        let hydrated = self.hydrate().await?;
-        Ok(hydrated.tree()?)
+        let tree =
+            crate::journal::hydrate_tree(self.store.as_ref(), self.session, &self.tree).await?;
+        Ok(TreeView::new(self.session, tree, Bytes::new(0))?)
     }
 
     /// The price of a request on `target`, as [`Session::price`] reads it; `None` when `target` is not a branch point.
@@ -1369,7 +1389,12 @@ impl Snapshot {
     ///
     /// Read-only; dropping this future leaves the snapshot and store unchanged.
     pub async fn prices(&self) -> Result<Vec<(EntryId, Price)>, JournalError> {
-        Ok(self.hydrate().await?.prices())
+        if self.tree.is_hydrated() {
+            return Ok(price::prices(&self.tree, &self.cached, &self.facts));
+        }
+        let tree =
+            crate::journal::hydrate_tree(self.store.as_ref(), self.session, &self.tree).await?;
+        Ok(price::prices(&tree, &self.cached, &self.facts))
     }
 }
 

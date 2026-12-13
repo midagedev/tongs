@@ -1213,6 +1213,24 @@ pub(crate) fn reload_slots<'a>(
     reload_locations(store, session, locations)
 }
 
+/// Reloads every shed slot of `tree` from `store` in place (0 store calls and 0 clones if already hydrated).
+#[inline(never)]
+pub(crate) fn hydrate_tree_in_place<'a>(
+    store: &'a dyn Store,
+    session: SessionId,
+    tree: &'a mut Tree,
+) -> BoxFuture<'a, Result<(), JournalError>> {
+    Box::pin(async move {
+        if tree.is_hydrated() {
+            return Ok(());
+        }
+        let locations = tree.all_shed_locations();
+        let reloaded = reload_locations(store, session, locations).await?;
+        tree.install_reloaded(reloaded);
+        Ok(())
+    })
+}
+
 /// Clones `tree` and reloads every shed slot from `store` (0 store calls if `tree` is already hydrated).
 #[inline(never)]
 pub(crate) fn hydrate_tree<'a>(
