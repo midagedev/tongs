@@ -368,6 +368,7 @@ struct Inner {
 mod command;
 mod engine;
 
+pub use command::CommandOutcome;
 pub use engine::{Moved, Unrecorded};
 
 /// The state was held by another call.

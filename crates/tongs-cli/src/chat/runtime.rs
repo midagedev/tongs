@@ -45,14 +45,13 @@ use tokio::sync::mpsc;
 use tokio::time::sleep;
 use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
-use tongs_core::entry::CommandEntry;
 use tongs_core::events::{EventStream, Refusal};
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
 use tongs_core::memory::{MemoryError, Notebook};
 use tongs_core::run::{
-    CommandError, Harness, HydratedSnapshot, RunEnd, RunError, Session, SessionError, Snapshot,
-    UserInput,
+    CommandError, CommandOutcome, Harness, HydratedSnapshot, RunEnd, RunError, Session,
+    SessionError, Snapshot, UserInput,
 };
 use tongs_core::skills::SkillCatalog;
 use tongs_core::store::{
@@ -538,8 +537,9 @@ pub(crate) struct Live<'a> {
 enum Done {
     /// A run's: it returned, or was dropped at the end of its grace after its token fired.
     Run(Graced<Result<RunEnd, RunError>>),
-    /// A shell line's: it returned, or was dropped at the end of its grace after its token fired.
-    Shell(Graced<Result<CommandEntry, CommandError>>),
+    /// A shell line's: the entry and whether a job it left in its background was stopped, or dropped at the end of its
+    /// grace after its token fired.
+    Shell(Graced<Result<CommandOutcome, CommandError>>),
     /// A switch's: how it went, or dropped at the end of its grace after its token fired.
     Connected(Graced<Connected>),
     /// A move's: it returned, or was dropped at the end of its grace after a quit.
@@ -1028,7 +1028,7 @@ fn act(
             Action::Shell { command, cancel } => {
                 let session = session.clone();
                 tasks.spawn(async move {
-                    let run = session.run_command(&command, cancel.clone());
+                    let run = session.run_command_outcome(&command, cancel.clone());
                     Done::Shell(with_grace(run, cancel).await)
                 });
             }

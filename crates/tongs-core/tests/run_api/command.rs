@@ -12,7 +12,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{CommandEnd, CommandEntry, EntryBody};
-use tongs_core::run::{CommandError, RunError, Session, UserInput};
+use tongs_core::run::{CommandError, CommandOutcome, RunError, Session, UserInput};
 use tongs_core::store::{Durability, Store};
 use tongs_core::tools::{
     AllowAll, Probe, Sandbox, SandboxChoice, SandboxState, ShellConfig, ShellEnv, ToolError,
@@ -447,4 +447,106 @@ async fn a_command_of_the_person_is_never_confined_while_the_models_call_in_the_
         Some("person\n"),
         "a `!` line is the person's own command and is not confined"
     );
+}
+
+#[tokio::test]
+async fn run_command_outcome_reports_a_stopped_background_process_and_not_an_ordinary_exit() {
+    let dir = TempDir::new("cmd-outcome-bg");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![]);
+    let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+
+    let plain = session
+        .run_command_outcome("echo hi", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        plain,
+        CommandOutcome {
+            entry: CommandEntry {
+                command: "echo hi".to_owned(),
+                ended: CommandEnd::Exited { code: 0 },
+                output: "hi\n".to_owned(),
+            },
+            stopped_background: false,
+        },
+        "a command that leaves nothing running in its group reports stopped_background = false"
+    );
+
+    let bg = session
+        .run_command_outcome(
+            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > bg.pid; echo started",
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bg.entry.ended, CommandEnd::Exited { code: 0 });
+    assert_eq!(bg.entry.output, "started\n");
+    assert!(
+        bg.stopped_background,
+        "a `!… &` command that exits while a background child is still in its group sets stopped_background"
+    );
+    let pid = pid_in(&dir, "bg.pid").await;
+    gone(pid).await;
+}
+
+#[tokio::test]
+async fn run_command_outcome_cancel_safety_for_token_and_drop() {
+    // Token cancellation: returns Cancelled with stopped_background = false, ends the process group, and keeps the entry.
+    let dir = TempDir::new("cmd-outcome-cancel");
+    let token_rig = rig().tools(Arc::new(AllowAll)).build(vec![]);
+    let session = token_rig
+        .harness
+        .new_session(tool_spec(&dir))
+        .await
+        .unwrap();
+    let cancel = CancellationToken::new();
+    let run = {
+        let (session, cancel) = (session.clone(), cancel.clone());
+        tokio::spawn(async move {
+            session
+                .run_command_outcome("echo before; sleep 30 & echo $! > token.pid; wait", cancel)
+                .await
+        })
+    };
+    let pid = pid_in(&dir, "token.pid").await;
+    cancel.cancel();
+    let outcome = within(run).await.unwrap().unwrap();
+    assert_eq!(outcome.entry.ended, CommandEnd::Cancelled);
+    assert!(
+        !outcome.stopped_background,
+        "a cancelled command ended its group by cancel, not as a background process left on exit"
+    );
+    gone(pid).await;
+    assert_eq!(
+        kinds(&token_rig.entries(session.id()).await),
+        ["header", "command"]
+    );
+
+    // Dropping the future mid-run: ends the process group immediately, writes nothing to the journal, and releases the session door.
+    let drop_dir = TempDir::new("cmd-outcome-drop");
+    let drop_rig = rig().tools(Arc::new(AllowAll)).build(vec![]);
+    let drop_session = drop_rig
+        .harness
+        .new_session(tool_spec(&drop_dir))
+        .await
+        .unwrap();
+    let dropped_pid = tokio::select! {
+        res = drop_session.run_command_outcome(
+            "sleep 30 </dev/null >/dev/null 2>&1 & echo $! > drop.pid; wait",
+            CancellationToken::new(),
+        ) => panic!("command finished before drop: {res:?}"),
+        pid = pid_in(&drop_dir, "drop.pid") => pid,
+    };
+    gone(dropped_pid).await;
+    assert_eq!(
+        kinds(&drop_rig.entries(drop_session.id()).await),
+        ["header"],
+        "dropping run_command_outcome while the command runs writes nothing to the journal"
+    );
+    let follow_up = drop_session
+        .run_command_outcome("echo after-drop", CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(follow_up.entry.output, "after-drop\n");
+    assert!(!follow_up.stopped_background);
 }

@@ -127,7 +127,7 @@ pub use input::{RunEnd, Stop, UserInput};
 pub use jitter::{FixedJitter, Jitter, RandomJitter};
 pub use price::{Cached, Price, price, prices};
 pub use retry::{GaveUp, Retries, UnreadableMark};
-pub use session::{HydratedSnapshot, Moved, Session, Snapshot, Unrecorded};
+pub use session::{CommandOutcome, HydratedSnapshot, Moved, Session, Snapshot, Unrecorded};
 pub use timer::{FixedTimer, Timer, TokioTimer};
 pub use told::PathNotes;
 pub use turn::PROBED_READ_MARGIN;

@@ -112,6 +112,11 @@ const OUTPUT_HELD_OPEN: &str =
 /// group, one look and the kill at the reap): 0 of 20 jobs survived either plain form, the recipe's 20 of 20].
 const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
 
+/// What a person is told when a command they ran ended on its own with a process it started still in its group, which
+/// was stopped with it (issue #19): the facts of the model's `note: ` line, without what the model is told to do.
+pub const STOPPED_BACKGROUND_NOTICE: &str =
+    "a background process was still running when the command ended and was stopped";
+
 /// Where the timeout a call ran under came from, against the longest the host allows: what a result that ended on the
 /// timeout says of it, and what the model can do next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,7 +196,8 @@ pub struct ShellReport {
     /// command that ran unconfined.
     pub denial_hint: Option<Sandbox>,
     /// Whether a process the command started was still in its group when its main process ended, as the executor saw
-    /// it ([`LeftBehind`]). What the result makes of it is the model's text alone ([`ShellReport::render`]).
+    /// it ([`LeftBehind`]). The result makes the model's text of it ([`ShellReport::render`]);
+    /// [`ShellReport::stopped_background`] is what a host reads to tell the person.
     pub left: LeftBehind,
 }
 
@@ -255,6 +261,15 @@ impl ShellReport {
         }
     }
 
+    /// Whether the command ended on its own (an exit or a signal, not the timeout or a cancel) while a process it started
+    /// was still in its group, so the group was ended with it ([`LeftBehind::Running`]): the model's result says so on
+    /// its last `note: ` line, and a host tells the person ([`STOPPED_BACKGROUND_NOTICE`]).
+    #[must_use]
+    pub const fn stopped_background(&self) -> bool {
+        matches!(self.ended, Ended::Exited { .. } | Ended::Signaled { .. })
+            && matches!(self.left, LeftBehind::Running)
+    }
+
     /// The output alone, as the model reads it after the exit line: what [`ShellReport::render`] has there, except that
     /// a command that wrote nothing gives an empty text (the result says `(no output)`). A person's command keeps this
     /// in its journal entry ([`crate::entry::CommandEntry::output`]).
@@ -299,8 +314,7 @@ impl ShellReport {
     /// names the processes it started, so it gets no second line; and a person's `!` line keeps the command's own
     /// bytes ([`Self::output_text`]), as it keeps no advice of the tool's.
     fn push_left_running(&self, out: &mut String) {
-        let own_end = matches!(self.ended, Ended::Exited { .. } | Ended::Signaled { .. });
-        if own_end && self.left == LeftBehind::Running {
+        if self.stopped_background() {
             if !out.ends_with('\n') {
                 out.push('\n');
             }
@@ -1530,6 +1544,42 @@ mod tests {
         ShellReport {
             ended,
             ..report(output, OutputEnd::Closed)
+        }
+    }
+
+    #[test]
+    fn a_report_says_a_background_process_was_stopped_only_for_an_own_end_that_left_one() {
+        let plain = |ended: Ended| ShellReport {
+            ended,
+            ..report(captured("started\n", 0), OutputEnd::Closed)
+        };
+        for ended in [
+            Ended::Exited { code: 0 },
+            Ended::Exited { code: 3 },
+            Ended::Signaled { signal: 9 },
+        ] {
+            assert!(
+                !plain(ended).stopped_background(),
+                "{ended:?}: nothing left behind is nothing stopped"
+            );
+            let leaving = ShellReport {
+                left: LeftBehind::Running,
+                ..plain(ended)
+            };
+            assert!(
+                leaving.stopped_background(),
+                "{ended:?}: a command that ended on its own with a job still in its group had it stopped (issue #19)"
+            );
+        }
+        for ended in [Ended::TimedOut, Ended::Cancelled] {
+            let leaving = ShellReport {
+                left: LeftBehind::Running,
+                ..plain(ended)
+            };
+            assert!(
+                !leaving.stopped_background(),
+                "{ended:?}: the timeout or the cancel ended the group, and the first line already says so"
+            );
         }
     }
 

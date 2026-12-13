@@ -5500,7 +5500,7 @@ mod shell_line {
 
     use tongs_core::entry::{CommandEnd, CommandEntry};
     use tongs_core::journal::JournalError;
-    use tongs_core::run::CommandError;
+    use tongs_core::run::{CommandError, CommandOutcome};
     use tongs_core::store::{StoreError, StoreOp};
 
     use super::super::Out;
@@ -5511,6 +5511,14 @@ mod shell_line {
             command: "ls".to_owned(),
             ended,
             output: output.to_owned(),
+        }
+    }
+
+    /// What the session returns for a command that ran and left nothing running behind it.
+    fn outcome(ended: CommandEnd, output: &str) -> CommandOutcome {
+        CommandOutcome {
+            entry: entry(ended, output),
+            stopped_background: false,
         }
     }
 
@@ -5548,7 +5556,7 @@ mod shell_line {
     #[test]
     fn a_command_that_ended_is_drawn_its_turn_ends_and_the_tree_is_read_again() {
         let (mut rig, _cancel) = running();
-        rig.chat.shell_done(Finish::Returned(Ok(entry(
+        rig.chat.shell_done(Finish::Returned(Ok(outcome(
             CommandEnd::Exited { code: 0 },
             "a.txt\nb.txt\n",
         ))));
@@ -5582,8 +5590,10 @@ mod shell_line {
             Turn::Cancelling,
             "and the router knows a stop is on its way"
         );
-        rig.chat
-            .shell_done(Finish::Returned(Ok(entry(CommandEnd::Cancelled, "half\n"))));
+        rig.chat.shell_done(Finish::Returned(Ok(outcome(
+            CommandEnd::Cancelled,
+            "half\n",
+        ))));
         let text = rig.draw();
         assert!(text.contains("◌ cancelled"), "{text}");
         assert_eq!(rig.chat.out.turn(), Turn::Idle);
@@ -5600,7 +5610,7 @@ mod shell_line {
             "the chat waits for the process group to end"
         );
         rig.chat
-            .shell_done(Finish::Returned(Ok(entry(CommandEnd::Cancelled, ""))));
+            .shell_done(Finish::Returned(Ok(outcome(CommandEnd::Cancelled, ""))));
         assert_eq!(rig.chat.ending(), Some(Exit::Terminated));
     }
 
@@ -5682,6 +5692,39 @@ mod shell_line {
             "the output is above the row that names the lost record:\n{flat}"
         );
         assert_eq!(rig.chat.out.turn(), Turn::Idle, "the turn ended");
+    }
+
+    #[test]
+    fn a_command_that_stopped_a_background_process_tells_the_person_in_a_note_row_before_the_run_ends()
+     {
+        let (mut rig, _cancel) = running();
+        rig.chat.shell_done(Finish::Returned(Ok(CommandOutcome {
+            entry: entry(CommandEnd::Exited { code: 0 }, "started\n"),
+            stopped_background: true,
+        })));
+        let text = rig.draw();
+        let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let notice = "a background process was still running when the command ended";
+        assert!(
+            flat.contains(notice),
+            "2026-12-13 (issue #19): a `!` line whose job was stopped with it says so, as a model's call's result does: {text}"
+        );
+        assert!(
+            flat.find("✓ exit 0") < flat.find(notice),
+            "the row comes after the command's own, before the run's end: {flat}"
+        );
+        assert_eq!(rig.chat.out.turn(), Turn::Idle, "the turn ended");
+
+        let (mut rig, _cancel) = running();
+        rig.chat.shell_done(Finish::Returned(Ok(outcome(
+            CommandEnd::Exited { code: 0 },
+            "a.txt\n",
+        ))));
+        let text = rig.draw();
+        assert!(
+            !text.contains("background process"),
+            "nothing was left running: nothing is said:\n{text}"
+        );
     }
 
     #[test]

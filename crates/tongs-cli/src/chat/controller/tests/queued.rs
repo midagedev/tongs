@@ -4,6 +4,7 @@
 
 use super::*;
 use tongs_core::entry::{CommandEnd, CommandEntry};
+use tongs_core::run::CommandOutcome;
 
 use crate::chat::engines::Connected;
 
@@ -67,12 +68,15 @@ fn run_returns(rig: &mut Rig) {
         .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
 }
 
-/// What a command that ran left in the journal.
-fn ran(command: &str, ended: CommandEnd) -> CommandEntry {
-    CommandEntry {
-        command: command.to_owned(),
-        ended,
-        output: format!("{command} said hi\n"),
+/// What a command that ran left in the journal, with nothing it started left running behind it.
+fn ran(command: &str, ended: CommandEnd) -> CommandOutcome {
+    CommandOutcome {
+        entry: CommandEntry {
+            command: command.to_owned(),
+            ended,
+            output: format!("{command} said hi\n"),
+        },
+        stopped_background: false,
     }
 }
 

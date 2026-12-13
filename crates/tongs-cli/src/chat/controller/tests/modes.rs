@@ -757,6 +757,7 @@ mod yours {
     //! when the chat is quit behind it, before the chat ends) exactly as it is behind a run.
 
     use tongs_core::entry::{CommandEnd, CommandEntry};
+    use tongs_core::run::CommandOutcome;
 
     use super::*;
     use crate::chat::context::Context;
@@ -775,11 +776,14 @@ mod yours {
         (rig, seat)
     }
 
-    fn entry(ended: CommandEnd) -> CommandEntry {
-        CommandEntry {
-            command: "ls".to_owned(),
-            ended,
-            output: "a.txt\n".to_owned(),
+    fn entry(ended: CommandEnd) -> CommandOutcome {
+        CommandOutcome {
+            entry: CommandEntry {
+                command: "ls".to_owned(),
+                ended,
+                output: "a.txt\n".to_owned(),
+            },
+            stopped_background: false,
         }
     }
 

@@ -40,8 +40,9 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 - On Windows, a path that starts with `~` was refused as `no_home` unless `HOME` was set: `USERPROFILE` is read when
   `HOME` is not, for the chat, for `tongs run PROMPT` and for the `~` of `tongs sessions` (`chat::home_for`).
 - A reopened session shows no reason rows and no wrapped check lines.
-- A `!` line with a job in its background (`!… &`) ends the job as a model's call does, and the person is told nothing:
-  the line that says a job was stopped is in the model's result only (issue #19, 2026-12-13).
+- A `!` line with a job in its background (`!… &`) ends the job as a model's call does, and the person was told nothing:
+  the line that says a job was stopped is now a note row before the run's end, after the command's own row (issue #19,
+  2026-12-13; `Session::run_command_outcome`).
 
 **Docs:** shorten the longest table cells.
 

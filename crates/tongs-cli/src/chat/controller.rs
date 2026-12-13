@@ -92,16 +92,20 @@ use std::sync::Arc;
 
 use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
-use tongs_core::entry::{CommandEntry, HeadName};
+use tongs_core::entry::HeadName;
 use tongs_core::events::{CallOutcome, Event, Refusal, RunStart, TurnEnd};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::memory::MemoryError;
 use tongs_core::outcome::Reused;
-use tongs_core::run::{CommandError, RunEnd, RunError, SessionError, Stop as CoreStop};
+use tongs_core::run::{
+    CommandError, CommandOutcome, RunEnd, RunError, SessionError, Stop as CoreStop,
+};
 use tongs_core::speed::{Ledger, Requested};
 use tongs_core::store::{Recalled, StoreError};
 use tongs_core::todo::{TodoEdit, TodoList};
-use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, WorkFiles};
+use tongs_core::tools::{
+    ApprovalMode, Decision, ModeSeat, Recorded, STOPPED_BACKGROUND_NOTICE, ToolError, WorkFiles,
+};
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::title;
 use tongs_tui::{
@@ -529,8 +533,9 @@ pub(crate) enum Wake {
     Ask(Ask),
     /// The run's task ended: it returned, or was dropped at the end of its grace.
     Run(Finish<Result<RunEnd, RunError>>),
-    /// A shell line's task ended: it returned, or was dropped at the end of its grace.
-    Shell(Finish<Result<CommandEntry, CommandError>>),
+    /// A shell line's task ended: its outcome (the entry, and whether a job it left was stopped) returned, or was dropped
+    /// at the end of its grace.
+    Shell(Finish<Result<CommandOutcome, CommandError>>),
     /// A switch's task ended: it returned how it went, or was dropped at the end of its grace.
     Connected(Finish<Connected>),
     /// A move's task ended: it returned, or was dropped at the end of its grace after a quit.
@@ -3022,11 +3027,12 @@ impl Controller {
         self.pacer.mark_dirty();
     }
 
-    /// The shell line's task is over: its entry is in the journal, or it ran nothing. The UI draws the command (its line,
-    /// its output, how it ended) and its run ends there; a command that did not run is a refusal row, which ends it too.
-    /// The tree is read again, for the entry it added. A quit waited for this end: the chat leaves now, writing a switch of
-    /// the permission mode it still owes first ([`Controller::leave`]).
-    fn shell_done(&mut self, finish: Finish<Result<CommandEntry, CommandError>>) {
+    /// The shell line's task is over: its entry is in the journal (and whether a job it left in its background was
+    /// stopped with it), or it ran nothing. The UI draws the command (its line, its output, how it ended) and its run
+    /// ends there; a command that did not run is a refusal row, which ends it too. The tree is read again, for the entry
+    /// it added. A quit waited for this end: the chat leaves now, writing a switch of the permission mode it still owes
+    /// first ([`Controller::leave`]).
+    fn shell_done(&mut self, finish: Finish<Result<CommandOutcome, CommandError>>) {
         let cancel = match &mut self.out {
             Out::Live(lanes) => match mem::take(&mut lanes.job) {
                 Job::Shell(Errand { start: _, cancel }) => cancel,
@@ -3054,8 +3060,16 @@ impl Controller {
             Cancel::Armed(_) | Cancel::Fired => false,
         };
         match finish {
-            Finish::Returned(Ok(entry)) => {
-                self.show(shell_ran_event(&entry));
+            Finish::Returned(Ok(outcome)) => {
+                self.show(shell_ran_event(&outcome.entry));
+                // 2026-12-13 (issue #19): a job the line left in its background was stopped with the command, as a
+                // model's call's is, and the person was told nothing (the model's result alone had the line). The row
+                // goes before the run's end, which draws the line that says the run is over.
+                if outcome.stopped_background {
+                    self.show(UiEvent::Noted {
+                        text: STOPPED_BACKGROUND_NOTICE.to_owned(),
+                    });
+                }
                 self.show(UiEvent::TurnEnded { stop: Stop::Done });
             }
             // The command ran and the journal could not hold it: what it printed is still shown (above the row), the row

@@ -4,6 +4,7 @@
 use std::io;
 
 use tongs_core::entry::{CommandEnd, CommandEntry};
+use tongs_core::run::CommandOutcome;
 
 use super::*;
 use crate::chat::workspace::{Branch, ProjectName, Unread, Workspace};
@@ -113,10 +114,13 @@ fn a_run_that_ends_and_a_shell_line_that_ends_each_ask_for_the_branch_once() {
     rig.typed("!ls");
     rig.key(Key::plain(KeyCode::Enter));
     rig.prompts();
-    rig.chat.shell_done(Finish::Returned(Ok(CommandEntry {
-        command: "ls".to_owned(),
-        ended: CommandEnd::Exited { code: 0 },
-        output: String::new(),
+    rig.chat.shell_done(Finish::Returned(Ok(CommandOutcome {
+        entry: CommandEntry {
+            command: "ls".to_owned(),
+            ended: CommandEnd::Exited { code: 0 },
+            output: String::new(),
+        },
+        stopped_background: false,
     })));
     let asked = rig.asked_of_runtime();
     assert_eq!(
