@@ -26,15 +26,17 @@ fn a_whole_file_write_is_the_file_as_it_is_against_the_content() {
          }\n",
         "one hunk, the changed lines and their context; no file header"
     );
-    assert_eq!((change.added, change.removed), (2, 2));
-    assert_eq!(change.size(), "+2 −2");
+    let applied = tongs_core::tools::AppliedChange::of(LIB, after).unwrap();
+    assert_eq!((applied.added, applied.removed), (2, 2));
+    assert_eq!(applied.size(), "+2 −2");
 }
 
 #[test]
 fn a_new_file_is_all_added_lines() {
     let change = change("write", &write("a\nb\n"), None).unwrap();
     assert_eq!(change.diff, "@@ -0,0 +1,2 @@\n+a\n+b\n");
-    assert_eq!(change.size(), "+2", "a side with none is left out");
+    let applied = tongs_core::tools::AppliedChange::of("", "a\nb\n").unwrap();
+    assert_eq!(applied.size(), "+2", "a side with none is left out");
 }
 
 #[test]
@@ -48,8 +50,13 @@ fn an_edit_is_the_file_with_its_one_replacement() {
         Some(LIB),
     )
     .unwrap();
-    assert_eq!((change.added, change.removed), (3, 1));
-    assert_eq!(change.size(), "+3 −1");
+    let after = LIB.replace(
+        "    s.parse().unwrap()\n",
+        "    s.trim()\n        .parse()\n        .unwrap()\n",
+    );
+    let applied = tongs_core::tools::AppliedChange::of(LIB, &after).unwrap();
+    assert_eq!((applied.added, applied.removed), (3, 1));
+    assert_eq!(applied.size(), "+3 −1");
     assert!(
         change.diff.starts_with("@@ -1,3 +1,5 @@\n pub fn parse"),
         "{}",
@@ -94,7 +101,8 @@ fn a_call_the_core_would_refuse_has_no_diff_and_says_why() {
 fn a_removed_line_that_starts_with_dashes_is_a_line_of_the_diff() {
     let change = change("write", &write("x\n"), Some("-- a comment\nx\n")).unwrap();
     assert_eq!(change.diff, "@@ -1,2 +1 @@\n--- a comment\n x\n");
-    assert_eq!(change.size(), "−1");
+    let applied = tongs_core::tools::AppliedChange::of("-- a comment\nx\n", "x\n").unwrap();
+    assert_eq!(applied.size(), "−1");
 }
 
 /// A work folder at a temporary folder `name`, which is made again empty, and the folder's own canonical name.

@@ -214,6 +214,7 @@ fn one_of_each() -> Vec<Event> {
             tool: ToolName::new("write"),
             entry: EntryId::from_bytes([3; 16]),
             outcome: CallOutcome::NotRun,
+            change: None,
         },
         Event::RepeatBlocked {
             call: CallId::new("c1"),
@@ -873,6 +874,7 @@ fn every_outcome_of_a_call_has_its_own_kind_and_unreported_times_are_null() {
             tool: ToolName::new("read"),
             entry: EntryId::from_bytes([4; 16]),
             outcome,
+            change: None,
         });
         assert_eq!(value["outcome"], want, "{value}");
         assert_eq!(value["entry"], EntryId::from_bytes([4; 16]).to_string());

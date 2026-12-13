@@ -3,8 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › and the tests?
 
-✓ read tests/…  3 ms
-✓ read tests/…  3 ms
+✓ read ×2  parse.rs
 
 The tests cover the
 empty input now.

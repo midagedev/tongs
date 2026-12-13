@@ -347,6 +347,7 @@ fn turn(s: &mut Script) -> &mut Script {
         took_ms: None,
         images: Vec::new(),
         reason: Reason::Unsaid,
+        change: None,
     })
     .wait(80);
     s.stream(ANSWER, 40)
@@ -434,6 +435,7 @@ pub(crate) fn meter_move() -> Vec<Msg> {
             took_ms: Some(3),
             images: Vec::new(),
             reason: Reason::Unsaid,
+            change: None,
         });
         s.usage(3_700 + 100 * id, 128, UiVerdict::Met);
     }
@@ -896,6 +898,8 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("todo_carried", todo_carried()),
         ("todo_all_done", todo_all_done()),
         ("todo_slash", todo_slash()),
+        ("fold", fold()),
+        ("edit_after", edit_after()),
     ]
 }
 
@@ -1409,6 +1413,7 @@ fn finished(s: &mut Script, id: u64, outcome: ToolOutcome, took_ms: Option<u64>)
         took_ms,
         images: Vec::new(),
         reason: Reason::Unsaid,
+        change: None,
     })
 }
 
@@ -1474,6 +1479,7 @@ fn finished_saying(
         took_ms,
         images: Vec::new(),
         reason,
+        change: None,
     })
 }
 
@@ -1617,6 +1623,7 @@ pub(crate) fn tool_image() -> Vec<Msg> {
             size: "94 KiB".to_owned(),
         }],
         reason: Reason::Unsaid,
+        change: None,
     })
     .wait(80);
     s.ev(UiEvent::Context {
@@ -2065,6 +2072,7 @@ fn demo_turn(s: &mut Script) {
         took_ms: Some(1_380),
         images: Vec::new(),
         reason: Reason::Unsaid,
+        change: None,
     })
     .wait(160);
     request(s, 36_000, 0);
@@ -2096,6 +2104,7 @@ fn demo_turn(s: &mut Script) {
         took_ms: Some(38),
         images: Vec::new(),
         reason: Reason::Unsaid,
+        change: None,
     })
     .wait(80);
     request(s, 36_000, 0);
@@ -2111,6 +2120,7 @@ fn demo_turn(s: &mut Script) {
         took_ms: Some(1_060),
         images: Vec::new(),
         reason: Reason::Unsaid,
+        change: None,
     })
     .wait(80);
     request(s, 36_000, 0);
@@ -2526,5 +2536,67 @@ pub(crate) fn shell_refused() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
     s.typed("!  ").enter().wait(160);
+    s.msgs
+}
+
+/// Consecutive ok lookup calls (`grep`, `read`) fold into one row each, showing unique path suffixes at 80 columns and
+/// dropping trailing targets behind `+K` at 40 columns.
+pub(crate) fn fold() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("where does grep handle long lines?")
+        .enter()
+        .wait(160);
+    for (id, took) in [(1, 166), (2, 67)] {
+        tool(&mut s, id, "grep", "crates").wait(80);
+        finished(&mut s, id, ToolOutcome::Done { exit: None }, Some(took)).wait(80);
+    }
+    for (id, path, took) in [
+        (3, "crates/tongs-core/src/tools/files.rs", 0),
+        (4, "crates/tongs-core/src/tools/cx.rs", 1),
+        (5, "crates/tongs-core/tests/tools_suite/files.rs", 0),
+        (6, "crates/tongs-core/src/tools/files/grep.rs", 2),
+    ] {
+        tool(&mut s, id, "read", path).wait(80);
+        finished(&mut s, id, ToolOutcome::Done { exit: None }, Some(took)).wait(80);
+    }
+    s.stream("It trims long matched lines in grep.rs.", 40)
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+    s.msgs
+}
+
+/// An `all`-mode edit commits its row with its `+a −r` size, then up to 8 indented diff rows without the card bracket,
+/// and a single dim cut row when more lines exist.
+pub(crate) fn edit_after() -> Vec<Msg> {
+    const APPLIED: &str = "\
+@@ -12,4 +12,13 @@
+ fn parse(src: &str) -> Result<Vec<Item>, Error> {
+-    scan(src)
++    if src.is_empty() {
++        return Ok(Vec::new());
++    }
++    let trimmed = src.trim();
++    if trimmed.is_empty() {
++        return Ok(Vec::new());
++    }
++    let mut out = Vec::new();
++    out.extend(scan(trimmed)?);
++    Ok(out)
+ }";
+    let mut s = Script::new();
+    s.typed("handle empty input in parse.rs").enter().wait(160);
+    tool(&mut s, 1, "edit", "src/parse.rs").wait(160);
+    s.ev(UiEvent::ToolFinished {
+        id: 1,
+        outcome: ToolOutcome::Done { exit: None },
+        took_ms: Some(11),
+        images: Vec::new(),
+        reason: Reason::Unsaid,
+        change: Some(APPLIED.to_owned()),
+    })
+    .wait(80);
+    s.stream("Handled empty and blank input in parse.rs.", 40)
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
     s.msgs
 }

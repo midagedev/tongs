@@ -22,12 +22,12 @@ use std::mem;
 use self::lent::{Lent, Put};
 use self::todo::Todo;
 use self::window::Window;
-use crate::approval::{Approval, Arm, CardView};
+use crate::approval::{Approval, Arm, CardView, transcript_diff_rows};
 use crate::cards::{
     ForkNote, MoveRead, Opening, THOUGHT_ROWS, Took, ToolEnd, check_rows, compaction_rows,
-    fork_rows, header, info_rows, move_read_row, note_row, opening_form, prompt_echo,
+    fold_row, fork_rows, header, info_rows, move_read_row, note_row, opening_form, prompt_echo,
     reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, thought_head,
-    thought_room, thought_rows, tool_done, tool_reason,
+    thought_room, thought_rows, tool_done, tool_done_sized, tool_reason,
 };
 use crate::composer::{
     Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
@@ -307,6 +307,92 @@ impl Tail {
     }
 }
 
+/// Whether `name` is one of the lookup tools whose consecutive ok calls fold into one row.
+pub(crate) fn is_foldable_tool(name: &str) -> bool {
+    matches!(name, "read" | "list" | "grep")
+}
+
+/// An open run of consecutive ok calls of one lookup tool (`read`, `list`, `grep`), held in the live region until
+/// another event closes it and commits one transcript row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Fold {
+    /// The tool's name (`read`, `list`, or `grep`).
+    pub(crate) tool: String,
+    /// Raw targets of the calls in order of arrival.
+    pub(crate) targets: Vec<String>,
+    /// Number of calls folded in this run.
+    pub(crate) calls: u32,
+    /// Sum of elapsed milliseconds across calls in this run.
+    pub(crate) took_ms: u64,
+    /// Leading cell indent for the committed and live row.
+    pub(crate) indent: u16,
+    first_command: Option<String>,
+    first_took: Took,
+}
+
+impl Fold {
+    fn open(tool: String, command: Option<String>, elapsed: Took, indent: u16) -> Fold {
+        let mut targets = Vec::new();
+        if let Some(target) = command.as_deref()
+            && !target.is_empty()
+        {
+            targets.push(target.to_owned());
+        }
+        let took_ms = match elapsed {
+            Took::Measured(ms) | Took::Clock(ms) => ms,
+            Took::None => 0,
+        };
+        Fold {
+            tool,
+            targets,
+            calls: 1,
+            took_ms,
+            indent,
+            first_command: command,
+            first_took: elapsed,
+        }
+    }
+
+    fn join(&mut self, command: Option<String>, took: Took) {
+        if let Some(target) = command
+            && !target.is_empty()
+        {
+            self.targets.push(target);
+        }
+        self.calls = self.calls.saturating_add(1);
+        let ms = match took {
+            Took::Measured(ms) | Took::Clock(ms) => ms,
+            Took::None => 0,
+        };
+        self.took_ms = self.took_ms.saturating_add(ms);
+    }
+
+    /// Renders this fold in its committed form: today's single-call row for one call, and the `×N` fold row from two.
+    pub(crate) fn line(&self, width: u16, palette: Palette) -> Line {
+        if self.calls == 1 {
+            tool_done(
+                &self.tool,
+                self.first_command.as_deref(),
+                &ToolEnd::Outcome(ToolOutcome::Done { exit: None }),
+                self.first_took,
+                &[],
+                width,
+                palette,
+            )
+        } else {
+            fold_row(
+                &self.tool,
+                &self.targets,
+                self.calls,
+                self.took_ms,
+                self.indent,
+                width,
+                palette,
+            )
+        }
+    }
+}
+
 /// Everything the UI knows.
 #[derive(Debug)]
 pub struct State {
@@ -391,6 +477,8 @@ pub struct State {
     pub(crate) above: u16,
     /// Explicit selection state for the inline `/` command completion popup.
     pub(crate) slash_pick: SlashPick,
+    /// Open run of consecutive ok lookup calls (`read`, `list`, `grep`), drawn first in the live region until closed.
+    pub(crate) fold: Option<Fold>,
     pending: Vec<Line>,
     /// What the last row put in the transcript is, whether it has left for the scrollback or waits in `pending`
     /// ([`State::put`] is the one writer); [`State::ends_with_text`] is the one reader, which counts the settle slot
@@ -444,6 +532,7 @@ impl State {
             menu: None,
             above: 0,
             slash_pick: SlashPick::Idle,
+            fold: None,
             pending: Vec::new(),
             tail: Tail::Blank,
         }
@@ -681,8 +770,17 @@ impl State {
         self.push_lines_settled(lines);
     }
 
+    /// Commits any open lookup fold into the transcript before a closing event is handled.
+    pub(super) fn close_fold(&mut self) {
+        if let Some(fold) = self.fold.take() {
+            let line = fold.line(self.cols, self.palette);
+            self.push_cards([line]);
+        }
+    }
+
     /// Ends the prose so a card can follow it, with a blank row between the two.
     fn card_follows(&mut self) {
+        self.close_fold();
         self.flush_reasoning();
         self.flush_stream();
         if self.last == Last::Prose {
@@ -703,6 +801,7 @@ impl State {
 
     /// Commits lines that bring their own spacing.
     fn push_spaced(&mut self, lines: impl IntoIterator<Item = Line>) {
+        self.close_fold();
         self.push_lines(lines);
         self.last = Last::Spaced;
     }
@@ -907,6 +1006,7 @@ impl State {
 
     /// Commits the rows of tools still running when their turn ended: each was interrupted.
     fn finish_tools(&mut self, tools: Vec<RunningTool>) {
+        self.close_fold();
         for tool in tools {
             let took = self.now.since(tool.since);
             let line = tool_done(
@@ -924,6 +1024,7 @@ impl State {
 
     /// The live pieces of a turn that ended, final in order: its thought, its prose, its tools.
     fn end_live(&mut self, reasoning: Option<Reasoning>, tools: Vec<RunningTool>) {
+        self.close_fold();
         if let Some(reasoning) = reasoning {
             self.thought_row(&reasoning);
         }
@@ -933,7 +1034,12 @@ impl State {
 
     /// A tool call starts: its row opens under whatever the turn has shown so far.
     fn tool_started(&mut self, id: u64, name: String, command: Option<String>) {
-        self.card_follows();
+        if self.fold.as_ref().is_some_and(|fold| fold.tool != name) {
+            self.close_fold();
+        }
+        if self.fold.is_none() {
+            self.card_follows();
+        }
         let tool = RunningTool {
             id,
             name,
@@ -944,7 +1050,8 @@ impl State {
     }
 
     /// A tool call ends: its row is final, and a call that failed is followed by one dim row that says why, when the
-    /// host knows. Both rows are transcript rows (they scroll, and no live row gives way to them).
+    /// host knows. A Done-ok write or edit with an applied diff is followed by up to 8 indented diff rows (and a dim
+    /// cut row when more lines exist). All rows are transcript rows (they scroll, and no live row gives way to them).
     fn tool_finished(
         &mut self,
         id: u64,
@@ -952,6 +1059,7 @@ impl State {
         took_ms: Option<u64>,
         images: &[UiImage],
         reason: &Reason,
+        change: Option<&str>,
     ) {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
@@ -975,20 +1083,56 @@ impl State {
                 said,
                 recorded_ms,
             );
+            let ok = matches!(
+                outcome,
+                ToolOutcome::Done {
+                    exit: None | Some(0)
+                }
+            );
+            if ok && images.is_empty() && is_foldable_tool(&tool.name) {
+                if let Some(fold) = self.fold.as_mut()
+                    && fold.tool == tool.name
+                {
+                    fold.join(tool.command, time);
+                } else {
+                    self.close_fold();
+                    self.fold = Some(Fold::open(tool.name, tool.command, time, 0));
+                }
+                return;
+            }
+            self.close_fold();
             let end = ToolEnd::Outcome(outcome);
             let command = tool.command.as_deref();
-            let row = tool_done(
-                &tool.name,
-                command,
-                &end,
-                time,
-                images,
-                self.cols,
-                self.palette,
-            );
-            let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
-            std::iter::once(row).chain(why).collect()
+            if ok
+                && images.is_empty()
+                && let Some(change) = change.filter(|diff| !diff.is_empty())
+            {
+                let (size, diff_rows) = transcript_diff_rows(change, 0, self.cols, self.palette);
+                let row = tool_done_sized(
+                    &tool.name,
+                    command,
+                    size.as_deref(),
+                    &end,
+                    time,
+                    self.cols,
+                    self.palette,
+                );
+                std::iter::once(row).chain(diff_rows).collect()
+            } else {
+                let row = tool_done(
+                    &tool.name,
+                    command,
+                    &end,
+                    time,
+                    images,
+                    self.cols,
+                    self.palette,
+                );
+                let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
+                std::iter::once(row).chain(why).collect()
+            }
         } else {
+            self.close_fold();
             let name = format!("tool #{id}");
             vec![tool_done(
                 &name,
@@ -1049,6 +1193,7 @@ impl State {
         self.mode = mode;
         match ending {
             Ending::Nothing => {
+                self.close_fold();
                 self.flush_stream();
                 self.refusal_rows(None, reason, next_step);
                 Vec::new()
@@ -1138,6 +1283,7 @@ impl State {
         let (next, ending) = mem::take(&mut self.mode).end();
         let finished = match ending {
             Ending::Nothing => {
+                self.close_fold();
                 self.mode = next;
                 return Vec::new();
             }
@@ -1309,6 +1455,7 @@ impl State {
         read: Option<Tokens>,
         kept: KeptTurn,
     ) {
+        self.close_fold();
         self.flush_reasoning();
         self.flush_stream();
         let mut lines = compaction_rows(turns, summary, read, kept, self.cols, self.palette);
@@ -1389,6 +1536,7 @@ impl State {
         self.uncounted_images = 0;
         self.title = None;
         self.todo.list = TodoList::default();
+        self.fold = None;
         self.step_over_edit(|mode, _| mode.resumed());
         self.crumb = Crumb::Cool;
     }
@@ -1447,6 +1595,7 @@ impl State {
 
     /// A message of the person's, restored into the transcript below whatever streamed before it.
     fn restore_message(&mut self, text: &str) {
+        self.close_fold();
         self.flush_reasoning();
         self.flush_stream();
         let mut lines = prompt_echo(text, self.cols, self.palette);
@@ -1512,6 +1661,7 @@ impl State {
 
     /// More of the answer: the thought before it ends, and the text buffers into the tail to be settled on commit.
     fn text(&mut self, text: &str) {
+        self.close_fold();
         self.step_over_edit(|mode, now| mode.text(text, now));
         self.flush_reasoning();
         if self.last == Last::Card {
@@ -1526,6 +1676,7 @@ impl State {
     fn reasoned(&mut self, text: &str) {
         match self.show.thinking() {
             Thinking::Line | Thinking::Full => {
+                self.close_fold();
                 self.step_over_edit(|mode, now| mode.thought(text, now));
             }
             Thinking::Off => self.step_over_edit(Mode::thought_unseen),
@@ -1596,7 +1747,8 @@ impl State {
                 took_ms,
                 images,
                 reason,
-            } => self.tool_finished(id, outcome, took_ms, &images, &reason),
+                change,
+            } => self.tool_finished(id, outcome, took_ms, &images, &reason, change.as_deref()),
             UiEvent::ShellRan {
                 command,
                 end,
@@ -2457,6 +2609,7 @@ mod tests {
             took_ms: None,
             images: Vec::new(),
             reason: Reason::Unsaid,
+            change: None,
         };
         let ended = UiEvent::TurnEnded { stop: Stop::Done };
         for (what, settling, tool) in [
@@ -3002,6 +3155,7 @@ mod tests {
                 took_ms: None,
                 images: Vec::new(),
                 reason: Reason::Unsaid,
+                change: None,
             },
         );
         assert_eq!(
@@ -3017,6 +3171,7 @@ mod tests {
                 took_ms: None,
                 images: Vec::new(),
                 reason: Reason::Unsaid,
+                change: None,
             },
         );
         assert_eq!(
@@ -3057,6 +3212,7 @@ mod tests {
                 took_ms: Some(1_000),
                 images: Vec::new(),
                 reason,
+                change: None,
             },
         );
         committed(s)
@@ -3858,6 +4014,7 @@ mod tests {
                 took_ms: Some(5),
                 images: Vec::new(),
                 reason: Reason::Unsaid,
+                change: None,
             },
         );
         assert_eq!(
@@ -4160,6 +4317,7 @@ mod tests {
                 took_ms: Some(12),
                 images: Vec::new(),
                 reason: Reason::Unsaid,
+                change: None,
             },
         );
         request(&mut s, Some(9_000), Some(400), Some(UiVerdict::Met));
@@ -4472,6 +4630,7 @@ mod tests {
                     took_ms: Some(12),
                     images: Vec::new(),
                     reason: Reason::Unsaid,
+                    change: None,
                 },
             );
         }
@@ -5458,6 +5617,7 @@ mod tests {
                 took_ms: None,
                 images: Vec::new(),
                 reason: Reason::Unsaid,
+                change: None,
             }),
             6 => Msg::Event(UiEvent::ApprovalRequested {
                 id: 1,
@@ -5763,6 +5923,7 @@ mod tests {
                     took_ms: None,
                     images: Vec::new(),
                     reason: Reason::Unsaid,
+                    change: None,
                 },
             ),
             ("a wait's end", UiEvent::WaitEnded),
@@ -6186,7 +6347,9 @@ mod tests {
     }
 
     mod compaction;
+    mod edit_diff;
     mod editor;
+    mod fold;
     mod leftover;
     mod mcp;
     mod memory;

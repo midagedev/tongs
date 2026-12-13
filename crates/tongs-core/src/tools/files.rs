@@ -15,7 +15,7 @@ mod tree;
 mod work_files;
 mod write;
 
-use std::io::Read as _;
+use std::io::{ErrorKind, Read as _};
 
 pub use edit::EditTool;
 pub use grep::GrepTool;
@@ -29,7 +29,7 @@ use super::error::ToolError;
 use super::name::ToolName;
 use super::seam::Bytes;
 use super::support::{Stop, io_error, regular};
-use crate::workfolder::WorkPath;
+use crate::workfolder::{Opened, WorkPath};
 
 /// The name of a built-in tool; a constant name always passes the rule, and a test proves it.
 fn builtin_name(name: &str) -> Result<ToolName, ToolError> {
@@ -86,6 +86,39 @@ fn read_text(path: &WorkPath, limit: Bytes, stop: &Stop) -> Result<String, ToolE
             path: path.shown().to_owned(),
         }),
     }
+}
+
+/// Reads an existing UTF-8 text file no larger than `limit` before a `write` overwrites it, for its applied diff.
+/// A missing file returns `Ok(Some(String::new()))`; a directory, special file, binary file, unreadable file or file
+/// over `limit` returns `Ok(None)` so the write proceeds without a diff. Only cancellation stops the call.
+pub(super) fn read_before_text(
+    path: &WorkPath,
+    limit: Bytes,
+    stop: &Stop,
+) -> Result<Option<String>, ToolError> {
+    let (mut file, len) = match path.open_file() {
+        Ok(Opened::File { file, len }) => (file, len),
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Some(String::new())),
+        Ok(Opened::Dir | Opened::Special(_)) | Err(_) => return Ok(None),
+    };
+    if len > limit.get() {
+        return Ok(None);
+    }
+    stop.check()?;
+    let mut bytes = Vec::new();
+    if (&mut file)
+        .take(limit.get().saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    if Bytes::of_len(bytes.len()) > limit {
+        return Ok(None);
+    }
+    Ok(String::from_utf8(bytes)
+        .ok()
+        .filter(|text| !text.contains('\0')))
 }
 
 /// `one` or `many`, by count.

@@ -404,6 +404,7 @@ fn approval_cases() -> Vec<Case> {
                     }],
                     said: Said::Nothing,
                 },
+                change: None,
             },
             places(&[
                 ("/call", HAZARD),
@@ -422,6 +423,7 @@ fn approval_cases() -> Vec<Case> {
                     refusal: Refusal::of(&format!("tool_failed: {HAZARD} — try another way")),
                     took: None,
                 },
+                change: None,
             },
             failed,
         ),
@@ -435,6 +437,7 @@ fn approval_cases() -> Vec<Case> {
                     why: HAZARD.to_owned(),
                     remembered: false,
                 },
+                change: None,
             },
             places(&[("/call", HAZARD), ("/outcome/why", HAZARD)]),
         ),

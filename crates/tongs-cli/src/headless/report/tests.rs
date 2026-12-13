@@ -80,6 +80,7 @@ fn tally_with_one_refusal() -> crate::headless::tally::Tally {
             why: "needs_approval: write a.txt asks".to_owned(),
             remembered: false,
         },
+        change: None,
     });
     tally
 }

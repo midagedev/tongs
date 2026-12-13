@@ -272,6 +272,7 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
             took_ms: Some(12),
             images: Vec::new(),
             reason: Reason::Unsaid,
+            change: None,
         }],
         "and closes with its exit and the time the core measured"
     );
@@ -440,6 +441,7 @@ fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
         took_ms,
         images: Vec::new(),
         reason,
+        change: None,
     };
     let end = |id, outcome, took_ms| end_saying(id, outcome, took_ms, Reason::Unsaid);
     map(&mut mapper, &planned("c1", "rm -rf x"));
@@ -1016,14 +1018,29 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
             allowance: Allowance::Once,
         },
     );
-    let done = map(&mut mapper, &finished("c1", output(None)));
-    let text = drawn([started, done].concat(), 80, 6);
+    let applied = tongs_core::tools::AppliedChange::of("fn a() {}\n", "fn a() {\n    b();\n}\n")
+        .expect("applied edit produces diff");
+    let done = map(
+        &mut mapper,
+        &Event::CallFinished {
+            call: CallId::new("c1"),
+            tool: tool("edit"),
+            entry: EntryId::from_bytes([7; 16]),
+            outcome: output(None),
+            change: Some(Box::new(applied)),
+        },
+    );
+    let text = drawn([started, done].concat(), 80, 12);
     assert!(
         text.contains("✓ edit src/lib.rs +3 −1  12 ms"),
         "the finished row names the same tool and says how big the change was:\n{text}"
     );
+    assert!(
+        text.contains("    2 │ +    b();") && text.contains("  1    │ -fn a() {}"),
+        "and the applied diff follows under the finished row:\n{text}"
+    );
 
-    // A rejected call reads the same name on its card and its row.
+    // A rejected call reads the same name on its card and its row, with no size or diff.
     let mut mapper = Mapper::reading(None, ONE_LINE);
     map(&mut mapper, &planned_file("c2", "edit", "src/lib.rs"));
     let card = map(&mut mapper, &asked_file("c2", "edit", "src/lib.rs", EDIT));
@@ -1039,8 +1056,8 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
     );
     let text = drawn([card, rejected].concat(), 80, 6);
     assert!(
-        text.contains("⊘ edit src/lib.rs +3 −1  rejected") && !text.contains("write"),
-        "one name for the tool:\n{text}"
+        text.contains("⊘ edit src/lib.rs  rejected") && !text.contains("write"),
+        "one name for the tool and no size/diff when rejected:\n{text}"
     );
 }
 

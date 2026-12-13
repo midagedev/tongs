@@ -441,6 +441,7 @@ impl State {
     /// block of the answer is not cut, it finishes below them, so the answer reads whole and the rows sit where they
     /// were asked. A blank row sets them off from prose above and from what comes after.
     pub(super) fn put_notice(&mut self, rows: Vec<Line>) {
+        self.close_fold();
         self.settle_stream();
         let mut lines = Vec::with_capacity(rows.len() + 2);
         if self.last == Last::Prose && self.ends_with_text() {

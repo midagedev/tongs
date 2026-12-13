@@ -886,6 +886,10 @@ pub enum UiEvent {
         /// before the row had one, and not written when there is none.
         #[serde(default, skip_serializing_if = "Reason::is_unsaid")]
         reason: Reason,
+        /// Applied diff of a Done-ok write or edit (`+a −r` and unified hunks), drawn under the call's row. Absent from
+        /// logs written before edits left their change in the transcript, and not written when there is none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        change: Option<String>,
     },
     /// A command the person ran with `!` ended (or, restored from a journal, ran in the past): the transcript gets its
     /// rows. A live one is followed by `TurnEnded { stop: Done }`; a restored one stands alone.

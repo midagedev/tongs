@@ -81,6 +81,20 @@ is built.
   allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
   folder; that one tool of that MCP server), `n` rejects. Nothing is written or run before the answer, unless the mode
   (`edits`, `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).
+- **Lookups fold, and edits leave their change.** Consecutive successful calls of the same lookup tool (`read`, `list`,
+  or `grep`) fold into one row (`✓ read ×3  tools/files.rs · cx.rs · tools_suite/files.rs`), held at the top of the live
+  region while the run is open and committed once when another tool, a failure, a thought, prose, an approval card, a
+  notice, or the end of the turn closes it. A single call keeps its own row unchanged, repeated targets are listed once
+  while `×N` counts calls, trailing targets drop behind ` +K` on narrow screens, and total time shows from 1 s.
+  Every other tool (`shell`, `edit`, `write`, `move`, `page`, MCP, `todo`, memory) keeps one row per call, `Ctrl-X`
+  inspect keeps one entry per call, and `tongs run` keeps one plain line per call.
+
+  Every successful `write` or `edit` commits its row with its `+a −r` size and its applied change beneath it—whether
+  approved on a card or allowed in `edits` or `all` mode—indented without the card's bracket, with one context line
+  above and below each hunk, at most 8 diff rows per call, and one dim row (`… N more lines · ctrl-x shows the call`)
+  when more lines were changed. Failed, rejected, or interrupted writes show no diff. The journal format is unchanged
+  and does not store the before-bytes or applied diff, so a resumed session shows the edit row as before, with no size
+  and no diff.
 - **The reuse meter.** After every run: how many prompt tokens the server reused and how many it read again, as the
   server reported them. Each request also gets a verdict, which `tongs run` prints by name: `met`, `missed`,
   `displaced` or `unknown` when a stated reuse rule (`--reuse`) backs a floor; `no_floor` when none does, and

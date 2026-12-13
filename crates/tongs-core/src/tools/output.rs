@@ -1,6 +1,9 @@
 //! `ToolOutput`: what a tool that ran hands back.
 
 use std::sync::Arc;
+use std::time::Duration;
+
+use similar::{Algorithm, ChangeTag, TextDiff};
 
 use super::check::CheckRecord;
 use crate::image::LabeledImage;
@@ -42,6 +45,103 @@ impl Said {
     }
 }
 
+/// Maximum unified diff rows kept per applied write or edit call (`@@` headers included).
+// PIN(2026-12-13): design value from the tongs242 contract (item 3): 8 diff rows per call in the transcript, with
+// overflow counted in `more_lines` and rendered as a single dim summary row.
+pub const APPLIED_DIFF_ROWS: usize = 8;
+
+/// Maximum bytes kept for a single unified diff row in [`AppliedChange`], so a minified file line never bloats the
+/// event ring.
+// PIN(2026-12-13): design value; wide enough for any readable code row while bounding each event's memory.
+const APPLIED_DIFF_LINE_BYTES: usize = 2048;
+
+/// Context lines kept above and below each hunk in [`AppliedChange`].
+const APPLIED_DIFF_CONTEXT: usize = 1;
+
+/// Time limit for the Myers diff search in [`AppliedChange::of`]; past it the diff stays exact.
+const APPLIED_DIFF_TIME: Duration = Duration::from_millis(50);
+
+/// Bounded unified diff of a file change as `write` or `edit` applied it, carried on
+/// [`crate::events::Event::CallFinished`] for a surface to draw under the call's row. Never enters the model's
+/// context or the journal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppliedChange {
+    /// Lines added across the whole applied change.
+    pub added: usize,
+    /// Lines removed across the whole applied change.
+    pub removed: usize,
+    /// Unified diff hunks with one context line above and below, bounded at [`APPLIED_DIFF_ROWS`] rows.
+    pub diff: String,
+    /// Number of unified diff rows beyond [`APPLIED_DIFF_ROWS`] that were omitted.
+    pub more_lines: usize,
+}
+
+impl AppliedChange {
+    /// Computes the bounded applied change between `before` and `after`, or `None` when they are identical.
+    #[must_use]
+    pub fn of(before: &str, after: &str) -> Option<Self> {
+        if before == after {
+            return None;
+        }
+        let diff = TextDiff::configure()
+            .algorithm(Algorithm::Myers)
+            .timeout(APPLIED_DIFF_TIME)
+            .diff_lines(before, after);
+        let (mut added, mut removed) = (0usize, 0usize);
+        for change in diff.iter_all_changes() {
+            match change.tag() {
+                ChangeTag::Insert => added += 1,
+                ChangeTag::Delete => removed += 1,
+                ChangeTag::Equal => {}
+            }
+        }
+        let unified = diff
+            .unified_diff()
+            .context_radius(APPLIED_DIFF_CONTEXT)
+            .to_string();
+        let mut kept: Vec<&str> = Vec::with_capacity(APPLIED_DIFF_ROWS);
+        let mut total = 0usize;
+        for line in unified.lines() {
+            total += 1;
+            if kept.len() < APPLIED_DIFF_ROWS {
+                let end = line.floor_char_boundary(APPLIED_DIFF_LINE_BYTES);
+                kept.push(line.get(..end).unwrap_or(""));
+            }
+        }
+        Some(Self {
+            added,
+            removed,
+            diff: kept.join("\n"),
+            more_lines: total.saturating_sub(APPLIED_DIFF_ROWS),
+        })
+    }
+
+    /// The added/removed counts as a row writes them: `+2`, `−3`, `+4 −1`, or empty when both are zero.
+    #[must_use]
+    pub fn size(&self) -> String {
+        match (self.added, self.removed) {
+            (0, 0) => String::new(),
+            (added, 0) => format!("+{added}"),
+            (0, removed) => format!("−{removed}"),
+            (added, removed) => format!("+{added} −{removed}"),
+        }
+    }
+
+    /// Encodes this change as a single string for a UI event: plain unified diff when all rows fit, or prefixed by a
+    /// `~ +<added> -<removed> +<more>` header line when rows beyond [`APPLIED_DIFF_ROWS`] were cut.
+    #[must_use]
+    pub fn wire_string(&self) -> String {
+        if self.more_lines == 0 {
+            self.diff.clone()
+        } else {
+            format!(
+                "~ +{} -{} +{}\n{}",
+                self.added, self.removed, self.more_lines, self.diff
+            )
+        }
+    }
+}
+
 /// What the model reads after a tool ran: one text, deterministic for the same input (it enters the prefix, design
 /// §7.5), the exit status of a tool that has one, and the images it returned, each with the label the model reads
 /// before it. A command that exited non-zero and a search that found nothing are outputs, not errors.
@@ -59,6 +159,8 @@ pub struct ToolOutput {
     /// The list a `todo` call set: the run compares it with the list before the call, says `unchanged:` when they are
     /// the same, and tells the surfaces ([`crate::events::Event::Todo`]).
     todo: Option<Arc<TodoList>>,
+    /// Applied diff of a file write or edit for the surface's transcript; never enters the model's context.
+    change: Option<Box<AppliedChange>>,
 }
 
 impl ToolOutput {
@@ -73,7 +175,27 @@ impl ToolOutput {
             check: None,
             said: Said::Nothing,
             todo: None,
+            change: None,
         }
+    }
+
+    /// This output with `change` as the bounded diff applied by a write or edit; the model's text is unchanged.
+    #[must_use]
+    pub fn with_change(mut self, change: AppliedChange) -> Self {
+        self.change = Some(Box::new(change));
+        self
+    }
+
+    /// The bounded diff applied by a write or edit, when present.
+    #[must_use]
+    pub fn change(&self) -> Option<&AppliedChange> {
+        self.change.as_deref()
+    }
+
+    /// Takes the applied diff out of this output.
+    #[must_use]
+    pub fn take_change(&mut self) -> Option<Box<AppliedChange>> {
+        self.change.take()
     }
 
     /// This output with `list` as the list the call set (the `todo` tool).

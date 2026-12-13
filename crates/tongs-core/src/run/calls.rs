@@ -326,7 +326,7 @@ impl Run<'_, '_> {
                 (ToolResult::NotRun, CallOutcome::NotRun)
             }
         };
-        self.finish(call, result, outcome, false).await
+        self.finish(call, result, outcome, None, false).await
     }
 
     /// Answers one call: the repeat rule, the plan, the approval, then the run.
@@ -340,7 +340,7 @@ impl Run<'_, '_> {
         if cancel.is_cancelled() {
             let outcome = CallOutcome::Cancelled { took: None };
             let entry = self
-                .finish(call, ToolResult::Cancelled, outcome, false)
+                .finish(call, ToolResult::Cancelled, outcome, None, false)
                 .await?;
             return Ok(Answered::halt(entry, Halt::Cancelled));
         }
@@ -359,7 +359,7 @@ impl Run<'_, '_> {
             }
             Check::Stop => {
                 let entry = self
-                    .finish(call, ToolResult::NotRun, CallOutcome::NotRun, false)
+                    .finish(call, ToolResult::NotRun, CallOutcome::NotRun, None, false)
                     .await?;
                 return Ok(Answered::halt(entry, Halt::RepeatLimit));
             }
@@ -400,13 +400,13 @@ impl Run<'_, '_> {
                 Asked::Withdrawn => {
                     let outcome = CallOutcome::Cancelled { took: None };
                     let entry = self
-                        .finish(call, ToolResult::Cancelled, outcome, false)
+                        .finish(call, ToolResult::Cancelled, outcome, None, false)
                         .await?;
                     return Ok(Answered::halt(entry, Halt::Cancelled));
                 }
                 Asked::Failed(detail) => {
                     let entry = self
-                        .finish(call, ToolResult::NotRun, CallOutcome::NotRun, false)
+                        .finish(call, ToolResult::NotRun, CallOutcome::NotRun, None, false)
                         .await?;
                     let failed = RunError::ApprovalTransport { detail };
                     return Ok(Answered::halt(entry, Halt::Fail(failed)));
@@ -517,7 +517,7 @@ impl Run<'_, '_> {
         let took = Millis::new(self.ctx.seats.clock.now().get().saturating_sub(since.get()));
         match ran {
             Ok(output) => {
-                let output = self.todo_answered(output);
+                let mut output = self.todo_answered(output);
                 let exit = output.exit();
                 if let Some(post) = output.post() {
                     self.ctx.events.send(Event::Posted {
@@ -528,6 +528,7 @@ impl Run<'_, '_> {
                 }
                 let check = output.check().cloned();
                 let said = output.said().clone();
+                let change = output.take_change();
                 let (text, shown) = output.into_parts();
                 let kept = self.keep_images(shown).await?;
                 let (result, outcome) = match kept {
@@ -570,13 +571,15 @@ impl Run<'_, '_> {
                     }
                 };
                 repeats.record(call, &result);
-                let entry = self.finish(call, result, outcome, effectful).await?;
+                let entry = self
+                    .finish(call, result, outcome, change, effectful)
+                    .await?;
                 Ok(Answered::usable(entry))
             }
             Err(ToolError::Cancelled { .. }) => {
                 let outcome = CallOutcome::Cancelled { took: Some(took) };
                 let entry = self
-                    .finish(call, ToolResult::Cancelled, outcome, effectful)
+                    .finish(call, ToolResult::Cancelled, outcome, None, effectful)
                     .await?;
                 Ok(Answered::halt(entry, Halt::Cancelled))
             }
@@ -662,7 +665,7 @@ impl Run<'_, '_> {
         };
         repeats.record(call, &result);
         let outcome = CallOutcome::Rejected { why, remembered };
-        let entry = self.finish(call, result, outcome, false).await?;
+        let entry = self.finish(call, result, outcome, None, false).await?;
         Ok(Answered::halt(entry, Halt::Rejected))
     }
 
@@ -680,7 +683,7 @@ impl Run<'_, '_> {
             refusal: named.refusal,
             took,
         };
-        self.finish(call, result, outcome, synced).await
+        self.finish(call, result, outcome, None, synced).await
     }
 
     /// Writes `call`'s `tool` entry, synced when `synced` (the call had an effect), and sends its
@@ -690,6 +693,7 @@ impl Run<'_, '_> {
         call: &Call,
         result: ToolResult,
         outcome: CallOutcome,
+        change: Option<Box<crate::tools::AppliedChange>>,
         synced: bool,
     ) -> Result<Arc<Entry>, RunError> {
         let durability = if synced {
@@ -711,6 +715,7 @@ impl Run<'_, '_> {
             tool: call.name.clone(),
             entry: entry.id,
             outcome,
+            change,
         });
         Ok(entry)
     }

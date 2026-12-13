@@ -470,11 +470,89 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32, bool) {
 // starts, for those 8 columns of code on every row.
 const DIFF_GUTTER_MIN_COLS: u16 = 60;
 
+/// Maximum diff rows shown per finished edit/write call in the transcript (`@@` headers included).
+pub(crate) const TRANSCRIPT_DIFF_MAX_ROWS: usize = 8;
+
+/// Formats `(added, removed)` line counts as `+2`, `−3`, or `+4 −1`, or `None` when both are zero.
+fn format_diff_size(added: usize, removed: usize) -> Option<String> {
+    match (added, removed) {
+        (0, 0) => None,
+        (a, 0) => Some(format!("+{a}")),
+        (0, r) => Some(format!("−{r}")),
+        (a, r) => Some(format!("+{a} −{r}")),
+    }
+}
+
+/// Parses `change` from `UiEvent::ToolFinished`: either a core-bounded payload prefixed by
+/// `~ +<added> -<removed> +<more>\n<diff>`, or a plain unified diff whose counts and overflow are computed here.
+fn parse_change_payload(change: &str) -> (Option<String>, &str, usize) {
+    if let Some((head, body)) = change.split_once('\n')
+        && let Some(rest) = head.strip_prefix("~ ")
+    {
+        let mut parts = rest.split_whitespace();
+        let added = parts
+            .next()
+            .and_then(|s| s.strip_prefix('+'))
+            .and_then(|s| s.parse::<usize>().ok());
+        let removed = parts
+            .next()
+            .and_then(|s| s.strip_prefix('-'))
+            .and_then(|s| s.parse::<usize>().ok());
+        let more = parts
+            .next()
+            .and_then(|s| s.strip_prefix('+'))
+            .and_then(|s| s.parse::<usize>().ok());
+        if let (Some(a), Some(r), Some(m)) = (added, removed, more) {
+            return (format_diff_size(a, r), body, m);
+        }
+    }
+    let (added, removed) = diff_size(change);
+    (format_diff_size(added, removed), change, 0)
+}
+
+/// Renders an applied edit/write diff for the transcript under its call row: no card bracket, indented by `indent + 2`
+/// cells, using the same gutter, signs, `DiffAdd`/`DiffDel` tints and inline word highlights as the approval card,
+/// capped at [`TRANSCRIPT_DIFF_MAX_ROWS`] diff rows with one dim cut row when more lines exist.
+/// Returns `(size, rows)` where `size` is `+a −r` (matching `Change::size()`).
+pub(crate) fn transcript_diff_rows(
+    change: &str,
+    indent: u16,
+    width: u16,
+    palette: Palette,
+) -> (Option<String>, Vec<Line>) {
+    let (size, diff, extra_more) = parse_change_payload(change);
+    let pad = indent.saturating_add(2);
+    let inner = width.saturating_sub(pad).max(1);
+    let all = rich_diff_rows(diff, width, inner, palette);
+    let total = all.len();
+    let omitted = total
+        .saturating_sub(TRANSCRIPT_DIFF_MAX_ROWS)
+        .saturating_add(extra_more);
+    let prefix = " ".repeat(usize::from(pad));
+    let mut out =
+        Vec::with_capacity(total.min(TRANSCRIPT_DIFF_MAX_ROWS) + usize::from(omitted > 0));
+    for hung in all.into_iter().take(TRANSCRIPT_DIFF_MAX_ROWS) {
+        let mut line = Line::styled(&prefix, Style::DEFAULT);
+        line.append(&hung.line);
+        out.push(line.truncated(width).with_fill_color(hung.line.fill()));
+    }
+    if omitted > 0 {
+        let noun = if omitted == 1 { "line" } else { "lines" };
+        let mut cut = Line::styled(&prefix, Style::DEFAULT);
+        cut.push_text(
+            &format!("… {omitted} more {noun} · ctrl-x shows the call"),
+            palette.style(Role::Dim),
+        );
+        out.push(cut.truncated(width));
+    }
+    (size, out)
+}
+
 /// A row of the call's body, and what a continuation of it starts with when the whole view wraps it: for a diff row,
 /// spaces up to the code's first column (the sign's column in the row's own tint when it has one), so wrapped code stays
 /// under the code and never under the gutter or the sign. Empty for a row that wraps from its left edge.
-struct Hung {
-    line: Line,
+pub(crate) struct Hung {
+    pub(crate) line: Line,
     hang: Line,
 }
 
@@ -631,7 +709,7 @@ fn gutter_cols(digits: Option<usize>) -> u16 {
 /// Renders a unified diff with dual line-number gutters (when hunk headers are present and the screen is
 /// [`DIFF_GUTTER_MIN_COLS`] columns wide or more, with room left for the code), `DiffAdd`/`DiffDel` surface tints
 /// on `TrueColor`, and bold inline word-level change highlights. `cols` is the terminal's width and `inner` the body's.
-fn rich_diff_rows(diff: &str, cols: u16, inner: u16, palette: Palette) -> Vec<Hung> {
+pub(crate) fn rich_diff_rows(diff: &str, cols: u16, inner: u16, palette: Palette) -> Vec<Hung> {
     let (items, max_num, has_hunks) = parse_diff_items(diff);
     let digits = digit_count(max_num).max(2);
     let gutter_width = u16::try_from(digits * 2 + 4).unwrap_or(u16::MAX);

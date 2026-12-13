@@ -47,7 +47,8 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
 use tongs_core::speed::Totals;
 use tongs_core::tools::{
-    AlwaysKey, ApprovalMode, ApprovalRequest, Bar, Effect, KeyPart, ModeError, Reopened, Said,
+    AlwaysKey, AppliedChange, ApprovalMode, ApprovalRequest, Bar, Effect, KeyPart, ModeError,
+    Reopened, Said,
 };
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
@@ -237,7 +238,7 @@ impl Mapper {
         self.next
     }
 
-    /// The person is asked about `call`: its card, and the size of the change on the row of the call it belongs to.
+    /// The person is asked about `call`: its card. Size and diff on the finished row come from `CallFinished.change`.
     fn approval_requested(
         &mut self,
         call: &CallId,
@@ -245,18 +246,8 @@ impl Mapper {
         out: &mut Vec<UiEvent>,
     ) {
         let preview = preview(request, self.read);
-        let id = match self.calls.iter_mut().rev().find(|open| &open.core == call) {
-            Some(open) => {
-                // The row says how big the change it runs is: `edit src/lib.rs +4 −1`.
-                if let Some((_, Ok(change))) = &preview
-                    && let Some(detail) = open.detail.as_mut()
-                    && !change.size().is_empty()
-                {
-                    detail.push(' ');
-                    detail.push_str(&change.size());
-                }
-                open.ui
-            }
+        let id = match self.calls.iter().rev().find(|open| &open.core == call) {
+            Some(open) => open.ui,
             // A request for a call no `CallPlanned` named: shown from the request itself.
             None => self.fresh(),
         };
@@ -327,6 +318,7 @@ impl Mapper {
         id: &CallId,
         tool: &str,
         outcome: &CallOutcome,
+        change: Option<&AppliedChange>,
         out: &mut Vec<UiEvent>,
     ) {
         let call = self.close_call(id, tool);
@@ -337,7 +329,7 @@ impl Mapper {
             });
             return;
         }
-        finished(&call, outcome, out);
+        finished(&call, outcome, change, out);
     }
 
     /// The planned call `call` has started: its row. A start no plan named shows nothing, and neither does a `todo` call
@@ -417,8 +409,9 @@ impl Mapper {
                 call: id,
                 tool,
                 outcome,
+                change,
                 ..
-            } => self.call_finished(id, tool.as_str(), outcome, out),
+            } => self.call_finished(id, tool.as_str(), outcome, change.as_deref(), out),
             Event::Compacted { .. } | Event::SummaryAgain { .. } => out.extend(compaction_row(event)),
             // The `empty` note is not drawn: the answer it follows has its row, `empty_row` at its turn's end, which says
             // what the run does next in the person's words, and the note's own words are the model's.
@@ -1000,7 +993,12 @@ pub(crate) fn note_row(note: NoteKind, text: &str) -> Option<UiEvent> {
     }
 }
 
-fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
+fn finished(
+    call: &Call,
+    outcome: &CallOutcome,
+    change: Option<&AppliedChange>,
+    out: &mut Vec<UiEvent>,
+) {
     if !call.started {
         out.push(UiEvent::ToolStarted {
             id: call.ui,
@@ -1040,12 +1038,21 @@ fn finished(call: &Call, outcome: &CallOutcome, out: &mut Vec<UiEvent>) {
         ),
         CallOutcome::NotRun => (ToolOutcome::NotRun, None, Vec::new(), Reason::Unsaid),
     };
+    let ui_change = (matches!(
+        ended,
+        ToolOutcome::Done {
+            exit: None | Some(0)
+        }
+    ) && change::previews(&call.tool))
+    .then(|| change.map(AppliedChange::wire_string))
+    .flatten();
     out.push(UiEvent::ToolFinished {
         id: call.ui,
         outcome: ended,
         took_ms,
         images,
         reason,
+        change: ui_change,
     });
     // A call the engine could not be shown an image for is a failure with its text: the row names it, the refusal under
     // it says what the file is and what to do.

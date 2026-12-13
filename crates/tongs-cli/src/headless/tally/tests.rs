@@ -18,6 +18,7 @@ fn finished(outcome: CallOutcome) -> Event {
         tool: ToolName::new("write"),
         entry: EntryId::from_bytes([1; 16]),
         outcome,
+        change: None,
     }
 }
 

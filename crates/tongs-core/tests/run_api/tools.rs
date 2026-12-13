@@ -605,3 +605,98 @@ async fn a_call_finished_event_carries_a_bounded_preview_and_the_exit() {
         "and carries only its start"
     );
 }
+
+#[tokio::test]
+async fn an_edit_call_finished_carries_the_applied_hunks_and_a_rejected_edit_carries_none() {
+    let dir = TempDir::new("edit-change");
+    dir.file(
+        "parse.rs",
+        "fn parse(src: &str) -> bool {\n    !src.is_empty()\n}\n",
+    );
+
+    // Approved (AllowAll): CallFinished carries the applied hunks, and the journal's tool result has no diff.
+    let ok_rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        Step::reply(&[]).call(
+            "c1",
+            "edit",
+            &json!({
+                "path": "parse.rs",
+                "old_text": "!src.is_empty()",
+                "new_text": "let s = src.trim();\n    !s.is_empty()"
+            }),
+        ),
+        Step::reply(&["Edited."]),
+    ]);
+    let session = ok_rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    let id = session.id();
+    session
+        .prompt(typed("Edit it."), CancellationToken::new())
+        .await
+        .unwrap();
+    let change = drain(&mut events)
+        .into_iter()
+        .find_map(|event| {
+            if let Event::CallFinished { change, .. } = event {
+                Some(change)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    let applied = change.expect("an approved edit carries its applied change");
+    assert_eq!(applied.added, 2);
+    assert_eq!(applied.removed, 1);
+    assert_eq!(applied.more_lines, 0);
+    assert!(
+        applied.diff.contains("@@")
+            && applied.diff.contains("-    !src.is_empty()")
+            && applied.diff.contains("+    let s = src.trim();"),
+        "applied diff carries unified hunks: {}",
+        applied.diff
+    );
+    let entries = ok_rig.entries(id).await;
+    let ToolResult::Output { text, .. } = result_of(&entries, "c1") else {
+        panic!("the journal holds the edit output");
+    };
+    assert!(
+        !text.contains("@@"),
+        "the model-visible tool result carries no diff: {text}"
+    );
+
+    // Rejected (DenyAll): CallFinished carries no applied change.
+    let rej_rig = rig()
+        .tools(Arc::new(tongs_core::tools::DenyAll::new("rejected")))
+        .build(vec![
+            Step::reply(&[]).call(
+                "c2",
+                "edit",
+                &json!({
+                    "path": "parse.rs",
+                    "old_text": "let s = src.trim();",
+                    "new_text": "let s = src;"
+                }),
+            ),
+            Step::reply(&["Okay."]),
+        ]);
+    let session = rej_rig.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    session
+        .prompt(typed("Edit again."), CancellationToken::new())
+        .await
+        .unwrap();
+    let rej_change = drain(&mut events)
+        .into_iter()
+        .find_map(|event| {
+            if let Event::CallFinished { change, .. } = event {
+                Some(change)
+            } else {
+                None
+            }
+        })
+        .unwrap();
+    assert!(
+        rej_change.is_none(),
+        "a rejected edit carries no applied change: {rej_change:?}"
+    );
+}

@@ -60,6 +60,9 @@ tower-service = "0.3"
 
 # ring: Apache-2.0 AND ISC. SHA-256 for the prefix digest and the id seed; the TLS provider's own crate.
 ring.workspace = true
+# similar: Apache-2.0; already in the tree under tongs-cli and insta. Computes the bounded applied unified diff
+# (`AppliedChange`) of a `write` or `edit` call from the before/after bytes the tool already holds.
+similar = { version = "2.7", default-features = false, features = ["text"] }
 # thiserror: MIT OR Apache-2.0. The error enums' Display and source.
 thiserror = { workspace = true, features = ["std"] }
 

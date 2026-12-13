@@ -87,6 +87,7 @@ pub(crate) fn finished(call: &str, outcome: CallOutcome) -> Event {
         tool: tool("shell"),
         entry: EntryId::from_bytes([7; 16]),
         outcome,
+        change: None,
     }
 }
 

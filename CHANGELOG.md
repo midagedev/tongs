@@ -24,6 +24,23 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   The `tools` probe now asks for an immediate call with up to 2048 tokens (was 512) so thinking models do not get cut
   mid-thought, and a cut answer reports `cut at the length limit (2048 tokens), retry with …` rather than failing tool
   calls (#23).
+### Lookups fold, and edits leave their change
+
+- chat: consecutive successful calls of `read`, `list`, or `grep` fold into one row (`✓ read ×3  tools/files.rs · cx.rs ·
+  tools_suite/files.rs`), drawn at the top of the live region while the run is open and committed once when another tool,
+  a failure, a thought, prose, an approval card, a notice, or the turn's end closes it. A single call commits today's row
+  unchanged; path targets use the shortest unique `/`-delimited suffix; repeated targets are listed once while `×N`
+  counts calls; total time shows from 1 s; narrow screens drop trailing targets behind ` +K` while keeping the glyph,
+  name, `×N`, and at least one target. `Ctrl-X` inspect keeps one entry per call, and `tongs run` keeps one line per
+  call.
+- chat: a successful `write` or `edit` commits its row with its `+a −r` size (in dim tone) and its applied unified diff
+  underneath in every permission mode (`ask`, `edits`, `all`), indented without the approval card's bracket, with one
+  context line around each hunk, capped at 8 diff rows per call plus one dim cut row (`… N more lines · ctrl-x shows the
+  call`) when more lines changed. Failed, rejected, or interrupted writes keep their row and reason row with no diff.
+  `tongs-core` computes the bounded diff (`AppliedChange`) inside the `write` and `edit` tools from the before/after
+  bytes they already hold and attaches it to `Event::CallFinished.change` (never model-visible, never journaled);
+  `UiEvent::ToolFinished.change` uses serde default so earlier logs replay unchanged. No journal format or wire change:
+  a resumed session shows the edit row as before, with no size and no diff.
 
 ### The chat has no turn limit
 

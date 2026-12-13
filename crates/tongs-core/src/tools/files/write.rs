@@ -4,11 +4,11 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::atomic::{Written, atomic_write};
-use super::builtin_name;
+use super::{builtin_name, read_before_text};
 use crate::tools::check::{CheckTable, Wrote, checked, scan_file};
 use crate::tools::cx::ToolCx;
 use crate::tools::error::ToolError;
-use crate::tools::output::ToolOutput;
+use crate::tools::output::{AppliedChange, ToolOutput};
 use crate::tools::plan::{Effect, Plan};
 use crate::tools::registry::Tool;
 use crate::tools::seam::{BoxFuture, Bytes};
@@ -101,9 +101,14 @@ impl Tool for WriteTool {
             };
             let work = cx.work().clone();
             let planned = planned.clone();
+            let file_bytes = cx.files().file_bytes;
             let wrote = blocking(cancel, move |stop| {
                 let path = work.recheck(&planned)?;
+                let before = read_before_text(&path, file_bytes, stop)?;
                 let how = atomic_write(&path, args.content.as_bytes(), stop)?;
+                let change = before
+                    .as_deref()
+                    .and_then(|old| AppliedChange::of(old, &args.content));
                 let verb = match how {
                     Written::Created => "created",
                     Written::Replaced => "replaced",
@@ -117,10 +122,15 @@ impl Tool for WriteTool {
                         text: args.content,
                         scanned,
                     },
+                    change,
                 ))
             })
             .await?;
-            Ok(checked(cx, &self.checks, wrote.0, wrote.1, cancel).await)
+            let mut out = checked(cx, &self.checks, wrote.0, wrote.1, cancel).await;
+            if let Some(change) = wrote.2 {
+                out = out.with_change(change);
+            }
+            Ok(out)
         })
     }
 }

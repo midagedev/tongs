@@ -836,6 +836,339 @@ pub(crate) fn tool_done(
     line
 }
 
+/// A finished write or edit call with its change size in `Role::Dim` (`✓ edit src/parse.rs +2  11 ms`).
+pub(crate) fn tool_done_sized(
+    name: &str,
+    command: Option<&str>,
+    size: Option<&str>,
+    end: &ToolEnd,
+    took: Took,
+    width: u16,
+    palette: Palette,
+) -> Line {
+    let Some(size) = size.filter(|s| !s.is_empty()) else {
+        return tool_done(name, command, end, took, &[], width, palette);
+    };
+    let (glyph, role, words) = tool_end_marks(end);
+    let outcome = if words.is_empty() {
+        String::new()
+    } else {
+        format!("  {words}")
+    };
+    let time = took.words();
+    let time = if time.is_empty() {
+        time
+    } else {
+        format!("  {time}")
+    };
+    let size_part = format!(" {size}");
+    let glyph_w = display_width(glyph);
+    let name_w = display_width(name);
+    let size_w = display_width(&size_part);
+    let outcome_w = display_width(&outcome);
+    let time_w = display_width(&time);
+    // Shedding order: command cuts first, then time drops, then size drops.
+    let (kept_size, tail) = if glyph_w + name_w + size_w + outcome_w + time_w <= width {
+        (size_part.as_str(), format!("{outcome}{time}"))
+    } else if glyph_w + name_w + size_w + outcome_w <= width {
+        (size_part.as_str(), outcome)
+    } else {
+        ("", outcome)
+    };
+    let reserved = glyph_w + display_width(kept_size) + display_width(&tail);
+    let name_line = Line::styled(name, palette.style(Role::Text).bold())
+        .truncated(width.saturating_sub(reserved));
+    let mut line = Line::styled(glyph, palette.style(role));
+    line.append(&name_line);
+    if let Some(command) = command {
+        let room = width
+            .saturating_sub(line.width() + display_width(kept_size) + display_width(&tail) + 1);
+        let shown = Line::styled(&clean(command), palette.style(Role::Code)).truncated(room);
+        if room >= 4 && !shown.is_empty() {
+            line.push_text(" ", palette.style(Role::Text));
+            line.append(&shown);
+        }
+    }
+    if !kept_size.is_empty() {
+        line.push_text(kept_size, palette.style(Role::Dim));
+    }
+    let tail_role = if role == Role::Ok { Role::Dim } else { role };
+    line.push_text(&tail, palette.style(tail_role));
+    line
+}
+
+/// Minimum cells kept for the first target before cutting it gives way to dropping the time.
+const FOLD_MIN_TARGET_ROOM: u16 = 4;
+
+/// Shortest `/`-separated path suffix for each unique raw target in `raw`, preserving first-seen order.
+/// Trailing slashes are stripped (except bare `"/"`) so `list crates/` and `list crates` deduplicate.
+fn unique_path_suffixes(raw: &[String]) -> Vec<String> {
+    let mut unique: Vec<String> = Vec::new();
+    for entry in raw {
+        let cleaned = clean(entry);
+        let normalized = if cleaned == "/" {
+            cleaned
+        } else {
+            cleaned.trim_end_matches('/').to_owned()
+        };
+        if !normalized.is_empty() && !unique.contains(&normalized) {
+            unique.push(normalized);
+        }
+    }
+    let segs: Vec<Vec<&str>> = unique
+        .iter()
+        .map(|path| {
+            let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+            if parts.is_empty() {
+                vec![path.as_str()]
+            } else {
+                parts
+            }
+        })
+        .collect();
+    let mut out = Vec::with_capacity(unique.len());
+    for (i, parts) in segs.iter().enumerate() {
+        let mut keep = parts.len();
+        for k in 1..=parts.len() {
+            let suffix = parts.get(parts.len() - k..).unwrap_or(parts.as_slice());
+            let collides = segs
+                .iter()
+                .enumerate()
+                .any(|(j, other)| j != i && other.ends_with(suffix));
+            if !collides {
+                keep = k;
+                break;
+            }
+        }
+        let chosen = parts.get(parts.len() - keep..).unwrap_or(parts.as_slice());
+        if chosen == ["/"] {
+            out.push("/".to_owned());
+        } else {
+            out.push(chosen.join("/"));
+        }
+    }
+    out
+}
+
+/// Parses a quoted grep detail (`"pattern"` or `"pattern" in folder`) into `(quoted_pattern, folder)`.
+fn parse_quoted_grep(target: &str) -> Option<(&str, Option<&str>)> {
+    let rest = target.strip_prefix('"')?;
+    let mut escaped = false;
+    let mut close = None;
+    for (idx, ch) in rest.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if ch == '"' {
+            close = Some(idx + 1);
+            break;
+        }
+    }
+    let end = close? + 1;
+    let pattern = target.get(..end)?;
+    let tail = target.get(end..).unwrap_or("").trim();
+    if tail.is_empty() {
+        return Some((pattern, None));
+    }
+    let after_in = tail.strip_prefix("in ")?.trim();
+    let folder = after_in.split_whitespace().next().filter(|f| !f.is_empty());
+    Some((pattern, folder))
+}
+
+/// Formats `grep` targets: quoted patterns with a single trailing `in <folder>` when every call searched the same
+/// folder, or shortest unique path suffixes when targets are plain folders.
+fn grep_fold_targets(raw: &[String]) -> (Vec<String>, Option<String>) {
+    let cleaned: Vec<String> = raw
+        .iter()
+        .map(|entry| clean(entry))
+        .filter(|entry| !entry.is_empty())
+        .collect();
+    if cleaned.is_empty() {
+        return (Vec::new(), None);
+    }
+    let parsed: Vec<(&str, Option<&str>)> = cleaned
+        .iter()
+        .filter_map(|entry| parse_quoted_grep(entry))
+        .collect();
+    if parsed.len() == cleaned.len() {
+        let mut patterns: Vec<String> = Vec::new();
+        for (pattern, _) in &parsed {
+            if !patterns.iter().any(|seen| seen == pattern) {
+                patterns.push((*pattern).to_owned());
+            }
+        }
+        let first_folder = parsed.first().and_then(|(_, folder)| *folder);
+        let shared = first_folder
+            .filter(|folder| !folder.is_empty() && *folder != ".")
+            .filter(|folder| {
+                parsed
+                    .iter()
+                    .all(|(_, other)| other.as_deref() == Some(*folder))
+            })
+            .map(str::to_owned);
+        return (patterns, shared);
+    }
+    (unique_path_suffixes(raw), None)
+}
+
+/// Assembles a fold row from its fixed prefix, visible targets, dropped target count, optional shared grep folder, and
+/// optional formatted time suffix.
+fn build_fold_line(
+    prefix: &Line,
+    targets: &[String],
+    dropped: usize,
+    shared_in: Option<&str>,
+    time: &str,
+    palette: Palette,
+) -> Line {
+    let mut line = prefix.clone();
+    if !targets.is_empty() {
+        line.push_text("  ", Style::DEFAULT);
+        for (idx, target) in targets.iter().enumerate() {
+            if idx > 0 {
+                line.push_text(" · ", palette.style(Role::Faint));
+            }
+            line.push_text(target, palette.style(Role::Text));
+        }
+        if dropped > 0 {
+            line.push_text(&format!(" +{dropped}"), palette.style(Role::Dim));
+        }
+        if let Some(folder) = shared_in {
+            line.push_text(" in ", palette.style(Role::Dim));
+            line.push_text(folder, palette.style(Role::Text));
+        }
+    }
+    if !time.is_empty() {
+        line.push_text(time, palette.style(Role::Dim));
+    }
+    line
+}
+
+/// One folded row for two or more consecutive ok calls of a lookup tool (`read`, `list`, `grep`):
+/// `✓ read ×3  tools/files.rs · cx.rs · tools_suite/files.rs`.
+///
+/// The time is the sum of the run's calls, shown only from one second (`>= 1000 ms`). As the row narrows, whole
+/// targets drop from the end behind ` +K`, keeping at least one target; if even that one does not fit, it is cut with
+/// `…`, then the time goes. The glyph, the tool name and `×N` are never cut when they fit the width.
+pub(crate) fn fold_row(
+    tool: &str,
+    targets: &[String],
+    calls: u32,
+    took_ms: u64,
+    indent: u16,
+    width: u16,
+    palette: Palette,
+) -> Line {
+    let mut prefix = Line::new();
+    if indent > 0 {
+        prefix.push_known(" ".repeat(usize::from(indent)), Style::DEFAULT);
+    }
+    prefix.push_text("✓ ", palette.style(Role::Ok));
+    prefix.push_text(&clean(tool), palette.style(Role::Text).bold());
+    prefix.push_text(&format!(" ×{calls}"), palette.style(Role::Dim));
+
+    let time = if took_ms >= 1_000 {
+        format!("  {}", elapsed(took_ms))
+    } else {
+        String::new()
+    };
+    let (shown, shared_in) = if tool == "grep" {
+        grep_fold_targets(targets)
+    } else {
+        (unique_path_suffixes(targets), None)
+    };
+    if shown.is_empty() {
+        let with_time = build_fold_line(&prefix, &[], 0, None, &time, palette);
+        if with_time.width() <= width {
+            return with_time;
+        }
+        return prefix.truncated(width);
+    }
+
+    let total = shown.len();
+    for folder in [shared_in.as_deref(), None] {
+        if folder.is_none() && shared_in.is_none() {
+            // Only try once when there is no shared folder.
+            if total == 0 {
+                break;
+            }
+        }
+        for keep in (1..=total).rev() {
+            let kept = shown.get(..keep).unwrap_or(&[]);
+            let line = build_fold_line(&prefix, kept, total - keep, folder, &time, palette);
+            if line.width() <= width {
+                return line;
+            }
+        }
+        if shared_in.is_none() {
+            break;
+        }
+    }
+
+    let first = shown.first().map_or("", String::as_str);
+    let dropped = total.saturating_sub(1);
+    let plus = if dropped > 0 {
+        format!(" +{dropped}")
+    } else {
+        String::new()
+    };
+    let plus_w = display_width(&plus);
+    let time_w = display_width(&time);
+
+    // Cut the first target with `…` while keeping `+K` and the time, when enough room remains for it to read.
+    let fixed_with_time = prefix
+        .width()
+        .saturating_add(2)
+        .saturating_add(plus_w)
+        .saturating_add(time_w);
+    if !time.is_empty() && width >= fixed_with_time.saturating_add(FOLD_MIN_TARGET_ROOM) {
+        let room = width - fixed_with_time;
+        let mut line = prefix;
+        line.push_text("  ", Style::DEFAULT);
+        line.append(&Line::styled(first, palette.style(Role::Text)).truncated(room));
+        if !plus.is_empty() {
+            line.push_text(&plus, palette.style(Role::Dim));
+        }
+        line.push_text(&time, palette.style(Role::Dim));
+        return line;
+    }
+
+    // Drop the time and fit whole or truncated first target.
+    let no_time_whole = build_fold_line(
+        &prefix,
+        shown.get(..1).unwrap_or(&[]),
+        dropped,
+        None,
+        "",
+        palette,
+    );
+    if no_time_whole.width() <= width {
+        return no_time_whole;
+    }
+    let fixed_no_time = prefix.width().saturating_add(2).saturating_add(plus_w);
+    if width >= fixed_no_time.saturating_add(2) {
+        let room = width - fixed_no_time;
+        let mut line = prefix;
+        line.push_text("  ", Style::DEFAULT);
+        line.append(&Line::styled(first, palette.style(Role::Text)).truncated(room));
+        if !plus.is_empty() {
+            line.push_text(&plus, palette.style(Role::Dim));
+        }
+        return line;
+    }
+    if width >= prefix.width().saturating_add(4) {
+        let room = width - prefix.width() - 2;
+        let mut line = prefix;
+        line.push_text("  ", Style::DEFAULT);
+        line.append(&Line::styled(first, palette.style(Role::Text)).truncated(room));
+        return line;
+    }
+    prefix.truncated(width)
+}
+
 /// The row under a failed call's row: why it failed, in one line, dim, indented under the tool's name (the glyph's two
 /// cells in). `forms` is what there is to say, the longest first (`Reason::forms`), and one that is blank is none: the
 /// row is the first form that fits `width`, and where none does the shortest, cut to the width with `…`. The text is the
@@ -1656,8 +1989,8 @@ mod tests {
     const STILL_AMBIGUOUS: [(&str, &str); 17] = [
         ("approval.rs", "·…↑↓─│╭╰"),
         // 2026-12-13: the `· thinking…` head of a thought shown whole ([`thinking_head`]), the mark `approval.rs` and
-        // `mention.rs` already draw.
-        ("cards.rs", "·─┬┴╰○◐…"),
+        // `mention.rs` already draw; and `×` (U+00D7) for folded lookup counts (`×3`) in `fold_row`.
+        ("cards.rs", "·×─┬┴╰○◐…"),
         ("esc.rs", "⇧"),
         // 2026-12-13: the `… N more` line of a menu's window ([`crate::layout::window`]), the same mark `approval.rs` draws
         // for the rows of a card it cuts, and the `↑ N lines above` line over the status rule ([`crate::layout`]): the arrow
@@ -2201,5 +2534,69 @@ mod tests {
             "what the scrollback left out is said"
         );
         assert_eq!(thought_head(400, 0, 60, palette()).plain(), "· thought");
+    }
+
+    #[test]
+    fn fold_row_disambiguates_paths_deduplicates_and_truncates_with_plus_k() {
+        let targets: Vec<String> = [
+            "crates/tongs-core/src/tools/files.rs",
+            "crates/tongs-core/src/tools/cx.rs",
+            "crates/tongs-core/tests/tools_suite/files.rs",
+            "crates/tongs-core/src/tools/files.rs",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let wide = fold_row("read", &targets, 4, 420, 0, 100, palette());
+        assert_eq!(
+            wide.plain(),
+            "✓ read ×4  tools/files.rs · cx.rs · tools_suite/files.rs",
+            "duplicate target listed once, colliding basenames disambiguated, sub-second time omitted"
+        );
+
+        let narrow = fold_row("read", &targets, 4, 1_500, 0, 40, palette());
+        assert!(narrow.width() <= 40, "fits 40 cols: {}", narrow.plain());
+        assert_eq!(
+            narrow.plain(),
+            "✓ read ×4  tools/files.rs · cx.rs +1  1s",
+            "whole targets drop behind +K and total >= 1s keeps time"
+        );
+
+        let tight = fold_row("read", &targets, 4, 1_500, 0, 20, palette());
+        assert!(tight.width() <= 20, "fits 20 cols: {}", tight.plain());
+        assert!(
+            tight.plain().starts_with("✓ read ×4  ") && tight.plain().contains('…'),
+            "glyph, name and ×N stay whole while first target cuts with ellipsis: {}",
+            tight.plain()
+        );
+    }
+
+    #[test]
+    fn fold_row_handles_quoted_grep_patterns_and_shared_folder() {
+        let same: Vec<String> = [
+            "\"foo\" in crates",
+            "\"bar\" in crates",
+            "\"foo\" in crates",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        let row = fold_row("grep", &same, 3, 250, 0, 80, palette());
+        assert_eq!(
+            row.plain(),
+            "✓ grep ×3  \"foo\" · \"bar\" in crates",
+            "shared grep folder appears once after deduplicated patterns"
+        );
+
+        let diff: Vec<String> = ["\"foo\" in crates", "\"bar\" in tests"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let row = fold_row("grep", &diff, 2, 250, 0, 80, palette());
+        assert_eq!(
+            row.plain(),
+            "✓ grep ×2  \"foo\" · \"bar\"",
+            "differing folders omit the trailing in <folder>"
+        );
     }
 }

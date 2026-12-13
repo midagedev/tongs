@@ -64,7 +64,7 @@ use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
 use crate::run::{Price, Stop, StopCheck};
 use crate::speed::Speed;
-use crate::tools::{Allowance, ApprovalRequest, Effect};
+use crate::tools::{Allowance, AppliedChange, ApprovalRequest, Effect};
 use crate::units::{Bytes, Millis, Tokens, UnixMillis};
 
 pub(crate) use call::preview;
@@ -256,6 +256,9 @@ pub enum Event {
         entry: EntryId,
         /// What became of it.
         outcome: CallOutcome,
+        /// Bounded applied diff for a Done-ok `write` or `edit`; `None` for every other tool or outcome. Never enters
+        /// the model's context or the journal.
+        change: Option<Box<AppliedChange>>,
     },
     /// An identical call whose result came back [`crate::run::Limits::repeats`] times in a row was not run again, and
     /// the model was told so once (design §6.2); the next identical call ends the run [`Stop::RepeatLimit`].

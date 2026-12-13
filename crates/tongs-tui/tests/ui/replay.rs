@@ -417,3 +417,37 @@ fn with_reduced_motion_a_second_of_ticks_moves_only_the_clocks() {
         "some scene animates with full motion ({most_full} of 12 ticks changed it)"
     );
 }
+
+#[test]
+fn a_fold_log_renders_byte_identical_twice() {
+    let log = encode(&scenes::fold()).expect("the fold scene encodes");
+    let msgs = decode(&log).expect("the fold log decodes");
+    for (cols, rows) in [(80, 24), (40, 12)] {
+        assert_eq!(
+            bytes_of(&msgs, cols, rows),
+            bytes_of(&msgs, cols, rows),
+            "{cols}x{rows}: replaying a fold log twice must produce identical bytes"
+        );
+    }
+}
+
+#[test]
+fn an_old_log_without_tool_change_field_replays_as_today() {
+    let old_log = concat!(
+        "{\"msg\":\"event\",\"event\":\"tool_started\",\"id\":1,\"name\":\"edit\",\"command\":\"src/parse.rs\"}\n",
+        "{\"msg\":\"event\",\"event\":\"tool_finished\",\"id\":1,\"outcome\":{\"outcome\":\"done\",\"exit\":null},\"took_ms\":11}\n",
+        "{\"msg\":\"event\",\"event\":\"turn_ended\",\"stop\":{\"stop\":\"done\"}}\n",
+    );
+    let msgs = decode(old_log).expect("old log without change field decodes");
+    assert!(
+        msgs.iter()
+            .any(|m| matches!(m, Msg::Event(UiEvent::ToolFinished { change: None, .. }))),
+        "missing change field defaults to None: {msgs:?}"
+    );
+    let mut played = play(&msgs, 80, 24, Theme::Dark, Depth::TrueColor);
+    let lines = played.term.all_lines().join("\n");
+    assert!(
+        lines.contains("✓ edit src/parse.rs  11 ms") && !lines.contains("@@"),
+        "old log without change renders today's single row with no diff:\n{lines}"
+    );
+}

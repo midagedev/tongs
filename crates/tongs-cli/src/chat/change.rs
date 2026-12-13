@@ -10,7 +10,7 @@ use std::io::{ErrorKind, Read as _};
 use std::time::Duration;
 
 use serde::Deserialize;
-use similar::{Algorithm, ChangeTag, TextDiff};
+use similar::{Algorithm, TextDiff};
 use tongs_core::workfolder::{Opened, Special, WorkPath};
 
 /// The largest file read for a card: the read and the diff run on the chat's thread, between two frames.
@@ -22,27 +22,11 @@ const DIFF_TIME: Duration = Duration::from_millis(50);
 /// The lines of context around each change.
 const CONTEXT: usize = 3;
 
-/// A call's change to one file.
+/// A call's change to one file, for its approval card.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Change {
     /// The change as unified-diff hunks (`@@` headers, `+`, `-` and context lines), with no file header lines.
     pub(crate) diff: String,
-    /// Lines the call adds.
-    pub(crate) added: usize,
-    /// Lines the call removes.
-    pub(crate) removed: usize,
-}
-
-impl Change {
-    /// The counts as the card's title and the finished row write them: `+4 −1`, a side with none left out.
-    pub(crate) fn size(&self) -> String {
-        match (self.added, self.removed) {
-            (0, 0) => String::new(),
-            (added, 0) => format!("+{added}"),
-            (0, removed) => format!("−{removed}"),
-            (added, removed) => format!("+{added} −{removed}"),
-        }
-    }
 }
 
 /// Why a call's card shows no diff.
@@ -196,7 +180,7 @@ fn match_starts(haystack: &str, needle: &str) -> Vec<usize> {
     starts
 }
 
-/// The unified diff of `before` against `after`, and its counts.
+/// The unified diff of `before` against `after`.
 fn diff(before: &str, after: &str) -> Result<Change, NoDiff> {
     if before == after {
         return Err(NoDiff::NoChange);
@@ -205,20 +189,8 @@ fn diff(before: &str, after: &str) -> Result<Change, NoDiff> {
         .algorithm(Algorithm::Myers)
         .timeout(DIFF_TIME)
         .diff_lines(before, after);
-    let (mut added, mut removed) = (0, 0);
-    for change in diff.iter_all_changes() {
-        match change.tag() {
-            ChangeTag::Insert => added += 1,
-            ChangeTag::Delete => removed += 1,
-            ChangeTag::Equal => {}
-        }
-    }
     let text = diff.unified_diff().context_radius(CONTEXT).to_string();
-    Ok(Change {
-        diff: text,
-        added,
-        removed,
-    })
+    Ok(Change { diff: text })
 }
 
 #[cfg(test)]

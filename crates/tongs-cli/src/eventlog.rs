@@ -543,17 +543,15 @@ fn fields(event: &Event) -> Value {
             call,
             tool,
             allowance,
-        } => json!({
-            "event": name,
-            "call": call.as_str(),
-            "tool": tool.as_str(),
-            "allowance": allowance_json(allowance),
-        }),
+        } => {
+            json!({"event": name, "call": call.as_str(), "tool": tool.as_str(), "allowance": allowance_json(allowance)})
+        }
         Event::CallFinished {
             call,
             tool,
             entry,
             outcome,
+            ..
         } => finished_json(name, call, tool, entry, outcome),
         Event::RepeatBlocked { call, tool } => {
             json!({"event": name, "call": call.as_str(), "tool": tool.as_str()})

@@ -8,7 +8,7 @@ use super::{builtin_name, read_text};
 use crate::tools::check::{CheckTable, Wrote, checked, scan_file};
 use crate::tools::cx::ToolCx;
 use crate::tools::error::{AMBIGUOUS_LINES_SHOWN, MISMATCH_SHOWN, Near, ToolError};
-use crate::tools::output::ToolOutput;
+use crate::tools::output::{AppliedChange, ToolOutput};
 use crate::tools::plan::{Effect, Plan};
 use crate::tools::registry::Tool;
 use crate::tools::seam::BoxFuture;
@@ -132,6 +132,7 @@ impl Tool for EditTool {
                 changed.push_str(&args.new_text);
                 changed.push_str(text.get(at + args.old_text.len()..).unwrap_or(""));
                 atomic_write(&path, changed.as_bytes(), stop)?;
+                let change = AppliedChange::of(&text, &changed);
                 let first = line_of(&text, at);
                 let last = first + args.old_text.matches('\n').count();
                 let said = if first == last {
@@ -147,10 +148,15 @@ impl Tool for EditTool {
                         text: changed,
                         scanned,
                     },
+                    change,
                 ))
             })
             .await?;
-            Ok(checked(cx, &self.checks, wrote.0, wrote.1, cancel).await)
+            let mut out = checked(cx, &self.checks, wrote.0, wrote.1, cancel).await;
+            if let Some(change) = wrote.2 {
+                out = out.with_change(change);
+            }
+            Ok(out)
         })
     }
 }

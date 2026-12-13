@@ -650,8 +650,9 @@ impl Sink<'_> {
                 outcome,
                 took_ms,
                 images,
-                // The reason is for a screen under a failed row; `tongs run` words a failure its own way.
+                // The reason and applied diff are for a screen under a call row; `tongs run` keeps one plain line per call.
                 reason: _,
+                change: _,
             } = ui
             {
                 let Some(at) = self.open.iter().position(|(open, _, _)| *open == id) else {

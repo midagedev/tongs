@@ -120,7 +120,11 @@ fn wants(state: &State) -> Wants {
             approval_height(card, state.cols, state.palette)
         }),
         deciding: run.and_then(Run::card).is_some(),
-        tools: count(running_tools(state).len() + usize::from(work_row(state).is_some())),
+        tools: count(
+            usize::from(state.fold.is_some())
+                + running_tools(state).len()
+                + usize::from(work_row(state).is_some()),
+        ),
         reasoning: thought_want(state),
         queued: count(queued(state).len()),
         settle: count(settle_rows(state).len()),
@@ -1080,18 +1084,29 @@ fn draw_queued(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
 fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     let width = buf.width();
     let palette = state.palette;
+    let mut y = y;
+    let mut rows = rows;
+    if let Some(fold) = &state.fold
+        && rows > 0
+    {
+        let line = fold.line(width, palette);
+        buf.put_line(0, y, &line, width);
+        y += 1;
+        rows -= 1;
+    }
+    if rows == 0 {
+        return;
+    }
     // A shell run or a switch has no model tools: its one live row is the command, named by the `!` the person typed, or
     // the engine being connected to.
     if let Some((name, about)) = work_row(state) {
-        if rows > 0 {
-            let line = live_row(
-                state,
-                name,
-                Some(about),
-                state.mode.run().map(|run| run.since),
-            );
-            buf.put_line(0, y, &line, width);
-        }
+        let line = live_row(
+            state,
+            name,
+            Some(about),
+            state.mode.run().map(|run| run.since),
+        );
+        buf.put_line(0, y, &line, width);
         return;
     }
     let tools = running_tools(state);

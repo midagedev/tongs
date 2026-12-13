@@ -3,13 +3,13 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › and the tests?
 
-✓ read tests/parse.rs  3 ms
-✓ read tests/parse.rs  3 ms
+✓ read ×2  parse.rs
 
 The tests cover the empty input now.
 
 ███████████████████░  96% warm · 3.9k reused · 128 re-read · last of 3 requests
 ↪ the switch re-read 21 · quoted up to 874
+
 
 
 
@@ -33,10 +33,9 @@ TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150
 Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
 Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
  0: [0..2) accent+bg:badge+bold [2..16) bg:badge
- 2: [0..2) ok [2..6) bold [7..21) code [21..27) ash
- 3: [0..2) ok [2..6) bold [7..21) code [21..27) ash
- 7: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [37..44) ash [44..47) faint [50..58) ash [58..61) faint [61..79) ash
- 8: [0..2) accent [13..21) ash [21..23) cold [23..26) faint [26..42) ash
+ 2: [0..2) ok [2..6) bold [6..9) ash
+ 6: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [37..44) ash [44..47) faint [50..58) ash [58..61) faint [61..79) ash
+ 7: [0..2) accent [13..21) ash [21..23) cold [23..26) faint [26..42) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [65..69) ash [69..72) faint [72..75) accent [75..80) ash
@@ -46,10 +45,9 @@ TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) fain
 Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
 Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
  0: [0..2) accent+bg:badge+bold [2..16) bg:badge
- 2: [0..2) ok [2..6) bold [7..21) code [21..27) ash
- 3: [0..2) ok [2..6) bold [7..21) code [21..27) ash
- 7: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [37..44) ash [44..47) faint [50..58) ash [58..61) faint [61..79) ash
- 8: [0..2) accent [13..21) ash [21..23) cold [23..26) faint [26..42) ash
+ 2: [0..2) ok [2..6) bold [6..9) ash
+ 6: [0..19) accent [19..20) cold [22..25) hot+bold [25..30) accent [30..33) faint [37..44) ash [44..47) faint [50..58) ash [58..61) faint [61..79) ash
+ 7: [0..2) accent [13..21) ash [21..23) cold [23..26) faint [26..42) ash
 21: [0..80) faint
 22: [0..2) accent+bold
 23: [4..8) ash [13..20) ash [25..29) ash [34..42) ash [65..69) ash [69..72) faint [72..75) accent [75..80) ash

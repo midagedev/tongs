@@ -384,6 +384,8 @@ impl Player<'_> {
             // The journal holds the model's text, not the line a person is told: a reopened row says what it did, and the
             // reason is what the live run read off the result.
             reason: Reason::Unsaid,
+            // The journal does not store the before-bytes or applied diff: a resumed session shows the edit row as today.
+            change: None,
         });
         if let ToolResult::Error { name, message } = result
             && image_refusal(name.as_str())

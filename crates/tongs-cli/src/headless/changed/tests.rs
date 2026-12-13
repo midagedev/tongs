@@ -56,6 +56,7 @@ fn finished(call: &str, tool: &str, outcome: CallOutcome) -> Event {
         tool: ToolName::new(tool),
         entry: EntryId::from_bytes([1; 16]),
         outcome,
+        change: None,
     }
 }
 
