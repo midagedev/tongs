@@ -103,6 +103,7 @@ use tongs_core::store::{Recalled, StoreError};
 use tongs_core::todo::{TodoEdit, TodoList};
 use tongs_core::tools::{ApprovalMode, Decision, ModeSeat, Recorded, ToolError, WorkFiles};
 use tongs_core::units::Tokens as CoreTokens;
+use tongs_tui::title;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
     NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme, SessionId as CardId, Show, ShowKey,
@@ -638,6 +639,19 @@ pub(crate) struct Controller {
     entries: Vec<Listed>,
     /// What was last read of the work folder: the branch and the project file the UI was last told.
     workspace: Workspace,
+    /// The terminal's title as the last frame left it (`None`: not written), and the first prompt's title until the core
+    /// names the session.
+    titled: Titled,
+}
+
+/// The terminal's title the chat has written, and what names the session before the core does.
+#[derive(Debug, Default)]
+struct Titled {
+    /// The text written last; `None` before the first write and after the editor's return, which writes it anew.
+    written: Option<String>,
+    /// The session's title taken from its first prompt when it was sent: the tree read that gives the core's title
+    /// follows the run, and the tab should not wait for it.
+    first: Option<String>,
 }
 
 impl Controller {
@@ -669,6 +683,7 @@ impl Controller {
             chosen_here: Vec::new(),
             entries: Vec::new(),
             workspace: Workspace::unread(),
+            titled: Titled::default(),
         }
     }
 
@@ -864,6 +879,7 @@ impl Controller {
             Began::Reopened(held) => (held, true),
         };
         self.current = Some(session);
+        self.titled.first = None;
         self.here = Here::new(self.home.clone());
         // Another session is another history: what stopped the policy in the last one says nothing of this one.
         self.context = self.context.armed();
@@ -1085,6 +1101,8 @@ impl Controller {
         self.show(UiEvent::Edited {
             edited: outcome.edited(),
         });
+        // The hand-over gave the terminal's title back: this chat's is written again.
+        self.titled.written = None;
         self.pacer.mark_dirty();
     }
 
@@ -2417,7 +2435,12 @@ impl Controller {
         match &mut self.out {
             Out::Live(lanes) => match &mut lanes.job {
                 Job::Run(run) => run.shows = Shows::Prompt(text),
-                Job::Idle | Job::Edit(_) => self.begin(Begin::Message(text)),
+                Job::Idle | Job::Edit(_) => {
+                    if self.titled.first.is_none() && self.ui.state().session_title().is_none() {
+                        self.titled.first = Some(tongs_core::tree::title_of(&text));
+                    }
+                    self.begin(Begin::Message(text));
+                }
                 Job::Shell(_) | Job::Connect(_) | Job::Move(_) | Job::Leaving(_) => self.not_sent(),
             },
             Out::Open(_) => self.not_sent(),
@@ -2597,11 +2620,42 @@ impl Controller {
             return None;
         }
         let mut bytes = self.pacer.frame(&mut self.ui, now).unwrap_or_default();
+        bytes.extend(self.title_bytes());
         // The notices go in the frame's one write, after the frame, in the order they happened.
         for notice in mem::take(&mut self.notices) {
             bytes.extend(self.notify.bytes(notice));
         }
         (!bytes.is_empty()).then_some(bytes)
+    }
+
+    /// The bytes that bring the terminal's title to what the chat is now, when it is not there: empty while it is, so a
+    /// token or a tick writes nothing. The first write saves the terminal's own title (`CSI 22 ; 2 t`), which giving the
+    /// terminal back puts back; `show.title` off writes nothing at all, and turned off in the chat puts the saved title
+    /// back at once.
+    fn title_bytes(&mut self) -> Vec<u8> {
+        if self.chosen.row(ShowKey::Title) == Row::Hidden {
+            return match self.titled.written.take() {
+                Some(_) => title::POP.to_vec(),
+                None => Vec::new(),
+            };
+        }
+        let state = self.ui.state();
+        let folder = self
+            .header
+            .as_ref()
+            .map_or("", |header| title::folder_name(&header.folder));
+        let session = state.session_title().or(self.titled.first.as_deref());
+        let want = title::text(folder, session, state.attention());
+        if self.titled.written.as_deref() == Some(want.as_str()) {
+            return Vec::new();
+        }
+        let mut bytes = Vec::new();
+        if self.titled.written.is_none() {
+            bytes.extend_from_slice(title::PUSH);
+        }
+        bytes.extend(title::set(&want));
+        self.titled.written = Some(want);
+        bytes
     }
 
     /// Milliseconds until a frame or a tick is due; `None` waits for input alone.

@@ -112,6 +112,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `why` `called`, `cut`, `marked` or `short`. A written compaction keeps the instruction as asked, so the journal says
   which ask gave the summary; its format is the same.
 
+### The terminal's title
+
+- chat: the chat sets the terminal's window or tab title: `tongs · <folder>` before a first prompt, `tongs · <session
+  name>` after it (the name `/sessions` lists, at most 48 columns, no control character in it), with `● ` in front
+  while a run works and `? ` while an approval waits. It is written when the state or the name changes, not per token,
+  and the terminal's own title is put back at exit. `show.title false` writes nothing; `tongs run` writes none.
+
 ### Narrow screens
 
 - chat: the reason row under a failed call takes the first of its forms that fits the width, and where none does it cuts

@@ -19,6 +19,7 @@ use std::mem;
 use std::panic::{self, PanicHookInfo};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use tongs_tui::title;
 use tongs_tui::{Keys, Surface, fresh_line, scrub, setup, teardown};
 
 /// The terminal as the chat reaches it: raw mode is entered and left, and bytes go to it. The real one is [`Real`]; a
@@ -196,6 +197,8 @@ struct Held {
     keys: Keys,
     /// The screen the terminal is on, read from the bytes written to it.
     surface: Surface,
+    /// Whether the terminal's own title is saved on its stack (the chat set its title), read from the bytes written.
+    title: bool,
 }
 
 impl Held {
@@ -204,6 +207,10 @@ impl Held {
     fn undo(self) -> Vec<u8> {
         let mut bytes = self.surface.leave().to_vec();
         bytes.extend(teardown(self.keys));
+        if self.title {
+            // The terminal's own title comes back with the terminal: what it had before the chat named itself.
+            bytes.extend_from_slice(title::POP);
+        }
         bytes
     }
 }
@@ -330,6 +337,7 @@ impl<T: Tty> Shared<T> {
             phase: Mutex::new(Phase::Held(Held {
                 keys,
                 surface: Surface::Main,
+                title: false,
             })),
             tty,
         }
@@ -352,6 +360,7 @@ impl<T: Tty> Shared<T> {
             Phase::Held(held) => {
                 self.tty.write_all(bytes)?;
                 held.surface = held.surface.after(bytes);
+                held.title = title::saved_after(held.title, bytes);
                 Ok(())
             }
             Phase::HandedOver { .. } => Err(handed_over()),
@@ -459,7 +468,16 @@ impl<T: Tty> Shared<T> {
             })
             .and_then(|()| self.tty.raw_on())
             .and_then(|()| self.tty.flush_input())
-            .and_then(|()| self.tty.write_all(&setup(held.keys)));
+            .and_then(|()| self.tty.write_all(&setup(held.keys)))
+            // The editor's return undid the saved title with the rest ([`Held::undo`]): it is saved again, and the chat
+            // writes its title anew.
+            .and_then(|()| {
+                if held.title {
+                    self.tty.write_all(title::PUSH)
+                } else {
+                    Ok(())
+                }
+            });
         match taken {
             Ok(()) => {
                 *phase = Phase::Held(held);

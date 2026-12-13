@@ -137,6 +137,7 @@ mod style;
 #[cfg(test)]
 mod testutil;
 mod text;
+pub mod title;
 mod todo;
 mod tree;
 mod ui;

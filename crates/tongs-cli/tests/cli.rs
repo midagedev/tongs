@@ -1280,6 +1280,8 @@ show.todo true
 show.todo_source -
 show.surfaces true
 show.surfaces_source -
+show.title true
+show.title_source -
 shell_env -
 checks -
 stop_checks -

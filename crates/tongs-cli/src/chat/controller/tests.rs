@@ -5488,6 +5488,7 @@ mod notices {
 
 mod modes;
 mod sandbox;
+mod title;
 mod workspace;
 
 mod shell_line {

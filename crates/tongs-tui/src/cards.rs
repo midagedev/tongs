@@ -1986,7 +1986,10 @@ mod tests {
     /// (`2500..254B`), `╭ ╰` 1155 (`2550..2573`), `█ ▍ ▎ ▏` 1157 (`2580..258F`), `○` 1177 (`25CB`), `◐ ●` 1179
     /// (`25CE..25D1`). The narrow glyphs the drawings use, all `N`: `∙` 1077 (`2216..2219`), `╸ ╺` 1156 (`2574..257F`),
     /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
-    const STILL_AMBIGUOUS: [(&str, &str); 17] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 18] = [
+        // 2026-12-13: the terminal's title ([`crate::title`]) is text a tab bar draws, not a row of the screen; its `·` and the
+        // `●` mark are the glyphs the status line already uses.
+        ("title.rs", "·●…"),
         ("approval.rs", "·…↑↓─│╭╰"),
         // 2026-12-13: the `· thinking…` head of a thought shown whole ([`thinking_head`]), the mark `approval.rs` and
         // `mention.rs` already draw; and `×` (U+00D7) for folded lookup counts (`×3`) in `fold_row`.

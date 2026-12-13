@@ -22,6 +22,13 @@ is built.
   `TERM`; a `TERM` that is unset, empty or `dumb` is refused by name, with `tongs run -p` as the way there.
   Shift-Enter adds a line where the terminal speaks the kitty keyboard protocol (the chat asks it once at the start);
   Alt-Enter and Ctrl-J work everywhere.
+- **The chat names its tab.** The terminal's window or tab title is `tongs · <folder>` until you send a first prompt and
+  `tongs · <session name>` after it, the name being the one `/sessions` lists (cut to 48 columns with `…`; control
+  characters never reach the title). A `● ` leads it while a run works and a `? ` while an approval waits for you, so a
+  tab shows which chat needs you; it is written only when the state or the name changes, never per token. A session
+  opened with `/new`, `/sessions`, `/tree` or `-c` renames it. The terminal's own title is saved when the chat first sets
+  one and put back where the terminal is given back (exit, a signal, a panic, the editor's hand-over). `tongs run`
+  writes none, and `show.title false` writes nothing at all.
 - **One sign for whose turn it is.** On a terminal 41 columns wide or more, the first three cells of the status line are
   Gleed's eyes and a space while a turn runs. The eyes wink, in the ember's colour, while the model works: the open
   eyes, the left one shut and open again, then the right one. They are narrowed and still when the chat waits for you

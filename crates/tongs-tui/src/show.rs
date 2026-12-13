@@ -331,6 +331,8 @@ choices! {
         "true (the default) or false: the todo checklist above the status rule while a run works on the list, and the `todo from before` row when a run starts with a list left; the todo rows the transcript keeps are drawn whatever this says";
     Surfaces: "surfaces", Row,
         "true (the default) or false: subtle background tints for code blocks, diffs, selected rows and badges on truecolour terminals; false leaves every background transparent";
+    Title: "title", Row,
+        "true (the default) or false: the terminal's window or tab title, which names the chat and the session, marks a run that works or waits for you, and is put back at exit; false writes nothing to it";
 }
 
 impl ShowKey {

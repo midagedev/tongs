@@ -343,7 +343,7 @@ impl Pass {
     fn note(&mut self, entry: &Arc<Entry>) {
         match &entry.body {
             EntryBody::User(user) if user.origin == Origin::Typed && self.title.is_none() => {
-                self.title = Some(cap(first_line(&user.text)));
+                self.title = Some(title_of(&user.text));
             }
             EntryBody::Assistant(assistant) => {
                 self.verdict = Some(assistant.verdict.clone());
@@ -520,6 +520,13 @@ fn label(entry: &Entry) -> String {
         | EntryBody::Todo(_)
         | EntryBody::Policy(_) => String::new(),
     }
+}
+
+/// The title a session takes from its first typed prompt `text`: its first line that holds more than white space, cut to
+/// [`LABEL`] characters. The one rule: the session list, the status line and the terminal's title all read it.
+#[must_use]
+pub fn title_of(text: &str) -> String {
+    cap(first_line(text))
 }
 
 /// The first line of `text` that holds more than white space, trimmed.

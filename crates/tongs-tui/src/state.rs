@@ -557,6 +557,23 @@ impl State {
         }
     }
 
+    /// What the chat asks of the person now, for the terminal's title: a card waits, a run works, or nothing runs.
+    #[must_use]
+    pub fn attention(&self) -> crate::title::Attention {
+        use crate::title::Attention;
+        match &self.mode {
+            Mode::Running(run) if run.card().is_some() => Attention::Asking,
+            Mode::Running(_) => Attention::Working,
+            Mode::Idle { .. } => Attention::Idle,
+        }
+    }
+
+    /// The session's title, when the core named it.
+    #[must_use]
+    pub fn session_title(&self) -> Option<&str> {
+        self.title.as_deref()
+    }
+
     /// The breadcrumb's glow as of the last tick: a step of the heat scale, `None` once it has cooled to the ember.
     pub(crate) fn crumb_heat(&self) -> Option<u8> {
         self.crumb.heat()
