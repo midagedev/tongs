@@ -2383,11 +2383,25 @@ fn export_refuses_by_name_what_it_cannot_do() {
         ("sessions list --head main", "needs_flag"),
     ] {
         let said = sessions(line).unwrap_err().to_string();
+        let prefix = format!("{name}: ");
         assert!(
-            said.starts_with(&format!("{name}: ")) && said.contains(" — "),
-            "{name} reads `name: what — next step`: {said}"
+            said.starts_with(&prefix)
+                && !said[prefix.len()..].starts_with(&prefix)
+                && said.contains(" — "),
+            "{name} reads `name: what — next step` without duplicating its prefix: {said}"
         );
     }
+    let unknown_head = ArgError::Export(Box::new(ExportWords::UnknownHead {
+        session: SESSION.parse().expect("valid session id"),
+        head: "ghost".to_owned(),
+        heads: vec!["main (active)".to_owned()],
+    }))
+    .to_string();
+    assert!(
+        unknown_head.starts_with("unknown_head: session ")
+            && !unknown_head.contains("unknown_head: unknown_head:"),
+        "unknown_head carries its name prefix once: {unknown_head}"
+    );
     let several = sessions(&format!("sessions export {SESSION} extra"))
         .unwrap_err()
         .to_string();

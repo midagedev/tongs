@@ -1586,14 +1586,17 @@ impl fmt::Display for ExportWords {
                 quoted(first),
                 quoted(extra)
             ),
-            Self::NotSession(error) => fmt::Display::fmt(error, f),
+            Self::NotSession(ParseIdError::NotHex { what, digits, text }) => write!(
+                f,
+                "`{text}` is not a {what} ({digits} lowercase hex digits) — copy the value as tongs printed it"
+            ),
             Self::UnknownHead {
                 session,
                 head,
                 heads,
             } => write!(
                 f,
-                "unknown_head: session {session} has no head `{head}` — it has {}; pick one of them, or leave --head out for the active one",
+                "session {session} has no head `{head}` — it has {}; pick one of them, or leave --head out for the active one",
                 heads.join(", ")
             ),
         }

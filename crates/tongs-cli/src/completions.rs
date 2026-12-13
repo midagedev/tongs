@@ -45,17 +45,29 @@ pub(crate) fn render(shell: Shell) -> String {
     }
 }
 
+/// Maximum characters kept from a flag description in Zsh and Fish completion menus.
+// PIN(2026-12-14): design value [d]; leaves room for the flag name and spacing inside an 80-column completion menu.
+const MENU_SUMMARY_MAX_CHARS: usize = 72;
+
+/// Canonical `(flag, choices)` table shared across Bash, Zsh, and Fish completions so shells never drift (R26).
+const CHOICE_FLAGS: &[(&str, &[&str])] = &[
+    ("--mode", &["ask", "edits", "plan", "all"]),
+    (
+        "--effort",
+        &["off", "low", "medium", "high", "xhigh", "max"],
+    ),
+    ("--sandbox", &["work-folder", "off"]),
+    ("--theme", &["dark", "light"]),
+    ("--json-deltas", &["on", "off"]),
+    ("--format", &["md", "json"]),
+];
+
 /// Fixed choice words for flags whose values come from a small closed set.
 fn flag_choices(flag: &str) -> Option<&'static [&'static str]> {
-    match flag {
-        "--mode" => Some(&["ask", "edits", "plan", "all"]),
-        "--effort" => Some(&["off", "low", "medium", "high", "xhigh", "max"]),
-        "--sandbox" => Some(&["work-folder", "off"]),
-        "--theme" => Some(&["dark", "light"]),
-        "--json-deltas" => Some(&["on", "off"]),
-        "--format" => Some(&["md", "json"]),
-        _ => None,
-    }
+    CHOICE_FLAGS
+        .iter()
+        .find(|&&(name, _)| name == flag)
+        .map(|&(_, choices)| choices)
 }
 
 /// Positional sub-words for commands that accept a small fixed keyword set.
@@ -87,11 +99,12 @@ fn single_quote_escape(text: &str) -> String {
     text.replace('\'', "'\"'\"'")
 }
 
-/// Shortens a long flag description to its first sentence (at most 72 chars) for completion menus.
+/// Shortens a long flag description to its first sentence (at most [`MENU_SUMMARY_MAX_CHARS`] chars) for completion
+/// menus.
 fn menu_summary(about: &str) -> String {
     let first = about.split([';', ':']).next().unwrap_or(about).trim();
     let mut out = String::new();
-    for ch in first.chars().take(72) {
+    for ch in first.chars().take(MENU_SUMMARY_MAX_CHARS) {
         if ch == '\n' || ch == '\r' {
             out.push(' ');
         } else {
@@ -130,21 +143,13 @@ fn render_bash() -> String {
 
     // Value completions for flags with fixed value sets.
     out.push_str("    case \"$prev\" in\n");
-    for flag in [
-        "--mode",
-        "--effort",
-        "--sandbox",
-        "--theme",
-        "--json-deltas",
-    ] {
-        if let Some(choices) = flag_choices(flag) {
-            writeln!(
-                out,
-                "        {flag})\n            COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") )\n            return 0\n            ;;",
-                choices.join(" ")
-            )
-            .ok();
-        }
+    for &(flag, choices) in CHOICE_FLAGS {
+        writeln!(
+            out,
+            "        {flag})\n            COMPREPLY=( $(compgen -W \"{}\" -- \"$cur\") )\n            return 0\n            ;;",
+            choices.join(" ")
+        )
+        .ok();
     }
     out.push_str("    esac\n\n");
 
@@ -383,10 +388,11 @@ mod tests {
                     );
                 }
             }
-            for choice in ["ask edits plan all", "work-folder off"] {
+            for &(flag, choices) in CHOICE_FLAGS {
+                let joined = choices.join(" ");
                 assert!(
-                    script.contains(choice),
-                    "{} completions must include value choices `{choice}`",
+                    script.contains(&joined),
+                    "{} completions must include value choices `{joined}` for {flag}",
                     shell.word()
                 );
             }

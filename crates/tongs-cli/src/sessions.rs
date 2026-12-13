@@ -119,12 +119,13 @@ async fn document_of(store: &DirStore, args: &SessionsExportArgs) -> Result<Stri
         .await
         .map_err(|error| Failure::Open(SessionError::from(error)))?;
     // A name that breaks the rule of head names names no head, and is refused as one the session does not have.
-    let head = match &args.head {
+    // Pair the resolved head with its path so the two cannot drift into separate `Option`s (R40).
+    let resolved = match &args.head {
         Some(name) => HeadName::new(name.clone()).ok(),
         None => Some(tree.active().clone()),
-    };
-    let path = head.as_ref().and_then(|head| tree.head_path(head));
-    let Some(path) = path else {
+    }
+    .and_then(|head| tree.head_path(&head).map(|path| (head, path)));
+    let Some((head, path)) = resolved else {
         let active = tree.active();
         let heads = tree
             .heads()
@@ -166,7 +167,7 @@ async fn document_of(store: &DirStore, args: &SessionsExportArgs) -> Result<Stri
     });
     Ok(export::document(
         args.id,
-        head.as_ref().unwrap_or_else(|| tree.active()),
+        &head,
         folder,
         turns,
         &path,

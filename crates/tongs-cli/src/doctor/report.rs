@@ -650,9 +650,26 @@ fn about_reuse(
             "judge no request against a floor, so verdicts stay no_floor: the plain question was answered with nothing, so no extension was asked; run doctor again, or pass --reuse SPEC if the server's documentation names a rule"
                 .to_owned(),
         ),
-        Check::Failed(Failure::Request(_) | Failure::NotBuilt(_)) | Check::NotChecked(_) => None,
-        Check::Failed(Failure::NoReuse { prompt, .. }) => Some(no_floor(Some(*prompt))),
-        Check::Failed(_) | Check::NotDeclared => Some(no_floor(None)),
+        Check::Failed(Failure::Request(_) | Failure::NotBuilt(_))
+        | Check::NotChecked(
+            Skipped::PlainRequestFailed
+            | Skipped::CountsNotReported
+            | Skipped::Bound
+            | Skipped::CutByLimit { .. },
+        ) => None,
+        Check::Failed(Failure::NoReuse { prompt }) => Some(no_floor(Some(*prompt))),
+        Check::Failed(
+            Failure::NoUsage
+            | Failure::UsageIncomplete
+            | Failure::NoRate
+            | Failure::TooFewTokens { .. }
+            | Failure::NoCall
+            | Failure::CallAsText
+            | Failure::BadCall { .. }
+            | Failure::CachedAbovePrompt
+            | Failure::NoRule { .. },
+        )
+        | Check::NotDeclared => Some(no_floor(None)),
     }
 }
 
