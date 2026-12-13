@@ -63,7 +63,7 @@ pub(crate) fn list(
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let current = Current::read(here);
-    let home = chat::home(env);
+    let home = chat::home_for(os, env);
     let viewpoint = Viewpoint {
         work: current.work(),
         home: home.as_deref(),

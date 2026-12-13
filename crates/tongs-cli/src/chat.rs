@@ -103,7 +103,7 @@ use crate::reach;
 use crate::sessions::{self, Admitted};
 use crate::signals::Signals;
 use crate::situation::{Also, Today};
-use crate::state_dir;
+use crate::state_dir::{self, Os};
 use crate::system::{Base, Choice, Listing, Parts};
 
 /// The variables a `shell` command gets, where set (design §7.5): never the whole environment.
@@ -267,11 +267,20 @@ pub(crate) fn shell_env(env: Env<'_>, asked: &[String]) -> (ShellEnv, ShellNames
     (ShellEnv::new(vars), names)
 }
 
-/// The person's home folder, which the chat writes folders under as `~`.
-pub(crate) fn home(env: Env<'_>) -> Option<String> {
-    env("HOME")
-        .and_then(|home| home.into_string().ok())
-        .filter(|home| !home.is_empty())
+/// The person's home folder, which the chat writes folders under as `~` and the file tools open a `~` path under, by
+/// the platform's rule: `HOME` where it is set and is text; on Windows, `USERPROFILE` when `HOME` is not (2026-12-13:
+/// before, `HOME` alone was read, so a Windows session whose environment named only `USERPROFILE` refused every `~`
+/// path as `no_home`). A variable that is unset, empty or not text is none.
+pub(crate) fn home_for(os: Os, env: Env<'_>) -> Option<String> {
+    let read = |name: &str| {
+        env(name)
+            .and_then(|home| home.into_string().ok())
+            .filter(|home| !home.is_empty())
+    };
+    match os {
+        Os::Unix | Os::Macos => read("HOME"),
+        Os::Windows => read("HOME").or_else(|| read("USERPROFILE")),
+    }
 }
 
 /// The folder the chat (or `tongs run PROMPT`) works in, and whether the person named it. What the line the chat ends
@@ -721,7 +730,7 @@ pub(crate) fn chat(
     let settings = &engaged.basis.settings;
     // How the session is placed in the work folder, for the line the chat ends with.
     let placed = start.placing();
-    let home = home(env);
+    let home = home_for(process.os, env);
     let folder = map::under_home(&root, home.as_deref());
     let (theme, scheme) = theme;
     let look = look_of(
@@ -749,6 +758,7 @@ pub(crate) fn chat(
     // Memory on gives the session a notebook: its tools save into it, and the first message reads it into a note.
     let memory = notebook_of(settings.memory, &state, &root, today);
     let tools = tools
+        .homed(home.clone())
         .remembering(memory.clone())
         .telling(mail.outbox())
         .with_skills(Some(Arc::clone(&skills)))
@@ -1130,7 +1140,7 @@ pub(crate) struct Tools {
     todo: TodoListing,
     /// The discovered Agent Skills catalog; when empty or `None`, the `skill` tool is not registered.
     skills: Option<Arc<SkillCatalog>>,
-    /// The person's home folder ([`home`]), which a path whose first component is `~` means to the file tools; none
+    /// The person's home folder ([`home_for`]), which a path whose first component is `~` means to the file tools; none
     /// where the environment names none, and then such a path is refused by name.
     home: Option<String>,
 }
@@ -1146,6 +1156,12 @@ impl Tools {
     /// listed, after `tell` and before the MCP servers' tools.
     pub(crate) fn with_skills(self, skills: Option<Arc<SkillCatalog>>) -> Self {
         Self { skills, ..self }
+    }
+
+    /// These tools with the person's home folder, read by the caller with the platform's rule ([`home_for`]): a path
+    /// whose first component is `~` means the file tools a folder under it.
+    pub(crate) fn homed(self, home: Option<String>) -> Self {
+        Self { home, ..self }
     }
 
     /// These tools with the notebook of a session (`None` when memory is off): `remember` and `forget` are registered
@@ -1171,7 +1187,8 @@ impl Tools {
 /// is what every command of the model runs under. The returned [`sandbox::Held`] owns the session's temp folder, so the
 /// caller keeps it until its commands are over, and says the state it holds ([`sandbox::Held::row`]). The variables of the
 /// environment the person asked the shell to get besides the default ones (`--shell-env`, the file's `shell_env`) are made
-/// here too, and the names that were not set come back to be said ([`ShellNames`]).
+/// here too, and the names that were not set come back to be said ([`ShellNames`]). The person's home folder is not read
+/// here: the caller gives it, by its platform's rule ([`home_for`], [`Tools::homed`]).
 ///
 /// # Errors
 ///
@@ -1204,7 +1221,8 @@ pub(crate) fn tools_of(
         outbox: None,
         todo: settings.todo,
         skills: None,
-        home: home(env),
+        // Read by the caller with the platform's rule and given after ([`Tools::homed`]).
+        home: None,
     };
     Ok((
         tools,

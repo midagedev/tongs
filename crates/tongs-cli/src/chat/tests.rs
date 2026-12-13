@@ -470,3 +470,55 @@ fn the_page_tool_is_told_to_ask_for_the_card_only_when_the_setting_is_on() {
         page_seat(&off, &none).with_graphics(Graphics::Software)
     );
 }
+
+#[test]
+fn the_home_folder_is_read_by_the_platform_with_userprofile_behind_home_on_windows() {
+    use std::ffi::OsString;
+
+    use super::home_for;
+    use crate::state_dir::Os;
+
+    let home = |os: Os, vars: &[(&str, &str)]| {
+        let env = |name: &str| {
+            vars.iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| OsString::from(*value))
+        };
+        home_for(os, &env)
+    };
+    let profile = [("USERPROFILE", "C:\\Users\\ada")];
+    assert_eq!(
+        home(Os::Windows, &profile).as_deref(),
+        Some("C:\\Users\\ada"),
+        "2026-12-13: a Windows session whose environment names only USERPROFILE has a home: before, every `~` path was \
+         refused as no_home"
+    );
+    assert_eq!(
+        home(
+            Os::Windows,
+            &[("USERPROFILE", "C:\\Users\\ada"), ("HOME", "D:\\home")]
+        )
+        .as_deref(),
+        Some("D:\\home"),
+        "HOME is read first where both are set"
+    );
+    assert_eq!(
+        home(
+            Os::Windows,
+            &[("HOME", ""), ("USERPROFILE", "C:\\Users\\ada")]
+        )
+        .as_deref(),
+        Some("C:\\Users\\ada"),
+        "an empty HOME is none"
+    );
+    assert_eq!(
+        home(Os::Unix, &profile),
+        None,
+        "a Unix session ignores USERPROFILE: only HOME is its home"
+    );
+    assert_eq!(
+        home(Os::Macos, &[("HOME", "/Users/ada")]).as_deref(),
+        Some("/Users/ada"),
+        "and macOS is a Unix"
+    );
+}

@@ -815,10 +815,36 @@ fn a_folder_under_home_is_written_from_the_tilde_and_an_always_key_in_words() {
     use super::under_home;
     assert_eq!(under_home("/home/p/src", Some("/home/p")), "~/src");
     assert_eq!(under_home("/home/p", Some("/home/p")), "~");
+    assert_eq!(under_home("/home/p/src", Some("/home/p/")), "~/src");
     assert_eq!(
         under_home("/home/peter/src", Some("/home/p")),
         "/home/peter/src",
         "a folder that only starts with the same letters is not under home"
+    );
+    assert_eq!(
+        under_home("C:\\Users\\ada\\proj", Some("C:\\Users\\ada")),
+        "~\\proj",
+        "a Windows path under USERPROFILE is written from ~"
+    );
+    assert_eq!(
+        under_home("C:\\Users\\ada", Some("C:\\Users\\ada\\")),
+        "~",
+        "a trailing backslash on USERPROFILE still matches the home folder itself"
+    );
+    assert_eq!(
+        under_home("C:\\Users\\adam\\proj", Some("C:\\Users\\ada")),
+        "C:\\Users\\adam\\proj",
+        "a sibling Windows folder sharing a prefix is not under home"
+    );
+    assert_eq!(
+        under_home("/", Some("/")),
+        "~",
+        "a bare root HOME matches itself as ~"
+    );
+    assert_eq!(
+        under_home("/srv/x", Some("/")),
+        "/srv/x",
+        "a bare root HOME is not trimmed to an empty prefix that matches every absolute path"
     );
     assert_eq!(under_home("/srv/x", None), "/srv/x", "no home, no tilde");
 }

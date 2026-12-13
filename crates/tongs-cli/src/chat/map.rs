@@ -605,8 +605,12 @@ fn described(effects: &[Effect]) -> String {
 
 /// A folder as a person reads it: under the home folder, written from `~`.
 pub(crate) fn under_home(path: &str, home: Option<&str>) -> String {
-    match home.and_then(|home| path.strip_prefix(home)) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
+    let trimmed = home.map(|home| {
+        let stripped = home.trim_end_matches(['/', '\\']);
+        if stripped.is_empty() { home } else { stripped }
+    });
+    match trimmed.and_then(|home| path.strip_prefix(home)) {
+        Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => format!("~{rest}"),
         Some(_) | None => path.to_owned(),
     }
 }

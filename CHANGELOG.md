@@ -88,6 +88,11 @@ changes: every request matches `tests/golden/` byte for byte, and live runs on `
 - `tongs sessions export` (`md` / `json`), `tongs completions` (`bash` / `zsh` / `fish`), `.tongsignore` ignore rules
   in `list`/`grep`, and `tools/bench/discover.py` (`docs/discover.md`).
 
+### Fixes
+
+- Windows `~` home resolution: `chat::home_for` falls back to `USERPROFILE` on Windows when `HOME` is unset or empty
+  (fixing `no_home` refusals for `~` paths in `tongs chat`, `tongs run PROMPT`, and `tongs sessions`).
+
 ### tongs-core & Testing
 
 - Entry shedding and on-demand reload API: `Store::read_ranges`, `ByteRange` and `StoreError::RangeOutOfBounds`;

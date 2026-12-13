@@ -259,6 +259,7 @@ pub(crate) fn run(
     // into a note. `--no-memory` and the file's `memory` set to `off` give none.
     let memory = notebook_of(basis.settings.memory, &state, &root, today);
     let tools = tools
+        .homed(chat::home_for(os, env))
         .remembering(memory.clone())
         .telling(mail.outbox())
         .with_skills(Some(Arc::clone(&skills)));
