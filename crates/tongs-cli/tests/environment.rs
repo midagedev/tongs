@@ -54,7 +54,7 @@ impl Rig {
     /// `tongs run --mode all --sandbox off FLAGS PROMPT` against `url`, with `vars` added to its environment.
     async fn run(&self, url: &str, flags: &[&str], vars: &[(&str, &str)]) -> Res<Run> {
         let state = self.tmp.path().join("state");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+        let mut command = Command::new(common::binary());
         command
             .args(["run", "--endpoint", url, "--state-dir"])
             .arg(&state)

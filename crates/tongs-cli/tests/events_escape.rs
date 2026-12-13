@@ -71,7 +71,7 @@ struct Written {
 /// `tongs run` against `url` with `--events`, its journals under `state`, run in `work`, with the variables the binary
 /// reads cleared. The streams are the test's to wire.
 fn tongs(url: &str, state: &Path, work: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+    let mut command = Command::new(common::binary());
     command
         .args(["run", "--endpoint", url, "--events", "--state-dir"])
         .arg(state)

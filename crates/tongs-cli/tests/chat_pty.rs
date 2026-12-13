@@ -30,6 +30,12 @@ use tongs_fake::{
     Spoken, StatusCode, ToolCallReply,
 };
 
+#[expect(
+    dead_code,
+    reason = "every test binary of the crate shares this module and uses a part of it"
+)]
+mod common;
+
 /// A process the test reads the pid of and waits to be gone, and how the fake MCP server's pid files are read: what
 /// `headless.rs` waits with too (`tests/common/process.rs`).
 #[path = "common/process.rs"]
@@ -617,7 +623,7 @@ impl Drop for Chat {
 /// The chat's command, built from the lines [`Chat::start_with`] wrote: `cwd=DIR`, `env=NAME=VALUE` and `arg=ARG`, in
 /// the order they were given. The chat's environment is only what they name.
 fn chat_command(lines: &[String]) -> Res<Command> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+    let mut command = Command::new(common::binary());
     // The one request that asks a server whether it takes a thinking budget is off unless a line of a test turns it on: a
     // start under test sends the requests its test scripts, and nothing before them.
     command.env_clear().env("TONGS_ASK_BUDGET", "off");
@@ -1289,7 +1295,7 @@ fn what_doctor_saved_prices_the_reopened_chat_in_seconds_and_without_it_the_card
     })?;
     // The four questions of the doctor come first and are answered in order; `--save` keeps what they showed.
     let state = dir.0.join("state");
-    let saved = Command::new(env!("CARGO_BIN_EXE_tongs"))
+    let saved = Command::new(common::binary())
         .env_clear()
         .env("TONGS_ASK_BUDGET", "off")
         .args([
@@ -1670,7 +1676,7 @@ fn a_message_edited_from_the_tree_forks_and_a_switch_brings_the_other_path_back(
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
 
-    let listed = Command::new(env!("CARGO_BIN_EXE_tongs"))
+    let listed = Command::new(common::binary())
         .args(["sessions", "list", "--state-dir"])
         .arg(dir.0.join("state"))
         .current_dir(&dir.0)
@@ -1944,7 +1950,7 @@ fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit before asking");
     let list = || -> Res<String> {
-        let listed = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        let listed = Command::new(common::binary())
             .args(["sessions", "list", "--state-dir"])
             .arg(dir.0.join("state"))
             .current_dir(&dir.0)
@@ -1962,7 +1968,7 @@ fn a_chat_that_never_asked_anything_is_not_listed() -> Res<()> {
         "the chat that asked nothing left its session in the state directory"
     );
     let url = server.url();
-    let continued = Command::new(env!("CARGO_BIN_EXE_tongs"))
+    let continued = Command::new(common::binary())
         .args(["chat", "--endpoint", &url, "--state-dir"])
         .arg(dir.0.join("state"))
         .arg("--work")
@@ -2928,6 +2934,9 @@ fn handed_back_before_the_message(chat: &mut Chat) -> Res<()> {
 #[cfg(debug_assertions)]
 #[test]
 fn a_panic_on_the_main_screen_gives_the_terminal_back_before_its_message_prints() -> Res<()> {
+    if common::external_binary().is_some() {
+        return Ok(());
+    }
     // The second frame is the write that panics; a key makes sure there is one.
     let mut chat = panicked("panic-main", "\x1b[?2026h", Answers::Kitty, |chat| {
         chat.keys(b"x")?;
@@ -2951,6 +2960,9 @@ fn a_panic_on_the_main_screen_gives_the_terminal_back_before_its_message_prints(
 #[cfg(debug_assertions)]
 #[test]
 fn a_panic_with_the_tree_open_leaves_the_alternate_screen_first() -> Res<()> {
+    if common::external_binary().is_some() {
+        return Ok(());
+    }
     // The write that opens the tree enters the alternate screen; the one after it is where it panics.
     let mut chat = panicked("panic-alt", "\x1b[?1049h", Answers::Kitty, |chat| {
         chat.until("the breadcrumb", |text| crumb(text, "start"))?;
@@ -3050,7 +3062,7 @@ fn resume_words(text: &str) -> Res<Vec<String>> {
 /// the folder check ends in `not_a_terminal`, one that does not, in the refusal. The state directory of `state` is
 /// given unless the command has its own `--state-dir` (the line a chat ends with repeats the one the chat was given).
 fn typed(words: &[String], url: &str, state: &Path, cwd: &Path) -> Res<(Option<i32>, String)> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+    let mut command = Command::new(common::binary());
     command.args(words.iter().skip(1)).args(["--endpoint", url]);
     if !words.iter().any(|word| word == "--state-dir") {
         command.arg("--state-dir").arg(state);
@@ -3125,7 +3137,7 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
     );
 
     // A session of another folder, opened here with `--here`: the line repeats `--here` as well.
-    let made = Command::new(env!("CARGO_BIN_EXE_tongs"))
+    let made = Command::new(common::binary())
         .args(["run", "--endpoint", &url, "--state-dir"])
         .arg(&state)
         .args(["-p", "two"])
@@ -3139,7 +3151,7 @@ fn the_line_a_chat_ends_with_is_a_command_that_opens_its_session_from_where_it_i
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let listed = Command::new(env!("CARGO_BIN_EXE_tongs"))
+    let listed = Command::new(common::binary())
         .args(["sessions", "list", "--state-dir"])
         .arg(&state)
         .current_dir(&other)
@@ -5086,6 +5098,9 @@ fn a_reopened_session_whose_header_lists_mcp_tools_not_here_now_says_which_by_se
 #[cfg(debug_assertions)]
 #[test]
 fn mcp_panic_ends_the_servers_and_their_children_as_the_chat_unwinds() -> Res<()> {
+    if common::external_binary().is_some() {
+        return Ok(());
+    }
     let dir = Tmp::new("mcp-panic")?;
     let config = mcp_config(&dir.0, &[("fake", &[("FAKE_START", "grandchild")])])?;
     let (_runtime, server) = fake(vec![Reply::text("never")])?;
@@ -5508,7 +5523,7 @@ fn a_session_chatted_in_run_unattended_and_chatted_in_again_is_told_once_each_wa
     let (work, state) = (dir.0.join("work"), dir.0.join("state"));
     let work = fs::canonicalize(&work)?;
     let url = server.url();
-    let run = Command::new(env!("CARGO_BIN_EXE_tongs"))
+    let run = Command::new(common::binary())
         .args(["run", "--endpoint", &url, "--state-dir"])
         .arg(&state)
         .arg("--work")
@@ -5589,7 +5604,7 @@ fn a_session_with_notes_shows_a_breadcrumb_of_the_turns_alone() -> Res<()> {
 
     let (work, state) = (dir.0.join("work"), dir.0.join("state"));
     let work = fs::canonicalize(&work)?;
-    let run = Command::new(env!("CARGO_BIN_EXE_tongs"))
+    let run = Command::new(common::binary())
         .args(["run", "--endpoint", &server.url(), "--state-dir"])
         .arg(&state)
         .arg("--work")
@@ -6497,7 +6512,7 @@ fn an_engine_whose_entry_declares_nothing_takes_the_default_from_the_budget_doct
             pair.two.url()
         ),
     )?;
-    let saved = Command::new(env!("CARGO_BIN_EXE_tongs"))
+    let saved = Command::new(common::binary())
         .env_clear()
         .env("TONGS_ASK_BUDGET", "off")
         .args([

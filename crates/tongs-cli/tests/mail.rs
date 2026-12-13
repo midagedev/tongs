@@ -21,10 +21,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tongs_fake::{FakeServer, Reply, ToolCallReply};
 
-use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
-
-/// The binary, as a shell command line names it.
-const TONGS: &str = env!("CARGO_BIN_EXE_tongs");
+use common::{DEADLINE, Ran, Res, Setup, Tmp, binary, tongs_with};
 
 /// A work folder, a state directory and a folder for the launcher's files, side by side in one temporary folder.
 struct Rig {
@@ -167,7 +164,8 @@ async fn a_line_appended_while_a_tool_runs_reaches_the_next_request_once() -> Re
     let rig = Rig::new()?;
     let inbox = rig.launcher("inbox.jsonl");
     let send = format!(
-        "{TONGS} send --inbox {} --from lead 'stop after the tests'",
+        "{} send --inbox {} --from lead 'stop after the tests'",
+        binary().display(),
         inbox.display()
     );
     let server = fake(vec![shell("c1", &send), Reply::text("Stopping.")]).await?;
@@ -645,7 +643,8 @@ async fn told_and_messaged_run(deltas: &str) -> Res<Vec<Value>> {
     let inbox = rig.launcher("inbox.jsonl");
     let outbox = rig.launcher("outbox.jsonl");
     let send = format!(
-        "{TONGS} send --inbox {} --from lead 'stop after the tests'",
+        "{} send --inbox {} --from lead 'stop after the tests'",
+        binary().display(),
         inbox.display()
     );
     let server = fake(vec![

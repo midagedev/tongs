@@ -30,7 +30,7 @@ use common::{DEADLINE, Res, Tmp};
 
 /// `tongs run` against `url`, its state and work folder under `tmp`, with the streams left for the test to choose.
 fn tongs(url: &str, tmp: &Tmp, json: bool) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+    let mut command = Command::new(common::binary());
     command
         .args(["run", "--endpoint", url, "--state-dir"])
         .arg(tmp.path().join("state"))

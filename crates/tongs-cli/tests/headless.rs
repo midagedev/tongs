@@ -142,7 +142,7 @@ impl Rig {
     fn spawn(&self, url: &str, flags: &[&str], prompt: &str) -> Res<tokio::process::Child> {
         let state = self.state();
         let words = Self::words(url, &state, flags, prompt);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+        let mut command = Command::new(common::binary());
         command
             .args(&words)
             .env_remove("HOME")

@@ -1,0 +1,521 @@
+#![cfg(test)]
+#![cfg(unix)]
+//! Black-box E2E contracts protecting the size-and-speed refactoring rounds.
+//!
+//! These tests drive the standalone `tongs` executable (`common::binary()`, which honours `TONGS_TEST_BIN` so the
+//! release binary is exercised without dev-dependency feature unification) against `FakeServer`:
+//!
+//! - `grep`: Unicode regex properties (`\p{Hangul}`, `\w`), case-insensitive and literal modes, nested/negated
+//!   `.gitignore` rules, skip counts (binary, non-UTF-8, symlinks, ignored), and deterministic byte-sorted output order;
+//! - `chat` PTY: macOS NFD Hangul input normalized to NFC on the wire, plus markdown rendering (headings, inline code,
+//!   HTML entities, fenced Rust code blocks, tables, nested lists) and clean terminal teardown.
+
+#[expect(
+    dead_code,
+    reason = "every test binary of the crate shares this module and uses a part of it"
+)]
+mod common;
+
+use std::ffi::OsStr;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::num::NonZeroU16;
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::symlink;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use rustix::event::{PollFd, PollFlags, poll};
+use rustix::io::{Errno, FdFlags, fcntl_setfd};
+use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
+use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
+use serde_json::{Value, json};
+use tongs_fake::{FakeServer, Reply, ToolCallReply};
+
+use common::{DEADLINE, Res, Setup, Tmp, binary, tongs_with};
+
+/// Extracts the tool message content sent back to the fake server after a single tool call.
+fn first_tool_output(server: &FakeServer) -> Res<String> {
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path.ends_with("/chat/completions"))
+        .collect();
+    assert!(
+        chats.len() >= 2,
+        "expected a follow-up request carrying the tool result, got {} chat requests",
+        chats.len()
+    );
+    let body: Value = serde_json::from_str(&chats[1].body)?;
+    let messages = body["messages"]
+        .as_array()
+        .ok_or("request body missing messages array")?;
+    let tool = messages
+        .iter()
+        .find(|message| message["role"] == "tool")
+        .ok_or("follow-up request missing tool message")?;
+    Ok(tool["content"]
+        .as_str()
+        .ok_or("tool message content is not a string")?
+        .to_owned())
+}
+
+/// Runs `tongs run` in `work` with `state` against `url`, answering one `grep` call.
+async fn run_grep(work: &Path, state: &Path, args: Value) -> Res<String> {
+    let server = FakeServer::start(vec![
+        Reply::tool_call(ToolCallReply {
+            id: "g1".to_owned(),
+            name: "grep".to_owned(),
+            arguments: args.to_string(),
+        }),
+        Reply::text("done"),
+    ])
+    .await?;
+    let state_text = state.display().to_string();
+    let url = server.url();
+    let words = [
+        "run",
+        "--endpoint",
+        &url,
+        "--state-dir",
+        &state_text,
+        "--mode",
+        "plan",
+        "search",
+    ];
+    let os_args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+    let ran = tongs_with(
+        DEADLINE,
+        &os_args,
+        &[],
+        Setup {
+            dir: Some(work),
+            stdin: None,
+        },
+    )
+    .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "tongs run grep must succeed; stderr:\n{}",
+        ran.stderr
+    );
+    first_tool_output(&server)
+}
+
+/// Builds a multi-directory tree exercising gitignore negation, nesting, Unicode, symlinks, binary and non-UTF-8 files.
+fn plant_grep_tree(work: &Path) -> Res<()> {
+    fs::create_dir_all(work.join(".git"))?;
+    fs::write(
+        work.join(".git/config"),
+        "한글 inside .git must be hidden\n",
+    )?;
+
+    fs::write(
+        work.join(".gitignore"),
+        "*.log\nignored_dir/\npartial/*\n!partial/keep.rs\n",
+    )?;
+    fs::write(work.join("drop.log"), "한글 ignored by *.log\n")?;
+    fs::create_dir_all(work.join("ignored_dir"))?;
+    fs::write(work.join("ignored_dir/secret.rs"), "한글 ignored dir\n")?;
+
+    fs::create_dir_all(work.join("partial"))?;
+    fs::write(work.join("partial/skip.rs"), "한글 skipped in partial\n")?;
+    fs::write(
+        work.join("partial/keep.rs"),
+        "fn keep() { /* 한글_보존 */ }\n",
+    )?;
+
+    fs::create_dir_all(work.join("a"))?;
+    fs::write(
+        work.join("a/one.rs"),
+        "line1\n// 한글_첫번째\nlet x = foo[0].bar(a+b);\n",
+    )?;
+    fs::write(work.join("a/one.txt"), "MixedCase_Token in txt\n")?;
+
+    fs::create_dir_all(work.join("b/sub"))?;
+    fs::write(work.join("b/sub/.gitignore"), "local.tmp\n")?;
+    fs::write(work.join("b/sub/local.tmp"), "한글 nested gitignore\n")?;
+    fs::write(
+        work.join("b/sub/two.rs"),
+        "// 두번째 한글\nlet MixedCase_Token = 1;\n",
+    )?;
+
+    fs::create_dir_all(work.join("c/deep/leaf"))?;
+    fs::write(work.join("c/deep/leaf/three.rs"), "// 세번째\n")?;
+
+    let mut bin_bytes = "한글".as_bytes().to_vec();
+    bin_bytes.extend_from_slice(b"\0binary payload");
+    fs::write(work.join("bin.dat"), bin_bytes)?;
+    fs::write(work.join("bad_utf8.txt"), b"not utf8: \xff\xfe\n")?;
+    symlink(work.join("a/one.rs"), work.join("link.rs"))?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn grep_unicode_gitignore_skips_and_deterministic_order_hold_on_release_binary() -> Res<()> {
+    let tmp = Tmp::new()?;
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work)?;
+    plant_grep_tree(&work)?;
+
+    // 1. Unicode script property `\p{Hangul}+` must work even without dev-dependency feature unification,
+    //    return matches in strict byte-sorted path order, honour gitignore negation/nesting, and count skips.
+    let out = run_grep(
+        &work,
+        &tmp.path().join("state-1"),
+        json!({ "pattern": r"\p{Hangul}+" }),
+    )
+    .await?;
+    let lines: Vec<&str> = out.lines().collect();
+    assert_eq!(
+        lines.first().copied(),
+        Some(r#"4 matches in 4 files for "\\p{Hangul}+" in ."#),
+        "header must report exact match and file counts:\n{out}"
+    );
+    let match_lines: Vec<&str> = lines
+        .iter()
+        .copied()
+        .filter(|line| line.contains(": ") && !line.starts_with('['))
+        .collect();
+    assert_eq!(
+        match_lines,
+        vec![
+            "a/one.rs:2: // 한글_첫번째",
+            "b/sub/two.rs:1: // 두번째 한글",
+            "c/deep/leaf/three.rs:1: // 세번째",
+            "partial/keep.rs:1: fn keep() { /* 한글_보존 */ }",
+        ],
+        "matches must appear in deterministic byte-sorted path order:\n{out}"
+    );
+    let footer = lines.last().copied().unwrap_or("");
+    assert!(
+        footer.contains("2 binary or non-UTF-8 files"),
+        "footer must count both NUL-binary and invalid-UTF-8 files:\n{out}"
+    );
+    assert!(
+        footer.contains("1 symbolic link"),
+        "footer must count skipped symlinks:\n{out}"
+    );
+    assert!(
+        footer.contains("4 names hidden by .gitignore"),
+        "footer must count drop.log, ignored_dir, b/sub/local.tmp, partial/skip.rs:\n{out}"
+    );
+
+    // 2. Glob + case-insensitive + Unicode word class `\w+`.
+    let out = run_grep(
+        &work,
+        &tmp.path().join("state-2"),
+        json!({
+            "pattern": r"mixedcase_\w+",
+            "glob": "*.rs",
+            "ignore_case": true
+        }),
+    )
+    .await?;
+    assert!(
+        out.contains("1 match in 1 file")
+            && out.contains("b/sub/two.rs:2: let MixedCase_Token = 1;"),
+        "glob *.rs must exclude a/one.txt and match b/sub/two.rs case-insensitively:\n{out}"
+    );
+
+    // 3. Literal mode with regex metacharacters.
+    let out = run_grep(
+        &work,
+        &tmp.path().join("state-3"),
+        json!({
+            "pattern": "foo[0].bar(a+b)",
+            "literal": true
+        }),
+    )
+    .await?;
+    assert!(
+        out.contains("1 match in 1 file") && out.contains("a/one.rs:3: let x = foo[0].bar(a+b);"),
+        "literal mode must escape regex metacharacters:\n{out}"
+    );
+
+    Ok(())
+}
+
+#[tokio::test]
+async fn grep_across_many_directories_returns_exact_byte_sorted_order() -> Res<()> {
+    let tmp = Tmp::new()?;
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work)?;
+
+    let mut expected = Vec::new();
+    for dir_idx in (0..16).rev() {
+        let dir_name = format!("dir_{dir_idx:02}");
+        fs::create_dir_all(work.join(&dir_name))?;
+        for file_idx in (0..8).rev() {
+            let rel = format!("{dir_name}/file_{file_idx:02}.rs");
+            if (dir_idx + file_idx) % 5 == 0 {
+                fs::write(
+                    work.join(&rel),
+                    format!("// header\nconst NEEDLE_{dir_idx}_{file_idx}: u32 = 1;\n"),
+                )?;
+                expected.push(format!(
+                    "{rel}:2: const NEEDLE_{dir_idx}_{file_idx}: u32 = 1;"
+                ));
+            } else {
+                fs::write(work.join(&rel), "// no hit here\nfn noop() {}\n")?;
+            }
+        }
+    }
+    expected.sort();
+
+    let out = run_grep(
+        &work,
+        &tmp.path().join("state"),
+        json!({ "pattern": r"NEEDLE_\d+_\d+", "glob": "*.rs" }),
+    )
+    .await?;
+    let got: Vec<&str> = out
+        .lines()
+        .skip(1)
+        .filter(|line| !line.starts_with('['))
+        .collect();
+    assert_eq!(
+        got, expected,
+        "multi-directory grep output must be strictly byte-sorted regardless of worker scheduling:\n{out}"
+    );
+    Ok(())
+}
+
+/// Minimal PTY session for black-box `tongs chat` verification.
+struct PtyChat {
+    child: Child,
+    master: File,
+    rx: mpsc::Receiver<Vec<u8>>,
+    parser: vt100::Parser,
+    raw: Vec<u8>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+
+impl PtyChat {
+    fn start(url: &str, dir: &Path) -> Res<Self> {
+        let master_fd: OwnedFd = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
+        fcntl_setfd(&master_fd, FdFlags::CLOEXEC)?;
+        grantpt(&master_fd)?;
+        unlockpt(&master_fd)?;
+        let slave_name = ptsname(&master_fd, Vec::new())?;
+        let slave_path = std::ffi::OsStr::new(slave_name.to_str()?);
+        let slave_in = OpenOptions::new().read(true).write(true).open(slave_path)?;
+        let slave_out = slave_in.try_clone()?;
+        let slave_err = slave_in.try_clone()?;
+        tcsetwinsize(
+            &master_fd,
+            Winsize {
+                ws_row: 32,
+                ws_col: 100,
+                ws_xpixel: 0,
+                ws_ypixel: 0,
+            },
+        )?;
+
+        let work = dir.join("work");
+        let state = dir.join("state");
+        fs::create_dir_all(&work)?;
+        let mut command = Command::new(binary());
+        command
+            .args([
+                "chat",
+                "--endpoint",
+                url,
+                "--state-dir",
+                &state.display().to_string(),
+                "--no-tools",
+            ])
+            .current_dir(&work)
+            .env_clear()
+            .env("TERM", "xterm-256color")
+            .env("LANG", "C.UTF-8")
+            .env("TONGS_ASK_BUDGET", "off")
+            .stdin(Stdio::from(slave_in))
+            .stdout(Stdio::from(slave_out))
+            .stderr(Stdio::from(slave_err));
+        let child = command.spawn()?;
+
+        let master = File::from(master_fd);
+        let mut read_end = master.try_clone()?;
+        let (tx, rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let mut buf = [0_u8; 4096];
+            loop {
+                let mut fds = [PollFd::new(&read_end, PollFlags::IN)];
+                match poll(&mut fds, None) {
+                    Ok(_) => {}
+                    Err(Errno::INTR) => continue,
+                    Err(_) => break,
+                }
+                match read_end.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+
+        Ok(Self {
+            child,
+            master,
+            rx,
+            parser: vt100::Parser::new(
+                NonZeroU16::new(32).ok_or("rows")?,
+                NonZeroU16::new(100).ok_or("cols")?,
+                500,
+            ),
+            raw: Vec::new(),
+            reader: Some(reader),
+        })
+    }
+
+    fn write_all(&mut self, bytes: &[u8]) -> Res<()> {
+        self.master.write_all(bytes)?;
+        self.master.flush()?;
+        Ok(())
+    }
+
+    fn drain_until(&mut self, what: &str, pred: impl Fn(&str, &[u8]) -> bool) -> Res<()> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let text = self.screen_and_scrollback();
+            if pred(&text, &self.raw) {
+                return Ok(());
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(format!("timed out waiting for {what}; screen:\n{text}").into());
+            }
+            match self
+                .rx
+                .recv_timeout(remaining.min(Duration::from_millis(200)))
+            {
+                Ok(chunk) => {
+                    self.parser.process(&chunk);
+                    self.raw.extend_from_slice(&chunk);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let text = self.screen_and_scrollback();
+                    if pred(&text, &self.raw) {
+                        return Ok(());
+                    }
+                    return Err(format!("pty closed before {what}; screen:\n{text}").into());
+                }
+            }
+        }
+    }
+
+    fn screen_and_scrollback(&mut self) -> String {
+        let mut out = String::new();
+        self.parser.screen_mut().set_scrollback(500);
+        let top = self.parser.screen().contents();
+        self.parser.screen_mut().set_scrollback(0);
+        let bottom = self.parser.screen().contents();
+        out.push_str(&top);
+        out.push('\n');
+        out.push_str(&bottom);
+        out
+    }
+
+    fn cooked(&self) -> Res<bool> {
+        let attrs = tcgetattr(&self.master)?;
+        Ok(attrs.local_modes.contains(LocalModes::ICANON))
+    }
+
+    fn finish(mut self) -> Res<(Option<i32>, bool, Vec<u8>)> {
+        let status = self.child.wait()?;
+        let cooked = self.cooked()?;
+        while let Ok(chunk) = self.rx.recv_timeout(Duration::from_millis(50)) {
+            self.parser.process(&chunk);
+            self.raw.extend_from_slice(&chunk);
+        }
+        drop(self.master);
+        if let Some(reader) = self.reader.take() {
+            reader.join().ok();
+        }
+        Ok((status.code(), cooked, self.raw))
+    }
+}
+
+#[test]
+fn chat_pty_normalizes_nfd_hangul_and_renders_markdown_constructs() -> Res<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    let markdown = concat!(
+        "# Summary Title\n\n",
+        "Check **bold**, `inline_code`, and &amp; &lt;tag&gt; &quot;quoted&quot;.\n\n",
+        "```rust\n",
+        "fn answer(x: i32) -> i32 { x + 42 }\n",
+        "```\n\n",
+        "| Metric | Value |\n",
+        "|---|---|\n",
+        "| size | 4MB |\n\n",
+        "- outer item\n",
+        "  - inner item\n",
+    );
+    let server = runtime.block_on(FakeServer::start(vec![Reply::text(markdown)]))?;
+    let tmp = Tmp::new()?;
+    let mut chat = PtyChat::start(&server.url(), tmp.path())?;
+
+    // Wait for the initial synchronized frame, then answer the keyboard probe with plain DA1 so start-up completes fast.
+    chat.drain_until("keyboard probe", |_, raw| {
+        raw.windows(b"\x1b[c".len()).any(|w| w == b"\x1b[c")
+    })?;
+    chat.write_all(b"\x1b[?62;c")?;
+    chat.drain_until("first frame", |_, raw| {
+        raw.windows(b"\x1b[?2026h".len())
+            .any(|w| w == b"\x1b[?2026h")
+    })?;
+
+    // Send macOS NFD Hangul for "한글" followed by Enter.
+    let nfd_hangul = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
+    chat.write_all(nfd_hangul.as_bytes())?;
+    chat.write_all(b"\r")?;
+
+    chat.drain_until("markdown rendered", |text, _| {
+        text.contains("Summary Title")
+            && text.contains("& <tag> \"quoted\"")
+            && text.contains("fn answer(x: i32)")
+            && text.contains("Metric")
+            && text.contains("4MB")
+            && text.contains("inner item")
+    })?;
+
+    // Quit cleanly with Ctrl-D and verify terminal teardown.
+    chat.write_all(b"\x04")?;
+    let (code, cooked, raw) = chat.finish()?;
+    assert_eq!(code, Some(0), "tongs chat must exit 0 on Ctrl-D");
+    assert!(cooked, "terminal must return to cooked mode on exit");
+    let teardown = b"\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m";
+    assert!(
+        raw.windows(teardown.len()).any(|w| w == teardown),
+        "teardown escape sequence must be written before exit"
+    );
+
+    // Verify the request sent over the wire received NFC-normalized "한글".
+    let chat_req = server
+        .requests()
+        .into_iter()
+        .find(|request| request.path.ends_with("/chat/completions"))
+        .ok_or("fake server never received /chat/completions")?;
+    let body: Value = serde_json::from_str(&chat_req.body)?;
+    let user_content = body["messages"]
+        .as_array()
+        .and_then(|messages| messages.iter().find(|m| m["role"] == "user"))
+        .and_then(|message| message["content"].as_str())
+        .ok_or("request body missing user message content")?;
+    assert!(
+        user_content.contains("한글") && !user_content.contains('\u{1112}'),
+        "NFD Hangul typed into the composer must be NFC-normalized on the wire: {user_content:?}"
+    );
+    Ok(())
+}

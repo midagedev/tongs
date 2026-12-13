@@ -96,6 +96,23 @@ pub(crate) async fn tongs(deadline: Duration, args: &[&OsStr], vars: &[(&str, &s
     tongs_with(deadline, args, vars, Setup::default()).await
 }
 
+/// The `tongs` executable overridden by `TONGS_TEST_BIN`, when set and non-empty.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "R18: the one place the integration suite reads an explicit binary override"
+)]
+pub(crate) fn external_binary() -> Option<PathBuf> {
+    std::env::var_os("TONGS_TEST_BIN")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// The `tongs` executable under test: `TONGS_TEST_BIN` when set (so the full suite can exercise a standalone release
+/// binary), else the binary Cargo built for this test run.
+pub(crate) fn binary() -> PathBuf {
+    external_binary().unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_tongs")))
+}
+
 /// [`tongs`] in the folder and with the standard input `setup` gives. The input is a regular file, so it is not a
 /// terminal and it ends where the bytes do.
 pub(crate) async fn tongs_with(
@@ -104,7 +121,7 @@ pub(crate) async fn tongs_with(
     vars: &[(&str, &str)],
     setup: Setup<'_>,
 ) -> Res<Ran> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_tongs"));
+    let mut command = Command::new(binary());
     command.args(args);
     for name in CLEARED {
         command.env_remove(name);
