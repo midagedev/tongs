@@ -25,8 +25,9 @@
 //!   [`Event::CallStarted`]; one the policy or an earlier "always" lets through asks nothing. A tool's text for the
 //!   model is in its `tool` entry; the event carries a bounded preview of it, or the error's text for a person.
 //! - **Compaction.** `Session::compact` is a run of no model turn (design §8): [`Event::RunStarted`] with
-//!   [`RunStart::Compaction`], a [`Wait::Summary`] (a [`Wait::Retry`] and a new `Summary` wait for each retry), and
-//!   then [`Event::Compacted`] when the compaction header is written, and [`Event::RunEnded`] with
+//!   [`RunStart::Compaction`], a [`Wait::Summary`] (a [`Wait::Retry`] and a new `Summary` wait for each retry; a first
+//!   answer that was a call with no text, or was cut at the length limit, is [`Event::SummaryAgain`] and one more
+//!   `Summary` wait, once), and then [`Event::Compacted`] when the compaction header is written, and [`Event::RunEnded`] with
 //!   [`crate::run::Stop::Compacted`]. A cancelled request ends `Cancelled` and every other failure ends
 //!   [`Event::RunFailed`]; neither writes an entry. The summary does not stream: no delta and no
 //!   [`Event::FirstToken`] is sent, so a surface shows the wait and the written summary, not a model's turn.
@@ -54,7 +55,7 @@ mod stream;
 
 use std::sync::Arc;
 
-use crate::compaction::Kept;
+use crate::compaction::{Again, Kept};
 use crate::engine::{CallId, EngineId, ModelName, ServerError, ToolName};
 use crate::entry::{Ended, ErrorName, HeadName, NoteKind, Reask};
 use crate::ids::EntryId;
@@ -263,6 +264,17 @@ pub enum Event {
         call: CallId,
         /// Its tool.
         tool: ToolName,
+    },
+    /// The first answer to a summary request was no summary one more ask mends (design §8): it was a tool call with no
+    /// text (never run, never journaled), or a summary cut at the request's length limit (its text is dropped). The
+    /// request is sent once more, the same with one line after the instruction; the [`Wait::Summary`] of that request
+    /// follows. There is never a second of this event in a compaction.
+    SummaryAgain {
+        /// What the first answer was.
+        why: Again,
+        /// The first request's counts, as its response reported them (none for a call the engine could not read): a
+        /// surface that adds up a run's tokens adds these to the [`Event::Compacted`] that follows.
+        usage: Usage,
     },
     /// A compaction header was written (design §8): the summary now stands for the history before the kept turn. It
     /// comes before the run's [`Event::RunEnded`].

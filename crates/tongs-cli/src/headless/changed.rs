@@ -269,6 +269,7 @@ impl Ledger {
             | Event::ApprovalRequested { .. }
             | Event::ApprovalDecided { .. }
             | Event::RepeatBlocked { .. }
+            | Event::SummaryAgain { .. }
             | Event::Compacted { .. }
             | Event::RunEnded { .. }
             | Event::RunFailed { .. }

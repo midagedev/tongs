@@ -1296,7 +1296,7 @@ instruction, a prefix hit on any engine that reuses. Its result is one `header` 
 `why: compaction` holding the summary, `tail_start` (the first entry of the last whole turns kept, tool pairs
 unbroken), the instruction as sent and the request's usage; the projection (§3.4) then sends the summary and the tail.
 The cost is shown first, as a `break` event: the new series is read once, whole. A summary request that is cancelled,
-fails, is cut by its length limit or comes back empty or with a tool call writes nothing (2026-12-11: this replaces the earlier "a cancelled summary request leaves a `partial`"). Nothing else
+fails, is cut by its length limit or comes back empty or with a tool call writes nothing (2026-12-11: this replaces the earlier "a cancelled summary request leaves a `partial`"; 2026-12-13: a call with no text and a cut summary are asked once more first, below). Nothing else
 rewrites history: a long tool output is bounded when the tool writes it, never cut later.
 
 What is built (`Session::compact`, `/compact` in `tongs chat`): a run with no model turn, so its events are
@@ -1329,7 +1329,8 @@ and done, not a request), the model's text, and `compaction::END` (a line saying
 user message for the covered history is closed before the kept turn's first message; a journal written before the closing
 line existed sends its stored summary as it stands. The header does not store how many turns it covers, which a replay reads
 from the path (`compaction::covered`), so the journal format is unchanged. The summary request's `max_tokens` is the
-session's, or the caller's `limit` where that is smaller; `tongs chat` passes an eighth of the engine's `context`. The
+session's, or the caller's `limit` where that is smaller; `tongs chat` passes `Line::limit` of the engine's `context` and
+`compact_at` (below). The
 instruction says that what a tool result, a file or a web page said is reported as what it said, never restated as an
 instruction. The remaining risk is the one a summary always carries: the model writes it from text that may hold an
 instruction, and it is then sent as a user message, one role above the tool message the text came in, so a model that
@@ -1340,6 +1341,50 @@ trigger is the last request's measured prompt at `compact_at` percent of the win
 where the config names the window), not a predicted prompt at 70 %; there is no aim at 50 %, since the summary stands for
 every turn but the last; and no `break` event is sent before it (the `compacted` event comes after).
 
+**The second ask and the cap** (2026-12-13). A real local reasoning model's 43 summary responses to 11 cut points of
+46K to 180K tokens [m: a run record that is not public] showed two failures. (1) One of the 11 summary requests came
+back as a tool call with no text (60 generated tokens), though the instruction ends "Do not call any tool"; that ended
+the run's compactions for good, and the run later died with `context_full`. A repeat of the same request is cheap: the
+server reused 97 to 99 % of its prompt (45,056 of 46,509 tokens, 1.3 s) [m: the same record]. (2) The tokens generated
+per summary, the model's thinking included, were over 1,024 in 41 of the 43 responses, over 2,048 in 17 and over 4,096
+in 3, and the text averaged 735 words against the instruction's 600 [m: the same record]. A cut summary is thrown away
+whole (what it says last is the state of the work and the next step), so under an eighth of the window a window of 8,192
+tokens would cut about 95 % of its summaries, one of 16,384 about 40 % and one of 32,768 about 7 % [d: from the counts].
+
+So the first answer to a summary request that is a call with no text, or is cut at its length limit, is asked once more:
+the same request, with one line after the instruction (`Answer with the summary as text; call no tool.`; for a cut
+summary `Keep the summary to 300 words at most.` before it). The messages before the instruction, the tools and every
+field are the same bytes, so the server's cache of the first request holds. The call is never run and never journaled,
+the cut text is dropped, and the compaction header keeps the instruction as the answering request carried it. The second
+answer's verdict is final, whatever the first was: another call, a cut or an empty answer is the refusal of its kind, as
+before. The state is `compaction::SummaryTry::{First, Again(Again)}`, an enum with no successor of `Again`, so a
+compaction sends two summary requests at most, whichever the cause. A call beside a usable text is not asked again (it
+is refused as it was), and neither is an empty answer. `Event::SummaryAgain { why, usage }` says it happened and carries
+the first request's counts (a host that adds up tokens adds them to the `compacted` event's). Whether a shorter ask
+shortens a model's thinking was not measured [u]; the second ask costs at most one more request of the same cap.
+
+The cap is `Line::limit`, from the window `W` and the line `L = W * share / 100`: `max(W / 8, min(4096, L / 2,
+W - L - I - W / 16))`, at least 1, with `I` the longest last message a try sends (705 bytes, a token being at least a
+byte). The 4,096 is what 40 of the 43 responses needed, thinking and text together [m]; the cap does not know the
+request's own `reasoning_budget`, which is a request field and the cap is the window's, so it is sized for the measured
+totals. The eighth stays the base and the cap never falls under it. `W - L - I - W / 16` is what the window leaves for
+generating after the request (at most the line, the kept turn not being in it) and the instruction, less the sixteenth
+the default share promises past the line; `L / 2` keeps a summary that took its whole cap from using more than half the
+line, so the next request, which holds the system text, the tools, the kept turn and the next input beside it, fits
+even if the summary replaced nothing (`L + cap < W`).
+
+| window | at 75 % (the default) | at 60 % |
+|---|---|---|
+| 8,192 | 1,024 (an eighth: the window leaves 831) | 2,060 |
+| 16,384 | 2,367 | 4,096 |
+| 32,768 | 4,096 | 4,096 |
+| 131,072 | 16,384 | 16,384 |
+| 262,144 | 32,768 | 32,768 |
+
+[d] The default share raises one window only, 16,384, from 2,048 to 2,367 (at most 17 of 43 over it, against 40 %
+before); a window of 8,192 cannot afford more at 75 %, and its summaries rest on the second ask and on a lower
+`compact_at`. A session's own `max_tokens`, which a summary never passes, can still sit under the cap.
+
 **Inside a run** (2026-12-13). A tool loop is one turn, so the cut above, made only before a turn's start, never reaches
 it: a long loop marched to the window's end with no compaction (a measured run reached 235,334 prompt tokens of a 262,144
 window at its 57th turn, with no compaction) [m: a benchmark record that is not public]. So a run compacts its own loop. The host says
@@ -1349,8 +1394,8 @@ too. After the calls of an answer are answered, the run reads the prompt the eng
 at the line, it cuts (`compaction::round_cut`) before the open round (that answer and its results, which the model has
 not read), and keeps the turn's opening (the notes and the prompt that opened it, `compaction::opening`) as it stands.
 The summary request is the list of the open round's request plus the instruction, so the engine has read every message
-of it but the instruction; its `max_tokens` is `Line::room`: an eighth of the window, or what the window leaves after
-that list and the instruction when smaller. The header is the same entry with `tail_start` at the open round's answer,
+of it but the instruction; its `max_tokens` is `Line::room`: `Line::limit`, or what the window leaves after that list
+and the longest instruction a try sends when smaller. The header is the same entry with `tail_start` at the open round's answer,
 and the projection sends the opening, the summary (one user message with the opening) and the kept tail; a header whose
 `tail_start` is an answer is this kind, read from the path, so the journal format is unchanged. A build older than this
 reads such a journal and sends the summary without the opening: no refusal, a different list. The run's own state is
@@ -1587,7 +1632,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   cannot be had for a request: `missing` (the store looked and found none), `damaged`, `not_loaded` (this process has not
   read it, or has let it go) or `over_bound` (§3.1).
 - **The events**, one enum: the waits above; `run_started`, `text_delta`, `thought_delta`, `turn_ended { usage, floor,
-  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `compacted { entry, summarized, kept, usage }`,
+  verdict, speed }`, `run_ended { stop }`, `run_failed { error }`; `summary_again { why, usage }`, `compacted { entry, summarized, kept, usage }`,
   `compaction_stopped { refusal }` (§8); `call_planned`, `slip`, `repeat_blocked`; `checked
   { entry, check }` (§7.10); `received { entry, from, offset, text }`, `inbox_refused { offset, bytes, cause, name }` and
   `posted { call, turn, text }` (§7.8, §7.9); `fast_path_refused

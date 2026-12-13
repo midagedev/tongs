@@ -37,6 +37,13 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   journal entry as `/compact`; a summary that cannot be had stops the run's compactions with one `compaction_stopped`
   row and the run goes on. `tongs run PROMPT` now also reads the window from the server's `/props` when the config file
   names none, as the chat does.
+- A compaction no longer gives up on the first summary that is no summary. An answer that is a tool call with no text,
+  or a summary cut at its length limit, is asked once more: the same request with one line after the instruction (the
+  server's cache of the first holds), once, and the second answer is final. The call is never run and a cut text is
+  never kept; `--events` has `summary_again` with the first request's counts and the chat draws a row. The summary's
+  `max_tokens` is now derived from the window and `compact_at` (an eighth of the window, raised toward 4096 where the
+  window leaves room: at the default share only a window of 16384 gains, from 2048 to 2367), where a summary of a
+  local reasoning model had been cut on windows under 32768.
 - Four places where a state was worked out from other values now say it themselves. A restored turn whose edited
   message looks like a command (`/new topic`) keeps its text instead of gaining a second slash. The tree, the switch
   card, the edit's status line and the session list say the same thing (warm or cold) about the same price. `tongs

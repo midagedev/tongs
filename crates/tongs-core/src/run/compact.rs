@@ -3,13 +3,17 @@
 //!
 //! ```text
 //!   Ready ── request sent ──▶ Summary wait ── answered with text ──▶ header written (synced) ──▶ Compacted
-//!                                  │ token fires, or a retry's wait is cut ───────────────────▶ Cancelled
-//!                                  │ failed · too long · calls · no text · cut at the length limit ─▶ RunError
+//!                                  │ a call with no text, or cut at the length limit, on the first ask ──▶ the same
+//!                                  │   request with one line more, once (Event::SummaryAgain) ──▶ Summary wait
+//!                                  │ token fires, or a retry's wait is cut ───────────────────────────▶ Cancelled
+//!                                  │ failed · too long · calls · no text · cut at the length limit ──────▶ RunError
 //! ```
 //!
 //! Every way out but `Compacted` writes nothing: no `header`, and no `partial` for the cut request (a rule that replaced
 //! design §8's earlier line on a cancelled request). The path, its projection and the tally are as they were, so the next
-//! prompt sends what it would have sent.
+//! prompt sends what it would have sent. A first answer that was no summary and that one more ask can mend is dropped
+//! unjournaled (a call is never run; a cut text is never kept) and the compaction asks once more, the second answer's
+//! verdict being final: no compaction sends more than two summary requests ([`SummaryTry`]).
 
 use std::sync::Arc;
 
@@ -17,11 +21,12 @@ use super::error::RunError;
 use super::input::{RunEnd, Stop};
 use super::session::State;
 use super::turn::{Asking, Ctx, Run, Sending};
-use crate::compaction::{self, Cut};
-use crate::engine::{CancellationToken, Completion, EngineError};
+use crate::compaction::{self, Again, Cut, SummaryTry};
+use crate::engine::{Answer, CancellationToken, Completion, EngineError};
 use crate::entry::{Compaction, Entry, EntryBody, Folder, HeaderEntry, Why};
 use crate::events::{Event, Refusal};
 use crate::journal::JournalError;
+use crate::outcome::{Reused, Usage};
 use crate::projection::Projection;
 use crate::store::Durability;
 use crate::units::Tokens;
@@ -77,6 +82,9 @@ impl Run<'_, '_> {
 
     /// The summary request of `cut`, and on a summary the header ([`Event::Compacted`]): the compaction run's, and a
     /// run's own between two rounds of its tool loop. `limit` bounds the summary's `max_tokens` when set.
+    ///
+    /// A first answer that is a call with no text, or is cut at the length limit, is asked again once ([`SummaryTry`]):
+    /// the request is the same with one line after the instruction, and the second answer's verdict is final.
     pub(super) async fn summarized(
         &mut self,
         cut: Cut,
@@ -92,33 +100,68 @@ impl Run<'_, '_> {
         if let Some(limit) = limit {
             fields.max_tokens = Some(fields.max_tokens.map_or(limit, |own| own.min(limit)));
         }
-        // The entries before the kept turn and the instruction: the kept turn is not asked about, whether it ended on its
-        // answer or is the unfinished one a refused run left.
-        let request = cut
-            .request_with_images(
-                self.state.projection.path(),
-                self.state.journal.tree().images(),
-                fields,
-            )
-            .map_err(JournalError::from)?;
-        match self.complete(&request, cancel, Asking::Summary).await {
-            Sending::Answered(heard) => self.written(cut, heard.0).await.map(Summarized::Written),
-            Sending::Cancelled | Sending::Failed(EngineError::Cancelled { .. }) => {
-                Ok(Summarized::Cancelled)
+        let mut attempt = SummaryTry::First;
+        loop {
+            // The entries before the kept turn and the instruction: the kept turn is not asked about, whether it ended
+            // on its answer or is the unfinished one a refused run left.
+            let request = cut
+                .request_asking(
+                    self.state.projection.path(),
+                    self.state.journal.tree().images(),
+                    fields.clone(),
+                    attempt,
+                )
+                .map_err(JournalError::from)?;
+            let judged = match self.complete(&request, cancel, Asking::Summary).await {
+                Sending::Answered(heard) => judge(heard.0),
+                Sending::Cancelled | Sending::Failed(EngineError::Cancelled { .. }) => {
+                    return Ok(Summarized::Cancelled);
+                }
+                Sending::Failed(error) => {
+                    return Err(RunError::SummaryFailed { said: said(&error) });
+                }
+                Sending::GaveUp { error, why } => {
+                    return Err(RunError::SummaryFailed {
+                        said: said(&RunError::gave_up(error, why)),
+                    });
+                }
+                Sending::ContextFull(error) => {
+                    return Err(RunError::SummaryTooLong {
+                        said: error.message,
+                    });
+                }
+                Sending::Unreadable { answer, .. } => judge_unreadable(&answer),
+            };
+            match (judged, attempt) {
+                (Judged::Summary(completion), _) => {
+                    return self
+                        .written(cut, completion, attempt)
+                        .await
+                        .map(Summarized::Written);
+                }
+                (Judged::Mendable { again, usage, .. }, SummaryTry::First) => {
+                    self.ctx
+                        .events
+                        .send(Event::SummaryAgain { why: again, usage });
+                    if cancel.is_cancelled() {
+                        return Ok(Summarized::Cancelled);
+                    }
+                    attempt = SummaryTry::Again(again);
+                }
+                // The second ask has no successor: its answer's verdict is the run's.
+                (Judged::Mendable { error, .. } | Judged::Refused(error), SummaryTry::Again(_))
+                | (Judged::Refused(error), SummaryTry::First) => return Err(error),
             }
-            Sending::Failed(error) => Err(RunError::SummaryFailed { said: said(&error) }),
-            Sending::GaveUp { error, why } => Err(RunError::SummaryFailed {
-                said: said(&RunError::gave_up(error, why)),
-            }),
-            Sending::ContextFull(error) => Err(RunError::SummaryTooLong {
-                said: error.message,
-            }),
-            Sending::Unreadable { answer, .. } => Err(called(&answer.calls)),
         }
     }
 
-    /// Writes the compaction header for the summary `completion` holds, or names why it is not one.
-    async fn written(&mut self, cut: Cut, completion: Completion) -> Result<Arc<Entry>, RunError> {
+    /// Writes the compaction header for the summary `completion` holds, asked as `attempt`.
+    async fn written(
+        &mut self,
+        cut: Cut,
+        completion: Completion,
+        attempt: SummaryTry,
+    ) -> Result<Arc<Entry>, RunError> {
         let Completion {
             answer,
             usage,
@@ -126,16 +169,7 @@ impl Run<'_, '_> {
             told: _,
             model: _,
         } = completion;
-        if !answer.calls.is_empty() {
-            return Err(called(&answer.calls));
-        }
-        if answer.finish.as_deref() == Some("length") {
-            return Err(RunError::SummaryCut);
-        }
-        if compaction::body(&answer.text).is_empty() {
-            return Err(RunError::SummaryEmpty);
-        }
-        let header = self.header(&cut, &answer.text, usage);
+        let header = self.header(&cut, &answer.text, usage, &attempt.instruction());
         // The path with the header is projected before anything is written: a path this build cannot send is refused
         // with the journal as it was (the cut came from this path, so it can).
         let mut path: Vec<Arc<Entry>> = self.state.projection.path().to_vec();
@@ -155,8 +189,9 @@ impl Run<'_, '_> {
     }
 
     /// The compaction header: the series' last header as it stands (its system text, tools, settings and wire profile,
-    /// so the request's start does not move), with the summary, the cut and the instruction as `why`.
-    fn header(&self, cut: &Cut, text: &str, usage: crate::outcome::Usage) -> HeaderEntry {
+    /// so the request's start does not move), with the summary, the cut and the `instruction` the answering request
+    /// carried as `why`.
+    fn header(&self, cut: &Cut, text: &str, usage: Usage, instruction: &str) -> HeaderEntry {
         let last = self
             .state
             .projection
@@ -184,7 +219,7 @@ impl Run<'_, '_> {
         let why = Why::Compaction(Compaction {
             summary: compaction::marked(text),
             tail_start: cut.tail_start,
-            instruction: compaction::INSTRUCTION.to_owned(),
+            instruction: instruction.to_owned(),
             usage,
         });
         match last {
@@ -206,6 +241,74 @@ impl Run<'_, '_> {
                 folder: Folder::Unrecorded,
             },
         }
+    }
+}
+
+/// What a summary request's answer came to.
+enum Judged {
+    /// Text and no call, finished: the summary.
+    Summary(Completion),
+    /// No summary, in a way one more ask can mend ([`Again`]): the error the run refuses with when it is the last ask's
+    /// answer, and the request's counts.
+    Mendable {
+        /// Why it is no summary.
+        again: Again,
+        /// What the run refuses with when the answer is the second ask's.
+        error: RunError,
+        /// The counts of the request that gave it.
+        usage: Usage,
+    },
+    /// No summary, and asking again does not mend it: a call beside a text, or an answer that is empty.
+    Refused(RunError),
+}
+
+/// The verdict on an answer the engine read: a call, a cut, an empty text or the summary, in that order.
+///
+/// A call beside a usable text is refused as it always was (one more ask is for an answer with nothing else in it). A cut
+/// answer's text is never kept: what a summary says last is the state of the work and the next step.
+fn judge(completion: Completion) -> Judged {
+    let usage = completion.usage;
+    let answer = &completion.answer;
+    let usable = !compaction::body(&answer.text).is_empty();
+    if !answer.calls.is_empty() {
+        let error = called(&answer.calls);
+        return if usable {
+            Judged::Refused(error)
+        } else {
+            Judged::Mendable {
+                again: Again::Called,
+                error,
+                usage,
+            }
+        };
+    }
+    if answer.finish.as_deref() == Some("length") {
+        return Judged::Mendable {
+            again: Again::Cut,
+            error: RunError::SummaryCut,
+            usage,
+        };
+    }
+    if !usable {
+        return Judged::Refused(RunError::SummaryEmpty);
+    }
+    Judged::Summary(completion)
+}
+
+/// The verdict on an answer the engine could not read as a call: the same as a call, with no counts (an error carries
+/// none).
+fn judge_unreadable(answer: &Answer) -> Judged {
+    let error = called(&answer.calls);
+    if !compaction::body(&answer.text).is_empty() {
+        return Judged::Refused(error);
+    }
+    Judged::Mendable {
+        again: Again::Called,
+        error,
+        usage: Usage {
+            reused: Reused::NotReported,
+            completion: None,
+        },
     }
 }
 

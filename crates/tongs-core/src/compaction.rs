@@ -37,6 +37,7 @@
 //! the open round, in that order ([`Kept::Round`]). The summary request is the list of the request the open round
 //! answered, plus the instruction: the engine read every message of it already.
 
+use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -48,13 +49,48 @@ use crate::tree::opens_turn;
 use crate::units::Tokens;
 use crate::wire::{ChatRequest, RequestFields};
 
-/// The divisor of the window a summary may take at most: `window / 8`.
+/// The divisor of the window the summary's cap starts from: `window / 8`; [`Line::limit`] raises it where the window can
+/// afford more ([`SUMMARY_FLOOR`]), never lowers it.
 // PIN(2026-12-11): design value; a summary of about 600 words is some 800 tokens, which an eighth of a window of 8192
 // tokens or more holds, and it leaves the default share's reserve (a quarter) a second eighth for the answer and growth.
 // A window under 6400 tokens cannot hold a summary of that size at an eighth: the engine names a longer one, or the
 // summary is cut (`summary_cut`). (Moved from tongs-cli's `chat::context` on 2026-12-13, unchanged: the run's own
-// compaction needs the same bound, and the arithmetic has one owner.)
+// compaction needs the same bound, and the arithmetic has one owner.) 2026-12-13: a measurement of what a summary
+// response holds, thinking included, is [`SUMMARY_FLOOR`]'s; this eighth stays the base of the cap, which only rises.
 pub const SUMMARY_SHARE: u64 = 8;
+
+/// The summary's cap is raised toward this many tokens, where the window leaves room for it ([`Line::limit`]).
+// PIN(2026-12-13): 4096 [m: one local reasoning model, 43 summary responses to 11 cut points of 46K to 180K tokens, on a
+// real server; the tokens generated per response include the model's thinking: 41 of 43 over 1024, 17 over 2048, 3 over
+// 4096, so 40 of 43 fit in 4096; the largest of the three was not recorded; the same responses averaged 735 words against
+// the instruction's 600]. One model: another that thinks more or less moves the number; the cut summary's one more ask
+// ([`SummaryTry`]) is what a larger answer meets. The cap does not know the request's own thinking budget (`reasoning_budget`
+// is a request field and the cap is the window's, computed before the request is built), so it is sized for the measured
+// totals, which hold thinking and text. Red line: the table in `tests::the_summary_cap_by_window_and_share`.
+pub const SUMMARY_FLOOR: u64 = 4_096;
+
+/// What the one more ask appends to [`INSTRUCTION`] (after a newline) when the first answer was a call and no text.
+// PIN(2026-12-13): design value (design §8). It is appended after the instruction's last byte, so the server's cache of the
+// first request holds up to there and the second request re-reads the instruction and this line only.
+const AGAIN_CALLED: &str = "Answer with the summary as text; call no tool.";
+
+/// What the one more ask appends to [`INSTRUCTION`] (after a newline) when the first answer was cut at its length limit.
+// PIN(2026-12-13): 300 words, half of the instruction's 600; a design value. The responses averaged 735 words against
+// the 600 asked [m: one model, 43 responses], 1.2 times over, so an answer 1.2 times over a 300-word mark is some 370 words
+// [d]. Whether a shorter ask shortens a model's thinking too was not measured [u].
+const AGAIN_CUT: &str =
+    "Keep the summary to 300 words at most. Answer with the summary as text; call no tool.";
+
+/// The longest text the last message of a summary request can hold, in bytes: [`INSTRUCTION`], a newline and the longer
+/// of the two lines the one more ask appends. A token is at least a byte, so the count bounds the tokens the room for a
+/// summary subtracts ([`Line::room`]).
+pub const LONGEST_INSTRUCTION: usize =
+    INSTRUCTION.len() + 1 + longer(AGAIN_CALLED.len(), AGAIN_CUT.len());
+
+/// The larger of two lengths, as a `const`.
+const fn longer(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
 
 /// Where an engine's context fills: its window and the share of it at which a compaction is due (design §8). The one
 /// owner of that arithmetic, for a host's compaction between turns and a run's between rounds.
@@ -96,18 +132,49 @@ impl Line {
         u128::from(prompt.get()) * 100 >= u128::from(self.window.get()) * u128::from(self.share)
     }
 
-    /// How many tokens a summary may take at most: an eighth of the window, at least one.
+    /// How many tokens the summary request may generate at most (its `max_tokens`: thinking and text together), from the
+    /// window `W` and the line `L = W * share / 100` at which a compaction is due:
+    ///
+    /// ```text
+    ///   cap = max( W / 8 , min( SUMMARY_FLOOR , L / 2 , W - L - I - W / 16 ) ),   at least 1,   I = LONGEST_INSTRUCTION
+    /// ```
+    ///
+    /// The eighth is the design's base and the cap never falls under it. Above it the cap rises toward [`SUMMARY_FLOOR`],
+    /// what 40 of 43 measured summaries took, but no further than the window allows, by two bounds:
+    ///
+    /// - `W - L - I - W / 16`: the request is at most the line (the kept turn is not in it), and it adds the instruction
+    ///   and this many generated tokens; what the window then leaves is at least a sixteenth, the room the default share
+    ///   promises past the line (`chat::context`). A prompt over the line leaves less: [`Line::room`] takes the request's
+    ///   own count.
+    /// - `L / 2`: the summary stands in the next request with the system text, the tool list, the kept turn and the next
+    ///   input; at its worst, the whole cap, it takes half the line, so even a summary that replaced nothing leaves the
+    ///   next request inside the window (`L + cap < W`).
+    ///
+    /// At the default 75 % that raises a window of 16384 from 2048 to 2367 and no other window of the table in the tests;
+    /// a lower share raises more (60 %: 8192 to 2060 and 16384 to 4096). A window under 16 * 705 = 11280 tokens at the
+    /// default share has no room to raise it (the bound is under an eighth), and a window from 32768 has an eighth of
+    /// 4096 or more already.
     #[must_use]
     pub fn limit(self) -> Tokens {
-        Tokens::new((self.window.get() / SUMMARY_SHARE).max(1))
+        // Wide, so a window from the wire cannot overflow the products.
+        let window = u128::from(self.window.get());
+        let line = window * u128::from(self.share) / 100;
+        let past = window
+            .saturating_sub(line)
+            .saturating_sub(wide(LONGEST_INSTRUCTION))
+            .saturating_sub(window / 16);
+        let raised = u128::from(SUMMARY_FLOOR).min(line / 2).min(past);
+        let cap = (window / u128::from(SUMMARY_SHARE)).max(raised).max(1);
+        Tokens::new(u64::try_from(cap).unwrap_or(u64::MAX))
     }
 
     /// The bound of the summary of a request whose list the engine counted as `prompt` before the instruction: the
-    /// [`Line::limit`], or what the window leaves after the list and [`INSTRUCTION`] (counted as its bytes, since a token
-    /// is at least a byte) when that is smaller. `None` when the window leaves nothing: no summary fits.
+    /// [`Line::limit`], or what the window leaves after the list and the longest instruction a try sends
+    /// ([`LONGEST_INSTRUCTION`], counted as its bytes, since a token is at least a byte) when that is smaller. `None`
+    /// when the window leaves nothing: no summary fits.
     #[must_use]
     pub fn room(self, prompt: Tokens) -> Option<Tokens> {
-        let instruction = u64::try_from(INSTRUCTION.len()).unwrap_or(u64::MAX);
+        let instruction = u64::try_from(LONGEST_INSTRUCTION).unwrap_or(u64::MAX);
         let left = self
             .window
             .get()
@@ -116,6 +183,11 @@ impl Line {
         let room = left.min(self.limit().get());
         (room > 0).then(|| Tokens::new(room))
     }
+}
+
+/// A length as a wide count.
+fn wide(length: usize) -> u128 {
+    u128::try_from(length).unwrap_or(u128::MAX)
 }
 
 /// Whether a session's runs compact their own tool loop when the context fills (design §8, "Inside a run"). The host
@@ -182,6 +254,59 @@ pub fn body(text: &str) -> String {
         })
         .collect();
     own.join("\n").trim().to_owned()
+}
+
+/// Which ask of the summary a request is, and so what its last message holds (design §8). A compaction asks once, and
+/// once more when the first answer was no summary a second ask can mend ([`Again`]); the second ask has no successor, so
+/// a compaction sends two summary requests at most, whatever the cause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SummaryTry {
+    /// The first ask: the last message is [`INSTRUCTION`].
+    First,
+    /// The one more ask, after a first answer that was no summary: the request is the first one's, byte for byte, with
+    /// one line after the instruction (the messages before it, the tool list and every field are the same, so the
+    /// server's cache of the first request holds).
+    Again(Again),
+}
+
+/// Why the first answer to a summary request was no summary, in the cases one more ask mends (design §8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Again {
+    /// The model answered with a tool call and no text. The call is never run and never journaled.
+    Called,
+    /// The summary stopped at the request's length limit. Its text is not kept: what a summary says last is the state of
+    /// the work and the next step, which a cut loses.
+    Cut,
+}
+
+impl Again {
+    /// The word an event log and a row use for it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Called => "called",
+            Self::Cut => "cut",
+        }
+    }
+
+    /// The line the one more ask appends after the instruction.
+    const fn line(self) -> &'static str {
+        match self {
+            Self::Called => AGAIN_CALLED,
+            Self::Cut => AGAIN_CUT,
+        }
+    }
+}
+
+impl SummaryTry {
+    /// The text of the request's last message: [`INSTRUCTION`], and for the second ask a newline and its line.
+    #[must_use]
+    pub fn instruction(self) -> Cow<'static, str> {
+        match self {
+            Self::First => Cow::Borrowed(INSTRUCTION),
+            Self::Again(why) => Cow::Owned(format!("{INSTRUCTION}\n{}", why.line())),
+        }
+    }
 }
 
 /// What the turn a compaction keeps is, when the compaction is made.
@@ -262,6 +387,22 @@ impl Cut {
         images: &ImageSource,
         fields: RequestFields,
     ) -> Result<ChatRequest, ProjectionError> {
+        self.request_asking(path, images, fields, SummaryTry::First)
+    }
+
+    /// [`Cut::request_with_images`] for the ask `attempt` of the summary: the same projection, and the last message is
+    /// that ask's instruction ([`SummaryTry::instruction`]).
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Cut::request_with_images`].
+    pub fn request_asking(
+        &self,
+        path: &[Arc<Entry>],
+        images: &ImageSource,
+        fields: RequestFields,
+        attempt: SummaryTry,
+    ) -> Result<ChatRequest, ProjectionError> {
         let off_path = || ProjectionError::TailStartOffPath {
             // The compaction that would hold it is not written: the path's last entry stands for it.
             header: path.last().map_or(self.tail_start, |entry| entry.id),
@@ -274,7 +415,7 @@ impl Cut {
         let before = path.get(..at).ok_or_else(off_path)?;
         let after = path.get(at..).ok_or_else(off_path)?;
         Projection::with_images(before_cut(before, after), images)?
-            .request_ending_with(fields, INSTRUCTION)
+            .request_ending_with(fields, &attempt.instruction())
     }
 }
 
@@ -672,6 +813,69 @@ mod tests {
             "",
             "a text of nothing but those lines is no summary: the run refuses it as empty"
         );
+    }
+
+    /// The line of a window of `window` tokens at `share` percent.
+    fn line(window: u64, share: u8) -> Line {
+        Line::new(Tokens::new(window), share).expect("a window and a share make a line")
+    }
+
+    #[test]
+    fn the_summary_cap_by_window_and_share() {
+        // [m: one model, 43 summaries] the measured totals are 4096 tokens or fewer in 40 of 43 (thinking included); the
+        // window leaves `W - line - I - W / 16` for the summary at most, and its text takes at most half the line. At the
+        // default 75 % only a window of 16384 gains over an eighth; a lower share leaves a smaller window the room.
+        let table = [
+            (75, 8_192, 1_024),
+            (75, 16_384, 2_367),
+            (75, 32_768, 4_096),
+            (75, 131_072, 16_384),
+            (75, 262_144, 32_768),
+            (60, 8_192, 2_060),
+            (60, 16_384, 4_096),
+            (50, 8_192, 2_048),
+            (50, 16_384, 4_096),
+        ];
+        for (share, window, cap) in table {
+            assert_eq!(
+                line(window, share).limit(),
+                Tokens::new(cap),
+                "window {window} at {share} %"
+            );
+        }
+    }
+
+    #[test]
+    fn the_summary_cap_never_leaves_the_next_request_without_room() {
+        let instruction = 705_u64; // the longest last message a summary request carries, in bytes
+        for window in [
+            1_u64, 2, 3, 7, 8, 64, 1_000, 4_096, 8_192, 9_904, 10_000, 16_384, 32_768, 65_536,
+            131_072, 262_144, 1_000_000,
+        ] {
+            for share in 1..=100_u8 {
+                let cap = line(window, share).limit().get();
+                let at = window * u64::from(share) / 100;
+                assert!(cap >= 1 && cap >= window / 8, "{window} at {share}: {cap}");
+                assert!(
+                    cap <= (window / 8).max(4_096).max(1),
+                    "{window} at {share}: the cap passes both an eighth and the measured totals: {cap}"
+                );
+                if cap > (window / 8).max(1) {
+                    assert!(
+                        at + cap + instruction + window / 16 <= window,
+                        "{window} at {share}: the request and its summary leave a sixteenth of the window past the line: {cap}"
+                    );
+                    assert!(
+                        cap <= at / 2,
+                        "{window} at {share}: a summary takes at most half the line: {cap}"
+                    );
+                    assert!(
+                        at + cap < window,
+                        "{window} at {share}: even a summary that replaced nothing leaves the next request inside the window"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

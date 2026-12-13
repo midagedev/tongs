@@ -144,6 +144,33 @@ fn a_summary_may_take_an_eighth_of_the_window_and_never_nothing() {
 }
 
 #[test]
+fn the_summary_cap_follows_the_share_the_policy_compacts_at() {
+    // 2026-12-13: `Line::limit` derives the cap from the window and the line's share, so the chat gives it the policy's
+    // own share (armed or stopped) and, for `off`, the default's: the table is in `tongs_core::compaction`'s tests.
+    let sixty = CompactAt::Percent(share(60));
+    assert_eq!(
+        known(16_384, CompactAt::DEFAULT).limit(),
+        Some(Tokens::new(2_367)),
+        "at the default 75 %, a window of 16384 gains a little over an eighth"
+    );
+    assert_eq!(
+        known(16_384, sixty).limit(),
+        Some(Tokens::new(4_096)),
+        "at 60 % the window leaves the measured 4096"
+    );
+    assert_eq!(
+        known(16_384, sixty).stopped().limit(),
+        Some(Tokens::new(4_096)),
+        "a stopped policy keeps its share"
+    );
+    assert_eq!(
+        known(16_384, CompactAt::Off).limit(),
+        known(16_384, CompactAt::DEFAULT).limit(),
+        "off has no line: the default's"
+    );
+}
+
+#[test]
 fn the_default_share_leaves_the_summary_request_its_room() {
     // 2026-12-11: the derivation in the module's text. At the line the prompt is `p % of W`; the summary request adds the
     // instruction (at most its byte length in tokens) and may answer with `L = W / 8`; what is left of the window is the

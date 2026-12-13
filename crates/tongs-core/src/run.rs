@@ -61,8 +61,10 @@
 //! without calls) and two turns or more in what the projection sends, it asks the session's engine for a summary: the
 //! projection and one user message, [`crate::compaction::INSTRUCTION`], sent as a [`crate::events::Wait::Summary`] that
 //! does not stream. An answer with text and no calls that ended on its own is written as one `header` entry with
-//! `why: compaction`, synced, and the run ends [`Stop::Compacted`]. A request that fails, is refused as too long, is
-//! answered with a call or with no text, or is cut at its length limit is a named error ([`RunError::SummaryFailed`],
+//! `why: compaction`, synced, and the run ends [`Stop::Compacted`]. A first answer that is a call with no text, or is
+//! cut at the length limit, is asked once more ([`crate::compaction::SummaryTry`], [`crate::events::Event::SummaryAgain`]):
+//! the same request with one line after the instruction, and the second answer's verdict is final. A request that fails,
+//! is refused as too long, is answered with a call or with no text, or is cut at its length limit is a named error ([`RunError::SummaryFailed`],
 //! [`RunError::SummaryTooLong`], [`RunError::SummaryCalled`], [`RunError::SummaryEmpty`], [`RunError::SummaryCut`]); a
 //! token that fires ends it [`Stop::Cancelled`]. None of them writes an entry, so the session stands as it did.
 //!

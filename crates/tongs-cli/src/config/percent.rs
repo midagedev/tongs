@@ -10,8 +10,9 @@ pub(crate) struct Percent(u8);
 
 impl Percent {
     /// The share when the file says nothing: 75 percent.
-    // PIN(2026-12-11): derived in `chat::context`: the 25 percent it leaves holds the summary's cap (an eighth of the
-    // window), the summary request's own instruction, and one answer's growth with room to spare.
+    // PIN(2026-12-11): derived in `chat::context`: the 25 percent it leaves holds the summary's cap (`Line::limit`: an
+    // eighth of the window, raised only where a sixteenth of it is still left past the line), the summary request's own
+    // instruction, and one answer's growth with room to spare.
     pub(crate) const DEFAULT: Self = Self(75);
 
     /// The share of `percent`, when it is a whole percent from 1 to 99.

@@ -6,13 +6,16 @@
 
 use std::sync::Arc;
 
+use serde_json::Value;
 use tongs_core::compaction::{END, INSTRUCTION, Kept, MARK, Relief, marked};
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{Entry, EntryBody, HeadName, Kind, Why};
 use tongs_core::events::{Event, RunStart, Wait};
 use tongs_core::outcome::Reused;
-use tongs_core::run::{RunEnd, RunError, Session, SessionSpec, Stop, UserInput};
+use tongs_core::run::{
+    Limits, RunEnd, RunError, Session, SessionSpec, Stop, UnreadableMark, UserInput,
+};
 use tongs_core::units::Tokens;
 
 use super::support::{
@@ -97,6 +100,7 @@ fn shape(events: &[Event]) -> Vec<String> {
                 Wait::Approval { .. } => "waiting approval".to_owned(),
                 Wait::Tool { .. } => "waiting tool".to_owned(),
             },
+            Event::SummaryAgain { why, .. } => format!("summary_again {}", why.name()),
             Event::Compacted { summarized, .. } => format!("compacted {summarized}"),
             Event::RunEnded { stop, turns } => format!("run_ended {} {turns}", stop.name()),
             Event::RunFailed { refusal } => {
@@ -251,31 +255,51 @@ async fn attempted(
     step: Option<Step>,
     act: impl AsyncFnOnce(&Session) -> Result<RunEnd, RunError>,
 ) -> (Option<Result<RunEnd, RunError>>, Vec<&'static str>, String) {
-    let mut steps = three_turns();
-    let tried = step.is_some();
-    steps.extend(step);
-    steps.push(Step::reply(&["<a4> ok"]).usage(80, 0));
-    let rig = rig().build(steps);
+    let (result, after_attempt, body, _) = attempted_steps(step.into_iter().collect(), act).await;
+    (result, after_attempt, body)
+}
+
+/// [`attempted`] with the attempt answered by `steps` in turn, and how many requests the attempt sent. With no step, the
+/// attempt is left out: the control.
+async fn attempted_steps(
+    steps: Vec<Step>,
+    act: impl AsyncFnOnce(&Session) -> Result<RunEnd, RunError>,
+) -> (
+    Option<Result<RunEnd, RunError>>,
+    Vec<&'static str>,
+    String,
+    usize,
+) {
+    let mut script = three_turns();
+    let tried = !steps.is_empty();
+    script.extend(steps);
+    script.push(Step::reply(&["<a4> ok"]).usage(80, 0));
+    let rig = rig().build(script);
     let session = after_three_turns(&rig).await;
+    let sent_before = rig.engine.seen().len();
     let result = if tried {
         Some(act(&session).await)
     } else {
         None
     };
+    let sent = rig.engine.seen().len() - sent_before;
     let after_attempt = written(&rig, &session).await;
     session.prompt(typed("<q4> delta"), token()).await.unwrap();
-    (result, after_attempt, last_body(&rig))
+    (result, after_attempt, last_body(&rig), sent)
 }
 
 /// A compaction attempt that fails as `step` makes it fail: the error it returns, which names the failure; nothing is
 /// written; and the next request is byte for byte the one a session that never attempted one sends.
 async fn refused(step: Step) -> RunError {
+    refused_steps(vec![step]).await.0
+}
+
+/// [`refused`] for an attempt that `steps` answer in turn, with how many requests the attempt sent.
+async fn refused_steps(steps: Vec<Step>) -> (RunError, usize) {
     let (_, control_kinds, control_body) =
         attempted(None, async |_| panic!("the control attempts nothing")).await;
-    let (result, kinds_after, body) = attempted(Some(step), async |session| {
-        session.compact(None, token()).await
-    })
-    .await;
+    let (result, kinds_after, body, sent) =
+        attempted_steps(steps, async |session| session.compact(None, token()).await).await;
     assert_eq!(
         kinds_after, control_kinds,
         "a failed compaction writes no entry, and no partial"
@@ -284,9 +308,10 @@ async fn refused(step: Step) -> RunError {
         body, control_body,
         "and the next request is the one the session would have sent"
     );
-    result
+    let error = result
         .expect("the attempt was made")
-        .expect_err("the compaction did not work")
+        .expect_err("the compaction did not work");
+    (error, sent)
 }
 
 #[tokio::test]
@@ -355,8 +380,334 @@ async fn a_summary_that_calls_a_tool_is_named_and_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_summary_with_text_and_a_call_is_not_asked_again() {
+    let (error, sent) =
+        refused_steps(vec![Step::reply(&["I will look"]).calls(&[("c1", "read")])]).await;
+    assert!(
+        matches!(&error, RunError::SummaryCalled { tools } if tools == "read"),
+        "{error:?}"
+    );
+    assert_eq!(
+        sent, 1,
+        "text beside a call is no case the retry covers: one request, and the refusal as before"
+    );
+}
+
+/// The line the second ask appends to the instruction when the first answer was a call and no text.
+const ASK_AGAIN_CALLED: &str = "Answer with the summary as text; call no tool.";
+
+/// The line the second ask appends when the first answer was cut at its length limit.
+const ASK_AGAIN_CUT: &str =
+    "Keep the summary to 300 words at most. Answer with the summary as text; call no tool.";
+
+/// A summary request answered with a call and no text.
+fn call_alone() -> Step {
+    Step::reply(&[]).calls(&[("c1", "read")]).usage(900, 880)
+}
+
+/// A summary request answered with a summary that stopped at the request's length limit.
+fn cut_summary() -> Step {
+    Step::reply(&["The user asked about al"])
+        .finish("length")
+        .usage(900, 880)
+}
+
+/// The request the engine saw `at`, as one JSON value.
+fn request_at(rig: &Rig, at: usize) -> Value {
+    serde_json::from_slice(&rig.engine.seen()[at].body).expect("a request body is JSON")
+}
+
+/// `request` with its last message's text replaced by `text`.
+fn with_last_text(mut request: Value, text: &str) -> Value {
+    let last = request["messages"]
+        .as_array_mut()
+        .and_then(|messages| messages.last_mut())
+        .expect("a request ends with a message");
+    last["content"] = Value::String(text.to_owned());
+    request
+}
+
+/// The compaction the journal's last compaction header holds.
+fn compaction_of(entries: &[Arc<Entry>]) -> tongs_core::entry::Compaction {
+    let Some(entry) = header_of(entries) else {
+        panic!("a compaction header");
+    };
+    let EntryBody::Header(header) = &entry.body else {
+        panic!("a header");
+    };
+    let Why::Compaction(compaction) = &header.why else {
+        panic!("the compaction why");
+    };
+    compaction.clone()
+}
+
+#[tokio::test]
+async fn a_summary_that_is_a_call_alone_is_asked_once_more_and_the_second_answer_is_the_summary() {
+    let mut steps = three_turns();
+    steps.push(call_alone());
+    steps.push(summary());
+    steps.push(Step::reply(&["<a4> ok"]).usage(80, 0));
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    let before = written(&rig, &session).await;
+    let end = session
+        .compact(None, token())
+        .await
+        .expect("the second ask gave a summary");
+    assert_eq!((end.stop, end.turns), (Stop::Compacted, 0));
+    assert_eq!(
+        rig.engine.seen().len(),
+        5,
+        "three turns, the summary request and the one more ask"
+    );
+
+    // The second request is the first with one line more in its last message, and nothing else moved: the messages
+    // before it, the tools and every field are the same bytes, so the server's cache of the first holds.
+    let first = request_at(&rig, 3);
+    let second = request_at(&rig, 4);
+    assert_eq!(
+        second,
+        with_last_text(first.clone(), &format!("{INSTRUCTION}\n{ASK_AGAIN_CALLED}")),
+        "the same request, one line appended to the instruction"
+    );
+    assert_ne!(first, second);
+
+    // The call was never run and never journaled: the journal holds the three turns and the header.
+    let after = written(&rig, &session).await;
+    assert_eq!(after.len(), before.len() + 1, "{after:?}");
+    assert_eq!(after.last(), Some(&"header"));
+    let compaction = compaction_of(&rig.entries(session.id()).await);
+    assert_eq!(
+        compaction.instruction,
+        format!("{INSTRUCTION}\n{ASK_AGAIN_CALLED}"),
+        "the header keeps the instruction as the answering request carried it"
+    );
+    assert_eq!(
+        compaction.summary,
+        marked("The user asked about alpha, beta and gamma.")
+    );
+    assert_eq!(
+        compaction.usage.reused,
+        Reused::Reported {
+            prompt: Tokens::new(900),
+            cached: Tokens::new(800)
+        },
+        "and the answering request's own counts"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_that_is_cut_is_asked_once_more_for_a_shorter_one() {
+    let mut steps = three_turns();
+    steps.push(cut_summary());
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    let end = session
+        .compact(None, token())
+        .await
+        .expect("the second ask gave a summary");
+    assert_eq!(end.stop, Stop::Compacted);
+    assert_eq!(rig.engine.seen().len(), 5);
+    assert_eq!(
+        request_at(&rig, 4),
+        with_last_text(
+            request_at(&rig, 3),
+            &format!("{INSTRUCTION}\n{ASK_AGAIN_CUT}")
+        ),
+        "the same request, with the line that asks for a shorter summary appended"
+    );
+    let entries = rig.entries(session.id()).await;
+    assert_eq!(
+        compaction_of(&entries).instruction,
+        format!("{INSTRUCTION}\n{ASK_AGAIN_CUT}")
+    );
+    assert!(
+        entries
+            .iter()
+            .all(|entry| !format!("{:?}", entry.body).contains("asked about al\"")),
+        "the cut text is stored nowhere"
+    );
+}
+
+#[tokio::test]
+async fn the_one_more_ask_is_an_event_and_both_requests_counts_are_seen() {
+    let mut steps = three_turns();
+    steps.push(call_alone());
+    steps.push(summary());
+    let rig = rig().build(steps);
+    let session = after_three_turns(&rig).await;
+    let mut events = session.events();
+    drain(&mut events);
+    session.compact(None, token()).await.unwrap();
+    let rest = drain(&mut events);
+    assert_eq!(
+        shape(&rest),
+        [
+            "run_started compaction",
+            "waiting summary",
+            "summary_again called",
+            "waiting summary",
+            "compacted 2",
+            "run_ended compacted 0"
+        ],
+        "the one more ask is named between the two waits, and once"
+    );
+    let counts: Vec<Reused> = rest
+        .iter()
+        .filter_map(|event| {
+            if let Event::SummaryAgain { usage, .. } | Event::Compacted { usage, .. } = event {
+                Some(usage.reused)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        counts,
+        [
+            Reused::Reported {
+                prompt: Tokens::new(900),
+                cached: Tokens::new(880)
+            },
+            Reused::Reported {
+                prompt: Tokens::new(900),
+                cached: Tokens::new(800)
+            }
+        ],
+        "the first request's counts come with the event and the second's with the compaction"
+    );
+}
+
+/// Limits whose retries know bloomery's unreadable-call error.
+fn unreadable_marked() -> Limits {
+    let mut limits = Limits::default();
+    limits.retries.unreadable = Some(UnreadableMark::bloomery());
+    limits
+}
+
+#[tokio::test]
+async fn a_call_the_engine_could_not_read_is_asked_again_like_a_call() {
+    let mut steps = three_turns();
+    steps.push(Step::reply(&[]).ending(End::Error(server_error(
+        "server_error",
+        "tool-call markup: unclosed arguments",
+    ))));
+    steps.push(summary());
+    let rig = rig().limits(unreadable_marked()).build(steps);
+    let session = after_three_turns(&rig).await;
+    let mut events = session.events();
+    drain(&mut events);
+    let end = session.compact(None, token()).await.unwrap();
+    assert_eq!(end.stop, Stop::Compacted);
+    assert_eq!(
+        rig.engine.seen().len(),
+        5,
+        "the unreadable call is asked once more"
+    );
+    let again: Vec<Reused> = drain(&mut events)
+        .iter()
+        .filter_map(|event| {
+            if let Event::SummaryAgain { usage, .. } = event {
+                Some(usage.reused)
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        again,
+        [Reused::NotReported],
+        "an error carries no counts, and the event says none, not zero"
+    );
+}
+
+#[tokio::test]
+async fn a_person_who_stops_the_one_more_ask_writes_nothing() {
+    let (_, control_kinds, control_body) =
+        attempted(None, async |_| panic!("the control attempts nothing")).await;
+    let (result, kinds_after, body, sent) = attempted_steps(
+        vec![call_alone(), Step::hang(&["The user"])],
+        async |session| {
+            let mut events = session.events();
+            drain(&mut events);
+            let cancel = token();
+            let run = tokio::spawn({
+                let (session, cancel) = (session.clone(), cancel.clone());
+                async move { session.compact(None, cancel).await }
+            });
+            wait_for(&mut events, |event| {
+                matches!(event, Event::SummaryAgain { .. })
+            })
+            .await;
+            wait_for(&mut events, |event| {
+                matches!(
+                    event,
+                    Event::Waiting {
+                        wait: Wait::Summary,
+                        ..
+                    }
+                )
+            })
+            .await;
+            cancel.cancel();
+            within(run).await.unwrap()
+        },
+    )
+    .await;
+    let end = result.unwrap().unwrap();
+    assert_eq!((end.stop, end.turns), (Stop::Cancelled, 0));
+    assert_eq!(sent, 2, "the ask and the one more");
+    assert_eq!(kinds_after, control_kinds, "no entry, and no partial");
+    assert_eq!(body, control_body, "and the next request is unchanged");
+}
+
+/// One row of [`the_second_ask_is_the_last_whatever_the_first_was`]: the two answers and what the error must be.
+type Row = (&'static str, Step, Step, fn(&RunError) -> bool);
+
+#[tokio::test]
+async fn the_second_ask_is_the_last_whatever_the_first_was() {
+    let table: [Row; 5] = [
+        (
+            "call, call",
+            call_alone(),
+            call_alone(),
+            |error| matches!(error, RunError::SummaryCalled { tools } if tools == "read"),
+        ),
+        ("call, cut", call_alone(), cut_summary(), |error| {
+            matches!(error, RunError::SummaryCut)
+        }),
+        ("call, empty", call_alone(), Step::reply(&[]), |error| {
+            matches!(error, RunError::SummaryEmpty)
+        }),
+        ("cut, cut", cut_summary(), cut_summary(), |error| {
+            matches!(error, RunError::SummaryCut)
+        }),
+        (
+            "cut, call",
+            cut_summary(),
+            call_alone(),
+            |error| matches!(error, RunError::SummaryCalled { tools } if tools == "read"),
+        ),
+    ];
+    for (name, first, second, expected) in table {
+        let (error, sent) = refused_steps(vec![first, second]).await;
+        assert!(expected(&error), "{name}: {error:?}");
+        assert_eq!(
+            sent, 2,
+            "{name}: one ask and one more, never a third; the error is the second answer's"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_summary_cut_at_the_length_limit_is_named_and_changes_nothing() {
-    let error = refused(Step::reply(&["The user asked about al"]).finish("length")).await;
+    // Two cuts: the first is asked again for a shorter summary, and the second ends it.
+    let (error, _) = refused_steps(vec![
+        Step::reply(&["The user asked about al"]).finish("length"),
+        Step::reply(&["The user asked about al"]).finish("length"),
+    ])
+    .await;
     assert!(matches!(error, RunError::SummaryCut), "{error:?}");
     assert!(error.to_string().starts_with("summary_cut: "));
 }

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use tongs_core::compaction::Kept;
+use tongs_core::compaction::{Again, Kept};
 use tongs_core::engine::{CallId, EngineId, ModelName, ServerError, ToolName};
 use tongs_core::entry::{Ended, ErrorName, HeadName, NoteKind, ToolResult};
 use tongs_core::events::{
@@ -505,6 +505,14 @@ fn session_cases() -> Vec<Case> {
                 refusal: Refusal::of(&format!("http: {HAZARD} — try again")),
             },
             failed,
+        ),
+        (
+            "summary_again",
+            Event::SummaryAgain {
+                why: Again::Called,
+                usage: usage(),
+            },
+            places(&[]),
         ),
         (
             "compacted",

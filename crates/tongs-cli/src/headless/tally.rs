@@ -268,7 +268,8 @@ impl Tally {
                 let count = self.verdicts.entry(verdict.name()).or_insert(0);
                 *count = count.saturating_add(1);
             }
-            Event::Compacted { usage, .. } => self.usage(usage),
+            // The first summary request of a compaction that asked twice: its tokens were spent as the second's were.
+            Event::SummaryAgain { usage, .. } | Event::Compacted { usage, .. } => self.usage(usage),
             Event::Checked { check, .. } => self.check = Some(Arc::clone(check)),
             Event::CallFinished { .. } => self.calls = self.calls.saturating_add(1),
             Event::Waiting {

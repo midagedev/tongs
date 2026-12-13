@@ -10,7 +10,7 @@
 //! prints, so the documentation and the code that names the kinds cannot part.
 
 use serde_json::{Value, json};
-use tongs_core::compaction::Kept;
+use tongs_core::compaction::{Again, Kept};
 use tongs_core::engine::{CallId, ToolName};
 use tongs_core::entry::{HeadName, NoteKind};
 use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
@@ -27,7 +27,7 @@ use crate::lines;
 use crate::speed;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 30] = [
+pub(crate) const EVENTS: [(&str, &str); 31] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -93,6 +93,10 @@ pub(crate) const EVENTS: [(&str, &str); 30] = [
     ),
     ("repeat_blocked", "call, tool"),
     (
+        "summary_again",
+        "why (called: the first answer to the summary request was a tool call with no text, never run; cut: it stopped at the length limit and its text was dropped), usage (the first request's counts, as in turn_ended); the same request goes once more with one line after the instruction",
+    ),
+    (
         "compacted",
         "entry (the compaction header), summarized (the turns the summary covers), kept (answered or unfinished: whether the turn kept after the summary had its answer; round: a run compacted its own tool loop and kept the turn's opening and its open round), usage (as in turn_ended); the chat's /compact, a run's own compaction between two rounds, and `tongs run PROMPT`'s after its answer",
     ),
@@ -141,6 +145,7 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::CallStarted { .. } => "call_started",
         Event::CallFinished { .. } => "call_finished",
         Event::RepeatBlocked { .. } => "repeat_blocked",
+        Event::SummaryAgain { .. } => "summary_again",
         Event::Compacted { .. } => "compacted",
         Event::RunEnded { .. } => "run_ended",
         Event::RunFailed { .. } => "run_failed",
@@ -416,6 +421,11 @@ const fn how_word(how: RunStart) -> &'static str {
     }
 }
 
+/// The JSON of a summary request asked once more: why, and the first request's counts.
+fn again_json(name: &str, why: Again, usage: &Usage) -> Value {
+    json!({"event": name, "why": why.name(), "usage": value_of(usage)})
+}
+
 /// The JSON of a compaction: the entry that holds the summary, how many turns it stands for, whether the turn kept had
 /// its answer, and the summary request's counts.
 fn compacted_json(
@@ -546,6 +556,7 @@ fn fields(event: &Event) -> Value {
         Event::RepeatBlocked { call, tool } => {
             json!({"event": name, "call": call.as_str(), "tool": tool.as_str()})
         }
+        Event::SummaryAgain { why, usage } => again_json(name, *why, usage),
         Event::Compacted {
             entry,
             summarized,

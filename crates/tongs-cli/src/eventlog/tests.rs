@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use serde_json::{Value, json as literal};
-use tongs_core::compaction::Kept;
+use tongs_core::compaction::{Again, Kept};
 use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{Capability, Ended, ErrorName, HeadName, NoteKind, ToolResult};
 use tongs_core::events::{
@@ -219,6 +219,13 @@ fn one_of_each() -> Vec<Event> {
             call: CallId::new("c1"),
             tool: ToolName::new("write"),
         },
+        Event::SummaryAgain {
+            why: Again::Called,
+            usage: Usage {
+                reused,
+                completion: Some(Tokens::new(60)),
+            },
+        },
         Event::Compacted {
             entry: EntryId::from_bytes([7; 16]),
             summarized: 9,
@@ -367,7 +374,7 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 29] = [
+    let expect: [(&str, &[&str]); 30] = [
         ("run_started", &["engine", "event", "how"]),
         ("noted", &["entry", "event", "note", "text"]),
         ("checked", &["check", "entry", "event"]),
@@ -413,6 +420,7 @@ fn the_documented_fields_are_the_fields_a_line_has() {
             &["bytes", "event", "name", "offset", "refusal"],
         ),
         ("posted", &["call", "event", "text", "turn"]),
+        ("summary_again", &["event", "usage", "why"]),
         (
             "compacted",
             &["entry", "event", "kept", "summarized", "usage"],

@@ -20,7 +20,9 @@
 //! window `W`. The summary request that follows is the history before the turn it keeps, which is at most the whole
 //! history (`P`, and the answer the turn ended with, `A`), then the instruction (`I`, which is
 //! [`INSTRUCTION`](tongs_core::compaction::INSTRUCTION)'s length in bytes at most, as a token is at least a byte), and it
-//! may answer with up to `L = W / 8` tokens ([`Context::limit`]). It fits when `P + A + I + L <= W`. At the line itself
+//! may answer with up to `L = W / 8` tokens ([`Context::limit`]; since 2026-12-13 `Line::limit` raises it above an eighth
+//! only where the window leaves at least a sixteenth past the line, which the sum below still holds). It fits when
+//! `P + A + I + L <= W`. At the line itself
 //! `P = pW`, so the room left for `A` and for the prompt's growth past the line is `W - pW - I - L`. At `p = 75` that is
 //! `W / 8 - I` tokens: at least `W / 16` once `W >= 16 I`, which is 9904 tokens for the instruction's 619 bytes (the test
 //! `the_default_share_leaves_the_summary_request_its_room` holds that arithmetic and the re-pin that follows from a
@@ -271,11 +273,23 @@ impl Context {
         }
     }
 
-    /// How many tokens a summary may take at most: an eighth of the window, at least one ([`Line::limit`], the core's
-    /// one owner of the arithmetic). `None` when the window is unknown: the session's own bound is all there is.
+    /// How many tokens a summary may generate at most: [`Line::limit`], the core's one owner of the arithmetic, at the
+    /// share the policy compacts at (armed or stopped) and, for a policy that is off, at the default share, since a
+    /// `/compact` then has no line of its own. `None` when the window is unknown: the session's own bound is all there is.
     pub(crate) fn limit(self) -> Option<Tokens> {
+        let share = match self {
+            Self::Unknown => return None,
+            Self::Known {
+                policy: Policy::Armed(share) | Policy::Stopped(share),
+                ..
+            } => share,
+            Self::Known {
+                policy: Policy::Off,
+                ..
+            } => Percent::DEFAULT,
+        };
         self.window()
-            .and_then(|window| Line::new(window, 100))
+            .and_then(|window| Line::new(window, share.get()))
             .map(Line::limit)
     }
 

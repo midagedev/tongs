@@ -248,8 +248,13 @@ and owned there, and the chat adds nothing to it.
   message typed meanwhile is queued, as behind any turn, and goes when the compaction ends; if it ends in a failure or a
   stop, the message comes back to the composer unsent, as after any refused turn. `/compact` while a turn runs is
   refused by name (`refused: /compact needs no turn running`) and the turn goes on.
+- **When the first answer is no summary.** A summary request that comes back as a tool call with no text, or is cut by
+  its length limit, is asked once more: the same request with one line after the instruction (`Answer with the summary as
+  text; call no tool.`, or for a cut summary a line that asks for 300 words at most). The call is never run and a cut
+  text is never kept. A row says so, and `--events` has `summary_again` with the first request's counts. The second answer
+  is final: another call, a cut or an empty answer is one of the rows below.
 - **When it changes nothing.** The request fails, is stopped, comes back empty, comes back as a tool call, is cut by its
-  length limit, or there is nothing to compact (fewer than two turns after the last compaction, or one turn that has no
+  length limit (each of those two after the one more ask), or there is nothing to compact (fewer than two turns after the last compaction, or one turn that has no
   answer yet): no entry is written, the session is as it was, and one row names which. They are `summary_failed`,
   `compaction_stopped`, `summary_empty`, `summary_called`, `summary_cut` and `nothing_to_compact` (whose next step differs for
   a short history and for one turn alone, as above); `summary_too_long` is the one where the engine refused the summary

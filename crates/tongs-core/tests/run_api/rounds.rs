@@ -22,7 +22,7 @@ use tongs_core::units::Tokens;
 
 use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec, wait_for, within};
 
-/// The line every test arms: 60 % of a 10 000-token window, 6000 tokens; a summary may take 1250 of it.
+/// The line every test arms: 60 % of a 10 000-token window, 6000 tokens; a summary may take 2670 of it (`Line::limit`).
 fn armed() -> Upkeep {
     Upkeep::Armed(Line::new(Tokens::new(10_000), 60).unwrap())
 }
@@ -253,6 +253,8 @@ async fn a_summary_that_fails_stops_the_runs_compactions_and_the_run_goes_on() {
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![
         round("r1", 1000),
         round("r2", 8000),
+        // The summary is cut, asked once more for a shorter one, and cut again: that ends the run's compactions.
+        Step::reply(&["Read r1 and"]).finish("length"),
         Step::reply(&["Read r1 and"]).finish("length"),
         round("r3", 9000),
         Step::reply(&["Done."]).usage(9500, 9000),
@@ -270,7 +272,7 @@ async fn a_summary_that_fails_stops_the_runs_compactions_and_the_run_goes_on() {
     assert_eq!(
         rig.engine.left(),
         0,
-        "one summary request, and none after r3 although it is over the line"
+        "one summary request and its second ask, and none after r3 although it is over the line"
     );
     let entries = rig.entries(session.id()).await;
     assert!(
@@ -289,6 +291,42 @@ async fn a_summary_that_fails_stops_the_runs_compactions_and_the_run_goes_on() {
         .collect();
     assert_eq!(stopped.len(), 1, "said once: {stopped:?}");
     assert!(stopped[0].starts_with("summary_cut"), "{stopped:?}");
+}
+
+#[tokio::test]
+async fn a_summary_cut_once_is_asked_again_and_the_run_compacts() {
+    let dir = TempDir::new("rounds-cut-once");
+    let rig = rig().tools(Arc::new(AllowAll)).build(vec![
+        round("r1", 1000),
+        round("r2", 8000),
+        Step::reply(&["Read r1 and"]).finish("length"),
+        summary(),
+        Step::reply(&["Both say hello."]).usage(3000, 0),
+    ]);
+    let session = session(&rig, &dir).await;
+    let mut events = session.events();
+    let end = session
+        .prompt(
+            UserInput::typed("<task> read them"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (end.stop, end.turns),
+        (Stop::EndTurn, 3),
+        "the two summary requests are not model turns"
+    );
+    assert_eq!(rig.engine.left(), 0, "two summary requests and three turns");
+    let seen: Vec<&'static str> = drain(&mut events)
+        .iter()
+        .filter_map(|event| match event {
+            Event::Compacted { .. } => Some("compacted"),
+            Event::CompactionStopped { .. } => Some("stopped"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(seen, ["compacted"], "the second ask gave the summary");
 }
 
 #[tokio::test]

@@ -33,7 +33,7 @@
 use std::fmt;
 use std::mem;
 
-use tongs_core::compaction::{Kept, Relief};
+use tongs_core::compaction::{Again, Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::{NoteKind, Reask, note_said};
 use tongs_core::events::{CallOutcome, Event, Refusal, RetryCause, TurnEnd, Wait};
@@ -301,12 +301,7 @@ impl Mapper {
                 let call = self.close_call(id, tool.as_str());
                 finished(&call, outcome, out);
             }
-            Event::Compacted {
-                summarized,
-                kept,
-                usage,
-                ..
-            } => out.push(compacted_event(*summarized, *kept, usage)),
+            Event::Compacted { .. } | Event::SummaryAgain { .. } => out.extend(compaction_row(event)),
             // The `empty` note is not drawn: the answer it follows has its row, `empty_row` at its turn's end, which says
             // what the run does next in the person's words, and the note's own words are the model's.
             Event::Noted { note, text, .. } => {
@@ -617,6 +612,34 @@ pub(crate) fn compacted_event(turns: u32, kept: Kept, usage: &Usage) -> UiEvent 
             Reused::NotReported => None,
         },
     }
+}
+
+/// The row a compaction's event draws: the written summary's, or, for a summary request asked once more, a note in
+/// tongs's own words (what the first answer was, and that the second ask follows), since the wait is longer.
+fn compaction_row(event: &Event) -> Option<UiEvent> {
+    if let Event::Compacted {
+        summarized,
+        kept,
+        usage,
+        ..
+    } = event
+    {
+        return Some(compacted_event(*summarized, *kept, usage));
+    }
+    let Event::SummaryAgain { why, .. } = event else {
+        return None;
+    };
+    let text = match why {
+        Again::Called => {
+            "the model answered the summary request with a tool call, not a summary: asking once more"
+        }
+        Again::Cut => {
+            "the summary hit the length limit before it ended: asking once more for a shorter one"
+        }
+    };
+    Some(UiEvent::Noted {
+        text: text.to_owned(),
+    })
 }
 
 /// What the first request after a move re-read, from its own counts (`prompt − cached` as the engine reported them),
