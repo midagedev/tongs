@@ -39,6 +39,8 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 
 - On Windows, a path that starts with `~` is refused as `no_home` unless `HOME` is set.
 - A reopened session shows no reason rows and no wrapped check lines.
+- A `!` line with a job in its background (`!… &`) ends the job as a model's call does, and the person is told nothing:
+  the line that says a job was stopped is in the model's result only (issue #19, 2026-12-13).
 
 **Docs:** shorten the longest table cells.
 

@@ -996,7 +996,14 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   limits (2026-12-13: the default, 120 s, and the longest, 600 s, written once as the constants `ShellConfig` starts
   from, so the words cannot drift; a host that sets others still gets results that name the real ones) and that a process
   a command leaves running is ended with it, so a longer job is split into steps that each finish in time; it never
-  tells a model to leave a job running to poll it, since nothing outlives the call. A result that ended on the timeout
+  tells a model to leave a job running to poll it, since nothing outlives the call. **What the command left is said**
+  (2026-12-13, issue #19): a command that ended on its own with a process it started still in its group ends its result
+  with one line that says it was stopped, with no pid, and names the two ways to get the job done: the foreground, or a
+  job started in a session of its own by a command that ends only once it has left the group. Until then the result was
+  the exit code and the output, and a model took `exit_code: 0` for a background job having started. The executor takes
+  one look at the group at the reap, before the kill, and its exit says whether anything was there (`Event::Exited`'s
+  `left`, a `LeftBehind`); what leaves the group is not the command's and is not seen. A command the timeout or a cancel
+  ended says so in its first line and gets no second one. A result that ended on the timeout
   keeps its first line (`timed_out after {limit}` is the time elapsed, since the process group is ended at the limit,
   and the command and the processes it started were ended), the output so far under the cap, and ends with one line that names which limit it was and what to do: `Default` (the call
   named no `timeout_s`: "no timeout_s was given, so the default of 120 s ended it", then that `timeout_s` takes up to the

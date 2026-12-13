@@ -4,7 +4,8 @@
 //! command wrote them. The group, not just the child, is what ends: a guard kills it when the command is dropped, so a
 //! grandchild cannot outlive a cancelled call. A command's whole life is one enum, `Phase`: the main process is alive
 //! or reaped, the pipe open or closed, and the exit is handed over last. The group is held only while the process is
-//! alive and the exit is reported only after the group was killed.
+//! alive and the exit is reported only after the group was killed. The exit says whether there was anything left in
+//! the group to end ([`LeftBehind`]): one look, taken at the reap, before the kill.
 //!
 //! What the command wrote is never lost to load. After the reap, bytes already in the pipe are always read, whatever the
 //! clock says, up to a budget of bytes that no command that exited can exceed; the clock governs only the wait for the
@@ -168,7 +169,8 @@ mod unix {
 
     use super::{BoxFuture, Millis};
     use crate::tools::shell::executor::{
-        EndOutcome, Event, ExecEnv, ExecError, ExecRequest, ExitReport, OutputEnd, RunningCommand,
+        EndOutcome, Event, ExecEnv, ExecError, ExecRequest, ExitReport, LeftBehind, OutputEnd,
+        RunningCommand,
     };
 
     /// One read from the pipe.
@@ -445,8 +447,9 @@ mod unix {
     ///
     /// - streaming: `Alive` with an open pipe. The process, its group and the read end.
     /// - waiting: `Alive` with a closed pipe (the output ended and the process goes on). The process and its group.
-    /// - `Draining`: the process is gone and its group killed, and what it wrote is read out. The exit, the read end,
-    ///   the deadline of the wait for the end and the room, the bytes that may still be read.
+    /// - `Draining`: the process is gone and its group killed, and what it wrote is read out. The exit, whether
+    ///   anything was left in the group, the read end, the deadline of the wait for the end and the room, the bytes
+    ///   that may still be read.
     /// - `Exited`: the exit and how the output ended, to be handed over.
     /// - `Delivered`: nothing.
     ///
@@ -476,7 +479,11 @@ mod unix {
     enum Phase {
         Alive(Alive),
         Draining(Draining),
-        Exited { exit: ExitReport, output: OutputEnd },
+        Exited {
+            exit: ExitReport,
+            output: OutputEnd,
+            left: LeftBehind,
+        },
         Delivered,
     }
 
@@ -491,6 +498,8 @@ mod unix {
     /// at most `room` more bytes are read.
     struct Draining {
         exit: ExitReport,
+        /// Whether anything was in the group to be killed.
+        left: LeftBehind,
         reader: Receiver,
         until: Instant,
         room: Room,
@@ -593,10 +602,28 @@ mod unix {
         /// of an empty pipe until `until` and reading at most `room` bytes. Returns the phase that takes its place;
         /// replacing the phase with it drops this one, and the drop kills what the process left in its group. Call it
         /// only to replace the phase. A pipe that was closed already is an output that ended.
-        fn reaped(&mut self, exit: ExitReport, until: Instant, room: Room) -> Phase {
-            match self.pipe.hand_over() {
+        ///
+        /// The exit says what the process left in its group, by one look taken here: the leader is reaped and nothing
+        /// has been signalled, so whoever else is in the group is a process the command started ([`LeftBehind`]). The
+        /// look is a `kill` of signal 0 to the group, so a member that ended and was not collected yet counts as one
+        /// on Linux (macOS answers `EPERM` for it, which is read as none): the exit then says a process was stopped
+        /// that had already ended by itself, which errs towards saying more, never less. A look that fails for another
+        /// reason is the call's error, and the group is still killed when the command is dropped.
+        fn reaped(
+            &mut self,
+            exit: ExitReport,
+            until: Instant,
+            room: Room,
+        ) -> Result<Phase, ExecError> {
+            let left = if self.process.group.signal(None)? {
+                LeftBehind::Running
+            } else {
+                LeftBehind::Nothing
+            };
+            Ok(match self.pipe.hand_over() {
                 Pipe::Open(reader) => Phase::Draining(Draining {
                     exit,
+                    left,
                     reader,
                     until,
                     room,
@@ -604,8 +631,9 @@ mod unix {
                 Pipe::Closed => Phase::Exited {
                     exit,
                     output: OutputEnd::Closed,
+                    left,
                 },
-            }
+            })
         }
     }
 
@@ -722,6 +750,7 @@ mod unix {
             Phase::Exited {
                 exit: self.exit,
                 output,
+                left: self.left,
             }
         }
     }
@@ -771,7 +800,7 @@ mod unix {
                         Seen::Read(Read::Closed) => alive.pipe.close(),
                         Seen::Reaped(status) => {
                             self.phase =
-                                alive.reaped(exit_of(status)?, until(self.drain), self.room);
+                                alive.reaped(exit_of(status)?, until(self.drain), self.room)?;
                         }
                     },
                     Phase::Draining(draining) => match draining.read(&mut chunk).await {
@@ -786,10 +815,15 @@ mod unix {
                         }
                         Drained::Expired => self.phase = draining.finished(OutputEnd::HeldOpen),
                     },
-                    Phase::Exited { exit, output: end } => {
+                    Phase::Exited {
+                        exit,
+                        output: end,
+                        left,
+                    } => {
                         let event = Event::Exited {
                             exit: *exit,
                             output: *end,
+                            left: *left,
                         };
                         self.phase = Phase::Delivered;
                         return Ok(event);
@@ -806,11 +840,11 @@ mod unix {
                     // (`EndOutcome`): a process that ended before this call, and was not collected yet, keeps its own
                     // exit; one that ends after it, by the signal or just before the signal lands, is the end's.
                     if let Some(exit) = alive.process.exit_so_far()? {
-                        self.phase = alive.reaped(exit, until(self.drain), self.room);
+                        self.phase = alive.reaped(exit, until(self.drain), self.room)?;
                         return Ok(EndOutcome::AlreadyExited);
                     }
                     let exit = alive.process.terminate(self.grace).await?;
-                    self.phase = alive.reaped(exit, until(self.drain), self.room);
+                    self.phase = alive.reaped(exit, until(self.drain), self.room)?;
                     Ok(EndOutcome::Signalled)
                 }
                 // The process is gone and its group with it.
@@ -855,11 +889,22 @@ mod unix {
                 .expect("the next event came within 30 s")
         }
 
-        /// The event of a command that exited as `exit` with its output read to the end.
+        /// The event of a command that exited as `exit` with its output read to the end and nothing left in its group.
         fn closed(exit: ExitReport) -> Event {
             Event::Exited {
                 exit,
                 output: OutputEnd::Closed,
+                left: LeftBehind::Nothing,
+            }
+        }
+
+        /// The event of a command that exited as `exit` with its output read to the end, a process it started still in
+        /// its group.
+        fn closed_leaving(exit: ExitReport) -> Event {
+            Event::Exited {
+                exit,
+                output: OutputEnd::Closed,
+                left: LeftBehind::Running,
             }
         }
 
@@ -868,6 +913,7 @@ mod unix {
             Event::Exited {
                 exit,
                 output: OutputEnd::HeldOpen,
+                left: LeftBehind::Nothing,
             }
         }
 
@@ -1045,7 +1091,9 @@ mod unix {
                 let until = until(self.command.drain);
                 let room = self.command.room;
                 let alive = self.alive();
-                self.command.phase = alive.reaped(exit, until, room);
+                self.command.phase = alive
+                    .reaped(exit, until, room)
+                    .expect("one look at the group cannot fail here");
             }
         }
 
@@ -1064,6 +1112,7 @@ mod unix {
             Running {
                 phase: Phase::Draining(Draining {
                     exit,
+                    left: LeftBehind::Nothing,
                     reader,
                     until,
                     room,
@@ -1080,6 +1129,7 @@ mod unix {
                 phase: Phase::Exited {
                     exit,
                     output: OutputEnd::Closed,
+                    left: LeftBehind::Nothing,
                 },
                 grace: Duration::ZERO,
                 drain: Duration::ZERO,
@@ -1520,8 +1570,8 @@ mod unix {
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(closed(ExitReport::Code(1))),
-                "the exit is the report, and no output is waited for"
+                Ok(closed_leaving(ExitReport::Code(1))),
+                "the exit is the report, no output is waited for, and the sleeper still in the group is named"
             );
             assert_eq!(
                 next(&mut held.command).await,
@@ -1551,8 +1601,8 @@ mod unix {
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(closed(ExitReport::Code(1))),
-                "then the exit"
+                Ok(closed_leaving(ExitReport::Code(1))),
+                "then the exit, which says the sleeper in the group was ended with the command"
             );
         }
 
@@ -1573,8 +1623,8 @@ mod unix {
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(closed(ExitReport::Code(1))),
-                "and then the exit"
+                Ok(closed_leaving(ExitReport::Code(1))),
+                "and then the exit, which says the sleeper in the group was ended with the command"
             );
         }
 
@@ -1589,8 +1639,8 @@ mod unix {
             held.reap(status);
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(closed(ExitReport::Code(1))),
-                "the exit"
+                Ok(closed_leaving(ExitReport::Code(1))),
+                "the exit, which says the sleeper in the group was ended with the command"
             );
             assert_eq!(
                 next(&mut held.command).await,
@@ -1635,8 +1685,8 @@ mod unix {
             );
             assert_eq!(
                 next(&mut held.command).await,
-                Ok(closed(ExitReport::Code(1))),
-                "the exit the process chose, not the terminate that came after it"
+                Ok(closed_leaving(ExitReport::Code(1))),
+                "the exit the process chose, not the terminate that came after it; the sleeper in its group is named"
             );
         }
 

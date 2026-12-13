@@ -80,6 +80,30 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   and a two-column character is never split. Until now a cell was cut at the column's width wherever the width fell
   (`never dr` / `ew it yo` / `urself` for `never drew it yourself` in a column of 8).
 
+### Shell and grep
+
+- `shell`: a command that ended on its own with a process it started still in its process group (a job put in the
+  background with `… &`) has its result end with one line that says so, with no pid in it: `note: a background process
+  was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers
+  it, or, to leave it running past the call, start it in a session of its own and end the command only then: …`, then a
+  one-line recipe for that. Until now the result was `exit_code: 0` and the output, so a model took the exit for the job
+  having started while the job had been killed with the command (issue #19; `ssh … 'long job' &`, whose remote job never
+  started). What ends the job is unchanged and was kept: the group is killed at the command's exit, so nothing a command
+  starts outlives the call unless it leaves the group first. A plain `setsid … &` or `nohup … &` is ended too, since the
+  job is still in the group when `sh` exits; the recipe's launcher is the command's own main process and ends only once
+  the job is in a session of its own, so it works on Linux and on macOS, which has no `setsid` program. The executor
+  takes one look at the group at the reap, before the kill, and its exit says whether anything was there: `Event::Exited`
+  has a new field `left` (a `LeftBehind`, new) and `ShellReport` has `left` too. A command the timeout or a cancel ended
+  gets no such line, since its first line already says the processes it started were ended; a person's `!` line keeps
+  the command's own bytes, as it keeps none of the tool's advice.
+- `grep`: a matching line wider than `grep_line_bytes` (300 by default) is cut to a window of at most that many bytes
+  around its first match, and each side that was left out is marked with how many characters it held:
+  `…[3 chars] aaaaaaaNEEDLEbbbbbbb …[37 chars]`. The cut falls on the start of a character at each end, and a line
+  within the limit is the line as it is, byte for byte. Until now a line was its first 300 bytes and `…`, so a match
+  past them was not shown at all (issue #20: 60 lines of over 1,000 characters from captured response bodies came back
+  as 60 starts of JSON). The tool's description says that long lines are cut and `read` shows them whole: 267 bytes
+  before, 348 after, in every request that lists the tools.
+
 ### tongs-core
 
 - `Said::Sandbox` carries both forms of the sandbox's hint for a screen, a `[&'static str; 2]` with the longer first,

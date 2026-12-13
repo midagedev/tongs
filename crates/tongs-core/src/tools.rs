@@ -66,7 +66,7 @@ pub use seam::{BoxFuture, Bytes, Millis};
 pub(crate) use shell::Capture;
 pub use shell::{
     Captured, Confine, EndOutcome, Ended, Engine, Event, ExecEnv, ExecError, ExecRequest, Executor,
-    ExitReport, Kept, Limit, LocalExecutor, OutputEnd, Probe, RunningCommand, Sandbox,
+    ExitReport, Kept, LeftBehind, Limit, LocalExecutor, OutputEnd, Probe, RunningCommand, Sandbox,
     SandboxChoice, SandboxError, SandboxState, ShellReport, ShellTool, Unavailable,
     WorkConfinement,
 };

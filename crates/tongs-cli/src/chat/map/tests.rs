@@ -1904,6 +1904,7 @@ fn shell_result(output: &str, denial_hint: Option<Sandbox>) -> (ShellReport, Cal
         clamped_from: None,
         limit: Limit::Ceiling,
         denial_hint,
+        left: tongs_core::tools::LeftBehind::Nothing,
     };
     let text = report.render();
     let outcome = CallOutcome::Output {

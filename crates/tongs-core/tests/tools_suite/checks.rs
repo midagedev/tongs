@@ -91,6 +91,7 @@ impl Executor for Seat {
                 events.push_back(Event::Exited {
                     exit: ExitReport::Code(code),
                     output: OutputEnd::Closed,
+                    left: tongs_core::tools::LeftBehind::Nothing,
                 });
                 Ok(Box::new(Process {
                     events,

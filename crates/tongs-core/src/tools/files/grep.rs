@@ -10,7 +10,7 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::tree::{Flow, Found, Kind, Walker};
-use super::{builtin_name, plural, prefix_within};
+use super::{builtin_name, plural};
 use crate::tools::cx::{FileLimits, ToolCx};
 use crate::tools::error::ToolError;
 use crate::tools::output::ToolOutput;
@@ -22,7 +22,7 @@ use crate::tools::support::{Stop, blocking, io_error, parse_args, push_fmt, spec
 use crate::workfolder::beneath::Dir;
 use crate::workfolder::{Opened, WorkPath};
 
-const DESCRIPTION: &str = "Search the lines of the files under a path for a regular expression and list each matching line as path:line: text. Files that .gitignore hides, the .git folder and binary files are skipped, and the result says how many. Set literal to search for the text as written.";
+const DESCRIPTION: &str = "Search the lines of the files under a path for a regular expression and list each matching line as path:line: text. Files that .gitignore hides, the .git folder and binary files are skipped, and the result says how many. Set literal to search for the text as written. Long matching lines are cut to a window around the match; read shows them whole.";
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"pattern":{"type":"string","description":"What to search for: a regular expression, or plain text with literal set."},"path":{"type":"string","description":"A file or folder to search. Default: the work folder."},"glob":{"type":"string","description":"Only search files whose path matches this glob, for example *.rs or src/**/*.toml."},"literal":{"type":"boolean","description":"Search for the pattern as plain text. Default false."},"ignore_case":{"type":"boolean","description":"Match letters of either case. Default false."}},"required":["pattern"],"additionalProperties":false}"#;
 
@@ -349,12 +349,12 @@ impl<'a> Search<'a> {
             Ok(text) if !probe.contains(&0) => text,
             Ok(_) | Err(_) => return Ok(Visit::Skipped(Skip::Binary)),
         };
-        let max_line = usize::try_from(self.limits.grep_line_bytes.get()).unwrap_or(usize::MAX);
+        let cap = usize::try_from(self.limits.grep_line_bytes.get()).unwrap_or(usize::MAX);
         let before = self.hits.len();
         for (index, line) in text.lines().enumerate() {
-            if !self.regex.is_match(line) {
+            let Some(found) = self.regex.find(line) else {
                 continue;
-            }
+            };
             if self.hits.len() >= self.limits.grep_matches {
                 // The list is full: the line is counted, not listed, until the count's bound.
                 let room = self
@@ -368,14 +368,12 @@ impl<'a> Search<'a> {
                 }
                 continue;
             }
-            let shown_line = prefix_within(line, max_line);
-            let cut = if shown_line.len() < line.len() {
-                "…"
-            } else {
-                ""
-            };
-            self.hits
-                .push(format!("{shown}:{}: {shown_line}{cut}", index + 1));
+            let window = Window::of(line, found, cap);
+            self.hits.push(format!(
+                "{shown}:{}: {}",
+                index + 1,
+                window.text_with_marks()
+            ));
         }
         if self.hits.len() > before {
             self.files_with_hits += 1;
@@ -386,6 +384,75 @@ impl<'a> Search<'a> {
             Flow::Continue
         }))
     }
+}
+
+/// The part of a matched line that is shown, and how many characters were left out on each side of it.
+struct Window<'a> {
+    /// The bytes shown: the whole line, or a part of it that begins and ends on the start of a character.
+    text: &'a str,
+    /// Characters of the line before `text`.
+    before: usize,
+    /// Characters of the line after `text`.
+    after: usize,
+}
+
+impl<'a> Window<'a> {
+    /// The window of `line` around `found`, its first match: the whole line when it is within `cap` bytes, and else at
+    /// most `cap` bytes that hold the whole match when the match fits in them. The room the match leaves free is
+    /// shared, half to the bytes before it and the rest to the bytes after it, as far as the line goes on each side.
+    /// A line's start before the window is never moved inside a character: where half the room would end is rounded
+    /// up to the next start of a character, and the far end is rounded down to one.
+    fn of(line: &'a str, found: regex::Match<'a>, cap: usize) -> Self {
+        if line.len() <= cap {
+            return Self {
+                text: line,
+                before: 0,
+                after: 0,
+            };
+        }
+        let (start, end) = (found.start(), found.end());
+        let room = cap.saturating_sub(end - start);
+        let from = char_start_at_or_after(line, start.saturating_sub(room / 2));
+        let to = line.floor_char_boundary((from + cap).min(line.len()));
+        // R4 reason: `from` and `to` are starts of characters within `line` (`from` at most the match's own start), so
+        // the three slices exist, and an empty one is a window of zero bytes, which a cap of 0 asks for.
+        Self {
+            text: line.get(from..to).unwrap_or(""),
+            before: line.get(..from).unwrap_or("").chars().count(),
+            after: line.get(to..).unwrap_or("").chars().count(),
+        }
+    }
+
+    /// The window as a line of the result: a marker for each side that was left out, saying how many characters.
+    fn text_with_marks(&self) -> String {
+        let mut out = String::new();
+        if self.before > 0 {
+            push_fmt(
+                &mut out,
+                format_args!(
+                    "…[{} {}] ",
+                    self.before,
+                    plural(self.before, "char", "chars")
+                ),
+            );
+        }
+        out.push_str(self.text);
+        if self.after > 0 {
+            push_fmt(
+                &mut out,
+                format_args!(" …[{} {}]", self.after, plural(self.after, "char", "chars")),
+            );
+        }
+        out
+    }
+}
+
+/// The first start of a character in `text` at or after `at`, which is at most the text's length.
+fn char_start_at_or_after(text: &str, mut at: usize) -> usize {
+    while !text.is_char_boundary(at) {
+        at += 1;
+    }
+    at
 }
 
 fn compile_glob(start: &Path, text: &str) -> Result<Override, ToolError> {
@@ -505,4 +572,101 @@ fn report(pattern: &str, base: &str, search: &Search<'_>, ignored: usize) -> Str
     }
     out.pop();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found<'a>(pattern: &str, line: &'a str) -> regex::Match<'a> {
+        RegexBuilder::new(pattern)
+            .build()
+            .expect("the pattern compiles")
+            .find(line)
+            .expect("the line matches")
+    }
+
+    fn window(pattern: &str, line: &str, cap: usize) -> String {
+        Window::of(line, found(pattern, line), cap).text_with_marks()
+    }
+
+    #[test]
+    fn a_line_within_the_cap_is_the_whole_line() {
+        assert_eq!(window("b", "ab", 2), "ab", "as long as the cap: whole");
+        assert_eq!(
+            window("b", "abc", 4),
+            "abc",
+            "under it: whole, byte for byte"
+        );
+    }
+
+    #[test]
+    fn a_wider_line_is_a_window_around_the_first_match_that_names_what_it_left_out() {
+        let line = format!("{}NEEDLE{}", "a".repeat(10), "b".repeat(44));
+        assert_eq!(
+            window("NEEDLE", &line, 20),
+            "…[3 chars] aaaaaaaNEEDLEbbbbbbb …[37 chars]",
+            "7 bytes of room before the match and 7 after it"
+        );
+        assert_eq!(
+            window("NEEDLE", &format!("NEEDLE{}", "b".repeat(44)), 20),
+            "NEEDLEbbbbbbbbbbbbbb …[30 chars]",
+            "nothing is before the match: no left marker, and the room goes after it"
+        );
+        assert_eq!(
+            window("NEEDLE", &format!("{}NEEDLE", "a".repeat(44)), 20),
+            "…[37 chars] aaaaaaaNEEDLE",
+            "nothing is after the match: no right marker"
+        );
+        // The match is wider than the window: its first bytes are shown, and both sides are named.
+        assert_eq!(
+            window(
+                "z+",
+                &format!("{}zzzzzz{}", "a".repeat(10), "b".repeat(10)),
+                4
+            ),
+            "…[10 chars] zzzz …[12 chars]",
+            "the window is the match's first four bytes"
+        );
+    }
+
+    #[test]
+    fn the_window_never_splits_a_character_and_counts_what_it_left_out_in_characters() {
+        let line = format!("{}NEEDLE{}", "가".repeat(5), "나".repeat(10));
+        let shown = Window::of(&line, found("NEEDLE", &line), 20);
+        assert_eq!(
+            shown.text_with_marks(),
+            "…[3 chars] 가가NEEDLE나나 …[8 chars]",
+            "7 bytes of room on the left would begin inside a character: the window begins at the next one"
+        );
+        assert!(
+            shown.text.len() <= 20,
+            "at most the cap in bytes: {}",
+            shown.text.len()
+        );
+        assert_eq!(
+            window("NEEDLE", &format!("{}NEEDLE", "한".repeat(10)), 20),
+            "…[8 chars] 한한NEEDLE",
+            "the far end falls inside a character and is rounded down to its start"
+        );
+    }
+
+    #[test]
+    fn a_marker_names_one_character_in_the_singular() {
+        assert_eq!(
+            window("b", "ab", 1),
+            "…[1 char] b",
+            "a window of one byte holds the match alone: one character before it, none after"
+        );
+        assert_eq!(
+            window("b", &format!("{}b", "a".repeat(30)), 4),
+            "…[29 chars] ab",
+            "one byte of the room goes before the match"
+        );
+        assert_eq!(
+            window("a", &format!("a{}", "b".repeat(30)), 4),
+            "abbb …[27 chars]",
+            "the match is the line's first byte: all the room goes after it"
+        );
+    }
 }

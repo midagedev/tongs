@@ -569,10 +569,81 @@ async fn grep_stops_at_its_match_limit_and_cuts_long_lines() {
     // RE-PIN 2026-12-11: the footer used to say `stopped after 4 matches`; it now says how many lines match in
     // all. Derivation: `many.txt` holds 10 lines with `hit` and `long.txt` one, so 11 match and the list shows 4. The
     // four listed lines are as they were.
+    // RE-PIN 2026-12-13, issue #20: a long line used to be its first `grep_line_bytes` bytes and `…`
+    // (`long.txt:1: hit zzzzzz…`), so a match past the cut was not shown at all. It is now a window around the first
+    // match that says how much was left out on each side. The line is `hit ` and 50 `z`: 54 characters, of which the
+    // first 10 are shown and 44 left out. The red line before the re-pin:
+    // `left: "…long.txt:1: hit zzzzzz…\n…"`, `right: "…long.txt:1: hit zzzzzz …[44 chars]\n…"`.
     assert_eq!(
         text,
-        "4 matches in 2 files for \"hit\" in .\nlong.txt:1: hit zzzzzz…\nmany.txt:1: hit\nmany.txt:2: hit\nmany.txt:3: hit\n[4 of 11 matches shown; narrow the pattern or the path to see the rest]",
-        "four matches, a long line cut with an ellipsis, and the total named"
+        "4 matches in 2 files for \"hit\" in .\nlong.txt:1: hit zzzzzz …[44 chars]\nmany.txt:1: hit\nmany.txt:2: hit\nmany.txt:3: hit\n[4 of 11 matches shown; narrow the pattern or the path to see the rest]",
+        "four matches, a long line cut around the match with what was left out named, and the total named"
+    );
+}
+
+/// Issue #20: 60 matched lines of over 1,000 characters each came back as their first 300 bytes, none of them holding
+/// the match. A line wider than `grep_line_bytes` is now a window of at most that many bytes around the first match,
+/// with what was left out on each side counted in characters.
+#[tokio::test]
+async fn grep_cuts_a_long_matched_line_to_a_window_around_its_first_match() {
+    let dir = TempDir::new("grep_window");
+    dir.file(
+        "mid.txt",
+        &format!("{}NEEDLE{}\n", "a".repeat(10), "b".repeat(44)),
+    );
+    dir.file("start.txt", &format!("NEEDLE{}\n", "b".repeat(44)));
+    dir.file("end.txt", &format!("{}NEEDLE\n", "a".repeat(44)));
+    dir.file("short.txt", "x NEEDLE y\n");
+    let toolbox = limited(
+        &dir,
+        FileLimits {
+            grep_line_bytes: Bytes::new(20),
+            ..FileLimits::default()
+        },
+    );
+    // Derivation, cap 20 and a match of 6: 14 bytes are free, 7 for each side. `mid`: 7 before the match and 7 after
+    // it. `start`: nothing before it, so all 14 go after. `end`: 7 before it, nothing after. `short` is 10 bytes, under
+    // the cap: the line as it is, byte for byte.
+    assert_eq!(
+        call(&toolbox, "grep", &json!({"pattern": "NEEDLE"}))
+            .await
+            .expect("searches"),
+        "4 matches in 4 files for \"NEEDLE\" in .\nend.txt:1: …[37 chars] aaaaaaaNEEDLE\nmid.txt:1: …[3 chars] aaaaaaaNEEDLEbbbbbbb …[37 chars]\nshort.txt:1: x NEEDLE y\nstart.txt:1: NEEDLEbbbbbbbbbbbbbb …[30 chars]",
+        "a window around the first match, what was left out on each side, and nothing for a line that fits"
+    );
+}
+
+/// The cut falls on the start of a character, never inside one, and counts what it left out in characters. The first
+/// line lost the match altogether before the change: its first 20 bytes were `가가가가가NEEDL…`.
+#[tokio::test]
+async fn grep_cuts_a_long_line_on_character_boundaries_and_counts_characters() {
+    let dir = TempDir::new("grep_window_utf8");
+    dir.file(
+        "hangul.txt",
+        &format!(
+            "{}NEEDLE{}\n{}NEEDLE\n",
+            "가".repeat(5),
+            "나".repeat(10),
+            "한".repeat(10)
+        ),
+    );
+    let toolbox = limited(
+        &dir,
+        FileLimits {
+            grep_line_bytes: Bytes::new(20),
+            ..FileLimits::default()
+        },
+    );
+    // Derivation, each Hangul character 3 bytes. Line 1: the match is at bytes 15-21; 7 bytes of room on the left
+    // would begin inside the third `가`, so the window begins at the next start, byte 9, and runs to byte 27: 3
+    // characters left out before and 8 after. Line 2: the match is at bytes 30-36 and the window begins at byte 24,
+    // two characters before it; nothing follows it.
+    assert_eq!(
+        call(&toolbox, "grep", &json!({"pattern": "NEEDLE"}))
+            .await
+            .expect("searches"),
+        "2 matches in 1 file for \"NEEDLE\" in .\nhangul.txt:1: …[3 chars] 가가NEEDLE나나 …[8 chars]\nhangul.txt:2: …[8 chars] 한한NEEDLE",
+        "whole characters only, and the count is of characters"
     );
 }
 

@@ -630,22 +630,88 @@ async fn a_command_that_ignores_terminate_is_killed_after_the_grace_period() {
     );
 }
 
+/// The last line of a result whose command ended on its own with a process it started still in its group (issue #19):
+/// what became of it, no pid, and the two ways to get the job done. The recipe is one that works on Linux and on macOS
+/// (which has no `setsid` program): perl is in `/usr/bin` on both.
+const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
+
+/// The recipe of [`LEFT_RUNNING`], with a job in place of `JOB`: the job runs in a session of its own, and the command
+/// ends only once it has left the command's process group.
+const DETACHED_JOB: &str = "perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' sh -c 'sleep 1; echo done > detached.done' > job.log 2>&1";
+
 #[tokio::test]
 async fn a_command_that_leaves_a_background_process_does_not_keep_the_call_waiting() {
     let rig = Rig::new("background_left");
     let report = rig
         .run(json!({"command": "sleep 300 & echo $! > gc.pid; echo started", "timeout_s": 60}))
         .await;
+    // RE-PIN 2026-12-13, issue #19: the result ended at "started\n", so a model took exit 0 for the job having
+    // started while what the command left in its group had been killed with it. The red line before the re-pin:
+    // `left: "exit_code: 0\nstarted\n"`.
     assert_eq!(
         report.render(),
-        "exit_code: 0\nstarted\n",
-        "the main process's exit is the command's result"
+        format!("exit_code: 0\nstarted\n{LEFT_RUNNING}\n"),
+        "the main process's exit is the command's result, and its last line says what became of the rest"
     );
     let pid = pid_in(&rig.dir.join("gc.pid")).await;
     assert!(
         gone_within_5s(pid).await,
         "what the command left running was ended with it (pid {pid})"
     );
+}
+
+#[tokio::test]
+async fn a_job_left_running_for_later_never_runs_and_the_result_says_it_was_stopped() {
+    // The issue's own form, `(sleep 5; touch its.log) &`: the job's log is never made, because the subshell is ended
+    // before its first sleep does. Measured the same way before the change, on macOS 27.2.1 and on Linux aarch64 with
+    // `sh` as dash, by a stand-in for the executor's discipline (own group, kill the group at the reap): exit 0,
+    // `started`, the subshell gone, no log.
+    let rig = Rig::new("background_job");
+    let report = rig
+        .run(json!({"command": "(sleep 5; touch its.log) & echo $! > job.pid; echo started"}))
+        .await;
+    assert_eq!(
+        report.render(),
+        format!("exit_code: 0\nstarted\n{LEFT_RUNNING}\n"),
+        "exit 0 is the shell's, and the result does not let it pass for the job having started"
+    );
+    let pid = pid_in(&rig.dir.join("job.pid")).await;
+    assert!(
+        gone_within_5s(pid).await,
+        "the subshell (pid {pid}) was ended before its sleep did"
+    );
+    assert!(
+        !rig.dir.join("its.log").exists(),
+        "and with the subshell gone, the log it would have made is never made"
+    );
+}
+
+#[tokio::test]
+async fn a_job_started_in_a_session_of_its_own_outlives_the_call_and_is_not_said_to_be_stopped() {
+    // The recipe the note gives. The launcher is the command's main process, so it is not ended by a `&`: it ends
+    // only once the job wrote to it from a session of its own. Nothing of the command is in its group then, so there is
+    // no such line; the job's output is in its log, so nothing holds the command's output either.
+    let rig = Rig::new("background_detached");
+    let plan = rig
+        .plan(&json!({"command": DETACHED_JOB, "timeout_s": 60}))
+        .expect("plans");
+    let report = tokio::time::timeout(
+        NEVER_ENDS,
+        rig.tool.execute(&plan, &rig.cx, &CancellationToken::new()),
+    )
+    .await
+    .expect("the call ended by itself")
+    .expect("the command ran");
+    assert_eq!(
+        report.render(),
+        "exit_code: 0\n(no output)",
+        "the job is left running on purpose, and nothing says a process was stopped"
+    );
+    assert!(
+        report.output_end == OutputEnd::Closed,
+        "the job writes to its log, so it does not hold the command's output"
+    );
+    file_exists(&rig.dir.join("detached.done")).await;
 }
 
 #[tokio::test]
@@ -1142,7 +1208,7 @@ async fn a_finished_command_says_so_if_asked_again() {
     loop {
         match running.next().await.expect("next") {
             tongs_core::tools::Event::Output(bytes) => seen.extend(bytes),
-            tongs_core::tools::Event::Exited { exit, output } => {
+            tongs_core::tools::Event::Exited { exit, output, .. } => {
                 assert_eq!(exit, tongs_core::tools::ExitReport::Code(0), "exit code 0");
                 assert_eq!(
                     output,
@@ -1181,7 +1247,7 @@ async fn to_the_end(command: &mut dyn RunningCommand) -> (Vec<u8>, ExitReport, O
     loop {
         match command.next().await.expect("next") {
             Event::Output(bytes) => seen.extend(bytes),
-            Event::Exited { exit, output } => return (seen, exit, output),
+            Event::Exited { exit, output, .. } => return (seen, exit, output),
         }
     }
 }

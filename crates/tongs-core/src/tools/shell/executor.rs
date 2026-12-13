@@ -84,18 +84,33 @@ pub enum OutputEnd {
     HeldOpen,
 }
 
+/// What the main process left in its process group when it ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftBehind {
+    /// Nothing that still ran: the main process was the last of its group, or what it started had ended, or had left
+    /// the group before (a daemon that called `setsid`), which is the command's no more and is not seen here.
+    Nothing,
+    /// A process the command started was still in the group, and the executor ended the group with the command. So
+    /// a job the command put in its background (`… &`) did not go on past the call: one that reports the command
+    /// says so, or its reader takes the exit code for the job having run.
+    Running,
+}
+
 /// One thing a running command reports.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Bytes the command wrote, stdout and stderr in the order they arrived.
     Output(Vec<u8>),
     /// The main process ended and its output was read as far as it is read ([`OutputEnd`]). Nothing follows. By then
-    /// the whole process group is ended too, so a command that was reported as over leaves nothing of its own running.
+    /// the whole process group is ended too, so a command that was reported as over leaves nothing of its own running;
+    /// `left` says whether there was anything to end.
     Exited {
         /// How the main process ended.
         exit: ExitReport,
         /// How the output ended: read to its end, or cut while something outside the group still held it.
         output: OutputEnd,
+        /// Whether a process the command started was still in the group, and so was ended with it ([`LeftBehind`]).
+        left: LeftBehind,
     },
 }
 
@@ -108,7 +123,8 @@ pub enum Event {
 /// writes to it, and says so in the exit ([`OutputEnd::HeldOpen`]). A caller that has asked a command to end relies on
 /// that and sets no second deadline.
 pub trait RunningCommand: Send {
-    /// The next output, or the exit once the process ended and its output is drained.
+    /// The next output, or the exit once the process ended and its output is drained. The exit says whether a process
+    /// the command started was still in the group and was ended with it ([`Event::Exited`]'s `left`).
     ///
     /// # Errors
     ///

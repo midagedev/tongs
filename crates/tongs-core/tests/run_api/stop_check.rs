@@ -553,6 +553,7 @@ impl RunningCommand for Running {
                     Ok(tongs_core::tools::Event::Exited {
                         exit: ExitReport::Code(*code),
                         output: OutputEnd::Closed,
+                        left: tongs_core::tools::LeftBehind::Nothing,
                     })
                 }
                 Script::Hangs { .. } => {
@@ -563,6 +564,7 @@ impl RunningCommand for Running {
                     Ok(tongs_core::tools::Event::Exited {
                         exit: ExitReport::Signal(15),
                         output: OutputEnd::Closed,
+                        left: tongs_core::tools::LeftBehind::Nothing,
                     })
                 }
                 Script::Refuses(_) => Err(ExecError::Finished),

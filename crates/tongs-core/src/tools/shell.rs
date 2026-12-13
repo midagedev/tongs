@@ -1,8 +1,10 @@
 //! The `shell` tool (design §7.5): `sh -c <command>` in a directory under a granted root, stdin closed, only the
 //! environment the host lists, a timeout that always exists, the whole process group ended at the timeout or on cancel,
 //! and a bounded, deterministic result: stdout and stderr in arrival order under a byte cap that keeps head and tail,
-//! invalid UTF-8 replaced and said so, the exit always in it, and a line when a process the command left behind still
-//! held the output at the end, so that output that may be incomplete is never silent.
+//! invalid UTF-8 replaced and said so, the exit always in it, a line when a process the command left behind still
+//! held the output at the end, so that output that may be incomplete is never silent, and a line when the command
+//! ended on its own with a process it started still in its group, so that its exit code is never read as the job
+//! having started (issue #19).
 //!
 //! Approval belongs to the host: the plan carries one `Effect::Process` with the command as received, which the default
 //! policy asks about. Where the command runs is the [`Executor`] seat.
@@ -22,8 +24,8 @@ use tokio_util::sync::CancellationToken;
 
 pub use capture::Captured;
 pub use executor::{
-    EndOutcome, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport, OutputEnd,
-    RunningCommand,
+    EndOutcome, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport, LeftBehind,
+    OutputEnd, RunningCommand,
 };
 pub use local::LocalExecutor;
 pub use sandbox::{
@@ -100,6 +102,15 @@ impl From<ExitReport> for Ended {
 /// The line that tells the model its output may be incomplete ([`OutputEnd::HeldOpen`]).
 const OUTPUT_HELD_OPEN: &str =
     "[output may be incomplete: a process the command left behind still holds its output]";
+
+/// The line that says the command ended on its own with a process it started still in its group, which was ended with
+/// it ([`LeftBehind::Running`]). It names no pid: a job that was killed has none to show for. The second way out is
+/// one that works on Linux and on macOS, which has no `setsid` program: the launcher is the command's main process, it
+/// forks the job into a session of its own and ends only once the job is there, so the job is out of the group before
+/// the command ends. A plain `setsid … &` or `nohup … &` is not that: the job is still in the group when `sh` exits,
+/// and it is ended before it leaves it [m: 2026-12-13, Linux aarch64, a stand-in for the executor's discipline (own
+/// group, one look and the kill at the reap): 0 of 20 jobs survived either plain form, the recipe's 20 of 20].
+const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
 
 /// Where the timeout a call ran under came from, against the longest the host allows: what a result that ended on the
 /// timeout says of it, and what the model can do next.
@@ -179,6 +190,9 @@ pub struct ShellReport {
     /// and its output holds a phrase that may be the sandbox's refusal (`Sandbox::may_be_denial`). Never set for a
     /// command that ran unconfined.
     pub denial_hint: Option<Sandbox>,
+    /// Whether a process the command started was still in its group when its main process ended, as the executor saw
+    /// it ([`LeftBehind`]). What the result makes of it is the model's text alone ([`ShellReport::render`]).
+    pub left: LeftBehind,
 }
 
 impl ShellReport {
@@ -198,6 +212,7 @@ impl ShellReport {
         }
         self.push_output(&mut out);
         self.push_held_open(&mut out);
+        self.push_left_running(&mut out);
         self.push_denial_hint(&mut out);
         self.push_timeout_advice(&mut out);
         out
@@ -277,6 +292,21 @@ impl ShellReport {
         }
         out.push_str(&self.limit.advice(self.timeout));
         out.push('\n');
+    }
+
+    /// The line that says a process the command started was ended with it, when the command ended on its own with
+    /// one still in its group. A command the timeout or a cancel ended says so in its first line, which already
+    /// names the processes it started, so it gets no second line; and a person's `!` line keeps the command's own
+    /// bytes ([`Self::output_text`]), as it keeps no advice of the tool's.
+    fn push_left_running(&self, out: &mut String) {
+        let own_end = matches!(self.ended, Ended::Exited { .. } | Ended::Signaled { .. });
+        if own_end && self.left == LeftBehind::Running {
+            if !out.ends_with('\n') {
+                out.push('\n');
+            }
+            out.push_str(LEFT_RUNNING);
+            out.push('\n');
+        }
     }
 
     /// The line that says the output may be incomplete, when a process the command left behind still held it.
@@ -380,11 +410,13 @@ impl Phase {
     }
 }
 
-/// How a run came out: how the command ended, and how its output did.
+/// How a run came out: how the command ended, how its output did, and whether a process it started was still in its
+/// group and was ended with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Done {
     pub(crate) ended: Ended,
     pub(crate) output_end: OutputEnd,
+    pub(crate) left: LeftBehind,
 }
 
 /// What the tool heard first while the command runs.
@@ -456,10 +488,11 @@ async fn drive(
         };
         match event {
             Event::Output(bytes) => capture.push(&bytes),
-            Event::Exited { exit, output } => {
+            Event::Exited { exit, output, left } => {
                 return Ok(Done {
                     ended: phase.ended(exit),
                     output_end: output,
+                    left,
                 });
             }
         }
@@ -600,6 +633,7 @@ impl ShellTool {
             clamped_from,
             limit,
             denial_hint,
+            left: done.left,
         })
     }
 
@@ -835,6 +869,7 @@ mod tests {
         Step::Give(Event::Exited {
             exit,
             output: OutputEnd::Closed,
+            left: LeftBehind::Nothing,
         })
     }
 
@@ -843,6 +878,16 @@ mod tests {
         Step::Give(Event::Exited {
             exit,
             output: OutputEnd::HeldOpen,
+            left: LeftBehind::Nothing,
+        })
+    }
+
+    /// An exit that says a process the command started was still in its group and was ended with it.
+    fn exits_leaving(exit: ExitReport) -> Step {
+        Step::Give(Event::Exited {
+            exit,
+            output: OutputEnd::Closed,
+            left: LeftBehind::Running,
         })
     }
 
@@ -1360,6 +1405,81 @@ mod tests {
             clamped_from: None,
             limit: Limit::Ceiling,
             denial_hint: None,
+            left: LeftBehind::Nothing,
+        }
+    }
+
+    #[tokio::test]
+    async fn an_exit_that_says_a_process_was_left_in_the_group_is_carried_to_the_result() {
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(vec![
+            output("started\n"),
+            exits_leaving(ExitReport::Code(0)),
+        ]);
+        let (done, _) = driven_whole(&mut command, &cancel, &deadline)
+            .await
+            .expect("runs");
+        assert_eq!(
+            done.left,
+            LeftBehind::Running,
+            "the executor's exit said so, and the result carries it"
+        );
+        let (cancel, deadline) = two();
+        let mut command = Scripted::new(vec![exits(ExitReport::Code(0))]);
+        assert_eq!(
+            driven_whole(&mut command, &cancel, &deadline)
+                .await
+                .expect("runs")
+                .0
+                .left,
+            LeftBehind::Nothing,
+            "and an exit that says nothing was left is carried as nothing"
+        );
+    }
+
+    #[test]
+    fn a_command_that_ended_on_its_own_with_a_process_left_in_its_group_says_it_was_stopped() {
+        let plain = |ended: Ended| ShellReport {
+            ended,
+            ..report(captured("started\n", 0), OutputEnd::Closed)
+        };
+        for ended in [
+            Ended::Exited { code: 0 },
+            Ended::Exited { code: 3 },
+            Ended::Signaled { signal: 9 },
+        ] {
+            let text = plain(ended).render();
+            let status = text.lines().next().expect("a first line");
+            let leaving = ShellReport {
+                left: LeftBehind::Running,
+                ..plain(ended)
+            };
+            assert_eq!(
+                leaving.render(),
+                format!("{status}\nstarted\n{LEFT_RUNNING}\n"),
+                "{ended:?}: one line more at the end, in bytes that do not change, and nothing else moved"
+            );
+            assert_eq!(
+                leaving.output_text(),
+                "started\n",
+                "{ended:?}: a person's line keeps the command's own bytes, as it keeps no advice"
+            );
+            assert_eq!(
+                leaving.said(),
+                plain(ended).said(),
+                "{ended:?}: what a person is told beside the row is what it was"
+            );
+        }
+        for ended in [Ended::TimedOut, Ended::Cancelled] {
+            assert_eq!(
+                ShellReport {
+                    left: LeftBehind::Running,
+                    ..plain(ended)
+                }
+                .render(),
+                plain(ended).render(),
+                "{ended:?}: the first line already says the processes it started were ended"
+            );
         }
     }
 

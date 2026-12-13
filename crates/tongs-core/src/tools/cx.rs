@@ -177,7 +177,10 @@ pub struct FileLimits {
     /// The most matches `grep` counts in all once its list is full: the footer says "at least" this many and names the
     /// bound when counting stops there. A value not above `grep_matches` stops counting at the first match past the list.
     pub grep_count: usize,
-    /// The most bytes of a matching line `grep` shows.
+    /// The most bytes of a matching line `grep` shows. A wider line is cut to a window of at most this many bytes
+    /// around its first match, on the start of a character at each end, and the result says how many characters were
+    /// left out on each side. With the list's bound (`grep_matches`) it keeps a whole result near what `read` returns
+    /// at most (`read_bytes`).
     pub grep_line_bytes: Bytes,
     /// The largest file `grep` opens; a larger one is counted and skipped.
     pub grep_file_bytes: Bytes,

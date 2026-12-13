@@ -96,6 +96,7 @@ impl RunningCommand for FakeRunning {
             Ok(Event::Exited {
                 exit: self.exit,
                 output: self.output_end,
+                left: tongs_core::tools::LeftBehind::Nothing,
             })
         })
     }
