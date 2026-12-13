@@ -41,7 +41,8 @@ use tongs_tui::{
 
 use super::map::{
     IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed, image_refusal, message_row,
-    move_read_event, note_of, note_row, refusal_of, ui_image, unreadable, usage_event,
+    move_read_event, note_of, note_row, read_span, read_target, refusal_of, ui_image, unreadable,
+    usage_event,
 };
 use super::todo;
 use crate::mcp::SessionTools;
@@ -107,6 +108,8 @@ enum Shows {
     Nothing,
     /// `command`.
     Command,
+    /// `path`, with any requested `start_line`/`end_line` formatted via [`read_target`].
+    Read,
     /// `path`; a listing or a search with none (or a blank one) works from the folder, and says `.` as its plan does.
     Path {
         /// What a call that names no path says.
@@ -125,7 +128,8 @@ impl Shows {
     fn of(tool: &str) -> Option<Self> {
         match tool {
             "shell" => Some(Self::Command),
-            "read" | "write" | "edit" | "page" => Some(Self::Path { none: None }),
+            "read" => Some(Self::Read),
+            "write" | "edit" | "page" => Some(Self::Path { none: None }),
             "list" | "grep" => Some(Self::Path { none: Some(".") }),
             "move" => Some(Self::Source),
             "remember" | "forget" => Some(Self::Note),
@@ -148,6 +152,7 @@ impl Shows {
         match self {
             Self::Nothing => None,
             Self::Command => field("command"),
+            Self::Read => field("path").map(|path| read_target(&path, arguments)),
             Self::Path { none } => field("path").or_else(|| none.map(str::to_owned)),
             Self::Source => field("from"),
             Self::Note => field("text"),
@@ -354,6 +359,20 @@ impl Player<'_> {
             Some(detail) => format!("{tool} {detail}"),
             None => tool.clone(),
         };
+        let read = match result {
+            ToolResult::Output {
+                text,
+                images,
+                exit: None | Some(0),
+                ..
+            } if tool == "read" && images.is_empty() => read_span(text),
+            ToolResult::Output { .. }
+            | ToolResult::Error { .. }
+            | ToolResult::Rejected { .. }
+            | ToolResult::Cancelled
+            | ToolResult::NotRun
+            | ToolResult::Interrupted => None,
+        };
         let ran = matches!(result, ToolResult::Output { .. } | ToolResult::Interrupted)
             || (matches!(result, ToolResult::Cancelled)
                 && answer.is_some_and(|answer| self.tree.started(answer, call_id)));
@@ -390,6 +409,7 @@ impl Player<'_> {
             reason: Reason::Unsaid,
             // The journal does not store the before-bytes or applied diff: a resumed session shows the edit row as today.
             change: None,
+            read,
         });
         if let ToolResult::Error { name, message } = result
             && image_refusal(name.as_str())

@@ -794,10 +794,50 @@ pub(crate) fn tool_done(
     width: u16,
     palette: Palette,
 ) -> Line {
+    let extra = image_words(images);
+    tool_done_extra(name, command, end, took, &extra, width, palette)
+}
+
+/// A finished open `read` call with its reported line count in `Role::Dim` (`✓ read grep.rs  412 lines  5 ms`).
+pub(crate) fn tool_done_read(
+    name: &str,
+    command: Option<&str>,
+    lines: usize,
+    took: Took,
+    width: u16,
+    palette: Palette,
+) -> Line {
+    let count = if lines == 1 {
+        "1 line".to_owned()
+    } else {
+        format!("{lines} lines")
+    };
+    tool_done_extra(
+        name,
+        command,
+        &ToolEnd::Outcome(ToolOutcome::Done { exit: None }),
+        took,
+        &count,
+        width,
+        palette,
+    )
+}
+
+/// Shared layout for [`tool_done`] and [`tool_done_read`]; `extra_ok` is shown in `Role::Dim` after the command
+/// when the call succeeded with no other outcome words.
+fn tool_done_extra(
+    name: &str,
+    command: Option<&str>,
+    end: &ToolEnd,
+    took: Took,
+    extra_ok: &str,
+    width: u16,
+    palette: Palette,
+) -> Line {
     let (glyph, role, mut words) = tool_end_marks(end);
-    // Images are the words of a call that ran and succeeded; no other ending returns any.
-    if role == Role::Ok && words.is_empty() {
-        words = image_words(images);
+    // Images or a read's line count are the words of a call that ran and succeeded; no other ending shows them.
+    if role == Role::Ok && words.is_empty() && !extra_ok.is_empty() {
+        extra_ok.clone_into(&mut words);
     }
     let outcome = if words.is_empty() {
         String::new()
@@ -900,24 +940,67 @@ pub(crate) fn tool_done_sized(
 /// Minimum cells kept for the first target before cutting it gives way to dropping the time.
 const FOLD_MIN_TARGET_ROOM: u16 = 4;
 
+/// Splits a trailing read line-range suffix (`:120–180` or `:120–`) from a target path.
+/// Returns `(path, Some(suffix))` when the suffix after the last `:` is `<digits>–<digits>` or `<digits>–`.
+pub(crate) fn split_read_range(target: &str) -> (&str, Option<&str>) {
+    let Some((path, rest)) = target.rsplit_once(':') else {
+        return (target, None);
+    };
+    if path.is_empty() {
+        return (target, None);
+    }
+    let Some((start, end)) = rest.split_once('–') else {
+        return (target, None);
+    };
+    if !start.is_empty()
+        && start.bytes().all(|b| b.is_ascii_digit())
+        && end.bytes().all(|b| b.is_ascii_digit())
+    {
+        let suffix = target.get(path.len()..).unwrap_or_default();
+        (path, Some(suffix))
+    } else {
+        (target, None)
+    }
+}
+
+/// Replaces any existing read range suffix on `target` (or appends one) with `:{first}–{last}`.
+pub(crate) fn apply_read_range(target: &str, first: usize, last: usize) -> String {
+    let (path, _) = split_read_range(target);
+    format!("{path}:{first}–{last}")
+}
+
+/// Whether `target` has an open-ended read range suffix (`:120–`, i.e. `start_line` without `end_line`).
+pub(crate) fn is_open_ended_read_range(target: &str) -> bool {
+    split_read_range(target)
+        .1
+        .is_some_and(|suffix| suffix.ends_with('–'))
+}
+
 /// Shortest `/`-separated path suffix for each unique raw target in `raw`, preserving first-seen order.
 /// Trailing slashes are stripped (except bare `"/"`) so `list crates/` and `list crates` deduplicate.
+/// Any trailing read line range (`:120–180`) is detached during path disambiguation and reattached after,
+/// and two ranges of the same file do not collide with each other.
 fn unique_path_suffixes(raw: &[String]) -> Vec<String> {
-    let mut unique: Vec<String> = Vec::new();
+    let mut unique: Vec<(String, Option<String>)> = Vec::new();
     for entry in raw {
         let cleaned = clean(entry);
-        let normalized = if cleaned == "/" {
-            cleaned
+        let (path_part, range_part) = split_read_range(&cleaned);
+        let normalized = if path_part == "/" {
+            "/".to_owned()
         } else {
-            cleaned.trim_end_matches('/').to_owned()
+            path_part.trim_end_matches('/').to_owned()
         };
-        if !normalized.is_empty() && !unique.contains(&normalized) {
-            unique.push(normalized);
+        if normalized.is_empty() {
+            continue;
+        }
+        let key = (normalized, range_part.map(str::to_owned));
+        if !unique.contains(&key) {
+            unique.push(key);
         }
     }
     let segs: Vec<Vec<&str>> = unique
         .iter()
-        .map(|path| {
+        .map(|(path, _)| {
             let parts: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
             if parts.is_empty() {
                 vec![path.as_str()]
@@ -934,18 +1017,22 @@ fn unique_path_suffixes(raw: &[String]) -> Vec<String> {
             let collides = segs
                 .iter()
                 .enumerate()
-                .any(|(j, other)| j != i && other.ends_with(suffix));
+                .any(|(j, other)| j != i && other != parts && other.ends_with(suffix));
             if !collides {
                 keep = k;
                 break;
             }
         }
         let chosen = parts.get(parts.len() - keep..).unwrap_or(parts.as_slice());
-        if chosen == ["/"] {
-            out.push("/".to_owned());
+        let mut rendered = if chosen == ["/"] {
+            "/".to_owned()
         } else {
-            out.push(chosen.join("/"));
+            chosen.join("/")
+        };
+        if let Some((_, Some(range))) = unique.get(i) {
+            rendered.push_str(range);
         }
+        out.push(rendered);
     }
     out
 }
@@ -1992,8 +2079,9 @@ mod tests {
         ("title.rs", "·●…"),
         ("approval.rs", "·…↑↓─│╭╰"),
         // 2026-12-13: the `· thinking…` head of a thought shown whole ([`thinking_head`]), the mark `approval.rs` and
-        // `mention.rs` already draw; and `×` (U+00D7) for folded lookup counts (`×3`) in `fold_row`.
-        ("cards.rs", "·×─┬┴╰○◐…"),
+        // `mention.rs` already draw; `×` (U+00D7) for folded lookup counts (`×3`) in `fold_row`; and `–` (U+2013)
+        // for read line ranges (`grep.rs:120–180`).
+        ("cards.rs", "·×–─┬┴╰○◐…"),
         ("esc.rs", "⇧"),
         // 2026-12-13: the `… N more` line of a menu's window ([`crate::layout::window`]), the same mark `approval.rs` draws
         // for the rows of a card it cuts, and the `↑ N lines above` line over the status rule ([`crate::layout`]): the arrow

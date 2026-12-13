@@ -45,6 +45,7 @@ fn an_all_mode_edit_commits_its_row_then_at_most_8_diff_rows_and_the_cut_row() {
             images: Vec::new(),
             reason: Reason::Unsaid,
             change: Some(LONG_DIFF.to_owned()),
+            read: None,
         },
     );
     let lines = committed(&mut s);
@@ -101,6 +102,7 @@ fn a_rejected_or_failed_write_shows_no_diff() {
             images: Vec::new(),
             reason: Reason::Unsaid,
             change: Some(LONG_DIFF.to_owned()),
+            read: None,
         },
     );
     let lines = committed(&mut s);

@@ -149,10 +149,10 @@ pub use composer::{HISTORY_LIMIT, KeyUse, is_interrupt_key, key_use, opens_edito
 pub use esc::{Keys, Newline, Surface, copy_to_clipboard, fresh_line, scrub, setup, teardown};
 pub use event::{
     Ask, Cut, DecodeRate, Edited, Engine, Figures, FileListing, Held, KeptTurn, LeftOut, McpCard,
-    McpListing, McpState, Mono, MoveKind, NodeId, Price, RateSource, Reason, RetryWhy, SessionCard,
-    SessionId, ShadowedSkillRow, ShellEnd, SkillCommand, SkillListing, SkillRow, SkippedSkillRow,
-    SkippedTool, StatsCard, StatsRequest, StatsSession, Stop, Tokens, ToolOutcome, TreeNode,
-    TreeSnapshot, UiEvent, UiImage, UiVerdict, UnlistedSkillRow, WaitKind,
+    McpListing, McpState, Mono, MoveKind, NodeId, Price, RateSource, ReadSpan, Reason, RetryWhy,
+    SessionCard, SessionId, ShadowedSkillRow, ShellEnd, SkillCommand, SkillListing, SkillRow,
+    SkippedSkillRow, SkippedTool, StatsCard, StatsRequest, StatsSession, Stop, Tokens, ToolOutcome,
+    TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, UnlistedSkillRow, WaitKind,
 };
 pub use log::{LogError, decode, encode};
 pub use msg::{Decision, Effect, Key, KeyCode, Mods, Msg, Notice, Notify};

@@ -440,9 +440,15 @@ fn an_old_log_without_tool_change_field_replays_as_today() {
     );
     let msgs = decode(old_log).expect("old log without change field decodes");
     assert!(
-        msgs.iter()
-            .any(|m| matches!(m, Msg::Event(UiEvent::ToolFinished { change: None, .. }))),
-        "missing change field defaults to None: {msgs:?}"
+        msgs.iter().any(|m| matches!(
+            m,
+            Msg::Event(UiEvent::ToolFinished {
+                change: None,
+                read: None,
+                ..
+            })
+        )),
+        "missing change and read fields default to None: {msgs:?}"
     );
     let mut played = play(&msgs, 80, 24, Theme::Dark, Depth::TrueColor);
     let lines = played.term.all_lines().join("\n");

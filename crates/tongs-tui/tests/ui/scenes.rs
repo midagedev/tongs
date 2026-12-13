@@ -327,6 +327,7 @@ pub(crate) fn thought_done() -> Vec<Msg> {
         images: Vec::new(),
         reason: Reason::Unsaid,
         change: None,
+        read: None,
     })
     .wait(80);
     s.msgs
@@ -349,6 +350,7 @@ fn turn(s: &mut Script) -> &mut Script {
         images: Vec::new(),
         reason: Reason::Unsaid,
         change: None,
+        read: None,
     })
     .wait(80);
     s.stream(ANSWER, 40)
@@ -437,6 +439,7 @@ pub(crate) fn meter_move() -> Vec<Msg> {
             images: Vec::new(),
             reason: Reason::Unsaid,
             change: None,
+            read: None,
         });
         s.usage(3_700 + 100 * id, 128, UiVerdict::Met);
     }
@@ -1415,6 +1418,7 @@ fn finished(s: &mut Script, id: u64, outcome: ToolOutcome, took_ms: Option<u64>)
         images: Vec::new(),
         reason: Reason::Unsaid,
         change: None,
+        read: None,
     })
 }
 
@@ -1481,6 +1485,7 @@ fn finished_saying(
         images: Vec::new(),
         reason,
         change: None,
+        read: None,
     })
 }
 
@@ -1625,6 +1630,7 @@ pub(crate) fn tool_image() -> Vec<Msg> {
         }],
         reason: Reason::Unsaid,
         change: None,
+        read: None,
     })
     .wait(80);
     s.ev(UiEvent::Context {
@@ -2074,6 +2080,7 @@ fn demo_turn(s: &mut Script) {
         images: Vec::new(),
         reason: Reason::Unsaid,
         change: None,
+        read: None,
     })
     .wait(160);
     request(s, 36_000, 0);
@@ -2106,6 +2113,7 @@ fn demo_turn(s: &mut Script) {
         images: Vec::new(),
         reason: Reason::Unsaid,
         change: None,
+        read: None,
     })
     .wait(80);
     request(s, 36_000, 0);
@@ -2122,6 +2130,7 @@ fn demo_turn(s: &mut Script) {
         images: Vec::new(),
         reason: Reason::Unsaid,
         change: None,
+        read: None,
     })
     .wait(80);
     request(s, 36_000, 0);
@@ -2594,6 +2603,7 @@ pub(crate) fn edit_after() -> Vec<Msg> {
         images: Vec::new(),
         reason: Reason::Unsaid,
         change: Some(APPLIED.to_owned()),
+        read: None,
     })
     .wait(80);
     s.stream("Handled empty and blank input in parse.rs.", 40)

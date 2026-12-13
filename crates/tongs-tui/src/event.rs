@@ -386,6 +386,26 @@ pub struct UiImage {
     pub size: String,
 }
 
+/// What portion of a file a successful `read` call returned, read from the tool's own header line: a line range
+/// (requested or cut short by the tool's limits) or the whole file's line count. Absent when unknown (empty file,
+/// image, or a log written before read ranges were recorded); the UI never guesses a count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "read", rename_all = "snake_case")]
+pub enum ReadSpan {
+    /// The tool returned a bounded 1-based inclusive line range (`first..=last`), either requested or cut short.
+    Range {
+        /// First line returned (1-based).
+        first: usize,
+        /// Last line returned (1-based, inclusive).
+        last: usize,
+    },
+    /// The tool returned the whole file and reported its line count.
+    Lines {
+        /// Line count reported by the tool.
+        lines: usize,
+    },
+}
+
 /// How a tool call ended. Only a call that ran and succeeded is drawn with a check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -975,6 +995,10 @@ pub enum UiEvent {
         /// logs written before edits left their change in the transcript, and not written when there is none.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         change: Option<String>,
+        /// Which part of a file a Done-ok `read` returned (actual line range or whole-file line count). Absent from
+        /// logs written before read rows showed ranges, and not written when none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        read: Option<ReadSpan>,
     },
     /// A command the person ran with `!` ended (or, restored from a journal, ran in the past): the transcript gets its
     /// rows. A live one is followed by `TurnEnded { stop: Done }`; a restored one stands alone.

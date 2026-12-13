@@ -677,9 +677,10 @@ impl Sink<'_> {
                 outcome,
                 took_ms,
                 images,
-                // The reason and applied diff are for a screen under a call row; `tongs run` keeps one plain line per call.
+                // The reason, applied diff and read span are for the screen; `tongs run` keeps one plain line per call.
                 reason: _,
                 change: _,
+                read: _,
             } = ui
             {
                 let Some(at) = self.open.iter().position(|(open, _, _)| *open == id) else {

@@ -88,8 +88,12 @@ is built.
   allows the same again without asking, for the branch you are on (that exact command; that tool writing in the work
   folder; that one tool of that MCP server), `n` rejects. Nothing is written or run before the answer, unless the mode
   (`edits`, `all`) or an allow rule of your config lets that call through (`docs/permissions.md`).
-- **Lookups fold, and edits leave their change.** Consecutive successful calls of the same lookup tool (`read`, `list`,
-  or `grep`) fold into one row (`✓ read ×3  tools/files.rs · cx.rs · tools_suite/files.rs`), held at the top of the live
+- **Lookups fold, read ranges show, and edits leave their change.** A `read` call with a line range shows it after the
+  path with an en dash (`✓ read grep.rs:120–180`, 1-based inclusive); an open `read` shows the path plus the line count
+  the tool reported in dim tone (`✓ read grep.rs  412 lines`), never a guessed number; and a `read` cut short by the
+  tool's limits shows the range actually returned (`✓ read big.rs:1–2000`), live and when reopened from a journal.
+  Consecutive successful calls of the same lookup tool (`read`, `list`,
+  or `grep`) fold into one row (`✓ read ×3  tools/files.rs:1–80 · cx.rs · tools_suite/files.rs`), held at the top of the live
   region while the run is open and committed once when another tool, a failure, a thought, prose, an approval card, a
   notice, or the end of the turn closes it. A single call keeps its own row unchanged, repeated targets are listed once
   while `×N` counts calls, trailing targets drop behind ` +K` on narrow screens, and total time shows from 1 s.

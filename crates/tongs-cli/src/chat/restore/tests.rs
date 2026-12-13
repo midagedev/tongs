@@ -840,9 +840,13 @@ fn an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed() {
     );
 }
 
-/// The text a call's row shows when the mapper is told the call was planned with `effects` and started: `None` for a
-/// row with no detail.
-fn live_row(tool_name: &str, effects: Vec<tongs_core::tools::Effect>) -> Option<String> {
+/// The text a call's row shows when the mapper is told the call streamed `arguments`, was planned with `effects` and
+/// started: `None` for a row with no detail.
+fn live_row(
+    tool_name: &str,
+    arguments: &str,
+    effects: Vec<tongs_core::tools::Effect>,
+) -> Option<String> {
     use tongs_core::tools::Allowance;
 
     use crate::chat::tests::fixtures::tool;
@@ -854,6 +858,15 @@ fn live_row(tool_name: &str, effects: Vec<tongs_core::tools::Effect>) -> Option<
     };
     let mut live = Vec::new();
     for event in [
+        Event::CallStart {
+            index: 0,
+            id: CallId::new("c1"),
+            name: tool(tool_name),
+        },
+        Event::CallArgs {
+            index: 0,
+            piece: arguments.into(),
+        },
         Event::CallPlanned {
             call: CallId::new("c1"),
             tool: tool(tool_name),
@@ -928,6 +941,8 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
     let calls = [
         ("read", r#"{"path":"a.txt"}"#),
         ("read", r#"{"path":"a.txt","start_line":1,"end_line":2}"#),
+        ("read", r#"{"path":"a.txt","end_line":2}"#),
+        ("read", r#"{"path":"a.txt","start_line":2}"#),
         ("list", r#"{"path":"sub"}"#),
         ("list", "{}"),
         ("list", r#"{"depth":2}"#),
@@ -961,12 +976,19 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
         let (_, plan) = registry
             .plan(name, arguments, &cx)
             .unwrap_or_else(|refused| panic!("{name} {arguments}: planned: {refused}"));
-        let live = live_row(name, plan.effects().to_vec());
+        let live = live_row(name, arguments, plan.effects().to_vec());
+        let reopened = call_view(name, arguments);
         assert_eq!(
-            call_view(name, arguments),
-            live,
+            reopened, live,
             "{name} {arguments}: a reopened session's row is the live row's text"
         );
+        if name == "read" && arguments.contains("start_line\":1,\"end_line\":2") {
+            assert_eq!(
+                live.as_deref(),
+                Some("a.txt:1\u{2013}2"),
+                "ranged read row carries path:start–end"
+            );
+        }
         covered.push(name);
     }
     // A tool the registry holds and no call above plans is a tool whose row this test does not compare.
@@ -1399,5 +1421,99 @@ async fn a_reopened_session_with_a_picture_shows_the_card_it_showed_and_sends_th
         third.images.first().map(|image| image.bytes.len()),
         Some(74),
         "the file as it was"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_read_row_matches_the_live_row_for_ranged_open_and_cut_reads() {
+    let dir = Dir::new("replay-read-spans");
+    let work_dir = dir.0.join("work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::write(work_dir.join("small.rs"), "a\nb\nc\nd\ne\n").unwrap();
+    std::fs::write(work_dir.join("big.rs"), "line\n".repeat(2_100)).unwrap();
+
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::tool_call(ToolCallReply::new("c1", "read", r#"{"path":"small.rs"}"#)),
+            Reply::text("read open"),
+            Reply::tool_call(ToolCallReply::new(
+                "c2",
+                "read",
+                r#"{"path":"small.rs","start_line":2,"end_line":4}"#,
+            )),
+            Reply::text("read ranged"),
+            Reply::tool_call(ToolCallReply::new("c3", "read", r#"{"path":"big.rs"}"#)),
+            Reply::text("read cut"),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let work = || WorkFolder::new([work_dir.clone()]).unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let session = harness
+        .new_session(SessionSpec::new().tools(["read"]).work(work()))
+        .await
+        .unwrap();
+    let mut stream = session.events();
+    for prompt in ["open", "ranged", "cut"] {
+        session
+            .prompt(UserInput::typed(prompt), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    let mut mapper = crate::chat::map::Mapper::new(None);
+    let now = Now {
+        mono: Mono(10_000),
+        unix: 1_000_000,
+    };
+    let mut live_events = Vec::new();
+    while let Some(event) = stream.try_next() {
+        mapper.map(&event, Running::Turns, now, &mut live_events);
+    }
+    let id = session.id();
+    drop(session);
+    drop(harness);
+    fake.shutdown().await.unwrap();
+
+    let tree = Journal::view(store.as_ref(), id).await.unwrap();
+    let reopened_events = events_of(&tree);
+
+    let read_rows = |events: &[UiEvent]| -> Vec<String> {
+        let mut s = tongs_tui::State::new(Config {
+            cols: 80,
+            rows: 24,
+            theme: Theme::Dark,
+            depth: Depth::Ansi16,
+            motion: Motion::Reduced,
+            keys: Keys::Disambiguated,
+        });
+        for event in events {
+            let mut ev = event.clone();
+            if let UiEvent::ToolFinished { took_ms, .. } = &mut ev {
+                *took_ms = Some(1);
+            }
+            tongs_tui::reduce(&mut s, Msg::Event(ev));
+        }
+        tongs_tui::commit(&mut s)
+            .into_iter()
+            .map(|line| line.plain())
+            .filter(|line| line.starts_with("✓ read"))
+            .collect()
+    };
+
+    let live_rows = read_rows(&live_events);
+    let reopened_rows = read_rows(&reopened_events);
+    assert_eq!(
+        live_rows,
+        vec![
+            "✓ read small.rs  5 lines  1 ms",
+            "✓ read small.rs:2\u{2013}4  1 ms",
+            "✓ read big.rs:1\u{2013}2000  1 ms",
+        ],
+        "live read rows show line count for open, requested range for ranged, and returned range for cut"
+    );
+    assert_eq!(
+        reopened_rows, live_rows,
+        "reopened read rows equal live read rows"
     );
 }

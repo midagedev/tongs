@@ -3,6 +3,7 @@
 
 use super::super::*;
 use super::{committed, delta, enter, event, screen, state, type_text};
+use crate::Role;
 use crate::event::Ask;
 
 fn start(s: &mut State, id: u64, name: &str, target: Option<&str>) {
@@ -17,6 +18,10 @@ fn start(s: &mut State, id: u64, name: &str, target: Option<&str>) {
 }
 
 fn finish_ok(s: &mut State, id: u64, took_ms: u64) {
+    finish_read(s, id, took_ms, None);
+}
+
+fn finish_read(s: &mut State, id: u64, took_ms: u64, read: Option<ReadSpan>) {
     event(
         s,
         UiEvent::ToolFinished {
@@ -26,6 +31,7 @@ fn finish_ok(s: &mut State, id: u64, took_ms: u64) {
             images: Vec::new(),
             reason: Reason::Unsaid,
             change: None,
+            read,
         },
     );
 }
@@ -108,6 +114,7 @@ fn a_failed_grep_inside_a_run_closes_it_and_keeps_its_own_row_and_reason() {
                 line: "regex syntax error".to_owned(),
             },
             change: None,
+            read: None,
         },
     );
     event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
@@ -328,5 +335,238 @@ fn a_fold_sums_time_from_one_second_and_truncates_with_plus_k_at_40_cols() {
     assert!(
         row.contains(" +") && row.ends_with("  1s"),
         "dropped targets show +K and total >= 1s shows elapsed time: {row:?}"
+    );
+}
+
+#[test]
+fn a_ranged_read_shows_its_en_dash_range() {
+    let mut s = state(80, 24);
+    type_text(&mut s, "read range");
+    enter(&mut s);
+    let _ = committed(&mut s);
+
+    start(&mut s, 1, "read", Some("grep.rs:120\u{2013}180"));
+    finish_read(
+        &mut s,
+        1,
+        5,
+        Some(ReadSpan::Range {
+            first: 120,
+            last: 180,
+        }),
+    );
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+
+    let lines = committed(&mut s);
+    assert_eq!(
+        tool_rows(&lines),
+        vec!["✓ read grep.rs:120\u{2013}180  5 ms"],
+        "ranged read shows path:first–last with en dash: {lines:?}"
+    );
+}
+
+#[test]
+fn an_open_read_shows_its_reported_line_count_in_dim_and_never_guesses() {
+    let mut s = state(80, 24);
+    type_text(&mut s, "open read");
+    enter(&mut s);
+    let _ = committed(&mut s);
+
+    start(&mut s, 1, "read", Some("grep.rs"));
+    finish_read(&mut s, 1, 5, Some(ReadSpan::Lines { lines: 412 }));
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+
+    let raw = commit(&mut s);
+    let read_line = raw
+        .iter()
+        .find(|line| line.plain().starts_with("✓ read"))
+        .expect("committed read row");
+    assert_eq!(
+        read_line.plain(),
+        "✓ read grep.rs  412 lines  5 ms",
+        "open read shows reported line count"
+    );
+    let dim = s.palette.style(Role::Dim);
+    assert!(
+        read_line
+            .spans()
+            .iter()
+            .any(|span| span.text().contains("412 lines") && span.style() == dim),
+        "line count is styled in Role::Dim: {:?}",
+        read_line.spans()
+    );
+
+    // Without a reported count (e.g. empty file or unknown), no count is guessed.
+    type_text(&mut s, "empty read");
+    enter(&mut s);
+    let _ = committed(&mut s);
+    start(&mut s, 2, "read", Some("empty.rs"));
+    finish_read(&mut s, 2, 3, None);
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    let lines = committed(&mut s);
+    assert_eq!(
+        tool_rows(&lines),
+        vec!["✓ read empty.rs  3 ms"],
+        "unknown line count shows path alone: {lines:?}"
+    );
+}
+
+#[test]
+fn a_cut_read_shows_the_range_actually_returned() {
+    let mut s = state(80, 24);
+    type_text(&mut s, "cut read");
+    enter(&mut s);
+    let _ = committed(&mut s);
+
+    // Open read cut short by the tool at line 200.
+    start(&mut s, 1, "read", Some("big.rs"));
+    finish_read(
+        &mut s,
+        1,
+        8,
+        Some(ReadSpan::Range {
+            first: 1,
+            last: 200,
+        }),
+    );
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    let lines = committed(&mut s);
+    assert_eq!(
+        tool_rows(&lines),
+        vec!["✓ read big.rs:1\u{2013}200  8 ms"],
+        "cut open read shows actual returned range: {lines:?}"
+    );
+
+    // Ranged read 120–500 cut short at line 260.
+    type_text(&mut s, "cut ranged");
+    enter(&mut s);
+    let _ = committed(&mut s);
+    start(&mut s, 2, "read", Some("big.rs:120\u{2013}500"));
+    finish_read(
+        &mut s,
+        2,
+        6,
+        Some(ReadSpan::Range {
+            first: 120,
+            last: 260,
+        }),
+    );
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    let lines = committed(&mut s);
+    assert_eq!(
+        tool_rows(&lines),
+        vec!["✓ read big.rs:120\u{2013}260  6 ms"],
+        "cut ranged read replaces requested range with actual returned range: {lines:?}"
+    );
+}
+
+#[test]
+fn a_fold_of_reads_keeps_ranges_and_disambiguates_paths_only() {
+    let mut s = state(100, 24);
+    type_text(&mut s, "fold ranges");
+    enter(&mut s);
+    let _ = committed(&mut s);
+
+    // Mixed ranged and open read fold: `files.rs:1–80 · cx.rs`.
+    start(
+        &mut s,
+        1,
+        "read",
+        Some("crates/tongs-core/src/tools/files.rs:1\u{2013}80"),
+    );
+    finish_read(&mut s, 1, 2, Some(ReadSpan::Range { first: 1, last: 80 }));
+    start(&mut s, 2, "read", Some("crates/tongs-core/src/tools/cx.rs"));
+    finish_read(&mut s, 2, 1, Some(ReadSpan::Lines { lines: 90 }));
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    let lines = committed(&mut s);
+    assert_eq!(
+        tool_rows(&lines),
+        vec!["✓ read ×2  files.rs:1\u{2013}80 · cx.rs"],
+        "fold carries range suffixes alongside open reads: {lines:?}"
+    );
+
+    // Colliding basenames with ranges disambiguate the path part, while two ranges of the same file do not collide.
+    type_text(&mut s, "fold colliding ranges");
+    enter(&mut s);
+    let _ = committed(&mut s);
+    start(
+        &mut s,
+        3,
+        "read",
+        Some("crates/tongs-core/src/tools/files.rs:1\u{2013}80"),
+    );
+    finish_read(&mut s, 3, 2, Some(ReadSpan::Range { first: 1, last: 80 }));
+    start(
+        &mut s,
+        4,
+        "read",
+        Some("crates/tongs-core/src/tools/files.rs:120\u{2013}180"),
+    );
+    finish_read(
+        &mut s,
+        4,
+        2,
+        Some(ReadSpan::Range {
+            first: 120,
+            last: 180,
+        }),
+    );
+    start(
+        &mut s,
+        5,
+        "read",
+        Some("crates/tongs-core/tests/tools_suite/files.rs:10\u{2013}40"),
+    );
+    finish_read(
+        &mut s,
+        5,
+        2,
+        Some(ReadSpan::Range {
+            first: 10,
+            last: 40,
+        }),
+    );
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    let lines = committed(&mut s);
+    assert_eq!(
+        tool_rows(&lines),
+        vec![
+            "✓ read ×3  tools/files.rs:1\u{2013}80 · tools/files.rs:120\u{2013}180 · tools_suite/files.rs:10\u{2013}40"
+        ],
+        "colliding basenames disambiguate on path while keeping each range: {lines:?}"
+    );
+
+    // Two ranges of the exact same file with no other colliding file stay basename-only.
+    type_text(&mut s, "same file two ranges");
+    enter(&mut s);
+    let _ = committed(&mut s);
+    start(
+        &mut s,
+        6,
+        "read",
+        Some("crates/tongs-core/src/tools/grep.rs:1\u{2013}40"),
+    );
+    finish_read(&mut s, 6, 1, Some(ReadSpan::Range { first: 1, last: 40 }));
+    start(
+        &mut s,
+        7,
+        "read",
+        Some("crates/tongs-core/src/tools/grep.rs:120\u{2013}180"),
+    );
+    finish_read(
+        &mut s,
+        7,
+        1,
+        Some(ReadSpan::Range {
+            first: 120,
+            last: 180,
+        }),
+    );
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    let lines = committed(&mut s);
+    assert_eq!(
+        tool_rows(&lines),
+        vec!["✓ read ×2  grep.rs:1\u{2013}40 · grep.rs:120\u{2013}180"],
+        "two ranges of the same file keep basename:range without spurious parent dir: {lines:?}"
     );
 }

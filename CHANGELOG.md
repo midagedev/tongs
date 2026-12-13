@@ -39,8 +39,15 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   mid-thought, and a cut answer reports `cut at the length limit (2048 tokens), retry with …` rather than failing tool
   calls (#23).
 
-### Lookups fold, and edits leave their change
+### Lookups fold, read ranges show, and edits leave their change
 
+- chat: a `read` row now shows which part of the file was read. A ranged `read` (`start_line`/`end_line`) shows its
+  1-based inclusive range with an en dash (`✓ read grep.rs:120–180`); an open `read` shows the path plus the line count
+  reported by the tool in dim tone (`✓ read grep.rs  412 lines`), never a guessed number; a `read` cut short by tool
+  limits shows the range actually returned (`✓ read big.rs:1–2000`); and folded `read` rows carry ranges per target
+  (`✓ read ×2  files.rs:1–80 · cx.rs`) while disambiguating colliding paths on the path part alone. Live mapping and
+  reopened sessions (`restore::Shows::Read`) share one target formatter and header parser (`UiEvent::ToolFinished.read`
+  defaults to `None` so older logs replay unchanged).
 - chat: consecutive successful calls of `read`, `list`, or `grep` fold into one row (`✓ read ×3  tools/files.rs · cx.rs ·
   tools_suite/files.rs`), drawn at the top of the live region while the run is open and committed once when another tool,
   a failure, a thought, prose, an approval card, a notice, or the turn's end closes it. A single call commits today's row

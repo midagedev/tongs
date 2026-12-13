@@ -36,6 +36,7 @@
 use std::fmt;
 use std::mem;
 
+use serde_json::Value;
 use tongs_core::compaction::{Again, Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::{NoteKind, Reask, note_said};
@@ -53,8 +54,8 @@ use tongs_core::tools::{
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
 use tongs_tui::{
-    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, Reason, RetryWhy, Stop, TodoChange,
-    Tokens, ToolOutcome, UiEvent, UiImage, UiVerdict, WaitKind,
+    ApprovalMode as UiMode, Ask, KeptTurn, Mono, MoveKind, ReadSpan, Reason, RetryWhy, Stop,
+    TodoChange, Tokens, ToolOutcome, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
 use super::change::{self, Change, NoDiff};
@@ -142,6 +143,24 @@ pub(crate) struct Mapper {
     /// The `todo` calls of the answer being streamed, with their arguments so far: kept in the chat only, each bounded at
     /// [`TODO_ARGS_MAX`] bytes, and emptied as [`Mapper::streaming`] is.
     todo_args: Vec<TodoArgs>,
+    /// The `read` calls of the answer being streamed, with their arguments so far: bounded at [`READ_ARGS_MAX`] bytes
+    /// so `Mapper::plan` can append a requested line range (`path:start–end`) to the row target.
+    read_args: Vec<ReadArgs>,
+}
+
+/// The most bytes of a `read` call's arguments kept: path plus `start_line` and `end_line` fit well inside 4 KiB.
+// PIN(2026-12-13): `read` takes `{path, start_line, end_line}`; paths past 4 KiB fall back to showing the path alone.
+const READ_ARGS_MAX: usize = 4_096;
+
+/// A `read` call of the answer that is streaming in, with its arguments so far.
+#[derive(Debug)]
+struct ReadArgs {
+    /// The call's index in the answer, which its pieces name.
+    index: u32,
+    /// The id the server gave it.
+    id: CallId,
+    /// The arguments so far; `None` once they passed [`READ_ARGS_MAX`].
+    text: Option<String>,
 }
 
 /// The most bytes of a `todo` call's arguments kept: twenty items of the longest text, each character escaped, fit
@@ -178,6 +197,7 @@ impl Mapper {
             read,
             todo: TodoCalls::AsCalls,
             todo_args: Vec::new(),
+            read_args: Vec::new(),
         }
     }
 
@@ -202,6 +222,16 @@ impl Mapper {
             .text
             .as_deref()
             .and_then(todo::listed)
+    }
+
+    /// The parsed arguments the `read` call `id` streamed; the entry leaves the table either way.
+    fn read_args_json(&mut self, id: &CallId) -> Option<Value> {
+        let at = self.read_args.iter().rposition(|args| &args.id == id)?;
+        self.read_args
+            .remove(at)
+            .text
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
     }
 
     /// The open call the server named `id`.
@@ -258,6 +288,7 @@ impl Mapper {
     fn turn_began(&mut self) {
         self.streaming.clear();
         self.todo_args.clear();
+        self.read_args.clear();
     }
 
     /// The run is over: no call of it is open or streaming.
@@ -265,10 +296,12 @@ impl Mapper {
         self.calls.clear();
         self.streaming.clear();
         self.todo_args.clear();
+        self.read_args.clear();
     }
 
     /// The server began the call `id` (the answer's `index`, the tool `name`): an MCP call's arguments are kept as
-    /// they stream for its row, and in the chat a `todo` call's for the list it sets ([`Mapper::todo_listed`]).
+    /// they stream for its row, `read`'s for its line range, and in the chat a `todo` call's for the list it sets
+    /// ([`Mapper::todo_listed`]).
     fn call_streams(&mut self, index: u32, id: &CallId, name: &str) {
         if is_mcp_tool(name) {
             self.streaming.push(Streaming {
@@ -279,6 +312,13 @@ impl Mapper {
         }
         if self.lists(name) {
             self.todo_args.push(TodoArgs {
+                index,
+                id: id.clone(),
+                text: Some(String::new()),
+            });
+        }
+        if name == "read" {
+            self.read_args.push(ReadArgs {
                 index,
                 id: id.clone(),
                 text: Some(String::new()),
@@ -306,6 +346,18 @@ impl Mapper {
         {
             text.push_str(piece);
             if text.len() > TODO_ARGS_MAX {
+                args.text = None;
+            }
+        }
+        if let Some(args) = self
+            .read_args
+            .iter_mut()
+            .rev()
+            .find(|args| args.index == index)
+            && let Some(text) = args.text.as_mut()
+        {
+            text.push_str(piece);
+            if text.len() > READ_ARGS_MAX {
                 args.text = None;
             }
         }
@@ -499,7 +551,7 @@ impl Mapper {
             | Effect::Mcp { .. }
             | Effect::Memory { .. } => None,
         });
-        let path = effects.iter().find_map(|effect| match effect {
+        let mut path = effects.iter().find_map(|effect| match effect {
             Effect::Read(path) | Effect::Write(path) | Effect::Move { from: path, .. } => {
                 Some(path.requested().to_owned())
             }
@@ -511,6 +563,12 @@ impl Mapper {
             | Effect::Memory { .. }
             | Effect::Skill { .. } => None,
         });
+        if tool == "read"
+            && let Some(args) = self.read_args_json(call)
+            && let Some(p) = path.as_deref()
+        {
+            path = Some(read_target(p, &args));
+        }
         // An MCP call's row shows the arguments the model sent, the one thing about the call the row has no other word for,
         // bounded as the approval card bounds them. A call that streamed none shows none.
         let arguments = effects
@@ -1062,6 +1120,19 @@ fn finished(
     ) && change::previews(&call.tool))
     .then(|| change.map(AppliedChange::wire_string))
     .flatten();
+    let read = match outcome {
+        CallOutcome::Output {
+            preview,
+            images,
+            exit: None | Some(0),
+            ..
+        } if call.tool == "read" && images.is_empty() => read_span(preview),
+        CallOutcome::Output { .. }
+        | CallOutcome::Failed { .. }
+        | CallOutcome::Rejected { .. }
+        | CallOutcome::Cancelled { .. }
+        | CallOutcome::NotRun => None,
+    };
     out.push(UiEvent::ToolFinished {
         id: call.ui,
         outcome: ended,
@@ -1069,6 +1140,7 @@ fn finished(
         images,
         reason,
         change: ui_change,
+        read,
     });
     // A call the engine could not be shown an image for is a failure with its text: the row names it, the refusal under
     // it says what the file is and what to do.
@@ -1076,6 +1148,47 @@ fn finished(
         && image_refusal(error.as_str())
     {
         out.push(note_of(refusal, IMAGE_REFUSAL_NEXT));
+    }
+}
+
+/// Formats a `read` row target from `path` and the call's JSON `arguments`: appends `:start–end` (en dash U+2013,
+/// 1-based inclusive) when `start_line` or `end_line` is present, or returns `path` alone for an open read.
+/// Shared by live mapping (`Mapper::plan`) and session restore (`restore::Shows::Read`).
+pub(crate) fn read_target(path: &str, arguments: &Value) -> String {
+    let line_num = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|v| usize::try_from(v).ok())
+    };
+    match (line_num("start_line"), line_num("end_line")) {
+        (Some(start), Some(end)) if start > 0 && end >= start => {
+            format!("{path}:{start}\u{2013}{end}")
+        }
+        (None, Some(end)) if end > 0 => format!("{path}:1\u{2013}{end}"),
+        (Some(start), None) if start > 0 => format!("{path}:{start}\u{2013}"),
+        _ => path.to_owned(),
+    }
+}
+
+/// Parses the header line emitted by `read` (`path (412 lines)` or `path (lines 120-180 of 412)`) into a [`ReadSpan`].
+/// Returns `None` for empty files, images, truncated previews, or any unexpected format — never guesses a count.
+pub(crate) fn read_span(text: &str) -> Option<ReadSpan> {
+    let first_line = text.lines().next()?;
+    let (_, inside) = first_line.rsplit_once(" (")?;
+    let inside = inside.strip_suffix(')')?;
+    if let Some(rest) = inside.strip_prefix("lines ") {
+        let (span, total) = rest.split_once(" of ")?;
+        let _total: usize = total.parse().ok()?;
+        let (first, last) = span.split_once('-')?;
+        let first: usize = first.parse().ok()?;
+        let last: usize = last.parse().ok()?;
+        (first > 0 && last >= first).then_some(ReadSpan::Range { first, last })
+    } else if let Some(count) = inside.strip_suffix(" lines") {
+        let lines: usize = count.parse().ok()?;
+        (lines > 0).then_some(ReadSpan::Lines { lines })
+    } else {
+        None
     }
 }
 

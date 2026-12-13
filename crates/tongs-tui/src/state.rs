@@ -24,18 +24,20 @@ use self::todo::Todo;
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView, transcript_diff_rows};
 use crate::cards::{
-    ForkNote, MoveRead, Opening, THOUGHT_ROWS, Took, ToolEnd, check_rows, compaction_rows,
-    fold_row, fork_rows, header, info_rows, move_read_row, note_row, opening_form, prompt_echo,
-    reasoning_done, refusal_rows, resume_card, splash, stopped_line, switched_line, thought_head,
-    thought_room, thought_rows, tool_done, tool_done_sized, tool_reason,
+    ForkNote, MoveRead, Opening, THOUGHT_ROWS, Took, ToolEnd, apply_read_range, check_rows,
+    compaction_rows, fold_row, fork_rows, header, info_rows, is_open_ended_read_range,
+    move_read_row, note_row, opening_form, prompt_echo, reasoning_done, refusal_rows, resume_card,
+    splash, split_read_range, stopped_line, switched_line, thought_head, thought_room,
+    thought_rows, tool_done, tool_done_read, tool_done_sized, tool_reason,
 };
 use crate::composer::{
     Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
 };
 use crate::esc::Keys;
 use crate::event::{
-    Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, Reason, ShellEnd, SkillCommand,
-    SkillListing, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiImage, UiVerdict,
+    Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, ReadSpan, Reason, ShellEnd,
+    SkillCommand, SkillListing, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiImage,
+    UiVerdict,
 };
 use crate::inspect::{InspectLog, InspectView};
 use crate::mention::{Arrival, Files, Mention};
@@ -328,10 +330,17 @@ pub(crate) struct Fold {
     pub(crate) indent: u16,
     first_command: Option<String>,
     first_took: Took,
+    first_lines: Option<usize>,
 }
 
 impl Fold {
-    fn open(tool: String, command: Option<String>, elapsed: Took, indent: u16) -> Fold {
+    fn open(
+        tool: String,
+        command: Option<String>,
+        elapsed: Took,
+        indent: u16,
+        first_lines: Option<usize>,
+    ) -> Fold {
         let mut targets = Vec::new();
         if let Some(target) = command.as_deref()
             && !target.is_empty()
@@ -350,6 +359,7 @@ impl Fold {
             indent,
             first_command: command,
             first_took: elapsed,
+            first_lines,
         }
     }
 
@@ -370,15 +380,26 @@ impl Fold {
     /// Renders this fold in its committed form: today's single-call row for one call, and the `×N` fold row from two.
     pub(crate) fn line(&self, width: u16, palette: Palette) -> Line {
         if self.calls == 1 {
-            tool_done(
-                &self.tool,
-                self.first_command.as_deref(),
-                &ToolEnd::Outcome(ToolOutcome::Done { exit: None }),
-                self.first_took,
-                &[],
-                width,
-                palette,
-            )
+            if let Some(lines) = self.first_lines {
+                tool_done_read(
+                    &self.tool,
+                    self.first_command.as_deref(),
+                    lines,
+                    self.first_took,
+                    width,
+                    palette,
+                )
+            } else {
+                tool_done(
+                    &self.tool,
+                    self.first_command.as_deref(),
+                    &ToolEnd::Outcome(ToolOutcome::Done { exit: None }),
+                    self.first_took,
+                    &[],
+                    width,
+                    palette,
+                )
+            }
         } else {
             fold_row(
                 &self.tool,
@@ -1079,13 +1100,39 @@ impl State {
         took_ms: Option<u64>,
         images: &[UiImage],
         reason: &Reason,
-        change: Option<&str>,
+        (change, read): (Option<&str>, Option<ReadSpan>),
     ) {
         let (mode, started) = mem::take(&mut self.mode).tool_finished(id);
         self.mode = mode;
         let ran = outcome.ran();
         let said = outcome.says_why().then(|| reason.line()).flatten();
-        let rows = if let Some(tool) = started {
+        let rows = if let Some(mut tool) = started {
+            let ok = matches!(
+                outcome,
+                ToolOutcome::Done {
+                    exit: None | Some(0)
+                }
+            );
+            let mut first_lines = None;
+            if ok && images.is_empty() {
+                match read {
+                    Some(ReadSpan::Range { first, last }) => {
+                        if let Some(cmd) = tool.command.as_deref().filter(|c| !c.is_empty()) {
+                            tool.command = Some(apply_read_range(cmd, first, last));
+                        }
+                    }
+                    Some(ReadSpan::Lines { lines }) => {
+                        if let Some(cmd) = tool.command.as_deref() {
+                            if is_open_ended_read_range(cmd) {
+                                tool.command = Some(apply_read_range(cmd, 1, lines));
+                            } else if split_read_range(cmd).1.is_none() {
+                                first_lines = Some(lines);
+                            }
+                        }
+                    }
+                    None => {}
+                }
+            }
             let time = match took_ms {
                 _ if !ran => Took::None,
                 Some(ms) => Took::Measured(ms),
@@ -1103,12 +1150,6 @@ impl State {
                 said,
                 recorded_ms,
             );
-            let ok = matches!(
-                outcome,
-                ToolOutcome::Done {
-                    exit: None | Some(0)
-                }
-            );
             if ok && images.is_empty() && is_foldable_tool(&tool.name) {
                 if let Some(fold) = self.fold.as_mut()
                     && fold.tool == tool.name
@@ -1116,7 +1157,7 @@ impl State {
                     fold.join(tool.command, time);
                 } else {
                     self.close_fold();
-                    self.fold = Some(Fold::open(tool.name, tool.command, time, 0));
+                    self.fold = Some(Fold::open(tool.name, tool.command, time, 0, first_lines));
                 }
                 return;
             }
@@ -1770,12 +1811,13 @@ impl State {
             UiEvent::ToolStarted { id, name, command } => self.tool_started(id, name, command),
             UiEvent::ToolFinished {
                 id,
-                outcome,
-                took_ms,
-                images,
-                reason,
-                change,
-            } => self.tool_finished(id, outcome, took_ms, &images, &reason, change.as_deref()),
+                outcome: out,
+                took_ms: ms,
+                images: img,
+                reason: why,
+                change: chg,
+                read,
+            } => self.tool_finished(id, out, ms, &img, &why, (chg.as_deref(), read)),
             UiEvent::ShellRan {
                 command,
                 end,
@@ -2665,6 +2707,7 @@ mod tests {
             images: Vec::new(),
             reason: Reason::Unsaid,
             change: None,
+            read: None,
         };
         let ended = UiEvent::TurnEnded { stop: Stop::Done };
         for (what, settling, tool) in [
@@ -3211,6 +3254,7 @@ mod tests {
                 images: Vec::new(),
                 reason: Reason::Unsaid,
                 change: None,
+                read: None,
             },
         );
         assert_eq!(
@@ -3227,6 +3271,7 @@ mod tests {
                 images: Vec::new(),
                 reason: Reason::Unsaid,
                 change: None,
+                read: None,
             },
         );
         assert_eq!(
@@ -3268,6 +3313,7 @@ mod tests {
                 images: Vec::new(),
                 reason,
                 change: None,
+                read: None,
             },
         );
         committed(s)
@@ -4070,6 +4116,7 @@ mod tests {
                 images: Vec::new(),
                 reason: Reason::Unsaid,
                 change: None,
+                read: None,
             },
         );
         assert_eq!(
@@ -4373,6 +4420,7 @@ mod tests {
                 images: Vec::new(),
                 reason: Reason::Unsaid,
                 change: None,
+                read: None,
             },
         );
         request(&mut s, Some(9_000), Some(400), Some(UiVerdict::Met));
@@ -4686,6 +4734,7 @@ mod tests {
                     images: Vec::new(),
                     reason: Reason::Unsaid,
                     change: None,
+                    read: None,
                 },
             );
         }
@@ -5673,6 +5722,7 @@ mod tests {
                 images: Vec::new(),
                 reason: Reason::Unsaid,
                 change: None,
+                read: None,
             }),
             6 => Msg::Event(UiEvent::ApprovalRequested {
                 id: 1,
@@ -5979,6 +6029,7 @@ mod tests {
                     images: Vec::new(),
                     reason: Reason::Unsaid,
                     change: None,
+                    read: None,
                 },
             ),
             ("a wait's end", UiEvent::WaitEnded),

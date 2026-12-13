@@ -273,6 +273,7 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
             images: Vec::new(),
             reason: Reason::Unsaid,
             change: None,
+            read: None,
         }],
         "and closes with its exit and the time the core measured"
     );
@@ -442,6 +443,7 @@ fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
         images: Vec::new(),
         reason,
         change: None,
+        read: None,
     };
     let end = |id, outcome, took_ms| end_saying(id, outcome, took_ms, Reason::Unsaid);
     map(&mut mapper, &planned("c1", "rm -rf x"));
