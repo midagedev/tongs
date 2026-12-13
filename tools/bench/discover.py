@@ -880,7 +880,7 @@ class Coordinator:
         self.state = State()
         self.workers, self.pending, self.running = [], [], {}
         self.seen, self.confirmed, self.combined = set(), {}, set()
-        self.eval_dirs = {}
+        self.eval_dirs, self.tried_yards = {}, set()
         self.pending_spawns = []
         self.kv = KvAdmissionBudget(getattr(args, "max_kv_tokens", 0),
                                     getattr(args, "initial_kv_estimate", INITIAL_KV_ESTIMATE))
@@ -1013,8 +1013,9 @@ class Coordinator:
         self.action("allocate_by_progress", detail={"queue": [f"{s['hash'][:12]}:{s['yid']}" for s in order[:8]],
                                                     "started": [s["hash"][:12] for s in started]})
 
-    def poll_evals(self):
-        """Take the true evaluations that finished, write them to the ledger, confirm gains, re-test every yardstick."""
+    def poll_evals(self, run_yards=True):
+        """Take the true evaluations that finished, write them to the ledger, confirm gains, re-test every yardstick
+        (skipping new yardstick subprocesses during shutdown when `run_yards=False`)."""
         finished = False
         for key, (job, snap) in list(self.running.items()):
             result = self.backend.poll(job)
@@ -1036,7 +1037,7 @@ class Coordinator:
             else:
                 self.confirm(snap, score)
         if finished or set(self.state.yards) != set(self.state.fidelity):
-            self.retest()
+            self.retest(run_yards=run_yards)
 
     def confirm(self, snap, score):
         """A snapshot above the base by more than the noise is its target's best confirmed gain."""
@@ -1050,21 +1051,24 @@ class Coordinator:
             if best is None or score > best["f"]:
                 self.confirmed[target] = {"hash": snap["hash"], "f": score, "patch": snap["patch"]}
 
-    def retest(self):
+    def retest(self, run_yards=True):
         """The noise and every yardstick's verdict after each true evaluation; a yardstick the fleet has not yet run on
-        a truly evaluated snapshot is run there, so every yardstick shares the pooled evaluations."""
-        for yid, yard in list(self.state.yards.items()):
-            for hash_ in list(self.state.evals):
-                if (hash_, yid) in self.state.yard_scores or hash_ not in self.eval_dirs:
-                    continue
-                job = self.backend.start_eval(yard["cmd"], self.eval_dirs[hash_],
-                                              self.out / "evals" / f"{hash_}-{yid}.yard.log")
-                score, seconds, code = self.backend.wait(job)
-                usable = usable_score(score) and code == 0
-                if usable:
-                    self.state.add_yard_eval(hash_, yid, score, seconds)
-                self.ledger.append({"event": "yardstick_eval", "hash": hash_, "yardstick": yid, "score": score,
-                                    "seconds": seconds, "exit": code, "usable": usable})
+        a truly evaluated snapshot is run there (once per `(hash, yid)` even if it fails), so every yardstick shares
+        the pooled evaluations. During shutdown (`run_yards=False`), verdicts are recomputed without launching commands."""
+        if run_yards:
+            for yid, yard in list(self.state.yards.items()):
+                for hash_ in list(self.state.evals):
+                    if (hash_, yid) in self.state.yard_scores or (hash_, yid) in self.tried_yards or hash_ not in self.eval_dirs:
+                        continue
+                    self.tried_yards.add((hash_, yid))
+                    job = self.backend.start_eval(yard["cmd"], self.eval_dirs[hash_],
+                                                  self.out / "evals" / f"{hash_}-{yid}.yard.log")
+                    score, seconds, code = self.backend.wait(job)
+                    usable = usable_score(score) and code == 0
+                    if usable:
+                        self.state.add_yard_eval(hash_, yid, score, seconds)
+                    self.ledger.append({"event": "yardstick_eval", "hash": hash_, "yardstick": yid, "score": score,
+                                        "seconds": seconds, "exit": code, "usable": usable})
         noise, verdicts = retest(self.state, self.min_states, self.args.alpha, self.args.tau_min)
         for yid, verdict in verdicts.items():
             if self.last_verdicts.get(yid) != (verdict.status, verdict.cause):
@@ -1338,7 +1342,7 @@ class Coordinator:
         """Final shutdown pass: fold completed worker mail, logs, and evaluations without spawning or launching (R40)."""
         self.collect()
         self.watch()
-        self.poll_evals()
+        self.poll_evals(run_yards=False)
 
     def summary(self):
         noise = self.last_noise or NoiseFloor("unmeasured", None, MIN_SEPARATION, 0, 0, 0.0)

@@ -1158,7 +1158,10 @@ fn a_measured_hosted_cache_rule_passes_the_reuse_row_names_its_floor_and_is_the_
         }),
         "the object's reuse check is the probe's: {object}"
     );
-    assert_eq!(object["kept"]["reuse"], "granular:1024:128");
+    assert_eq!(
+        object["kept"]["reuse"], "granular:1024:128",
+        "the JSON kept reuse field records the measured granular rule: {object}"
+    );
     assert_eq!(
         object["requests"], 4,
         "the plain questions' count is the findings'"
@@ -1261,7 +1264,7 @@ fn a_hosted_probe_that_stopped_at_its_bound_or_saw_counts_no_granular_rule_fits_
             "samples": 2,
             "requests": 28,
         }),
-        "{object}"
+        "the bound outcome is encoded as not_checked/bound with sample and request counts: {object}"
     );
 
     let no_rule = GranularResult::NoRule {
@@ -1279,7 +1282,10 @@ fn a_hosted_probe_that_stopped_at_its_bound_or_saw_counts_no_granular_rule_fits_
     );
     fits(&shown);
     let object = parsed(&json(&asked, &NOT_ASKED));
-    assert_eq!(object["checks"]["reuse"]["name"], "no_rule_fits");
+    assert_eq!(
+        object["checks"]["reuse"]["name"], "no_rule_fits",
+        "counts fitting no granular rule are named no_rule_fits in JSON: {object}"
+    );
     assert_eq!(
         exit(&found),
         Exit::Ok,
@@ -1312,6 +1318,7 @@ fn a_hosted_probe_that_stopped_at_its_bound_or_saw_counts_no_granular_rule_fits_
     fits(&shown);
     assert_eq!(
         parsed(&json(&asked, &NOT_ASKED))["checks"]["reuse"]["why"],
-        "counts_not_reported"
+        "counts_not_reported",
+        "missing cached counts on hosted probe repeats report counts_not_reported in JSON"
     );
 }

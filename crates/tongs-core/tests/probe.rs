@@ -955,10 +955,30 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
             SystemClock.now(),
             GranularOptions::default(),
         ));
-        let timed_out = tokio::time::timeout(std::time::Duration::from_millis(50), &mut fut).await;
+        // Poll until `drop_server` has deterministically received the stalled request (R42: never rely on a fixed
+        // wall-clock sleep to decide when the request is in flight).
+        let wait_in_flight = async {
+            loop {
+                let seen = drop_server
+                    .requests()
+                    .iter()
+                    .any(|req| req.path == "/v1/chat/completions");
+                if seen {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+            }
+        };
+        let arrived = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            tokio::select! {
+                _ = &mut fut => false,
+                () = wait_in_flight => true,
+            }
+        })
+        .await;
         assert!(
-            timed_out.is_err(),
-            "probe_granular should still be awaiting the stalled server before being dropped"
+            matches!(arrived, Ok(true)),
+            "probe_granular should be awaiting the in-flight stalled request before drop: {arrived:?}"
         );
         // Explicit drop mid-await.
     }
