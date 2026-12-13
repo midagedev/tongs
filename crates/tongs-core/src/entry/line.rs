@@ -112,7 +112,9 @@ impl FieldBuf<'_> {
 /// Writes the fixed common prefix (`v`, `id`, `parent`, `at`, `kind`) and merges the JSON object `entry.body`
 /// serializes into, without `#[serde(flatten)]`'s `FlatMapSerializer` monomorphizations.
 fn write_entry_json(entry: &Entry, out: &mut Vec<u8>) -> Result<(), serde_json::Error> {
-    out.extend_from_slice(br#"{"v":1,"id":"#);
+    out.extend_from_slice(br#"{"v":"#);
+    serde_json::to_writer(&mut *out, &FORMAT_VERSION)?;
+    out.extend_from_slice(br#","id":"#);
     serde_json::to_writer(&mut *out, &entry.id)?;
     out.extend_from_slice(br#","parent":"#);
     serde_json::to_writer(&mut *out, &entry.parent)?;

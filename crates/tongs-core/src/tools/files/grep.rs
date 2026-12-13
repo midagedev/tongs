@@ -195,6 +195,7 @@ impl Matcher {
             && !args.pattern.contains("\\A")
             && !args.pattern.contains("\\z")
             && !args.pattern.contains("(?")
+            && !args.pattern.contains('$')
         {
             let pattern = if args.literal {
                 regex::escape(&args.pattern)
@@ -202,10 +203,11 @@ impl Matcher {
                 args.pattern.clone()
             };
             // R4 reason: falling back to `LineOnly` keeps exact semantics when the whole-text variant fails to build.
+            // Without `.crlf(true)`, `.` matches bare `\r` identically to per-line matching, while patterns containing
+            // `$` stay on `LineOnly` so CRLF line endings keep exact `$` semantics.
             RegexBuilder::new(&pattern)
                 .case_insensitive(args.ignore_case)
                 .multi_line(true)
-                .crlf(true)
                 .build()
                 .map_or(Prefilter::LineOnly, Prefilter::WholeText)
         } else {

@@ -1017,7 +1017,6 @@ impl<'s, 'c> Run<'s, 'c> {
             state.requests.tip(),
             &state.requests.cached(state.engine.id()),
             &state.facts,
-            price::LastPath::Project,
         )
         .reread()
     }

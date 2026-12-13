@@ -257,7 +257,6 @@ impl State {
             self.requests.tip(),
             &self.requests.cached(self.engine.id()),
             &self.facts,
-            price::LastPath::Project,
         )
     }
 }

@@ -397,21 +397,7 @@ fn expand_slice(chars: &[char], out: &mut Vec<String>) -> Result<(), GlobError> 
             '[' => {
                 // Keep character classes verbatim inside brace scanning.
                 let start = i;
-                i += 1;
-                if matches!(chars.get(i), Some('!' | '^')) {
-                    i += 1;
-                }
-                let first = i;
-                while let Some(&c) = chars.get(i) {
-                    if c == '\\' {
-                        i = (i + 2).min(chars.len());
-                        continue;
-                    }
-                    i += 1;
-                    if c == ']' && i - 1 > first {
-                        break;
-                    }
-                }
+                i = skip_char_class(chars, i);
                 for s in out.iter_mut() {
                     if let Some(slice) = chars.get(start..i) {
                         s.extend(slice.iter().copied());
@@ -444,6 +430,26 @@ fn expand_slice(chars: &[char], out: &mut Vec<String>) -> Result<(), GlobError> 
     Ok(())
 }
 
+/// Advances `i` past a `[...]` character class starting at `chars[start] == '['`.
+fn skip_char_class(chars: &[char], start: usize) -> usize {
+    let mut i = start + 1;
+    if matches!(chars.get(i), Some('!' | '^')) {
+        i += 1;
+    }
+    let first = i;
+    while let Some(&c) = chars.get(i) {
+        if c == '\\' {
+            i = (i + 2).min(chars.len());
+            continue;
+        }
+        i += 1;
+        if c == ']' && i - 1 > first {
+            break;
+        }
+    }
+    i
+}
+
 fn split_brace_group(chars: &[char], start: usize) -> Result<(Vec<&[char]>, usize), GlobError> {
     let mut alts = Vec::new();
     let mut seg_start = start;
@@ -453,6 +459,9 @@ fn split_brace_group(chars: &[char], start: usize) -> Result<(Vec<&[char]>, usiz
         match ch {
             '\\' => {
                 i = (i + 2).min(chars.len());
+            }
+            '[' => {
+                i = skip_char_class(chars, i);
             }
             '{' => {
                 depth += 1;
@@ -484,7 +493,12 @@ fn match_segments(pattern: &[Segment], parts: &[&str]) -> bool {
     let mut star: Option<(usize, usize)> = None;
     loop {
         match (pattern.get(pi), parts.get(si)) {
-            (Some(Segment::DoubleStar), _) => {
+            (Some(Segment::DoubleStar), _) if pi + 1 == pattern.len() && si < parts.len() => {
+                // Trailing `/**` matches one or more components beneath its parent, never the parent directory itself
+                // (so `.gitignore` `src/**` + `!src/keep.rs` still descends into `src/`).
+                return true;
+            }
+            (Some(Segment::DoubleStar), _) if pi + 1 < pattern.len() => {
                 pi += 1;
                 star = Some((pi, si));
             }
@@ -513,23 +527,22 @@ fn match_segments(pattern: &[Segment], parts: &[&str]) -> bool {
 fn match_segment(tokens: &[Token], text: &str) -> bool {
     let mut chars = text.chars();
     let mut ti = 0usize;
-    let mut star_ti: Option<usize> = None;
-    let mut star_rest = text;
+    let mut star: Option<(usize, &str)> = None;
     let mut current = chars.next();
 
     loop {
         match (tokens.get(ti), current) {
             (Some(Token::AnyRun), _) => {
                 ti += 1;
-                star_ti = Some(ti);
-                star_rest = match current {
+                let rest = match current {
                     Some(c) => {
-                        let rest = chars.as_str();
-                        let start = text.len() - rest.len() - c.len_utf8();
+                        let tail = chars.as_str();
+                        let start = text.len() - tail.len() - c.len_utf8();
                         text.get(start..).unwrap_or("")
                     }
                     None => "",
                 };
+                star = Some((ti, rest));
             }
             (Some(token), Some(c)) if token_matches(token, c) => {
                 ti += 1;
@@ -537,11 +550,11 @@ fn match_segment(tokens: &[Token], text: &str) -> bool {
             }
             (None, None) => return true,
             _ => {
-                if let Some(resume_ti) = star_ti
+                if let Some((resume_ti, star_rest)) = star
                     && let Some(first) = star_rest.chars().next()
                 {
                     let next_rest = star_rest.get(first.len_utf8()..).unwrap_or("");
-                    star_rest = next_rest;
+                    star = Some((resume_ti, next_rest));
                     ti = resume_ti;
                     chars = next_rest.chars();
                     current = chars.next();
@@ -632,5 +645,33 @@ mod tests {
             Match::None
         );
         assert_eq!(gi.matched(Path::new("/repo/foo "), false), Match::Ignore);
+
+        let trailing = Gitignore::parse(PathBuf::from("/repo"), "src/**\n!src/keep.rs\n");
+        assert_eq!(
+            trailing.matched(Path::new("/repo/src"), true),
+            Match::None,
+            "src/** must not match the src directory itself"
+        );
+        assert_eq!(
+            trailing.matched(Path::new("/repo/src/drop.rs"), false),
+            Match::Ignore
+        );
+        assert_eq!(
+            trailing.matched(Path::new("/repo/src/keep.rs"), false),
+            Match::Whitelist
+        );
+
+        let class_in_brace = GlobOverride::parse("{[a,b],c}.txt").expect("valid brace with class");
+        assert_eq!(
+            class_in_brace.matched_rel(",.txt", false),
+            Match::Whitelist,
+            "comma inside [...] must not split the brace group"
+        );
+        assert_eq!(class_in_brace.matched_rel("c.txt", false), Match::Whitelist);
+
+        let close_in_brace =
+            GlobOverride::parse("{[}],a}.txt").expect("valid brace with } in class");
+        assert_eq!(close_in_brace.matched_rel("}.txt", false), Match::Whitelist);
+        assert_eq!(close_in_brace.matched_rel("a.txt", false), Match::Whitelist);
     }
 }

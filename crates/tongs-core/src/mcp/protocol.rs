@@ -21,7 +21,7 @@ use serde_json::value::RawValue;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-pub(super) use self::connection::{AfterClose, CallError};
+pub(super) use self::connection::{AfterClose, CallError, GroupKill};
 use self::connection::{Connection, NotifyError};
 pub use self::connection::{McpStats, ServerState};
 use super::child::Spawned;
@@ -389,9 +389,9 @@ impl Ready {
         self.0.state()
     }
 
-    /// Sends `SIGKILL` to the server's process group immediately and marks it released.
-    pub(super) fn kill_group(&self) {
-        self.0.kill_group();
+    /// Returns a weak handle that kills the server's process group without keeping the connection alive.
+    pub(super) fn group_kill(&self) -> GroupKill {
+        self.0.group_kill()
     }
 
     /// The last bytes the server wrote to stderr, as text.

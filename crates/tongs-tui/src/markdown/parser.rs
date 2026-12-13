@@ -373,26 +373,26 @@ fn split_table_cells(line: SrcLine<'_>) -> Vec<(&str, usize)> {
     let mut cells = Vec::new();
     let mut cell_start = start_i;
     let mut i = start_i;
-    let mut in_code = 0usize;
+    let mut in_code: Option<usize> = None;
     while i < end_i {
         let b = bytes.get(i).copied().unwrap_or(0);
         if b == b'`' {
             let run = bytes
                 .get(i..end_i)
                 .map_or(0, |s| s.iter().take_while(|&&c| c == b'`').count());
-            if in_code == 0 {
-                in_code = run;
-            } else if in_code == run {
-                in_code = 0;
+            match in_code {
+                None => in_code = Some(run),
+                Some(open) if open == run => in_code = None,
+                Some(_) => {}
             }
             i += run;
             continue;
         }
-        if b == b'\\' && i + 1 < end_i {
+        if in_code.is_none() && b == b'\\' && i + 1 < end_i {
             i += 2;
             continue;
         }
-        if b == b'|' && in_code == 0 {
+        if b == b'|' && in_code.is_none() {
             let raw_cell = trimmed.get(cell_start..i).unwrap_or("");
             let trimmed_cell = raw_cell.trim();
             let cell_lead = raw_cell.len() - raw_cell.trim_start().len();
@@ -431,11 +431,8 @@ fn parse_table_separator(line: SrcLine<'_>) -> Option<Vec<Alignment>> {
         }
         let left = cell.starts_with(':');
         let right = cell.ends_with(':');
-        let inner = cell
-            .strip_prefix(':')
-            .unwrap_or(cell)
-            .strip_suffix(':')
-            .unwrap_or(cell);
+        let after_left = cell.strip_prefix(':').unwrap_or(cell);
+        let inner = after_left.strip_suffix(':').unwrap_or(after_left);
         if inner.is_empty() || !inner.bytes().all(|b| b == b'-') {
             return None;
         }
@@ -861,7 +858,9 @@ fn emit_inline_lines<'a>(lines: &[SrcLine<'a>], emit: &mut impl FnMut(Event<'a>,
             let text = trimmed_lead.trim_end_matches(' ');
             parse_inlines(text, line_start, emit);
             emit(Event::HardBreak, line_start + text.len(), line.end);
-        } else if let Some(before_slash) = trimmed_lead.strip_suffix('\\') {
+        } else if ends_with_odd_backslashes(trimmed_lead)
+            && let Some(before_slash) = trimmed_lead.strip_suffix('\\')
+        {
             parse_inlines(before_slash, line_start, emit);
             emit(Event::HardBreak, line_start + before_slash.len(), line.end);
         } else {
@@ -1052,22 +1051,10 @@ fn try_emphasis<'a>(
     let run = bytes
         .get(i..)
         .map_or(0, |s| s.iter().take_while(|&&c| c == mark).count());
-    let flush = |plain_start: &mut usize, emit: &mut dyn FnMut(Event<'a>, usize, usize)| {
-        if *plain_start < i
-            && let Some(slice) = text.get(*plain_start..i)
-        {
-            emit(
-                Event::Text(Cow::Borrowed(slice)),
-                base + *plain_start,
-                base + i,
-            );
-        }
-        *plain_start = i;
-    };
     if run >= 3 {
         let delim = if mark == b'*' { b"***" } else { b"___" };
         if let Some((inner, next_i)) = find_delimited(text, i, delim, intraword_guarded) {
-            flush(plain_start, emit);
+            flush_plain(text, base, plain_start, i, emit);
             emit(Event::Start(Tag::Emphasis), base + i, base + next_i);
             emit(Event::Start(Tag::Strong), base + i + 1, base + next_i - 1);
             parse_inlines(inner, base + i + 3, emit);
@@ -1079,7 +1066,7 @@ fn try_emphasis<'a>(
     if run >= 2 {
         let delim = if mark == b'*' { b"**" } else { b"__" };
         if let Some((inner, next_i)) = find_delimited(text, i, delim, intraword_guarded) {
-            flush(plain_start, emit);
+            flush_plain(text, base, plain_start, i, emit);
             emit(Event::Start(Tag::Strong), base + i, base + next_i);
             parse_inlines(inner, base + i + 2, emit);
             emit(Event::End(TagEnd::Strong), base + i, base + next_i);
@@ -1088,7 +1075,7 @@ fn try_emphasis<'a>(
     }
     let delim = if mark == b'*' { b"*" } else { b"_" };
     let (inner, next_i) = find_delimited(text, i, delim, intraword_guarded)?;
-    flush(plain_start, emit);
+    flush_plain(text, base, plain_start, i, emit);
     emit(Event::Start(Tag::Emphasis), base + i, base + next_i);
     parse_inlines(inner, base + i + 1, emit);
     emit(Event::End(TagEnd::Emphasis), base + i, base + next_i);
@@ -1332,4 +1319,63 @@ fn parse_entity(text: &str, open: usize) -> Option<(Cow<'static, str>, usize)> {
     };
     let ch = char::from_u32(named)?;
     Some((Cow::Owned(ch.to_string()), next_i))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collect_events(src: &str) -> Vec<Event<'_>> {
+        let mut out = Vec::new();
+        parse(src, &mut |ev, _, _| out.push(ev));
+        out
+    }
+
+    #[test]
+    fn table_supports_left_right_center_alignment_and_backslash_in_code_cells() {
+        let md = "| A | B | C |\n|:---|---:|:---:|\n| `foo\\` | bar | baz |\n";
+        let events = collect_events(md);
+        assert!(
+            events.iter().any(|ev| matches!(
+                ev,
+                Event::Start(Tag::Table(aligns))
+                    if aligns == &[Alignment::Left, Alignment::Right, Alignment::Center]
+            )),
+            "left, right, and center alignments must all parse as a GFM table"
+        );
+        let codes: Vec<_> = events
+            .iter()
+            .filter_map(|ev| {
+                if let Event::Code(c) = ev {
+                    Some(c.as_ref())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            codes,
+            vec!["foo\\"],
+            "backslash inside table code span must not escape closing backtick"
+        );
+    }
+
+    #[test]
+    fn escaped_trailing_backslash_is_literal_plus_soft_break_not_hard_break() {
+        let hard = collect_events("foo\\\nbar");
+        assert!(
+            hard.iter().any(|ev| matches!(ev, Event::HardBreak)),
+            "single trailing backslash is a HardBreak"
+        );
+
+        let soft = collect_events("foo\\\\\nbar");
+        assert!(
+            !soft.iter().any(|ev| matches!(ev, Event::HardBreak)),
+            "double trailing backslash must not become a HardBreak"
+        );
+        assert!(
+            soft.iter().any(|ev| matches!(ev, Event::SoftBreak)),
+            "double trailing backslash keeps a SoftBreak"
+        );
+    }
 }

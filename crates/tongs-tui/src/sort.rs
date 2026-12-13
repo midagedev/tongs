@@ -27,7 +27,9 @@ fn heapsort_steps(len: usize, step: &mut dyn FnMut(Step) -> bool) {
 
 fn sift_down(mut root: usize, end: usize, step: &mut dyn FnMut(Step) -> bool) {
     loop {
-        let child = root * 2 + 1;
+        let Some(child) = root.checked_mul(2).and_then(|n| n.checked_add(1)) else {
+            break;
+        };
         if child >= end {
             break;
         }
@@ -35,8 +37,10 @@ fn sift_down(mut root: usize, end: usize, step: &mut dyn FnMut(Step) -> bool) {
         if step(Step::Less(largest, child)) {
             largest = child;
         }
-        let right = child + 1;
-        if right < end && step(Step::Less(largest, right)) {
+        if let Some(right) = child.checked_add(1)
+            && right < end
+            && step(Step::Less(largest, right))
+        {
             largest = right;
         }
         if largest == root {

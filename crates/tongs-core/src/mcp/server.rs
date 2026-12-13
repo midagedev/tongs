@@ -7,7 +7,9 @@ use std::time::Duration;
 
 use super::listing::{Fitting, Offered, Skipped};
 use super::name::{self, McpToolName, ServerName};
-use super::protocol::{AfterClose, Listed, McpStats, Ready, Revision, ServerInfo, ServerState};
+use super::protocol::{
+    AfterClose, GroupKill, Listed, McpStats, Ready, Revision, ServerInfo, ServerState,
+};
 use super::spec::ServerSpec;
 use super::tool::McpTool;
 use crate::tools::{Tool, ToolError, ToolName, ToolSpec};
@@ -164,23 +166,23 @@ impl McpServer {
         }
     }
 
-    /// A handle that kills this server's process group directly, for a host's panic hook when the release profile uses
-    /// `panic = "abort"` and drop guards do not run.
+    /// A weak handle that kills this server's process group directly, for a host's panic hook when the release profile
+    /// uses `panic = "abort"` and drop guards do not run. Does not keep the server connection or tasks alive.
     #[must_use]
     pub fn group_handle(&self) -> GroupHandle {
-        GroupHandle(self.ready.clone())
+        GroupHandle(self.ready.group_kill())
     }
 }
 
-/// A handle that sends `SIGKILL` to one MCP server's process group and marks it released; idempotent after a normal
-/// shutdown.
+/// A weak handle that sends `SIGKILL` to one MCP server's process group and marks it released; idempotent after a
+/// normal shutdown or drop.
 #[derive(Clone)]
-pub struct GroupHandle(Ready);
+pub struct GroupHandle(GroupKill);
 
 impl GroupHandle {
-    /// Kills the server's process group immediately.
+    /// Kills the server's process group immediately if the server is still alive.
     pub fn kill(&self) {
-        self.0.kill_group();
+        self.0.kill();
     }
 }
 

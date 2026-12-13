@@ -167,24 +167,49 @@ pub fn price(tree: &Tree, target: EntryId, cached: &Cached, facts: &EngineFacts)
     if projection.waiting().is_some() {
         return None;
     }
-    Some(projected(
-        tree,
-        &projection,
-        tally,
-        cached,
-        facts,
-        LastPath::Project,
-    ))
+    Some(projected(tree, &projection, tally, cached, facts))
+}
+
+/// Non-expiring priors at one message length `k`: encodes presence and best estimate in one type (R40).
+#[derive(Clone, Copy, Default)]
+enum AlwaysPrior {
+    /// No non-expiring prior matched at length `k`.
+    #[default]
+    None,
+    /// At least one non-expiring prior matched, none reported prompt tokens.
+    Unknown,
+    /// Largest `prompt - short_by` among non-expiring priors that reported prompt tokens.
+    Known(Tokens),
+}
+
+impl AlwaysPrior {
+    fn record(&mut self, estimate: Option<Tokens>) {
+        *self = match (*self, estimate) {
+            (Self::Known(cur), Some(next)) => Self::Known(cur.max(next)),
+            (Self::Known(cur), None) => Self::Known(cur),
+            (Self::None | Self::Unknown, Some(next)) => Self::Known(next),
+            (Self::None | Self::Unknown, None) => Self::Unknown,
+        };
+    }
+
+    const fn is_present(self) -> bool {
+        !matches!(self, Self::None)
+    }
+
+    const fn estimate(self) -> Option<Tokens> {
+        match self {
+            Self::Known(tokens) => Some(tokens),
+            Self::None | Self::Unknown => None,
+        }
+    }
 }
 
 /// Priors matching L's held digest at one message length `k`.
 struct HeldBucket {
     /// L's digest at length `k`.
     digest: PrefixDigest,
-    /// Largest `prompt - short_by` among priors at length `k` that do not expire when `users` grows.
-    best_always: Option<Tokens>,
-    /// Whether any non-expiring prior exists at length `k` (needed for exact repeats with no reported prompt).
-    has_always_repeat: bool,
+    /// Priors at length `k` that do not expire when `users` grows.
+    always: AlwaysPrior,
     /// Priors at length `k` that expire when `tally.users > prior.users` (only populated under `PastReasoning::Dropped`).
     /// Each entry is `(prior.users, max_estimate)` where `max_estimate` is `None` if no prior at that `users` reported a prompt.
     by_users: Vec<(u32, Option<Tokens>)>,
@@ -194,8 +219,7 @@ impl HeldBucket {
     fn new(digest: PrefixDigest) -> Self {
         Self {
             digest,
-            best_always: None,
-            has_always_repeat: false,
+            always: AlwaysPrior::None,
             by_users: Vec::new(),
         }
     }
@@ -212,23 +236,12 @@ impl HeldBucket {
                 self.by_users.push((prior.users, estimate));
             }
         } else {
-            self.has_always_repeat = true;
-            self.best_always = self.best_always.max(estimate);
+            self.always.record(estimate);
         }
     }
 
     fn has_repeat_for(&self, users: u32) -> bool {
-        self.has_always_repeat || self.by_users.iter().any(|&(u, _)| u >= users)
-    }
-
-    fn best_for(&self, users: u32) -> Option<Tokens> {
-        let mut best = self.best_always;
-        for &(u, est) in &self.by_users {
-            if u >= users {
-                best = best.max(est);
-            }
-        }
-        best
+        self.always.is_present() || self.by_users.iter().any(|&(u, _)| u >= users)
     }
 }
 
@@ -312,16 +325,19 @@ struct Track {
 }
 
 impl Track {
-    /// Advances matching across newly closed messages and drops entries that can no longer qualify as `users` rises.
+    /// Advances matching across strictly-shorter closed messages (`k < projection.len()`) and drops entries that can
+    /// no longer qualify as `users` rises. Exact-length matches (`k == projection.len()`) are handled in [`Self::shared`]
+    /// using `prompt` directly, matching [`outcome::floor`].
     fn advance(&mut self, projection: &Projection, users: u32, index: &HeldIndex) {
-        let limit = projection
+        let strict_cap = projection
             .closed_len()
             .min(index.buckets.len().saturating_sub(1));
-        while self.checked_closed <= limit {
+        let strict_limit = projection.len().min(strict_cap.saturating_add(1));
+        while self.checked_closed < strict_limit {
             if let Some(bucket) = index.buckets.get(self.checked_closed)
                 && projection.digest_at(self.checked_closed) == Some(bucket.digest)
             {
-                self.best_always = self.best_always.max(bucket.best_always);
+                self.best_always = self.best_always.max(bucket.always.estimate());
                 for &(prior_users, est) in &bucket.by_users {
                     if let Some(est) = est
                         && prior_users >= users
@@ -341,7 +357,6 @@ impl Track {
     /// Best qualifying shared estimate for `projection` at `messages`/`whole`/`users`.
     fn shared(
         &self,
-        projection: &Projection,
         messages: usize,
         whole: Option<PrefixDigest>,
         users: u32,
@@ -354,13 +369,9 @@ impl Track {
         }
         if let Some(bucket) = index.buckets.get(messages)
             && whole == Some(bucket.digest)
+            && bucket.has_repeat_for(users)
         {
-            if messages > projection.closed_len() {
-                shared = shared.max(bucket.best_for(users));
-            }
-            if bucket.has_repeat_for(users) {
-                shared = shared.max(Some(prompt));
-            }
+            shared = shared.max(Some(prompt));
         }
         shared
     }
@@ -556,14 +567,7 @@ fn price_in_walk(
         }
         HeldState::Unreadable { last } => {
             if Chain::digest_at(projection, last.messages) == Some(last.digest) {
-                return projected(
-                    tree,
-                    projection,
-                    tally,
-                    cached,
-                    facts,
-                    LastPath::Given(None),
-                );
+                return projected(tree, projection, tally, cached, facts);
             }
             return Price::NoFloor {
                 prompt,
@@ -572,7 +576,7 @@ fn price_in_walk(
         }
         HeldState::Indexed(index) => index,
     };
-    let Some(c) = track.shared(projection, len, whole, tally.users, prompt, index) else {
+    let Some(c) = track.shared(len, whole, tally.users, prompt, index) else {
         return Price::NoFloor {
             prompt,
             time: time(prompt),
@@ -614,15 +618,6 @@ fn prompt_from_index(
     }
 }
 
-/// Where a price reads L's list from when the request's own list does not hold it.
-#[derive(Clone, Copy)]
-pub(crate) enum LastPath<'a> {
-    /// L's path is projected again for this one price.
-    Project,
-    /// L's path as the caller projected it once, for many prices; `None` when it could not be.
-    Given(Option<&'a Projection>),
-}
-
 /// The price of the request `projection` sends now, the path's tally being `tally`.
 pub(crate) fn projected(
     tree: &Tree,
@@ -630,7 +625,6 @@ pub(crate) fn projected(
     tally: Tally,
     cached: &Cached,
     facts: &EngineFacts,
-    last_path: LastPath<'_>,
 ) -> Price {
     let Some(reuse) = &facts.reuse else {
         return Price::Unknown {
@@ -649,11 +643,9 @@ pub(crate) fn projected(
         messages,
         tree,
     };
-    let held = match (&cached.served, last_path) {
-        (None, LastPath::Project | LastPath::Given(_)) => Held::NoLast,
-        (Some(served), LastPath::Project) => Held::of(&n, served.last()),
-        (Some(served), LastPath::Given(Some(path))) => Held::given(&n, served.last(), path),
-        (Some(_), LastPath::Given(None)) => Held::Unreadable,
+    let held = match &cached.served {
+        None => Held::NoLast,
+        Some(served) => Held::of(&n, served.last()),
     };
     let series = Series {
         request: projection,

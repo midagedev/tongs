@@ -350,15 +350,6 @@ pub(crate) enum Held<'a> {
         /// The digest of L's list plus its answer, when on a path.
         answer: Option<PrefixDigest>,
     },
-    /// As `Projected`, with L's list projected once by the caller for many N (a tree's prices).
-    Given {
-        /// L's list's projection.
-        projection: &'a Projection,
-        /// L's messages.
-        len: u32,
-        /// The digest of L's list plus its answer, when on a path.
-        answer: Option<PrefixDigest>,
-    },
 }
 
 impl<'a> Held<'a> {
@@ -388,40 +379,12 @@ impl<'a> Held<'a> {
             None => Self::Unreadable,
         }
     }
-
-    /// As [`Held::of`], with L's path already projected by the caller (`path`, the projection of the path to L's
-    /// last entry): no projection is made here, so pricing many N re-reads L's path once in all.
-    pub(crate) fn given(n: &ThisRequest<'a>, last: &Last, path: &'a Projection) -> Self {
-        let Prior {
-            digest, messages, ..
-        } = last.prior;
-        if Chain::digest_at(n.projection, messages) == Some(digest) {
-            return Self::InRequest {
-                projection: n.projection,
-                len: messages,
-                answer: last.answer,
-            };
-        }
-        if Chain::digest_at(path, messages) == Some(digest) {
-            return Self::Given {
-                projection: path,
-                len: messages,
-                answer: last.answer,
-            };
-        }
-        Self::Unreadable
-    }
 }
 
 impl Chain for Held<'_> {
     fn digest_at(&self, at: u32) -> Option<PrefixDigest> {
         let (chain, len, answer): (&Projection, u32, Option<PrefixDigest>) = match self {
             Self::InRequest {
-                projection,
-                len,
-                answer,
-            }
-            | Self::Given {
                 projection,
                 len,
                 answer,
