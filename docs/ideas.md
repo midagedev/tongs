@@ -34,6 +34,22 @@ workers explore distinct optimization targets, hill-climb cheap fidelity-tested 
 
 - **Compaction that keeps the cache.** Compaction as a branch: the original stays, and the cost is quoted before it
   is paid.
-- **Holding up with weak models.** A layer that accepts and repairs the tool calls small local and free models get
-  slightly wrong (an empty string for an argument left out, for one).
+- **Hysteresis observation masking before LLM compaction.** Research on long-horizon coding agents (*The Complexity
+  Trap*, NeurIPS DL4C 2025 `[r: NeurIPS DL4C 2025]`) finds that replacing stale, bulky tool outputs (old `read`, `grep`,
+  and `shell` bodies) with short locators (`[masked: N lines in path]`) matches LLM-based summarization on SWE-bench
+  without extra model calls or semantic drift—especially valuable on local models that frequently turn summary requests
+  into tool calls (`docs/roadmap.md`). Masking in batches with hysteresis (trigger at a high watermark, prune down to a
+  low watermark once rather than mutating every turn) keeps the KV prefix stable between batches `[u]`.
+- **Constraint-preserving compaction against context rot.** Studies of multi-turn context rot (*Compact-Bench*, 2026
+  `[r: Compact-Bench 2026]`) show that standard summaries retain file paths and snippets while silently dropping active
+  negative/omission constraints and step order. Extending compaction summaries with an explicit *Active constraints &
+  decisions* block alongside the existing `todo` block is a wire-versioned candidate once measured `[u]`.
+- **Frozen verification tests (`ExecCritic` pattern).** When one agent trajectory writes both a patch and its own tests,
+  errors mutually agree; freezing an independently written regression test before edits begin (*ExecCritic*,
+  `[r: arXiv:2609.09133]`) prevents test tampering. In tongs this pairs naturally with `stop_checks` via an opt-in
+  read-only glob guard (`protect_globs` or read-only test paths during repair runs) `[u]`.
+- **Holding up with weak models (including content-hashed line anchors).** A layer that accepts and repairs the tool
+  calls small local and free models get slightly wrong (an empty string for an argument left out, for one), plus an
+  opt-in content-hashed line-anchor edit mode (`line:hash|` tags on `read` output targeted by `edit`, eliminating
+  verbatim whitespace reproduction loops on 8B–35B local models `[r: hashline 2026]`) `[u]`.
 - **Replay.** Run a journal again against another engine or model and show what changed; `tongs run` is half of it.
