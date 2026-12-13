@@ -390,11 +390,20 @@ fn discover_root(
             Ok(dir) if dir.is_dir() => dir,
             Ok(_) => continue,
             Err(error) => {
+                // A symlink whose target is gone has no `SKILL.md` to fix: the entry is named as what it is, so the host's
+                // row says to remove or mend the link, not to mend a file that was never the trouble.
+                let reason = if meta.file_type().is_symlink()
+                    && error.kind() == std::io::ErrorKind::NotFound
+                {
+                    "broken symlink".to_owned()
+                } else {
+                    format!("unreadable skill folder: {error}")
+                };
                 skipped.push(SkippedSkill {
                     name: folder_name,
                     path: entry_path,
                     source: root.label.clone(),
-                    reason: format!("unreadable skill folder: {error}"),
+                    reason,
                 });
                 continue;
             }
@@ -934,6 +943,54 @@ Before doing a task that matches a skill's description, call the `skill` tool wi
                     && item.reason.contains("outside the work folder")),
             "escaping project skills root must be reported in skipped: {:?}",
             catalog.skipped
+        );
+
+        fs::remove_dir_all(base).expect("clean temp dir");
+    }
+
+    // 2026-12-13: a symlink under a skills root whose target is gone was skipped as "unreadable skill folder: No such file
+    // or directory (os error 2)", which sends the person to a `SKILL.md` that was never the trouble. It is named as what it is.
+    #[cfg(unix)]
+    #[test]
+    fn a_broken_symlink_under_a_skills_root_is_skipped_as_a_broken_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let base = scratch("broken-symlink");
+        let root = base.join("skills");
+        fs::create_dir_all(&root).expect("mkdir skills");
+        symlink(base.join("gone"), root.join("dangling")).expect("broken symlink");
+        write_skill(
+            &root,
+            "whole",
+            "---\nname: whole\ndescription: A skill beside a broken symlink.\n---\nBody.\n",
+        );
+
+        let catalog = SkillCatalog::discover(&[SkillRoot {
+            origin: SkillOrigin::User,
+            label: "~/.agents/skills".to_owned(),
+            path: root,
+            boundary: None,
+        }]);
+
+        assert_eq!(
+            catalog.skipped.len(),
+            1,
+            "the broken symlink alone is skipped: {:?}",
+            catalog.skipped
+        );
+        assert_eq!(
+            (
+                catalog.skipped[0].name.as_str(),
+                catalog.skipped[0].reason.as_str()
+            ),
+            ("dangling", "broken symlink"),
+            "the entry is named as a broken symlink, not as a folder whose file cannot be read: {:?}",
+            catalog.skipped[0]
+        );
+        assert_eq!(
+            catalog.known_names(),
+            vec!["whole"],
+            "the skill beside it still loads"
         );
 
         fs::remove_dir_all(base).expect("clean temp dir");

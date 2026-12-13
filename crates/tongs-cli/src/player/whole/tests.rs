@@ -9,7 +9,7 @@ use tongs_core::engine::{Call, CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{EmptyEntry, Entry, EntryBody, Origin, Reask, Sent, UserEntry};
 use tongs_core::ids::EntryId;
 use tongs_core::outcome::{Reused, Usage, Verdict};
-use tongs_core::run::{RunEnd, Stop};
+use tongs_core::run::{Limits, RunEnd, Stop};
 use tongs_core::units::UnixMillis;
 use tongs_core::wire::RequestFields;
 
@@ -234,5 +234,29 @@ fn every_case_has_its_name_its_exit_code_and_a_line_that_reads_as_a_refusal() {
         Incomplete::Stopped(Stop::SlipLimit).to_string(),
         "incomplete_answer: the run stopped at `slip_limit` before the model ended its turn, and what arrived is on stdout — run the prompt again",
         "a stop that is not the length limit is named as the run spells it"
+    );
+}
+
+// 2026-12-13: the default of `--max-turns` has been the harness's own limit since 2026-12-12 (100 turns); this line still
+// said 24, the bound from before that. It now says whatever `Limits::default()` holds, so the two cannot drift apart again.
+#[test]
+fn the_turn_limit_line_names_the_default_of_max_turns_as_the_limits_hold_it() {
+    let line = Incomplete::Stopped(Stop::TurnLimit).to_string();
+    assert_eq!(
+        line,
+        format!(
+            "incomplete_answer: the run stopped at `turn_limit`, the bound on its turns (`--max-turns`, {} unless given), before the model ended its turn, and the session is saved up to there — raise --max-turns, or `tongs run -c PROMPT` goes on from it",
+            Limits::default().turns
+        ),
+        "the line whole, with the default read from the limits rather than written out a second time"
+    );
+    assert_eq!(
+        Limits::default().turns,
+        100,
+        "the default the line names today (PIN 2026-12-12 in the harness); if this moves, the line moves with it"
+    );
+    assert!(
+        !line.contains("24 unless given"),
+        "the bound from before 2026-12-12 is not said: {line}"
     );
 }

@@ -26,7 +26,7 @@ use tongs_core::run::TokioTimer;
 use tongs_core::store::{DirStore, FactStore, Holder};
 use tongs_core::units::Tokens;
 
-use self::report::{Kept, Seen};
+use self::report::{EntryBudget, Kept, Seen};
 use crate::app::{self, Env, Process, SESSIONS};
 use crate::args::{self, DoctorArgs};
 use crate::config;
@@ -102,15 +102,21 @@ pub(crate) fn run(
         // How a server takes a thinking budget is declared when it says so in the one word read, and else shown by one request
         // that carries the field, which a start makes too and asks only what it has no other answer to. The doctor asks again
         // whatever is kept: it is how a refusal that was kept is undone. An entry whose `effort_field` says the engine
-        // takes its effort another way is not asked: tongs sends it no `reasoning_budget`, whatever the answer would be.
+        // takes its effort another way is not asked: tongs sends it no `reasoning_budget`, whatever the answer would be, and
+        // the report says the budget is not used, whatever the server declares.
         let budget_ask = Ask::of(&settings);
         let budget_tokens = budget_ask.default_budget();
         let budget_field = settings.budget_field_name();
         let entry_takes_budget = settings
             .effort_field
             .is_none_or(|field| field == EffortField::ReasoningBudget);
+        let entry_budget = if entry_takes_budget {
+            EntryBudget::Allowed
+        } else {
+            EntryBudget::OtherEffortField
+        };
         let asked = if may_ask
-            && entry_takes_budget
+            && entry_budget == EntryBudget::Allowed
             && Learned::of(None, Declaring::of(engine.declared())).may_be_asked()
         {
             Some(
@@ -162,6 +168,7 @@ pub(crate) fn run(
             budget: asked,
             budget_field,
             budget_tokens,
+            entry_budget,
         };
         let text = if args.json {
             format!("{}\n", report::json(&seen, &kept))

@@ -8,7 +8,7 @@ use std::fmt;
 
 use tongs_core::engine::{Answer, FINISH_STOP};
 use tongs_core::entry::{Entry, EntryBody, Reask};
-use tongs_core::run::{RunEnd, Stop};
+use tongs_core::run::{Limits, RunEnd, Stop};
 
 use crate::exit::Exit;
 
@@ -122,8 +122,10 @@ impl fmt::Display for Incomplete {
             Self::Stopped(Stop::Length) => f.write_str(
                 "the answer was cut by the length limit (finish reason `length`), and what arrived is on stdout — ask for a shorter answer, or raise the server's limit on new tokens",
             ),
-            Self::Stopped(Stop::TurnLimit) => f.write_str(
-                "the run stopped at `turn_limit`, the bound on its turns (`--max-turns`, 24 unless given), before the model ended its turn, and the session is saved up to there — raise --max-turns, or `tongs run -c PROMPT` goes on from it",
+            Self::Stopped(Stop::TurnLimit) => write!(
+                f,
+                "the run stopped at `turn_limit`, the bound on its turns (`--max-turns`, {} unless given), before the model ended its turn, and the session is saved up to there — raise --max-turns, or `tongs run -c PROMPT` goes on from it",
+                Limits::default().turns
             ),
             Self::Stopped(stop) => write!(
                 f,

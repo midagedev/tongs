@@ -75,7 +75,15 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
         budget: None,
         budget_field: "reasoning_budget",
         budget_tokens: ReasoningBudget::Tokens(4096),
+        entry_budget: EntryBudget::Allowed,
     }
+}
+
+/// `asked` with the engine's entry declaring an `effort_field` that is no thinking budget, as `"effort_field":
+/// "reasoning_effort"` in the config file does.
+fn other_effort_field(mut asked: Seen<'_>) -> Seen<'_> {
+    asked.entry_budget = EntryBudget::OtherEffortField;
+    asked
 }
 
 /// The closing line where the budget, if one is kept, was declared by the server, which is what these tests keep.
@@ -464,6 +472,61 @@ fn a_budget_in_another_word_is_shown_as_the_server_wrote_it_and_declared_to_noth
         "the JSON carries the word as it came"
     );
     assert!(object["kept"]["thinking_budget"].is_null());
+}
+
+// 2026-12-13: an entry whose `effort_field` is `reasoning_effort` (a hosted glm-5.4's, say) makes tongs send that and no
+// thinking budget, whatever `/props` says of `reasoning_budget`. The `budget` row then asked for `"effort_field":
+// "reasoning_budget"` over the entry's own choice, or passed on a declaration nothing sends for, and `tongs will:` said
+// a budget would be asked for. The row says the budget is not used, and no line offers one.
+#[test]
+fn an_entry_that_sets_another_effort_field_is_asked_for_no_budget_whatever_the_server_declares() {
+    let engine = id();
+    let found = passing();
+    let per_request = Declaration {
+        reasoning_budget: Some("request".to_owned()),
+        ..Declaration::default()
+    };
+    let other_word = Declaration {
+        reasoning_budget: Some("server side".to_owned()),
+        ..Declaration::default()
+    };
+    let cases = [
+        ("/props declares a budget per request", Some(&per_request)),
+        ("/props names a word tongs does not read", Some(&other_word)),
+        ("/props is not answered", None),
+    ];
+    for (what, declared) in cases {
+        let asked = other_effort_field(seen(&engine, declared, &found));
+        let printed = text(&asked, &NOT_ASKED);
+        let shown = flat(&printed);
+        assert!(
+            shown.contains("– budget not used: the engine's entry sets a non-budget effort_field, so tongs sends no thinking budget")
+                && !shown.contains("✓ budget"),
+            "{what}: the row is open and says the budget is not used: {shown}"
+        );
+        assert!(
+            !shown.contains("set \"effort_field\"") && !shown.contains("reasoning_budget"),
+            "{what}: nobody is asked to write over the entry's field, and no line names a budget field: {shown}"
+        );
+        let lines = will(&asked, &NOT_ASKED);
+        assert!(
+            !lines.iter().any(|line| line.contains("thinking budget")),
+            "{what}: `tongs will:` says nothing of a budget: {lines:?}"
+        );
+        for line in printed.lines() {
+            assert!(
+                line.chars().count() <= WIDTH,
+                "{what}: a line of {} columns, over the {WIDTH} the report fits in: {line}",
+                line.chars().count()
+            );
+        }
+        let object = parsed(&json(&asked, &NOT_ASKED));
+        assert!(
+            object["budget_ask"].is_null()
+                && !object["will"].to_string().contains("thinking budget"),
+            "{what}: the object asks nothing and says nothing of a budget either: {object}"
+        );
+    }
 }
 
 #[test]

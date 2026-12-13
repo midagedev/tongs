@@ -43,6 +43,11 @@ const NO_FLOOR: &str = "judge no request against a floor, so verdicts stay no_fl
 // 1,024 and 128", as `tongs-fake`'s hosted profile pins it.
 const HOSTED_CACHE_MINIMUM: u64 = 1024;
 
+/// What the `budget` row says where the engine's entry names an `effort_field` that is no thinking budget
+/// ([`EntryBudget::OtherEffortField`]): tongs sends that for the effort and no `reasoning_budget`, whatever the server
+/// declares of one.
+const BUDGET_NOT_USED: &str = "not used: the engine's entry sets a non-budget effort_field, so tongs sends no thinking budget";
+
 /// What a run found, and who it was asked.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seen<'a> {
@@ -65,6 +70,24 @@ pub(crate) struct Seen<'a> {
     pub(crate) budget_field: &'a str,
     /// The budget value carried by the budget probe (the engine's default `medium`, 4096 by default).
     pub(crate) budget_tokens: ReasoningBudget,
+    /// Whether the engine's entry leaves a thinking budget to be sent ([`EntryBudget::Allowed`]) or names an `effort_field`
+    /// that is no thinking budget ([`EntryBudget::OtherEffortField`]): its requests then carry that for their effort and no
+    /// `reasoning_budget`, whatever the server declares of one, so the report says the budget is not used and asks for no
+    /// entry line.
+    pub(crate) entry_budget: EntryBudget,
+}
+
+/// Whether the engine's entry leaves a thinking budget to be sent, as [`Seen::budget`] and [`Seen::budget_field`] say, or
+/// names an `effort_field` that is no thinking budget, which is then what its requests carry for their effort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EntryBudget {
+    /// The entry names no `effort_field`, or names `reasoning_budget`: a thinking budget is sent, or asked about, as the
+    /// rest of the report says.
+    Allowed,
+    /// The entry names another `effort_field` (`reasoning_effort`, `thinking`, `template_kwargs`): no thinking budget is sent
+    /// whatever the server declares of one, so the `budget` row says that in place of what the server declares and of the
+    /// entry line it would otherwise ask for.
+    OtherEffortField,
 }
 
 /// What became of the facts the run measured.
@@ -232,13 +255,23 @@ fn rows(found: &Findings) -> [Row; 5] {
 /// The row of the thinking budget: what the server declares of one at `/props`, in the one word read
 /// ([`Declaration::BUDGET_PER_REQUEST`]), else what the one probe request came to (`asked`). A 2xx without a declaration
 /// gives no sign the server read the field and is marked open (`–`), never passed (`✓`). Any other word is said as not
-/// declared, as the server wrote it, and nothing is guessed. It is a row of its own and not one of the checks.
+/// declared, as the server wrote it, and nothing is guessed. It is a row of its own and not one of the checks. Where the
+/// engine's entry names an `effort_field` that is no thinking budget (`entry`), none is sent whatever the server says, and
+/// the row says so in place of what the server declares and of the entry line it would otherwise ask for.
 fn budget_row(
     declared: Option<&Declaration>,
     asked: Option<BudgetAsked>,
     budget_tokens: ReasoningBudget,
     budget_field: &str,
+    entry: EntryBudget,
 ) -> Row {
+    if entry == EntryBudget::OtherEffortField {
+        return Row {
+            mark: Mark::Open,
+            label: "budget",
+            text: BUDGET_NOT_USED.to_owned(),
+        };
+    }
     let (mark, text) = match (declared, asked) {
         (Some(declared), _) if declared.budget_per_request() => (
             Mark::Passed,
@@ -577,8 +610,15 @@ fn about_window(declared: Option<&Declaration>, configured: Option<Tokens>) -> V
 
 /// What tongs does with a thinking budget: where the server declared that it takes one, or the one probe did not
 /// refuse the field, ask for one by level, and by default, where the entry says nothing of how. It does so at every start,
-/// since a start reads the declaration, or asks once and keeps the answer, itself: `--save` is not what turns it on.
+/// since a start reads the declaration, or asks once and keeps the answer, itself: `--save` is not what turns it on. `None`
+/// where the server says nothing and nothing was asked, and where the entry names an `effort_field` that is no thinking
+/// budget ([`EntryBudget::OtherEffortField`]), whatever the server says.
 fn about_budget(seen: &Seen<'_>) -> Option<String> {
+    // The entry's own field is what the requests carry for their effort: no thinking budget is asked for, whatever the
+    // server declares of one, so there is no line about one.
+    if seen.entry_budget == EntryBudget::OtherEffortField {
+        return None;
+    }
     let declared = seen.declared.is_some_and(Declaration::budget_per_request);
     let field = seen.budget_field;
     let by_level = format!(
@@ -727,6 +767,7 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
         seen.budget,
         seen.budget_tokens,
         seen.budget_field,
+        seen.entry_budget,
     );
     for row in rows(seen.found).into_iter().chain([budget]) {
         let first = format!(

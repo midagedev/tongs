@@ -198,14 +198,20 @@ pub(crate) fn listing(catalog: &SkillCatalog, off: Option<String>) -> SkillListi
     }
 }
 
-/// Named rows reporting malformed skills skipped during discovery, once at start.
+/// Named rows reporting malformed skills skipped during discovery, once at start. What to do about one is said by what is
+/// wrong: a symlink whose target is gone has no `SKILL.md` to fix, so its row says to remove or mend the link.
 pub(crate) fn skipped_rows(catalog: &SkillCatalog) -> Vec<String> {
     catalog
         .skipped
         .iter()
         .map(|skipped| {
+            let fix = if skipped.reason == "broken symlink" {
+                "remove or fix the broken symlink"
+            } else {
+                "fix its SKILL.md or remove the folder"
+            };
             format!(
-                "skill_skipped: {}/{}: {} — fix its SKILL.md or remove the folder",
+                "skill_skipped: {}/{}: {} — {fix}",
                 skipped.source, skipped.name, skipped.reason
             )
         })
@@ -289,6 +295,30 @@ mod tests {
             start_count_row(&catalog).as_deref(),
             Some("skills: 5 (2 project, 3 yours)"),
             "start count row matches spec format"
+        );
+    }
+
+    // 2026-12-13: a skill folder that is a broken symlink has no `SKILL.md` to fix, so its row says what to do with the link;
+    // every other skipped skill keeps the line that sends the person to its file.
+    #[test]
+    fn skipped_rows_say_what_to_do_about_a_broken_symlink_and_about_any_other_skipped_skill() {
+        let skipped = |reason: &str| tongs_core::skills::SkippedSkill {
+            name: "dangling".to_owned(),
+            path: PathBuf::from("/home/u/.agents/skills/dangling"),
+            source: "~/.agents/skills".to_owned(),
+            reason: reason.to_owned(),
+        };
+        let catalog = SkillCatalog {
+            skipped: vec![skipped("broken symlink"), skipped("missing SKILL.md")],
+            ..SkillCatalog::default()
+        };
+        assert_eq!(
+            skipped_rows(&catalog),
+            vec![
+                "skill_skipped: ~/.agents/skills/dangling: broken symlink — remove or fix the broken symlink",
+                "skill_skipped: ~/.agents/skills/dangling: missing SKILL.md — fix its SKILL.md or remove the folder",
+            ],
+            "the prefix names the skill and why it was skipped the same way for each; what to do is the link's or the file's"
         );
     }
 }
