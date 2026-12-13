@@ -102,13 +102,13 @@ always admitted, so one huge session never deadlocks the fleet; the budget only 
 ## How a worker's exit is read
 
 A worker's `--json` stream ends with a `result` object; with the exit code its `stop`, `session` and `refusals` decide
-what the exit means `[r: live audit, tongs + glm-5.4, 2026-12]`:
+what the exit means (`docs/cli.md` exit codes):
 
 | exit | `stop` | what the coordinator does |
 |---|---|---|
 | `0` | `end_turn` | `ok`: the worker is done and replaced |
 | `80` | `end_turn` | `completed_with_refusals`: the answer is whole and the edits stand, only a call was refused (the exit is given for a whole answer alone); the `exit` event holds the refusal count, and the worker is replaced like a finished one |
-| `79` | `slip_limit`, with a `session` | `resume`, once: `tongs run --session <id> <correction> ...` with the worker's other flags, the correction naming the stop, so the request carries the session's warm prefix (`99.1 %` cache hit rate on a live `--session` resume); the resumed worker is counted at that prefix in the KV budget. A second `slip_limit` is `incomplete` and stops the worker |
+| `79` | `slip_limit`, with a `session` | `resume`, once: `tongs run --session <id> <correction> ...` with the worker's other flags, the correction naming the stop, so the request carries the session's warm prefix; the resumed worker is counted at that prefix in the KV budget. A second `slip_limit` is `incomplete` and stops the worker |
 | `79` | `turn_limit` | `turn_limited`: not resumed, since `--max-turns` is the orchestrator's own bound |
 | `79` | anything else | `incomplete`: stopped |
 | other | | `failed`: stopped |

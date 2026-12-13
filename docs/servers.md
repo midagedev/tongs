@@ -226,4 +226,8 @@ since is recorded.
 
 A hosted GLM-5.4 on its vendor's endpoint (z.ai, the OpenAI chat protocol) is what tongs's own development rounds have
 run on since 2026-12-12: long sessions that read, edit and run commands in this repository. No count of those sessions
-was kept, so this is a statement of use and not a measurement.
+was kept, so this is a statement of use and not a measurement. On 2026-12-14 `tongs doctor --hosted-cache --save` was
+recorded against that endpoint (`granular:4096:64` in 11 samples / 20 probe requests,
+[`records/2026-12-14-hosted-glm54.md`](records/2026-12-14-hosted-glm54.md)), and `bloomery-serve` 0.4.7 was recorded
+against `Qwen4-35B-A3B`, `Qwen3.8-Flash-Next`, and `DeepSeek-V4.1-Flash`
+([`records/2026-12-14-local-bloomery.md`](records/2026-12-14-local-bloomery.md)).

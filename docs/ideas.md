@@ -16,13 +16,10 @@ Open decision: snapshots through git (a shadow ref per node) or a store of tongs
 
 ## 2. Learn a hosted API's cache rule
 
-`tongs doctor --save` measures `live-append` and `whole` today from a short base request, its exact repeat, and one
-extension, on a server that reports cached tokens. Hosted APIs report cached tokens too, but their rule is `granular`
-(nothing below a minimum prefix, then fixed-size steps), and without it every verdict stays `no_floor`. `tongs-core`
-now has `probe::probe_granular` to infer `granular:MIN:STEP` from calibrated exact-repeat pairs, leaving CLI wiring
-and TTL measurement (waiting between repeats to learn how long a hosted cache stays warm) to build next. Then a local
-server and a hosted API both get `met`/`missed` and a quoted price, and on a hosted API the price is money: what this
-turn saved, and how long until the cache goes cold.
+`tongs doctor --hosted-cache --save` now probes and saves `granular:MIN:STEP` from calibrated exact-repeat pairs
+(`docs/records/2026-12-14-hosted-glm54.md`), leaving cache TTL measurement (waiting between repeats to learn how long a
+hosted cache stays warm) to build next. Then a local server and a hosted API both get `met`/`missed` and a quoted price,
+and on a hosted API the price is money: what this turn saved, and how long until the cache goes cold.
 
 ## 3. Racing branches
 
@@ -41,9 +38,9 @@ workers explore distinct optimization targets, hill-climb cheap fidelity-tested 
   on SWE-bench without extra model calls or semantic drift—especially valuable on local models that frequently turn
   summary requests into tool calls (`docs/roadmap.md`). Follow-up prefix-caching economics studies (*Context Has a
   Price*, Nov 2026 `[r: arXiv Nov 2026]`) warn that mutating the prefix every turn invalidates KV caches and can add
-  more steps than it saves; `tongs-core::compaction::mask` therefore plans prefix-stable hysteresis batches (trigger
-  at a high watermark, prune down to a low watermark once, then stay silent across the band). Wiring those batches
-  into projection behind a wire-versioned break awaits multi-seed measurement `[u]`.
+  more steps than it saves; a prefix-stable hysteresis planner (trigger at a high watermark, prune down to a low
+  watermark once, then stay silent across the band) is staged off `main` and awaits wire-versioned multi-seed
+  measurement `[u]`.
 - **Serving-layer cache engineering (`drop` / `repos`) and fleet KV admission control.** Recent serving studies
   (*Cache Engineering for Agents*, Oct 2026 `[r: arXiv Oct 2026]`; *Bursts That Outlast Themselves*, Nov 2026
   `[r: arXiv Nov 2026]`) show two complementary frontiers for `tongs` paired with a local server like `bloomery`:

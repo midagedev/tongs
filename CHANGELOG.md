@@ -12,16 +12,18 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## 0.1.2 — 2026-12-14
+## 0.1.2 — unreleased
 
-Binary size brought back under the 10,000,000-byte release gate (10,129,248 to 9,335,496 bytes on x86_64 Linux, −7.84 %,
-664,504 bytes under the limit, R43) while keeping `panic = "unwind"` for RAII cleanup; bounded session memory via entry
-shedding and on-demand byte-range reload (80-byte slots, 1.21 MiB accounted heap over 2,000 compacted turns); and paired
+Binary size brought back under the 10,000,000-byte release gate (10,129,248 to 9,347,216 bytes on x86_64 Linux, −7.72 %,
+652,784 bytes under the limit, R43) while keeping `panic = "unwind"` for RAII cleanup; bounded session memory via entry
+shedding and on-demand byte-range reload (80-byte slots, 1.21 MiB accounted heap over 2,000 compacted turns); paired
 speedups across `grep` (2.84× wall), `edit8` (2.64× CPU), `view_session` (−17.1 %), `switch` (−21.7 %), and
-`Session::prices` (6.26×) (`docs/size.md`). Zero wire or journal format changes: every request matches `tests/golden/`
-byte for byte, and live runs on `bloomery-serve` 0.4.7 pass with unchanged KV-cache reuse.
+`Session::prices` (6.26×) (`docs/size.md`); hosted cache probing (`tongs doctor --hosted-cache`), session export
+(`tongs sessions export`), shell completions (`tongs completions`), and `.tongsignore`. Zero wire or journal format
+changes: every request matches `tests/golden/` byte for byte, and live runs on `bloomery-serve` 0.4.7
+(`docs/records/2026-12-14-local-bloomery.md`) and hosted `glm-5.4` (`docs/records/2026-12-14-hosted-glm54.md`) pass.
 
-### Binary size (−794 KB on x86_64 Linux)
+### Binary size (−782 KB on x86_64 Linux)
 
 - Release profile: kept `panic = "unwind"` so dropped guards end running `shell`, `page` and MCP process groups and
   remove sandbox temp folders and editor locks on panic (`docs/mcp.md`, `docs/size.md`), with `opt-level = "s"` on cold
@@ -55,29 +57,36 @@ byte for byte, and live runs on `bloomery-serve` 0.4.7 pass with unchanged KV-ca
 - chat: while `/tree` is closed on a shed session, turn-end refreshes build a bounded live-window snapshot in memory
   instead of hydrating the full tree every turn; opening `/tree` (`Ctrl-T` or `/tree`) loads the full tree on demand
   and closes the overlay with the named refusal if reload fails.
-- Measured on x86_64 Linux (2026-12-13), 2,000-turn bench with a compaction every 20 turns (10,101 entries, 12.71 MiB /
-  13,322,790 B journal on disk, byte-identical): 6 entries resident (10,095 shed), 80 B/slot, tree entries heap 0.04
-  MiB, total accounted heap 1.21 MiB (0.62 KiB/turn). Earlier 10-minute soak (`tools/bench/soak.py`, aarch64 Linux):
-  Arm A dropped from 9.1 MiB to 4.4 MiB (slope +34.162 → +3.241 MiB/h, `flat`), Arm D from 9.4 MiB to 4.0 MiB (+41.241
-  → +5.894 MiB/h).
+- Measured on x86_64 Linux (`memory_bound`, `docs/size.md`), 2,000-turn bench with a compaction every 20 turns
+  (10,101 entries, 12.71 MiB / 13,322,790 B journal on disk, byte-identical): 6 entries resident (10,095 shed),
+  80 B/slot, tree entries heap 0.04 MiB, total accounted heap 1.21 MiB (0.62 KiB/turn).
 
 ### Performance
 
 - `grep`: parent-dir descriptor opens, `Walker::without_sizes()`, SIMD `memchr(0)` binary check, reusable worker
   scratch buffers, batched parallel directory scan, and automatic SIMD `memchr::memmem` fast path for literal patterns
-  (plus `regex` `perf-dfa` + `perf-inline` for general regexes). Measured on x86_64 Linux against 0.1.1 over 30k+ cargo
-  registry files (`tools/bench/ab.py`): wall 521.68 to 240.25 ms (2.17× faster), CPU 426.85 to 268.80 ms (1.59× less
+  (plus `regex` `perf-dfa` + `perf-inline` for general regexes). Paired on x86_64 Linux against `770d4c4`
+  (`tools/bench/ab.py`, `docs/size.md`): wall 859.62 to 302.57 ms (2.84× faster), CPU 768.94 to 493.75 ms (1.56× less
   CPU).
 - `Session::prices`: replaced O(N²) per-node pricing with an O(N) held-chain prefix index (`HeldIndex` + incremental
-  `Track`, backed directly by `Last::chain`). Measured on a 10,031-entry session with 6,011 branch points
-  (`tree_overhead`): 67.53 to 12.81 ms (5.27× faster).
+  `Track`, backed directly by `Last::chain`). Paired on the 10,031-entry session with 6,011 branch points
+  (`tree_overhead`, `docs/size.md`): 67.644 to 10.812 ms (6.26× faster).
 - `edit` and `read`: trimmed unchanged prefix/suffix lines before unified diffing (`AppliedChange::of`), avoided double
   file opens and full-line `Vec<&str>` allocation in `read::render`, and used SIMD `memchr`/`memmem` in `edit`.
-  Measured on an 8 MB file (`ab.py`): `edit8` CPU 61.79 to 22.97 ms (2.69× faster), wall 181.46 to 140.20 ms; `read8`
-  CPU 15.74 to 13.89 ms.
+  Paired on an 8 MB file (`ab.py`, `docs/size.md`): `edit8` CPU 58.98 to 22.37 ms (2.64× faster), wall 183.00 to
+  145.25 ms; `read8` CPU 16.44 to 15.01 ms.
 - Journal replay and serialization: borrowed JSON keys, reused `FieldBuf` in `Journal::replay` and reload verification,
-  and replaced `#[serde(flatten)]` with direct `write_entry_json`. Measured on 10k-entry `MemStore` (`tree_overhead`):
-  `view_session` 19.89 to 18.49 ms; live agent peak RSS dropped from 9.0 MB to 7.5 MB on `bloomery-serve`.
+  replaced `#[serde(flatten)]` with direct `write_entry_json`, and hydrated owned `Snapshot` trees in place. Paired on
+  the 10k-entry `MemStore` fixture (`tree_overhead`, `docs/size.md`): `view_session` 19.492 to 16.152 ms (−17.1 %),
+  `switch` 9.476 to 7.423 ms (−21.7 %).
+
+### CLI & diagnostics
+
+- `tongs doctor --hosted-cache` (`tongs_core::probe::probe_granular`): calibrates and saves hosted `granular:MIN:STEP`
+  prefix-cache rules (`docs/records/2026-12-14-hosted-glm54.md`), plus config-aware `tongs doctor` reporting for
+  configured `context`, non-budget `effort_field`, and short-prompt `no_reuse` guidance.
+- `tongs sessions export` (`md` / `json`), `tongs completions` (`bash` / `zsh` / `fish`), `.tongsignore` ignore rules
+  in `list`/`grep`, and `tools/bench/discover.py` (`docs/discover.md`).
 
 ### tongs-core & Testing
 
@@ -89,8 +98,8 @@ byte for byte, and live runs on `bloomery-serve` 0.4.7 pass with unchanged KV-ca
   `Session::tree`, `Session::price`, `Session::prices` and `Snapshot::hydrate`, `Snapshot::tree`, `Snapshot::price`,
   `Snapshot::prices` are `async` (with `Snapshot::live_tree`, `Snapshot::card`, `Snapshot::is_hydrated` and
   `HydratedSnapshot`).
-- Added `TONGS_TEST_BIN` support across all CLI integration test suites (467 standalone release-binary E2E tests),
-  `crates/tongs-cli/tests/diet_contracts.rs`, `crates/tongs-core/tests/memory_bound.rs`, and `tools/bench/diet-gate.py`.
+- Added `TONGS_TEST_BIN` support across CLI integration test suites, `crates/tongs-cli/tests/diet_contracts.rs`,
+  `crates/tongs-core/tests/memory_bound.rs`, and `tools/bench/diet-gate.py`.
 
 ## 0.1.1 — 2026-12-13
 

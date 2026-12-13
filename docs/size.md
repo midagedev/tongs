@@ -458,7 +458,7 @@ judged by the same runner on its own build.
 
 ## 2026-12-14 — Release profile on x86_64 Linux (`opt-level = 3` on `tongs-core` and `tongs-tui`, `panic = "unwind"`)
 
-Conditions: 64-core `x86_64-unknown-linux-gnu` host (`ws`), comparing `770d4c4` (`B`, the `0.1.1` baseline before the
+Conditions: 64-core `x86_64-unknown-linux-gnu` host, comparing `770d4c4` (`B`, the `0.1.1` baseline before the
 `0.1.2` size-and-memory pass) against `1d4d94f` + `hydrate_tree_in_place` + `[profile.release]` with `panic = "unwind"`,
 `opt-level = "s"` globally, `opt-level = 3` on `tongs-core`, `tongs-tui`, `memchr`, and `serde_json`, and `opt-level = "z"`
 (with `strip = "symbols"`) on `tongs-cli` (`N`).
@@ -523,3 +523,26 @@ Two notes on reading the table:
 | `edit8`, CPU (ms) | 58.98 (56.78–65.03) | 22.37 (20.49–24.28) | 0.379 | 0.985 |
 | `https`, wall (ms) | 48.90 (43.88–107.17) | 49.22 (44.15–102.58) | 1.007 | 1.003 |
 | `https`, CPU (ms) | 6.64 (5.86–7.91) | 6.66 (6.05–8.01) | 1.002 | 1.013 |
+
+After the Markdown parser fixes (Series 3, +15,848 B) and removing unwired staged modules (Series 4, −4,128 B), the
+`x86_64-unknown-linux-gnu` release binary stands at **9,347,216 bytes** (**−782,032 bytes / −7.72 %** vs `770d4c4`,
+**652,784 bytes** under the 10,000,000-byte limit).
+
+### Bounded session memory (`memory_bound`, 2,000 compacted turns on x86_64 Linux)
+
+Verbatim output of `bench_2000_turns_heap_by_kind` (`crates/tongs-core/tests/memory_bound.rs`, release build on the
+64-core `x86_64-unknown-linux-gnu` host, 2026-12-14):
+
+```
+=== 2,000-turn bench (2000 turns, 100 compactions, 10101 total entries, 6 resident, 10095 shed, slot 80 B) ===
+journal on disk: 12.71 MiB (13322790 B)
+Tree entries heap: 0.04 MiB (45603 B), container+index est: 1.16 MiB (1212120 B)
+Projection messages: 9.19 KiB (9406 B), path pointers: 5 (40 B)
+TOTAL accounted heap: 1.21 MiB (0.62 KiB/turn)
+Linux RssAnon: before 0.45 MiB -> after 2.32 MiB (delta +1.87 MiB)
+Breakdown by entry kind:
+  header    :     2 entries |    0.03 MiB |    17.3 B/turn |  76.0%
+  tool      :     1 entries |    0.01 MiB |     3.9 B/turn |  17.1%
+  assistant :     2 entries |    0.00 MiB |     1.2 B/turn |   5.4%
+  user      :     1 entries |    0.00 MiB |     0.4 B/turn |   1.6%
+```

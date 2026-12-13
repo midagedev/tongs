@@ -2,8 +2,8 @@
 
 How `tongs` stays small (< 10 MB on every release target, R43), fast on interactive and tool paths, and bounded in memory
 over long sessions. This guide records the patterns, traps, and measurement gates established during the `0.1.2`
-size-and-memory pass (bringing the `x86_64` Linux release binary from **10,129,248 B** to **9,335,496 B**, −7.84 %,
-664,504 B under the 10 MB gate with `panic = "unwind"`, while speeding up `grep` 2.84×, `edit8` CPU 2.64×, and
+size-and-memory pass (bringing the `x86_64` Linux release binary from **10,129,248 B** to **9,347,216 B**, −7.72 %,
+652,784 B under the 10 MB gate with `panic = "unwind"`, while speeding up `grep` 2.84×, `edit8` CPU 2.64×, and
 `Session::prices` 6.26× `[m: docs/size.md, 2026-12-14]`).
 
 Read this before adding a dependency, a new `spawn_blocking` site, a sort call, a hot-path parser, or fields to a
@@ -149,20 +149,20 @@ When `tongs` only needs a focused subset of a heavy crate, prefer a clean, zero-
   - **Edge case:** Keep patterns containing `$` on the line-by-line path (`LineOnly`) and do not enable `.crlf(true)` on
     whole-text prefilters unless line semantics match identically.
 - **Batch worker items.** Hand batches of paths to worker threads rather than sending one file at a time across a
-  channel. Combined, these cut `grep` wall time **2.17×** (`0.461×` wall, `0.630×` CPU vs `0.1.1` `[m: ab.py, ws]`).
+  channel. Combined, these cut `grep` wall time **2.84×** (`0.352×` wall, `0.642×` CPU vs `770d4c4` `[m: docs/size.md, 2026-12-14]`).
 
 ### 5.2 File `read`, `edit`, and `diff`
 
 - Avoid cloning whole file buffers or splitting an 8 MiB file into `Vec<String>` when `&str` slices and `memchr` line
   indices suffice.
 - Search for literal `old_string` needles with `memchr::memmem` before scanning line boundaries (`edit8` CPU improved
-  **2.69×**, `0.372×` CPU vs `0.1.1` `[m: ab.py, ws]`).
+  **2.64×**, `0.379×` CPU vs `770d4c4` `[m: docs/size.md, 2026-12-14]`).
 
 ### 5.3 Algorithmic complexity in session tree and pricing
 
 - **Eliminate `O(N²)` ancestor walks.** `Session::prices` previously walked back to the root for every node; caching
   the held-chain prefix via `HeldIndex` / `Last::chain` (`crates/tongs-core/src/run/price.rs`) made pricing `O(N)` and
-  cut `Session::prices` on a 500-entry tree from **67.53 ms to 12.81 ms** (**5.27× faster** `[m: tree_overhead, ws]`).
+  cut `Session::prices` on the 10k-entry fixture from **67.644 ms to 10.812 ms** (**6.26× faster** `[m: docs/size.md, 2026-12-14]`).
 - Prefer binary search over linear scans when slot indices are monotonic (`materialize_window_with`), and short-circuit
   sorted inputs (`is_sorted()`).
 
@@ -174,7 +174,7 @@ When `tongs` only needs a focused subset of a heavy crate, prefer a clean, zero-
   allocating fresh buffers for every line.
 - **Skip unused hashes on read-only paths.** `Journal::view` and `Journal::peek` replay with `ReplayBacking::Unbacked`,
   skipping per-entry SHA-256 verification that is only needed for backed shedding/reloading (`view_session` dropped
-  from `21.85 ms` to `18.49 ms`, −15.4 % `[m: tree_overhead, ws]`).
+  from `19.492 ms` to `16.152 ms`, −17.14 % `[m: docs/size.md, 2026-12-14]`).
 - **Coalesce nearby byte-range reads (`DirStore::read_ranges`).** Sort ranges only if `!is_sorted()`, merge ranges
   separated by at most `READ_RANGES_COALESCE_GAP` (4 KiB, one OS page) into a single `seek` + `read_exact`, and move
   the read buffer without copying when a span contains a single range.
@@ -209,9 +209,8 @@ from `DirStore::read_ranges` (`crates/tongs-core/src/tree.rs`, `journal.rs`).
 - **Out-of-line sparse side tables:** Rare fields (such as compaction tails, present on < 1 % of entries) live in
   `Tree::compaction_tails: Vec<(u32, u32)>` rather than bloating every `Slot`.
 
-Measured on `memory_bound` (`crates/tongs-core/tests/memory_bound.rs`): a 2,000-turn session uses **1.21 MiB** of
-accounted heap (**0.62 KiB/turn**), and a live multi-turn session against `bloomery-serve` peaks at **7.5 MB RSS**
-`[m: ws x86_64 Linux, 2026-12-13]`.
+Measured on `memory_bound` (`crates/tongs-core/tests/memory_bound.rs`, recorded in `docs/size.md`): a 2,000-turn
+compacted session stays under 2 MiB total accounted heap (`1.21 MiB`, `0.62 KiB/turn` `[m: docs/size.md, 2026-12-14]`).
 
 ---
 
@@ -239,11 +238,11 @@ Run release measurements on a quiet Linux host (the same release profile `tools/
 cargo build --release --locked -p tongs-cli
 tools/check-size.sh target/release/tongs
 
-# 2. Release-binary E2E & diet contract suite
-TONGS_BIN=target/release/tongs cargo test -p tongs-cli --test diet_contracts --test prefix --test doctor
+# 2. Release-binary E2E & diet contract suite (absolute path: cargo runs tests in crates/tongs-cli)
+TONGS_TEST_BIN="$(pwd)/target/release/tongs" cargo test --release -p tongs-cli --test diet_contracts --test prefix --test doctor
 
 # 3. End-to-end A/B timing with ruler (version, help, grep, read8, edit8, https)
-python3 tools/bench/ab.py /path/to/baseline/tongs target/release/tongs
+python3 tools/bench/ab.py --base /path/to/baseline/tongs --alt target/release/tongs
 
 # 4. Core session-tree and pricing budgets (open, view, switch, Session::prices)
 cargo test --release -p tongs-core --test tree_overhead -- --ignored --nocapture
