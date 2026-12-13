@@ -256,6 +256,7 @@ fn effect_json(effect: &Effect) -> Value {
             "file": file,
             "text": text,
         }),
+        Effect::Skill { name } => json!({"kind": "skill", "name": name}),
     }
 }
 

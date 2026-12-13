@@ -64,6 +64,10 @@ tongs
     N, drop N or
     clear change it
     between runs
+  /skills
+    the Agent Skills
+    loaded for this
+    session
   /stats
     last run and
     session speed:
@@ -113,7 +117,7 @@ tongs
     message, not as
     a command
 
-  ↑ 110 lines above
+  ↑ 114 lines above
 ────────────────────
 ›
 --

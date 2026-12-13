@@ -532,6 +532,7 @@ const FLAGS: &[(&str, Link)] = &[
     ("--reduced-motion", Link::Key("reduced_motion")),
     ("--sandbox", Link::Key("sandbox")),
     ("--no-memory", Link::Key("memory")),
+    ("--no-skills", Link::Key("skills")),
     ("--no-page-check", Link::Key("page_check")),
     ("--max-turns", Link::Key("max_turns")),
     ("--timeout", Link::Key("timeout")),

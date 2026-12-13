@@ -63,6 +63,7 @@ use super::overview::Overview;
 use super::page_check::PageCheck;
 use super::percent::Percent;
 use super::resolve::Pick;
+use super::skills::Skills;
 use super::todo::{TodoListing, TodoNudge};
 use crate::language::Language;
 use crate::system;
@@ -140,6 +141,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "memory",
             "on (the default) or off, for tongs chat and tongs run PROMPT: on tells a new session the notes earlier sessions saved (plain text files you can read and edit, `tongs memory` lists them) and lists the remember and forget tools; off writes no note into the session, lists no tool, and reads and writes no notes file; --no-memory turns it off for one command",
+        ),
+        (
+            "skills",
+            "on (the default) or off, for tongs chat and tongs run PROMPT: on discovers Agent Skills (`SKILL.md`) from the project and user folders, adds a `# Skills` block to a new session's system text when at least one skill is found, and lists the `skill` tool; off reads no skills folder and adds nothing; --no-skills turns it off for one command",
         ),
         (
             "overview",
@@ -599,6 +604,7 @@ impl fmt::Debug for McpServer {
 /// `ask_budget` and `browser_gpu` (`on` or `off`) and `todo_nudge` (`off` or `once`); `None` where the file says nothing.
 struct Switches {
     memory: Option<Memory>,
+    skills: Option<Skills>,
     overview: Option<Overview>,
     todo: Option<TodoListing>,
     todo_nudge: Option<TodoNudge>,
@@ -631,6 +637,8 @@ pub(crate) struct File {
     pub(crate) history: Option<History>,
     /// Whether sessions read and save notes; `None` when the file says nothing, which is on.
     pub(crate) memory: Option<Memory>,
+    /// Whether sessions load Agent Skills; `None` when the file says nothing, which is on.
+    pub(crate) skills: Option<Skills>,
     /// Whether a new session's place note shows the work folder's top level; `None` when the file says nothing, which is
     /// on.
     pub(crate) overview: Option<Overview>,
@@ -886,31 +894,25 @@ impl Reader<'_> {
             .map(|value| self.flag(value, &root_key.child("reduced_motion")))
             .transpose()?
             .unwrap_or(false);
-        let notify = self.optional_text(map, "notify", &root_key)?;
-        let notify = notify
-            .map(|word| {
-                Notify::word(&word)
-                    .ok_or_else(|| self.bad(&root_key.child("notify"), "is not bell, osc9 or off"))
-            })
-            .transpose()?;
+        let notify = self.optional_word(
+            map,
+            "notify",
+            &root_key,
+            Notify::word,
+            "is not bell, osc9 or off",
+        )?;
         let keyboard_probe = self.keyboard_probe(map, &root_key)?;
-        let history = self.optional_text(map, "history", &root_key)?;
-        let history = history
-            .map(|word| {
-                History::word(&word)
-                    .ok_or_else(|| self.bad(&root_key.child("history"), "is not on or off"))
-            })
-            .transpose()?;
+        let history =
+            self.optional_word(map, "history", &root_key, History::word, "is not on or off")?;
         let switches = self.switches(map, &root_key)?;
         let (page_check, browser) = self.page(map, &root_key)?;
-        let sandbox = self.optional_text(map, "sandbox", &root_key)?;
-        let sandbox = sandbox
-            .map(|word| {
-                Sandbox::parse(&word).ok_or_else(|| {
-                    self.bad(&root_key.child("sandbox"), "is not work-folder or off")
-                })
-            })
-            .transpose()?;
+        let sandbox = self.optional_word(
+            map,
+            "sandbox",
+            &root_key,
+            Sandbox::parse,
+            "is not work-folder or off",
+        )?;
         let max_turns = map
             .get("max_turns")
             .map(|value| {
@@ -960,6 +962,7 @@ impl Reader<'_> {
             keyboard_probe,
             history,
             memory: switches.memory,
+            skills: switches.skills,
             overview: switches.overview,
             todo: switches.todo,
             todo_nudge: switches.todo_nudge,
@@ -981,6 +984,20 @@ impl Reader<'_> {
                 None => StopChecks::default(),
             },
         })
+    }
+
+    /// Reads an optional string key and parses it with `parse`, returning `why` when it fails.
+    fn optional_word<T>(
+        &self,
+        map: &Map<String, Value>,
+        name: &str,
+        root_key: &Key,
+        parse: fn(&str) -> Option<T>,
+        why: &'static str,
+    ) -> Result<Option<T>, Error> {
+        self.optional_text(map, name, root_key)?
+            .map(|word| parse(&word).ok_or_else(|| self.bad(&root_key.child(name), why)))
+            .transpose()
     }
 
     /// The two keys that decide the system text: `system` (a choice of text, not empty) and `language` (the reply language:
@@ -1012,6 +1029,7 @@ impl Reader<'_> {
     fn switches(&self, map: &Map<String, Value>, root_key: &Key) -> Result<Switches, Error> {
         Ok(Switches {
             memory: self.on_off(map, "memory", root_key, Memory::word)?,
+            skills: self.on_off(map, "skills", root_key, Skills::word)?,
             overview: self.on_off(map, "overview", root_key, Overview::word)?,
             todo: self.on_off(map, "todo", root_key, TodoListing::word)?,
             todo_nudge: self.worded(

@@ -133,7 +133,7 @@ is built.
   warn tone from 85 %; on a terminal too short for the hint row (under eight rows) the status rule's five-cell bar
   stands in for it.
 
-  The other answers (`/help`, `/config`, `/stats`, `/mcp`, `/memory`) stay in the transcript, where they are read and
+  The other answers (`/help`, `/config`, `/stats`, `/mcp`, `/memory`, `/skills`) stay in the transcript, where they are read and
   scrolled. When the screen has fewer rows than an answer has above the input, a dim line over the status rule says how
   many rows of it are above the top of the screen (`↑ 44 lines above`), until the next key. The session list (`Ctrl-O`)
   and the tree (`Ctrl-T`) count what they cannot show the same way, with `… N more` above and below.
@@ -151,6 +151,7 @@ is built.
   | `/mcp` | the MCP servers of the config file and how each started |
   | `/memory` | the notes earlier sessions saved, and the files they are in |
   | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs |
+  | `/skills` | the Agent Skills loaded for this session |
   | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
   | `/config` | the settings in force, each with where it came from |
   | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
@@ -158,6 +159,10 @@ is built.
   | `/thinking` | how the model's reasoning is shown: whole, one row a thought, or not at all (show.thinking); each press is the next |
   | `/inspect` | inspect reasoning and tool activity from this session (Ctrl-X) |
   | `/quit` | leave the chat (Ctrl-D) |
+
+  Loaded Agent Skills can also be invoked directly as `/<name>` or `/<name> <text>`, which sends a user message asking
+  the model to use that skill (a built-in command always wins on a name clash, and `//<name>` sends `/<name>` as plain
+  text). When skills are loaded, the first screen shows their count in the dim start rows (`skills: 5 (2 project, 3 yours)`).
 
 - **The todo list.** For work of three or more steps, or when you ask for a list, the model keeps a short checklist with
   one tool, `todo`: it sends the whole list each time (at most 20 items of at most 120 characters, one item `doing`) and

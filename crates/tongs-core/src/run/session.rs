@@ -173,7 +173,7 @@ impl State {
         self.tools = SessionTools::opened(
             seats.tools.as_ref(),
             self.journal.tree(),
-            self.tools.work().clone(),
+            self.tools.base_work().clone(),
             self.sight,
         );
     }

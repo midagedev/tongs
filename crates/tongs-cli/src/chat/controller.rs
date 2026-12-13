@@ -107,7 +107,8 @@ use tongs_tui::title;
 use tongs_tui::{
     Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
     NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme, SessionId as CardId, Show, ShowKey,
-    State, Stop, TodoChange, TodoSwitch, Tokens, Ui, UiEvent, copy_to_clipboard, opens_editor,
+    SkillCommand, SkillListing, State, Stop, TodoChange, TodoSwitch, Tokens, Ui, UiEvent,
+    copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -622,6 +623,8 @@ pub(crate) struct Controller {
     notices: Vec<Notice>,
     /// The MCP servers of this process, which `/mcp` reads as they stand when it is typed.
     servers: Arc<Servers>,
+    /// The Agent Skills listing for `/skills`.
+    skills: SkillListing,
     /// What the file says of the engine's context window and when to compact, and where the policy stands (armed, or
     /// stopped by an automatic compaction the model answered unusably): the one place the policy is held. A new session
     /// arms it again ([`Controller::enter`]); so does a compaction run that worked, at its end ([`Controller::run_done`]).
@@ -676,6 +679,7 @@ impl Controller {
             todo: TodoSwitch::Off,
             notices: Vec::new(),
             servers: Arc::new(Servers::off(Off::NoMcp)),
+            skills: SkillListing::default(),
             context: Context::Unknown,
             history: History::Off,
             mode: None,
@@ -690,6 +694,12 @@ impl Controller {
     /// Tells the controller the colour scheme chosen by `--theme` or the config file.
     pub(crate) fn scheme(&mut self, scheme: Scheme) {
         self.show(UiEvent::SchemeIs { scheme });
+    }
+
+    /// Tells the controller the loaded Agent Skills for `/<name>` and the catalog for `/skills`.
+    pub(crate) fn skills(&mut self, commands: Vec<SkillCommand>, listing: SkillListing) {
+        self.skills = listing;
+        self.show(UiEvent::Skills { skills: commands });
     }
 
     /// Tells the controller what was read of the work folder at start-up. The UI is told only what there is to name; what
@@ -2730,6 +2740,9 @@ impl Controller {
                         next_step: "type /todo to see the list and its numbers".to_owned(),
                     }),
                 },
+                Effect::ListSkills => self.show(UiEvent::SkillsListed {
+                    listing: self.skills.clone(),
+                }),
                 Effect::ListMcp => self.show(UiEvent::McpListed {
                     listing: self.servers.listing(&self.here.tools),
                 }),

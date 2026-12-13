@@ -41,6 +41,9 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                   done N, drop N or
                   clear change it
                   between runs
+  /skills         the Agent Skills
+                  loaded for this
+                  session
   /stats          last run and session
                   speed: tokens a
                   second, prompt
@@ -72,7 +75,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                   message, not as a
                   command
 
-  ↑ 57 lines above
+  ↑ 60 lines above
 ────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline      qwen3.8-27b q4

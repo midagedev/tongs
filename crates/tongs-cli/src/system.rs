@@ -281,13 +281,15 @@ pub(crate) struct Piece {
     pub(crate) bytes: usize,
 }
 
-/// What a new session's system text is made of: the chosen text, the reply language and the project file, read before the
-/// session is made.
+/// What a new session's system text is made of: the chosen text, the reply language, the project file and the
+/// discovered Agent Skills block, read before the session is made.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Parts {
     base: Base,
     project: Project,
     language: Option<Language>,
+    /// The `# Skills` system block and how many skills it lists; `None` when skills are off or none were found.
+    skills: Option<(String, usize)>,
 }
 
 impl Parts {
@@ -298,7 +300,15 @@ impl Parts {
             base,
             project,
             language,
+            skills: None,
         }
+    }
+
+    /// Attaches the `# Skills` block (listing `count` skills) to be appended after the project file in sessions that
+    /// have tools; `None` or `count == 0` leaves the system text unchanged.
+    pub(crate) fn with_skills(mut self, block: Option<String>, count: usize) -> Self {
+        self.skills = block.filter(|_| count > 0).map(|text| (text, count));
+        self
     }
 
     /// What the person is told of which project file the session was made from, where it is not the plain case
@@ -331,16 +341,29 @@ impl Parts {
         }
     }
 
-    /// The system text of a new session that lists `tools`: the chosen text and the project file joined as the module
-    /// says. `None` when there is no text at all, and then the session has no system message.
+    /// The system text of a new session that lists `tools`: the chosen text, the project file and, when tools are
+    /// listed and skills were discovered, the `# Skills` block joined as the module says. `None` when there is no text
+    /// at all, and then the session has no system message.
     pub(crate) fn text(&self, tools: Listing) -> Option<String> {
         let chosen = self.base.chosen(tools, self.language.as_ref());
         let project = self.project.system_text();
         let join = self.project.name().map_or(PROJECT_JOIN, project_join);
-        match (chosen, project) {
+        let prefix = match (chosen, project) {
             (Some(chosen), Some(project)) => Some(format!("{chosen}{join}{project}")),
             (Some(chosen), None) => Some(chosen),
             (None, project) => project,
+        };
+        let skills = (tools != Listing::NoTools)
+            .then_some(self.skills.as_ref())
+            .flatten();
+        match (prefix, skills) {
+            (Some(prefix), Some((block, _))) => {
+                let sep = skills_sep(&prefix);
+                Some(format!("{prefix}{sep}{block}"))
+            }
+            (Some(prefix), None) => Some(prefix),
+            (None, Some((block, _))) => Some(block.clone()),
+            (None, None) => None,
         }
     }
 
@@ -349,7 +372,9 @@ impl Parts {
         let mut pieces = Vec::new();
         let project = self.project.system_text();
         let language = self.language.as_ref();
-        if let Some(chosen) = self.base.chosen(tools, language) {
+        let chosen = self.base.chosen(tools, language);
+        let mut prefix_tail: Option<&str> = None;
+        if let Some(chosen) = chosen.as_deref() {
             // A language after a file's text is a part of its own: the newline and the sentence.
             let appended = match (&self.base, language) {
                 (Base::File(_), Some(language)) => Some(1 + language.sentence().len()),
@@ -390,14 +415,36 @@ impl Parts {
                     bytes: self.project.name().map_or(PROJECT_JOIN, project_join).len(),
                 });
             }
+            prefix_tail = Some(chosen);
         }
-        if let (Some(project), Some(path)) = (project, self.project.path()) {
+        if let (Some(project), Some(path)) = (project.as_deref(), self.project.path()) {
             pieces.push(Piece {
                 from: format!("project file {}", path.display()),
                 bytes: project.len(),
             });
+            prefix_tail = Some(project);
+        }
+        if tools != Listing::NoTools
+            && let Some((block, count)) = &self.skills
+        {
+            let sep_len = prefix_tail.map_or(0, |tail| skills_sep(tail).len());
+            pieces.push(Piece {
+                from: format!("skills ({count})"),
+                bytes: sep_len + block.len(),
+            });
         }
         pieces
+    }
+}
+
+/// The blank-line separator between `prefix` and the `# Skills` block.
+fn skills_sep(prefix: &str) -> &'static str {
+    if prefix.ends_with("\n\n") {
+        ""
+    } else if prefix.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
     }
 }
 

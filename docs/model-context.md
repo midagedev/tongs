@@ -8,7 +8,9 @@ there is.
 
 - **The system text** is fixed for the life of a session and kept in its header, so it stays in the cached prefix. It is
   the chosen text, then, when the folder has an `AGENTS.md` (or a `CLAUDE.md` and no `AGENTS.md`), a blank line, the
-  heading `# Project instructions (from AGENTS.md)` (`from CLAUDE.md` for that file), a blank line and the file's text.
+  heading `# Project instructions (from AGENTS.md)` (`from CLAUDE.md` for that file), a blank line and the file's text,
+  and then, for a session with tools when at least one Agent Skill was discovered, a blank line and the `# Skills` block
+  (see "Agent Skills" below).
   The chosen text is the built-in one for a session with tools, a shorter one for a session with none (`--no-tools`, and
   `tongs run -p`), or what `system` says. `tongs config --system` prints exactly the text a new session started in this
   folder would send, and one line a part on stderr with its source and byte length; with `--no-tools` it prints the text
@@ -84,6 +86,42 @@ a short checklist (`docs/chat.md`, "The todo list").
 - **The nudge.** With `"todo_nudge": "once"`, a run the model ends with no tool call while items are left asks once
   more: a `todo_nudge` note with the block and `items are left: continue, or say why the task stops here`, never twice
   in a run. Off by default, because what it does to a run has not been measured.
+
+## Agent Skills
+
+Reusable instruction packages following the Agent Skills format (`<name>/SKILL.md` with YAML front matter).
+
+- **Discovery order.** When a new session with tools starts (and skills are not disabled), tongs scans six roots in
+  order; on a name clash the first found wins and later copies are reported as shadowed in `/skills`:
+  1. `<work folder>/.tongs/skills/<name>/SKILL.md` (project)
+  2. `<work folder>/.agents/skills/<name>/SKILL.md` (project)
+  3. `<work folder>/.claude/skills/<name>/SKILL.md` (project)
+  4. `$XDG_CONFIG_HOME/tongs/skills/` (or `~/.config/tongs/skills/`), `~/.agents/skills/`, `~/.claude/skills/` (yours)
+
+  Each skill folder must hold a `SKILL.md` file (at most 256 KiB, UTF-8) with `---` YAML front matter defining `name`
+  (matching the folder name: lowercase ASCII letters, digits and single internal hyphens, 1–64 chars) and a non-empty
+  `description`. Unknown front-matter keys are ignored. A malformed skill never stops the session: it is skipped and
+  named once at start (`skill_skipped: …`) and listed under `skipped:` in `/skills`.
+- **The `# Skills` system block.** Listed skills are sorted by name, with each description cut at a word boundary at
+  240 characters, capped at 64 skills (overflow is reported in `/skills`). When zero skills exist, nothing is appended
+  to the system text and the `skill` tool is not registered, so requests are byte-for-byte unchanged. The block is fixed
+  in the session header when the session is created; reopening a session (`-c` / `--session`) sends the exact system
+  text and tool list its header recorded, so the prompt cache prefix holds even if skills on disk changed.
+- **The `skill` tool.** Calling `skill` with `{"name": "..."}` returns the `SKILL.md` body with its front matter
+  removed, lists companion files in the skill folder, and grants read-only access to that skill folder for the rest of
+  the session (persisted in the journal as a `grant_dir` policy entry so reopened sessions keep it). `read`, `list` and
+  `grep` work inside the granted folder; `write`, `edit` and `move` are refused (`read_only`). Loading a skill asks no
+  approval in any mode (`ask`, `edits`, `plan`, `all`). An unknown skill name is refused with the list of known names.
+- **In the chat.** The first screen names the count (`skills: 5 (2 project, 3 yours)`) in the dim start rows; nothing
+  when none are loaded. `/skills` lists loaded, unlisted, skipped and shadowed skills. Typing `/<name>` or
+  `/<name> <text>` sends a user message asking the model to use that skill; built-in slash commands always win on a name
+  clash.
+- **Turning them off.** `--no-skills` (or `"skills": "off"` in the config file) disables all discovery, omits `# Skills`
+  and does not register `skill`. `--no-project-file` drops the three project skill roots (along with `AGENTS.md` and
+  `CLAUDE.md`) while keeping your user skills.
+- **Starter `tongs` skill.** The repository ships an opt-in starter skill at `skills/tongs/SKILL.md` for inspecting and
+  updating `tongs` settings with `tongs config` (copy `skills/tongs` into `~/.config/tongs/skills/tongs` to enable it;
+  it is not auto-loaded so sessions with no installed skills stay byte-for-byte unchanged).
 
 ## Memory
 

@@ -92,14 +92,14 @@ Works today:
 - A reuse meter and speed line each turn
 - Waits and retries when a server is busy
 - Headless runs: bounds, JSON events, exit codes
-- Notes that outlive a session, and compaction
+- Notes that outlive a session, Agent Skills (`SKILL.md`), and compaction
 - A todo list the model keeps and you can edit
 
 Does not exist yet:
 
 - A Windows build
 - An ACP or RPC mode, or sub-agents
-- Skills, hooks, plugins, background jobs
+- Hooks, plugins, background jobs
 - Git awareness beyond `.gitignore`
 - Web fetch and search, IDE integration
 - Undoing file changes when you switch branches

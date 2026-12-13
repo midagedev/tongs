@@ -79,6 +79,11 @@ pub enum Effect {
         /// The note's text, as sent: at most [`crate::memory::LINE_MAX`] bytes.
         text: String,
     },
+    /// Reads a named skill's `SKILL.md` and grants read-only access to its folder.
+    Skill {
+        /// The skill name requested.
+        name: String,
+    },
 }
 
 impl Effect {
@@ -108,6 +113,7 @@ impl Effect {
                 file,
                 text,
             } => format!("remove the note {text:?} from the notes {scope} ({file})"),
+            Self::Skill { name } => format!("load skill {name}"),
         }
     }
 
@@ -116,7 +122,7 @@ impl Effect {
     #[must_use]
     pub const fn is_beyond_reading(&self) -> bool {
         match self {
-            Self::Read(_) => false,
+            Self::Read(_) | Self::Skill { .. } => false,
             Self::Write(_)
             | Self::Move { .. }
             | Self::Network { .. }
@@ -170,7 +176,7 @@ impl Effect {
                 tool: tool.clone(),
             }],
             // No part: each call names its file and its line, so an "always" would cover lines nobody read.
-            Self::Memory { .. } => Vec::new(),
+            Self::Memory { .. } | Self::Skill { .. } => Vec::new(),
         }
     }
 }

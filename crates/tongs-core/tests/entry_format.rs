@@ -717,6 +717,21 @@ fn side_goldens() -> Vec<(Entry, &'static str)> {
             ),
             r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"policy","event":{"always":{"tool":"shell","key":"cargo test"}}}"#,
         ),
+        (
+            entry(
+                7,
+                Some(1),
+                EntryBody::Policy(PolicyEntry {
+                    event: PolicyEvent::GrantDir {
+                        added: Added {
+                            path: FolderPath::new("/skills/commit").unwrap(),
+                            access: Access::ReadOnly,
+                        },
+                    },
+                }),
+            ),
+            r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"policy","event":{"grant_dir":{"path":"/skills/commit","access":"read_only"}}}"#,
+        ),
     ]
 }
 

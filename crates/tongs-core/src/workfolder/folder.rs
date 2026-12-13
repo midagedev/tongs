@@ -217,6 +217,22 @@ impl Root {
     }
 }
 
+/// Result of dynamically granting a directory read-only to an existing [`WorkFolder`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrantOutcome {
+    /// The directory is already covered by an existing granted root (for example, inside the work
+    /// folder or already granted earlier in the session).
+    AlreadyCovered,
+    /// A new read-only root was added; `folder` holds the updated roots and `added` is the journal
+    /// record matching `--add-dir PATH:ro`.
+    Granted {
+        /// The updated work folder.
+        folder: WorkFolder,
+        /// The recorded added root.
+        added: Added,
+    },
+}
+
 /// The folders a session may touch, each resolved once: symlinks followed, so a root that is itself a link is the
 /// place it leads to. A limit, not a sandbox (design §7.4): it binds the file tools' paths, no process a command
 /// starts. The tools open a path below a root through `beneath::Dir`, so a change between the check and the
@@ -305,6 +321,53 @@ impl WorkFolder {
         Ok(Self {
             roots: granted,
             home: None,
+        })
+    }
+
+    /// Grants `dir` for reading only on top of this folder's roots, preserving `home`.
+    ///
+    /// Returns [`GrantOutcome::AlreadyCovered`] when the canonical directory already lies inside
+    /// an existing granted root (for example a project skill inside the work folder, or a skill
+    /// already loaded earlier in the session). Returns [`WorkFolderError::BadRoot`] with
+    /// [`RootFault::Overlaps`] when an existing root lies inside `dir`.
+    ///
+    /// # Errors
+    ///
+    /// What [`WorkFolder::granting`] refuses for an unreadable, missing, non-directory, or
+    /// overlapping root.
+    pub fn grant_read_only(&self, dir: &Path) -> Result<GrantOutcome, WorkFolderError> {
+        let root = grant(&StdProbe, dir, Access::ReadOnly)?;
+        if self
+            .roots
+            .iter()
+            .any(|held| root.canonical.is_within(&held.canonical, held.case))
+        {
+            return Ok(GrantOutcome::AlreadyCovered);
+        }
+        if let Some(held) = self
+            .roots
+            .iter()
+            .find(|held| held.canonical.is_within(&root.canonical, root.case))
+        {
+            return Err(WorkFolderError::BadRoot {
+                root: dir.to_string_lossy().into_owned(),
+                why: RootFault::Overlaps {
+                    with: held.folder.as_str().to_owned(),
+                },
+            });
+        }
+        let added = Added {
+            path: root.folder.clone(),
+            access: Access::ReadOnly,
+        };
+        let mut roots = self.roots.clone();
+        roots.push(root);
+        Ok(GrantOutcome::Granted {
+            folder: Self {
+                roots,
+                home: self.home.clone(),
+            },
+            added,
         })
     }
 

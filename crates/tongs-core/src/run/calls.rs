@@ -518,6 +518,13 @@ impl Run<'_, '_> {
         match ran {
             Ok(output) => {
                 let mut output = self.todo_answered(output);
+                if let Some(dir) = output.grant_dir().map(std::path::Path::to_path_buf)
+                    && let Some(named) = self.apply_grant_dir(&dir).await?
+                {
+                    repeats.record(call, &error_result(&named));
+                    let entry = self.failed(call, named, Some(took), effectful).await?;
+                    return Ok(Answered::usable(entry));
+                }
                 let exit = output.exit();
                 if let Some(post) = output.post() {
                     self.ctx.events.send(Event::Posted {
@@ -600,6 +607,24 @@ impl Run<'_, '_> {
         };
         let before = Standing::on_path(self.state.journal.tree(), self.state.projection.path());
         output.with_text(todo::answer(&list, before.list()))
+    }
+
+    /// Grants read-only access to `dir` for the rest of this session and appends a synced
+    /// [`PolicyEvent::GrantDir`] side entry when a new root was added. Returns `Ok(Some(named))`
+    /// if the folder itself cannot be opened (a tool-level failure), or `Err` on a journal I/O
+    /// error.
+    async fn apply_grant_dir(&mut self, dir: &std::path::Path) -> Result<Option<Named>, RunError> {
+        match self.state.tools.grant_read_only(dir) {
+            Ok(Some(added)) => {
+                self.append_side(EntryBody::Policy(PolicyEntry {
+                    event: PolicyEvent::GrantDir { added },
+                }))
+                .await?;
+                Ok(None)
+            }
+            Ok(None) => Ok(None),
+            Err(error) => Ok(Some(Named::of(&ToolError::WorkFolder(error))?)),
+        }
     }
 
     /// Writes the blob of each image a call returned, before the `tool` entry that names it (a crash between the two
@@ -740,6 +765,7 @@ impl ToolError {
             | Self::Outbox(_)
             | Self::Page(_)
             | Self::Todo(_)
+            | Self::Skill(_)
             | Self::Rejected { .. }
             | Self::Barred(_)
             | Self::NotFound { .. }

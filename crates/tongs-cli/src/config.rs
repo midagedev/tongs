@@ -35,6 +35,7 @@ mod page_check;
 mod path;
 mod percent;
 mod resolve;
+mod skills;
 mod todo;
 
 use std::path::Path;
@@ -60,10 +61,12 @@ pub(crate) use keys::{Listed, chat_text, listed, settable};
 pub(crate) use memory::Memory;
 pub(crate) use overview::Overview;
 pub(crate) use page_check::PageCheck;
+pub(crate) use path::dir;
 pub(crate) use percent::Percent;
 pub(crate) use resolve::{
     Address, ENDPOINT_VAR, Flags, MOTION_WORDS, Origin, Pick, Resolved, Setting, show_key,
 };
+pub(crate) use skills::Skills;
 pub(crate) use todo::{TodoListing, TodoNudge};
 // Only the tests of other modules name a variable or build a value with its origin; the code reads them off a setting.
 #[cfg(test)]

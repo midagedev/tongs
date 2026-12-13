@@ -21,7 +21,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
     /sessions       the saved sessions of this folder; Enter opens one (Ctrl-O)
     /tree           the conversation's tree; Enter goes to a node (Ctrl-T)
     /new            a new session in this folder, here; this one stays saved
-  … 14 more
+  … 15 more
 ────────────────────────────────────────────────────────────────────────────────
 › /
   /help  /sessions  /tree  /new  …  qwen3.8-27b q4 · 44k/131k ctx (33%) · parser

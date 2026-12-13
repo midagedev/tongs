@@ -369,6 +369,7 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::ListMcp
             | Effect::ListMemory
             | Effect::EditTodo { .. }
+            | Effect::ListSkills
             | Effect::ListStats
             | Effect::ListConfig
             | Effect::Set { .. }

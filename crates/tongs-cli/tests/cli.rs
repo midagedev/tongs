@@ -1242,6 +1242,8 @@ history on
 history_source -
 memory on
 memory_source -
+skills on
+skills_source -
 overview on
 overview_source -
 todo on

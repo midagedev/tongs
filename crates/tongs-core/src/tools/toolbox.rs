@@ -19,6 +19,7 @@ use super::plan::Plan;
 use super::registry::{Registry, Tool};
 use super::schema::SchemaSubset;
 use super::shell::ShellTool;
+use crate::workfolder::WorkFolder;
 
 /// A call that was found, checked and planned, and has not been approved or run.
 pub struct Prepared {
@@ -87,14 +88,28 @@ pub struct Executed {
 pub struct Toolbox {
     registry: Registry,
     cx: ToolCx,
-    gate: ApprovalGate,
+    gate: Arc<ApprovalGate>,
 }
 
 impl Toolbox {
     /// A toolbox over `registry`.
     #[must_use]
     pub fn new(registry: Registry, cx: ToolCx, gate: ApprovalGate) -> Self {
-        Self { registry, cx, gate }
+        Self {
+            registry,
+            cx,
+            gate: Arc::new(gate),
+        }
+    }
+
+    /// This toolbox with `work` as the granted folders, keeping the same registry and approval gate.
+    #[must_use]
+    pub(crate) fn with_work(&self, work: WorkFolder) -> Self {
+        Self {
+            registry: self.registry.clone(),
+            cx: self.cx.with_work(work),
+            gate: Arc::clone(&self.gate),
+        }
     }
 
     /// A registry holding the built-in tools in their fixed order: `read`, `list`, `grep`, `write`, `edit`, `move`,

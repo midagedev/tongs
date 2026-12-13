@@ -39,9 +39,10 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-tools` | no tools: the model only talks, and no MCP server starts |
 | `--no-mcp` | start none of the config file's MCP servers |
 | `--no-memory` | tell a new session none of the notes earlier sessions saved, give the model no `remember` or `forget`, and read and write no notes file |
+| `--no-skills` | do not discover Agent Skills, omit the `# Skills` block, and do not register the `skill` tool |
 | `--no-page-check` | do not open the pages a session wrote or edited in a headless browser before a turn ends; the `page` tool stays |
 | `--allow-all` | let `/mode all` be chosen in this chat |
-| `--no-project-file` | do not read `AGENTS.md` or `CLAUDE.md` into a new session |
+| `--no-project-file` | do not read `AGENTS.md`, `CLAUDE.md` or project skills (`.tongs/skills`, `.agents/skills`, `.claude/skills`) into a new session |
 | `--system SETTING` | the system text of a new session: `default`, `none` or the path of a text file that replaces the default text |
 | `--language NAME` | the language the model answers in, free text such as `Korean` or `Brazilian Portuguese` (one line, at most 40 characters); the system text of a new session says to answer in it, and the first screen shows it; the file's `language` stands behind it, and `--system none` beside it is refused |
 | `--theme NAME` | `dark` or `light` |
@@ -75,7 +76,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--key-env NAME` | the environment variable that holds the bearer key |
 | `--show` | also print the answer's text to stdout (with `-p` it is always on); not with a PROMPT |
 | `--events` | also print every event as a JSON line to stderr; not with a PROMPT. A character a terminal acts on that JSON leaves raw (DEL, a C1 control, a bidirectional override) is written as its `\uXXXX` escape on every stream, so the line still parses as the same text |
-| `--no-project-file` | with `-p` or a PROMPT: do not read `AGENTS.md` or `CLAUDE.md` |
+| `--no-project-file` | with `-p` or a PROMPT: do not read `AGENTS.md`, `CLAUDE.md` or project skills |
 | `--system SETTING` | with `-p` or a PROMPT: `default`, `none` or the path of a text file for the system text; not with `--script` |
 | `--language NAME` | with a PROMPT: the language the model answers in, as `tongs chat --language`; not with `-p` or `--script` |
 | `--mode MODE` | with a PROMPT: `ask` (the default), `edits`, `plan` or `all`; a call that would ask is refused by name |
@@ -92,6 +93,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-tools` | with a PROMPT: no tools, so the model only talks and no MCP server starts; not with `--mode` |
 | `--no-mcp` | with a PROMPT: start none of the config file's MCP servers |
 | `--no-memory` | with a PROMPT: as `tongs chat --no-memory` |
+| `--no-skills` | with a PROMPT: as `tongs chat --no-skills` |
 | `--no-page-check` | with a PROMPT: as `tongs chat --no-page-check` |
 | `--inbox FILE` | with a PROMPT: a file whoever started the run appends messages to, one JSON line each; the run reads them between requests, and goes on instead of ending when one is waiting |
 | `--outbox FILE` | with a PROMPT: give the model of a new session a `tell` tool that appends one JSON line to this file, for whoever started the run; not with `--no-tools` |

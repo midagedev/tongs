@@ -52,6 +52,7 @@ use tongs_core::memory::{MemoryError, Notebook};
 use tongs_core::run::{
     CommandError, Harness, RunEnd, RunError, Session, SessionError, Snapshot, UserInput,
 };
+use tongs_core::skills::SkillCatalog;
 use tongs_core::store::{Appended, DirStore, HistoryKey, Recalled, Store as _, StoreError};
 use tongs_core::todo::{Nudge, TodoEdit, TodoList};
 use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_files};
@@ -211,6 +212,10 @@ pub(crate) struct Fixed {
     pub(crate) also: Also,
     /// The inbox and the outbox the flags named: a session the chat opens later reads the inbox from its end.
     pub(crate) mail: Mail,
+    /// The Agent Skills discovered at chat start, matching the frozen `skill` tool registered on the harness.
+    pub(crate) skills: Arc<SkillCatalog>,
+    /// Why skills are off for this chat, or `None` when enabled (for `/skills`).
+    pub(crate) skills_off: Option<String>,
 }
 
 impl Fixed {
@@ -244,6 +249,8 @@ impl Fixed {
             entries: listed(settings),
             also: Also::default(),
             mail: Mail::default(),
+            skills: Arc::new(SkillCatalog::default()),
+            skills_off: crate::skills::off_reason(args.skills, settings.skills, args.no_tools),
         }
     }
 }
@@ -404,6 +411,8 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         entries: _,
         also: _,
         mail,
+        skills,
+        skills_off: _,
     } = &saved.fixed;
     let (project, system, language, root, tools, reasoning, effort) = (
         *project,
@@ -434,7 +443,8 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
     };
     // Which file the new session's text came from is said as the first screen of a chat says it: the file may have
     // changed since the chat began.
-    let parts = Parts::new(base, project, language);
+    let parts =
+        Parts::new(base, project, language).with_skills(skills.system_block(), skills.listed.len());
     let notice = parts.project_notice();
     let (session, mut replay, _) = Start::New(parts, saved.work.clone())
         .begin(
@@ -727,6 +737,10 @@ fn controller_for(
     );
     controller.editor(editing.editor.clone());
     controller.servers(Arc::clone(&saved.servers));
+    controller.skills(
+        crate::skills::commands(&saved.fixed.skills),
+        crate::skills::listing(&saved.fixed.skills, saved.fixed.skills_off.clone()),
+    );
     controller.notify(look.notify);
     controller.todo(&saved.fixed.tools);
     controller.context(saved.fixed.context);

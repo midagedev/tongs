@@ -61,6 +61,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `system` | `default`, `none` or the path of a text file: the system text of a new session | session |
 | `language` | the language the model answers in, free text such as `Korean`, `한국어` or `Brazilian Portuguese` (one line, at most 40 characters): a new session's system text says to answer in it | session |
 | `memory` | `on` or `off`: whether a new session is told the notes earlier sessions saved | session |
+| `skills` | `on` or `off`: whether Agent Skills are discovered and offered to new sessions | session |
 | `overview` | `on` or `off`: whether a new session with tools is shown the work folder's top level in its first note | session |
 | `page_check` | `on` or `off`: whether the pages a session changed are opened in a headless browser before a turn ends | session |
 | `todo` | `on` or `off`: whether a new session with tools lists the `todo` tool, the model's checklist (`docs/chat.md`) | session |
@@ -282,6 +283,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--reduced-motion` | `reduced_motion` |
 | `--sandbox` | `sandbox` |
 | `--no-memory` | `memory` |
+| `--no-skills` | `skills` |
 | `--no-page-check` | `page_check` |
 | `--max-turns` | `max_turns` |
 | `--timeout` | `timeout` |
@@ -400,6 +402,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `keyboard_probe` | `off`, or a whole number of milliseconds from 1 to 10000 (1000 when the file says nothing): how long `tongs chat` waits at start for the terminal's answer about the keyboard protocol (`$TONGS_KEYBOARD_PROBE` wins) |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 | `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
+| `skills` | `on` (the default) or `off`: whether Agent Skills are discovered from project and user skill folders, listed in `# Skills` and loaded through the `skill` tool (`tongs chat` and `tongs run PROMPT`; `--no-skills` wins) |
 | `overview` | `on` (the default) or `off`: whether the first context note of a new session with tools shows the work folder's top level (`tongs chat` and `tongs run PROMPT`; no flag) |
 | `todo` | `on` (the default) or `off`: whether a new session with tools lists the `todo` tool, the model's checklist (`docs/chat.md`); `off` leaves its definition out of every request, so the bytes are those of a session without it, and the chat draws no part of the list (`tongs chat` and `tongs run PROMPT`; no flag; a session lists the tools it was made with) |
 | `todo_nudge` | `off` (the default) or `once`: whether a run the model ends with no tool call while todo items are left is asked once more to go on or to say why the task stops; never twice in a run. Off until the nudge is measured (`tongs chat` and `tongs run PROMPT`; no flag) |
@@ -487,6 +490,10 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 - **`memory`** is `on` (the default) or `off`: `off` is `--no-memory` for every command: no note, no `remember` or
   `forget` tool, and no notes file read or written. Another word is refused by key path. `tongs config` prints the
   value as `memory`. See `docs/model-context.md`, "Memory".
+- **`skills`** is `on` (the default) or `off`: `off` is `--no-skills` for every command: no skill directory is scanned,
+  no `# Skills` block is added to a new session's system text, and no `skill` tool is registered. Another word is
+  refused by key path. `tongs config` prints the value as `skills` and `skills_source`. See `docs/model-context.md`,
+  "Agent Skills".
 - **`notify`** is `bell` (the default), `osc9` or `off`: how `tongs chat` calls you back to a window you left. `osc9`
   writes `ESC ] 9 ; <text> BEL` with the fixed text `tongs: turn ended` or `tongs: approval needed`, for terminals
   that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.

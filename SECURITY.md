@@ -131,6 +131,15 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   is named as not this machine, with the words that tongs cannot tell from a name whether it is on your network or
   hosted. An engine's address is always an `http` or `https` URL, so there is no unix-socket case. `show.endpoint` set
   to `false` hides the line.
+- **Project skills are instructions from the repository you opened.** Just like `AGENTS.md` and `CLAUDE.md`, project
+  skills under `<work folder>/.tongs/skills`, `.agents/skills` and `.claude/skills` come from the work folder itself:
+  their names and descriptions enter a new session's system text, and the model can load their bodies through the
+  `skill` tool without asking. `--no-project-file` drops all three project skill folders along with `AGENTS.md` and
+  `CLAUDE.md` (keeping your user skills); `--no-skills` (or `"skills": "off"` in config) disables skill discovery
+  altogether. When the model loads a skill whose folder lies outside the work folder (such as a user skill under
+  `~/.agents/skills`), the `skill` tool grants **read-only** access to that skill's folder so `read`, `list` and `grep`
+  can open its companion files; `write`, `edit` and `move` into it are refused (`read_only`), and the OS sandbox's
+  writable roots are never widened.
 - **MCP servers are programs from your config file.** tongs starts the servers listed under `mcpServers` and nothing it
   finds in a work folder. A server gets the variables `shell` gets and its own `env`, and its process group is ended
   with the chat or the run, but nothing confines it, and a program it starts can write to the terminal directly

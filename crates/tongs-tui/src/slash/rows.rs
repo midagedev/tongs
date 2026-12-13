@@ -5,7 +5,7 @@ use std::iter;
 
 use super::{Name, Offer, ShellWhy, Why, completed};
 use crate::cards::wrap_pieces;
-use crate::event::{Engine, McpCard, McpListing, McpState, Tokens};
+use crate::event::{Engine, McpCard, McpListing, McpState, SkillListing, Tokens};
 use crate::fuzzy::push_highlighted;
 use crate::layout::{more_row, window_slice};
 use crate::menu::{Mark, Rows, option_row};
@@ -272,6 +272,184 @@ pub(crate) fn memory_rows(text: &str, width: u16, palette: Palette) -> Vec<Line>
         }
     }
     rows
+}
+
+/// Narrow-width threshold below which `/skills` stacks each skill's description on a second indented line.
+const SKILLS_WIDE: u16 = 56;
+
+/// Appends `pieces` wrapped to `width` minus `INDENT + extra` into `rows`.
+fn push_wrapped(rows: &mut Vec<Line>, width: u16, pieces: &[(String, Style)], extra: u16) {
+    let lead = INDENT + extra;
+    for row in wrap_pieces(pieces, width.saturating_sub(lead)) {
+        let mut line = Line::styled(&" ".repeat(usize::from(lead)), Style::DEFAULT);
+        line.append(&row);
+        rows.push(line);
+    }
+}
+
+/// `/skills`'s answer: loaded skills (name, source, description cut to width), then any unlisted, skipped malformed
+/// and shadowed skills; or why skills are off / that none were found.
+pub(crate) fn skills_rows(listing: &SkillListing, width: u16, palette: Palette) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let mut rows = Vec::new();
+    if let Some(why) = &listing.off {
+        push_wrapped(
+            &mut rows,
+            width,
+            &[("skills are off:".to_owned(), ash), (flat(why), text)],
+            0,
+        );
+        return rows;
+    }
+    if listing.loaded.is_empty()
+        && listing.unlisted.is_empty()
+        && listing.skipped.is_empty()
+        && listing.shadowed.is_empty()
+    {
+        push_wrapped(
+            &mut rows,
+            width,
+            &[(
+                "no skills loaded (look in .tongs/skills, .agents/skills, .claude/skills, ~/.config/tongs/skills, ~/.agents/skills, ~/.claude/skills)"
+                    .to_owned(),
+                ash,
+            )],
+            0,
+        );
+        return rows;
+    }
+    push_loaded_skills(&mut rows, &listing.loaded, width, palette);
+    push_skill_notes(&mut rows, listing, width, palette);
+    rows
+}
+
+/// Loaded skills section of `/skills`: aligned columns on wide screens, stacked rows on narrow screens.
+fn push_loaded_skills(
+    rows: &mut Vec<Line>,
+    loaded: &[crate::event::SkillRow],
+    width: u16,
+    palette: Palette,
+) {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let faint = palette.style(Role::Faint);
+    if loaded.is_empty() {
+        push_wrapped(rows, width, &[("no skills loaded".to_owned(), ash)], 0);
+        return;
+    }
+    if width >= SKILLS_WIDE {
+        let name_col = loaded
+            .iter()
+            .map(|skill| display_width(&clean(&skill.name)))
+            .max()
+            .unwrap_or(0);
+        let source_col = loaded
+            .iter()
+            .map(|skill| display_width(&clean(&skill.source)))
+            .max()
+            .unwrap_or(0);
+        for skill in loaded {
+            let name = flat(&skill.name);
+            let source = flat(&skill.source);
+            let desc = flat(&skill.description);
+            let mut row = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+            row.push_text(&name, text);
+            let pad_name = name_col.saturating_sub(display_width(&clean(&name))) + GAP;
+            row.push_text(&" ".repeat(usize::from(pad_name)), Style::DEFAULT);
+            row.push_text(&source, ash);
+            let pad_src = source_col.saturating_sub(display_width(&clean(&source))) + GAP;
+            row.push_text(&" ".repeat(usize::from(pad_src)), Style::DEFAULT);
+            row.push_text(&desc, ash);
+            rows.push(row.truncated(width));
+            if skill.shadows_builtin {
+                push_wrapped(
+                    rows,
+                    width,
+                    &[(
+                        format!("built-in /{name} wins; ask the model or call the skill tool"),
+                        ash,
+                    )],
+                    INDENT,
+                );
+            }
+        }
+    } else {
+        for skill in loaded {
+            let name = flat(&skill.name);
+            let source = flat(&skill.source);
+            let desc = flat(&skill.description);
+            let mut head = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+            head.push_text(&name, text);
+            head.push_text(" · ", faint);
+            head.push_text(&source, ash);
+            rows.push(head.truncated(width));
+            let mut body = Line::styled(&" ".repeat(usize::from(2 * INDENT)), Style::DEFAULT);
+            body.push_text(&desc, ash);
+            rows.push(body.truncated(width));
+            if skill.shadows_builtin {
+                push_wrapped(
+                    rows,
+                    width,
+                    &[(
+                        format!("built-in /{name} wins; ask the model or call the skill tool"),
+                        ash,
+                    )],
+                    INDENT,
+                );
+            }
+        }
+    }
+}
+
+/// Trailing unlisted, skipped and shadowed sections of `/skills`.
+fn push_skill_notes(rows: &mut Vec<Line>, listing: &SkillListing, width: u16, palette: Palette) {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let faint = palette.style(Role::Faint);
+    let bad = palette.style(Role::Error);
+    if !listing.unlisted.is_empty() {
+        push_wrapped(rows, width, &[("not listed (over 64):".to_owned(), ash)], 0);
+        for item in &listing.unlisted {
+            let mut row = Line::styled(&" ".repeat(usize::from(2 * INDENT)), Style::DEFAULT);
+            row.push_text(&flat(&item.name), text);
+            row.push_text(" · ", faint);
+            row.push_text(&flat(&item.source), ash);
+            rows.push(row.truncated(width));
+        }
+    }
+    if !listing.skipped.is_empty() {
+        push_wrapped(rows, width, &[("skipped:".to_owned(), ash)], 0);
+        for item in &listing.skipped {
+            push_wrapped(
+                rows,
+                width,
+                &[
+                    (flat(&item.name), text),
+                    (format!("({})", flat(&item.source)), ash),
+                    ("—".to_owned(), faint),
+                    (flat(&item.reason), bad),
+                ],
+                INDENT,
+            );
+        }
+    }
+    if !listing.shadowed.is_empty() {
+        push_wrapped(rows, width, &[("shadowed:".to_owned(), ash)], 0);
+        for item in &listing.shadowed {
+            push_wrapped(
+                rows,
+                width,
+                &[
+                    (flat(&item.name), text),
+                    (format!("({})", flat(&item.source)), ash),
+                    ("—".to_owned(), faint),
+                    (format!("shadowed by {}", flat(&item.by)), ash),
+                ],
+                INDENT,
+            );
+        }
+    }
 }
 
 /// `/stats`'s answer: a row a model request of the last run, then the session's totals. A part the engine did not

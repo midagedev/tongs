@@ -65,6 +65,7 @@ pub mod probe;
 pub mod projection;
 pub mod run;
 pub mod sight;
+pub mod skills;
 pub mod speed;
 pub mod store;
 pub mod todo;

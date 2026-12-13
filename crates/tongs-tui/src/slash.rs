@@ -1,6 +1,6 @@
 //! Slash commands: the one place a command exists.
 //!
-//! [`classify`] reads the composer's text once and says what it is: a message for the model, a [`Command`] with its
+//! [`classify_with`] reads the composer's text once and says what it is: a message for the model, a [`Command`] with its
 //! typed argument, a word that names no command, or a command given an argument it does not take. Nothing else in the
 //! crate looks at a `/`: the state matches on [`Line`], the hint row and Tab ask [`offer`] and [`completed`], `/help`
 //! draws [`Name::ALL`], and `docs/chat.md` and `docs/commands.md` are checked against the same table by the tests here.
@@ -45,15 +45,17 @@
 //! # Putting a message back
 //!
 //! A message that goes back into the composer (a queued one returned, one taken back with ↑) must send as itself when
-//! Enter is pressed again, so it goes back as [`escaped`]: `/new`, which was sent as `//new`, comes back as `//new`.
-//! For every text the composer can send, `classify(escaped(m)) == Message(m)`. Two kinds of message the escape cannot
+//! Enter is pressed again, so it goes back as [`escaped_with`]: `/new`, which was sent as `//new`, comes back as `//new`.
+//! For every text the composer can send, `classify_with(escaped_with(m, s), s) == Message(m)`. Two kinds of message the escape cannot
 //! write: a single line that is `//` and a command-shaped word (`//new`), because the line rule takes one slash from it
 //! whatever is put before, and a text that starts with `!`, because the composer's `!` is a shell line whatever follows.
-//! [`classify`] never makes either (a message that starts with `!` can only come from a journal another client wrote,
+//! [`classify_with`] never makes either (a message that starts with `!` can only come from a journal another client wrote,
 //! an edit of it for example); the first is returned as it is, and the second with the one space that makes it a
 //! message, so what returns to the composer never runs a command.
 
 use std::fmt;
+
+use crate::event::SkillCommand;
 
 /// How a command takes its argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,6 +168,9 @@ table! {
     Todo: "todo", Shape::Words("change"),
         "the todo list with numbers; add TEXT, done N, drop N or clear change it between runs",
         "nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message";
+    Skills: "skills", Shape::NoArgument,
+        "the Agent Skills loaded for this session",
+        "the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript";
     Stats: "stats", Shape::NoArgument,
         "last run and session speed: tokens a second, prompt processing, first token",
         "the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript";
@@ -246,6 +251,8 @@ pub(crate) enum Command {
     Memory,
     /// `/todo` with the words typed after it, when there were any.
     Todo(Option<Word>),
+    /// `/skills`.
+    Skills,
     /// `/stats`.
     Stats,
     /// `/config`.
@@ -277,6 +284,7 @@ impl Command {
             Name::Mcp => Command::Mcp,
             Name::Memory => Command::Memory,
             Name::Todo => Command::Todo(argument.map(|words| Word(words.to_owned()))),
+            Name::Skills => Command::Skills,
             Name::Stats => Command::Stats,
             Name::Config => Command::Config,
             Name::Set => Command::Set(argument.and_then(|rest| {
@@ -352,6 +360,13 @@ pub(crate) enum Line {
     Message(String),
     /// A command.
     Command(Command),
+    /// A loaded Agent Skill invoked as `/<name> [text]`.
+    Skill {
+        /// The skill's name.
+        name: String,
+        /// Optional extra text typed after the skill's name.
+        text: Option<String>,
+    },
     /// A command line whose word names no command.
     Unknown {
         /// The word, as typed.
@@ -395,6 +410,18 @@ fn shaped(text: &str) -> Option<(&str, &str)> {
     (letters && (!word.is_empty() || rest.is_empty())).then_some((word, rest))
 }
 
+/// Splits `text` (what follows a `/`) at the first white space into `(word, rest)` when `word` is non-empty.
+fn split_word(text: &str) -> Option<(&str, &str)> {
+    let (word, rest) = match text.find(char::is_whitespace) {
+        Some(end) => {
+            let (word, rest) = text.split_at(end);
+            (word, rest.trim_start())
+        }
+        None => (text, ""),
+    };
+    (!word.is_empty()).then_some((word, rest))
+}
+
 /// The words of the slash commands, in the order `/help` lists them: the table a text that names a command is checked
 /// against.
 #[must_use]
@@ -402,9 +429,10 @@ pub fn words() -> Vec<&'static str> {
     Name::ALL.iter().map(|name| name.word()).collect()
 }
 
-/// What `text`, as the composer holds it, is, by the module's line rule.
+/// What `text`, as the composer holds it, is, by the module's line rule with loaded `skills` available as
+/// `/<name> [text]`. Built-in commands always win on a clash with a skill of the same name.
 #[must_use]
-pub(crate) fn classify(text: &str) -> Line {
+pub(crate) fn classify_with(text: &str, skills: &[SkillCommand]) -> Line {
     if let Some(after) = text.strip_prefix('!') {
         return shell_line(after);
     }
@@ -417,24 +445,35 @@ pub(crate) fn classify(text: &str) -> Line {
     }
     if let Some(escaped) = after.strip_prefix('/') {
         // `//x` sends `/x`; any other `//` text is a message already, and is sent as it is.
-        return if shaped(escaped).is_some() {
+        let is_skill = split_word(escaped)
+            .is_some_and(|(word, _)| skills.iter().any(|skill| skill.name == word));
+        return if shaped(escaped).is_some() || is_skill {
             Line::Message(text.strip_prefix('/').unwrap_or(text).to_owned())
         } else {
             Line::Message(text.to_owned())
         };
     }
-    let Some((word, rest)) = shaped(after) else {
+    if let Some((word, rest)) = split_word(after) {
+        if let Some(name) = Name::find(word) {
+            return match name.shape().take(rest) {
+                Ok(argument) => Line::Command(Command::build(name, argument)),
+                Err(why) => Line::Malformed { command: name, why },
+            };
+        }
+        if skills.iter().any(|skill| skill.name == word) {
+            let extra = (!rest.is_empty()).then(|| rest.to_owned());
+            return Line::Skill {
+                name: word.to_owned(),
+                text: extra,
+            };
+        }
+    }
+    let Some((word, _)) = shaped(after) else {
         return Line::Message(text.to_owned());
     };
-    match Name::find(word) {
-        Some(name) => match name.shape().take(rest) {
-            Ok(argument) => Line::Command(Command::build(name, argument)),
-            Err(why) => Line::Malformed { command: name, why },
-        },
-        None => Line::Unknown {
-            name: word.to_owned(),
-            near: near(word).map(Name::word),
-        },
+    Line::Unknown {
+        name: word.to_owned(),
+        near: near(word).map(Name::word),
     }
 }
 
@@ -450,15 +489,16 @@ fn shell_line(after: &str) -> Line {
     }
 }
 
-/// The composer text that sends `message`: the message as it is when [`classify`] already takes it for a message, else
-/// with the second `/` the escape needs put before it (`/new` is written `//new`). A message that is already `//` and a
-/// command-shaped word has no such text (see the module's docs) and is returned as it is; one that starts with `!` is
-/// returned with a space before it, the one change that makes it a message and never a command.
+/// The composer text that sends `message`: the message as it is when [`classify_with`] already takes it for a message,
+/// else with the second `/` the escape needs put before it (`/new` is written `//new`, and a loaded skill `/audit` is
+/// written `//audit`). A message that is already `//` and a command- or skill-shaped word has no such text (see the
+/// module's docs) and is returned as it is; one that starts with `!` is returned with a space before it, the one change
+/// that makes it a message and never a command.
 #[must_use]
-pub(crate) fn escaped(message: &str) -> String {
-    match classify(message) {
+pub(crate) fn escaped_with(message: &str, skills: &[SkillCommand]) -> String {
+    match classify_with(message, skills) {
         Line::Message(_) => message.to_owned(),
-        Line::Command(_) | Line::Unknown { .. } | Line::Malformed { .. } => {
+        Line::Command(_) | Line::Skill { .. } | Line::Unknown { .. } | Line::Malformed { .. } => {
             format!("/{message}")
         }
         Line::Shell(_) | Line::ShellRefused(_) => format!(" {message}"),

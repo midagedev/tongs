@@ -71,7 +71,13 @@ impl Step {
                 // in the folder.
                 // Opening a page writes nothing in the work folder either: the browser's own files are in its profile, in
                 // the session's temp folder, removed after the look.
-                (_, Effect::Read(_) | Effect::Memory { .. } | Effect::Browser { .. }) => continue,
+                (
+                    _,
+                    Effect::Read(_)
+                    | Effect::Memory { .. }
+                    | Effect::Browser { .. }
+                    | Effect::Skill { .. },
+                ) => continue,
                 (WRITE, Effect::Write(path)) => Self::Writes(path.shown().to_owned()),
                 (EDIT, Effect::Write(path)) => Self::Edits(path.shown().to_owned()),
                 (MOVE, Effect::Move { from, to }) => Self::Moves(Move {

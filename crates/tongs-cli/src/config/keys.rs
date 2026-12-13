@@ -39,6 +39,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("keyboard_probe", Kind::Start),
     ("history", Kind::Start),
     ("memory", Kind::Session),
+    ("skills", Kind::Session),
     ("overview", Kind::Session),
     ("todo", Kind::Session),
     ("todo_nudge", Kind::Session),
@@ -314,6 +315,7 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
         set("history"),
     );
     add("memory", resolved.memory.name().to_owned(), set("memory"));
+    add("skills", resolved.skills.name().to_owned(), set("skills"));
     let overview = resolved.overview.name().to_owned();
     add("overview", overview, set("overview"));
     add("todo", resolved.todo.name().to_owned(), set("todo"));

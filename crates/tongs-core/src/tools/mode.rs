@@ -76,7 +76,10 @@ impl ApprovalMode {
             Self::Ask | Self::Plan => true,
             Self::All => false,
             Self::Edits => match effect {
-                Effect::Write(_) | Effect::Move { .. } | Effect::Memory { .. } => false,
+                Effect::Write(_)
+                | Effect::Move { .. }
+                | Effect::Memory { .. }
+                | Effect::Skill { .. } => false,
                 Effect::Read(_)
                 | Effect::Network { .. }
                 | Effect::Process { .. }
@@ -219,7 +222,9 @@ pub fn recorded_mode(tree: &Tree) -> Recorded {
         .find_map(|entry| match &entry.body {
             EntryBody::Policy(policy) => match &policy.event {
                 PolicyEvent::Mode { mode } => Some(Recorded::Was(*mode)),
-                PolicyEvent::Start { .. } | PolicyEvent::Always { .. } => None,
+                PolicyEvent::Start { .. }
+                | PolicyEvent::Always { .. }
+                | PolicyEvent::GrantDir { .. } => None,
             },
             EntryBody::Header(_)
             | EntryBody::User(_)

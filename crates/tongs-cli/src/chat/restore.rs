@@ -116,6 +116,8 @@ enum Shows {
     Source,
     /// `text`: the note's line.
     Note,
+    /// `name`: the skill's name.
+    Skill,
 }
 
 impl Shows {
@@ -127,6 +129,7 @@ impl Shows {
             "list" | "grep" => Some(Self::Path { none: Some(".") }),
             "move" => Some(Self::Source),
             "remember" | "forget" => Some(Self::Note),
+            "skill" => Some(Self::Skill),
             "tell" | "todo" => Some(Self::Nothing),
             _ => None,
         }
@@ -148,6 +151,7 @@ impl Shows {
             Self::Path { none } => field("path").or_else(|| none.map(str::to_owned)),
             Self::Source => field("from"),
             Self::Note => field("text"),
+            Self::Skill => field("name"),
         }
     }
 }

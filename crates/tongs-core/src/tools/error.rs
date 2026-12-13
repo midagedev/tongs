@@ -18,6 +18,7 @@ use crate::mcp::McpError;
 use crate::memory::MemoryError;
 use crate::outbox::OutboxError;
 use crate::sight::Sight;
+use crate::skills::SkillError;
 use crate::todo::TodoError;
 use crate::workfolder::{Special, WorkFolderError};
 
@@ -145,6 +146,9 @@ pub enum ToolError {
     /// The `todo` call's list is over a bound (design §7.1).
     #[error(transparent)]
     Todo(#[from] TodoError),
+    /// The `skill` tool could not find or read the named skill.
+    #[error(transparent)]
+    Skill(#[from] SkillError),
     /// The host or the user refused the call.
     #[error(
         "rejected: the call to {tool} was not allowed ({why}) — do not repeat it; ask the user or choose another way"
@@ -364,6 +368,7 @@ impl ToolError {
             Self::Outbox(error) => error.name(),
             Self::Page(error) => error.name(),
             Self::Todo(error) => error.name(),
+            Self::Skill(error) => error.name(),
             Self::Rejected { .. } => "rejected",
             Self::Barred(bar) => bar.name(),
             Self::NotFound { .. } => "not_found",
@@ -423,6 +428,7 @@ impl ToolError {
             Self::Outbox(error) => error.for_model(),
             Self::Page(error) => error.for_model(),
             Self::Todo(error) => error.for_model(),
+            Self::Skill(error) => error.for_model(),
             Self::Rejected { tool, why } => format!(
                 "{name}: the user did not allow this call to {tool} ({why}); do not repeat it, ask the user or choose another way."
             ),
@@ -456,34 +462,7 @@ impl ToolError {
             Self::ContentTooLarge { bytes, limit } => format!(
                 "{name}: the content has {bytes} and the limit is {limit}; write less, or split it across files."
             ),
-            Self::NoMatch { path, near } => {
-                let at = match near {
-                    Near::Nowhere { first } => {
-                        format!(
-                            "its first character {:?} is not in the file at all",
-                            first.to_string()
-                        )
-                    }
-                    Near::Prefix {
-                        chars,
-                        line,
-                        wanted,
-                        found,
-                    } => {
-                        let file = if found.is_empty() {
-                            "where the file ends".to_owned()
-                        } else {
-                            format!("where the file has {found:?}")
-                        };
-                        format!(
-                            "its first {chars} characters occur at line {line}, then old_text has {wanted:?} {file}"
-                        )
-                    }
-                };
-                format!(
-                    "{name}: old_text is not in {path}; {at}; read the file again and copy old_text exactly, with its spaces and line breaks."
-                )
-            }
+            Self::NoMatch { path, near } => no_match_for_model(name, path, near),
             Self::AmbiguousMatch { path, count, lines } => {
                 let at = lines
                     .iter()
@@ -523,6 +502,36 @@ impl ToolError {
             Self::WorkerLost => format!("{name}: the tool stopped before it finished; try again."),
         }
     }
+}
+
+/// Formats [`ToolError::NoMatch`] for the model.
+fn no_match_for_model(name: &str, path: &str, near: &Near) -> String {
+    let at = match near {
+        Near::Nowhere { first } => {
+            format!(
+                "its first character {:?} is not in the file at all",
+                first.to_string()
+            )
+        }
+        Near::Prefix {
+            chars,
+            line,
+            wanted,
+            found,
+        } => {
+            let file = if found.is_empty() {
+                "where the file ends".to_owned()
+            } else {
+                format!("where the file has {found:?}")
+            };
+            format!(
+                "its first {chars} characters occur at line {line}, then old_text has {wanted:?} {file}"
+            )
+        }
+    };
+    format!(
+        "{name}: old_text is not in {path}; {at}; read the file again and copy old_text exactly, with its spaces and line breaks."
+    )
 }
 
 /// A size as a person reads it.

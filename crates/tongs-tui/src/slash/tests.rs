@@ -1,5 +1,13 @@
 use super::*;
 
+fn classify(text: &str) -> Line {
+    classify_with(text, &[])
+}
+
+fn escaped(message: &str) -> String {
+    escaped_with(message, &[])
+}
+
 fn message(text: &str) -> Line {
     Line::Message(text.to_owned())
 }
@@ -38,6 +46,7 @@ fn name_of(command: &Command) -> Name {
         Command::Mcp => Name::Mcp,
         Command::Memory => Name::Memory,
         Command::Todo(_) => Name::Todo,
+        Command::Skills => Name::Skills,
         Command::Stats => Name::Stats,
         Command::Config => Name::Config,
         Command::Set(_) => Name::Set,
@@ -296,10 +305,16 @@ fn a_bare_slash_offers_every_command_and_letters_offer_those_they_start() {
     // that starts `/sessions` alone, as `/s` did before. RE-PIN(2026-12-12): `/set` was added, so `/s` starts three names and
     // `/se` starts two (`sessions` and `set`); `/ses` is the one that starts `/sessions` alone. FAIL-first: with `/set` out of
     // the table the earlier lines come back.
+    // RE-PIN(2026-12-13): `/skills` joined the table, so `/s` starts four names (`sessions`, `skills`, `stats`, `set`).
     assert_eq!(
         offer("/s"),
-        Some(Offer::Names(vec![Name::Sessions, Name::Stats, Name::Set])),
-        "three commands start with s"
+        Some(Offer::Names(vec![
+            Name::Sessions,
+            Name::Skills,
+            Name::Stats,
+            Name::Set,
+        ])),
+        "four commands start with s"
     );
     assert_eq!(
         offer("/se"),
@@ -645,6 +660,7 @@ fn the_one_message_the_escape_cannot_write_is_one_the_composer_never_makes() {
         .filter_map(|text| match classify(text) {
             Line::Message(message) => Some(message),
             Line::Command(_)
+            | Line::Skill { .. }
             | Line::Unknown { .. }
             | Line::Malformed { .. }
             | Line::Shell(_)
@@ -826,5 +842,101 @@ fn the_hint_row_offers_a_shell_line_for_a_bang_first_and_nothing_for_a_space_bef
         completed("!ls"),
         None,
         "Tab writes out no command for a shell line"
+    );
+}
+
+#[test]
+fn skill_slash_invocation_supports_optional_text_hyphens_escape_and_builtin_precedence() {
+    let skills = vec![
+        SkillCommand {
+            name: "commit".to_owned(),
+            description: "Draft concise commits.".to_owned(),
+        },
+        SkillCommand {
+            name: "lint-fix".to_owned(),
+            description: "Run linters and fix warnings.".to_owned(),
+        },
+        SkillCommand {
+            name: "help".to_owned(),
+            description: "Clashes with built-in /help.".to_owned(),
+        },
+    ];
+    assert_eq!(
+        classify_with("/commit", &skills),
+        Line::Skill {
+            name: "commit".to_owned(),
+            text: None,
+        }
+    );
+    assert_eq!(
+        classify_with("/lint-fix check tests/skills.rs", &skills),
+        Line::Skill {
+            name: "lint-fix".to_owned(),
+            text: Some("check tests/skills.rs".to_owned()),
+        }
+    );
+    // Built-in command always wins on a clash with a skill of the same name.
+    assert_eq!(
+        classify_with("/help", &skills),
+        Line::Command(Command::Help),
+        "built-in /help wins over a skill named help"
+    );
+    assert_eq!(
+        classify_with("/help extra", &skills),
+        Line::Malformed {
+            command: Name::Help,
+            why: Why::NoArgument,
+        },
+        "built-in /help still wins with extra text"
+    );
+    // Double slash escapes a skill name back to a plain message.
+    assert_eq!(
+        classify_with("//lint-fix", &skills),
+        message("/lint-fix"),
+        "escaped skill name sends as plain message"
+    );
+    assert_eq!(
+        classify_with("//other-thing", &skills),
+        message("//other-thing"),
+        "double slash that is neither built-in nor loaded skill stays unchanged"
+    );
+}
+
+#[test]
+fn escaped_with_round_trips_loaded_skill_names_through_classify_with() {
+    let skills = vec![
+        SkillCommand {
+            name: "audit".to_owned(),
+            description: "Audit the repository.".to_owned(),
+        },
+        SkillCommand {
+            name: "lint-fix".to_owned(),
+            description: "Run linters and fix warnings.".to_owned(),
+        },
+    ];
+    for text in [
+        "/audit",
+        "/audit check crates/tongs-core",
+        "/lint-fix",
+        "/lint-fix --all",
+        "/help",
+        "plain text",
+    ] {
+        let written = escaped_with(text, &skills);
+        assert_eq!(
+            classify_with(&written, &skills),
+            message(text),
+            "classify_with(escaped_with({text:?})) must stay the message (wrote {written:?})"
+        );
+    }
+    assert_eq!(
+        escaped_with("/audit", &skills),
+        "//audit",
+        "loaded skill name gets doubled leading slash when escaped"
+    );
+    assert_eq!(
+        escaped_with("/lint-fix check", &skills),
+        "//lint-fix check",
+        "loaded hyphenated skill name with text gets doubled leading slash when escaped"
     );
 }

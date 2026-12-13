@@ -34,8 +34,8 @@ use crate::composer::{
 };
 use crate::esc::Keys;
 use crate::event::{
-    Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, Reason, ShellEnd, Stop, Tokens,
-    ToolOutcome, TreeSnapshot, UiEvent, UiImage, UiVerdict,
+    Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, Reason, ShellEnd, SkillCommand,
+    SkillListing, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::inspect::{InspectLog, InspectView};
 use crate::mention::{Arrival, Files, Mention};
@@ -48,7 +48,7 @@ use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
 use crate::show::{Row, Show, ShowKey, Thinking};
 use crate::slash;
-use crate::slash::rows::{engine_rows, mcp_rows, memory_rows, stats_rows};
+use crate::slash::rows::{engine_rows, mcp_rows, memory_rows, skills_rows, stats_rows};
 use crate::speed::{Figures, StatsCard};
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
@@ -436,6 +436,8 @@ pub struct State {
     engines: Vec<Engine>,
     /// The engine of the config file the chat was started on, for `/model`: set with them.
     chosen: Option<String>,
+    /// The loaded Agent Skills invocable as `/<name> [text]`, set once by [`UiEvent::Skills`].
+    skills: Vec<SkillCommand>,
     /// How much of the context window is in use, and the window when known.
     pub(crate) context: Option<(Tokens, Option<Tokens>)>,
     /// The images the next request carries that the figure above does not count; shown beside it (`+2 images (counted by
@@ -510,6 +512,7 @@ impl State {
             shown_sandbox: SandboxShown::Quiet,
             engines: Vec::new(),
             chosen: None,
+            skills: Vec::new(),
             context: None,
             uncounted_images: 0,
             title: None,
@@ -1287,10 +1290,11 @@ impl State {
     }
 
     /// Writes `message`, a text that was sent or queued, into the composer so that Enter sends it as itself again
-    /// ([`slash::escaped`]): the one way a message goes back into the composer, so a text that is a command line when
-    /// typed (`/new`, sent as `//new`) is never one when it returns.
+    /// ([`slash::escaped_with`]): the one way a message goes back into the composer, so a text that is a command or
+    /// skill line when typed (`/new` or `/audit`, sent as `//new` or `//audit`) is never one when it returns.
     fn put_message_back(&mut self, message: &str) {
-        self.composer.insert(&slash::escaped(message));
+        self.composer
+            .insert(&slash::escaped_with(message, &self.skills));
     }
 
     /// The turn ended: its marks and meter, then the queue. A run that was stopped, or that the person asked to stop
@@ -1610,6 +1614,12 @@ impl State {
         self.put_notice(rows);
     }
 
+    /// The Agent Skills catalog, as `/skills` lists it: drawn beside whatever runs.
+    fn skills_listed(&mut self, listing: &SkillListing) {
+        let rows = skills_rows(listing, self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
     /// A message of the person's, restored into the transcript below whatever streamed before it.
     fn restore_message(&mut self, text: &str) {
         self.close_fold();
@@ -1742,6 +1752,8 @@ impl State {
             | UiEvent::ModeRefused { reason, next_step } => self.say_refusal(&(reason, next_step)),
             UiEvent::MemoryListed { text } => self.memory_listed(&text),
             UiEvent::Todo { change } => self.todo_changed(change),
+            UiEvent::Skills { skills } => self.skills = skills,
+            UiEvent::SkillsListed { listing } => self.skills_listed(&listing),
             UiEvent::FilesListed { listing } => self.files_listed(listing),
             UiEvent::FilesFailed { reason } => self.files_arrived(Arrival::failed(&reason)),
             UiEvent::HistoryReading => self.earlier = self.earlier.reading(),
@@ -1749,9 +1761,7 @@ impl State {
             UiEvent::HistoryFailed => self.earlier = self.earlier.failed(),
             UiEvent::Info { text } => self.informed(&text),
             UiEvent::SessionsListed { sessions, left_out } => {
-                return self.open_overlay(Overlay::Sessions(
-                    SessionsModel::new(sessions).left_out(left_out),
-                ));
+                return self.sessions_listed(sessions, left_out);
             }
             UiEvent::TurnStarted => self.turn_started(),
             UiEvent::TurnRestored => self.turn_restored(),
@@ -1777,10 +1787,7 @@ impl State {
                 ask,
                 always,
                 guard,
-            } => {
-                let card = Approval::new(id, tool, ask, always, self.now).guarded(guard);
-                return self.approval_asked(card);
-            }
+            } => return self.approval_requested(id, tool, ask, always, guard),
             UiEvent::Wait { kind, since } => {
                 self.step_over_edit(|mode, now| mode.wait(kind, since, now));
             }
@@ -1797,11 +1804,7 @@ impl State {
                 what,
                 reread,
                 quoted,
-            } => self.move_read(MoveRead {
-                what,
-                reread,
-                quoted,
-            }),
+            } => self.move_read_parts(what, reread, quoted),
             UiEvent::Engines { engines, chosen } => self.engines_told(engines, chosen),
             UiEvent::EngineSwitched {
                 name,
@@ -1840,6 +1843,41 @@ impl State {
             UiEvent::Checked { line } => self.checked(&line),
         }
         Vec::new()
+    }
+
+    fn sessions_listed(
+        &mut self,
+        sessions: Vec<crate::event::SessionCard>,
+        left_out: crate::event::LeftOut,
+    ) -> Vec<Effect> {
+        self.open_overlay(Overlay::Sessions(
+            SessionsModel::new(sessions).left_out(left_out),
+        ))
+    }
+
+    fn approval_requested(
+        &mut self,
+        id: u64,
+        tool: String,
+        ask: crate::event::Ask,
+        always: Option<String>,
+        guard: Option<String>,
+    ) -> Vec<Effect> {
+        let card = Approval::new(id, tool, ask, always, self.now).guarded(guard);
+        self.approval_asked(card)
+    }
+
+    fn move_read_parts(
+        &mut self,
+        what: crate::event::MoveKind,
+        reread: Tokens,
+        quoted: Option<Tokens>,
+    ) {
+        self.move_read(MoveRead {
+            what,
+            reread,
+            quoted,
+        });
     }
 
     /// Puts `card` to the person as the mode allows: shown (and the person told, where they are away), or dropped when
@@ -2323,7 +2361,7 @@ impl State {
     /// leaving the edit are the person's and empty the composer, so they never come here.
     fn edit_text_becomes_a_draft(&mut self) {
         let message = self.composer.text().to_owned();
-        let written = slash::escaped(&message);
+        let written = slash::escaped_with(&message, &self.skills);
         if written != message {
             self.composer.clear();
             self.composer.insert(&written);

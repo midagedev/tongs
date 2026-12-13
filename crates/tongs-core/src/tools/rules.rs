@@ -490,7 +490,8 @@ impl Rule {
                 | Effect::Browser { .. }
                 | Effect::Host { .. }
                 | Effect::Mcp { .. }
-                | Effect::Memory { .. } => None,
+                | Effect::Memory { .. }
+                | Effect::Skill { .. } => None,
             })
             .collect();
         match self.sense {

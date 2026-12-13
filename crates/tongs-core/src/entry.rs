@@ -1130,6 +1130,14 @@ pub enum PolicyEvent {
         /// The mode.
         mode: ApprovalMode,
     },
+    /// A folder granted to the session's file tools after start (for example a skill's folder
+    /// granted read-only when the `skill` tool loads it), recorded in the same shape as
+    /// `--add-dir PATH:ro`.
+    GrantDir {
+        /// The granted folder and its access.
+        #[serde(flatten)]
+        added: Added,
+    },
 }
 
 /// A `todo` entry: the person changed the todo list (`/todo add`, `done`, `drop`, `clear`). A side entry, so it never

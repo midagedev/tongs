@@ -881,10 +881,11 @@ fn live_row(tool_name: &str, effects: Vec<tongs_core::tools::Effect>) -> Option<
 fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers() {
     use tongs_core::memory::{Day, Notebook, Places};
     use tongs_core::outbox::Outbox;
+    use tongs_core::skills::{Skill, SkillCatalog, SkillName, SkillOrigin};
     use tongs_core::store::HistoryKey;
     use tongs_core::tools::{
-        CheckTable, ForgetTool, LocalExecutor, RememberTool, SchemaSubset, TellTool, ToolCx,
-        Toolbox,
+        CheckTable, ForgetTool, LocalExecutor, RememberTool, SchemaSubset, SkillTool, TellTool,
+        ToolCx, Toolbox,
     };
 
     let dir = Dir::new("rows");
@@ -906,6 +907,19 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
     let outbox = Outbox::new(&dir.0.join("out.jsonl"), crate::civil::utc_stamp).unwrap();
     registry
         .register(Arc::new(TellTool::new(Arc::new(outbox)).unwrap()))
+        .unwrap();
+    let skills = Arc::new(SkillCatalog {
+        listed: vec![Skill {
+            name: SkillName::new("demo").unwrap(),
+            description: "Demo skill.".to_owned(),
+            dir: dir.0.join("skills/demo"),
+            origin: SkillOrigin::Project,
+            source: ".tongs/skills".to_owned(),
+        }],
+        ..SkillCatalog::default()
+    });
+    registry
+        .register(Arc::new(SkillTool::new(skills).unwrap()))
         .unwrap();
     let cx = ToolCx::new(
         WorkFolder::new([work]).unwrap(),
@@ -939,6 +953,7 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
         ),
         ("forget", r#"{"text":"tests run with just test"}"#),
         ("tell", r#"{"text":"the build is green"}"#),
+        ("skill", r#"{"name":"demo"}"#),
         ("page", r#"{"path":"http://localhost:8000/"}"#),
     ];
     let mut covered = Vec::new();

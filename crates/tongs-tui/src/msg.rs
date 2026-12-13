@@ -275,6 +275,9 @@ pub enum Effect {
         /// The change.
         edit: TodoEdit,
     },
+    /// The person asked for the loaded Agent Skills with `/skills`: the host answers with [`UiEvent::SkillsListed`],
+    /// which the UI draws.
+    ListSkills,
     /// The person asked for the speed figures with `/stats`: the host reads the requests of the last run and of the
     /// session and answers with [`UiEvent::StatsListed`], which the UI draws.
     ListStats,

@@ -1,5 +1,6 @@
 //! `ToolOutput`: what a tool that ran hands back.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -161,6 +162,9 @@ pub struct ToolOutput {
     todo: Option<Arc<TodoList>>,
     /// Applied diff of a file write or edit for the surface's transcript; never enters the model's context.
     change: Option<Box<AppliedChange>>,
+    /// A directory to grant read-only to the session's file tools after this call succeeds (used by
+    /// the `skill` tool so companion files become readable for the rest of the session).
+    grant_dir: Option<PathBuf>,
 }
 
 impl ToolOutput {
@@ -176,6 +180,7 @@ impl ToolOutput {
             said: Said::Nothing,
             todo: None,
             change: None,
+            grant_dir: None,
         }
     }
 
@@ -216,6 +221,20 @@ impl ToolOutput {
     pub fn with_text(mut self, text: String) -> Self {
         self.text = text;
         self
+    }
+
+    /// Requests that the session grant read-only access to `dir` for the file tools after this
+    /// call succeeds, recorded like `--add-dir PATH:ro`.
+    #[must_use]
+    pub fn with_grant_dir(mut self, dir: PathBuf) -> Self {
+        self.grant_dir = Some(dir);
+        self
+    }
+
+    /// The directory this call asks to grant read-only to the session's file tools, if any.
+    #[must_use]
+    pub fn grant_dir(&self) -> Option<&Path> {
+        self.grant_dir.as_deref()
     }
 
     /// This output with `said` as what a person is told beside the call's row; the text the model reads is unchanged.

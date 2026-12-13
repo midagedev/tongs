@@ -39,6 +39,7 @@ mod served;
 mod sessions;
 mod signals;
 mod situation;
+mod skills;
 mod speed;
 mod state_dir;
 mod system;

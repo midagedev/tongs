@@ -47,6 +47,7 @@ pub trait Tool: Send + Sync {
 }
 
 /// One registered tool and whether an engine's schema subset can constrain its calls.
+#[derive(Clone)]
 struct Entry {
     tool: Arc<dyn Tool>,
     constrainable: bool,
@@ -55,6 +56,7 @@ struct Entry {
 /// The tools of a session, in the order they were registered: that order is the order of the header's tool list, so it
 /// never depends on a hash (R23). A tool's schema is classified against the engine's subset when it is registered and
 /// again when the engine changes ([`Registry::retarget`]).
+#[derive(Clone)]
 pub struct Registry {
     subset: SchemaSubset,
     entries: Vec<Entry>,

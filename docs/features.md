@@ -33,12 +33,12 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Themes | colour theme choice | 7 | partial | S |
 | Notifications | alert when a turn ends or needs approval | 7 | yes (a bell or an OSC 9 notification, only while the window is out of focus and the terminal reports focus (a terminal that reports none never rings), and tmux needs `focus-events on` and drops OSC 9, so `bell` there; `notify` in the config file, `off` silences it) | - |
 | Logs and debug | a debug log or flag to find what went wrong | 7 | partial | S |
-| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/stats`, `/config`, `/set`, `/quit`, one typed table; no commands from files or skills) | M |
+| Slash commands | `/command` in the composer | 6 | partial (`/help`, `/sessions`, `/tree`, `/new`, `/edit`, `/compact`, `/model`, `/mode`, `/mcp`, `/memory`, `/skills`, `/stats`, `/config`, `/set`, `/theme`, `/inspect`, `/quit`, plus `/<name> [text]` for loaded Agent Skills; no standalone custom command files) | M |
 | MCP client | use tools from MCP servers | 6 | yes (`tongs chat` and `tongs run PROMPT`: stdio servers listed under `mcpServers` in the config file, started with the chat or the run, each call asks unless the mode or a rule decides it first, and a `tongs run PROMPT` refuses a call that would ask, by name; Streamable HTTP, OAuth, resources, prompts and sampling are not supported; `docs/mcp.md`) | - |
 | Clear or new conversation | start empty context in place | 6 | yes (`/new`: a session in this folder, here; the one open stays saved) | - |
 | Continue the last session | one flag resumes the most recent | 6 | yes (`tongs chat -c`, the last one of this folder) | - |
 | Approval before effect | prompt before a write or a command | 6 | yes | - |
-| Skills | reusable instruction packages the agent loads | 6 | no | L |
+| Skills | reusable instruction packages the agent loads | 6 | yes (Agent Skills `SKILL.md` discovered in `.tongs/skills`, `.agents/skills`, `.claude/skills`, then user `$XDG_CONFIG_HOME/tongs/skills`, `~/.agents/skills`, `~/.claude/skills`; first found wins on a clash; malformed skills skipped and named once; `# Skills` block appended after the project file in a new session's system text, sorted, descriptions cut at 240 chars, capped at 64, zero bytes when none exist; `skill` tool loads the full body with front matter stripped, lists companion files, and grants read-only access to the skill folder for `read`/`list`/`grep` with no approval; `/skills` and `/<name> [text]` in chat; `--no-skills` and `skills: "off"` disable all discovery, `--no-project-file` drops project skills; `docs/model-context.md`) | - |
 | Hooks | run a script at a lifecycle point | 6 | no | M |
 | Plugins or extensions | add tools, commands, providers by package | 6 | no | L |
 | Token usage display | tokens used in the session | 6 | partial | S |
@@ -101,7 +101,7 @@ default or its shape may change in a later release before 1.0; the row is counte
 | Event stream size | a smaller `--json` stream for a long run | - | yes (`--json-deltas off` writes one event a finished text or reasoning block; the other events and the `result` are unchanged) | - |
 | Empty answer asked again | a model that thinks and then ends its turn with nothing is asked once more, visibly, instead of ending the run | - | yes (an answer that ends with `stop` and holds no text and no call is kept off the path as an `empty` entry, and the run asks once more after an `empty` note, with the answer and its reasoning in no request; a second empty answer in the turn ends the run, `tongs run` exit 79 saying it was asked twice; the chat shows one row, `tongs run` an outcome line ending `empty:asked`, `empty:twice` or `empty:barred`, `--json` the same word on `turn_ended` and a `noted` event; each request counts in the speed figures; the re-ask counts toward `--max-turns`) | - |
 
-85 rows: 50 yes, 12 partial, 0 in progress, 23 no.
+85 rows: 51 yes, 12 partial, 0 in progress, 22 no.
 
 ## What works, and what does not exist yet
 
@@ -129,10 +129,11 @@ Works today ([`chat.md`](chat.md) describes each part):
   server that is still loading its model is told apart from a dead one ([`servers.md`](servers.md)).
 - **Headless runs for scripts:** bounds (`--max-turns`, `--timeout`), JSON events, named exit codes, messages into and out
   of a running session (`--inbox`, `--outbox`) ([`run.md`](run.md)).
-- **Notes that outlive a session** in two plain text files you own, compaction when the context window fills, and
-  `AGENTS.md` (else `CLAUDE.md`) read into a new session ([`model-context.md`](model-context.md)).
+- **Notes that outlive a session** in two plain text files you own, compaction when the context window fills,
+  `AGENTS.md` (else `CLAUDE.md`) read into a new session, and **Agent Skills** (`SKILL.md` in project and user
+  directories, loaded on demand by the `skill` tool or `/<name>`) ([`model-context.md`](model-context.md)).
 
-Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, skills, hooks, plugins, background jobs, git
+Does not exist yet: a Windows build, an ACP or RPC mode, sub-agents, hooks, plugins, background jobs, git
 awareness beyond `.gitignore` and one line saying whether the folder is a repository, web fetch and search, IDE
 integration, and any use of what a server offers beyond the OpenAI API (forked and saved cache states). Tool calls that
 change files are not undone when you switch branches: a branch is of the conversation, not of the folder.

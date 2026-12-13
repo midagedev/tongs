@@ -471,7 +471,8 @@ impl Mapper {
             | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
-            | Effect::Memory { .. } => None,
+            | Effect::Memory { .. }
+            | Effect::Skill { .. } => None,
         });
         // A note's row shows the line, the one thing about the call the row has no other word for.
         let note = effects.iter().find_map(|effect| match effect {
@@ -483,7 +484,20 @@ impl Mapper {
             | Effect::Process { .. }
             | Effect::Browser { .. }
             | Effect::Host { .. }
-            | Effect::Mcp { .. } => None,
+            | Effect::Mcp { .. }
+            | Effect::Skill { .. } => None,
+        });
+        let skill = effects.iter().find_map(|effect| match effect {
+            Effect::Skill { name } => Some(name.clone()),
+            Effect::Read(_)
+            | Effect::Write(_)
+            | Effect::Move { .. }
+            | Effect::Network { .. }
+            | Effect::Process { .. }
+            | Effect::Browser { .. }
+            | Effect::Host { .. }
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. } => None,
         });
         let path = effects.iter().find_map(|effect| match effect {
             Effect::Read(path) | Effect::Write(path) | Effect::Move { from: path, .. } => {
@@ -494,7 +508,8 @@ impl Mapper {
             | Effect::Network { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
-            | Effect::Memory { .. } => None,
+            | Effect::Memory { .. }
+            | Effect::Skill { .. } => None,
         });
         // An MCP call's row shows the arguments the model sent, the one thing about the call the row has no other word for,
         // bounded as the approval card bounds them. A call that streamed none shows none.
@@ -514,7 +529,7 @@ impl Mapper {
             core: call.clone(),
             ui,
             tool: tool.to_owned(),
-            detail: command.or(path).or(note).or(arguments),
+            detail: command.or(path).or(note).or(skill).or(arguments),
             started: false,
         });
     }
@@ -651,7 +666,8 @@ fn approval(
         | Effect::Network { .. }
         | Effect::Browser { .. }
         | Effect::Host { .. }
-        | Effect::Memory { .. } => None,
+        | Effect::Memory { .. }
+        | Effect::Skill { .. } => None,
     });
     let ask = match (process, preview) {
         (Some(ask), _) => ask,

@@ -624,6 +624,80 @@ pub enum McpListing {
     Servers(Vec<McpCard>),
 }
 
+/// One loaded Agent Skill that can be invoked as `/<name> [text]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillCommand {
+    /// The skill's name (lowercase ASCII letters, digits and hyphens).
+    pub name: String,
+    /// The skill's short description.
+    pub description: String,
+}
+
+/// One loaded Agent Skill row drawn by `/skills`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillRow {
+    /// The skill's name.
+    pub name: String,
+    /// Where the skill was discovered from (e.g. `.tongs/skills`, `~/.agents/skills`).
+    pub source: String,
+    /// The skill's description (cut to the terminal width when drawn).
+    pub description: String,
+    /// True when the skill's name matches a built-in slash command (which wins on `/<name>`).
+    #[serde(default)]
+    pub shadows_builtin: bool,
+}
+
+/// One discovered skill that exceeded the 64-skill system-block cap.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnlistedSkillRow {
+    /// The skill's name.
+    pub name: String,
+    /// Where the skill was found.
+    pub source: String,
+}
+
+/// One malformed skill skipped during discovery.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkippedSkillRow {
+    /// The folder or skill name.
+    pub name: String,
+    /// Where it was found.
+    pub source: String,
+    /// Why it was skipped.
+    pub reason: String,
+}
+
+/// One skill shadowed by an earlier discovery root with the same name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShadowedSkillRow {
+    /// The skill's name.
+    pub name: String,
+    /// Where the shadowed copy was found.
+    pub source: String,
+    /// Where the winning copy came from.
+    pub by: String,
+}
+
+/// What `/skills` lists: loaded, unlisted, skipped and shadowed skills, or why skills are off.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SkillListing {
+    /// Why skills are off (`--no-skills`, `skills: off`, `--no-tools`); `None` when skills are enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<String>,
+    /// Loaded skills, sorted by name.
+    #[serde(default)]
+    pub loaded: Vec<SkillRow>,
+    /// Valid skills beyond the 64-skill cap.
+    #[serde(default)]
+    pub unlisted: Vec<UnlistedSkillRow>,
+    /// Malformed skills skipped during discovery.
+    #[serde(default)]
+    pub skipped: Vec<SkippedSkillRow>,
+    /// Duplicate skills shadowed by an earlier root.
+    #[serde(default)]
+    pub shadowed: Vec<ShadowedSkillRow>,
+}
+
 /// What the editor the composer was lent to came back with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "edited", rename_all = "snake_case")]
@@ -762,6 +836,17 @@ pub enum UiEvent {
     MemoryListed {
         /// What the command lists: each file's words and path, then its lines, one to a line of the text.
         text: String,
+    },
+    /// The loaded Agent Skills that may be invoked as `/<name> [text]`, told once before the chat opens. Draws nothing.
+    Skills {
+        /// The invocable skills.
+        skills: Vec<SkillCommand>,
+    },
+    /// The Agent Skills catalog, answering [`crate::Effect::ListSkills`]: the UI draws loaded, unlisted, skipped and
+    /// shadowed skills in the transcript, as rows nothing else sees.
+    SkillsListed {
+        /// What the command lists.
+        listing: SkillListing,
     },
     /// The speed figures as they stand now, answering [`crate::Effect::ListStats`]: the UI draws them in the transcript, as
     /// rows nothing else sees. Absent from a log made before the command existed.

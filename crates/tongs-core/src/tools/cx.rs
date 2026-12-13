@@ -322,6 +322,15 @@ impl ToolCx {
         &self.unpaid
     }
 
+    /// This context with `work` as the granted folders, keeping every shared seat and session state.
+    #[must_use]
+    pub(crate) fn with_work(&self, work: WorkFolder) -> Self {
+        Self {
+            work,
+            ..self.clone()
+        }
+    }
+
     /// The folder the tools may touch.
     #[must_use]
     pub fn work(&self) -> &WorkFolder {

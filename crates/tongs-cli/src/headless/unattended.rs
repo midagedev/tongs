@@ -72,7 +72,8 @@ fn rule_for(request: &ApprovalRequest) -> Option<String> {
             | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
-            | Effect::Memory { .. } => None,
+            | Effect::Memory { .. }
+            | Effect::Skill { .. } => None,
         })?
     } else {
         request.tool().as_str().to_owned()

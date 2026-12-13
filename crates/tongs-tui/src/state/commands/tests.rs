@@ -690,14 +690,13 @@ fn a_bare_slash_lists_every_name_and_tab_chooses_none_of_them() {
     // the table that holds `/memory` and `/stats` both). The check itself, every name in the table's order, is unchanged.
     // RE-PIN(2026-12-12): 130 columns, was 110, for `/config` and `/set`: the fourteen names are 108 columns, and the row keeps
     // the model name at its right end. FAIL-first: this test, at 110, against the table that holds both.
-    // RE-PIN(2026-12-13): 176 columns, was 165 for `/todo` and 155 for `/thinking` on their own branches: with both, the
-    // eighteen names are 133 columns, and the row keeps the model name at its right end. FAIL-first: each branch's width
-    // against the merged table cut the list. The check itself is unchanged.
-    let mut s = opened_state(176, 24);
+    // RE-PIN(2026-12-13): 186 columns, was 176 (for `/todo` and `/thinking`) and 165 (for `/skills`): with all three,
+    // the nineteen names are 142 columns, and the row keeps the model name at its right end. The check itself is unchanged.
+    let mut s = opened_state(186, 24);
     type_text(&mut s, "/");
     assert!(
         hint_row(&s).starts_with(
-            "  /help  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /todo  /stats  /config  /set  /theme  /thinking  /inspect  /quit"
+            "  /help  /sessions  /tree  /new  /edit  /compact  /model  /mode  /mcp  /memory  /todo  /skills  /stats  /config  /set  /theme  /thinking  /inspect  /quit"
         ),
         "every command, in the table's order: {:?}",
         hint_row(&s)
@@ -1250,5 +1249,100 @@ fn an_engines_event_from_a_log_made_before_the_name_was_said_reads_with_none() {
         serde_json::from_str::<UiEvent>(&round).expect("and reads back"),
         named,
         "a named engine survives the log: {round}"
+    );
+}
+
+#[test]
+fn slash_skills_and_skill_invocation_work_in_state() {
+    use crate::event::{SkillCommand, SkillListing, SkillRow};
+
+    let mut s = opened_state(100, 30);
+    event(
+        &mut s,
+        UiEvent::Skills {
+            skills: vec![
+                SkillCommand {
+                    name: "commit".to_owned(),
+                    description: "Draft commit messages.".to_owned(),
+                },
+                SkillCommand {
+                    name: "help".to_owned(),
+                    description: "Clashes with built-in /help.".to_owned(),
+                },
+            ],
+        },
+    );
+
+    // `/skills` asks the host for the catalog.
+    type_text(&mut s, "/skills");
+    assert_eq!(enter(&mut s), [Effect::ListSkills]);
+
+    event(
+        &mut s,
+        UiEvent::SkillsListed {
+            listing: SkillListing {
+                loaded: vec![SkillRow {
+                    name: "commit".to_owned(),
+                    source: ".tongs/skills".to_owned(),
+                    description: "Draft commit messages.".to_owned(),
+                    shadows_builtin: false,
+                }],
+                ..SkillListing::default()
+            },
+        },
+    );
+    let shown = committed(&mut s).join("\n");
+    assert!(
+        shown.contains("commit") && shown.contains(".tongs/skills"),
+        "/skills draws the loaded skills: {shown}"
+    );
+
+    // `/<name> [text]` sends a user message asking the model to use the skill.
+    type_text(&mut s, "/commit fix typo in docs");
+    assert_eq!(
+        enter(&mut s),
+        [Effect::Submit {
+            text: "Use the skill commit. fix typo in docs".to_owned(),
+        }]
+    );
+
+    // Finish the turn so the next skill invocation starts immediately.
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+
+    type_text(&mut s, "/commit");
+    assert_eq!(
+        enter(&mut s),
+        [Effect::Submit {
+            text: "Use the skill commit.".to_owned(),
+        }]
+    );
+
+    // Built-in `/help` still wins over a skill named `help`.
+    event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
+    type_text(&mut s, "/help");
+    assert_eq!(enter(&mut s), [], "built-in /help wins and submits nothing");
+
+    // An escaped skill name (`//commit`) queued during a turn comes back escaped when the turn is
+    // stopped, so pressing Enter again sends `/commit` as a plain message, not the skill.
+    event(&mut s, UiEvent::TurnStarted);
+    type_text(&mut s, "//commit");
+    assert_eq!(enter(&mut s), [], "queued during running turn");
+    event(
+        &mut s,
+        UiEvent::TurnEnded {
+            stop: Stop::Cancelled,
+        },
+    );
+    assert_eq!(
+        s.composer.text(),
+        "//commit",
+        "stopped turn returns escaped skill message as //commit"
+    );
+    assert_eq!(
+        enter(&mut s),
+        [Effect::Submit {
+            text: "/commit".to_owned(),
+        }],
+        "re-sending returned //commit sends literal /commit, not the skill"
     );
 }

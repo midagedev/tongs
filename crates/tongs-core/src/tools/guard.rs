@@ -128,7 +128,8 @@ impl Protected {
             | Effect::Browser { .. }
             | Effect::Host { .. }
             | Effect::Mcp { .. }
-            | Effect::Memory { .. } => None,
+            | Effect::Memory { .. }
+            | Effect::Skill { .. } => None,
         }
     }
 

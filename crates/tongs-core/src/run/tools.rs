@@ -3,25 +3,29 @@
 
 use std::borrow::Cow;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
 use super::harness::ToolSeat;
-use crate::entry::{EntryBody, PolicyEvent};
+use crate::entry::{Added, EntryBody, PolicyEvent};
 use crate::ids::EntryId;
 use crate::sight::Sight;
 use crate::tools::{KeyPart, Registry, ToolError, ToolSpec, Toolbox};
 use crate::tree::Tree;
 use crate::wire::{ToolSpecs, write_json_str};
-use crate::workfolder::WorkFolder;
+use crate::workfolder::{GrantOutcome, WorkFolder, WorkFolderError};
 
 /// The tools one session lists: `None` when it lists none, and every call is then `unknown_tool`.
 pub(crate) struct SessionTools {
     /// The session's registry, context and gate; shared so a run holds it while it writes the session's journal.
     toolbox: Option<Arc<Toolbox>>,
-    /// The folders granted, kept to make the toolbox again after a repair.
+    /// The folders granted when the session started or opened, kept so branch switches rebuild
+    /// dynamic folder grants from the active path alone.
+    base_work: WorkFolder,
+    /// The folders granted now (base plus any dynamic read-only grants on the active path).
     work: WorkFolder,
     /// The names the header lists that the harness has no tool for: they stay in the bytes sent, and their calls are
     /// answered `unknown_tool`. Empty for a session made now, whose names the harness checked.
@@ -49,6 +53,7 @@ impl SessionTools {
         let Some(first) = names.first() else {
             return Ok(Self {
                 toolbox: None,
+                base_work: work.clone(),
                 work,
                 unavailable: Vec::new(),
                 names: Vec::new(),
@@ -67,6 +72,7 @@ impl SessionTools {
         }
         Ok(Self {
             toolbox: Some(Arc::new(seat.set.toolbox(registry, work.clone(), sight))),
+            base_work: work.clone(),
             work,
             unavailable: Vec::new(),
             names: names.to_vec(),
@@ -91,6 +97,7 @@ impl SessionTools {
             // No toolset here: every name the header lists is one this session cannot call.
             return Self {
                 toolbox: None,
+                base_work: work.clone(),
                 work,
                 unavailable: names.clone(),
                 names,
@@ -113,10 +120,22 @@ impl SessionTools {
             // which is what refusing the second leaves.
             registry.register(Arc::clone(tool)).unwrap_or_default();
         }
-        let toolbox = seat.set.toolbox(registry, work.clone(), sight);
+        let base_work = work;
+        let mut work = base_work.clone();
         // A grant holds on the branch it was given on (design §3.3, §7.3): a `policy` entry hangs off the entry that
         // was the active head's when it was written, so the grants of the active path are those whose parent is on it.
         let path: HashSet<EntryId> = tree.path().iter().map(|entry| entry.id).collect();
+        for entry in tree.entries() {
+            if let EntryBody::Policy(policy) = &entry.body
+                && let PolicyEvent::GrantDir { added } = &policy.event
+                && entry.parent.is_some_and(|parent| path.contains(&parent))
+                && let Ok(GrantOutcome::Granted { folder, .. }) =
+                    work.grant_read_only(Path::new(added.path.as_str()))
+            {
+                work = folder;
+            }
+        }
+        let toolbox = seat.set.toolbox(registry, work.clone(), sight);
         for entry in tree.entries() {
             if let EntryBody::Policy(policy) = &entry.body
                 && let PolicyEvent::Always { key, .. } = &policy.event
@@ -128,6 +147,7 @@ impl SessionTools {
         }
         Self {
             toolbox: Some(Arc::new(toolbox)),
+            base_work,
             work,
             unavailable,
             names,
@@ -160,6 +180,26 @@ impl SessionTools {
     /// The toolbox, when the session lists tools.
     pub(crate) fn toolbox(&self) -> Option<Arc<Toolbox>> {
         self.toolbox.as_ref().map(Arc::clone)
+    }
+
+    /// The folders granted when the session started or opened.
+    pub(crate) fn base_work(&self) -> &WorkFolder {
+        &self.base_work
+    }
+
+    /// Grants `dir` read-only on top of the session's active folders, returning `Some(added)` when
+    /// a new root was added so the caller can journal [`PolicyEvent::GrantDir`].
+    pub(crate) fn grant_read_only(&mut self, dir: &Path) -> Result<Option<Added>, WorkFolderError> {
+        match self.work.grant_read_only(dir)? {
+            GrantOutcome::AlreadyCovered => Ok(None),
+            GrantOutcome::Granted { folder, added } => {
+                if let Some(toolbox) = &self.toolbox {
+                    self.toolbox = Some(Arc::new(toolbox.with_work(folder.clone())));
+                }
+                self.work = folder;
+                Ok(Some(added))
+            }
+        }
     }
 
     /// The folders granted.

@@ -186,6 +186,7 @@ impl ApprovalPolicy {
     pub fn asks(&self, effect: &Effect) -> bool {
         match effect {
             Effect::Read(_) => self.reads == ReadPolicy::Ask,
+            Effect::Skill { .. } => false,
             Effect::Write(_)
             | Effect::Move { .. }
             | Effect::Network { .. }

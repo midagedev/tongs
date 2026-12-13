@@ -338,7 +338,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("usage: tongs run (PROMPT | - | -p TEXT | --script FILE) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]\n");
     out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
     out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--idle-timeout SECONDS] [--json [--json-deltas WORD] | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
-    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--no-page-check] [--sandbox NAME]\n");
+    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--no-skills] [--no-page-check] [--sandbox NAME]\n");
     out.push_str("                 [--shell-env NAME]... [--effort WORD] [--language NAME] [--add-dir PATH]...\n");
     out.push_str("                 [--inbox FILE] [--outbox FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
@@ -462,7 +462,7 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str(
         "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n",
     );
-    out.push_str("                  [--system SETTING] [--no-memory] [--no-page-check] [--shell-env NAME]...\n");
+    out.push_str("                  [--system SETTING] [--no-memory] [--no-skills] [--no-page-check] [--shell-env NAME]...\n");
     out.push_str("                  [--effort WORD] [--language NAME] [--add-dir PATH]...\n");
     out.push_str("                  [--inbox FILE] [--outbox FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");

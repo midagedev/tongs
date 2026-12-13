@@ -4,9 +4,9 @@ use std::fmt::Write as _;
 
 use tongs_tui::{
     ApprovalMode, Ask, Cut, Engine, FileListing, Held, KeptTurn, Key, KeyCode, LeftOut, Mark, Mono,
-    MoveKind, Msg, NodeId, Price, Reason, SessionCard, SessionId, ShellEnd, Show, Stop, TodoChange,
-    TodoItem, TodoList, TodoSwitch, Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage,
-    UiVerdict, WaitKind,
+    MoveKind, Msg, NodeId, Price, Reason, SessionCard, SessionId, ShadowedSkillRow, ShellEnd, Show,
+    SkillListing, SkillRow, SkippedSkillRow, Stop, TodoChange, TodoItem, TodoList, TodoSwitch,
+    Tokens, ToolOutcome, TreeNode, TreeSnapshot, UiEvent, UiImage, UiVerdict, WaitKind,
 };
 
 pub(crate) struct Script {
@@ -2599,5 +2599,67 @@ pub(crate) fn edit_after() -> Vec<Msg> {
     s.stream("Handled empty and blank input in parse.rs.", 40)
         .ended(Stop::Done)
         .wait(SETTLED_MS);
+    s.msgs
+}
+
+// RE-PIN 2026-12-13: Agent Skills (`/skills`). 9 existing snapshots changed (`slash_help_{100x30,80x24,40x12,20x3}`,
+// `slash_complete_several_{100x30,80x24}`, `short_help_{80x6,80x8,40x8}`) because `/skills` joined the slash table,
+// and 4 new snapshots were added (`skills_start_row_{100x30,40x12}`, `slash_skills_{100x30,40x12}`).
+/// First screen with the dim skills start row (`skills: 5 (2 project, 3 yours)`).
+pub(crate) fn skills_start_row() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.ev(UiEvent::Opened {
+        model: "qwen3.8-27b q4".to_owned(),
+        engine: "bloomery".to_owned(),
+        folder: "~/src/parser".to_owned(),
+        held: Held::Empty,
+    })
+    .ev(UiEvent::Info {
+        text: "context: 131k tokens · auto-compact at 75%".to_owned(),
+    })
+    .ev(UiEvent::Info {
+        text: "skills: 5 (2 project, 3 yours)".to_owned(),
+    })
+    .wait(400);
+    s.msgs
+}
+
+/// `/skills` showing loaded skills (one description cut to width, one shadowing a built-in), a skipped malformed skill,
+/// and a shadowed duplicate.
+pub(crate) fn slash_skills() -> Vec<Msg> {
+    let mut s = Script::new();
+    slash_session(&mut s);
+    s.typed("/skills").enter().wait(80);
+    s.ev(UiEvent::SkillsListed {
+        listing: SkillListing {
+            off: None,
+            loaded: vec![
+                SkillRow {
+                    name: "commit".to_owned(),
+                    source: ".tongs/skills".to_owned(),
+                    description: "Draft concise commit messages matching repository style and verifying every staged hunk.".to_owned(),
+                    shadows_builtin: false,
+                },
+                SkillRow {
+                    name: "lint-fix".to_owned(),
+                    source: "~/.agents/skills".to_owned(),
+                    description: "Run workspace linters and fix warnings without changing behaviour.".to_owned(),
+                    shadows_builtin: false,
+                },
+            ],
+            unlisted: Vec::new(),
+            skipped: vec![SkippedSkillRow {
+                name: "broken".to_owned(),
+                source: ".tongs/skills".to_owned(),
+                reason: "missing required `description` field".to_owned(),
+            }],
+            shadowed: vec![ShadowedSkillRow {
+                name: "commit".to_owned(),
+                source: "~/.claude/skills".to_owned(),
+                by: ".tongs/skills".to_owned(),
+            }],
+        },
+    })
+    .wait(160);
     s.msgs
 }

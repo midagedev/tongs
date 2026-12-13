@@ -52,6 +52,7 @@ use tongs_core::run::{
     Deadline, Harness, Limits, RunEnd, RunError, STREAM_IDLE, Session, Stop, TokioTimer, UserInput,
 };
 use tongs_core::sight::Sight;
+use tongs_core::skills::SkillCatalog;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::todo::Nudge;
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
@@ -240,6 +241,8 @@ pub(crate) fn run(
     }
     // The effort is asked of the engine the session runs on, so a refusal of it waits for that engine to be placed.
     basis.pay()?;
+    let skills = discover_skills(basis.settings.skills, args, Path::new(&root), os, env);
+    let start = start.with_skills(&skills);
     // The chat's one function makes the tools and settles what holds the `shell` tool's commands (`--sandbox`, the file's
     // `sandbox`, what this machine can enforce, the places of tongs's own in the folder), once, before anything is sent.
     // `sandbox` owns the session's temp folder, so it lives until the run is over.
@@ -255,7 +258,10 @@ pub(crate) fn run(
     // Memory on gives the run a notebook: `remember` and `forget` save into it, and a new session's first message reads it
     // into a note. `--no-memory` and the file's `memory` set to `off` give none.
     let memory = notebook_of(basis.settings.memory, &state, &root, today);
-    let tools = tools.remembering(memory.clone()).telling(mail.outbox());
+    let tools = tools
+        .remembering(memory.clone())
+        .telling(mail.outbox())
+        .with_skills(Some(Arc::clone(&skills)));
     // `work-folder` asked for by name and not available: no command may run unconfined, so the run ends here, with
     // nothing sent. Nothing asked is no refusal: the state is said below and the run goes on.
     let sandboxing =
@@ -290,6 +296,7 @@ pub(crate) fn run(
         },
         shell_row: shell_names.row(),
         mail,
+        skills,
         bounds: Bounds {
             max_turns: limits.turns,
             timeout: basis.settings.timeout.as_ref().map(|given| given.value),
@@ -302,6 +309,24 @@ pub(crate) fn run(
     let sailed = runtime.block_on(sail(basis.config.clone(), &mcp, tools, afloat, out, err));
     chat::end_runtime(runtime, chat::BLOCKING_GRACE);
     sailed
+}
+
+/// Discovers Agent Skills for a headless `tongs run`.
+fn discover_skills(
+    setting: crate::config::Skills,
+    args: &Agent,
+    work_root: &Path,
+    os: crate::state_dir::Os,
+    env: Env<'_>,
+) -> Arc<tongs_core::skills::SkillCatalog> {
+    Arc::new(crate::skills::discover(
+        setting,
+        args.tooling.no_tools(),
+        work_root,
+        args.project,
+        os,
+        env,
+    ))
 }
 
 /// What was settled before the network, for the part that runs once the servers are up.
@@ -326,6 +351,8 @@ struct Afloat<'a> {
     place: Where,
     /// The inbox and the outbox the flags named.
     mail: Mail,
+    /// The Agent Skills discovered for this run.
+    skills: Arc<SkillCatalog>,
     bounds: Bounds,
     limits: Limits,
     /// Where the run's standard output goes: the answer is written out for a terminal.
@@ -862,6 +889,7 @@ impl Afloat<'_> {
             self.basis.config.endpoint(),
             self.basis.settings.show,
         ));
+        notes.extend(crate::skills::skipped_rows(&self.skills));
         notes.extend(servers.start_rows());
         if !self.agent.tooling.no_tools() {
             notes.extend(servers.rule_rows(&self.basis.settings.rules, names));

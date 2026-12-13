@@ -37,7 +37,7 @@ use tongs_core::tools::{AllPermit, ApprovalMode};
 
 use crate::adddir::{AddDir, Empty};
 
-use crate::config::{Flags, PageCheck};
+use crate::config::{Flags, PageCheck, Skills};
 use crate::effort::Effort;
 use crate::language::Language;
 use crate::system;
@@ -143,7 +143,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 36] = [
+pub(crate) const RUN_FLAGS: [Flag; 37] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -319,6 +319,12 @@ pub(crate) const RUN_FLAGS: [Flag; 36] = [
         about: "with a PROMPT: do not tell the session the notes earlier sessions saved, list no remember or forget tool, and read and write no notes file (the config file's `memory` is `off` for the one command)",
     },
     Flag {
+        name: "--no-skills",
+        short: None,
+        value: None,
+        about: "with a PROMPT: do not discover Agent Skills, omit the `# Skills` system block, and do not register the `skill` tool (the config file's `skills` is `off` for the one command)",
+    },
+    Flag {
         name: "--no-page-check",
         short: None,
         value: None,
@@ -363,7 +369,7 @@ pub(crate) const RUN_FLAGS: [Flag; 36] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 29] = [
+pub(crate) const CHAT_FLAGS: [Flag; 30] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -429,6 +435,12 @@ pub(crate) const CHAT_FLAGS: [Flag; 29] = [
         short: None,
         value: None,
         about: "do not tell a new session the notes earlier sessions saved, list no remember or forget tool, and read and write no notes file (the config file's `memory` is `off` for this chat)",
+    },
+    Flag {
+        name: "--no-skills",
+        short: None,
+        value: None,
+        about: "do not discover Agent Skills, omit the `# Skills` system block, and do not register the `skill` tool (the config file's `skills` is `off` for this chat)",
     },
     Flag {
         name: "--no-page-check",
@@ -838,6 +850,31 @@ impl MemoryUse {
     }
 }
 
+/// Whether `tongs chat` and `tongs run PROMPT` leave Agent Skills to the config file or turn them off for this command.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SkillsUse {
+    /// The config file's `skills` decides, and it is on when the file says nothing (the default).
+    Config,
+    /// `--no-skills`: no discovery, no `# Skills` block, and no `skill` tool, whatever the file says.
+    Off,
+}
+
+impl SkillsUse {
+    /// What the switch `--no-skills` says: given, skills are off for this command.
+    fn of(given: &Given) -> Self {
+        if given.has("--no-skills") {
+            Self::Off
+        } else {
+            Self::Config
+        }
+    }
+
+    /// Whether the command line turned skills off: the one fact the settings' resolution reads of it.
+    pub(crate) const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
 /// Whether `tongs chat` and `tongs run PROMPT` leave the page check to the config file or turn it off for this command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageCheckUse {
@@ -966,6 +1003,8 @@ pub(crate) struct Agent {
     pub(crate) tooling: Tooling,
     /// `--no-memory`: no notes in, no memory tools, no notes file read or written.
     pub(crate) memory: MemoryUse,
+    /// `--no-skills`: no Agent Skills discovered, no `# Skills` block, no `skill` tool.
+    pub(crate) skills: SkillsUse,
     /// `--no-page-check`: no page opened before a turn ends.
     pub(crate) page_check: PageCheckUse,
     /// `--sandbox`, as written; its word is checked where it is used.
@@ -1038,6 +1077,7 @@ impl Agent {
             system: self.system.as_ref(),
             language: self.language.as_ref(),
             no_memory: self.memory.is_off(),
+            skills: self.skills.is_off().then_some(Skills::Off),
             page_check: self.page_check.is_off().then_some(PageCheck::Off),
             max_turns: self.max_turns,
             timeout: self.timeout,
@@ -1085,6 +1125,8 @@ pub(crate) struct ChatArgs {
     pub(crate) mcp: McpUse,
     /// `--no-memory`: no notes in, no memory tools, no notes file read or written.
     pub(crate) memory: MemoryUse,
+    /// `--no-skills`: no Agent Skills discovered, no `# Skills` block, no `skill` tool.
+    pub(crate) skills: SkillsUse,
     /// `--no-page-check`: no page opened before a turn ends.
     pub(crate) page_check: PageCheckUse,
     /// `--allow-all`: whether `/mode all` can be chosen in this chat.
@@ -1132,6 +1174,7 @@ impl ChatArgs {
             sandbox: self.sandbox.as_deref(),
             shell_env: &self.shell_env,
             no_memory: self.memory.is_off(),
+            skills: self.skills.is_off().then_some(Skills::Off),
             page_check: self.page_check.is_off().then_some(PageCheck::Off),
             effort: self.effort,
             add_dirs: &self.add_dirs,
@@ -1631,7 +1674,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 22] = [
+const AGENT_ONLY: [&str; 23] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1646,6 +1689,7 @@ const AGENT_ONLY: [&str; 22] = [
     "--no-tools",
     "--no-mcp",
     "--no-memory",
+    "--no-skills",
     "--no-page-check",
     "--sandbox",
     "--shell-env",
@@ -1810,6 +1854,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         work: given.value("--work").map(PathBuf::from),
         tooling,
         memory: MemoryUse::of(given),
+        skills: SkillsUse::of(given),
         page_check: PageCheckUse::of(given),
         sandbox: given.text("--sandbox")?,
         shell_env: shell_env_of(given)?,
@@ -1959,6 +2004,7 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         no_tools: given.has("--no-tools"),
         mcp: McpUse::of(&given),
         memory: MemoryUse::of(&given),
+        skills: SkillsUse::of(&given),
         page_check: PageCheckUse::of(&given),
         all: if given.has("--allow-all") {
             AllPermit::Granted

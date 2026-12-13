@@ -106,6 +106,25 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 - chat: `/thinking` moves `show.thinking` to its next value (`line → full → off → line`) for this chat only, as
   `/set thinking VALUE` does; the config file is not written.
 
+### Agent Skills
+
+- Agent Skills (`SKILL.md` with YAML front matter) are discovered from project roots (`.tongs/skills`, `.agents/skills`,
+  `.claude/skills`) and user roots (`$XDG_CONFIG_HOME/tongs/skills`, `~/.agents/skills`, `~/.claude/skills`), first
+  found winning on a clash. Malformed skills are skipped and named once at start (`skill_skipped: …`), never crashing
+  the session.
+- A new session with tools and at least one skill appends a sorted `# Skills` block (descriptions cut at 240 chars,
+  capped at 64 skills) after the project file in its header and registers the `skill` tool; with no skills discovered,
+  requests send zero extra bytes and no `skill` tool is listed. Reopening a session (`-c` / `--session`) keeps its
+  header's exact system text and tool list so the cached prefix holds.
+- Calling the `skill` tool loads the `SKILL.md` body (front matter stripped), lists companion files, and grants
+  read-only access to the skill's folder (persisted via a `grant_dir` policy entry in the journal so reopened sessions
+  keep it; `read`/`list`/`grep` work and `write`/`edit`/`move` are refused `read_only`), with no approval in any mode.
+- chat: the opening screen shows `skills: N (P project, U yours)` when skills are loaded, `/skills` lists loaded,
+  unlisted, skipped and shadowed skills, and `/<name> [text]` invokes a loaded skill (built-in commands always win on a
+  name clash).
+- `--no-skills` and the config key `skills` (`on` or `off`, default `on`) turn skills off; `--no-project-file` drops
+  project skills along with `AGENTS.md` and `CLAUDE.md` while keeping user skills.
+
 ### Summaries that are no summary
 
 - A compaction whose summary request comes back as a tool call now asks again without tools. The second ask (still once,

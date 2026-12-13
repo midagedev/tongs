@@ -174,6 +174,14 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
+        "skills",
+        "on or off, for tongs chat and tongs run PROMPT: whether a new session loads Agent Skills from project and user folders and lists the skill tool (--no-skills, else the file's skills; on when neither says)",
+    ),
+    (
+        "skills_source",
+        "flag, or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "overview",
         "on or off, for tongs chat and tongs run PROMPT: whether a new session with tools is shown the work folder's top level in its first context note (the file's overview; on when it says nothing)",
     ),
@@ -589,7 +597,16 @@ fn show_system(
         .map_or(system::Source::Default, |setting| setting.value.clone());
     let base = Base::read(&source).map_err(Failure::SystemFile)?;
     let project = Project::read(ProjectFile::Read, &folder).map_err(Failure::ProjectFile)?;
-    let parts = Parts::new(base, project, resolved.language().cloned());
+    let catalog = crate::skills::discover(
+        resolved.skills,
+        args.no_tools,
+        &folder,
+        ProjectFile::Read,
+        os,
+        env,
+    );
+    let parts = Parts::new(base, project, resolved.language().cloned())
+        .with_skills(catalog.system_block(), catalog.listed.len());
     let tools = if args.no_tools {
         Listing::NoTools
     } else {
@@ -964,6 +981,8 @@ fn report(
     source_line(&mut out, &rows, "history");
     line(&mut out, "memory", resolved.memory.name());
     source_line(&mut out, &rows, "memory");
+    line(&mut out, "skills", resolved.skills.name());
+    source_line(&mut out, &rows, "skills");
     line(&mut out, "overview", resolved.overview.name());
     source_line(&mut out, &rows, "overview");
     line(&mut out, "todo", resolved.todo.name());

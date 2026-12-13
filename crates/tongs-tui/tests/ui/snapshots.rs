@@ -576,3 +576,59 @@ fn no_screen_draws_a_word_in_faint() {
         }
     }
 }
+
+/// The skills start row and `/skills` answer at 100×30 and 40×12, in both palettes, with text parity and no faint words.
+#[test]
+fn skills_start_row_and_slash_skills_snapshots_at_100x30_and_40x12() {
+    for (name, msgs) in [
+        ("skills_start_row", scenes::skills_start_row()),
+        ("slash_skills", scenes::slash_skills()),
+    ] {
+        for (cols, rows) in [(100u16, 30u16), (40, 12)] {
+            let mut dark = play(&msgs, cols, rows, Theme::Dark, Depth::TrueColor);
+            let mut light = play(&msgs, cols, rows, Theme::Light, Depth::TrueColor);
+            let text = text_plane(&mut dark.term);
+            assert_eq!(
+                text,
+                text_plane(&mut light.term),
+                "{name} {cols}x{rows}: the palette must not change a character or the cursor"
+            );
+            for (theme, played) in [(Theme::Dark, &dark), (Theme::Light, &light)] {
+                let faint = Palette::new(theme, Depth::TrueColor).style(Role::Faint).fg;
+                for y in 0..rows {
+                    for x in 0..cols {
+                        let Some(cell) = played.term.screen().cell(y, x) else {
+                            continue;
+                        };
+                        assert!(
+                            from_vt(cell.fgcolor()) != faint
+                                || !cell.contents().chars().any(char::is_alphanumeric),
+                            "{name} {cols}x{rows} {theme:?}: {:?} at ({x}, {y}) is faint",
+                            cell.contents()
+                        );
+                    }
+                }
+            }
+            let snapshot = format!(
+                "{text}\n\n== styles, dark ==\n{}{}\n== styles, light ==\n{}{}",
+                legend(Theme::Dark),
+                style_plane(
+                    &dark.term,
+                    Palette::new(Theme::Dark, Depth::TrueColor),
+                    cols,
+                    rows
+                ),
+                legend(Theme::Light),
+                style_plane(
+                    &light.term,
+                    Palette::new(Theme::Light, Depth::TrueColor),
+                    cols,
+                    rows
+                )
+            );
+            insta::with_settings!({ snapshot_path => "snapshots", prepend_module_to_snapshot => false, omit_expression => true }, {
+                insta::assert_snapshot!(format!("{name}_{cols}x{rows}"), snapshot);
+            });
+        }
+    }
+}

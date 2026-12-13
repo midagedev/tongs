@@ -83,6 +83,15 @@ impl fmt::Display for NoPlace {
 
 impl std::error::Error for NoPlace {}
 
+/// The platform's tongs config directory (`$XDG_CONFIG_HOME/tongs`, else `$HOME/.config/tongs` on
+/// Unix/macOS, `%APPDATA%\tongs` on Windows), when any platform variable is set to an absolute path.
+pub(crate) fn dir(os: Os, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    first_absolute(os, variables(os), var).map(|(name, base)| match (os, name) {
+        (Os::Unix | Os::Macos, "HOME") => base.join(".config").join(NAME),
+        (Os::Unix | Os::Macos | Os::Windows, _) => base.join(NAME),
+    })
+}
+
 /// The config file's place: `flag` as given, else `$TONGS_CONFIG` as given, else the platform's.
 ///
 /// # Errors

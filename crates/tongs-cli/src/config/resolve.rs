@@ -35,6 +35,7 @@ use super::memory::Memory;
 use super::overview::Overview;
 use super::page_check::PageCheck;
 use super::path::Place;
+use super::skills::Skills;
 use super::todo::{TodoListing, TodoNudge};
 use crate::adddir::{self, AddDir};
 use crate::app::Env;
@@ -167,6 +168,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) shell_env: &'a [String],
     /// `--no-memory`; a switch can only turn the setting off.
     pub(crate) no_memory: bool,
+    /// `--no-skills` as `Some(Skills::Off)`; a switch can only turn the setting off.
+    pub(crate) skills: Option<Skills>,
     /// `--no-page-check` as `Some(PageCheck::Off)`; a switch can only turn the setting off.
     pub(crate) page_check: Option<PageCheck>,
     /// `--max-turns`.
@@ -256,6 +259,7 @@ impl Origins {
             ("model", flags.model.is_some()),
             ("exclusive", flags.exclusive),
             ("memory", flags.no_memory),
+            ("skills", flags.skills.is_some()),
             ("page_check", flags.page_check.is_some()),
             ("max_turns", flags.max_turns.is_some()),
             ("timeout", flags.timeout.is_some()),
@@ -296,6 +300,7 @@ impl Origins {
             ("keyboard_probe", file.keyboard_probe.is_some()),
             ("history", file.history.is_some()),
             ("memory", file.memory.is_some()),
+            ("skills", file.skills.is_some()),
             ("overview", file.overview.is_some()),
             ("todo", file.todo.is_some()),
             ("todo_nudge", file.todo_nudge.is_some()),
@@ -509,6 +514,8 @@ pub(crate) struct Resolved {
     pub(crate) history: History,
     /// Whether sessions read and save notes (design §7.7): off for `--no-memory`, else the file's `memory`, else on.
     pub(crate) memory: Memory,
+    /// Whether sessions load Agent Skills: off for `--no-skills`, else the file's `skills`, else on.
+    pub(crate) skills: Skills,
     /// Whether a new session's place note shows the work folder's top level: the file's `overview`, else on. No flag or
     /// variable sets it.
     pub(crate) overview: Overview,
@@ -1009,6 +1016,26 @@ fn stop_checks_of(loaded: &Loaded) -> StopChecks {
         .map_or_else(StopChecks::default, |(_, file)| file.stop_checks.clone())
 }
 
+/// Whether memory is on: off for `--no-memory`, else the file's `memory`, else on.
+fn memory_of(loaded: &Loaded, flags: &Flags<'_>) -> Memory {
+    if flags.no_memory {
+        Memory::Off
+    } else {
+        loaded
+            .found()
+            .and_then(|(_, file)| file.memory)
+            .unwrap_or_default()
+    }
+}
+
+/// Whether Agent Skills are on: off for `--no-skills`, else the file's `skills`, else on.
+fn skills_of(loaded: &Loaded, flags: &Flags<'_>) -> Skills {
+    flags
+        .skills
+        .or_else(|| loaded.found().and_then(|(_, file)| file.skills))
+        .unwrap_or_default()
+}
+
 /// Whether the page check is on: off for `--no-page-check`, else the file's `page_check`, else on.
 fn page_check_of(loaded: &Loaded, flags: &Flags<'_>) -> PageCheck {
     flags
@@ -1067,16 +1094,17 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut reasoning = ReasoningRule::default();
     let mut vision = None;
     let mut effort = flags.effort.map(|level| (level, Origin::Flag));
-    let (mut effort_levels, mut effort_field, mut effort_budgets, mut budget_field) =
-        (Vec::new(), None, Budgets::standard(), None);
-    let (mut history, mut memory, mut show) =
-        (History::default(), Memory::default(), Show::default());
+    let mut effort_levels = Vec::new();
+    let mut effort_field = None;
+    let mut effort_budgets = Budgets::standard();
+    let mut budget_field = None;
+    let mut history = History::default();
+    let mut show = Show::default();
     let mut origins = Origins::of_flags(flags).of_env(vars.asking, vars.probing, vars.card);
     let bounds = Bounds::of(flags, loaded.found());
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
         history = file.history.unwrap_or_default();
-        memory = file.memory.unwrap_or_default();
         show = origins.of_file(file, &place.path);
         if let Some((picked, listed)) = chosen {
             context = listed.context;
@@ -1142,7 +1170,8 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         stop_checks: stop_checks_of(loaded),
         keyboard_probe: keyboard_probe_of(loaded, vars.probing),
         history,
-        memory: if flags.no_memory { Memory::Off } else { memory },
+        memory: memory_of(loaded, flags),
+        skills: skills_of(loaded, flags),
         overview: overview_of(loaded),
         todo: todo_of(loaded),
         todo_nudge: todo_nudge_of(loaded),

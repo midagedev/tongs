@@ -187,6 +187,8 @@ history on
 history_source -
 memory on
 memory_source -
+skills on
+skills_source -
 overview on
 overview_source -
 todo on
@@ -329,7 +331,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -346,7 +348,7 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows keyboard_probe's:\n{out}"
         );
@@ -365,7 +367,7 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "history_source -\nmemory {shown_word}\nmemory_source {source}\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
+                "history_source -\nmemory {shown_word}\nmemory_source {source}\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"
             )),
             "{text}: the line follows history's:\n{out}"
         );
@@ -376,8 +378,35 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
     };
     let out = shown(r#"{"memory": "on"}"#, &flagged, &[]);
     assert!(
-        out.contains("history_source -\nmemory off\nmemory_source flag\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"),
+        out.contains("history_source -\nmemory off\nmemory_source flag\nskills on\nskills_source -\noverview on\noverview_source -\ntodo on\ntodo_source -\ntodo_nudge off\ntodo_nudge_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nbrowser_gpu off\nbrowser_gpu_source -\nsandbox -"),
         "--no-memory wins over the file, and the source says so:\n{out}"
+    );
+}
+
+// 2026-12-13: every report gains `skills` and `skills_source` after `memory`: the setting did not exist before.
+#[test]
+fn skills_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns_it_off() {
+    for (text, shown_word, source) in [
+        (r#"{"skills": "off"}"#, "off", "skills"),
+        (r#"{"skills": "on"}"#, "on", "skills"),
+        ("{}", "on", "-"),
+    ] {
+        let out = shown(text, &Flags::default(), &[]);
+        assert!(
+            out.contains(&format!(
+                "memory_source -\nskills {shown_word}\nskills_source {source}\noverview on\n"
+            )),
+            "{text}: the line follows memory's:\n{out}"
+        );
+    }
+    let flagged = Flags {
+        skills: Some(crate::config::Skills::Off),
+        ..Flags::default()
+    };
+    let out = shown(r#"{"skills": "on"}"#, &flagged, &[]);
+    assert!(
+        out.contains("memory_source -\nskills off\nskills_source flag\noverview on\n"),
+        "--no-skills wins over the file, and the source says so:\n{out}"
     );
 }
 
@@ -510,6 +539,8 @@ history on
 history_source -
 memory on
 memory_source -
+skills on
+skills_source -
 overview on
 overview_source -
 todo on

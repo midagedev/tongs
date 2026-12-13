@@ -63,11 +63,12 @@ use tongs_core::run::{
     Toolset,
 };
 use tongs_core::sight::Sight;
+use tongs_core::skills::SkillCatalog;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
     AllPermit, Approver, CheckTable, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PageCheck,
     PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset, ShellConfig,
-    ShellEnv, StopChecks, TellTool, TodoTool, Toolbox,
+    ShellEnv, SkillTool, StopChecks, TellTool, TodoTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -367,6 +368,18 @@ pub(crate) enum Start {
 }
 
 impl Start {
+    /// Attaches the discovered skills block to a new session's system text; a reopened session keeps the header it was
+    /// made with.
+    pub(crate) fn with_skills(self, catalog: &SkillCatalog) -> Self {
+        match self {
+            Self::New(parts, work) => Self::New(
+                parts.with_skills(catalog.system_block(), catalog.listed.len()),
+                work,
+            ),
+            Self::Reopen(admitted) => Self::Reopen(admitted),
+        }
+    }
+
     /// What the person is told of which project file a new session was made from, where it is not the plain case of an
     /// `AGENTS.md` alone ([`Parts::project_notice`]); nothing for a saved session, which reads no file.
     pub(crate) fn project_notice(&self) -> Option<String> {
@@ -585,6 +598,8 @@ struct Prepared {
     engaged: Engaged,
     /// Where the date of a new session's place note comes from.
     today: Today,
+    /// The Agent Skills discovered for this work folder and user config.
+    skills: Arc<SkillCatalog>,
 }
 
 impl Prepared {
@@ -640,6 +655,15 @@ impl Prepared {
         let last = start.left_on(&DirStore::new(&journal, holder), &runtime);
         let mut engaged = Engaged::of(basis, last, args, os, env);
         engaged.basis.pay()?;
+        let skills = Arc::new(crate::skills::discover(
+            engaged.basis.settings.skills,
+            args.no_tools,
+            Path::new(&root),
+            args.project,
+            os,
+            env,
+        ));
+        let start = start.with_skills(&skills);
         Ok(Self {
             holder,
             theme,
@@ -652,6 +676,7 @@ impl Prepared {
             start,
             engaged,
             today,
+            skills,
         })
     }
 }
@@ -685,6 +710,7 @@ pub(crate) fn chat(
         start,
         engaged,
         today,
+        skills,
     } = Prepared::of(args, env, here, process)?;
     let mail = Mail::of(
         args.inbox.as_deref(),
@@ -725,6 +751,7 @@ pub(crate) fn chat(
     let tools = tools
         .remembering(memory.clone())
         .telling(mail.outbox())
+        .with_skills(Some(Arc::clone(&skills)))
         .holding(&process.person);
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
@@ -747,6 +774,7 @@ pub(crate) fn chat(
         today,
         memory,
         mail,
+        skills,
     };
     let sailed = runtime.block_on(sail(&mcp, afloat, out));
     end_runtime(runtime, BLOCKING_GRACE);
@@ -839,6 +867,8 @@ struct Afloat<'a> {
     memory: Option<Arc<Notebook>>,
     /// The inbox and the outbox the flags named.
     mail: Mail,
+    /// The discovered Agent Skills for this chat.
+    skills: Arc<SkillCatalog>,
 }
 
 impl Afloat<'_> {
@@ -856,6 +886,7 @@ impl Afloat<'_> {
         );
         info.extend(self.start.project_notice());
         info.extend(self.start.language_notice());
+        info.extend(crate::skills::start_count_row(&self.skills));
         info.extend(reach::row(basis.config.endpoint(), basis.settings.show));
         info
     }
@@ -921,6 +952,7 @@ impl Afloat<'_> {
             .collect::<Vec<_>>();
         notes.extend(self.sandbox_row);
         notes.extend(self.shell_names.row());
+        notes.extend(crate::skills::skipped_rows(&self.skills));
         notes.extend(servers.start_rows());
         if !self.args.no_tools {
             notes.extend(servers.rule_rows(&self.engaged.basis.settings.rules, &names));
@@ -961,6 +993,7 @@ impl Afloat<'_> {
                     },
                     effort,
                     mail: self.mail,
+                    skills: self.skills,
                     ..runtime::Fixed::of(
                         self.args,
                         &self.engaged.basis.settings,
@@ -1095,6 +1128,8 @@ pub(crate) struct Tools {
     outbox: Option<Arc<Outbox>>,
     /// Whether the `todo` tool is listed (the file's `todo`).
     todo: TodoListing,
+    /// The discovered Agent Skills catalog; when empty or `None`, the `skill` tool is not registered.
+    skills: Option<Arc<SkillCatalog>>,
     /// The person's home folder ([`home`]), which a path whose first component is `~` means to the file tools; none
     /// where the environment names none, and then such a path is refused by name.
     home: Option<String>,
@@ -1105,6 +1140,12 @@ impl Tools {
     /// before the MCP servers' tools, so a session without one lists the tools it always did.
     pub(crate) fn telling(self, outbox: Option<Arc<Outbox>>) -> Self {
         Self { outbox, ..self }
+    }
+
+    /// These tools with the discovered Agent Skills catalog: `skill` is registered only when at least one skill is
+    /// listed, after `tell` and before the MCP servers' tools.
+    pub(crate) fn with_skills(self, skills: Option<Arc<SkillCatalog>>) -> Self {
+        Self { skills, ..self }
     }
 
     /// These tools with the notebook of a session (`None` when memory is off): `remember` and `forget` are registered
@@ -1162,6 +1203,7 @@ pub(crate) fn tools_of(
         memory: None,
         outbox: None,
         todo: settings.todo,
+        skills: None,
         home: home(env),
     };
     Ok((
@@ -1309,6 +1351,7 @@ pub(crate) fn with_tools(
         memory,
         outbox,
         todo,
+        skills,
         home,
     } = tools;
     let mut registry =
@@ -1338,6 +1381,13 @@ pub(crate) fn with_tools(
             registry.register(Arc::new(tool)).map_err(Failure::Tools)?;
         }
         TodoListing::Off => {}
+    }
+    // `skill` is registered only when at least one skill is listed: zero skills leaves the tool list byte-identical.
+    if let Some(catalog) = &skills
+        && catalog.has_listed()
+    {
+        let skill = SkillTool::new(Arc::clone(catalog)).map_err(Failure::Tools)?;
+        registry.register(Arc::new(skill)).map_err(Failure::Tools)?;
     }
     // The servers' tools have unique registered names ([`Servers`] leaves out the tool of the later server when two make
     // one name, and says so), and no MCP name is a built-in's: a refusal here is a defect in tongs.

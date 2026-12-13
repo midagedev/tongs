@@ -57,7 +57,7 @@ impl State {
                 compose: Compose::Message { .. },
                 ..
             }
-            | Mode::Running(_) => slash::classify(text),
+            | Mode::Running(_) => slash::classify_with(text, &self.skills),
         }
     }
 
@@ -72,7 +72,7 @@ impl State {
             Mode::Idle {
                 compose: Compose::Branch(_),
                 ..
-            } => slash::escaped(text),
+            } => slash::escaped_with(text, &self.skills),
             Mode::Idle {
                 compose: Compose::Message { .. },
                 ..
@@ -82,6 +82,13 @@ impl State {
         let answered = match self.line_of(text) {
             slash::Line::Message(text) => Answered::Used(self.send(&text).into_iter().collect()),
             slash::Line::Command(command) => self.run(&command),
+            slash::Line::Skill { name, text } => {
+                let prompt = match text {
+                    Some(rest) => format!("Use the skill {name}. {rest}"),
+                    None => format!("Use the skill {name}."),
+                };
+                Answered::Used(self.send(&prompt).into_iter().collect())
+            }
             slash::Line::Unknown { name, near } => self.refuse(&unknown_refusal(&name, near)),
             slash::Line::Malformed { command, why } => {
                 self.refuse(&malformed_refusal(command, why))
@@ -232,6 +239,8 @@ impl State {
                 Ok(effects) => Answered::Used(effects),
                 Err(refusal) => self.refuse(&refusal),
             },
+            // The Agent Skills catalog is the host's to report: the command asks, and the answer is drawn when it comes.
+            Command::Skills => Answered::Used(vec![Effect::ListSkills]),
             // The speed of the requests is the host's to read, from what it kept and the journal: the command asks.
             Command::Stats => Answered::Used(vec![Effect::ListStats]),
             // The settings in force are the host's to read: the command asks, and the answer is drawn when it comes.
