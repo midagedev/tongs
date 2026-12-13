@@ -34,6 +34,7 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("theme", Kind::Start),
     ("reduced_motion", Kind::Start),
     ("notify", Kind::Start),
+    ("keyboard_probe", Kind::Start),
     ("history", Kind::Start),
     ("memory", Kind::Session),
     ("overview", Kind::Session),
@@ -272,6 +273,11 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
         from(resolved.reduced_motion_origin.as_ref()),
     );
     add("notify", resolved.notify.name().to_owned(), set("notify"));
+    add(
+        "keyboard_probe",
+        resolved.keyboard_probe.words(),
+        set("keyboard_probe"),
+    );
     add(
         "history",
         resolved.history.name().to_owned(),

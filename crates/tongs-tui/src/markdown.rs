@@ -836,7 +836,7 @@ impl Renderer {
             });
         };
 
-        // Graceful stacked card view when the terminal is too narrow for side-by-side columns.
+        // Stacked card view when the terminal is too narrow for side-by-side columns.
         if ncols > 1 && avail < min_table {
             let total_records = table.body.len();
             for (r_idx, record) in table.body.iter().enumerate() {
@@ -1323,7 +1323,7 @@ mod tests {
             ],
             "hairline table aligns right-aligned columns cleanly with no trailing spaces"
         );
-        // Very narrow terminal folds rows gracefully into stacked cards.
+        // A very narrow terminal folds rows into stacked cards.
         let narrow = rows(md, 14);
         assert!(
             narrow.iter().all(|r| display_width(r) <= 14)

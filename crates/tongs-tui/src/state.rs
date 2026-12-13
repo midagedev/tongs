@@ -163,7 +163,7 @@ pub(crate) enum ThemePulse {
     /// Quiet; no clock needed.
     #[default]
     Still,
-    /// Luminous sweep across the status rule started at `since`.
+    /// Sweep across the status rule started at `since`.
     Shimmer { since: Mono },
 }
 

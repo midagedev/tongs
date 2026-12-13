@@ -196,6 +196,7 @@ impl Rig {
                 | Action::New
                 | Action::Files
                 | Action::Memory
+                | Action::ReadBranch
                 | Action::ReadHistory
                 | Action::Remember { .. }
                 | Action::Edit { .. }
@@ -1420,7 +1421,7 @@ fn a_refresh_asked_while_one_is_out_is_asked_once_when_it_comes_back() {
     });
     rig.end(Stop::EndTurn);
     assert!(
-        rig.chat.actions().is_empty(),
+        matches!(rig.chat.actions().as_slice(), [Action::ReadBranch]),
         "the run's end waits for the read that is out"
     );
     rig.chat.refreshed(Ok(Refreshed::default()));
@@ -1718,7 +1719,10 @@ fn once_another_session_s_request_was_sent_the_opened_one_s_floors_are_gone() {
     rig.end(Stop::EndTurn);
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Refresh { held: true, .. }]),
+        matches!(
+            actions.as_slice(),
+            [Action::Refresh { held: true, .. }, Action::ReadBranch]
+        ),
         "its own request sent, the floors are back: {actions:?}"
     );
 }
@@ -2161,7 +2165,10 @@ fn a_read_refused_busy_keeps_its_resume_card_for_the_read_after_the_run() {
     rig.end(Stop::EndTurn);
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Refresh { card: true, .. }]),
+        matches!(
+            actions.as_slice(),
+            [Action::Refresh { card: true, .. }, Action::ReadBranch]
+        ),
         "asked again once the run returns, with its card: {actions:?}"
     );
 }
@@ -2182,7 +2189,10 @@ fn an_edit_sent_while_the_tree_is_read_branches_from_the_tree_read_and_esc_drops
         });
         rig.end(Stop::EndTurn);
         assert!(
-            matches!(rig.chat.actions().as_slice(), [Action::Refresh { .. }]),
+            matches!(
+                rig.chat.actions().as_slice(),
+                [Action::Refresh { .. }, Action::ReadBranch]
+            ),
             "the tree after the run is read"
         );
         rig.choose(0, Key::char('e'));
@@ -2277,7 +2287,10 @@ fn a_read_that_lands_while_a_run_is_on_is_taken_and_the_run_s_end_reads_again() 
     rig.end(Stop::EndTurn);
     let actions = rig.chat.actions();
     assert!(
-        matches!(actions.as_slice(), [Action::Refresh { card: false, .. }]),
+        matches!(
+            actions.as_slice(),
+            [Action::Refresh { card: false, .. }, Action::ReadBranch]
+        ),
         "the run's end reads the tree again: {actions:?}"
     );
 }
@@ -2369,7 +2382,10 @@ impl Rig {
         self.end(Stop::EndTurn);
         let read = self.chat.actions();
         assert!(
-            matches!(read.as_slice(), [Action::Refresh { .. }]),
+            matches!(
+                read.as_slice(),
+                [Action::Refresh { .. }, Action::ReadBranch]
+            ),
             "the tree after the run is read: {read:?}"
         );
     }
@@ -2457,7 +2473,10 @@ fn enter_and_r_in_the_tree_after_a_run_s_end_is_drawn_go_once_its_future_and_its
             .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
         let read = rig.chat.actions();
         assert!(
-            matches!(read.as_slice(), [Action::Refresh { .. }]),
+            matches!(
+                read.as_slice(),
+                [Action::Refresh { .. }, Action::ReadBranch]
+            ),
             "then for the tree read after it: {read:?}"
         );
         rig.chat.refreshed(Ok(switched()));
@@ -2563,7 +2582,10 @@ fn ctrl_o_after_a_run_s_end_is_drawn_lists_whether_its_future_or_the_list_comes_
         }
         let actions = rig.chat.actions();
         assert!(
-            matches!(actions.as_slice(), [Action::Refresh { .. }]),
+            matches!(
+                actions.as_slice(),
+                [Action::Refresh { .. }, Action::ReadBranch]
+            ),
             "the tree after the run, and no bell: {actions:?}"
         );
         let text = rig.draw();
@@ -2681,7 +2703,7 @@ fn an_edit_sent_after_a_run_s_end_is_drawn_branches_alone_and_the_tree_is_read_a
             .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
         let actions = rig.chat.actions();
         assert!(
-            matches!(actions.as_slice(), [Action::Branch { at, .. }] if *at == entry(10)),
+            matches!(actions.as_slice(), [Action::Branch { at, .. }, Action::ReadBranch] if *at == entry(10)),
             "the edit's branch alone: no read races it for the session: {actions:?}"
         );
         if refused {
@@ -2715,7 +2737,10 @@ fn an_edit_sent_after_a_run_s_end_is_drawn_branches_alone_and_the_tree_is_read_a
         rig.end(Stop::EndTurn);
         let actions = rig.chat.actions();
         assert!(
-            matches!(actions.as_slice(), [Action::Refresh { .. }]),
+            matches!(
+                actions.as_slice(),
+                [Action::Refresh { .. }, Action::ReadBranch]
+            ),
             "one read, after the edit's run: {actions:?}"
         );
     }
@@ -3335,6 +3360,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
         | Action::Tell(_)
         | Action::Files
         | Action::Memory
+        | Action::ReadBranch
         | Action::ReadHistory
         | Action::Remember { .. }
         | Action::New => None,
@@ -4595,6 +4621,7 @@ mod editing {
                 | Action::New
                 | Action::Files
                 | Action::Memory
+                | Action::ReadBranch
                 | Action::ReadHistory
                 | Action::Remember { .. }
                 | Action::Tell(_)
@@ -5077,6 +5104,7 @@ mod held {
             | Action::New
             | Action::Files
             | Action::Memory
+            | Action::ReadBranch
             | Action::ReadHistory
             | Action::Remember { .. }
             | Action::Edit { .. }
@@ -5450,6 +5478,7 @@ mod notices {
 
 mod modes;
 mod sandbox;
+mod workspace;
 
 mod shell_line {
     //! A shell line (`!cmd`): the job it makes, what holds while it runs, how it ends on screen, and what a stop, a quit and

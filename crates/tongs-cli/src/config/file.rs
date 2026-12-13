@@ -16,6 +16,7 @@
 //!   "theme": "dark",
 //!   "reduced_motion": false,
 //!   "notify": "bell",
+//!   "keyboard_probe": 1000,
 //!   "history": "on",
 //!   "memory": "on",
 //!   "page_check": "on",
@@ -54,6 +55,7 @@ use super::ask_budget::AskBudget;
 use super::error::Error;
 use super::history::History;
 use super::json;
+use super::keyboard_probe::{Bound, KeyboardProbe};
 use super::memory::Memory;
 use super::overview::Overview;
 use super::page_check::PageCheck;
@@ -123,6 +125,10 @@ pub(crate) const TOP: Shape = Shape {
         (
             "notify",
             "how tongs chat calls you back to a window you left when a turn ends or an approval waits: bell (the default), osc9 (a desktop notification by the terminal's OSC 9) or off; reduced_motion does not silence it",
+        ),
+        (
+            "keyboard_probe",
+            "off, or a whole number of milliseconds from 1 to 10000 (1000 when it says nothing), for tongs chat: at start tongs asks the terminal whether it speaks the kitty keyboard protocol (Shift-Enter then adds a line) and waits for the answer at most this long, and at once when the terminal's device answer arrives; a terminal that has not answered by then is read as one without the protocol, which loses nothing it had; off asks nothing and writes nothing to the terminal before the first frame; $TONGS_KEYBOARD_PROBE wins",
         ),
         (
             "history",
@@ -505,6 +511,9 @@ pub(crate) struct File {
     pub(crate) reduced_motion: bool,
     /// How the chat calls the person back; `None` when the file says nothing, which is the bell.
     pub(crate) notify: Option<Notify>,
+    /// How the chat asks its terminal about the keyboard protocol; `None` when the file says nothing, which is
+    /// [`KeyboardProbe::DEFAULT`].
+    pub(crate) keyboard_probe: Option<KeyboardProbe>,
     /// Whether the chat keeps the prompts sent; `None` when the file says nothing, which is on.
     pub(crate) history: Option<History>,
     /// Whether sessions read and save notes; `None` when the file says nothing, which is on.
@@ -549,7 +558,7 @@ impl File {
     /// # Errors
     ///
     /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `history`, `memory`, `overview`, `ask_budget`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
+    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `keyboard_probe`, `history`, `memory`, `overview`, `ask_budget`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
     /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
         // A byte order mark is what some Windows editors put before UTF-8 text.
@@ -752,6 +761,10 @@ impl Reader<'_> {
                     .ok_or_else(|| self.bad(&root_key.child("notify"), "is not bell, osc9 or off"))
             })
             .transpose()?;
+        let keyboard_probe = map
+            .get("keyboard_probe")
+            .map(|value| self.keyboard_probe(value, &root_key.child("keyboard_probe")))
+            .transpose()?;
         let history = self.optional_text(map, "history", &root_key)?;
         let history = history
             .map(|word| {
@@ -815,6 +828,7 @@ impl Reader<'_> {
             theme,
             reduced_motion,
             notify,
+            keyboard_probe,
             history,
             memory: switches.memory,
             overview: switches.overview,
@@ -1176,6 +1190,24 @@ impl Reader<'_> {
                 Some(percent) => Ok(CompactAt::Percent(percent)),
                 None => Err(self.bad(key, RULE)),
             },
+            other @ (Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_)) => {
+                Err(self.wrong(key, "a number or \"off\"", other))
+            }
+        }
+    }
+
+    /// How the start asks the terminal about the keyboard protocol: a whole number of milliseconds from 1 to
+    /// [`Bound::MAX`], or the word `off`.
+    fn keyboard_probe(&self, value: &Value, key: &Key) -> Result<KeyboardProbe, Error> {
+        const RULE: &str = "is not a whole number of milliseconds from 1 to 10000, or \"off\"";
+        match value {
+            Value::String(word) if word == "off" => Ok(KeyboardProbe::Off),
+            Value::String(_) => Err(self.bad(key, RULE)),
+            Value::Number(number) => number
+                .as_u64()
+                .and_then(Bound::new)
+                .map(KeyboardProbe::Within)
+                .ok_or_else(|| self.bad(key, RULE)),
             other @ (Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_)) => {
                 Err(self.wrong(key, "a number or \"off\"", other))
             }

@@ -1,21 +1,21 @@
-//! Colours, attributes, subtle surface tints, and curated palettes for dark and light terminals.
+//! Colours, attributes, surface tints, and palettes for dark and light terminals.
 //!
-//! Body text is always the terminal's own foreground on its own background. High-signal regions (code blocks, diff
-//! lines and changed words, selected rows, compact badges) may carry a subtle adaptive [`Tint`] background at
+//! Body text is always the terminal's own foreground on its own background. A selected row and a block of content
+//! (a code block, a diff row and the words changed in it, the person's message) may carry a [`Tint`] background at
 //! [`Depth::TrueColor`] when surfaces are enabled (`show.surfaces = true`); every other colour depth (`Ansi256`,
 //! `Ansi16`, `NoColor`) and `show.surfaces = false` resolve every tint to [`Color::Default`], leaving the terminal's
 //! own background untouched.
 //!
-//! # The curated palettes
+//! # The palettes
 //!
-//! Five curated [`Scheme`]s, each with both [`Theme::Dark`] and [`Theme::Light`] variants:
+//! Five [`Scheme`]s, each with both [`Theme::Dark`] and [`Theme::Light`] variants:
 //!
-//! - **Forge** (default): tongs's signature ember (orange) and cool steel (blue) counterweight, warm ash secondary text,
+//! - **Forge** (default): tongs's ember (orange) and steel (blue) counterweight, ash secondary text,
 //!   and the blacksmith's seven-step heat scale.
-//! - **Tokyo Night**: crisp indigo, sky cyan, violet, green, and amber accents.
-//! - **Catppuccin**: Mocha (dark) and Latte (light) soft pastel hues.
+//! - **Tokyo Night**: indigo, sky cyan, violet, green, and amber accents.
+//! - **Catppuccin**: Mocha (dark) and Latte (light) pastel hues.
 //! - **Rosé Pine**: muted rose, gold, foam, and iris tones (Rosé Pine and Dawn).
-//! - **Mono**: distraction-free grayscale accents with semantic green, amber, and red preserved for safety signals.
+//! - **Mono**: grayscale accents with semantic green, amber, and red preserved for safety signals.
 //!
 //! Every text and syntax role in every scheme is checked by `text_roles_meet_contrast` to meet WCAG 2 contrast of at
 //! least 4.5:1 against black, `#171717`, `#1E1E1E`, and `#282C34` (dark) or white, `#FDF6E3`, and `#EEEEEE` (light) in
@@ -312,7 +312,7 @@ pub enum Role {
     Function,
 }
 
-/// A subtle adaptive background surface tint for high-signal regions.
+/// A background surface tint for the regions the rule paints: a selected row and blocks of content.
 ///
 /// Active only at [`Depth::TrueColor`] when surfaces are enabled (`show.surfaces = true`); every other depth and
 /// `show.surfaces = false` resolve every tint to [`Color::Default`].
@@ -367,7 +367,7 @@ const fn rgb_of(rgb: u32) -> (u8, u8, u8) {
     )
 }
 
-/// The subtle `TrueColor` surface tints of one palette variant.
+/// The `TrueColor` surface tints of one palette variant.
 #[derive(Clone, Copy, Debug)]
 struct Surfaces {
     code: (u8, u8, u8),
@@ -802,7 +802,7 @@ impl Palette {
         Palette { scheme, ..self }
     }
 
-    /// This palette with subtle `TrueColor` surface tints turned on or off.
+    /// This palette with `TrueColor` surface tints turned on or off.
     #[must_use]
     pub const fn with_surfaces(self, surfaces: bool) -> Palette {
         Palette { surfaces, ..self }
@@ -958,14 +958,14 @@ impl Palette {
         Color::Rgb(r, g, b)
     }
 
-    /// A role's style placed on a subtle surface tint (falls back cleanly to foreground-only when surfaces are off or
+    /// A role's style placed on a surface tint (foreground-only when surfaces are off or
     /// the depth is not `TrueColor`).
     #[must_use]
     pub fn on(self, role: Role, tint: Tint) -> Style {
         self.style(role).bg(self.tint(tint))
     }
 
-    /// A default-foreground style on a subtle surface tint.
+    /// A default-foreground style on a surface tint.
     #[must_use]
     pub const fn surface_style(self, tint: Tint) -> Style {
         Style::DEFAULT.bg(self.tint(tint))

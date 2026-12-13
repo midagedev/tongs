@@ -60,6 +60,11 @@ const STEP: Duration = Duration::from_secs(20);
 // machine, short enough that a read still out costs a quarter second and not the step.
 const HISTORY_ASK: Duration = Duration::from_millis(250);
 
+/// How long [`Answers::SlowKitty`] takes to answer the start-up query.
+// PIN(2026-12-13): a test's choice, not a measurement: past the 150 ms bound the start had before the keyboard probe's
+// bound was set to 1 000 ms (`keyboard_probe`), and far enough inside it that a loaded machine still answers in time.
+const SLOW_ANSWER: Duration = Duration::from_millis(400);
+
 /// The bytes that open a frame (a synchronized update).
 const FRAME: &[u8] = b"\x1b[?2026h";
 
@@ -160,6 +165,8 @@ enum Answers {
     Da1,
     /// The protocol's flags (none set) and then the device attributes: a terminal that speaks it, as kitty.
     Kitty,
+    /// [`Answers::Kitty`] after [`SLOW_ANSWER`]: a terminal behind a slow link (a remote shell, a multiplexer).
+    SlowKitty,
 }
 
 impl Answers {
@@ -167,7 +174,15 @@ impl Answers {
     const fn reply(self) -> &'static [u8] {
         match self {
             Self::Da1 => b"\x1b[?62;c",
-            Self::Kitty => b"\x1b[?0u\x1b[?62;c",
+            Self::Kitty | Self::SlowKitty => b"\x1b[?0u\x1b[?62;c",
+        }
+    }
+
+    /// How long the terminal takes to answer.
+    const fn delay(self) -> Duration {
+        match self {
+            Self::Da1 | Self::Kitty => Duration::ZERO,
+            Self::SlowKitty => SLOW_ANSWER,
         }
     }
 }
@@ -272,6 +287,7 @@ impl Chat {
         let mut reading = master.try_clone()?;
         let mut answering = master.try_clone()?;
         let reply = how.answers.reply();
+        let delay = how.answers.delay();
         let (sent, chunks) = mpsc::channel();
         let (wake, asleep) = UnixStream::pair()?;
         let reader = std::thread::spawn(move || {
@@ -303,6 +319,7 @@ impl Chat {
                         tail.extend_from_slice(chunk);
                         for _ in tail.windows(QUERY.len()).filter(|window| *window == QUERY) {
                             // A terminal answers a query in the order it was asked, as bytes on the chat's input.
+                            std::thread::sleep(delay);
                             if answering.write_all(reply).is_err() {
                                 return;
                             }
@@ -8851,6 +8868,91 @@ fn set_refuses_by_name_what_it_does_not_change_and_a_value_that_is_none_of_the_c
         chat.command(line)?;
         chat.expect(said)?;
     }
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn a_terminal_that_answers_the_keyboard_question_after_400_ms_still_gets_the_protocol() -> Res<()> {
+    let dir = Tmp::new("slow-protocol")?;
+    let (_runtime, server) = fake(vec![])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            answers: Answers::SlowKitty,
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    let bytes = chat.bytes();
+    assert_eq!(count(&bytes, QUERY), 1, "the chat asked once");
+    assert_eq!(
+        count(&bytes, PUSH),
+        1,
+        "an answer inside the bound is the protocol's: level 1 is pushed, not read as a terminal without it"
+    );
+    assert!(
+        chat.text().contains("⏎ send  ⇧⏎ newline"),
+        "and the hint row names Shift-Enter:\n{}",
+        chat.text()
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn with_the_keyboard_probe_off_the_terminal_is_asked_nothing_and_the_chat_runs_on_the_legacy_keys()
+-> Res<()> {
+    let dir = Tmp::new("probe-off")?;
+    let (_runtime, server) = fake(vec![])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--no-tools"],
+            env: &[("TONGS_KEYBOARD_PROBE", "off")],
+            answers: Answers::Kitty,
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    let bytes = chat.bytes();
+    assert_eq!(
+        count(&bytes, QUERY),
+        0,
+        "the chat asked the terminal nothing"
+    );
+    assert_eq!(
+        count(&bytes, PUSH),
+        0,
+        "and pushed no level: a terminal that was not asked has not said it has the protocol"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+// The branch was read once at start and kept: a checkout made by a shell line left the status line on the old name.
+#[test]
+fn the_status_line_names_the_branch_again_after_a_shell_line_moved_it() -> Res<()> {
+    let dir = Tmp::new("branch")?;
+    let git = dir.0.join("work").join(".git");
+    fs::create_dir_all(&git)?;
+    fs::write(git.join("HEAD"), "ref: refs/heads/main\n")?;
+    let (_runtime, server) = fake(vec![])?;
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &PLAIN)?;
+    chat.expect("send")?;
+    chat.until("the branch at start on the status line", |text| {
+        text.contains("git:main")
+    })?;
+    chat.command("!echo 'ref: refs/heads/feat/x' > .git/HEAD")?;
+    chat.until("the branch the shell line moved to", |text| {
+        text.contains("git:feat/x") && !text.contains("git:main")
+    })?;
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())

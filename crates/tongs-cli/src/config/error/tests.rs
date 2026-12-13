@@ -134,6 +134,12 @@ fn table() -> Vec<(Error, Exit)> {
             },
             Exit::Config,
         ),
+        (
+            Error::BadKeyboardProbe {
+                value: "maybe".into(),
+            },
+            Exit::Config,
+        ),
     ]
 }
 

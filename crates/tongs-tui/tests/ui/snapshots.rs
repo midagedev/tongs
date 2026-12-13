@@ -177,11 +177,22 @@ pub(crate) fn style_plane(term: &Term, palette: Palette, cols: u16, rows: u16) -
     let mut out = String::new();
     for y in 0..rows {
         let mut runs: Vec<(u16, u16, String)> = Vec::new();
+        // The tints painted on this row, in the order of its cells.
+        let mut painted: Vec<&'static str> = Vec::new();
         for x in 0..cols {
             let Some(cell) = term.screen().cell(y, x) else {
                 continue;
             };
             let bg = from_vt_bg(cell.bgcolor());
+            // PIN(2026-12-13): what a painted cell must be, in place of the earlier "no cell may have a painted
+            // background". Source: docs/design.md §11.4 and the `tongs-tui` crate docs. Surfaces became the default with
+            // the TUI merge of 2026-12-13, so a painted background is now allowed, and means one of two things: the row
+            // is selected (`Tint::Selected`), or it is a block of content (`Tint::Code` for a code card, `Tint::DiffAdd`
+            // and `Tint::DiffDel` for a diff row with their `Word` tints for the changed words in it, and `Tint::Badge`
+            // for the person's message). The checks: a background is painted only at TrueColor with `show.surfaces` on,
+            // each is one of those tints, and a changed-word tint stands only on a row that holds its line's tint (the
+            // word is part of the line). This test reads the colours, not which row they are on, so a live row painted
+            // with one of those tints passes it.
             if bg != Color::Default {
                 assert_eq!(
                     palette.depth(),
@@ -192,10 +203,12 @@ pub(crate) fn style_plane(term: &Term, palette: Palette, cols: u16, rows: u16) -
                     palette.surfaces(),
                     "background tint only allowed when surfaces are enabled (row {y}, col {x})"
                 );
-                assert!(
-                    tint_of(palette, bg).is_some(),
-                    "background {bg:?} at ({x}, {y}) is not an approved palette surface tint"
-                );
+                let Some(tint) = tint_of(palette, bg) else {
+                    panic!(
+                        "background {bg:?} at ({x}, {y}) is not one of the palette's surface tints"
+                    );
+                };
+                painted.push(tint);
             }
             let fg = from_vt(cell.fgcolor());
             let mut parts: Vec<String> = Vec::new();
@@ -225,6 +238,12 @@ pub(crate) fn style_plane(term: &Term, palette: Palette, cols: u16, rows: u16) -
                 Some((_, end, last)) if *end == x && *last == desc => *end = x + 1,
                 _ => runs.push((x, x + 1, desc)),
             }
+        }
+        for (word, line) in [("bg:add_word", "bg:add"), ("bg:del_word", "bg:del")] {
+            assert!(
+                !painted.contains(&word) || painted.contains(&line),
+                "row {y}: a changed word ({word}) is painted on a row with no {line} cell: the word is part of its line"
+            );
         }
         if !runs.is_empty() {
             write!(out, "{y:>2}:").unwrap_or_default();

@@ -180,6 +180,25 @@ The first release. What is in it, from the rows of [`docs/features.md`](docs/fea
   every movement. The terminal is given back at the end, on a signal and on a panic.
 - An approval card takes `y`, `a`, `n` and Enter only 400 ms after it showed, so type-ahead never answers a card you had
   not seen.
+- The screen, from the merge of the TUI work (2026-12-13). `/theme NAME` switches the palette for this chat (`forge`,
+  `tokyo-night`, `catppuccin`, `rose-pine`, `mono`), and a bare `/theme` lists them. Code cards are coloured by language.
+  A table is drawn as a table, and as stacked cards where the terminal is too narrow. A diff shows line numbers, and the
+  words that changed in a line are marked. `/` filters the tree and the session list. `/inspect`, or Ctrl-X, opens the
+  thoughts and tool runs recorded in this session. The composer moves by word (Alt-B, Alt-F, Ctrl or Alt with an arrow),
+  deletes a word (Ctrl-W), and undoes and redoes (Ctrl-Z, Alt-Z). On a truecolour terminal a selected row and a block of
+  content (the person's message, a code card, a diff row) are painted; with `show.surfaces` off nothing is painted.
+- Streaming cost, measured with the frame-time mode of the `tongs-tui` `demo` example on one aarch64 Linux machine at
+  100×30, over 100k streamed tokens: taking one streamed text delta into the state went from 7,954 ns to 64 ns, and
+  taking it and drawing the frame after it from 20,749 ns to 13,031 ns (1.6 times); `view` at p50 went from 10 to 7 µs
+  and a whole frame at p50 from 18 to 10 µs. The mode prints both the apply time and the apply-plus-render time.
+- `keyboard_probe` in the config file and `$TONGS_KEYBOARD_PROBE`: how long the chat waits at start for the terminal to
+  say whether it speaks the kitty keyboard protocol, in milliseconds from 1 to 10000 (1000 when nothing says), or `off`
+  to ask nothing. The terminal's device answer ends the wait at once. Keys typed during the wait are kept, and an answer
+  that comes late or in pieces is never typed into the composer. A terminal that answers after the wait is read as one
+  without the protocol.
+- The git branch on the status line is read again when a turn or a `!` line ends, so a checkout made during the chat
+  shows. A head or a project file that cannot be read is said at the start by name (`git_head_unreadable`,
+  `project_file_unlooked`) and not shown as no branch.
 
 - Choose what is shown. `show` in the config file switches the figures and rows the chat and `tongs run` draw, one by
   one: `speed` (all, off, or a list of `decode`, `prompt` and `first_token`; on the end-of-turn line and in the summary of

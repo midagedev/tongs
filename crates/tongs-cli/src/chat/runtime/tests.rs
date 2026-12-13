@@ -795,21 +795,3 @@ async fn a_carried_budget_is_held_to_the_engine_that_takes_it() {
         "{refused}"
     );
 }
-
-#[test]
-fn parse_git_head_reads_branches_and_detached_shas() {
-    assert_eq!(
-        parse_git_head("ref: refs/heads/main\n"),
-        Some("main".to_owned())
-    );
-    assert_eq!(
-        parse_git_head("ref: refs/heads/feat/tui-polish\n"),
-        Some("feat/tui-polish".to_owned())
-    );
-    assert_eq!(
-        parse_git_head("0123456789abcdef0123456789abcdef01234567\n"),
-        Some("@0123456".to_owned())
-    );
-    assert_eq!(parse_git_head(""), None);
-    assert_eq!(parse_git_head("not-a-sha"), None);
-}

@@ -6,6 +6,7 @@
 //! - [`mod@file`]: the value walked into typed settings; every refusal names its key (pure).
 //! - [`ask_budget`]: the `ask_budget` setting, on or off.
 //! - [`history`]: the `history` setting, on or off.
+//! - [`keyboard_probe`]: the `keyboard_probe` setting, off or the milliseconds the start waits for the terminal's answer.
 //! - [`memory`]: the `memory` setting, on or off.
 //! - [`overview`]: the `overview` setting, on or off.
 //! - [`page_check`]: the `page_check` setting, on or off.
@@ -22,6 +23,7 @@ mod error;
 mod file;
 mod history;
 mod json;
+mod keyboard_probe;
 mod keys;
 mod load;
 mod memory;
@@ -44,6 +46,7 @@ pub(crate) use file::File;
 pub(crate) use file::STOP_CHECK;
 pub(crate) use file::{CompactAt, ENGINE, MCP_SERVER, McpServer, PERMISSIONS, SHOW, Shape, TOP};
 pub(crate) use history::History;
+pub(crate) use keyboard_probe::KeyboardProbe;
 #[cfg(test)]
 pub(crate) use keys::every_key;
 pub(crate) use keys::{Listed, chat_text, listed, settable};

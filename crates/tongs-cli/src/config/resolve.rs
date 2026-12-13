@@ -2,10 +2,11 @@
 //! combined by one rule that [`crate::help`] prints and `tongs config` shows the result of.
 //!
 //! For each setting the command line wins over the chosen engine's field (and a field of the file's top level wins over its
-//! default); four settings have an environment variable,
+//! default); five settings have an environment variable,
 //! which comes between the command line and the file: the server's address (`$TONGS_ENDPOINT`), reduced motion
 //! (`$TONGS_REDUCED_MOTION`: on, off or not given by [`Wish`]'s words, and any other value refused by name), whether a
-//! start may ask its server about a thinking budget (`$TONGS_ASK_BUDGET`, read as that one is) and the
+//! start may ask its server about a thinking budget (`$TONGS_ASK_BUDGET`, read as that one is), how the chat asks its
+//! terminal about the keyboard protocol (`$TONGS_KEYBOARD_PROBE`: off or a number of milliseconds, empty is unset) and the
 //! browser pages open in (`$TONGS_BROWSER`, a path; empty is unset). Which
 //! engine is chosen: `--engine NAME`; else the file's `default`, unless
 //! a server is given by hand (`--endpoint` or `$TONGS_ENDPOINT`), which is a server of its own: no engine's model or
@@ -26,6 +27,7 @@ use super::ask_budget::AskBudget;
 use super::error::Error;
 use super::file::{CompactAt, Engine, File, McpServer, Name};
 use super::history::History;
+use super::keyboard_probe::KeyboardProbe;
 use super::load::Loaded;
 use super::memory::Memory;
 use super::overview::Overview;
@@ -51,6 +53,11 @@ pub(crate) const REDUCED_MOTION_VAR: &str = "TONGS_REDUCED_MOTION";
 /// The variable that turns the one request that asks a server whether it takes a thinking budget off or on, by [`Wish`]'s
 /// words; it wins over the file's `ask_budget`, on is the default, and empty is as if unset.
 pub(crate) const ASK_BUDGET_VAR: &str = "TONGS_ASK_BUDGET";
+
+/// The variable that turns the chat's question about the keyboard protocol off, or sets how long the start waits for the
+/// answer, in whole milliseconds (see [`KeyboardProbe::word`]); it wins over the file's `keyboard_probe`, and empty is as
+/// if unset.
+pub(crate) const KEYBOARD_PROBE_VAR: &str = "TONGS_KEYBOARD_PROBE";
 
 /// The words of `$TONGS_REDUCED_MOTION` that mean on, ASCII case-insensitive.
 const ON_WORDS: [&str; 4] = ["1", "true", "on", "yes"];
@@ -103,6 +110,8 @@ pub(crate) enum Var {
     Browser,
     /// `$TONGS_ASK_BUDGET`.
     AskBudget,
+    /// `$TONGS_KEYBOARD_PROBE`.
+    KeyboardProbe,
 }
 
 impl Var {
@@ -113,6 +122,7 @@ impl Var {
             Self::ReducedMotion => REDUCED_MOTION_VAR,
             Self::Browser => BROWSER_VAR,
             Self::AskBudget => ASK_BUDGET_VAR,
+            Self::KeyboardProbe => KEYBOARD_PROBE_VAR,
         }
     }
 }
@@ -248,11 +258,14 @@ impl Origins {
         origins
     }
 
-    /// What the environment set of the settings recorded here (`asking`: `$TONGS_ASK_BUDGET`), after the command line's: the
-    /// file's, recorded last, never replaces it.
-    fn of_env(mut self, asking: Option<AskBudget>) -> Self {
+    /// What the environment set of the settings recorded here (`asking`: `$TONGS_ASK_BUDGET`, `probing`:
+    /// `$TONGS_KEYBOARD_PROBE`), after the command line's: the file's, recorded last, never replaces it.
+    fn of_env(mut self, asking: Option<AskBudget>, probing: Option<KeyboardProbe>) -> Self {
         if asking.is_some() {
             self.set("ask_budget", Origin::Env(Var::AskBudget));
+        }
+        if probing.is_some() {
+            self.set("keyboard_probe", Origin::Env(Var::KeyboardProbe));
         }
         self
     }
@@ -261,6 +274,7 @@ impl Origins {
     fn of_file(&mut self, file: &File, path: &Path) -> Show {
         for (key, set) in [
             ("notify", file.notify.is_some()),
+            ("keyboard_probe", file.keyboard_probe.is_some()),
             ("history", file.history.is_some()),
             ("memory", file.memory.is_some()),
             ("overview", file.overview.is_some()),
@@ -464,6 +478,9 @@ pub(crate) struct Resolved {
     pub(crate) effort_budgets: Budgets,
     /// The folders granted beside the work folder: the file's `add_dirs`, then the flags' `--add-dir`, none twice.
     pub(crate) add_dirs: Vec<AddDir>,
+    /// How the chat asks its terminal about the keyboard protocol: `$TONGS_KEYBOARD_PROBE`, else the file's
+    /// `keyboard_probe`, else [`KeyboardProbe::DEFAULT`]. What set it is [`Resolved::origins`]' `keyboard_probe`.
+    pub(crate) keyboard_probe: KeyboardProbe,
     /// Whether the chat keeps the prompts sent: the file's `history`, else on. No flag or variable sets it.
     pub(crate) history: History,
     /// Whether sessions read and save notes (design §7.7): off for `--no-memory`, else the file's `memory`, else on.
@@ -757,6 +774,32 @@ fn ask_budget_of(loaded: &Loaded, asking: Option<AskBudget>) -> AskBudget {
         .unwrap_or_default()
 }
 
+/// `$TONGS_KEYBOARD_PROBE` as a setting: `None` when it is unset or empty, else what [`KeyboardProbe::word`] says.
+///
+/// # Errors
+///
+/// [`Error::BadKeyboardProbe`] for any other value: a mistyped word is not guessed at.
+fn keyboard_probe_var(env: Env<'_>) -> Result<Option<KeyboardProbe>, Error> {
+    let Some(value) = env(KEYBOARD_PROBE_VAR) else {
+        return Ok(None);
+    };
+    if value.is_empty() {
+        return Ok(None);
+    }
+    match value.to_str().and_then(KeyboardProbe::word) {
+        Some(setting) => Ok(Some(setting)),
+        None => Err(Error::BadKeyboardProbe { value }),
+    }
+}
+
+/// How the chat asks its terminal about the keyboard protocol: `$TONGS_KEYBOARD_PROBE` (`probing`), else the file's
+/// `keyboard_probe`, else [`KeyboardProbe::DEFAULT`].
+fn keyboard_probe_of(loaded: &Loaded, probing: Option<KeyboardProbe>) -> KeyboardProbe {
+    probing
+        .or_else(|| loaded.found().and_then(|(_, file)| file.keyboard_probe))
+        .unwrap_or_default()
+}
+
 /// `$TONGS_ENDPOINT`, when it is set and not empty.
 fn endpoint_var(env: Env<'_>) -> Option<OsString> {
     env(ENDPOINT_VAR).filter(|value| !value.is_empty())
@@ -889,7 +932,8 @@ fn browser_of(loaded: &Loaded, env: Env<'_>) -> Option<Given<PathBuf>> {
 /// # Errors
 ///
 /// [`Error::EndpointNotUnicode`] when `$TONGS_ENDPOINT` is applied and is not text; [`Error::BadReducedMotion`] when
-/// `$TONGS_REDUCED_MOTION` or `$TONGS_ASK_BUDGET` is read and is no word of [`Wish`]; [`Error::UnknownEngine`] when `--engine` names an engine
+/// `$TONGS_REDUCED_MOTION` or `$TONGS_ASK_BUDGET` is read and is no word of [`Wish`]; [`Error::BadKeyboardProbe`] when
+/// `$TONGS_KEYBOARD_PROBE` is neither `off` nor a number of milliseconds in range; [`Error::UnknownEngine`] when `--engine` names an engine
 /// the file lacks, and [`Error::NoFile`] when there is no file to hold one.
 pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Result<Resolved, Error> {
     // A named engine is asked for by name, and an address that was only exported does not go with its key.
@@ -907,6 +951,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let chosen = choose(loaded, flags, by_hand)?;
     let motion = reduced_motion_unless_flagged(flags, env)?;
     let asking = ask_budget_var(env)?;
+    let probing = keyboard_probe_var(env)?;
     let mut layer = Layer::of_flags(flags).over(Layer::of_env(from_env, motion));
     let mut mcp_servers = Vec::new();
     let mut rules = Rules::none();
@@ -924,7 +969,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
     let mut history = History::default();
     let mut memory = Memory::default();
     let mut show = Show::default();
-    let mut origins = Origins::of_flags(flags).of_env(asking);
+    let mut origins = Origins::of_flags(flags).of_env(asking, probing);
     let bounds = Bounds::of(flags, loaded.found());
     if let Some((place, file)) = loaded.found() {
         notify = file.notify.unwrap_or_default();
@@ -995,6 +1040,7 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         effort_budgets,
         add_dirs,
         stop_checks: stop_checks_of(loaded),
+        keyboard_probe: keyboard_probe_of(loaded, probing),
         history,
         memory: if flags.no_memory { Memory::Off } else { memory },
         overview: overview_of(loaded),

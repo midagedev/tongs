@@ -35,7 +35,7 @@
 //! ([`Action::Tell`]): a signal that ends the chat is passed on to the editor's process, and a second one kills it.
 
 use std::mem;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -77,10 +77,11 @@ use super::restore::{self, Replay};
 use super::term::Seam;
 use super::term::{self, Handover, Input, Parked, Parting, Read, Stamped, Stopped, Terminal};
 use super::tree::{Moved, Refreshed, elsewhere, refreshed, reopened_held};
+use super::workspace::{Branch, Workspace};
 use super::{ChatError, Start};
 use crate::app::project::{self, Project};
 use crate::args::{ChatArgs, ProjectFile};
-use crate::config::{History, Listed, Overview, Resolved, listed};
+use crate::config::{History, KeyboardProbe, Listed, Overview, Resolved, listed};
 use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::language::Language;
@@ -108,6 +109,14 @@ struct Clock {
 }
 
 impl Clock {
+    /// The clocks at the loop's start: the UI's instant 0 is now.
+    fn started() -> Self {
+        Self {
+            start: Instant::now(),
+            base: Mono(0),
+        }
+    }
+
     fn now(&self) -> Now {
         Now {
             mono: self.mono_at(Instant::now()),
@@ -461,6 +470,8 @@ pub(crate) struct Look {
     pub(crate) motion: Motion,
     /// How the person wants to be called back to the window.
     pub(crate) notify: Notify,
+    /// Whether the terminal is asked about the keyboard protocol at start, and for how long.
+    pub(crate) keyboard_probe: KeyboardProbe,
 }
 
 impl Look {
@@ -522,6 +533,8 @@ enum Done {
     Files(Result<WorkFiles, ToolError>),
     /// The notes files, read for `/memory`.
     Memory(Result<String, MemoryError>),
+    /// The work folder's branch, read again after a run or a shell line.
+    Branch(Branch),
     /// The project's prompt history, read.
     History(Result<Recalled, StoreError>),
     /// A write of prompts to the project's history ended: how many were over the bound and not written.
@@ -687,80 +700,6 @@ struct Sources<'a> {
     asks: mpsc::Receiver<Ask>,
 }
 
-/// Maximum parent directory hops when looking for `.git` around the work folder.
-const GIT_WALK_MAX_DEPTH: usize = 8;
-
-/// Parses `.git/HEAD` text into a branch name (`main`, `feat/x`) or a short detached SHA (`@abc1234`).
-fn parse_git_head(contents: &str) -> Option<String> {
-    let trimmed = contents.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(reference) = trimmed.strip_prefix("ref:") {
-        let reference = reference.trim();
-        let name = reference.strip_prefix("refs/heads/").unwrap_or(reference);
-        return (!name.is_empty()).then(|| name.to_owned());
-    }
-    if trimmed.len() >= 7 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return trimmed.get(..7).map(|sha| format!("@{sha}"));
-    }
-    None
-}
-
-/// Reads the current git branch (supporting both normal `.git/HEAD` and worktree `gitdir:` files) and project file
-/// name (`AGENTS.md` or `CLAUDE.md`) asynchronously without spawning any subprocess.
-async fn read_workspace_info(
-    root: &Path,
-    project: ProjectFile,
-) -> (Option<String>, Option<String>) {
-    let branch = read_git_branch(root).await;
-    let project_file = match project {
-        ProjectFile::Skip => None,
-        ProjectFile::Read => {
-            let mut found = None;
-            for name in ["AGENTS.md", "CLAUDE.md"] {
-                if tokio::fs::metadata(root.join(name))
-                    .await
-                    .is_ok_and(|meta| meta.is_file())
-                {
-                    found = Some(name.to_owned());
-                    break;
-                }
-            }
-            found
-        }
-    };
-    (branch, project_file)
-}
-
-async fn read_git_branch(start: &Path) -> Option<String> {
-    let mut dir = Some(start);
-    for _ in 0..GIT_WALK_MAX_DEPTH {
-        let current = dir?;
-        let dot_git = current.join(".git");
-        if let Ok(meta) = tokio::fs::metadata(&dot_git).await {
-            let head_path = if meta.is_dir() {
-                dot_git.join("HEAD")
-            } else if meta.is_file() {
-                let text = tokio::fs::read_to_string(&dot_git).await.ok()?;
-                let gitdir = text.trim().strip_prefix("gitdir:")?.trim();
-                let resolved = Path::new(gitdir);
-                if resolved.is_absolute() {
-                    resolved.join("HEAD")
-                } else {
-                    current.join(resolved).join("HEAD")
-                }
-            } else {
-                return None;
-            };
-            let head = tokio::fs::read_to_string(head_path).await.ok()?;
-            return parse_git_head(&head);
-        }
-        dir = current.parent();
-    }
-    None
-}
-
 /// The controller of a chat with what the host settled before the terminal was taken, open on `opening`.
 fn controller_for(
     look: Look,
@@ -768,13 +707,13 @@ fn controller_for(
     saved: &Saved,
     editing: &Editing,
     opening: Opening,
-    workspace: (Option<String>, Option<String>),
+    workspace: &Workspace,
 ) -> Controller {
     let mut controller = Controller::new(look.config(keys));
     if look.scheme != Scheme::Forge {
         controller.scheme(look.scheme);
     }
-    controller.workspace_info(workspace.0, workspace.1);
+    controller.workspace(workspace.clone());
     controller.engines(
         saved.fixed.engines.clone(),
         saved.placed.chosen().map(str::to_owned),
@@ -793,6 +732,13 @@ fn controller_for(
     controller
 }
 
+/// What the work folder holds for the status line, and `opening` with a row for each part of it that could not be read.
+async fn workspace_of(saved: &Saved, mut opening: Opening) -> (Workspace, Opening) {
+    let workspace = Workspace::read(Path::new(&saved.fixed.root), saved.fixed.project).await;
+    opening.notes.extend(workspace.notes());
+    (workspace, opening)
+}
+
 /// The loop of [`run`], on the session of `sources` until one chosen in the list takes its place: how it ended and how
 /// the history writes it had not read came to. A chat whose terminal could not be taken wrote nothing.
 async fn chat(
@@ -809,21 +755,18 @@ async fn chat(
         asks,
     } = sources;
     let mut events = session.events();
-    let workspace = read_workspace_info(Path::new(&saved.fixed.root), saved.fixed.project).await;
+    let (workspace, opening) = workspace_of(saved, opening).await;
     // The terminal is taken before the controller is built: its answer to the keyboard question is a fact the UI's
     // configuration holds (the hint row names the key that adds a line from it). The clock starts after the question,
     // so the opening's first frame is at 0.
-    let (mut terminal, typeahead) = match Terminal::take() {
+    let (mut terminal, typeahead) = match Terminal::take(look.keyboard_probe) {
         Ok(taken) => taken,
         Err(error) => return (Err(ChatError::Terminal(error)), Flushed::Saved),
     };
     #[cfg(debug_assertions)]
     terminal.arm(seam);
-    let mut controller = controller_for(look, terminal.keys(), saved, editing, opening, workspace);
-    let clock = Clock {
-        start: Instant::now(),
-        base: Mono(0),
-    };
+    let mut controller = controller_for(look, terminal.keys(), saved, editing, opening, &workspace);
+    let clock = Clock::started();
     let (sent, mut keys) = mpsc::channel::<Read>(INPUT_QUEUE);
     let input = Input::start(sent, typeahead);
     let mut tasks = Tasks::new();
@@ -892,6 +835,7 @@ async fn chat(
                     Some(Ok(Done::Listed(result))) => controller.wake(Wake::Listed(result), now),
                     Some(Ok(Done::Files(result))) => controller.wake(Wake::Files(result), now),
                     Some(Ok(Done::Memory(result))) => controller.wake(Wake::Memory(result), now),
+                    Some(Ok(Done::Branch(branch))) => controller.wake(Wake::Branch(branch), now),
                     Some(Ok(Done::History(result))) => controller.wake(Wake::History(result), now),
                     Some(Ok(Done::Remembered(result))) => controller.wake(Wake::Remembered(result), now),
                     Some(Ok(Done::Opened(result))) => controller.wake(Wake::Opened(result.map(|(opened, replay, held)| {
@@ -1069,10 +1013,8 @@ fn act(
                     )
                 });
             }
-            Action::Memory => {
-                let notebook = saved.fixed.memory.clone();
-                tasks.spawn_blocking(move || Done::Memory(shown(notebook.as_deref())));
-            }
+            Action::Memory => read_memory(tasks, saved),
+            Action::ReadBranch => read_branch(tasks, saved),
             Action::ReadHistory => {
                 let (store, key) = (Arc::clone(&saved.store), saved.history_key());
                 tasks.spawn(
@@ -1133,6 +1075,19 @@ fn spawn_connect(
         );
         Done::Connected(Box::pin(with_grace(run, cancel.clone())).await)
     });
+}
+
+/// Reads the notes files for `/memory` on the blocking pool; the end is [`Done::Memory`].
+fn read_memory(tasks: &mut Tasks, saved: &Saved) {
+    let notebook = saved.fixed.memory.clone();
+    tasks.spawn_blocking(move || Done::Memory(shown(notebook.as_deref())));
+}
+
+/// Reads the work folder's git branch again beside the loop: a turn may have changed it (a checkout the model ran, a
+/// shell line), and the status line names it. One small file; the end is [`Done::Branch`].
+fn read_branch(tasks: &mut Tasks, saved: &Saved) {
+    let root = PathBuf::from(&saved.fixed.root);
+    tasks.spawn(async move { Done::Branch(Branch::read(&root).await) });
 }
 
 /// Appends `lines` to the history of `key`, oldest first, stopping at the first write that fails; how many were over the

@@ -70,6 +70,7 @@ request), and **structured** when it holds several values and is edited in the f
 | `theme` | `dark`, `light`, or a curated scheme (`forge`, `tokyo-night`, `catppuccin`, `rose-pine`, `mono`, with optional `-dark` or `-light`) | read at start |
 | `reduced_motion` | `true` turns reduced motion on | read at start |
 | `notify` | `bell`, `osc9` or `off`: how the chat calls you back to a window you left | read at start |
+| `keyboard_probe` | `off`, or the milliseconds the chat waits at start for the terminal's answer about the keyboard protocol, 1 to 10000 (`$TONGS_KEYBOARD_PROBE` wins) | read at start |
 | `history` | `on` or `off`: whether the chat keeps the prompts you send | read at start |
 | `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it | session |
 | `ask_budget` | `on` or `off`: whether a start that has no other word on whether its server takes a thinking budget may ask it once (`$TONGS_ASK_BUDGET` wins) | session |
@@ -350,7 +351,9 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
   looked for …` with the names tried); it only looks at the file system. `$TONGS_ASK_BUDGET`
   takes the same words as `$TONGS_REDUCED_MOTION` (any other value is refused by name, exit code 78), wins over the file's
   `ask_budget` and is shown as `ask_budget_source`: off makes a start send no request to find out whether its server takes a
-  thinking budget.
+  thinking budget. `$TONGS_KEYBOARD_PROBE` is `off` or a whole number of milliseconds from 1 to 10000 (empty is as unset,
+  any other value is refused by name, exit code 78), wins over the file's `keyboard_probe` and is shown as
+  `keyboard_probe_source`.
 - **The keys are checked strictly.** An unknown key, a wrong type, a repeated key or invalid JSON is refused by its key
   path (or line and column) with exit code 78, before the server is asked. The file's shape is checked then, and its
   values when a command uses them.
@@ -375,6 +378,7 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it (`effort_field`, `effort_levels`); an engine's own `effort` wins, `--effort` wins over both |
 | `ask_budget` | `on` (the default) or `off`: whether a start of `tongs chat` or `tongs run PROMPT` whose engine's entry declares no `effort_field`, whose server declares no thinking budget at `/props` and for whose engine no fact is kept may send the one request that asks the server whether it refuses `reasoning_budget`; `$TONGS_ASK_BUDGET` wins; no flag (`tongs run -p`, `--script` and `tongs config` never ask) |
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
+| `keyboard_probe` | `off`, or a whole number of milliseconds from 1 to 10000 (1000 when the file says nothing): how long `tongs chat` waits at start for the terminal's answer about the keyboard protocol (`$TONGS_KEYBOARD_PROBE` wins) |
 | `history` | `on` (the default) or `off`: whether the chat keeps the prompts you send |
 | `memory` | `on` (the default) or `off`: whether a new session is told the notes earlier sessions saved and the model can save and remove notes (`tongs chat` and `tongs run PROMPT`; `--no-memory` wins) |
 | `overview` | `on` (the default) or `off`: whether the first context note of a new session with tools shows the work folder's top level (`tongs chat` and `tongs run PROMPT`; no flag) |
@@ -442,6 +446,16 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 | `when` | a glob of the files whose change makes the check due, relative to the work folder, as `grep` takes its glob: `src/**`, `**/*.rs`, `Cargo.toml` (required) |
 | `timeout` | a whole number of seconds, 1 to 600, the command may run before it is ended; 120 when absent |
 
+- **`keyboard_probe`** is `off`, or a whole number of milliseconds from 1 to 10000; 1000 when the file says nothing.
+  At start `tongs chat` asks the terminal whether it speaks the kitty keyboard protocol (`CSI ? u`, then the primary
+  device attributes `CSI c`) and waits for the answer at most this long. The device answer ends the wait at once: a
+  terminal that has the protocol sends its flags first, and one that has not sends only the device answer. A terminal
+  that has said nothing when the time is up is read as one without the protocol, whose keys are the legacy ones
+  (Ctrl-J adds a line, where Shift-Enter does with the protocol). The number is a choice, not a measurement: raise it
+  for a slow link (a phone under ssh), lower it for a terminal that never answers. `off` asks nothing and writes
+  nothing to the terminal before the first frame. Keys typed while the question waits are kept and read in order;
+  bytes of an answer cut by the time are dropped and never reach the input. Another value is refused by key path.
+  `tongs config` prints the value as `keyboard_probe`, and where it came from as `keyboard_probe_source`.
 - **`history`** is `on` (the default) or `off`: whether `tongs chat` keeps the prompts you send, in plain text, in a
   history file of the folder under the state directory and reads them back in the next chat of the folder. Another word
   is refused by key path. `tongs config` prints the value as `history`.

@@ -75,10 +75,13 @@
 //! # Text and terminals
 //!
 //! Text from the model or a file never reaches the terminal as control bytes (ESC, OSC and C1 are shown as symbols);
-//! everything is NFC; a wide character is one cell head and one continuation and is never half drawn. There is no
-//! painted background anywhere: styles carry a foreground and attributes only. The palette is small (the ember accent,
-//! a cold steel for what costs, a warm ash for what is secondary, three states) with every text tone at 4.5:1 or more
-//! against common backgrounds, computed in the tests, and a 256- and 16-colour fallback for each; the characters are
+//! everything is NFC; a wide character is one cell head and one continuation and is never half drawn. A painted
+//! background means one of two things: this row is selected, or this is a block of content (the person's message, a code
+//! card, a diff row and its hunk header). Nothing else is painted, a live row least of all; outside `TrueColor`, and with
+//! `show.surfaces` off, nothing is painted and every state stays readable by glyph and weight. The palette is small
+//! (the ember accent, a cold steel for what costs, a warm ash for what is secondary, three states) with every text tone
+//! at 4.5:1 or more against common backgrounds, computed in the tests, and a 256- and 16-colour fallback for each; the
+//! characters are
 //! the same at every depth, so colour never carries meaning alone.
 //!
 //! # Limits that are known

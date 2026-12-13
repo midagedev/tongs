@@ -1594,10 +1594,13 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   person waits through; the session list and the opening's billet read the same rule).
 - **One grammar for waits and refusals.** Every wait names what is waited for and how long so far; every refusal names
   its reason and the next step (§12). One clock drives all motion, with a reduced-motion setting.
-- **Terminal manners.** Diff-only output inside one synchronized update a frame, capped near 60 a second; no painted
-  backgrounds, default colours plus ANSI-16 with accents in RGB, light or dark read from the terminal; resize re-emits
-  from state after a debounce; bracketed paste; OSC 52 copy and OSC 8 links; input normalised to NFC and the real
-  cursor kept at the caret, so Korean and other composed input lands where it is typed.
+- **Terminal manners.** Diff-only output inside one synchronized update a frame, capped near 60 a second; a painted
+  background means one of two things: this row is selected, or this is a block of content (the person's message, a code
+  card, a diff row and its hunk header). Nothing else is painted, a live row least of all; outside TrueColor, and with
+  `show.surfaces` off, nothing is painted and every state stays readable by glyph and weight. Default colours plus
+  ANSI-16 with accents in RGB, light or dark read from the terminal; resize re-emits from state after a debounce;
+  bracketed paste; OSC 52 copy and OSC 8 links; input normalised to NFC and the real cursor kept at the caret, so Korean
+  and other composed input lands where it is typed.
 - **Stack** (each MIT or Apache-2.0): `pulldown-cmark` with our own renderer and the `unicode-*` crates in `tongs-tui`,
   which draws its own bytes; `crossterm` in `tongs-cli` for raw mode and input events only; tests with `insta`
   snapshots at several sizes in dark and light and a `vt100` emulator for the inline bytes. Not taken: `ratatui` and

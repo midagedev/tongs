@@ -1195,6 +1195,9 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
 // `$TONGS_ASK_BUDGET` or the file says otherwise), none moved. FAIL-first, observed: `tongs_config_prints_the_resolved_settings_as_key_value_lines`
 // was red at tests/cli.rs:1335 with the lines written and this golden not yet edited (and again, when the spawner's own
 // `TONGS_ASK_BUDGET=off` showed as `ask_budget off`: the test now gives the variable empty).
+// RE-PIN(2026-12-13): and two lines, `keyboard_probe 1000` and `keyboard_probe_source -`, after `notify_source`: the key is new
+// (1000 ms until `$TONGS_KEYBOARD_PROBE` or the file says otherwise), none moved. FAIL-first, observed:
+// `tongs_config_prints_the_resolved_settings_as_key_value_lines` was red with the lines written and this golden not yet edited.
 fn example_report(config: &str, project: &str) -> String {
     let turns = tongs_core::run::Limits::default().turns;
     format!(
@@ -1229,6 +1232,8 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 notify_source -
+keyboard_probe 1000
+keyboard_probe_source -
 history on
 history_source -
 memory on

@@ -10,9 +10,12 @@ use std::path::PathBuf;
 use tongs_core::tools::RuleError;
 
 use super::file::{Name, Shape};
+use super::keyboard_probe::Bound;
 use super::keys::{self, Kind};
 use super::path::{Named, NoPlace, VARIABLE};
-use super::resolve::{ASK_BUDGET_VAR, ENDPOINT_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR};
+use super::resolve::{
+    ASK_BUDGET_VAR, ENDPOINT_VAR, KEYBOARD_PROBE_VAR, MOTION_WORDS, Pick, REDUCED_MOTION_VAR,
+};
 use crate::effort::NotIncreasing;
 use crate::exit::Exit;
 
@@ -90,6 +93,8 @@ pub(crate) enum Error {
     BadReducedMotion { value: OsString },
     /// `$TONGS_ASK_BUDGET` holds a value that is none of the words it accepts.
     BadAskBudget { value: OsString },
+    /// `$TONGS_KEYBOARD_PROBE` holds a value that is neither `off` nor a wait [`Bound::new`] takes.
+    BadKeyboardProbe { value: OsString },
     /// `tongs config get`, `set` or `unset` could not do what it was asked.
     EditRefused(EditRefused),
 }
@@ -137,9 +142,19 @@ impl Error {
             | Self::Exists { .. }
             | Self::EditRefused(_)
             | Self::BadReducedMotion { .. }
-            | Self::BadAskBudget { .. } => Exit::Config,
+            | Self::BadAskBudget { .. }
+            | Self::BadKeyboardProbe { .. } => Exit::Config,
         }
     }
+}
+
+/// The refusal of a `$TONGS_KEYBOARD_PROBE` that is no setting.
+fn bad_keyboard_probe(value: &OsStr) -> String {
+    format!(
+        "bad_keyboard_probe: ${KEYBOARD_PROBE_VAR} is {}, which is neither off nor a whole number of milliseconds from 1 to {} — use one of them, or unset it",
+        escaped(value),
+        Bound::MAX
+    )
 }
 
 /// `value` between quotes, with a line break or a byte that is not text escaped, so a refusal stays one line.
@@ -290,6 +305,7 @@ impl fmt::Display for Error {
                 "bad_ask_budget: ${ASK_BUDGET_VAR} is {}, which is not a word it accepts — use {MOTION_WORDS}, or unset it",
                 escaped(value)
             ),
+            Self::BadKeyboardProbe { value } => f.write_str(&bad_keyboard_probe(value)),
             Self::EditRefused(refused) => fmt::Display::fmt(refused, f),
         }
     }

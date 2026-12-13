@@ -38,6 +38,7 @@ mod term;
 #[cfg(test)]
 mod tests;
 mod tree;
+mod workspace;
 
 use std::fmt;
 use std::io::{self, Write};
@@ -87,7 +88,7 @@ use crate::app::current::Current;
 use crate::app::project::Project;
 use crate::app::{Env, Here, Process, SESSIONS};
 use crate::args::{ChatArgs, McpUse, Opening, Placing};
-use crate::config::{self, McpServer, Resolved, Setting};
+use crate::config::{self, KeyboardProbe, McpServer, Resolved, Setting};
 use crate::effort::Settled;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
@@ -696,7 +697,14 @@ pub(crate) fn chat(
     let home = home(env);
     let folder = map::under_home(&root, home.as_deref());
     let (theme, scheme) = theme;
-    let look = look_of(env, theme, scheme, settings.reduced_motion, settings.notify)?;
+    let look = look_of(
+        env,
+        theme,
+        scheme,
+        settings.reduced_motion,
+        settings.notify,
+        settings.keyboard_probe,
+    )?;
     // The debug build's seam for the panic hook's pty test, read here with the rest of the environment.
     #[cfg(debug_assertions)]
     let seam = term::Seam::new(env(term::SEAM_VAR));
@@ -1532,6 +1540,7 @@ fn look_of(
     scheme: Scheme,
     reduced_motion: bool,
     notify: Notify,
+    keyboard_probe: KeyboardProbe,
 ) -> Result<runtime::Look, Failure> {
     if !term::is_terminal() {
         return Err(Failure::NotATerminal);
@@ -1555,6 +1564,7 @@ fn look_of(
             Motion::Full
         },
         notify,
+        keyboard_probe,
     })
 }
 

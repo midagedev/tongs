@@ -125,6 +125,12 @@ fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
 // `$TONGS_ASK_BUDGET` or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and the goldens
 // not yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set` and `the_example_of_the_design_is_shown_line_by_line`
 // were red.
+// RE-PIN(2026-12-13): and two lines, `keyboard_probe` and `keyboard_probe_source`, after `notify_source`: the key is new (1000
+// ms until `$TONGS_KEYBOARD_PROBE` or the file says otherwise), no line moved. FAIL-first, observed: with the lines written and
+// the goldens not yet edited, `a_file_with_nothing_in_it_and_no_file_show_what_is_not_set`,
+// `the_example_of_the_design_is_shown_line_by_line`, `notify_is_the_files_word_and_the_bell_when_the_file_says_nothing` and
+// `history_is_the_files_word_and_on_when_the_file_says_nothing` were red (and tests/cli.rs
+// `tongs_config_prints_the_resolved_settings_as_key_value_lines`).
 #[test]
 fn the_example_of_the_design_is_shown_line_by_line() {
     let turns = tongs_core::run::Limits::default().turns;
@@ -162,6 +168,8 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 notify_source -
+keyboard_probe 1000
+keyboard_probe_source -
 history on
 history_source -
 memory on
@@ -274,7 +282,7 @@ fn notify_is_the_files_word_and_the_bell_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nhistory on\nhistory_source -\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nsandbox -"
+                "reduced_motion_source -\nnotify {shown_word}\nnotify_source {source}\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory on\nhistory_source -\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nsandbox -"
             )),
             "{text}: the line follows the motion's:\n{out}"
         );
@@ -291,9 +299,9 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
         let out = shown(text, &Flags::default(), &[]);
         assert!(
             out.contains(&format!(
-                "notify bell\nnotify_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nsandbox -"
+                "notify bell\nnotify_source -\nkeyboard_probe 1000\nkeyboard_probe_source -\nhistory {shown_word}\nhistory_source {source}\nmemory on\nmemory_source -\noverview on\noverview_source -\npage_check on\npage_check_source -\nbrowser -\nbrowser_source -\nbrowser_found -\nbrowser_found_source not found: looked for chromium, chromium-browser, google-chrome, google-chrome-stable, chrome, microsoft-edge, microsoft-edge-stable, brave-browser, chrome-headless-shell on PATH\nsandbox -"
             )),
-            "{text}: the line follows notify's:\n{out}"
+            "{text}: the line follows keyboard_probe's:\n{out}"
         );
     }
 }
@@ -449,6 +457,8 @@ reduced_motion false
 reduced_motion_source -
 notify bell
 notify_source -
+keyboard_probe 1000
+keyboard_probe_source -
 history on
 history_source -
 memory on

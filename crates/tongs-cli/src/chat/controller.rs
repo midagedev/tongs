@@ -131,6 +131,7 @@ use super::map::{
 use super::memory::memory_event;
 use super::restore::{Replay, shell_ran_event};
 use super::tree::{Moved, PathImages, Refreshed, Shown, Target, elsewhere, held_by_engine, kept};
+use super::workspace::{Branch, Workspace};
 use crate::config::{History, Listed, chat_text, settable, show_key};
 use crate::exit::Exit;
 use crate::mcp::{Off, Servers, SessionTools};
@@ -249,6 +250,9 @@ pub(crate) enum Action {
     Files,
     /// Read the two notes files for `/memory`, off the loop's thread; its end is [`Wake::Memory`].
     Memory,
+    /// Read the work folder's git branch again, after a run or a shell line ended, off the loop's thread; its end is
+    /// [`Wake::Branch`].
+    ReadBranch,
     /// Read the project's prompt history, once, at the chat's start; its end is [`Wake::History`].
     ReadHistory,
     /// Append these prompts to the project's history file, in the order they were sent, each after the write asked
@@ -293,6 +297,7 @@ impl Action {
             | Action::New
             | Action::Files
             | Action::Memory
+            | Action::ReadBranch
             | Action::ReadHistory
             | Action::Remember { .. }
             | Action::Bytes(_)
@@ -533,6 +538,8 @@ pub(crate) enum Wake {
         /// The size now, columns then rows; `None` when it cannot be read.
         size: Option<(u16, u16)>,
     },
+    /// The work folder's branch was read again, after a run or a shell line ended.
+    Branch(Branch),
     /// Nothing came: a frame or a tick fell due and the loop slept as long as it was told.
     Timer,
 }
@@ -559,6 +566,7 @@ impl Wake {
             | Wake::History(_)
             | Wake::Remembered(_)
             | Wake::Edited { .. }
+            | Wake::Branch(_)
             | Wake::Timer => now.mono,
         }
     }
@@ -614,6 +622,8 @@ pub(crate) struct Controller {
     chosen_here: Vec<ShowKey>,
     /// The settings in force when the chat started, as `/config` lists them.
     entries: Vec<Listed>,
+    /// What was last read of the work folder: the branch and the project file the UI was last told.
+    workspace: Workspace,
 }
 
 impl Controller {
@@ -643,6 +653,7 @@ impl Controller {
             chosen: Show::default(),
             chosen_here: Vec::new(),
             entries: Vec::new(),
+            workspace: Workspace::unread(),
         }
     }
 
@@ -651,18 +662,38 @@ impl Controller {
         self.show(UiEvent::SchemeIs { scheme });
     }
 
-    /// Tells the controller workspace metadata (git branch and loaded project file) read at start-up.
-    pub(crate) fn workspace_info(
-        &mut self,
-        git_branch: Option<String>,
-        project_file: Option<String>,
-    ) {
-        if git_branch.is_some() || project_file.is_some() {
-            self.show(UiEvent::WorkspaceInfo {
-                git_branch,
-                project_file,
-            });
+    /// Tells the controller what was read of the work folder at start-up. The UI is told only what there is to name; what
+    /// could not be read is said by the opening's notes ([`Workspace::notes`]).
+    pub(crate) fn workspace(&mut self, read: Workspace) {
+        self.told_workspace(read);
+    }
+
+    /// The work folder's branch was read again, after a run or a shell line ended. The UI is told when the names differ
+    /// from what it was told last, so a read that finds nothing new is no event and a branch that went away is told as
+    /// none; a head that could not be read now, and could be before, is said once by its row.
+    fn branch_read(&mut self, branch: Branch) {
+        let read = Workspace {
+            branch,
+            project: self.workspace.project.clone(),
+        };
+        if read.branch != self.workspace.branch
+            && let Some(row) = read.branch.note()
+        {
+            self.told([refusal_of(&Refusal::of(&row))]);
         }
+        self.told_workspace(read);
+    }
+
+    /// Takes `read` as the last read, telling the UI its names when they changed.
+    fn told_workspace(&mut self, read: Workspace) {
+        let names = read.names();
+        if names != self.workspace.names() {
+            self.told([UiEvent::WorkspaceInfo {
+                git_branch: names.branch,
+                project_file: names.project_file,
+            }]);
+        }
+        self.workspace = read;
     }
 
     /// Tells the controller what the chat shows and the settings `/config` lists. Said once, before the chat opens: the UI
@@ -962,6 +993,7 @@ impl Controller {
             Wake::Memory(result) => self.told([memory_event(result)]),
             Wake::History(result) => self.told(history_events(result)),
             Wake::Remembered(result) => self.told(kept_event(result)),
+            Wake::Branch(branch) => self.branch_read(branch),
             Wake::Edited { outcome, size } => self.edited(outcome, size),
         }
     }
@@ -1634,6 +1666,7 @@ impl Controller {
                 self.compact_when_due();
             }
             self.refresh(Request::plain(false));
+            self.actions.push(Action::ReadBranch);
             self.settle();
         }
         self.pacer.mark_dirty();
@@ -2881,6 +2914,7 @@ impl Controller {
         }
         if !leaving {
             self.refresh(Request::plain(false));
+            self.actions.push(Action::ReadBranch);
             self.settle();
         }
         self.pacer.mark_dirty();

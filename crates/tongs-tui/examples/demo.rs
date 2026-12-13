@@ -429,8 +429,9 @@ fn median_and_p99(samples: &mut [u128]) -> (u128, u128) {
     (at(50), at(99))
 }
 
-/// Streams 100k tokens into a 100 by 30 terminal and times `view` and a whole frame (a tick, the view and the
-/// presenter's diff) at 1k, 10k and 100k tokens.
+/// Streams 100k tokens into a 100 by 30 terminal and times, at 1k, 10k and 100k tokens: `view`, a whole frame (a tick,
+/// the view and the presenter's diff), and per streamed delta both `apply` alone (the means over the deltas so far) and
+/// `apply` with the `render` that follows it, which is what the loop pays to show a delta.
 fn measure(out: &mut impl Write) -> Result<(), DemoError> {
     const RUNS: usize = 2000;
     const TOKEN_BYTES: usize = 4;
@@ -463,22 +464,27 @@ fn measure(out: &mut impl Write) -> Result<(), DemoError> {
     )?;
     writeln!(
         out,
-        "{:>9} {:>10} {:>10} {:>12} {:>14} {:>10}",
-        "tokens", "view p50", "view p99", "frame p50", "reduce mean", "frames"
+        "{:>9} {:>10} {:>10} {:>12} {:>14} {:>20} {:>10}",
+        "tokens", "view p50", "view p99", "frame p50", "apply mean", "apply+render mean", "frames"
     )?;
     let mut buf = Buffer::new(100, 30);
-    let (mut spent, mut applied, mut frames_written, mut streamed, mut clock_ms) =
-        (0u128, 0u128, 0usize, 0usize, 0u64);
+    // Per delta: the time of `apply` alone, and of `apply` with the `render` that follows it (the cost the loop pays to
+    // show one delta), each summed in nanoseconds.
+    let (mut applying, mut applying_and_rendering) = (0u128, 0u128);
+    let (mut applied, mut frames_written, mut streamed, mut clock_ms) =
+        (0u128, 0usize, 0usize, 0u64);
     let mut checkpoints = [1_000usize, 10_000, 100_000].into_iter().peekable();
     for delta in &all {
         let t = Instant::now();
         ui.apply(Msg::Event(UiEvent::TextDelta {
             text: delta.clone(),
         }));
-        spent += t.elapsed().as_nanos();
+        applying += t.elapsed().as_nanos();
+        let written = ui.render();
+        applying_and_rendering += t.elapsed().as_nanos();
         applied += 1;
         streamed += delta.len();
-        frames_written += usize::from(!ui.render().is_empty());
+        frames_written += usize::from(!written.is_empty());
         let Some(&target) = checkpoints
             .peek()
             .filter(|target| streamed >= *target * TOKEN_BYTES)
@@ -509,11 +515,12 @@ fn measure(out: &mut impl Write) -> Result<(), DemoError> {
         let (f50, _) = median_and_p99(&mut frames);
         writeln!(
             out,
-            "{target:>9} {:>7} us {:>7} us {:>9} us {:>11} ns {frames_written:>10}",
+            "{target:>9} {:>7} us {:>7} us {:>9} us {:>11} ns {:>17} ns {frames_written:>10}",
             v50 / 1000,
             v99 / 1000,
             f50 / 1000,
-            spent / applied.max(1)
+            applying / applied.max(1),
+            applying_and_rendering / applied.max(1)
         )?;
     }
     measure_moments(config, out)

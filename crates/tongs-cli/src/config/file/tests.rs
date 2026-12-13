@@ -128,6 +128,75 @@ fn ask_budget_is_on_or_off_and_the_file_keeps_which() {
 }
 
 #[test]
+fn keyboard_probe_is_off_or_a_wait_from_1_to_the_most_and_the_file_keeps_which() {
+    use crate::config::keyboard_probe::{Bound, KeyboardProbe};
+    fn bound(milliseconds: u64) -> KeyboardProbe {
+        KeyboardProbe::Within(Bound::new(milliseconds).expect("a wait inside the range"))
+    }
+    for (text, want) in [
+        (r#"{"keyboard_probe": "off"}"#, KeyboardProbe::Off),
+        (r#"{"keyboard_probe": 1}"#, bound(1)),
+        (r#"{"keyboard_probe": 150}"#, bound(150)),
+        (r#"{"keyboard_probe": 1000}"#, KeyboardProbe::DEFAULT),
+        (r#"{"keyboard_probe": 10000}"#, bound(Bound::MAX)),
+    ] {
+        assert_eq!(
+            parse(text).expect("a value of the setting").keyboard_probe,
+            Some(want),
+            "{text}"
+        );
+    }
+    assert_eq!(parse("{}").expect("an empty file").keyboard_probe, None);
+}
+
+#[test]
+fn a_keyboard_probe_outside_its_range_or_of_another_type_is_refused_by_name() {
+    use crate::config::keyboard_probe::Bound;
+    let rule = format!(
+        "is not a whole number of milliseconds from 1 to {}, or \"off\"",
+        Bound::MAX
+    );
+    for text in [
+        r#"{"keyboard_probe": 0}"#,
+        r#"{"keyboard_probe": 10001}"#,
+        r#"{"keyboard_probe": -5}"#,
+        r#"{"keyboard_probe": 1.5}"#,
+        r#"{"keyboard_probe": ""}"#,
+        r#"{"keyboard_probe": "Off"}"#,
+        r#"{"keyboard_probe": "150"}"#,
+        r#"{"keyboard_probe": "on"}"#,
+    ] {
+        let Error::BadValue { key, why, .. } = refused(text) else {
+            panic!("{text}: not a bad value");
+        };
+        assert_eq!(
+            (key.as_str(), why),
+            ("keyboard_probe", rule.as_str()),
+            "{text}"
+        );
+    }
+    for text in [
+        r#"{"keyboard_probe": true}"#,
+        r#"{"keyboard_probe": null}"#,
+        r#"{"keyboard_probe": [150]}"#,
+    ] {
+        let Error::WrongType { key, wanted, .. } = refused(text) else {
+            panic!("{text}: not a wrong type");
+        };
+        assert_eq!(
+            (key.as_str(), wanted),
+            ("keyboard_probe", "a number or \"off\""),
+            "{text}"
+        );
+    }
+    let help = top_help("keyboard_probe");
+    assert!(
+        help.contains(&format!("from 1 to {}", Bound::MAX)),
+        "the help names the same most the check holds: {help}"
+    );
+}
+
+#[test]
 fn an_empty_object_is_a_file_with_nothing_set() {
     for text in ["{}", " \n{ }\n"] {
         let file = parse(text).unwrap_or_else(|error| panic!("{error}"));

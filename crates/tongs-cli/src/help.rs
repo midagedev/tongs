@@ -141,7 +141,10 @@ fn config_file(out: &mut String) {
     );
     out.push_str(MOTION_WORDS);
     out.push_str(".\nAny other value is refused by name, never guessed at. $TONGS_ASK_BUDGET takes the same words and wins over the\n");
-    out.push_str("file's `ask_budget`: off makes a start send no request to find out whether its server takes a thinking budget.\n\n");
+    out.push_str("file's `ask_budget`: off makes a start send no request to find out whether its server takes a thinking budget.\n");
+    out.push_str("$TONGS_KEYBOARD_PROBE takes off or a whole number of milliseconds from 1 to 10000 (empty is not given) and wins\n");
+    out.push_str("over the file's `keyboard_probe`: it is how long `tongs chat` waits at start for the terminal to say whether it\n");
+    out.push_str("speaks the kitty keyboard protocol, and off asks nothing.\n\n");
 }
 
 /// The keys of one place in the config file as two columns.

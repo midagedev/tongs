@@ -729,6 +729,108 @@ fn an_ask_variable_that_is_no_word_is_refused_by_name_with_what_it_held() {
     }
 }
 
+/// `vars` and a file whose `keyboard_probe` is `file` (a JSON value; absent when `None`), resolved.
+fn probing(vars: &[(&str, &str)], file: Option<&str>) -> Result<Resolved, Error> {
+    let text = match file {
+        None => "{}".to_owned(),
+        Some(value) => format!(r#"{{ "keyboard_probe": {value} }}"#),
+    };
+    resolve(&loaded(&text), &Flags::default(), &env(vars))
+}
+
+#[test]
+fn the_keyboard_probe_is_the_variable_then_the_file_then_a_second_and_the_variable_wins() {
+    use crate::config::keyboard_probe::{Bound, KeyboardProbe};
+    let within = |milliseconds: u64| {
+        KeyboardProbe::Within(Bound::new(milliseconds).expect("a wait inside the range"))
+    };
+    for (var, file, want, origin, what) in [
+        (
+            None,
+            None,
+            KeyboardProbe::DEFAULT,
+            None,
+            "nothing says: the default",
+        ),
+        (
+            Some(""),
+            None,
+            KeyboardProbe::DEFAULT,
+            None,
+            "an empty variable is unset",
+        ),
+        (
+            None,
+            Some("400"),
+            within(400),
+            Some(in_file("keyboard_probe")),
+            "the file's wait",
+        ),
+        (
+            None,
+            Some(r#""off""#),
+            KeyboardProbe::Off,
+            Some(in_file("keyboard_probe")),
+            "the file says off",
+        ),
+        (
+            Some("250"),
+            None,
+            within(250),
+            Some(Origin::Env(Var::KeyboardProbe)),
+            "the variable's wait",
+        ),
+        (
+            Some("off"),
+            Some("400"),
+            KeyboardProbe::Off,
+            Some(Origin::Env(Var::KeyboardProbe)),
+            "the variable wins over the file",
+        ),
+        (
+            Some(""),
+            Some("400"),
+            within(400),
+            Some(in_file("keyboard_probe")),
+            "an empty variable leaves the file's wait",
+        ),
+    ] {
+        let vars: Vec<(&str, &str)> = var
+            .map(|value| ("TONGS_KEYBOARD_PROBE", value))
+            .into_iter()
+            .collect();
+        let got = probing(&vars, file).unwrap_or_else(|error| panic!("{what}: {error}"));
+        assert_eq!(got.keyboard_probe, want, "{what}");
+        assert_eq!(
+            got.origins.of("keyboard_probe"),
+            origin.as_ref(),
+            "{what}: what set it"
+        );
+    }
+}
+
+#[test]
+fn a_keyboard_probe_variable_that_is_no_word_is_refused_by_name_with_what_it_held() {
+    use crate::config::keyboard_probe::Bound;
+    for value in ["maybe", "0", "-5", "1.5", "150ms", "10001", "Off", "on"] {
+        let error = probing(&[("TONGS_KEYBOARD_PROBE", value)], None).unwrap_err();
+        let Error::BadKeyboardProbe { value: held } = &error else {
+            panic!("{value:?}: not the refusal that names the variable: {error:?}");
+        };
+        assert_eq!(held, value, "the refusal carries the value");
+        let text = error.to_string();
+        assert!(
+            text.starts_with("bad_keyboard_probe: $TONGS_KEYBOARD_PROBE is ")
+                && text.contains(&format!("{value:?}"))
+                && text.contains(&format!(
+                    "neither off nor a whole number of milliseconds from 1 to {}",
+                    Bound::MAX
+                )),
+            "names the variable, the value and the accepted words: {text}"
+        );
+    }
+}
+
 #[test]
 fn the_look_comes_from_the_flag_then_the_file() {
     assert_eq!(

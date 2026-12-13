@@ -8,7 +8,7 @@
 //! ╰─ y allow once   a always   n reject
 //! ```
 //!
-//! The card is held in an ember bracket (incandescent while arming, settling to the ember once armed). A command is
+//! The card is held in a bracket (bold `heat(5)` while arming, the accent once armed). A command is
 //! shown whole, wrapped; a diff shows its lines coloured by kind with its size in the head, cut with a count when the
 //! screen is short. The choice that Enter takes is bold and underlined (on [`Tint::Selected`] when surfaces are on);
 //! `y`, `a` and `n` choose directly. A terminal
@@ -573,7 +573,7 @@ fn push_change_block(
 }
 
 /// Renders a unified diff with dual line-number gutters (when hunk headers are present and width allows),
-/// subtle `DiffAdd`/`DiffDel` surface tints on `TrueColor`, and bold inline word-level change highlights.
+/// `DiffAdd`/`DiffDel` surface tints on `TrueColor`, and bold inline word-level change highlights.
 fn rich_diff_rows(diff: &str, inner: u16, palette: Palette) -> Vec<Line> {
     let (items, max_num, has_hunks) = parse_diff_items(diff);
     let digits = digit_count(max_num).max(2);

@@ -151,6 +151,14 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
         "flag, or the key of the file it came from; - when nothing set it",
     ),
     (
+        "keyboard_probe",
+        "off, or the milliseconds tongs chat waits at start for the terminal to say whether it speaks the kitty keyboard protocol (the file's keyboard_probe; 1000 when it says nothing); the answer ends the wait at once, and off asks nothing",
+    ),
+    (
+        "keyboard_probe_source",
+        "$TONGS_KEYBOARD_PROBE (off or a whole number of milliseconds from 1 to 10000; empty for not given), or the key of the file it came from; - when nothing set it",
+    ),
+    (
         "history",
         "on or off, for tongs chat: whether the prompts you send are kept in the project's history file (the file's history; on when it says nothing)",
     ),
@@ -889,6 +897,8 @@ fn report(
     look_lines(&mut out, resolved, &rows);
     line(&mut out, "notify", resolved.notify.name());
     source_line(&mut out, &rows, "notify");
+    line(&mut out, "keyboard_probe", &resolved.keyboard_probe.words());
+    source_line(&mut out, &rows, "keyboard_probe");
     line(&mut out, "history", resolved.history.name());
     source_line(&mut out, &rows, "history");
     line(&mut out, "memory", resolved.memory.name());
