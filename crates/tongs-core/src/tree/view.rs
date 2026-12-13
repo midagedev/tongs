@@ -523,7 +523,7 @@ fn label(entry: &Entry) -> String {
 }
 
 /// The title a session takes from its first typed prompt `text`: its first line that holds more than white space, cut to
-/// [`LABEL`] characters. The one rule: the session list, the status line and the terminal's title all read it.
+/// `LABEL` characters. The one rule: the session list, the status line and the terminal's title all read it.
 #[must_use]
 pub fn title_of(text: &str) -> String {
     cap(first_line(text))
