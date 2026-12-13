@@ -13,6 +13,7 @@ mod check;
 mod cx;
 mod error;
 mod files;
+mod glob;
 mod guard;
 mod memory;
 mod mode;

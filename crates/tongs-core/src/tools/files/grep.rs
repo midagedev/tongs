@@ -1,13 +1,10 @@
 //! `grep`: a regular expression over the lines of the files below a path.
 
 use std::io::{self, Read as _};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
-use ignore::Match;
-use ignore::overrides::{Override, OverrideBuilder};
 use memchr::memmem;
 use regex::RegexBuilder;
 use serde::Deserialize;
@@ -17,6 +14,7 @@ use super::tree::{Flow, Found, Kind, Walker};
 use super::{builtin_name, plural};
 use crate::tools::cx::{FileLimits, ToolCx};
 use crate::tools::error::ToolError;
+use crate::tools::glob::{GlobOverride, Match};
 use crate::tools::output::ToolOutput;
 use crate::tools::plan::{Effect, Plan};
 use crate::tools::registry::Tool;
@@ -140,9 +138,34 @@ enum Skip {
     Unreadable,
 }
 
+/// Whether `pattern` contains any regex syntax metacharacter or newline.
+fn has_regex_meta(pattern: &str) -> bool {
+    pattern.bytes().any(|b| {
+        matches!(
+            b,
+            b'\\'
+                | b'.'
+                | b'+'
+                | b'*'
+                | b'?'
+                | b'('
+                | b')'
+                | b'|'
+                | b'['
+                | b']'
+                | b'{'
+                | b'}'
+                | b'^'
+                | b'$'
+                | b'\n'
+                | b'\r'
+        )
+    })
+}
+
 /// Whole-file fast rejection before scanning line by line; never produces a false negative.
 enum Prefilter {
-    /// Case-sensitive literal substring search via SIMD `memmem`.
+    /// Case-sensitive literal substring search via SIMD `memmem` (exact on single lines too).
     Literal(Box<memmem::Finder<'static>>),
     /// Multiline + CRLF regex that matches anywhere in the file if any single line matches.
     WholeText(regex::Regex),
@@ -159,7 +182,12 @@ struct Matcher {
 impl Matcher {
     fn compile(args: &Args) -> Result<Self, ToolError> {
         let regex = compile(args)?;
-        let prefilter = if args.literal && !args.ignore_case && !args.pattern.is_empty() {
+        let is_plain_literal = (args.literal || !has_regex_meta(&args.pattern))
+            && !args.ignore_case
+            && !args.pattern.is_empty()
+            && !args.pattern.contains('\n')
+            && !args.pattern.contains('\r');
+        let prefilter = if is_plain_literal {
             Prefilter::Literal(Box::new(
                 memmem::Finder::new(args.pattern.as_bytes()).into_owned(),
             ))
@@ -192,6 +220,18 @@ impl Matcher {
             Prefilter::Literal(finder) => finder.find(text.as_bytes()).is_some(),
             Prefilter::WholeText(whole) => whole.is_match(text),
             Prefilter::LineOnly => true,
+        }
+    }
+
+    /// First match byte range `(start, end)` in a single line, using SIMD `memmem` for plain literals.
+    fn find_line(&self, line: &str) -> Option<(usize, usize)> {
+        match &self.prefilter {
+            Prefilter::Literal(finder) => finder
+                .find(line.as_bytes())
+                .map(|start| (start, start + finder.needle().len())),
+            Prefilter::WholeText(_) | Prefilter::LineOnly => {
+                self.regex.find(line).map(|m| (m.start(), m.end()))
+            }
         }
     }
 }
@@ -289,11 +329,7 @@ impl Tool for GrepTool {
                 let opened = start
                     .open_file()
                     .map_err(|error| io_error("grep", &start, &error))?;
-                let glob = args
-                    .glob
-                    .as_deref()
-                    .map(|text| compile_glob(start.as_path(), text))
-                    .transpose()?;
+                let glob = args.glob.as_deref().map(compile_glob).transpose()?;
                 let mut search = Search::new(matcher, glob, &start, &limits, stop);
                 let mut walker = Walker::new(&start, stop).without_sizes();
                 match opened {
@@ -330,8 +366,7 @@ impl Tool for GrepTool {
 /// One search in progress: the pattern, what it found and what it skipped.
 struct Search<'a> {
     matcher: Matcher,
-    glob: Option<Override>,
-    start: PathBuf,
+    glob: Option<GlobOverride>,
     base: String,
     limits: &'a FileLimits,
     stop: &'a Stop,
@@ -348,7 +383,7 @@ struct Search<'a> {
 impl<'a> Search<'a> {
     fn new(
         matcher: Matcher,
-        glob: Option<Override>,
+        glob: Option<GlobOverride>,
         start: &WorkPath,
         limits: &'a FileLimits,
         stop: &'a Stop,
@@ -356,7 +391,6 @@ impl<'a> Search<'a> {
         Self {
             matcher,
             glob,
-            start: start.as_path().to_path_buf(),
             base: start.shown().to_owned(),
             limits,
             stop,
@@ -378,11 +412,10 @@ impl<'a> Search<'a> {
             // Never opened: a named pipe with no writer would wait for one.
             Kind::Special(_) => Pending::Skipped(Skip::Special),
             Kind::File(_) => {
-                if let Some(rules) = &self.glob {
-                    let path = self.start.join(&found.rel);
-                    if !matches!(rules.matched(&path, false), Match::Whitelist(_)) {
-                        return Flow::Continue;
-                    }
+                if let Some(rules) = &self.glob
+                    && rules.matched_rel(&found.rel, false) != Match::Whitelist
+                {
+                    return Flow::Continue;
                 }
                 let shown = if self.base == "." {
                     found.rel
@@ -661,11 +694,11 @@ fn scan_opened(
     let mut hits = Vec::new();
     let mut extra = 0_usize;
     for (index, line) in text.lines().enumerate() {
-        let Some(found) = matcher.regex.find(line) else {
+        let Some((start, end)) = matcher.find_line(line) else {
             continue;
         };
         if hits.len() < bounds.list_cap {
-            let window = Window::of(line, found, bounds.line_bytes);
+            let window = Window::of(line, start, end, bounds.line_bytes);
             hits.push(format!(
                 "{shown}:{}: {}",
                 index + 1,
@@ -701,7 +734,7 @@ impl<'a> Window<'a> {
     /// shared, half to the bytes before it and the rest to the bytes after it, as far as the line goes on each side.
     /// A line's start before the window is never moved inside a character: where half the room would end is rounded
     /// up to the next start of a character, and the far end is rounded down to one.
-    fn of(line: &'a str, found: regex::Match<'a>, cap: usize) -> Self {
+    fn of(line: &'a str, start: usize, end: usize, cap: usize) -> Self {
         if line.len() <= cap {
             return Self {
                 text: line,
@@ -709,7 +742,6 @@ impl<'a> Window<'a> {
                 after: 0,
             };
         }
-        let (start, end) = (found.start(), found.end());
         let room = cap.saturating_sub(end - start);
         let from = char_start_at_or_after(line, start.saturating_sub(room / 2));
         let to = line.floor_char_boundary((from + cap).min(line.len()));
@@ -754,14 +786,11 @@ fn char_start_at_or_after(text: &str, mut at: usize) -> usize {
     at
 }
 
-fn compile_glob(start: &Path, text: &str) -> Result<Override, ToolError> {
-    let bad = |error: &ignore::Error| ToolError::BadArguments {
+fn compile_glob(text: &str) -> Result<GlobOverride, ToolError> {
+    GlobOverride::parse(text).map_err(|error| ToolError::BadArguments {
         tool: "grep".to_owned(),
         detail: format!("glob {text:?} is not valid ({error})"),
-    };
-    let mut builder = OverrideBuilder::new(start);
-    builder.add(text).map_err(|error| bad(&error))?;
-    builder.build().map_err(|error| bad(&error))
+    })
 }
 
 fn compile(args: &Args) -> Result<regex::Regex, ToolError> {
@@ -877,16 +906,18 @@ fn report(pattern: &str, base: &str, search: &Search<'_>, ignored: usize) -> Str
 mod tests {
     use super::*;
 
-    fn found<'a>(pattern: &str, line: &'a str) -> regex::Match<'a> {
-        RegexBuilder::new(pattern)
+    fn found(pattern: &str, line: &str) -> (usize, usize) {
+        let m = RegexBuilder::new(pattern)
             .build()
             .expect("the pattern compiles")
             .find(line)
-            .expect("the line matches")
+            .expect("the line matches");
+        (m.start(), m.end())
     }
 
     fn window(pattern: &str, line: &str, cap: usize) -> String {
-        Window::of(line, found(pattern, line), cap).text_with_marks()
+        let (start, end) = found(pattern, line);
+        Window::of(line, start, end, cap).text_with_marks()
     }
 
     #[test]
@@ -932,7 +963,8 @@ mod tests {
     #[test]
     fn the_window_never_splits_a_character_and_counts_what_it_left_out_in_characters() {
         let line = format!("{}NEEDLE{}", "가".repeat(5), "나".repeat(10));
-        let shown = Window::of(&line, found("NEEDLE", &line), 20);
+        let (start, end) = found("NEEDLE", &line);
+        let shown = Window::of(&line, start, end, 20);
         assert_eq!(
             shown.text_with_marks(),
             "…[3 chars] 가가NEEDLE나나 …[8 chars]",

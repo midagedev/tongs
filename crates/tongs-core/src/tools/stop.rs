@@ -7,23 +7,17 @@
 //! nothing is installed.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use ignore::Match;
-use ignore::overrides::{Override, OverrideBuilder};
 use thiserror::Error;
 
 use super::cx::ShellConfig;
+use super::glob::{GlobOverride, Match};
 use crate::units::Millis;
 
 /// The most characters a check's name has.
 // PIN(2026-12-13): design value: a line and a note name a check by it, and 32 holds `typecheck` four times over.
 pub const NAME_MAX: usize = 32;
-
-/// The folder a glob of a row is read against: each path is joined to it, so the glob is relative to the folder that
-/// holds the file.
-const ROOT: &str = "/";
 
 /// The stop checks a person configured, in the order written. The default is none: a session made without one checks
 /// pages as it always did and nothing else.
@@ -163,7 +157,7 @@ impl StopCheckSpec {
 #[derive(Clone, Debug)]
 struct When {
     source: String,
-    glob: Override,
+    glob: GlobOverride,
 }
 
 impl When {
@@ -184,12 +178,9 @@ impl When {
                 when: text.to_owned(),
             });
         }
-        let mut builder = OverrideBuilder::new(ROOT);
-        let refused = || StopCheckError::When {
+        let glob = GlobOverride::parse(text).map_err(|_| StopCheckError::When {
             when: text.to_owned(),
-        };
-        builder.add(text).map_err(|_| refused())?;
-        let glob = builder.build().map_err(|_| refused())?;
+        })?;
         Ok(Self {
             source: text.to_owned(),
             glob,
@@ -198,10 +189,7 @@ impl When {
 
     /// Whether the file at `path` is one the glob names.
     fn names(&self, path: &str) -> bool {
-        matches!(
-            self.glob.matched(Path::new(ROOT).join(path), false),
-            Match::Whitelist(_)
-        )
+        self.glob.matched_rel(path, false) == Match::Whitelist
     }
 
     /// The glob as it was written.

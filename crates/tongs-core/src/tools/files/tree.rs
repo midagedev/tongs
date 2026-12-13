@@ -17,10 +17,8 @@ use std::io::{self, Read as _};
 use std::path::Path;
 use std::sync::Arc;
 
-use ignore::Match;
-use ignore::gitignore::{Gitignore, GitignoreBuilder};
-
 use crate::tools::error::ToolError;
+use crate::tools::glob::{Gitignore, Match};
 use crate::tools::support::Stop;
 use crate::workfolder::beneath::{self, Dir};
 use crate::workfolder::{Opened, Special, WorkPath};
@@ -345,8 +343,8 @@ impl<'a> Walker<'a> {
     fn is_ignored(&self, path: &Path, is_dir: bool) -> bool {
         for rules in self.ignores.iter().rev() {
             match rules.matched(path, is_dir) {
-                Match::Ignore(_) => return true,
-                Match::Whitelist(_) => return false,
+                Match::Ignore => return true,
+                Match::Whitelist => return false,
                 Match::None => {}
             }
         }
@@ -376,12 +374,7 @@ fn load_ignore(dir: &Dir) -> Option<Gitignore> {
     };
     let mut text = String::new();
     file.read_to_string(&mut text).ok()?;
-    let mut builder = GitignoreBuilder::new(dir.path());
-    for line in text.lines() {
-        // `add_line` returns the malformed line as an error and keeps the rest of the rules.
-        builder.add_line(None, line).ok();
-    }
-    builder.build().ok()
+    Some(Gitignore::parse(dir.path().to_path_buf(), &text))
 }
 
 #[cfg(test)]
