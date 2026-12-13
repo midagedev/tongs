@@ -26,7 +26,9 @@ this turn saved, and how long until the cache goes cold.
 ## 3. Racing branches
 
 From one node, several branches run at once (other models, other instructions) and are shown side by side to pick
-from. They share the prefix, so the extra cost starts where they part. Needs 1, so their files do not collide.
+from. They share the prefix, so the extra cost starts where they part. Needs 1, so their files do not collide. Also
+connects directly to the DuoDiscover (`arXiv:2610.17184`) bottom-up fleet track in `docs/roadmap.md`, where parallel
+workers explore distinct optimization targets, hill-climb cheap fidelity-tested yardsticks, and combine confirmed gains.
 
 ## Later
 
