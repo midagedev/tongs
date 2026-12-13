@@ -57,16 +57,19 @@ no snapshot has two evaluations the best single one is named and tagged `single_
 python3 tools/bench/discover.py run --true-eval CMD --workers N --budget SECONDS --work DIR
     [--tongs BIN] [--config FILE] [--endpoint URL] [--model NAME] [--out DIR]
     [--case-study] [--max-concurrent-evals K] [--max-turns N] [--stall-seconds S] [--poll-seconds S]
-    [--alpha F] [--tau-min F]
+    [--max-kv-tokens N] [--initial-kv-estimate N] [--with-skills] [--alpha F] [--tau-min F]
 ```
 
 `--true-eval CMD` runs under `sh -c` with a snapshot's folder as its working folder and prints one number, the last
 token of its output; larger is better (wrap a timing with `echo "1/$t"`). It is the slow, trusted measurement; at most
 `--max-concurrent-evals` run at once.
 
-Each worker is `tongs run --work <worktree> --mode all --json --inbox <inbox> --outbox <outbox> --max-turns N` in a
-`git worktree add --detach` of `--work`, removed at exit. The worktrees, the mail, the state directories and the
-snapshots are all under `--out` (default `out/discover-<stamp>`), and the mail is outside every work folder, as
+Each worker is `tongs run --work <worktree> --mode all --json --json-deltas off --inbox <inbox> --outbox <outbox>
+--state-dir <state> --max-turns N --no-skills` in a `git worktree add --detach` of `--work`, removed at exit.
+`--json-deltas off` writes a finished block of text as one line instead of a piece a line, so a long run's log is
+thousands of lines shorter; `--no-skills` keeps a stray skill folder from shifting the system prompt, and with it the
+prefix every worker shares (`--with-skills` turns skills back on). The worktrees, the mail, the state directories and
+the snapshots are all under `--out` (default `out/discover-<stamp>`), and the mail is outside every work folder, as
 `--inbox` asks. The prompt is the brief: report `TARGET <id> <kind> <w_T> <desc>`, then `YARDSTICK <id> <cmd>`, then
 `CANDIDATE <yardstick_id> <yardstick_score> <summary>` for each edit, each with `tell`.
 
@@ -83,25 +86,59 @@ The five coordinator actions (Table 5) `[r: arXiv:2610.17184]`, each a `coordina
 A gain is confirmed when a snapshot's true score is above the base tree's by more than the noise; the base is the
 first thing evaluated.
 
+## The KV budget
+
+Every running worker holds a slice of the server's KV memory pool as large as its latest prompt, and a burst of
+sessions whose prefixes no longer fit together makes the server evict and re-read more than the concurrency saves
+`[r: Bursts That Outlast Themselves, Nov 2026]`. `--max-kv-tokens N` (default `0`, off) caps what the fleet asks of
+the pool. Before a worker starts, `active_kv_tokens` is the sum of every running worker's latest prompt count
+(`usage.prompt` of the last `turn_ended` line of its `--json` stream, `tokens.prompt` of its `result` when no turn was
+seen; `--initial-kv-estimate N`, default `4096`, until its first turn reports one), and the spawn is deferred while
+`active_kv_tokens + initial_kv_estimate > N` and at least one worker is running. A deferred spawn is a
+`kv_admission_deferred` event in the ledger (`active_kv_tokens`, `limit`, `pending_target`, `estimate`), written once
+a wait, and it runs on the next tick after a worker has finished and freed its tokens. A fleet with nothing running is
+always admitted, so one huge session never deadlocks the fleet; the budget only delays a start, never a run.
+
+## How a worker's exit is read
+
+A worker's `--json` stream ends with a `result` object; with the exit code its `stop`, `session` and `refusals` decide
+what the exit means `[r: live audit, tongs + glm-5.4, 2026-12]`:
+
+| exit | `stop` | what the coordinator does |
+|---|---|---|
+| `0` | `end_turn` | `ok`: the worker is done and replaced |
+| `80` | `end_turn` | `completed_with_refusals`: the answer is whole and the edits stand, only a call was refused (the exit is given for a whole answer alone); the `exit` event holds the refusal count, and the worker is replaced like a finished one |
+| `79` | `slip_limit`, with a `session` | `resume`, once: `tongs run --session <id> <correction> ...` with the worker's other flags, the correction naming the stop, so the request carries the session's warm prefix (`99.1 %` cache hit rate on a live `--session` resume); the resumed worker is counted at that prefix in the KV budget. A second `slip_limit` is `incomplete` and stops the worker |
+| `79` | `turn_limit` | `turn_limited`: not resumed, since `--max-turns` is the orchestrator's own bound |
+| `79` | anything else | `incomplete`: stopped |
+| other | | `failed`: stopped |
+
+Every class but `resume` retires the worker and asks for a replacement through the budget; the `exit` action in the
+ledger holds the class, the stop, the session, the refusal count and how many resumes the worker had.
+
 ## The ledger
 
 `OUT/ledger.jsonl` is append-only, one JSON object a line: `snapshot`, `target`, `yardstick`, `true_eval`,
-`yardstick_eval`, `fidelity` (with `transition` when the status changed), `coordinator` and the refusals
-(`message_rejected`, `message_unparsed`). `check` replays it and recomputes the noise, every verdict and the
-leaderboard, with `--min-states`, `--alpha` and `--tau-min` to ask what a stricter bar would have said; `--json` prints
-the same as one object. `OUT/summary.json` is the final state.
+`yardstick_eval`, `fidelity` (with `transition` when the status changed), `coordinator` (its `action` one of the five,
+plus `exit` and `resume`), `kv_admission_deferred` and the refusals (`message_rejected`, `message_unparsed`). `check`
+replays it and recomputes the noise, every verdict and the leaderboard, with `--min-states`, `--alpha` and `--tau-min`
+to ask what a stricter bar would have said; `--json` prints the same as one object. `OUT/summary.json` is the final
+state, with the pool as the last workers held it (`kv`: the limit, the estimate, `active_kv_tokens`, the waits).
 
 ## What is checked, and what is not
 
-`--self-test` is offline, deterministic and runs in about a third of a second `[m: 7 tests, 0.31 s on macOS aarch64]`:
-the noise floor from unmeasured to the exact bound and the 1 % floor; tau with the exact and Monte Carlo tests over
-concordant, noisy, anti-correlated, sub-noise and tied pairs; a yardstick's `untested -> validated -> invalidated`
-drift; Amdahl's bound; the LCB winner over a lucky peak; a ledger written and replayed through `check`; and the
-coordinator against mock workers, where all five actions run.
+`--self-test` is offline, deterministic and runs under a second `[m: 10 tests, 0.65 s on macOS aarch64]`: the noise floor from unmeasured to the exact bound and the 1 % floor; tau with
+the exact and Monte Carlo tests over concordant, noisy, anti-correlated, sub-noise and tied pairs; a yardstick's
+`untested -> validated -> invalidated` drift; Amdahl's bound; the LCB winner over a lucky peak; a ledger written and
+replayed through `check`; the coordinator against mock workers, where all five actions run and the worker command
+carries `--json-deltas off --no-skills`; the KV budget (admitted under the limit, deferred over it with
+`kv_admission_deferred`, always at least one worker, admitted again once one frees its tokens); the exit classes (`0`,
+`80` with its refusal count, `79` at `slip_limit` resumed once and never twice, `79` at `turn_limit` not resumed); and
+the coordinator's deferral, `--session` resume and exit-`80` flow against mock workers, read from their `--json` logs.
 
 What the self-test does not cover is the live path `[u]`: real `tongs run` workers, real git worktrees and a real
-true evaluation were not run for this change. To check it, start with one worker, a small budget and a true evaluation
-that takes seconds:
+true evaluation were not run for this change, nor a real `--session` resume or an exit `80` from a real server. To
+check it, start with one worker, a small budget and a true evaluation that takes seconds:
 
 ```
 python3 tools/bench/discover.py run --true-eval "cat score.txt" --workers 1 --budget 120 --work . \

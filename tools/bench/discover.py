@@ -5,7 +5,8 @@
     python3 tools/bench/discover.py check --ledger FILE [--min-states N] [--alpha F] [--tau-min F] [--json]
     python3 tools/bench/discover.py run --true-eval CMD --workers N --budget SECONDS --work DIR
                                       [--tongs BIN] [--config FILE] [--endpoint URL] [--model NAME] [--out DIR]
-                                      [--case-study] [--max-concurrent-evals K]
+                                      [--case-study] [--max-concurrent-evals K] [--max-kv-tokens N]
+                                      [--initial-kv-estimate N] [--with-skills]
 
 The fidelity engine (Appendix A.1 and sections 2.2, 2.4 and 3 of the paper):
 
@@ -24,6 +25,12 @@ coordinator actions of Table 5: spawn/terminate, allocate_by_progress, brief (`t
 prompt prefix whole), transfer and combine. A worker reports with `tell`: `TARGET <id> <kind> <w_T> <desc>`,
 `YARDSTICK <id> <cmd>` and `CANDIDATE <yardstick_id> <yardstick_score> <summary>`. Every event is appended to
 `ledger.jsonl` under `--out`, which `check` replays; `summary.json` holds the final state.
+
+Two things the live multi-worker audit added. With `--max-kv-tokens N` a spawn is admitted only while the latest prompt
+count of every running worker plus a newcomer's estimate fit in N (`KvAdmissionBudget`): a refusal is a
+`kv_admission_deferred` event and the spawn waits for a tick on which a worker has finished. And a worker's exit is read
+(`classify_worker_exit`): 80 is a completion with refusals, 79 at `slip_limit` with a saved session is resumed once in
+that session (`--session`, the warm prefix sent again), anything else stops the worker.
 
 A true evaluation is `--true-eval CMD`, run by `sh -c` with a snapshot's folder as its working folder. It prints one
 number, the last token of its output, and a larger number is better. A yardstick command is chosen by a model and runs
@@ -61,6 +68,11 @@ MC_SEED = 20261213
 MIN_SEPARATION = 0.01
 ORCHESTRATOR = "orchestrator"
 BRIEF_YARDSTICKS = 6
+INITIAL_KV_ESTIMATE = 4096
+MAX_SLIP_RESUMES = 1
+EXIT_OK = 0
+EXIT_INCOMPLETE = 79
+EXIT_REFUSED = 80
 
 # chi2_0.05(df): the value a chi-square variable with df degrees of freedom is under with probability 0.05 [d: the
 # standard table]. df 31 and beyond use the Wilson-Hilferty approximation below.
@@ -110,6 +122,22 @@ def as_dict(value):
     if isinstance(value, Enum):
         return value.value
     return value
+
+
+def as_int(value):
+    """`value` when it is a count as JSON writes one (a non-negative int, never a bool), else None."""
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return None
+
+
+def dig(event, *keys):
+    """`event[keys[0]][keys[1]]...` through objects only: None where a key is missing or a value is not an object."""
+    for key in keys:
+        if not isinstance(event, dict):
+            return None
+        event = event.get(key)
+    return event
 
 
 # ---- the fidelity engine ---------------------------------------------------------------------------------------------
@@ -552,6 +580,10 @@ Leave your edits in the worktree; the orchestrator true-evaluates each candidate
 Messages from "{sender}" carry fleet summaries and fidelity verdicts. A yardstick marked invalidated must be
 replaced by one of another kind (switch_kind).{extra}"""
 
+RESUME_PROMPT = ("The last run stopped at slip_limit: twice in a row your tool calls could not be used. Go on with the "
+                 "task from where you were, one well-formed tool call a turn (read, list, grep, edit, shell, tell), and "
+                 "keep reporting TARGET, YARDSTICK and CANDIDATE with `tell`.")
+
 
 @dataclass
 class Worker:
@@ -565,6 +597,7 @@ class Worker:
     proc: object
     seq: int
     started: float
+    log: str = ""
     target: str | None = None
     targets: list = field(default_factory=list)
     yardsticks: list = field(default_factory=list)
@@ -573,6 +606,130 @@ class Worker:
     last_heard: float = 0.0
     briefed: tuple = ()
     retired: bool = False
+    kv_tokens: int | None = None
+    result: dict | None = None
+    log_read: int = 0
+    resumes: int = 0
+    resume_pending: bool = False
+    resume_session: str | None = None
+    deferred: bool = False
+
+
+@dataclass
+class SpawnRequest:
+    """A spawn asked for: run at once when the KV budget admits it, else kept for a later tick."""
+
+    role: str = "discovery"
+    targets: tuple = ()
+    patches: tuple = ()
+    from_hashes: tuple = ()
+    hint: str = ""
+    combine: bool = False
+    deferred: bool = False
+
+    @property
+    def label(self):
+        """What a refusal names as the pending target: the hint, else the first target, else the role."""
+        return self.hint or (self.targets[0] if self.targets else self.role)
+
+
+@dataclass(frozen=True)
+class Admission:
+    """A spawn's verdict: whether it may start now, the tokens the running workers hold, and a refusal's name."""
+
+    admitted: bool
+    active_kv_tokens: int
+    reason: str | None = None
+
+
+class KvAdmissionBudget:
+    """Admission over the server's KV memory pool. A burst of sessions whose prefixes no longer fit together evicts
+    and re-reads more than the concurrency saves (Bursts That Outlast Themselves, Nov 2026), so a worker may start only
+    while the latest prompt count of every running worker, plus what the newcomer will hold, stays within `limit`
+    tokens. `limit` 0 turns it off, and a fleet with nothing running is always admitted: one huge session never
+    deadlocks the fleet."""
+
+    def __init__(self, limit=0, initial_estimate=INITIAL_KV_ESTIMATE):
+        self.limit, self.initial_estimate = limit, initial_estimate
+
+    def demand_of(self, kv_tokens):
+        """What a worker is counted at: its latest prompt count, else the estimate for one that has not reported."""
+        return self.initial_estimate if kv_tokens is None else kv_tokens
+
+    def active_kv_tokens(self, demands):
+        """The tokens the running workers hold: `demands` each one's latest prompt count, None for one not yet
+        reported (counted at the estimate)."""
+        return sum(self.demand_of(demand) for demand in demands)
+
+    def admit(self, demands, incoming=None):
+        """May a worker start now? Always when the limit is off or nothing runs; else only while the active tokens
+        plus the newcomer's demand do not overrun the limit: `incoming` is a resumed session's latest count, None for
+        a new worker. A refusal is named `kv_admission_deferred`."""
+        active = self.active_kv_tokens(demands)
+        if self.limit <= 0 or not demands:
+            return Admission(True, active)
+        if active + self.demand_of(incoming) > self.limit:
+            return Admission(False, active, "kv_admission_deferred")
+        return Admission(True, active)
+
+
+class ExitClass(Enum):
+    """What a `tongs run` worker's exit means to the fleet."""
+
+    OK = "ok"
+    COMPLETED_WITH_REFUSALS = "completed_with_refusals"
+    RESUME = "resume"
+    TURN_LIMITED = "turn_limited"
+    INCOMPLETE = "incomplete"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class WorkerExit:
+    """A worker's exit, classified: the class, the code, and what the `result` object said."""
+
+    cls: ExitClass
+    code: int
+    stop: str | None
+    session: str | None
+    refusals: int | None
+
+
+def prompt_tokens_of(event):
+    """The prompt count a `--json` line carries: `usage.prompt` of a `turn_ended` (that request's own count, what the
+    session holds of the KV pool) or `tokens.prompt` of a `result` (the run's sum, read only when no turn was seen);
+    None for any other line and when the counts were not reported."""
+    kind = event.get("event")
+    if kind == "turn_ended":
+        return as_int(dig(event, "usage", "prompt"))
+    if kind == "result":
+        return as_int(dig(event, "tokens", "prompt"))
+    return None
+
+
+def classify_worker_exit(code, result=None, resumes=0):
+    """What a worker's exit means, from the live multi-worker audit. 0 is `ok`. 80 is `completed_with_refusals` when
+    the model ended its turn: the answer is whole and the edits stand, only a call was refused (`refusals` is the
+    count the result reports); the exit is given for a whole answer alone, so it counts without a result too. 79 at
+    `slip_limit` with a saved session is `resume` while the worker has resumes left (`resumes` is how many it had, the
+    limit `MAX_SLIP_RESUMES`), else `incomplete`: never a second. 79 at `turn_limit` is `turn_limited`, not resumed:
+    the bound is the orchestrator's `--max-turns`, so a resumed run would stop the same way. Any other 79 is
+    `incomplete`; every other code `failed`. `result` is the run's `result` object, None when the log holds none."""
+    stop, session = dig(result, "stop"), dig(result, "session") or None
+    refusals = as_int(dig(result, "refusals", "total"))
+    if code == EXIT_OK:
+        cls = ExitClass.OK
+    elif code == EXIT_REFUSED and stop in (None, "end_turn"):
+        cls = ExitClass.COMPLETED_WITH_REFUSALS
+    elif code == EXIT_INCOMPLETE and stop == "slip_limit" and session:
+        cls = ExitClass.RESUME if resumes < MAX_SLIP_RESUMES else ExitClass.INCOMPLETE
+    elif code == EXIT_INCOMPLETE and stop == "turn_limit":
+        cls = ExitClass.TURN_LIMITED
+    elif code == EXIT_INCOMPLETE:
+        cls = ExitClass.INCOMPLETE
+    else:
+        cls = ExitClass.FAILED
+    return WorkerExit(cls, code, stop, session, refusals)
 
 
 class RealBackend:
@@ -655,6 +812,19 @@ def copy_tree(source, target):
     shutil.copytree(source, target, symlinks=True, ignore=shutil.ignore_patterns(".git", "target"))
 
 
+def read_lines(path, pos):
+    """The whole lines of the file `path` from byte `pos`, and the offset after them: a last line not yet ended waits
+    for the next read. `([], pos)` when the file is not there yet."""
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(pos)
+            data = handle.read()
+    except OSError:
+        return [], pos
+    cut = data.rfind(b"\n") + 1
+    return data[:cut].decode("utf-8", "replace").splitlines(), pos + cut
+
+
 class Coordinator:
     """The five actions of Table 5 over a fleet of `tongs run` workers, and the ledger of what it did."""
 
@@ -666,6 +836,10 @@ class Coordinator:
         self.workers, self.pending, self.running = [], [], {}
         self.seen, self.confirmed, self.combined = set(), {}, set()
         self.eval_dirs = {}
+        self.pending_spawns = []
+        self.kv = KvAdmissionBudget(getattr(args, "max_kv_tokens", 0),
+                                    getattr(args, "initial_kv_estimate", INITIAL_KV_ESTIMATE))
+        self.kv_deferrals = 0
         self.min_states = MIN_STATES_CASE_STUDY if getattr(args, "case_study", False) else MIN_STATES
         self.stall = getattr(args, "stall_seconds", 600.0)
         self.max_concurrent = max(1, getattr(args, "max_concurrent_evals", 1))
@@ -859,40 +1033,157 @@ class Coordinator:
 
     # -- the five actions
 
-    def spawn(self, role="discovery", targets=(), patches=(), from_hashes=(), hint=""):
-        """Action 1: a worker in a worktree of its own. With patches, action 4 too: the worktree starts from them."""
+    def request_spawn(self, role="discovery", targets=(), patches=(), from_hashes=(), hint="", combine=False):
+        """Action 1, through the KV budget: a worker in a worktree of its own starts now when the server's pool has
+        room, else the request waits for a tick on which a finished worker has freed its tokens. With patches, action 4
+        too: the worktree starts from them; `combine` makes it action 5's worker. Returns the worker when it started
+        now, None when it waits."""
+        request = SpawnRequest(role, tuple(targets), tuple(patches), tuple(from_hashes), hint, combine)
+        self.pending_spawns.append(request)
+        self.admit_waiting()
+        return None if request.deferred else self.workers[-1]
+
+    def admit_waiting(self):
+        """The resumes first (their session is warm, and a server's prefix cache will not hold it for long), then the
+        spawns in order: each the budget admits now starts. A refusal ends the round: the next newcomer is estimated
+        the same, so it would be refused too."""
+        for w in self.workers:
+            if w.resume_pending:
+                self.admit_resume(w)
+        if any(w.resume_pending for w in self.workers):
+            return
+        while self.pending_spawns:
+            request = self.pending_spawns[0]
+            verdict = self.kv.admit([w.kv_tokens for w in self.live()])
+            if not verdict.admitted:
+                self.note_deferral(request, request.label, self.kv.initial_estimate, verdict)
+                return
+            self.pending_spawns.pop(0)
+            self.start(request)
+
+    def note_deferral(self, pending, label, estimate, verdict):
+        """Ledger a refused admission once a wait, not once a tick: `pending.deferred` says whether this wait was
+        already written. The event holds the pool as it was at the first refusal."""
+        if pending.deferred:
+            return
+        pending.deferred = True
+        self.kv_deferrals += 1
+        self.ledger.append({"event": "kv_admission_deferred", "active_kv_tokens": verdict.active_kv_tokens,
+                            "limit": self.kv.limit, "pending_target": label, "estimate": estimate})
+        print(f"discover: kv_admission_deferred {label} (active {verdict.active_kv_tokens} + {estimate} > "
+              f"{self.kv.limit} tokens)", flush=True)
+
+    def start(self, request):
+        """Run a spawn the budget admitted: a worktree of its own, the brief as its prompt, and the ledger's actions."""
         self.next_id += 1
         wid = f"w{self.next_id}"
         worktree = str(self.out / "worktrees" / wid)
         self.backend.worktree_add(worktree, getattr(self.args, "commit", "HEAD"))
-        applied = [self.backend.apply(worktree, patch) for patch in patches]
+        applied = [self.backend.apply(worktree, patch) for patch in request.patches]
         inbox, outbox = str(self.out / "mail" / f"{wid}.inbox"), str(self.out / "mail" / f"{wid}.outbox")
         state_dir = str(self.out / "state" / wid)
         os.makedirs(state_dir, exist_ok=True)
-        cmd = self.worker_command(wid, worktree, inbox, outbox, state_dir, role, targets, hint)
-        proc = self.backend.launch(cmd, worktree, self.out / "workers" / f"{wid}.log")
-        self.workers.append(Worker(wid, role, worktree, inbox, outbox, proc, self.next_id, self.clock(),
-                                   targets=list(targets), last_heard=self.clock()))
-        self.action("spawn", wid, detail={"role": role, "targets": list(targets), "hint": hint})
-        if patches:
-            self.action("transfer", wid, detail={"from": [h[:12] for h in from_hashes], "applied": applied,
-                                                 "targets": list(targets)})
+        log = str(self.out / "workers" / f"{wid}.log")
+        prompt = self.brief_of(wid, request.role, request.targets, request.hint)
+        proc = self.backend.launch(self.worker_command(prompt, worktree, inbox, outbox, state_dir), worktree, log)
+        self.workers.append(Worker(wid, request.role, worktree, inbox, outbox, proc, self.next_id, self.clock(), log,
+                                   targets=list(request.targets), last_heard=self.clock()))
+        self.action("spawn", wid, detail={"role": request.role, "targets": list(request.targets), "hint": request.hint})
+        if request.patches:
+            self.action("transfer", wid, detail={"from": [h[:12] for h in request.from_hashes], "applied": applied,
+                                                 "targets": list(request.targets)})
+        if request.combine:
+            self.workers[-1].targets.append(request.hint)
+            self.action("combine", wid, detail={"targets": list(request.targets),
+                                                "hashes": [h[:12] for h in request.from_hashes]})
         return self.workers[-1]
 
-    def worker_command(self, wid, worktree, inbox, outbox, state_dir, role, targets, hint):
-        args = self.args
+    def brief_of(self, wid, role, targets, hint):
+        """A worker's prompt: the brief, with what its role adds."""
         extra_hint, extra = "", f"\nTake a target no worker covers: {hint}." if hint else ""
         if role == "combine":
             extra = ("\nThe worktree already holds the confirmed gains of targets " + ", ".join(targets)
                      + "; keep both, reconcile them where they overlap, and report candidates against their yardsticks.")
-        brief = WORKER_BRIEF.format(wid=wid, role=role, true_eval=args.true_eval, sender=ORCHESTRATOR,
-                                    extra_hint=extra_hint, extra=extra)
-        cmd = [args.tongs, "run", brief, "--mode", "all", "--json", "--work", worktree, "--inbox", inbox,
-               "--outbox", outbox, "--state-dir", state_dir, "--max-turns", str(args.max_turns)]
+        return WORKER_BRIEF.format(wid=wid, role=role, true_eval=self.args.true_eval, sender=ORCHESTRATOR,
+                                   extra_hint=extra_hint, extra=extra)
+
+    def worker_command(self, prompt, worktree, inbox, outbox, state_dir, session=None):
+        """The `tongs run` of a worker. `--json-deltas off`: a finished block of text a line, not a piece, so a long
+        run's log is thousands of lines shorter. `--no-skills` unless `--with-skills`: a stray skill folder would
+        shift the system prompt, and with it the prefix of every worker. `--session`: the run goes on in a saved one."""
+        args = self.args
+        cmd = [args.tongs, "run", prompt, "--mode", "all", "--json", "--json-deltas", "off", "--work", worktree,
+               "--inbox", inbox, "--outbox", outbox, "--state-dir", state_dir, "--max-turns", str(args.max_turns)]
+        if session:
+            cmd += ["--session", session]
+        if not getattr(args, "with_skills", False):
+            cmd += ["--no-skills"]
         for flag, value in (("--config", args.config), ("--endpoint", args.endpoint), ("--model", args.model)):
             if value:
                 cmd += [flag, value]
         return cmd
+
+    def watch(self, w=None):
+        """Read the `--json` lines a worker wrote since last time (every worker not retired when `w` is None): a
+        `turn_ended` gives its latest prompt count, what its session holds of the server's KV pool, and a `result` how
+        its run ended. The lines that are not JSON (a refusal's line on stderr) are skipped."""
+        for worker in self.workers if w is None else (w,):
+            if worker.retired or not worker.log:
+                continue
+            lines, worker.log_read = read_lines(worker.log, worker.log_read)
+            for line in lines:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                prompt = prompt_tokens_of(event)
+                if event.get("event") == "turn_ended":
+                    if prompt is not None:
+                        worker.kv_tokens = prompt
+                elif event.get("event") == "result":
+                    worker.result = event
+                    if worker.kv_tokens is None:
+                        worker.kv_tokens = prompt
+
+    def settle(self, w):
+        """A worker whose process ended. The exit is classified from its `result`: at `slip_limit` with a saved
+        session the worker is resumed once in that session, through the KV budget with its warm prefix as its demand;
+        anything else retires it. Returns whether it was, so it is replaced."""
+        self.watch(w)
+        outcome = classify_worker_exit(w.proc.poll(), w.result, w.resumes)
+        if outcome.cls is ExitClass.RESUME:
+            w.resume_session = outcome.session
+            self.admit_resume(w)
+            return False
+        w.retired = True
+        self.action("exit", w.id, f"exit {outcome.code} {outcome.cls.value}", target=w.target,
+                    detail={"stop": outcome.stop, "session": outcome.session, "refusals": outcome.refusals,
+                            "resumes": w.resumes, "kv_tokens": w.kv_tokens})
+        return True
+
+    def admit_resume(self, w):
+        """Start a worker again in its saved session when the budget admits it; else it waits, `resume_pending`, for
+        the next tick. Its demand is its latest prompt count: the prefix the resumed run sends again."""
+        verdict = self.kv.admit([o.kv_tokens for o in self.live() if o is not w], w.kv_tokens)
+        if not verdict.admitted:
+            self.note_deferral(w, w.target or w.id, self.kv.demand_of(w.kv_tokens), verdict)
+            w.resume_pending = True
+            return
+        self.relaunch(w)
+
+    def relaunch(self, w):
+        """The one resume: the same worktree, mail, state and log, the prompt a correction that names the stop, so the
+        request carries the warm prefix of the session."""
+        session = w.resume_session
+        state_dir = str(self.out / "state" / w.id)
+        cmd = self.worker_command(RESUME_PROMPT, w.worktree, w.inbox, w.outbox, state_dir, session=session)
+        w.proc = self.backend.launch(cmd, w.worktree, w.log)
+        w.resumes, w.started, w.result = w.resumes + 1, self.clock(), None
+        w.resume_pending, w.resume_session, w.deferred = False, None, False
+        self.action("resume", w.id, "exit 79 slip_limit", target=w.target,
+                    detail={"session": session, "resumes": w.resumes, "kv_tokens": w.kv_tokens})
 
     def terminate(self, worker, reason):
         """Action 1: stop a worker; its worktree goes with the fleet's at exit."""
@@ -924,12 +1215,12 @@ class Coordinator:
                 self.terminate(w, "stalled")
                 replaced += 1
         for w in self.workers:
-            if not w.retired and w.proc.poll() is not None:
-                w.retired = True
-                self.action("exit", w.id, f"exit {w.proc.poll()}", target=w.target)
+            if w.retired or w.resume_pending or w.proc.poll() is None:
+                continue
+            if self.settle(w):
                 replaced += 1
         if replaced:
-            self.spawn(hint=self.uncovered_hint())
+            self.request_spawn(hint=self.uncovered_hint())
 
     def uncovered_hint(self):
         known = set(self.state.targets)
@@ -981,18 +1272,17 @@ class Coordinator:
             self.combined.add(frozenset((a, b)))
             name = f"{a}+{b}"
             self.state.targets[name] = {"kind": "combined", "w_T": None, "desc": f"combine of {a} and {b}", "worker": None}
-            worker = self.spawn(role="combine", targets=[a, b], hint=name,
-                                patches=[self.confirmed[a]["patch"], self.confirmed[b]["patch"]],
-                                from_hashes=[self.confirmed[a]["hash"], self.confirmed[b]["hash"]])
-            worker.targets.append(name)
-            self.action("combine", worker.id, detail={"targets": [a, b], "hashes": [self.confirmed[a]["hash"][:12],
-                                                                           self.confirmed[b]["hash"][:12]]})
+            self.request_spawn(role="combine", targets=[a, b], hint=name,
+                               patches=[self.confirmed[a]["patch"], self.confirmed[b]["patch"]],
+                               from_hashes=[self.confirmed[a]["hash"], self.confirmed[b]["hash"]], combine=True)
             return
 
     def tick(self):
         self.collect()
+        self.watch()
         self.poll_evals()
         self.reap_and_spawn()
+        self.admit_waiting()
         self.allocate_by_progress()
         self.brief()
         self.combine()
@@ -1005,12 +1295,18 @@ class Coordinator:
                 "yardsticks": {y: v.as_dict() for y, v in self.state.fidelity.items()},
                 "confirmed_gains": {t: c["hash"] for t, c in self.confirmed.items()},
                 "leaderboard": leaderboard(self.state),
-                "workers": [{"id": w.id, "role": w.role, "target": w.target, "candidates": w.candidates}
+                "kv": {"limit": self.kv.limit, "initial_estimate": self.kv.initial_estimate,
+                       "active_kv_tokens": self.kv.active_kv_tokens([w.kv_tokens for w in self.live()]),
+                       "pending_spawns": len(self.pending_spawns), "deferrals": self.kv_deferrals},
+                "workers": [{"id": w.id, "role": w.role, "target": w.target, "candidates": w.candidates,
+                             "kv_tokens": w.kv_tokens, "resumes": w.resumes, "stop": dig(w.result, "stop")}
                             for w in self.workers],
                 "actions": self.action_counts, "pending_evals": len(self.pending), "running_evals": len(self.running)}
 
     def finish(self):
-        """Stop the fleet and its evaluations, drop the worktrees, write `summary.json`."""
+        """Stop the fleet and its evaluations, drop the worktrees, write `summary.json` (the state as it was just
+        before the stop: the pool as the last workers held it, not an empty fleet)."""
+        summary = self.summary()
         for w in self.live():
             w.retired = True
             try:
@@ -1021,7 +1317,7 @@ class Coordinator:
             self.backend.stop(job)
         for w in self.workers:
             self.backend.worktree_remove(w.worktree)
-        (self.out / "summary.json").write_text(json.dumps(self.summary(), indent=2, sort_keys=True) + "\n",
+        (self.out / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n",
                                                encoding="utf-8")
 
 
@@ -1044,7 +1340,7 @@ def cmd_run(args):
     try:
         coordinator.queue_base()
         for _ in range(args.workers):
-            coordinator.spawn()
+            coordinator.request_spawn()
         while not stopping and coordinator.clock() - coordinator.started < args.budget:
             coordinator.tick()
             time.sleep(args.poll_seconds)
@@ -1326,15 +1622,25 @@ def test_coordinator():
         write_state(work, 1.0, {})
         args = argparse.Namespace(work=str(work), true_eval="cat score.txt", workers=2, budget=600, tongs="tongs",
                                   config=None, endpoint=None, model=None, case_study=False, max_concurrent_evals=1,
-                                  stall_seconds=1000.0, alpha=ALPHA, tau_min=TAU_MIN, max_turns=50, commit="HEAD")
+                                  stall_seconds=1000.0, alpha=ALPHA, tau_min=TAU_MIN, max_turns=50, commit="HEAD",
+                                  max_kv_tokens=0, initial_kv_estimate=INITIAL_KV_ESTIMATE, with_skills=False)
         now, backend = [0.0], MockBackend()
         fleet = Coordinator(args, backend, out, clock=lambda: now[0])
         fleet.queue_base()
-        first, second = fleet.spawn(), fleet.spawn()
+        first, second = fleet.request_spawn(), fleet.request_spawn()
         launches = [c for c in backend.calls if c[0] == "launch"]
         expect(len(launches) == 2 and launches[0][1][:3] == ["tongs", "run", launches[0][1][2]]
                and "--inbox" in launches[0][1] and "--outbox" in launches[0][1] and "--json" in launches[0][1]
                and "TARGET <id> <kind> <w_T>" in launches[0][1][2], f"workers run under tongs run: {launches[0][1][:3]}")
+        command = launches[0][1]
+        expect(command[command.index("--json-deltas") + 1] == "off" and "--no-skills" in command
+               and "--session" not in command, f"a worker's command keeps its log short and its prefix fixed: {command}")
+        args.with_skills = True
+        opt_in = fleet.worker_command("go", first.worktree, first.inbox, first.outbox, "st", session="s1")
+        args.with_skills = False
+        expect("--no-skills" not in opt_in and opt_in[opt_in.index("--session") + 1] == "s1" and opt_in[2] == "go"
+               and opt_in[opt_in.index("--json-deltas") + 1] == "off" and "--max-turns" in opt_in,
+               f"--with-skills leaves the skills on, --session goes on in a saved one: {opt_in}")
         expect(first.outbox.startswith(str(out / "mail")) and not first.outbox.startswith(first.worktree),
                "the mail lives outside the work folder")
 
@@ -1410,9 +1716,168 @@ def test_coordinator():
                f"the ledger replays: {sorted(report['yardsticks'])}")
 
 
+def log_event(worker, record=None, **fields):
+    """What a worker's `tongs run --json` appends to its log."""
+    payload = dict(record) if record is not None else {}
+    payload.update(fields)
+    with open(worker.log, "a", encoding="utf-8") as handle:
+        handle.write(json.dumps(payload) + "\n")
+
+
+def test_kv_admission():
+    kv = KvAdmissionBudget(100_000, 4096)
+    empty = kv.admit([])
+    expect(empty.admitted and empty.active_kv_tokens == 0 and empty.reason is None, "the first worker is always admitted")
+    expect(KvAdmissionBudget(1).admit([], 10 ** 9).admitted, "nothing running: one huge session never deadlocks the fleet")
+    first = kv.admit([None])
+    expect(first.admitted and first.active_kv_tokens == 4096, "a worker that has not reported counts at the estimate")
+    room = kv.admit([60_000], 30_000)
+    expect(room.admitted and room.active_kv_tokens == 60_000, "under the limit: admitted")
+    over = kv.admit([60_000, None], 40_000)
+    expect(not over.admitted and over.active_kv_tokens == 64_096 and over.reason == "kv_admission_deferred",
+           f"over the limit: deferred, {over}")
+    expect(kv.admit([60_000, None], 35_904).admitted, "exactly at the limit is admitted")
+    freed = kv.admit([30_000], 40_000)
+    expect(freed.admitted, "a finished worker frees its tokens: the deferred worker is admitted")
+    off = KvAdmissionBudget().admit([10 ** 9, 10 ** 9], 10 ** 9)
+    expect(off.admitted and off.reason is None, "limit 0 turns the budget off")
+    resumed = kv.admit([60_000, None], 35_904)
+    expect(resumed.admitted and not kv.admit([60_000, None], 35_905).admitted,
+           "a resumed session is counted at its warm prefix, to the token")
+
+
+def test_worker_exit():
+    ok = classify_worker_exit(EXIT_OK, {"stop": "end_turn", "session": "s1", "refusals": {"total": 0}})
+    expect(ok.cls is ExitClass.OK and ok.stop == "end_turn" and ok.refusals == 0, "exit 0 is ok")
+    expect(classify_worker_exit(EXIT_OK).cls is ExitClass.OK, "exit 0 without a result is ok")
+    refused = classify_worker_exit(EXIT_REFUSED, {"stop": "end_turn", "session": "s1",
+                                                  "refusals": {"needs_approval": 2, "rejected_before": 1, "total": 3}})
+    expect(refused.cls is ExitClass.COMPLETED_WITH_REFUSALS and refused.refusals == 3 and refused.session == "s1",
+           "exit 80 at end_turn is a completion, with its refusal count")
+    bare = classify_worker_exit(EXIT_REFUSED)
+    expect(bare.cls is ExitClass.COMPLETED_WITH_REFUSALS and bare.refusals is None,
+           "exit 80 is given for a whole answer alone: it counts without a result")
+    slip = {"stop": "slip_limit", "session": "s2", "code": EXIT_INCOMPLETE}
+    first = classify_worker_exit(EXIT_INCOMPLETE, slip, resumes=0)
+    expect(first.cls is ExitClass.RESUME and first.session == "s2", "slip_limit with a session is resumed")
+    expect(classify_worker_exit(EXIT_INCOMPLETE, slip, resumes=1).cls is ExitClass.INCOMPLETE
+           and classify_worker_exit(EXIT_INCOMPLETE, slip, resumes=MAX_SLIP_RESUMES).cls is ExitClass.INCOMPLETE,
+           "never a second resume")
+    for session in (None, ""):
+        expect(classify_worker_exit(EXIT_INCOMPLETE, {"stop": "slip_limit", "session": session}).cls is ExitClass.INCOMPLETE,
+               "slip_limit without a session cannot be resumed")
+    turn = classify_worker_exit(EXIT_INCOMPLETE, {"stop": "turn_limit", "session": "s2"}, resumes=0)
+    expect(turn.cls is ExitClass.TURN_LIMITED, "turn_limit is turn-limited: no slip auto-resume")
+    for stop in ("repeat_limit", "length", "cancelled", "failed", "not_started"):
+        expect(classify_worker_exit(EXIT_INCOMPLETE, {"stop": stop, "session": "s2"}).cls is ExitClass.INCOMPLETE,
+               f"{stop} is incomplete")
+    expect(classify_worker_exit(EXIT_INCOMPLETE).cls is ExitClass.INCOMPLETE, "79 without a result is incomplete")
+    for code in (1, 64, 69, 75, 78, 81, 130, 143):
+        expect(classify_worker_exit(code, {"stop": "end_turn"}).cls is ExitClass.FAILED, f"exit {code} failed")
+    expect(prompt_tokens_of({"event": "turn_ended", "turn": 1, "usage": {"prompt": 1200, "cached": 1100, "completion": 12}}) == 1200
+           and prompt_tokens_of({"event": "result", "tokens": {"prompt": 4800}}) == 4800
+           and prompt_tokens_of({"event": "turn_ended", "usage": {"completion": 5}}) is None
+           and prompt_tokens_of({"event": "turn_ended"}) is None
+           and prompt_tokens_of({"event": "text_delta", "text": "x"}) is None
+           and prompt_tokens_of({"event": "result", "tokens": {"prompt": True}}) is None,
+           "the prompt count of a turn_ended or of a result, None when it was not reported")
+
+
+def test_coordinator_kv_and_resume():
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "out"
+        for part in ("mail", "state", "workers", "evals", "worktrees", "snapshots"):
+            (out / part).mkdir(parents=True)
+        path = os.path.join(tmp, "log")
+        expect(read_lines(path, 0) == ([], 0), "a log not yet written reads empty")
+        with open(path, "wb") as handle:
+            handle.write(b"a\nb\npar")
+        lines, pos = read_lines(path, 0)
+        expect(lines == ["a", "b"] and pos == 4, f"the whole lines and the offset after them: {lines} {pos}")
+        with open(path, "ab") as handle:
+            handle.write(b"tial\n")
+        expect(read_lines(path, pos) == (["partial"], 12), "a line not yet ended waits for the next read")
+
+        args = argparse.Namespace(work=tmp, true_eval="cat score.txt", workers=3, budget=600, tongs="tongs", config=None,
+                                  endpoint=None, model=None, case_study=False, max_concurrent_evals=1, stall_seconds=1000.0,
+                                  alpha=ALPHA, tau_min=TAU_MIN, max_turns=50, commit="HEAD", max_kv_tokens=15_000,
+                                  initial_kv_estimate=4096, with_skills=False)
+        now, backend = [0.0], MockBackend()
+        fleet = Coordinator(args, backend, out, clock=lambda: now[0])
+
+        # 1. Under the budget the fleet fills; a fourth worker waits, written once.
+        for _ in range(3):
+            fleet.request_spawn()
+        first, second, third = fleet.live()
+        expect(len(fleet.live()) == 3 and fleet.kv.active_kv_tokens([w.kv_tokens for w in fleet.live()]) == 12_288,
+               "three workers, each counted at the estimate until its first turn reports")
+        fleet.request_spawn()
+        deferred = [e for e in fleet.ledger.events() if e["event"] == "kv_admission_deferred"]
+        expect(len(fleet.live()) == 3 and len(fleet.pending_spawns) == 1 and len(deferred) == 1
+               and deferred[0]["active_kv_tokens"] == 12_288 and deferred[0]["limit"] == 15_000
+               and deferred[0]["pending_target"] == "discovery" and deferred[0]["estimate"] == 4096,
+               f"the fourth waits for the pool: {deferred}")
+        fleet.tick()
+        expect(len([e for e in fleet.ledger.events() if e["event"] == "kv_admission_deferred"]) == 1,
+               "a wait still refused is written once, not once a tick")
+
+        # 2. A turn reports its prompt; a finished worker frees its tokens and the waiting one runs.
+        log_event(first, event="turn_ended", turn=1, usage={"prompt": 6000, "cached": 5900, "completion": 12})
+        with open(first.log, "a", encoding="utf-8") as handle:
+            handle.write("tongs: needs_approval: a call would ask\n")
+        fleet.tick()
+        expect(first.kv_tokens == 6000 and len(fleet.pending_spawns) == 1, "the latest prompt count is read; still no room")
+        second.proc.code = EXIT_OK
+        log_event(second, event="result", stop="end_turn", code=EXIT_OK, session="s2", refusals={"total": 0},
+                  tokens={"prompt": 3000})
+        fleet.tick()
+        expect(second.retired and len(fleet.live()) == 3 and fleet.workers[-1].id == "w4" and len(fleet.pending_spawns) == 1,
+               f"a finished worker is replaced by the one that waited: {[w.id for w in fleet.live()]}")
+
+        # 3. slip_limit with a saved session: one resume in that session, through the budget with its warm prefix.
+        third.proc.code = EXIT_INCOMPLETE
+        log_event(third, event="result", stop="slip_limit", code=EXIT_INCOMPLETE, session="sess-3", refusals={"total": 0},
+                  tokens={"prompt": 3000})
+        fleet.tick()
+        relaunched = [c[1] for c in backend.calls if c[0] == "launch"][-1]
+        resumed = [e for e in fleet.ledger.events() if e.get("action") == "resume"]
+        expect(third.resumes == 1 and not third.retired and third.kv_tokens == 3000 and relaunched[2] == RESUME_PROMPT
+               and relaunched[relaunched.index("--session") + 1] == "sess-3" and "slip_limit" in relaunched[2]
+               and relaunched[relaunched.index("--work") + 1] == third.worktree,
+               f"resumed in its session, its worktree and a correction naming the stop: {relaunched[:4]}")
+        expect(len(resumed) == 1 and resumed[0]["detail"] == {"session": "sess-3", "resumes": 1, "kv_tokens": 3000},
+               f"the resume is ledgered: {resumed}")
+        third.proc.code = EXIT_INCOMPLETE
+        log_event(third, event="result", stop="slip_limit", code=EXIT_INCOMPLETE, session="sess-3", tokens={"prompt": 3200})
+        fleet.tick()
+        expect(third.retired and third.resumes == 1
+               and len([c for c in backend.calls if c[0] == "launch" and "--session" in c[1]]) == 1,
+               "a second slip_limit stops the worker: never a second resume")
+
+        # 4. Exit 80 at end_turn: a completion with its refusals, replaced like any finished worker.
+        first.proc.code = EXIT_REFUSED
+        log_event(first, event="result", stop="end_turn", code=EXIT_REFUSED, session="s1",
+                  refusals={"needs_approval": 2, "rejected_before": 1, "total": 3})
+        fleet.tick()
+        exits = {e["worker"]: e for e in fleet.ledger.events() if e.get("action") == "exit"}
+        expect(first.retired and exits["w1"]["reason"] == "exit 80 completed_with_refusals"
+               and exits["w1"]["detail"]["refusals"] == 3 and exits["w2"]["reason"] == "exit 0 ok"
+               and exits["w3"]["reason"] == "exit 79 incomplete" and exits["w3"]["detail"]["resumes"] == 1,
+               f"the exits as classified: {exits}")
+        deferred = [e for e in fleet.ledger.events() if e["event"] == "kv_admission_deferred"]
+        expect([e["pending_target"] for e in deferred] == ["discovery", "t1 (taken: none)", "t1 (taken: none)", "t1 (taken: none)"]
+               and fleet.action_counts["spawn"] == 6, f"each wait is written once: {deferred}")
+        fleet.finish()
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        expect(summary["kv"] == {"limit": 15_000, "initial_estimate": 4096, "active_kv_tokens": 12_288,
+                                 "pending_spawns": 1, "deferrals": 4}
+               and [w["resumes"] for w in summary["workers"] if w["id"] == "w3"] == [1],
+               f"summary.json holds the pool and the resumes: {summary['kv']}")
+
+
 def run_self_tests():
     tests = (test_noise_floor, test_tau_and_permutation, test_drift_lifecycle, test_amdahl, test_lcb_winner,
-             test_ledger_roundtrip, test_coordinator)
+             test_ledger_roundtrip, test_coordinator, test_kv_admission, test_worker_exit, test_coordinator_kv_and_resume)
     failed, started = 0, time.perf_counter()
     for test in tests:
         try:
@@ -1446,6 +1911,13 @@ def main():
     run.add_argument("--poll-seconds", type=float, default=2.0)
     run.add_argument("--alpha", type=float, default=ALPHA)
     run.add_argument("--tau-min", type=float, default=TAU_MIN)
+    run.add_argument("--max-kv-tokens", type=int, default=0,
+                     help="admit a worker only while the running workers' latest prompt tokens plus a newcomer's "
+                          "estimate stay within N (0: off); a refused spawn waits as kv_admission_deferred")
+    run.add_argument("--initial-kv-estimate", type=int, default=INITIAL_KV_ESTIMATE,
+                     help="the tokens a worker counts at until its first turn reports its prompt")
+    run.add_argument("--with-skills", action="store_true",
+                     help="let the workers load Agent Skills (off by default: a stray skill folder shifts the system prompt)")
     check = sub.add_parser("check", help="replay a ledger and print the fidelity report")
     check.add_argument("--ledger", required=True)
     check.add_argument("--min-states", type=int, default=MIN_STATES)
@@ -1458,6 +1930,8 @@ def main():
     if args.verb == "run":
         if args.workers < 1 or args.budget <= 0 or not Path(args.work).is_dir():
             ap.error("--workers must be at least 1, --budget positive and --work a folder")
+        if args.max_kv_tokens < 0 or args.initial_kv_estimate < 1:
+            ap.error("--max-kv-tokens must be 0 or more and --initial-kv-estimate at least 1")
         return cmd_run(args)
     if args.verb == "check":
         return cmd_check(args)
