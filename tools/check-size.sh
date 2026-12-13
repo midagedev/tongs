@@ -15,7 +15,11 @@
 set -euo pipefail
 
 # The limit, in bytes. One place: the workflows and the docs name the rule, not the number.
-LIMIT=10000000
+# PIN(2026-12-13): 10,250,000 for 0.1.1 only, the owner's call ("size is optimized in the next version"): the x86_64 Linux
+# release build of 0.1.1 is 10,107,688 bytes on a 64-core x86_64 host, 107,688 over the rule's 10,000,000, and tongs-tui
+# at opt-level "s" measured +10 % on the TUI's apply+render time, over docs/size.md's +3 % bound, so no override closes it
+# today. [provisional — backlog]: back to 10,000,000 in 0.1.2 (docs/roadmap.md, "Size back under 10 MB").
+LIMIT=10250000
 
 # Prints the size of the file at $1 in bytes.
 size_of() {
@@ -61,11 +65,11 @@ self_test() {
     local plant bytes want pattern
     for plant in \
         "0|0|is 0 bytes, $LIMIT under" \
-        "7000000|0|is 7000000 bytes, 3000000 under" \
+        "7000000|0|is 7000000 bytes, $((LIMIT - 7000000)) under" \
         "$((LIMIT - 1))|0|is $((LIMIT - 1)) bytes, 1 under" \
         "$LIMIT|1|FAIL — $dir/planted is $LIMIT bytes; under the limit of $LIMIT it must lose at least 1 " \
         "$((LIMIT + 1))|1|FAIL — $dir/planted is $((LIMIT + 1)) bytes; under the limit of $LIMIT it must lose at least 2 " \
-        "12000000|1|FAIL — $dir/planted is 12000000 bytes; under the limit of $LIMIT it must lose at least 2000001 "; do
+        "12000000|1|FAIL — $dir/planted is 12000000 bytes; under the limit of $LIMIT it must lose at least $((12000000 - LIMIT + 1)) "; do
         bytes=${plant%%|*}
         plant=${plant#*|}
         want=${plant%%|*}

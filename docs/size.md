@@ -308,8 +308,12 @@ version, how it was installed and what was counted, are in `tools/bench/results/
 **The rule** (the owner's, 2026-12-13; `docs/rust-quality.md` R43, `AGENTS.md` "Never"): the unpacked `tongs` file of
 every released target is under 10,000,000 bytes, now and for every feature after. A file of exactly 10,000,000 bytes is
 over it. `tools/check-size.sh FILE...` prints each size and the room left, and exits 1 on a file at or over the limit; its
-self-test mode plants files at 0, 7,000,000, 9,999,999, 10,000,000, 10,000,001 and 12,000,000 bytes, a run of three
+self-test mode plants files at 0 and 7,000,000 bytes, one byte under the limit, at it, one byte over, and 12,000,000 bytes, a run of three
 with the middle one over, and the three misuses (missing path, a directory, no argument). It runs:
+
+**0.1.1 is the one exception, by the owner's call:** its x86_64 Linux binary is 10,107,688 bytes (skills, the thinking view, the lookup fold, the title), and the
+gate's limit is 10,250,000 for that release only (`tools/check-size.sh`, `PIN(2026-12-13)`). The way back under 10,000,000
+is in [`roadmap.md`](roadmap.md), 0.1.2.
 
 - in `ci.yml`, on `target/release/tongs` of the `release-build` job of every pull request, and its self-test and
   shellcheck in `release-scripts`;

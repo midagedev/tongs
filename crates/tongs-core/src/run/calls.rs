@@ -16,6 +16,7 @@
 //! folder or was rejected is the model's next input and counts for the repeat rule (design §6.4). Nothing is ever
 //! rewound (D5).
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::error::RunError;
@@ -518,9 +519,7 @@ impl Run<'_, '_> {
         match ran {
             Ok(output) => {
                 let mut output = self.todo_answered(output);
-                if let Some(dir) = output.grant_dir().map(std::path::Path::to_path_buf)
-                    && let Some(named) = self.apply_grant_dir(&dir).await?
-                {
+                if let Some(named) = self.grant_of(&output).await? {
                     repeats.record(call, &error_result(&named));
                     let entry = self.failed(call, named, Some(took), effectful).await?;
                     return Ok(Answered::usable(entry));
@@ -609,12 +608,20 @@ impl Run<'_, '_> {
         output.with_text(todo::answer(&list, before.list()))
     }
 
-    /// Grants read-only access to `dir` for the rest of this session and appends a synced
-    /// [`PolicyEvent::GrantDir`] side entry when a new root was added. Returns `Ok(Some(named))`
-    /// if the folder itself cannot be opened (a tool-level failure), or `Err` on a journal I/O
-    /// error.
-    async fn apply_grant_dir(&mut self, dir: &std::path::Path) -> Result<Option<Named>, RunError> {
-        match self.state.tools.grant_read_only(dir) {
+    /// The read-only grant a call's output asked for, applied ([`Self::apply_grant_dir`]).
+    async fn grant_of(&mut self, output: &ToolOutput) -> Result<Option<Named>, RunError> {
+        self.apply_grant_dir(output.grant_dir().map(Path::to_path_buf))
+            .await
+    }
+
+    /// Grants read-only access to `dir`, when a call asked for one, for the rest of this session and appends a synced
+    /// [`PolicyEvent::GrantDir`] side entry when a new root was added. Returns `Ok(Some(named))` if the folder itself
+    /// cannot be opened (a tool-level failure), or `Err` on a journal I/O error.
+    async fn apply_grant_dir(&mut self, dir: Option<PathBuf>) -> Result<Option<Named>, RunError> {
+        let Some(dir) = dir else {
+            return Ok(None);
+        };
+        match self.state.tools.grant_read_only(&dir) {
             Ok(Some(added)) => {
                 self.append_side(EntryBody::Policy(PolicyEntry {
                     event: PolicyEvent::GrantDir { added },

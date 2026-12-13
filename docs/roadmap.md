@@ -44,6 +44,14 @@ model answered with a tool call in 6 of 10 tries. The fix, written and not yet l
 
 **Docs:** shorten the longest table cells.
 
+## 0.1.2
+
+- **Size back under 10 MB.** 0.1.1's x86_64 Linux binary is over the 10,000,000-byte rule (R43) by about 108 KB
+  after skills; the gate's limit is raised to 10,250,000 for 0.1.1 only (`tools/check-size.sh`, dated). Making
+  `tongs-tui` build for size cost +10 % of the TUI's apply+render time, over the +3 % bound, so the cut has to come
+  from elsewhere: what each crate and dependency adds (`cargo bloat`), and the cold paths that can build for size
+  without touching the run loop or the frame. The limit goes back to 10,000,000 with it.
+
 ## Measurements next
 
 - **Same conditions for every harness.** tongs, Pi and OpenCode on the same local server, the same browser for every
