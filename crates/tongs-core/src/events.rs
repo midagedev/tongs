@@ -5,7 +5,7 @@ mod stream;
 use std::sync::Arc;
 
 use crate::compaction::{Again, Kept};
-use crate::engine::{CallId, Counted, EngineId, ModelName, ServerError, ToolName};
+use crate::engine::{CallId, CountRefusal, Counted, EngineId, ModelName, ServerError, ToolName};
 use crate::entry::{Ended, ErrorName, HeadName, NoteKind, Reask};
 use crate::hooks::{HookEvent, HookFailureKind, HookOrigin};
 use crate::ids::EntryId;
@@ -238,9 +238,9 @@ impl Overflow {
 #[must_use]
 pub fn counted_text(counted: &Counted) -> Option<String> {
     match counted {
-        Counted::Tokens(_) => None,
+        Counted::Tokens(_) | Counted::Refused(CountRefusal::NoRoute) => None,
         Counted::Refused(why) if why.ends_asking() => Some(format!(
-            "context_count_absent: the server counted nothing ({why}) — tongs plans by its own estimate, the last prompt's count, for the rest of the session on this engine"
+            "context_count_absent: the server counted nothing ({why}) — tongs plans by its own estimate, the last prompt's count, on this engine until tongs exits"
         )),
         Counted::Refused(why) => Some(format!(
             "context_count_unavailable: the server counted nothing ({why}) — tongs plans by its own estimate, the last prompt's count"

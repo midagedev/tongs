@@ -583,6 +583,34 @@ async fn a_count_route_that_answers_5xx_is_asked_again_at_the_next_near_line_tur
 }
 
 #[tokio::test]
+async fn a_count_whose_body_is_cut_is_asked_again_at_the_next_near_line_turn() -> Res<()> {
+    let server = llama(
+        32_768,
+        CountRoute::Page(Page::Cut {
+            body: r#"{"object":"response.input_tokens","input_tokens":17000}"#.to_owned(),
+        }),
+        vec![listing(), listing(), Reply::text("Done.")],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(32_768))?;
+    let ran = rig.run(&config, &[], &bulk(18_000)).await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        requests(&server, COUNT).len(),
+        2,
+        "a connection cut mid-body may not happen again, so each turn near the line asks again"
+    );
+    assert_eq!(
+        ran.stderr.matches("context_count_absent").count(),
+        0,
+        "a cut body is not a route that is not there:\n{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_retry_after_a_compaction_inside_the_turn_is_not_counted_again() -> Res<()> {
     let server = llama(
         16_384,
@@ -952,9 +980,12 @@ async fn an_empty_answer_cut_at_length_near_the_window_is_asked_again_inside_the
     );
     let lines = objects(&second.stdout)?;
     assert_eq!(
-        of_kind(&lines, "turn_started").len(),
-        1,
-        "the ask after the compaction is the same turn: {lines:?}"
+        (
+            of_kind(&lines, "turn_started").len(),
+            of_kind(&lines, "turn_ended").len()
+        ),
+        (1, 2),
+        "the ask after the compaction is the same turn; the empty cut and the answer each end a request: {lines:?}"
     );
     let overflows = of_kind(&lines, "context_overflow");
     assert_eq!(overflows.len(), 1, "{lines:?}");

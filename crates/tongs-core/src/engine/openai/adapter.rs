@@ -500,8 +500,10 @@ fn refused_page(error: PageError) -> CountRefusal {
         PageError::Unreachable(Unreachable::TimedOut { waited }) => CountRefusal::TimedOut {
             waited: crate::units::Millis::new(waited.get()),
         },
-        PageError::Unreachable(Unreachable::Cut { what })
-        | PageError::Unreadable {
+        PageError::Unreachable(Unreachable::Cut { what }) => {
+            CountRefusal::Unreachable { detail: what }
+        }
+        PageError::Unreadable {
             why: Unreadable::Body { what },
         } => CountRefusal::Malformed { what },
         PageError::Refused { status, .. } | PageError::NotOffered { status, .. } => {

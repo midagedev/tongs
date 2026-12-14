@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::fmt;
 
 use super::timer::Timer;
@@ -24,63 +25,21 @@ pub(crate) async fn count_within(
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Counting {
-    Untried,
-    Server,
-    Absent(CountRefusal),
-}
-
-impl Counting {
-    pub(crate) const fn asks(&self) -> bool {
-        match self {
-            Self::Untried | Self::Server => true,
-            Self::Absent(_) => false,
-        }
-    }
-
-    pub(crate) fn after(&self, counted: &Counted) -> Self {
-        match counted {
-            Counted::Tokens(_) => Self::Server,
-            Counted::Refused(why) if why.ends_asking() => Self::Absent(why.clone()),
-            Counted::Refused(_) => match self {
-                Self::Server => Self::Server,
-                Self::Untried | Self::Absent(_) => self.clone(),
-            },
-        }
-    }
-}
-
 #[derive(Debug, Default)]
 pub(crate) struct Countings {
-    engines: Vec<CountedFor>,
-}
-
-#[derive(Debug)]
-struct CountedFor {
-    engine: EngineId,
-    counting: Counting,
+    absent: BTreeSet<EngineId>,
 }
 
 impl Countings {
-    pub(crate) fn of(&self, engine: &EngineId) -> Counting {
-        self.engines
-            .iter()
-            .find(|for_engine| for_engine.engine == *engine)
-            .map_or(Counting::Untried, |for_engine| for_engine.counting.clone())
+    pub(crate) fn asks(&self, engine: &EngineId) -> bool {
+        !self.absent.contains(engine)
     }
 
-    pub(crate) fn set(&mut self, engine: &EngineId, counting: Counting) {
-        match self
-            .engines
-            .iter_mut()
-            .find(|for_engine| for_engine.engine == *engine)
+    pub(crate) fn after(&mut self, engine: &EngineId, counted: &Counted) {
+        if let Counted::Refused(why) = counted
+            && why.ends_asking()
         {
-            Some(for_engine) => for_engine.counting = counting,
-            None => self.engines.push(CountedFor {
-                engine: engine.clone(),
-                counting,
-            }),
+            self.absent.insert(engine.clone());
         }
     }
 }

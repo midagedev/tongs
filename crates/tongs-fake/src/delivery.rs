@@ -166,6 +166,10 @@ pub(crate) fn scripted_page(page: &Page, dialect: Dialect, tap: Tap) -> Response
             Response::new(ScriptedBody::held_whole(&Bytes::from_static(b"{}"), tap)),
             dialect.json_content_type(),
         ),
+        Page::Cut { body } => with_type(
+            Response::new(ScriptedBody::cut_whole(&Bytes::from(body.clone()), tap)),
+            dialect.json_content_type(),
+        ),
     }
 }
 

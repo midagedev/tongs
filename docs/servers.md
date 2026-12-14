@@ -75,9 +75,9 @@ says; tongs does not start or stop one.
   is not JSON, with no `input_tokens` number, or with `input_tokens: 0` (a request holds at least its header's tokens),
   will answer so every time: that is named once — one row in the chat, one line on the standard error of `tongs run`, a
   `context_counted` event in `--json`; `doctor` shows it too — the engine is asked no more, and the last prompt's count
-  is the estimate for the rest of the session on that engine. A count that times out, cannot connect or answers any
-  other status (`5xx`, `429`, a refused key) is the estimate for that turn only, named each time, and the next request
-  near the line is counted again. A request refused as
+  is the estimate on that engine until tongs exits (a resumed session asks once again). A count that times out, cannot
+  connect, is cut mid-body or answers any other status (`5xx`, `429`, a refused key) is the estimate for that turn only,
+  named each time, and the next request near the line is counted again. A request refused as
   too long (`400`, type `exceed_context_size_error`, with `n_prompt_tokens` and `n_ctx` where the server sends them) is
   named with both numbers, compacted once and sent again inside the same turn; a second refusal ends the turn with
   `context_full`. An answer with no text that ended at `finish_reason: "length"` while the last prompt is within the

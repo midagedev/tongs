@@ -167,6 +167,7 @@ pub enum Page {
     Body { content_type: String, body: String },
     Status { status: StatusCode, body: String },
     Hold,
+    Cut { body: String },
 }
 
 impl Page {

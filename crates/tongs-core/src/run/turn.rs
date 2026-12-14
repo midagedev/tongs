@@ -297,18 +297,10 @@ enum Overflows {
 }
 
 impl Overflows {
-    const fn after(cause: Option<Overflowed>) -> Self {
-        match cause {
-            Some(_) => Self::Once,
-            None => Self::Clear,
-        }
-    }
-
-    const fn spent(self) -> bool {
-        match self {
-            Self::Clear => false,
-            Self::Once => true,
-        }
+    fn spend(&mut self) -> bool {
+        let spent = *self == Self::Once;
+        *self = Self::Once;
+        spent
     }
 }
 
@@ -831,7 +823,6 @@ impl<'s, 'c> Run<'s, 'c> {
         let mut repeats = Repeats::new(limits.repeats);
         let mut ask = Ask::Fresh;
         let mut rounds = Rounds::of(self.state.upkeep);
-        let mut overflows = Overflows::Clear;
         let stop = loop {
             if cancel.is_cancelled() {
                 break Stop::Cancelled;
@@ -850,7 +841,6 @@ impl<'s, 'c> Run<'s, 'c> {
                     (ask, mode),
                     &mut rounds,
                     &mut last,
-                    &mut overflows,
                     cancel,
                 )
                 .await?;
@@ -985,10 +975,10 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Option<Size>, RunError> {
         let estimated = last_prompt(self.state.projection.path());
         let size = Size::of(None, estimated);
-        let counting = self.state.countings.of(self.state.engine.id());
+        let asks = self.state.countings.asks(self.state.engine.id());
         let Some(line) = rounds
             .countable()
-            .filter(|line| counting.asks() && near_line(estimated, *line))
+            .filter(|line| asks && near_line(estimated, *line))
         else {
             return Ok(Some(size));
         };
@@ -996,9 +986,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let engine = Arc::clone(&self.state.engine);
         let timer = self.ctx.seats.timer.as_ref();
         let counted = count_within(engine.as_ref(), &request, cancel, timer).await;
-        self.state
-            .countings
-            .set(engine.id(), counting.after(&counted));
+        self.state.countings.after(engine.id(), &counted);
         let tokens = match counted {
             Counted::Refused(CountRefusal::Cancelled) => return Ok(None),
             Counted::Tokens(tokens) => {
@@ -1034,9 +1022,9 @@ impl<'s, 'c> Run<'s, 'c> {
         (ask, mode): (Ask, TurnMode),
         rounds: &mut Rounds,
         last: &mut Arc<Entry>,
-        overflows: &mut Overflows,
         cancel: &CancellationToken,
     ) -> Result<Heard, RunError> {
+        let mut overflows = Overflows::Clear;
         loop {
             let Some(size) = self.before_send(ask, mode, rounds, last, cancel).await? else {
                 return Ok(Heard::Stop(Stop::Cancelled));
@@ -1049,7 +1037,10 @@ impl<'s, 'c> Run<'s, 'c> {
                 size,
                 request: &request,
             };
-            match self.heard(&turn, rounds, last, overflows, cancel).await? {
+            match self
+                .heard(&turn, rounds, last, &mut overflows, cancel)
+                .await?
+            {
                 Replied::Again => {}
                 Replied::Settled(heard) => return Ok(heard),
             }
@@ -1084,7 +1075,6 @@ impl<'s, 'c> Run<'s, 'c> {
                 if empty_at_length(&decided.entry) {
                     return self.emptied(decided, rounds, last, overflows, cancel).await;
                 }
-                *overflows = Overflows::after(None);
                 Replied::Settled(Heard::Decided(decided))
             }
             Sending::GaveUp { error, why } => {
@@ -1101,8 +1091,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 })
             }
             Sending::ContextFull(too_long) => {
-                let again = overflows.spent();
-                *overflows = Overflows::after(Some(Overflowed::Refused));
+                let again = overflows.spend();
                 let facts = (
                     size.reported(too_long.request),
                     Capacity::of(too_long.window, rounds.line().map(Line::window)),
@@ -1136,11 +1125,9 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Replied, RunError> {
         let prompt = prompt_of(&decided.entry);
         let Some(line) = rounds.line().filter(|line| near_window(prompt, *line)) else {
-            *overflows = Overflows::after(None);
             return Ok(Replied::Settled(Heard::Decided(decided)));
         };
-        let again = overflows.spent();
-        *overflows = Overflows::after(Some(Overflowed::EmptyAtLength));
+        let again = overflows.spend();
         let facts = (
             Size::Unknown.reported(prompt),
             Capacity::Planned(line.window()),

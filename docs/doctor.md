@@ -69,9 +69,11 @@ declared`, and a stream count the server does not send is `not reported`.
   `POST /v1/chat/completions/input_tokens` (llama-server; `bloomery-serve`): the doctor sends one short question to
   it. A server that counts is asked for a request only when the last prompt's count is within `COUNT_MARGIN` (8192)
   tokens of the compaction line, at most once a turn, with a 2 s bound. The row prints the path it asked, built from the
-  endpoint's own prefix (`--json`: `count.route`). A route that answers `404`, `405` or `501`, or a count that is not there, is not JSON or is `0`, is named once and the last
-  prompt's count is used as the estimate for the rest of the session; a count that times out, cannot connect or answers
-  otherwise is the estimate for that turn, and the next request near the line is counted again. Ollama and LM Studio have
+  endpoint's own prefix (`--json`: `count.route`). A route that answers `404`, `405` or `501` is named once
+  (`context_count_absent`), and so is an answer with no `input_tokens` number, one that is not JSON, or one that says
+  `0`; the last prompt's count is then the estimate on that engine until tongs exits. A count that times out, cannot
+  connect, is cut mid-body or answers otherwise is the estimate for that turn (`context_count_unavailable`), and the
+  next request near the line is counted again. Ollama and LM Studio have
   no such route, so their row says `not available: http_404`.
 - **What it asks.** First nothing: the model list and the server's `/props` (its name and build, its window, its slots,
   whether its template takes tools and parallel calls); on a server with no `/props` window, `/api/ps`, `/api/show` and
