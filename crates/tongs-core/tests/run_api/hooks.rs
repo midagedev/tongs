@@ -22,7 +22,7 @@ use tongs_core::tools::{
 };
 use tongs_core::workfolder::WorkFolder;
 
-use super::support::{Step, TempDir, drain, rig, tool_spec, toolset};
+use super::support::{Step, TempDir, cancel_after, drain, rig, tool_spec, toolset};
 
 #[derive(Default)]
 struct RecordingApprover {
@@ -1420,5 +1420,159 @@ async fn frozen_globs_hold_in_mode_all_for_writes_moves_symlinks_and_hooks() {
     assert!(
         dir.path().join("src/a.rs").exists() && !dir.path().join("tests/moved.rs").exists(),
         "move into frozen was refused"
+    );
+}
+
+#[tokio::test]
+async fn carry_cut_runs_before_session_start_continue_hook_preserving_prefix() {
+    let hooks = Arc::new(ScriptedHooks::default());
+    let r = rig()
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            Step::hang(&["partial answer"]),
+            Step::reply(&["resumed ok"]),
+        ]);
+    let session = r
+        .harness
+        .new_session(SessionSpec::new().system("sys"))
+        .await
+        .unwrap();
+    let id = session.id();
+    cancel_after(&session, "first prompt", 1).await;
+    drop(session);
+
+    *hooks.session_start.lock().unwrap() = Some(HookReport {
+        verdict: SessionStartVerdict {
+            additions: vec![HookText {
+                hook: "reopen".into(),
+                origin: HookOrigin::User,
+                text: "reopen context".into(),
+            }],
+        },
+        failures: Vec::new(),
+    });
+    let reopened = r.harness.open_session(&id).await.unwrap();
+    let end = reopened
+        .prompt(UserInput::typed("second prompt"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn, "reopened turn ends cleanly");
+
+    let seen = r.engine.seen();
+    assert_eq!(seen.len(), 2, "cancelled request + reopened request");
+    let prefix = seen[0]
+        .body
+        .strip_suffix(b"]}")
+        .expect("request 1 ends with ]}");
+    assert!(
+        seen[1].body.starts_with(prefix),
+        "request 2 must extend request 1 byte-for-byte"
+    );
+    let body0: serde_json::Value = serde_json::from_slice(&seen[0].body).unwrap();
+    let body1: serde_json::Value = serde_json::from_slice(&seen[1].body).unwrap();
+    assert_eq!(
+        body0["messages"][1], body1["messages"][1],
+        "messages[1] must not coalesce the SessionStart(Continue) hook"
+    );
+    assert_eq!(
+        body1["messages"][2],
+        json!({"role": "assistant", "content": "partial answer"}),
+        "CutEntry must close the cancelled partial answer as messages[2]"
+    );
+    let user2 = body1["messages"][3]["content"]
+        .as_str()
+        .expect("messages[3] string");
+    assert!(
+        user2.contains("reopen context") && user2.contains("second prompt"),
+        "messages[3] carries SessionStart(Continue) addition and second prompt: {user2}"
+    );
+}
+
+struct CancelOnceStartHooks {
+    cancel_next: Mutex<bool>,
+}
+
+impl Hooks for CancelOnceStartHooks {
+    fn has_hooks(&self, event: HookEvent) -> bool {
+        event == HookEvent::SessionStart
+    }
+
+    fn session_start<'a>(
+        &'a self,
+        _input: &'a SessionStartInput,
+        cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<SessionStartVerdict>> {
+        let mut armed = self.cancel_next.lock().unwrap();
+        if *armed {
+            *armed = false;
+            cancel.cancel();
+        }
+        Box::pin(std::future::ready(HookReport::default()))
+    }
+}
+
+#[tokio::test]
+async fn cancel_during_session_start_after_carry_cut_keeps_cut_idempotent() {
+    let hooks = Arc::new(CancelOnceStartHooks {
+        cancel_next: Mutex::new(false),
+    });
+    let r = rig()
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            Step::hang(&["partial answer"]),
+            Step::reply(&["after retry"]),
+        ]);
+    let session = r
+        .harness
+        .new_session(SessionSpec::new().system("sys"))
+        .await
+        .unwrap();
+    let id = session.id();
+    cancel_after(&session, "first prompt", 1).await;
+    drop(session);
+
+    *hooks.cancel_next.lock().unwrap() = true;
+    let reopened = r.harness.open_session(&id).await.unwrap();
+    let cancelled = reopened
+        .prompt(UserInput::typed("interrupted"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        (cancelled.stop, cancelled.turns),
+        (Stop::Cancelled, 0),
+        "cancellation during SessionStart stops before sending"
+    );
+    assert!(
+        matches!(cancelled.last.body, EntryBody::Cut(_)),
+        "CutEntry is already committed before SessionStart runs"
+    );
+
+    let end = reopened
+        .prompt(UserInput::typed("third prompt"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn, "next prompt completes cleanly");
+
+    let seen = r.engine.seen();
+    assert_eq!(seen.len(), 2, "cancelled request + third prompt request");
+    let prefix = seen[0]
+        .body
+        .strip_suffix(b"]}")
+        .expect("request 1 ends with ]}");
+    assert!(
+        seen[1].body.starts_with(prefix),
+        "request 2 extends request 1 byte-for-byte"
+    );
+    let body1: serde_json::Value = serde_json::from_slice(&seen[1].body).unwrap();
+    assert_eq!(
+        body1["messages"].as_array().map(Vec::len),
+        Some(4),
+        "CutEntry must not be duplicated: {}",
+        body1["messages"]
+    );
+    assert_eq!(
+        body1["messages"][2],
+        json!({"role": "assistant", "content": "partial answer"}),
+        "single CutEntry preserved across cancel and retry"
     );
 }

@@ -652,20 +652,20 @@ impl<'s, 'c> Run<'s, 'c> {
             Some(_) | None => Vec::new(),
         };
         self.policy_start().await?;
-        if input.is_some()
-            && let Some(source) = self.state.start_hook.take()
-            && self.ctx.seats.hooks.has_hooks(HookEvent::SessionStart)
-        {
-            last = self.run_session_start_hooks(source, last, cancel).await?;
-            if cancel.is_cancelled() {
-                return Ok(Err(RunEnd {
-                    stop: Stop::Cancelled,
-                    turns: 0,
-                    last,
-                }));
-            }
-        }
         if let Some(input) = input {
+            last = self.carry_cut(last).await?;
+            if let Some(source) = self.state.start_hook.take()
+                && self.ctx.seats.hooks.has_hooks(HookEvent::SessionStart)
+            {
+                last = self.run_session_start_hooks(source, last, cancel).await?;
+                if cancel.is_cancelled() {
+                    return Ok(Err(RunEnd {
+                        stop: Stop::Cancelled,
+                        turns: 0,
+                        last,
+                    }));
+                }
+            }
             last = self.enter(input, prompt_additions, last).await?;
         }
         Ok(Ok(last))
@@ -943,7 +943,6 @@ impl<'s, 'c> Run<'s, 'c> {
         prompt_additions: Vec<HookText>,
         mut last: Arc<Entry>,
     ) -> Result<Arc<Entry>, JournalError> {
-        self.carry_cut().await?;
         let (notes, parts) = input.into_entries();
         last = self.tell_time(last).await?;
         for note in notes {
@@ -991,7 +990,7 @@ impl<'s, 'c> Run<'s, 'c> {
         closing(ended, synced)
     }
 
-    async fn carry_cut(&mut self) -> Result<(), JournalError> {
+    async fn carry_cut(&mut self, last: Arc<Entry>) -> Result<Arc<Entry>, JournalError> {
         let tip = self.tip();
         let carried = self
             .state
@@ -1009,9 +1008,9 @@ impl<'s, 'c> Run<'s, 'c> {
                 }
             });
         if let Some(cut) = carried {
-            self.append_path(EntryBody::Cut(cut)).await?;
+            return self.append_path(EntryBody::Cut(cut)).await;
         }
-        Ok(())
+        Ok(last)
     }
 
     pub(super) fn tip_entry(&self) -> Result<Arc<Entry>, JournalError> {
