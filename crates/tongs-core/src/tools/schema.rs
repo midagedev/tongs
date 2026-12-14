@@ -1,26 +1,15 @@
-//! A tool's JSON schema: checked when the tool is registered, classified against an engine's subset, and used to
-//! check a call's arguments before the tool sees them (design §7.2).
-//!
-//! The schema is kept as the text its author wrote, so the bytes the header carries never depend on how a JSON value
-//! prints (R23, R24); the parsed form exists to check and to classify.
-
 use std::collections::BTreeSet;
 
 use serde_json::{Map, Value};
 
 use super::error::ToolError;
 
-/// The keywords an engine's constrained decoding reads. A schema that stays inside them can be forced with
-/// `tool_choice`; one that does not is kept out of the forced retry and out of nothing else (design §7.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SchemaSubset {
     keywords: &'static [&'static str],
 }
 
 impl SchemaSubset {
-    /// bloomery's subset: the keywords its schema compiler reads, `$ref` into the schema and the keywords that only
-    /// describe a schema [u: bloomery v0.4.6 `crates/serve/src/constrain/schema.rs:42-68`; `docs/serving.md` "Refused
-    /// by name" names `oneOf`, `allOf`, `pattern`, `minLength`, `minItems`, `minimum` and `minProperties`].
     pub const BLOOMERY: Self = Self {
         keywords: &[
             "type",
@@ -48,19 +37,16 @@ impl SchemaSubset {
         ],
     };
 
-    /// Whether `keyword` is inside the subset.
     #[must_use]
     pub fn allows(&self, keyword: &str) -> bool {
         self.keywords.contains(&keyword)
     }
 }
 
-/// The type names a schema's `type` may hold.
 const TYPE_NAMES: [&str; 7] = [
     "object", "array", "string", "integer", "number", "boolean", "null",
 ];
 
-/// A tool's parameter schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Schema {
     text: String,
@@ -69,13 +55,6 @@ pub struct Schema {
 }
 
 impl Schema {
-    /// Reads `text` as the parameter schema of `tool`: a JSON object schema of `type` `object` whose parts are
-    /// well formed (`properties` an object of schemas, `required` naming declared properties, `type` one of JSON's
-    /// seven names, `enum` non-empty).
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] naming the place in the schema, as a JSON pointer.
     pub fn parse(tool: &str, text: &str) -> Result<Self, ToolError> {
         let bad = |at: &str, detail: &str| ToolError::BadSchema {
             tool: tool.to_owned(),
@@ -99,19 +78,16 @@ impl Schema {
         })
     }
 
-    /// The schema exactly as its author wrote it.
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Whether every keyword the schema uses, at any depth, is inside `subset`, and every `type` names one type.
     #[must_use]
     pub fn fits(&self, subset: &SchemaSubset) -> bool {
         self.keywords.iter().all(|keyword| subset.allows(keyword))
     }
 
-    /// The keywords outside `subset`, in order: what makes the schema unconstrainable, for a message.
     #[must_use]
     pub fn outside(&self, subset: &SchemaSubset) -> Vec<&str> {
         self.keywords
@@ -121,13 +97,6 @@ impl Schema {
             .collect()
     }
 
-    /// Reads a call's `arguments` (a string, as the server sent it) and checks them against the schema's `type`,
-    /// `properties`, `required`, `additionalProperties: false`, `items`, `enum`, `const`, `maxLength` and `anyOf`.
-    /// Other keywords are the tool's own business; `$ref` is not followed.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadArguments`] with the first problem found, in a fixed order, as a JSON pointer and a sentence.
     pub fn check(&self, tool: &str, arguments: &str) -> Result<Value, ToolError> {
         let bad = |detail: String| ToolError::BadArguments {
             tool: tool.to_owned(),
@@ -146,7 +115,6 @@ impl Schema {
     }
 }
 
-/// Walks one schema node, collecting the keywords used and refusing a malformed part. The error is (pointer, detail).
 fn visit(node: &Value, at: &str, keywords: &mut BTreeSet<String>) -> Result<(), (String, String)> {
     let Value::Object(object) = node else {
         return if node.is_boolean() {
@@ -203,7 +171,6 @@ fn visit(node: &Value, at: &str, keywords: &mut BTreeSet<String>) -> Result<(), 
     Ok(())
 }
 
-/// `required` is an array of strings, each a declared property.
 fn check_required(
     node: &Map<String, Value>,
     value: &Value,
@@ -230,14 +197,12 @@ fn check_required(
     Ok(())
 }
 
-/// The keys of `object` in byte order, so the first problem reported does not depend on the map's own order.
 fn sorted_keys(object: &Map<String, Value>) -> Vec<String> {
     let mut keys: Vec<String> = object.keys().cloned().collect();
     crate::sort::ord(&mut keys);
     keys
 }
 
-/// Checks `value` against `schema`; the error is one sentence led by the pointer to the value.
 fn validate(schema: &Value, value: &Value, at: &str) -> Result<(), String> {
     let Value::Object(rules) = schema else {
         return Ok(());

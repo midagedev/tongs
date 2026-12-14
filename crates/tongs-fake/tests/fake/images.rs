@@ -1,19 +1,11 @@
-//! Image parts: read in the roles a dialect reads them in, decoded by the fake's own decoder, counted as a fixed number
-//! of tokens, and refused in the words of the server without image input.
-//!
-//! The payloads are RFC 4648 vectors and a byte string whose base64 and hash a standard tool gave, written into the test:
-//! the fake's decoder is checked against numbers it did not produce.
-
 use serde_json::{Value, json};
 use tongs_fake::{FakeError, FakeServer, ImageInput, Profile, Reply, SeenImage};
 
 use crate::support::{Res, chat, cost, request, start, start_as, text, usage, user};
 
-/// `foobar`, RFC 4648 §10, and its SHA-256 from `sha256sum`.
 const FOOBAR: &str = "Zm9vYmFy";
 const FOOBAR_SHA256: &str = "c3ab8ff13720e8ad9047dd39466b3c8974e592c2fa383d4a3960714caef0c4f2";
 
-/// A user message of one text and one image of `payload` (a base64 text) as `media`.
 fn with_image(text: &str, media: &str, payload: &str) -> Value {
     json!({"role": "user", "content": [
         {"type": "text", "text": text},
@@ -21,14 +13,12 @@ fn with_image(text: &str, media: &str, payload: &str) -> Value {
     ]})
 }
 
-/// An image part in a message of `role`.
 fn image_in(role: &str) -> Value {
     json!({"role": role, "content": [
         {"type": "image_url", "image_url": {"url": format!("data:image/png;base64,{FOOBAR}")}},
     ]})
 }
 
-/// The `error.message` of a refused answer.
 fn message_of(answer: &crate::support::Raw) -> Res<String> {
     Ok(text(&answer.json()?, "/error/message")?.to_owned())
 }
@@ -77,7 +67,6 @@ async fn an_echo_says_what_the_fakes_own_decoder_read() -> Res<()> {
 #[tokio::test]
 async fn an_image_costs_a_fixed_number_of_tokens_whatever_its_size() -> Res<()> {
     let server = start([Reply::text("a"), Reply::text("b")]).await?;
-    // 768 bytes, 1,024 base64 characters: the bytes 0 to 255 three times, from a standard encoder (Python's base64).
     let big = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/wABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4fICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj9AQUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVpbXF1eX2BhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ent8fX5/gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp+goaKjpKWmp6ipqqusra6vsLGys7S1tre4ubq7vL2+v8DBwsPExcbHyMnKy8zNzs/Q0dLT1NXW19jZ2tvc3d7f4OHi4+Tl5ufo6err7O3u7/Dx8vP09fb3+Pn6+/z9/v8AAQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoOEhYaHiImKi4yNjo+QkZKTlJWWl5iZmpucnZ6foKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr/AwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3+Dh4uPk5ebn6Onq6+zt7u/w8fLz9PX29/j5+vv8/f7/";
     let one = chat(
         server.addr(),
@@ -90,7 +79,6 @@ async fn an_image_costs_a_fixed_number_of_tokens_whatever_its_size() -> Res<()> 
     )
     .await?;
     let (small, large) = (usage(&one.json()?)?.0, usage(&other.json()?)?.0);
-    // The message's canonical render with the image's URL left empty, keys sorted, written by hand.
     let bare = r#"{"content":[{"text":"x","type":"text"},{"image_url":{"url":""},"type":"image_url"}],"role":"user"}"#;
     // PIN(2026-12-11): the fake's fixed cost of one image, 64 tokens [u]; the crate docs and `image.rs` say the same.
     let expected = cost(bare) + 64;
@@ -197,8 +185,6 @@ async fn llama_server_reads_an_image_in_any_role_and_the_openai_wire_only_in_a_u
 
 #[tokio::test]
 async fn a_server_without_image_input_refuses_in_the_words_of_the_server_it_imitates() -> Res<()> {
-    // The statuses differ and both are the real servers': llama-server throws a `std::runtime_error` its handler answers
-    // as 500 `server_error` [m: build 12774, 2026-12-11]; bloomery's request reader answers 400 `invalid_request_error`.
     for (profile, status, kind, words, param) in [
         (
             Profile::Slot,

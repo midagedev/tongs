@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! The fact store (design §4.2, M1): an engine's facts as a fact file, kept by both stores, refused by name when it does
-//! not read as that engine's, and merged under the facts a host configures.
 
 #[path = "common/disk.rs"]
 mod disk;
@@ -18,7 +16,6 @@ use tongs_core::ids::SessionId;
 use tongs_core::store::{DirStore, FactStore, Holder, MemStore, Store, StoreError};
 use tongs_core::units::Tokens;
 
-/// Every fact set, from three sources.
 fn probed() -> EngineFacts {
     let probe = FactSource::Probed {
         requests: 12,
@@ -206,9 +203,7 @@ async fn both_stores_keep_facts_per_engine_and_refuse_a_bad_file() {
         "a file that does not read is a named error, never defaults: {error}"
     );
 
-    // On disk: the facts directory is not a session, and a corrupt file is refused by name.
     let id = SessionId::from_bytes([1; 16]);
-    // The journal's bytes do not matter to the listing: no entries.
     on_disk.create(&id, &lines(&[])).await.unwrap();
     assert_eq!(
         on_disk.list().await.unwrap(),
@@ -238,11 +233,9 @@ async fn overlapping_fact_writes_of_one_engine_leave_nothing_and_sweep_what_a_de
     let root = dir.path().join("sessions");
     let store = Arc::new(DirStore::new(root.clone(), Holder::fixed(1)));
     store.write_facts(&engine(), &probed()).await.unwrap();
-    // What a process that died mid-write left in the facts directory: its own pid and token in the name.
     let facts_dir = root.join("facts");
     let leftover = facts_dir.join(format!(".tmp-4242-{}-0-x.json", Holder::fixed(9).token()));
     std::fs::write(&leftover, b"half").unwrap();
-    // Two writes of one engine in one process, one holder: each has a temporary file of its own.
     let replaced = EngineFacts::from_flags(Some("whole"), None).unwrap();
     let (id, original) = (engine(), probed());
     let (first, second) = tokio::join!(

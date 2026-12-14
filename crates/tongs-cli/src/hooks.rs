@@ -1,8 +1,3 @@
-//! CLI wiring for lifecycle hooks: building the [`tongs_core::hooks::Hooks`] implementation from user config,
-//! discovering and trusting repository-level hook files behind per-folder + SHA-256 verification,
-//! summarizing configured hooks for the start row and `/hooks`, and formatting hook outcomes in
-//! plain words for `tongs chat` and `tongs run`.
-
 pub(crate) mod project;
 
 use tongs_core::engine::ToolName;
@@ -15,7 +10,6 @@ use tongs_tui::{HookListing, HookRow, HookRowKind};
 
 use crate::config::{HooksConfig, Origin, Resolved};
 
-/// Plain-English label for a lifecycle event used in the start row and `/hooks`.
 pub(crate) const fn event_words(event: HookEvent) -> &'static str {
     match event {
         HookEvent::SessionStart => "at start",
@@ -29,7 +23,6 @@ pub(crate) const fn event_words(event: HookEvent) -> &'static str {
     }
 }
 
-/// First-screen dim start row from an active slice of hooks, or `None` when empty.
 pub(crate) fn start_count_row_from_specs(specs: &[HookSpec]) -> Option<String> {
     if specs.is_empty() {
         return None;
@@ -44,7 +37,6 @@ pub(crate) fn start_count_row_from_specs(specs: &[HookSpec]) -> Option<String> {
     Some(format!("hooks: {} ({})", specs.len(), parts.join(", ")))
 }
 
-/// Builds the `/hooks` listing from resolved user settings (never including `env` variable values).
 pub(crate) fn listing(settings: &Resolved) -> HookListing {
     match &settings.hooks {
         HooksConfig::Off => {
@@ -78,7 +70,6 @@ pub(crate) fn listing(settings: &Resolved) -> HookListing {
     }
 }
 
-/// Short phrase naming when a hook fired for the end of a row (e.g. `"before shell"`, `"at stop"`).
 fn when_words(event: HookEvent, tool: Option<&ToolName>) -> String {
     match event {
         HookEvent::SessionStart => "at session start".to_owned(),
@@ -98,7 +89,6 @@ fn when_words(event: HookEvent, tool: Option<&ToolName>) -> String {
     }
 }
 
-/// Formats a timeout detail (normalizing any raw `"N ms"` / `"Nms"` into whole or tenth seconds).
 fn format_timeout_phrase(detail: &str) -> String {
     let body = detail.trim();
     let Some(rest) = body.strip_prefix("timed out after ") else {
@@ -117,7 +107,6 @@ fn format_timeout_phrase(detail: &str) -> String {
     format!("timed out after {trimmed}")
 }
 
-/// Formats milliseconds as human-readable seconds (`10 s`, `1.5 s`, `0.2 s`), never raw milliseconds.
 fn format_seconds(ms: u64) -> String {
     if ms.is_multiple_of(1_000) {
         format!("{} s", ms / 1_000)
@@ -133,7 +122,6 @@ fn format_seconds(ms: u64) -> String {
     }
 }
 
-/// Formats a failed hook invocation into plain human words with no internal error identifiers and no raw ms.
 fn format_failure(
     event: HookEvent,
     hook: &str,
@@ -218,8 +206,6 @@ fn format_failure(
     }
 }
 
-/// Single owner for the wording of an added-context / compaction-note hook row, used by both live events
-/// ([`format_hooked`]) and reopened journals ([`format_hook_entry`]).
 fn added_context_row(
     event: HookEvent,
     hook: &str,
@@ -261,8 +247,6 @@ fn added_context_row(
     }
 }
 
-/// Single owner for the wording of a `stop` hook row that sent the model back, used by both live events
-/// ([`format_hooked`]) and reopened journals ([`format_hook_entry`]).
 fn sent_back_row(
     hook: &str,
     origin: HookOrigin,
@@ -279,13 +263,6 @@ fn sent_back_row(
     (line, HookRowKind::Action)
 }
 
-/// Formats one [`tongs_core::events::Event::Hooked`] into `Option<(line, HookRowKind)>` for `tongs chat`
-/// and human `tongs run`.
-///
-/// Returns `None` when the event should not draw a standalone hook row:
-/// - `pre_tool` deny: shown once on the tool row itself (`⊘ <tool> <target> · denied by hook <name>: <reason>`).
-/// - `pre_tool` ask: shown on the approval card itself (`hook <name> asks: <reason>`).
-/// - `session_start` context addition: announced by the `hooks: N (...)` start row, so no extra row at start.
 pub(crate) fn format_hooked(
     event: HookEvent,
     hook: &str,
@@ -327,8 +304,6 @@ pub(crate) fn format_hooked(
     }
 }
 
-/// Formats a journaled [`HookEntry`] for transcript restore (never re-running any hook), sharing the exact wording
-/// helpers as live [`format_hooked`] so live and reopened rows match byte-for-byte.
 pub(crate) fn format_hook_entry(entry: &HookEntry) -> Option<(String, HookRowKind)> {
     let head = head_line(hook_entry_said(&entry.text));
     match entry.event {
@@ -436,7 +411,6 @@ mod tests {
             ))
         );
 
-        // session_start context addition, pre_tool deny, and pre_tool ask draw no extra hook row.
         assert_eq!(
             format_hooked(
                 HookEvent::SessionStart,

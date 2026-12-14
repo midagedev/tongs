@@ -1,11 +1,4 @@
 #![cfg(test)]
-//! The table "What a crash can lose" in `docs/design.md` §3.3 says what the code does. Its kinds are the journal's kinds,
-//! and each `floor` cell is the durability the journal gives the kind when a caller asks only for `Written`: every kind is
-//! appended that way to a store that records what it was asked, and the answers are read off the store.
-//!
-//! The `run asks` cells are what the run loop asks above the floor. They are not read here: that needs a run that
-//! writes every kind, and they are read from the call sites by review (the document says so). What this test holds of
-//! them is that no row claims less than its floor: a row whose floor is `Synced` has nothing to ask.
 
 use std::sync::{Arc, Mutex};
 
@@ -18,17 +11,14 @@ use tongs_core::units::Bytes;
 
 const DESIGN: &str = include_str!("../../../docs/design.md");
 
-/// The words that open the table's paragraph.
 const MARKER: &str = "**What a crash can lose.**";
 
-/// One row of the table: the kind, the `floor` cell and the `run asks` cell.
 struct Row {
     kind: String,
     floor: String,
     asks: String,
 }
 
-/// The table's rows, in the order the document lists them.
 fn rows() -> Vec<Row> {
     let Some((_, after)) = DESIGN.split_once(MARKER) else {
         panic!("docs/design.md has no paragraph that opens with {MARKER}");
@@ -52,7 +42,6 @@ fn rows() -> Vec<Row> {
         .collect()
 }
 
-/// A store that records each append's kinds and durability, over a `MemStore`.
 #[derive(Default)]
 struct Recording {
     inner: MemStore,
@@ -99,18 +88,13 @@ impl Store for Recording {
     }
 }
 
-/// The line of entry `id` under `parent`, whose kind and fields are `rest` (from `"kind"` on).
 fn line(id: u32, parent: Option<u32>, rest: &str) -> String {
     let parent = parent.map_or("null".to_owned(), |parent| format!("\"{parent:032x}\""));
     format!(r#"{{"v":1,"id":"{id:032x}","parent":{parent},"at":1765000000000,{rest}}}"#)
 }
 
-/// The request every answer in these lines was made from.
 const SENT: &str = r#"{"digest":"abababababababababababababababababababababababababababababababab","messages":3,"engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"fields":{"model":"qwen","max_tokens":64,"temperature":0.7,"tool_choice":"required","parallel_tool_calls":false}}"#;
 
-/// One entry of every kind, in an order the tree accepts: the root header, the path entries (a compaction's header and a
-/// call with its `started` and `tool` among them), the off-path `partial`, `refused` and `empty`, then the side entries
-/// off the path's tip and a `head` last, since it moves the tip.
 fn every_kind() -> Vec<String> {
     let hex = |id: u32| format!("{id:032x}");
     vec![
@@ -229,7 +213,6 @@ fn every_kind() -> Vec<String> {
     ]
 }
 
-/// The durability the journal gave each kind when it was asked for `Written`, by the kind's name.
 async fn floors() -> Vec<(&'static str, Durability)> {
     let store = Arc::new(Recording::default());
     let session = SessionId::from_bytes(1u128.to_be_bytes());
@@ -289,8 +272,6 @@ async fn each_floor_cell_is_what_the_journal_does_when_written_is_asked() {
         );
     }
     for row in rows() {
-        // The root header is no append (the store creates it); the sequence appends a compaction's header, whose floor is
-        // the header's.
         let Some(&(_, observed)) = floors.iter().find(|(kind, _)| *kind == row.kind) else {
             panic!("{} was appended", row.kind);
         };

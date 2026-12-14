@@ -1,6 +1,3 @@
-//! Helpers shared by the unit tests.
-
-/// A small deterministic generator, so a failing seed reproduces.
 pub(crate) struct Lcg(pub(crate) u64);
 
 impl Lcg {

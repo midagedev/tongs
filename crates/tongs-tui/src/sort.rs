@@ -1,5 +1,3 @@
-//! Compact, type-erased in-place heapsort (`O(n log n)` worst-case, `O(1)` space) for `tongs-tui`.
-
 use std::cmp::Ordering;
 
 enum Step {
@@ -51,7 +49,6 @@ fn sift_down(mut root: usize, end: usize, step: &mut dyn FnMut(Step) -> bool) {
     }
 }
 
-/// Sorts `slice` in place using `cmp` (`O(n log n)` worst-case, unstable).
 pub(crate) fn by<T>(slice: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
     let len = slice.len();
     heapsort_steps(len, &mut |step| match step {
@@ -66,7 +63,6 @@ pub(crate) fn by<T>(slice: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
     });
 }
 
-/// Sorts `slice` in place by its [`Ord`] ordering (`O(n log n)` worst-case, unstable).
 pub(crate) fn ord<T: Ord>(slice: &mut [T]) {
     by(slice, Ord::cmp);
 }

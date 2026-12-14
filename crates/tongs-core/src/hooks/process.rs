@@ -1,14 +1,8 @@
-//! Child-process execution for command hooks: allow-listed environment, bounded pipes, timeout, and process-group
-//! teardown so no grandchild survives a timeout, cancellation, or dropped future.
-
 use super::protocol::RawOutput;
 
-/// Outcome of executing one hook child process.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ProcessOutcome {
-    /// Child exited normally with an exit code (stdout/stderr captured).
     Finished(RawOutput),
-    /// Run cancellation token fired while the hook was running; its process group was stopped.
     Cancelled,
 }
 
@@ -42,16 +36,12 @@ mod unix {
     };
     use crate::tools::ShellEnv;
 
-    /// Interval between group-emptiness probes during graceful shutdown after the leader exited.
     // PIN(2026-12-14): design value; 20 ms polls at most 25 times within the 500 ms `SHUTDOWN_GRACE`.
     const GROUP_POLL_MS: u64 = 20;
 
-    /// Stack read buffer size when draining hook stdout/stderr pipes.
     // PIN(2026-12-14): design value; 4 KiB matches one OS page and keeps future stack small.
     const PIPE_CHUNK: usize = 4096;
 
-    /// Owns the hook's process group; sends `SIGKILL` to the entire group on drop unless released after the group is
-    /// confirmed empty.
     struct ProcessGroup {
         state: GroupState,
     }
@@ -70,14 +60,14 @@ mod unix {
 
         fn terminate(&self) {
             if let GroupState::Running(pgid) = self.state {
-                // R4 reason: ESRCH means every process in the group has already exited.
+                // WHY: ESRCH means every process in the group has already exited.
                 killpg(pgid, Signal::SIGTERM).ok();
             }
         }
 
         fn kill(&mut self) {
             if let GroupState::Running(pgid) = mem::replace(&mut self.state, GroupState::Released) {
-                // R4 reason: ESRCH means every process in the group has already exited.
+                // WHY: ESRCH means every process in the group has already exited.
                 killpg(pgid, Signal::SIGKILL).ok();
             }
         }
@@ -103,13 +93,6 @@ mod unix {
         }
     }
 
-    /// Runs `spec` in `work_folder` with `shell_env` + `spec.env()`, passing `payload` on stdin and capturing bounded
-    /// stdout and stderr under `spec.timeout()` and `cancel`.
-    ///
-    /// # Cancel safety
-    ///
-    /// Dropping the returned future drops [`ProcessGroup`], which immediately sends `SIGKILL` to the entire process
-    /// group, leaving no orphan child or grandchild.
     pub(in crate::hooks) async fn run(
         spec: &HookSpec,
         work_folder: &Path,
@@ -128,7 +111,6 @@ mod unix {
         .await
     }
 
-    /// Like [`run`], with a caller-chosen stdout capture bound (used by `post_tool` result filters).
     pub(in crate::hooks) async fn run_with_limit(
         spec: &HookSpec,
         work_folder: &Path,
@@ -199,7 +181,6 @@ mod unix {
             result = drive_child(&mut child, stdin, stdout, stderr, payload, max_stdout) => result,
         };
 
-        // Ensure no background grandchild left in the process group outlives the hook.
         if !group.is_empty() {
             group.kill();
         }
@@ -220,7 +201,6 @@ mod unix {
         }))
     }
 
-    /// Writes stdin, reads bounded stdout and stderr concurrently, and waits for `child` to exit.
     async fn drive_child(
         child: &mut Child,
         stdin: Option<ChildStdin>,
@@ -246,8 +226,6 @@ mod unix {
         Ok((status, out, err))
     }
 
-    /// Sends `SIGTERM` to `group`, waits up to [`SHUTDOWN_GRACE`] for the leader and all grandchildren to leave the
-    /// group, then sends `SIGKILL` and reaps the leader.
     async fn shutdown_group(child: &mut Child, group: &mut ProcessGroup) {
         group.terminate();
         let grace_end = Instant::now() + Duration::from_millis(SHUTDOWN_GRACE.get());
@@ -264,7 +242,6 @@ mod unix {
             }
         } else {
             group.kill();
-            // Reap the leader after SIGKILL so no zombie remains.
             drop(
                 tokio::time::timeout(Duration::from_millis(SHUTDOWN_GRACE.get()), child.wait())
                     .await,
@@ -272,7 +249,6 @@ mod unix {
         }
     }
 
-    /// Formats a hook timeout in milliseconds as human-readable seconds (`10 s`, `1.5 s`, `0.2 s`).
     fn format_timeout(ms: u64) -> String {
         if ms.is_multiple_of(1_000) {
             format!("{} s", ms / 1_000)
@@ -288,7 +264,6 @@ mod unix {
         }
     }
 
-    /// Writes `payload` to `stdin` and closes it; ignores `BrokenPipe` when a hook exits without reading stdin.
     async fn write_stdin(stdin: Option<ChildStdin>, payload: &[u8]) -> io::Result<()> {
         let Some(mut pipe) = stdin else {
             return Ok(());
@@ -305,8 +280,6 @@ mod unix {
         }
     }
 
-    /// Reads all bytes from `pipe`, retaining up to `limit` and draining the rest so the child does not stall on a full
-    /// pipe buffer.
     async fn read_bounded<R: AsyncRead + Unpin>(
         pipe: Option<R>,
         limit: usize,

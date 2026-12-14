@@ -1,8 +1,4 @@
 #![cfg(test)]
-//! The first hour with the binary: the project file a new session reads, the one-shot prompt of `tongs run -p` with
-//! what a pipe adds to it, and the refusals of `tongs chat --continue`, all through the real binary against the fake.
-//! The proof that the project file's text reached the model is the body of the request the fake recorded, never a
-//! line the binary printed. `tests/chat_pty.rs` holds the continue and the reopen in a terminal.
 
 mod common;
 
@@ -14,30 +10,22 @@ use tongs_fake::{Answer, FakeServer, Finish, Reply, StatusCode};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, script, tongs, tongs_with};
 
-/// The cap on a piped input, in bytes (`app::input::STDIN_LIMIT`); a test that crosses it names the same number.
 const STDIN_LIMIT: usize = 1 << 20;
 
-/// The cap on the project file, in bytes (`app::project::LIMIT`).
 const PROJECT_LIMIT: usize = 32 * 1024;
 
-/// The built-in system text of a session with no tools (`tongs run -p` has none), as the binary embeds it.
 const NO_TOOLS: &str = include_str!("../src/system/no_tools.md");
 
-/// What goes between the chosen system text and the project file's.
 const PROJECT_HEADING: &str = "\n\n# Project instructions (from AGENTS.md)\n\n";
 
-/// The system message of a `tongs run -p` in a folder with no project file (2026-12-12: before it, none).
 fn built_in() -> String {
     NO_TOOLS.trim_end_matches('\n').to_owned()
 }
 
-/// The system message of a `tongs run -p` in a folder whose project file holds `project`: the built-in text, the heading
-/// and the file's text as it is.
 fn system_with(project: &str) -> String {
     format!("{}{PROJECT_HEADING}{project}", built_in())
 }
 
-/// The path of `name` in `dir`, as the text of an argument.
 fn at(dir: &Path, name: &str) -> Res<String> {
     Ok(dir
         .join(name)
@@ -46,13 +34,11 @@ fn at(dir: &Path, name: &str) -> Res<String> {
         .to_owned())
 }
 
-/// `tongs` with `words` as the arguments, in `setup`.
 async fn run_in(words: &[&str], setup: Setup<'_>) -> Res<Ran> {
     let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
     tongs_with(DEADLINE, &args, &[], setup).await
 }
 
-/// A folder to work in: its state directory, and a script of the one line `user hi`.
 struct Place {
     tmp: Tmp,
 }
@@ -65,25 +51,20 @@ impl Place {
         Ok(Self { tmp })
     }
 
-    /// The work folder: where `tongs run` is started, so where `tongs run -p` looks for its project file.
     fn work(&self) -> std::path::PathBuf {
         self.tmp.path().join("work")
     }
 
-    /// Writes the project file `bytes`.
     fn project(&self, bytes: impl AsRef<[u8]>) -> Res<()> {
         fs::write(self.work().join("AGENTS.md"), bytes)?;
         Ok(())
     }
 
-    /// Writes the folder's `CLAUDE.md`, `bytes`.
     fn claude(&self, bytes: impl AsRef<[u8]>) -> Res<()> {
         fs::write(self.work().join("CLAUDE.md"), bytes)?;
         Ok(())
     }
 
-    /// `tongs run --script` of `hi` against `url`, in the work folder, with `more` flags. A script run never reads the
-    /// project file, whatever the work folder holds.
     async fn script(&self, url: &str, more: &[&str]) -> Res<Ran> {
         let (script, state) = (at(self.tmp.path(), "s.txt")?, at(self.tmp.path(), "state")?);
         let mut words = vec![
@@ -107,7 +88,6 @@ impl Place {
         .await
     }
 
-    /// `tongs run -p PROMPT` against `url`, in the work folder, with `stdin` as its input and `more` flags.
     async fn prompt(
         &self,
         url: &str,
@@ -133,7 +113,6 @@ impl Place {
     }
 }
 
-/// The messages of the first chat request the server received, as `(role, content)`.
 fn messages(server: &FakeServer) -> Res<Vec<(String, String)>> {
     let request = server
         .requests()
@@ -152,12 +131,10 @@ fn messages(server: &FakeServer) -> Res<Vec<(String, String)>> {
         .collect()
 }
 
-/// Whether the server was asked for anything at all.
 fn untouched(server: &FakeServer) -> bool {
     server.requests().is_empty()
 }
 
-/// The one refusal line `ran` printed: nothing on stdout, one line on stderr, `tongs: <name>: ... — <next step>`.
 fn refusal(ran: &Ran, code: i32, name: &str) -> String {
     assert_eq!(ran.code, Some(code), "exit code; stderr: {}", ran.stderr);
     assert_eq!(ran.stdout, "", "a refusal prints nothing to stdout");
@@ -179,8 +156,6 @@ fn pair(role: &str, content: &str) -> (String, String) {
     (role.to_owned(), content.to_owned())
 }
 
-// ---- the project file ----
-
 #[tokio::test]
 async fn the_project_file_is_the_system_message_of_the_request_the_server_got() -> Res<()> {
     let server = FakeServer::start([Reply::text("ok")]).await?;
@@ -194,8 +169,6 @@ async fn the_project_file_is_the_system_message_of_the_request_the_server_got() 
         [pair("system", &system_with(text)), pair("user", "hi")],
         "the built-in text, the heading and the file's text as it is are the first message; then the prompt"
     );
-    // The evidence line of the round's report: the messages of the body the fake recorded
-    // (`cargo test -p tongs-cli --test first_hour -- --nocapture`).
     println!("evidence: request messages = {:?}", messages(&server)?);
     server.shutdown().await?;
     Ok(())
@@ -215,8 +188,6 @@ async fn no_file_is_the_built_in_text_alone_and_only_the_name_agents_md_in_the_f
         "nothing was added to the built-in text"
     );
 
-    // The names of the other harnesses, and a parent folder's AGENTS.md and CLAUDE.md: none is read.
-    // 2026-12-12: marker words no built-in text can hold ("not read" is inside "cannot read").
     // RE-PIN(2026-12-12): the other harness's name here was `CLAUDE.md`. A folder with no AGENTS.md now has its CLAUDE.md
     // read (the tests below), so the folder's file of that name leaves this list for the parent's, and `GEMINI.md`, a
     // name still not read, stands in the folder. FAIL-first: the mutant that reads every `.md` name of the folder.
@@ -243,7 +214,6 @@ async fn no_file_is_the_built_in_text_alone_and_only_the_name_agents_md_in_the_f
     Ok(())
 }
 
-/// What goes between the chosen system text and the text of a `CLAUDE.md` read in place of an `AGENTS.md`.
 const CLAUDE_HEADING: &str = "\n\n# Project instructions (from CLAUDE.md)\n\n";
 
 #[tokio::test]
@@ -279,7 +249,6 @@ async fn a_folder_with_only_a_claude_md_has_it_read_under_its_own_heading_and_th
         "the answer on standard output is the answer alone: {}",
         ran.stdout
     );
-    // `--no-project-file` reads neither, and says nothing of either.
     let ran = place
         .prompt(&server.url(), "hi", None, &["--no-project-file"])
         .await?;
@@ -383,9 +352,6 @@ async fn an_agents_md_that_is_refused_is_not_answered_with_the_claude_md_beside_
 #[tokio::test]
 async fn a_script_run_sends_its_own_system_line_alone_and_never_reads_the_project_file() -> Res<()>
 {
-    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): this test asserted "the file's text, a blank line, the script's own
-    // system line". A script is the measuring tool, so the bytes it sends no longer depend on the folder it is run
-    // from, and the file is not read.
     let server =
         FakeServer::start([Reply::text("ok"), Reply::text("ok"), Reply::text("ok")]).await?;
     let place = Place::new()?;
@@ -401,7 +367,6 @@ async fn a_script_run_sends_its_own_system_line_alone_and_never_reads_the_projec
         [pair("system", "Script rules."), pair("user", "hi")],
         "the script's own line alone: nothing of the file's text, no blank line"
     );
-    // A file a prompt would refuse is no concern of a script, with the switch or without it.
     place.project(vec![b'a'; PROJECT_LIMIT + 1])?;
     for more in [&[][..], &["--no-project-file"]] {
         let ran = place.script(&server.url(), more).await?;
@@ -510,7 +475,6 @@ async fn a_link_to_nothing_is_refused_by_name_a_link_to_a_file_is_read_and_confi
     let place = Place::new()?;
     let link = place.work().join("AGENTS.md");
     let home = at(place.tmp.path(), "home")?;
-    // The review's example: `AGENTS.md -> CLAUDE.md`, and `CLAUDE.md` is gone. The name is in `ls`, so it is not "no file".
     std::os::unix::fs::symlink("CLAUDE.md", &link)?;
     let text = refusal(
         &place.prompt(&server.url(), "hi", None, &[]).await?,
@@ -550,7 +514,6 @@ async fn a_link_to_nothing_is_refused_by_name_a_link_to_a_file_is_read_and_confi
         )),
         "`tongs config` says what a session would meet, and not `absent`"
     );
-    // With the target there, the same link is read through.
     fs::write(place.work().join("CLAUDE.md"), "Rules by link.\n")?;
     let ran = place.prompt(&server.url(), "hi", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
@@ -576,7 +539,6 @@ async fn tongs_config_says_whether_the_current_folder_has_the_file_and_never_ref
     let place = Place::new()?;
     let work = place.work();
     let home = at(place.tmp.path(), "home")?;
-    // The process's folder is the real one: a temporary folder behind a link (macOS) is named by its target.
     let path = at(&fs::canonicalize(&work)?, "AGENTS.md")?;
     let config = || async {
         let ran = tongs_with(
@@ -624,7 +586,6 @@ async fn a_chat_refuses_a_project_file_it_cannot_use_before_it_takes_the_termina
     ];
     let ran = run_in(&words, Setup::default()).await?;
     refusal(&ran, 78, "project_file_too_large");
-    // Without the file's use, the next refusal is the terminal's: the project file was the first.
     let mut skipped = words.to_vec();
     skipped.push("--no-project-file");
     let ran = run_in(&skipped, Setup::default()).await?;
@@ -633,8 +594,6 @@ async fn a_chat_refuses_a_project_file_it_cannot_use_before_it_takes_the_termina
     server.shutdown().await?;
     Ok(())
 }
-
-// ---- the one-shot prompt ----
 
 #[tokio::test]
 async fn a_prompt_runs_without_a_script_the_answer_on_stdout_and_the_outcome_line_on_stderr()
@@ -702,7 +661,6 @@ async fn an_empty_pipe_adds_nothing_and_a_prompt_flag_with_the_script_flag_is_a_
         messages(&server)?,
         [pair("system", &built_in()), pair("user", "alone")]
     );
-    // Both given: a usage error, however it is spelled, and nothing runs.
     let (url, state) = (server.url(), at(place.tmp.path(), "state")?);
     let m0 = script("m0.txt");
     let m0 = m0.to_str().ok_or("a path that is not UTF-8")?;
@@ -746,7 +704,6 @@ async fn standard_input_alone_with_neither_flag_is_an_error_naming_both_flags_an
 -> Res<()> {
     let server = FakeServer::start([Reply::text("never asked")]).await?;
     let place = Place::new()?;
-    // A large input too: nothing reads it, so nothing refuses it.
     let big = vec![b'a'; STDIN_LIMIT * 2];
     let ran = place.prompt(&server.url(), "", Some(&big), &[]).await?;
     let text = refusal(&ran, 64, "nothing_to_run");
@@ -923,9 +880,6 @@ async fn in_one_folder_a_prompt_reads_the_project_file_and_a_script_does_not_and
     Ok(())
 }
 
-// ---- the answer of a prompt is whole, or the exit says it is not ----
-
-/// The outcome line and the one refusal line a prompt whose answer is not whole printed, in that order.
 fn incomplete(ran: &Ran) -> Res<(String, String)> {
     assert_eq!(
         ran.code,
@@ -972,7 +926,6 @@ async fn an_answer_cut_by_the_length_limit_is_exit_79_with_what_arrived_on_stdou
     Ok(())
 }
 
-/// The answer the defect was measured on: the model reasoned, then stopped with no text and no call.
 fn nothing() -> Reply {
     Reply::Answer(Answer::text("").with_reasoning("a long plan, and no answer"))
 }
@@ -1081,7 +1034,6 @@ async fn a_whole_answer_is_exit_0_with_one_stderr_line_and_a_script_keeps_exit_0
         "the outcome line only: {}",
         ran.stderr
     );
-    // A script measures: its outcome lines, `length` among them, are its result, and the run keeps exit 0.
     let ran = place.script(&server.url(), &[]).await?;
     assert_eq!(
         ran.code,
@@ -1100,8 +1052,6 @@ async fn a_whole_answer_is_exit_0_with_one_stderr_line_and_a_script_keeps_exit_0
     server.shutdown().await?;
     Ok(())
 }
-
-// ---- continue ----
 
 #[tokio::test]
 async fn continue_with_a_session_or_new_is_a_usage_error_and_with_nothing_to_continue_says_so()
@@ -1127,7 +1077,6 @@ async fn continue_with_a_session_or_new_is_a_usage_error_and_with_nothing_to_con
         );
         assert!(text.contains(first) && text.contains(second), "{text}");
     }
-    // Neither the state directory nor a session is there: a named refusal, before the terminal is asked for.
     for flag in ["--continue", "-c"] {
         let words = ["chat", "--endpoint", &url, "--state-dir", &state, flag];
         let text = refusal(
@@ -1148,9 +1097,6 @@ async fn continue_with_a_session_or_new_is_a_usage_error_and_with_nothing_to_con
 #[tokio::test]
 async fn a_state_directory_whose_only_journal_cannot_be_read_has_nothing_to_continue_and_counts_it()
 -> Res<()> {
-    // A journal that holds no whole line is a session that cannot be read: it is passed over and counted. A session
-    // that was made and asked nothing is another case, and needs a chat to make it: it is in `tests/chat_pty.rs`
-    // (`a_chat_that_never_asked_anything_is_not_listed`), where `-c` finds none and counts no unreadable journal.
     let place = Place::new()?;
     let sessions = place.tmp.path().join("state").join("sessions");
     let id = "0123456789abcdef0123456789abcdef";
@@ -1182,8 +1128,6 @@ async fn a_state_directory_whose_only_journal_cannot_be_read_has_nothing_to_cont
     Ok(())
 }
 
-/// `tongs chat` with `more` flags, run from `dir`, against an address nothing listens on: the refusals tested here all come
-/// before the terminal is asked for, which comes before the server is.
 async fn chat_from(place: &Place, dir: &Path, more: &[&str]) -> Res<Ran> {
     let state = at(place.tmp.path(), "state")?;
     let mut words = vec![
@@ -1204,7 +1148,6 @@ async fn chat_from(place: &Place, dir: &Path, more: &[&str]) -> Res<Ran> {
     .await
 }
 
-/// `tongs sessions` of the place's state directory, run from `dir`.
 async fn sessions_from(place: &Place, dir: &Path) -> Res<Ran> {
     let state = at(place.tmp.path(), "state")?;
     let args = [
@@ -1224,14 +1167,12 @@ async fn sessions_from(place: &Place, dir: &Path) -> Res<Ran> {
     .await
 }
 
-/// A second folder beside the place's work folder, where a chat is started from "elsewhere".
 fn elsewhere(place: &Place) -> Res<std::path::PathBuf> {
     let dir = place.tmp.path().join("elsewhere");
     fs::create_dir_all(&dir)?;
     Ok(dir)
 }
 
-/// A folder as the text of an argument.
 fn arg_of(dir: &Path) -> Res<String> {
     Ok(dir
         .to_str()
@@ -1239,7 +1180,6 @@ fn arg_of(dir: &Path) -> Res<String> {
         .to_owned())
 }
 
-/// The text a folder is recorded as and listed as: absolute, symlinks followed.
 fn canonical(dir: &Path) -> Res<String> {
     Ok(fs::canonicalize(dir)?
         .to_str()
@@ -1250,11 +1190,6 @@ fn canonical(dir: &Path) -> Res<String> {
 #[tokio::test]
 async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_only_from_the_folder_it_was_started_in()
 -> Res<()> {
-    // Replaces the test that held the first behaviour, `a_one_shot_prompt_leaves_a_session_that_continue_finds_whatever_
-    // folder_it_was_started_in` (2026-12-10, a session belongs to the folder it was started in): `-c` used to find the
-    // session of any folder. `-c` resolves the session before the terminal is asked for, so the refusal that follows
-    // tells which it did: with no session of this folder, `no_session_to_continue` (64); with one, the next refusal in
-    // line, `not_a_terminal` (78).
     let server = FakeServer::start([Reply::text("first")]).await?;
     let place = Place::new()?;
     let (work, other) = (place.work(), elsewhere(&place)?);
@@ -1267,7 +1202,6 @@ async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_only_from_the_fo
     );
     let ran = place.prompt(&server.url(), "one", None, &[]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    // `tongs sessions` lists what `tongs run -p` left, with the folder it was run in; from that folder it marks it.
     let folder = canonical(&work)?;
     let listed = sessions_from(&place, &work).await?;
     assert_eq!(listed.code, Some(0), "stderr: {}", listed.stderr);
@@ -1278,7 +1212,6 @@ async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_only_from_the_fo
         "the run's folder is the FOLDER of its line, marked as this one: {}",
         listed.stdout
     );
-    // From a folder of its own (the run of `tongs` is made in a new empty one), where it marks nothing.
     let state = arg_of(&place.tmp.path().join("state"))?;
     let from_elsewhere = tongs(
         DEADLINE,
@@ -1296,7 +1229,6 @@ async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_only_from_the_fo
         "from another folder the same line names the folder and marks nothing: {}",
         from_elsewhere.stdout
     );
-    // From another folder `-c` finds no session of its own, and says one exists elsewhere and how to open it.
     let text = refusal(
         &chat_from(&place, &other, &["-c", "--work", &there]).await?,
         64,
@@ -1309,7 +1241,6 @@ async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_only_from_the_fo
             ),
         "{text}"
     );
-    // From its own folder it is found (the next refusal is the terminal's), by `--work` and by the current directory.
     refusal(
         &chat_from(&place, &other, &["-c", "--work", &here]).await?,
         78,
@@ -1320,7 +1251,6 @@ async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_only_from_the_fo
         78,
         "not_a_terminal",
     );
-    // The other way round: the chat's folder is the current directory when no `--work` is given.
     let text = refusal(
         &chat_from(&place, &other, &["--continue"]).await?,
         64,
@@ -1334,7 +1264,6 @@ async fn a_one_shot_prompt_leaves_a_session_that_continue_finds_only_from_the_fo
     Ok(())
 }
 
-/// The id of the one session `tongs sessions` lists, from its first column.
 fn listed_id(listed: &Ran) -> Res<String> {
     Ok(listed
         .stdout
@@ -1355,13 +1284,11 @@ async fn a_session_is_opened_by_its_id_from_its_own_folder_and_from_another_only
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     let id = listed_id(&sessions_from(&place, &work).await?)?;
     let (started, current) = (canonical(&work)?, canonical(&other)?);
-    // From its own folder the id opens it: the terminal is the next thing asked for.
     refusal(
         &chat_from(&place, &other, &["--session", &id, "--work", &here]).await?,
         78,
         "not_a_terminal",
     );
-    // From another folder it is refused by name, before the terminal, naming both folders and the two ways on.
     let text = refusal(
         &chat_from(&place, &other, &["--session", &id, "--work", &there]).await?,
         64,
@@ -1374,14 +1301,11 @@ async fn a_session_is_opened_by_its_id_from_its_own_folder_and_from_another_only
         ),
         "the refusal names the session, where it was started, where it was asked for, and both ways on"
     );
-    // The current directory is the chat's folder when no `--work` is given.
     refusal(
         &chat_from(&place, &other, &["--session", &id]).await?,
         64,
         "session_in_another_folder",
     );
-    // `--here` opens it on purpose: the terminal is the next thing asked for. It does not move the session: it is still
-    // the other folder's after, which `-c` from there says.
     refusal(
         &chat_from(
             &place,
@@ -1403,7 +1327,6 @@ async fn a_session_is_opened_by_its_id_from_its_own_folder_and_from_another_only
         "the session is still the folder it was started in's: {}",
         after.stdout
     );
-    // `--here` goes only with `--session`.
     for words in [
         vec!["--here"],
         vec!["--here", "--new"],
@@ -1424,7 +1347,6 @@ async fn a_session_is_opened_by_its_id_from_its_own_folder_and_from_another_only
     Ok(())
 }
 
-/// A journal as the first release wrote it: a header and one question, with no folder anywhere.
 const OLD_JOURNAL: &str = concat!(
     r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","wire":{"version":1,"reasoning":"send"},"why":"start"}"#,
     "\n",
@@ -1488,9 +1410,6 @@ async fn a_session_written_before_folders_were_recorded_is_never_taken_for_this_
     Ok(())
 }
 
-// ---- the current folder: what only records it does not need, and what reads it still names ----
-
-/// The request bodies of the chat requests `server` got, in order.
 fn bodies(server: &FakeServer) -> Vec<String> {
     server
         .requests()
@@ -1500,7 +1419,6 @@ fn bodies(server: &FakeServer) -> Vec<String> {
         .collect()
 }
 
-/// A script run from `dir` against `url` with the state directory of `place`.
 async fn script_from(place: &Place, url: &str, dir: &Path, more: &[&str]) -> Res<Ran> {
     let (script, state) = (
         at(place.tmp.path(), "s.txt")?,
@@ -1529,9 +1447,6 @@ async fn script_from(place: &Place, url: &str, dir: &Path, more: &[&str]) -> Res
 #[tokio::test]
 async fn the_same_script_run_from_two_folders_sends_the_same_bytes_whether_or_not_one_holds_a_project_file()
 -> Res<()> {
-    // Review item 7 (2026-12-10): a script is the measuring tool, so its request must not depend on the folder it is run
-    // from. The two runs differ in the folder only: one holds an AGENTS.md (which a prompt would put in the system
-    // message), the other holds nothing; the bodies the server received are compared whole, byte for byte.
     let server = FakeServer::start([Reply::text("ok"), Reply::text("ok")]).await?;
     let place = Place::new()?;
     place.project("House rules.\nBe terse.\n")?;
@@ -1553,9 +1468,6 @@ async fn the_same_script_run_from_two_folders_sends_the_same_bytes_whether_or_no
     Ok(())
 }
 
-/// A folder whose name is not UTF-8: a current directory that exists and cannot be a work folder (a work folder is
-/// recorded in a journal, and a journal is UTF-8 text). Linux only: macOS's file system refuses such a name
-/// (`Illegal byte sequence`), and the pure test in `app/current/tests.rs` holds the property on every OS.
 #[cfg(target_os = "linux")]
 fn not_utf8_folder(place: &Place) -> Res<std::path::PathBuf> {
     use std::os::unix::ffi::OsStringExt;
@@ -1565,8 +1477,6 @@ fn not_utf8_folder(place: &Place) -> Res<std::path::PathBuf> {
     Ok(dir)
 }
 
-/// The first line of every journal in the place's state directory. A session is a folder named by 32 hex digits; the
-/// folders the store keeps beside them (`facts`, `history`) are not sessions.
 #[cfg(target_os = "linux")]
 fn first_lines(place: &Place) -> Res<Vec<String>> {
     let mut lines = Vec::new();
@@ -1589,10 +1499,6 @@ fn first_lines(place: &Place) -> Res<Vec<String>> {
 #[tokio::test]
 async fn a_current_folder_that_cannot_be_granted_stops_nothing_that_only_records_it_and_a_prompt_still_names_it()
 -> Res<()> {
-    // Review item 1 (2026-12-10): the current folder was read and granted by every command, so a directory with a name
-    // that is not UTF-8 made `tongs sessions` and a script run fail for a fact they only record or mark. Now: the list
-    // shows the sessions and marks none; a script run and a prompt with `--no-project-file` run and record no folder; a
-    // prompt that reads the folder's project file still refuses by name, and the server is not asked.
     let server = FakeServer::start([Reply::text("a"), Reply::text("b"), Reply::text("c")]).await?;
     let place = Place::new()?;
     let bad = not_utf8_folder(&place)?;
@@ -1648,7 +1554,6 @@ async fn a_current_folder_that_cannot_be_granted_stops_nothing_that_only_records
     Ok(())
 }
 
-/// `tongs run -p` from `dir`, which reads the folder's project file.
 #[cfg(target_os = "linux")]
 async fn place_prompt_from(place: &Place, url: &str, dir: &Path) -> Res<Ran> {
     let state = at(place.tmp.path(), "state")?;

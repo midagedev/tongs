@@ -1,9 +1,3 @@
-//! `tongs sessions export`: one session's path written out, as a Markdown document or as one JSON object. A pure
-//! function of the entries ([`document`]): no store, no clock and no environment, so the same journal gives the same
-//! bytes every time and a test hands in the entries it made. What a person reads is written, and the journal's
-//! bookkeeping is not. An image is its format, its size and its hash, never its bytes: the bytes are not in the journal,
-//! and a document is made to be read and handed on.
-
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -17,12 +11,8 @@ use tongs_core::units::{Bytes, UnixMillis};
 use crate::args::ExportFormat;
 use crate::civil::Date;
 
-/// The tool each call on the path so far names, by call id: a `tool` entry carries its call's id and not its tool's
-/// name, which the assistant entry that made the call carries. Only looked up by id, so its order never shows.
 type Tools = HashMap<String, String>;
 
-/// Session `session`'s path, from its root to its head `head`, as `format` writes it: a Markdown document, or one JSON
-/// object with sorted keys. `folder` is the folder the journal records, `turns` the turns the tree counts on that path.
 pub(crate) fn document(
     session: SessionId,
     head: &HeadName,
@@ -39,7 +29,6 @@ pub(crate) fn document(
     out
 }
 
-/// The session as a Markdown document: a title, what the journal records, then one section a path entry, in order.
 fn markdown(
     out: &mut String,
     session: SessionId,
@@ -48,7 +37,6 @@ fn markdown(
     turns: u32,
     entries: &[Arc<Entry>],
 ) {
-    // Writing to a `String` cannot fail.
     writeln!(out, "# Session {session}\n").ok();
     writeln!(out, "- head: {head}").ok();
     if let Some(folder) = folder {
@@ -62,8 +50,6 @@ fn markdown(
     }
 }
 
-/// One path entry as Markdown. The kinds the journal keeps for itself write nothing: a header that is not a compaction,
-/// a cut answer the next request carries, and every entry that hangs off a path entry or a head and never renders.
 fn markdown_entry(out: &mut String, entry: &Entry, tools: &mut Tools) {
     match &entry.body {
         EntryBody::Header(header) => match &header.why {
@@ -140,7 +126,6 @@ fn markdown_entry(out: &mut String, entry: &Entry, tools: &mut Tools) {
     }
 }
 
-/// Formats a `tool` entry as a Markdown section.
 fn markdown_tool_entry(out: &mut String, tool: &tongs_core::entry::ToolEntry, tools: &Tools) {
     let tool_name = tools
         .get(tool.call.as_str())
@@ -200,15 +185,12 @@ fn markdown_tool_entry(out: &mut String, tool: &tongs_core::entry::ToolEntry, to
     }
 }
 
-/// `text` in a fence with `language`, long enough that no line of the text can close it ([`fence_of`]).
 fn fenced(out: &mut String, language: &str, text: &str) {
     let body = text.strip_suffix('\n').unwrap_or(text);
     let fence = fence_of(body);
-    // Writing to a `String` cannot fail.
     writeln!(out, "{fence}{language}\n{body}\n{fence}\n").ok();
 }
 
-/// `text` as a Markdown quotation: `> ` before each of its lines.
 fn quoted(text: &str) -> String {
     text.lines()
         .map(|line| format!("> {line}"))
@@ -216,7 +198,6 @@ fn quoted(text: &str) -> String {
         .join("\n")
 }
 
-/// An image as a Markdown document names it: its format, its size and the hash of its bytes.
 fn image_note(sha256: &BlobHash, media: ImageMedia, bytes: Bytes) -> String {
     format!(
         "_(image attached: {}, {} B, sha256 {sha256})_",
@@ -225,8 +206,6 @@ fn image_note(sha256: &BlobHash, media: ImageMedia, bytes: Bytes) -> String {
     )
 }
 
-/// The session as one JSON object with sorted keys: the entries in order, each with its id, its time in UTC, its kind
-/// and what it holds.
 fn json_document(
     out: &mut String,
     session: SessionId,
@@ -246,12 +225,10 @@ fn json_document(
             .map(|entry| json_entry(entry, &mut tools))
             .collect::<Vec<_>>(),
     });
-    // A `Value` writes itself in the pretty form, as `to_string_pretty` would, and nothing can fail.
+    // WHY: a `Value` writes itself in the pretty form, as `to_string_pretty` would, and nothing can fail.
     writeln!(out, "{value:#}").ok();
 }
 
-/// One path entry as a JSON object: `id`, `at`, `kind`, then what the kind holds. An image is its hash and its size,
-/// and a call's arguments are the string the server sent, never parsed and written again.
 fn json_entry(entry: &Entry, tools: &mut Tools) -> Value {
     let mut object = Map::new();
     object.insert("id".to_owned(), json!(entry.id.to_string()));
@@ -349,7 +326,6 @@ fn json_entry(entry: &Entry, tools: &mut Tools) -> Value {
     Value::Object(object)
 }
 
-/// Populates the JSON fields for a `tool` entry.
 fn json_tool_entry(
     object: &mut Map<String, Value>,
     tool: &tongs_core::entry::ToolEntry,
@@ -400,7 +376,6 @@ fn json_tool_entry(
     }
 }
 
-/// An image as a JSON document names it: never its bytes.
 fn image_json(sha256: &BlobHash, media: ImageMedia, bytes: Bytes) -> Value {
     json!({
         "sha256": sha256.to_string(),
@@ -409,8 +384,6 @@ fn image_json(sha256: &BlobHash, media: ImageMedia, bytes: Bytes) -> Value {
     })
 }
 
-/// `YYYY-MM-DDTHH:MM:SSZ`: the civil time in UTC to the second (the journal's millisecond is more than a document
-/// needs).
 fn utc(at: UnixMillis) -> String {
     let millis = at.get();
     let second = millis / 1000 % 86_400;
@@ -461,7 +434,6 @@ mod tests {
         })
     }
 
-    /// A path of a header, a user message, a tool result, a note and a command: every kind a document writes.
     fn path() -> Vec<Arc<Entry>> {
         vec![
             entry(1, header(Why::Start)),

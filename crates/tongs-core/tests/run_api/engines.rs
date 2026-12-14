@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! A session moved onto another engine of its harness (`/model NAME` in the chat): the engine entry that records it,
-//! the requests that follow it, a reopened session that continues there, and the refusals by name. The history one
-//! engine made is sent to the next as the plain messages it is.
 
 use serde_json::Value;
 use tongs_core::engine::{CancellationToken, Engine, EngineId, ModelName};
@@ -13,7 +10,6 @@ use tongs_core::sight::{Declared, Route, Sight, SightSource};
 
 use super::support::{Scripted, Step, engine_id, kinds, rig, within};
 
-/// The second engine every test moves onto: another model on another backend.
 fn other_id() -> EngineId {
     EngineId {
         backend: "other".into(),
@@ -22,7 +18,6 @@ fn other_id() -> EngineId {
     }
 }
 
-/// The `engine` entry that says the session is on `engine`, which the host calls `name`.
 fn named(engine: &EngineId, name: &str) -> EngineEntry {
     EngineEntry {
         name: EngineName::Named(name.to_owned()),
@@ -30,7 +25,6 @@ fn named(engine: &EngineId, name: &str) -> EngineEntry {
     }
 }
 
-/// The request body's `model` and the roles of its messages.
 fn shape(body: &[u8]) -> (String, Vec<String>) {
     let value: Value = serde_json::from_slice(body).expect("the request body is JSON");
     let model = value["model"].as_str().unwrap_or_default().to_owned();
@@ -43,7 +37,6 @@ fn shape(body: &[u8]) -> (String, Vec<String>) {
     (model, roles)
 }
 
-/// `session` is asked `text`, and the turn ends.
 async fn ask(session: &Session, text: &str) {
     session
         .prompt(UserInput::typed(text), CancellationToken::new())
@@ -62,7 +55,6 @@ async fn a_moved_session_sends_its_next_request_to_the_new_engine_and_a_reopen_c
     let id = session.id();
     ask(&session, "one").await;
 
-    // Not held yet: refused by name, nothing written.
     let before = rig.entries(id).await.len();
     let error = session
         .use_engine(&named(&other_id(), "other"), Unrecorded::Record)
@@ -138,7 +130,6 @@ async fn a_moved_session_sends_its_next_request_to_the_new_engine_and_a_reopen_c
         "an engine entry is in the journal"
     );
 
-    // Reopened (the harness holds both, the second is the default): it continues on the engine it was left on.
     drop(session);
     let reopened = rig.harness.open_session(&id).await.unwrap();
     ask(&reopened, "three").await;
@@ -154,8 +145,6 @@ async fn a_moved_session_sends_its_next_request_to_the_new_engine_and_a_reopen_c
         "the first engine is the one the session was made on"
     );
 
-    // The default moves only when the host says so: a session made before that runs on the first engine, one after on
-    // the second; a default that is not held is refused by name.
     let unheld = EngineId {
         backend: "none".into(),
         served_model: ModelName::new("m3"),
@@ -220,9 +209,6 @@ async fn a_session_is_not_moved_while_a_run_is_on_and_nothing_changes() {
 #[tokio::test]
 async fn a_session_that_holds_no_engine_entry_is_recorded_only_when_the_host_says_nothing_is_taken_as_started()
  {
-    // A session made after the chat moved runs on the engine the chat holds as its default, and has no entry: the entry
-    // is what a reopened session finds, so with `Record` it is written once, and a second ask names the same engine and
-    // writes nothing.
     let rig = rig().build(vec![]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let id = session.id();
@@ -242,7 +228,6 @@ async fn a_session_that_holds_no_engine_entry_is_recorded_only_when_the_host_say
         Moved::Already
     );
     assert_eq!(kinds(&rig.entries(id).await), ["header", "engine"]);
-    // The same engine under another name is a new record: the name is what the host reads back.
     assert_eq!(
         session
             .use_engine(&named(&here, "other"), Unrecorded::Record)
@@ -254,8 +239,6 @@ async fn a_session_that_holds_no_engine_entry_is_recorded_only_when_the_host_say
         kinds(&rig.entries(id).await),
         ["header", "engine", "engine"]
     );
-    // A session with no entry that is taken as started writes nothing for the engine the host started on, however often
-    // it is asked: a chat that never moved adds nothing to a journal it was not asked about.
     let plain = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     for _ in 0..2 {
         assert_eq!(
@@ -271,8 +254,6 @@ async fn a_session_that_holds_no_engine_entry_is_recorded_only_when_the_host_say
 
 #[tokio::test]
 async fn an_entry_that_names_another_engine_is_corrected_whether_it_was_moved_or_started_as() {
-    // The journal says `other`; the host runs the session on its own engine (as started). The next ask writes the entry
-    // that says so, once: the journal always says which engine the session last ran on.
     let rig = rig().build(vec![]);
     let second = Scripted::serving(other_id(), vec![]);
     rig.harness.adopt(
@@ -321,8 +302,6 @@ async fn an_entry_that_names_another_engine_is_corrected_whether_it_was_moved_or
 
 #[tokio::test]
 async fn the_same_name_on_another_engine_id_is_a_different_entry() {
-    // `n` served model m yesterday and serves m2 now: the name is the same and the engine is not, so the entry is
-    // written (the journal records what served), and the session's requests go to the engine that serves now.
     let rig = rig().build(vec![]);
     let second = Scripted::serving(other_id(), vec![]);
     rig.harness.adopt(
@@ -351,8 +330,6 @@ async fn the_same_name_on_another_engine_id_is_a_different_entry() {
 
 #[tokio::test]
 async fn a_session_moved_and_left_without_a_turn_reopens_on_the_engine_it_was_moved_to() {
-    // No request followed the move, so the journal's requests all name the first engine: only the `engine` entry says
-    // where the session was left.
     let rig = rig().build(vec![Step::reply(&["First."])]);
     let second = Scripted::serving(other_id(), vec![Step::reply(&["Second."])]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
@@ -386,9 +363,6 @@ async fn a_session_moved_and_left_without_a_turn_reopens_on_the_engine_it_was_mo
 
 #[tokio::test]
 async fn a_session_moved_to_another_engine_takes_that_engines_sight_and_back_again() {
-    // The first engine is configured to see; the second declares, at `/props`, that its server has no image encoder. A
-    // session's sight is the engine's, decided when the session is on it: a move that left the first engine's sight
-    // behind would send pictures to a server that cannot read them, and the converse would hide them from one that can.
     let rig = rig().vision(true).build(vec![]);
     let second = Scripted::serving(other_id(), vec![]);
     second.declare(Declared {
@@ -429,8 +403,6 @@ async fn a_session_moved_to_another_engine_takes_that_engines_sight_and_back_aga
 #[tokio::test]
 async fn an_adopted_engine_has_the_configured_vision_it_was_adopted_with_and_a_new_connection_replaces_it()
  {
-    // The configuration's word is per engine, and an engine connected after the harness was made brings its own: `false`
-    // over a server that declares vision (the table's row 1), then the same server connected again with none.
     let rig = rig().build(vec![]);
     let declared = Declared {
         vision: true,

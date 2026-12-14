@@ -1,7 +1,3 @@
-//! What the status rule's left end says, tick by tick: Gleed's eyes and the rule's glow (whose turn it is), how long
-//! a finished turn took, what a narrow row drops, and the opening's Gleed. Each test reads frames of a `State` at
-//! named instants, so the plain text and the style of a cell are what a person sees at that tick.
-
 use super::*;
 use crate::buffer::Cell;
 use crate::cards::{Opening, SPLASH_COLS, header, opening_form};
@@ -39,12 +35,10 @@ fn event(s: &mut State, event: UiEvent) {
     reduce(s, Msg::Event(event));
 }
 
-/// The clock reads `ms`.
 fn at(s: &mut State, ms: u64) {
     reduce(s, Msg::Tick { at: Mono(ms) });
 }
 
-/// The person sends a message: a turn begins on the clock as it reads.
 fn send(s: &mut State) {
     reduce(s, Msg::Key(Key::char('q')));
     reduce(s, Msg::Key(Key::plain(KeyCode::Enter)));
@@ -54,7 +48,6 @@ fn ended(s: &mut State, stop: Stop) {
     event(s, UiEvent::TurnEnded { stop });
 }
 
-/// A turn that began at 0 and ended at 14 s with `stop`, the clock at the end's instant.
 fn turn_of_14s(motion: Motion, stop: Stop) -> State {
     let mut s = state(COLS, motion);
     send(&mut s);
@@ -63,7 +56,6 @@ fn turn_of_14s(motion: Motion, stop: Stop) -> State {
     s
 }
 
-/// The status rule of the frame: its text and the style of each cell.
 struct Rule {
     text: String,
     styles: Vec<Style>,
@@ -83,7 +75,6 @@ fn rule(s: &State) -> Rule {
     }
 }
 
-/// A rule of `width` cells with `left` at its left end.
 fn ruled(left: &str, width: u16) -> String {
     let fill = usize::from(width) - left.chars().count() - 1;
     format!("{left} {}", "─".repeat(fill))
@@ -102,7 +93,6 @@ fn approval() -> UiEvent {
     }
 }
 
-/// Gleed's two cells and the rule's first cell after the left text, at each of the ticks from `first`, one a tick.
 fn frames(s: &mut State, first: u64, count: u64) -> Vec<(String, Style, Style)> {
     (first..first + count)
         .map(|tick| {
@@ -121,9 +111,9 @@ fn frames(s: &mut State, first: u64, count: u64) -> Vec<(String, Style, Style)> 
 
 #[test]
 fn the_eyes_hold_still_while_the_person_decides_and_flicker_while_the_machine_waits() {
-    // 2026-12-12: re-pinned from `the_ember_holds_still_while_the_person_decides_and_breathes_while_the_
-    // machine_waits`: Gleed's eyes stand where the ember did. What it pinned holds: on the person's turn the cells,
-    // their style and the glow are the same on every tick; on the machine's they move.
+    // RE-PIN(2026-12-12): from `the_ember_holds_still_while_the_person_decides_and_breathes_while_the_ machine_waits`:
+    // Gleed's eyes stand where the ember did. What it pinned holds: on the person's turn the cells, their style and the
+    // glow are the same on every tick; on the machine's they move.
     let held = |s: &mut State| frames(s, 1, 8);
     let mut deciding = state(COLS, Motion::Full);
     send(&mut deciding);
@@ -193,8 +183,8 @@ fn a_decision_counts_its_time_while_the_eyes_stand_still() {
 
 #[test]
 fn with_reduced_motion_the_eyes_are_the_same_still_cells_at_every_instant() {
-    // 2026-12-12: re-pinned from `with_reduced_motion_the_held_ember_is_the_one_steady_ember`: one steady
-    // state at every instant is what it pinned, and the cells are now the eyes'.
+    // RE-PIN(2026-12-12): from `with_reduced_motion_the_held_ember_is_the_one_steady_ember`: one steady state at every
+    // instant is what it pinned, and the cells are now the eyes'.
     let mut deciding = state(COLS, Motion::Reduced);
     send(&mut deciding);
     event(&mut deciding, approval());
@@ -225,10 +215,10 @@ fn with_reduced_motion_the_eyes_are_the_same_still_cells_at_every_instant() {
 
 #[test]
 fn a_turn_that_ended_well_is_shown_done_in_place_and_then_says_how_long_it_took() {
-    // 2026-12-12: re-pinned from `a_turn_that_ended_well_cools_its_ember_in_place_and_says_how_long_it_took`.
-    // The four cooling frames of the ember are gone with it: for the same four ticks Gleed's eyes are shut and still,
-    // and then the words take the cells, as they took the ember's cell. What it pinned holds: the clock runs for those
-    // ticks and stops, the words come after them and stay, and are not there before.
+    // RE-PIN(2026-12-12): from `a_turn_that_ended_well_cools_its_ember_in_place_and_says_how_long_it_took`. The four
+    // cooling frames of the ember are gone with it: for the same four ticks Gleed's eyes are shut and still, and then
+    // the words take the cells, as they took the ember's cell. What it pinned holds: the clock runs for those ticks and
+    // stops, the words come after them and stay, and are not there before.
     let mut s = turn_of_14s(Motion::Full, Stop::Done);
     let mut seen = Vec::new();
     for tick in 0..COOL_TICKS {
@@ -280,7 +270,6 @@ fn a_turn_that_ended_well_is_shown_done_in_place_and_then_says_how_long_it_took(
     );
 }
 
-/// A turn that began at 0 and ended well at `ms`, the clock at the end's instant.
 fn turn_of(ms: u64, motion: Motion) -> State {
     let mut s = state(COLS, motion);
     send(&mut s);
@@ -291,9 +280,6 @@ fn turn_of(ms: u64, motion: Motion) -> State {
 
 #[test]
 fn a_turn_of_under_a_second_says_nothing_and_one_of_a_second_says_it() {
-    // The expectations come from the rule, before the run: 999 ms is under the second and says nothing; 1000 ms is a
-    // second, and says `done in 1s`. The ticks run either way (2026-12-12: Gleed's eyes, shut, stand in them
-    // where the ember cooled), then the cells are the rule's own.
     for (ms, words) in [
         (999, ruled_of_nothing()),
         (1_000, ruled("done in 1s", COLS)),
@@ -329,8 +315,6 @@ fn the_words_and_the_counter_never_disagree() {
     let mut s = state(COLS, Motion::Full);
     send(&mut s);
     at(&mut s, 14_000);
-    // 14 s is the clock's 175th tick, the 43rd frame of the wink: its fourth, since 175 / 4 leaves 43 and 43 leaves 3
-    // of 4.
     assert_eq!(
         eyes_of(&s).0,
         "▗╺",
@@ -458,7 +442,6 @@ fn a_turn_that_did_not_end_well_says_nothing_of_how_long_it_took() {
     }
 }
 
-/// The status rule of an idle UI that has nothing to say: a rule and nothing else.
 fn ruled_of_nothing() -> String {
     "─".repeat(usize::from(COLS))
 }
@@ -500,8 +483,6 @@ fn a_turn_drawn_again_from_the_journal_says_nothing_of_how_long_it_took() {
     }
 }
 
-/// What a turn that began at `began` says on its rule at `now`: Gleed's eyes as they wink then, a space, and the
-/// counter.
 fn working(began: u64, now: u64) -> String {
     ruled(
         &format!(
@@ -515,11 +496,9 @@ fn working(began: u64, now: u64) -> String {
 
 #[test]
 fn a_turn_that_starts_while_the_ember_cools_ends_the_cooling_in_either_order() {
-    // The turn starts, then the clock reads.
     let mut start_then_tick = turn_of_14s(Motion::Full, Stop::Done);
     send(&mut start_then_tick);
     at(&mut start_then_tick, 14_000 + TICK_MS);
-    // The clock reads, then the turn starts.
     let mut tick_then_start = turn_of_14s(Motion::Full, Stop::Done);
     at(&mut tick_then_start, 14_000 + TICK_MS);
     send(&mut tick_then_start);
@@ -538,7 +517,6 @@ fn a_turn_that_starts_while_the_ember_cools_ends_the_cooling_in_either_order() {
             "{order}: a running turn animates"
         );
     }
-    // The next turn's end is its own: it cools from there, and says its own time.
     for s in [&mut start_then_tick, &mut tick_then_start] {
         at(s, 20_000);
         ended(s, Stop::Done);
@@ -606,7 +584,6 @@ fn an_edit_that_starts_ends_the_words_whether_the_ember_cooled_or_not() {
             None,
             "nothing moves while the person edits (cooled first: {cooled_first})"
         );
-        // Leaving the edit brings back nothing: what the rule said of the turn ended with the edit's start.
         reduce(&mut s, Msg::Key(Key::plain(KeyCode::Esc)));
         let text = rule(&s).text;
         assert!(
@@ -822,7 +799,6 @@ fn the_run_alone_says_whose_turn_it_is() {
     );
 }
 
-/// A new session's opening as the person sees it, one string per row.
 fn opening(cols: u16, held: Held) -> Vec<String> {
     let mut s = state(cols, Motion::Full);
     event(
@@ -842,9 +818,6 @@ fn opening(cols: u16, held: Held) -> Vec<String> {
 
 #[test]
 fn the_opening_shows_gleed_in_the_pose_the_engines_state_names_at_72_columns() {
-    // The rows are the design sheet's cells for each state, placed from column 1 with the wordmark from column 10
-    // (see `cards::tests`, which derives them). Plain text tells the four poses apart without colour.
-    // 2026-12-11 (the vision verdict on the header): re-pinned to the sheet's new cells, as `cards::tests`.
     assert_eq!(
         opening(COLS, Held::Empty),
         [
@@ -922,7 +895,6 @@ fn the_narrow_header_does_not_say_what_the_engine_holds() {
     );
 }
 
-/// The hint row `state` draws at `width`: the completion row of `offer`, or without one the row of keys.
 fn hint_row(state: &State, width: u16, offer: Option<&Offer>) -> String {
     let mut buf = Buffer::new(width, 1);
     match offer {
@@ -932,8 +904,6 @@ fn hint_row(state: &State, width: u16, offer: Option<&Offer>) -> String {
     buf.row_text(0)
 }
 
-/// The status line `row` ends with: the longest form of `state`'s status line that is a suffix of it, empty when the row
-/// shows none.
 fn status_in(state: &State, row: &str) -> String {
     gauge_forms(state)
         .iter()
@@ -945,10 +915,6 @@ fn status_in(state: &State, row: &str) -> String {
 
 #[test]
 fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
-    // 2026-12-11: the property the earlier pins of `slash::tests` (a width of 49, then 55, and a rule that let the status
-    // line stand beside the whole list and the list less one name) did not hold: with the completion row on the screen,
-    // the status line reads what it reads without it. On 80 columns, with eight commands, the model name had vanished from
-    // the status line while the person typed `/`.
     let mut s = state(100, Motion::Full);
     s.model = Some("qwen3.8-27b q4".to_owned());
     s.context = Some((Tokens(44_000), Some(Tokens(131_072))));
@@ -957,7 +923,6 @@ fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
         full, "qwen3.8-27b q4 · 44k/131k ctx (33%)",
         "the status line the test reads"
     );
-    // The narrowest width the plain hint row draws the whole status line at.
     let narrowest = (1..=200)
         .find(|width| status_in(&s, &hint_row(&s, *width, None)) == full)
         .expect("a wide row shows the whole status line");
@@ -978,7 +943,6 @@ fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
             );
         }
     }
-    // Below that width the completion row may show more of the status line than the keys do, never less.
     for width in 1..narrowest {
         let without = status_in(&s, &hint_row(&s, width, None));
         for offer in &lists {
@@ -991,8 +955,6 @@ fn the_completion_row_never_costs_the_status_line_any_of_its_text() {
     }
 }
 
-/// The status line's forms in text, longest first, for a state that names `window` and has had `used` counted and holds
-/// no model, no warmth and no title: the meter's own forms.
 fn meter_forms(used: u64, window: Option<u64>) -> Vec<String> {
     let mut s = state(100, Motion::Full);
     s.context = Some((Tokens(used), window.map(Tokens)));
@@ -1004,8 +966,6 @@ fn meter_forms(used: u64, window: Option<u64>) -> Vec<String> {
 
 #[test]
 fn the_meter_reads_the_count_the_window_and_the_share_at_four_sizes() {
-    // The share is the integer floor of used over the window (never 100 while there is room), the count and the window
-    // use the meter's own units.
     for (used, whole, share, count) in [
         (912, "912/131k ctx (0%)", "912 ctx (0%)", "912 ctx"),
         (4_100, "4.1k/131k ctx (3%)", "4.1k ctx (3%)", "4.1k ctx"),
@@ -1049,9 +1009,6 @@ fn the_meter_shows_nothing_until_a_request_reports_one() {
 
 #[test]
 fn the_meter_never_costs_the_model_name() {
-    // 2026-12-11: the meter yields to the model name. The property, as the
-    // completion row's: at every width, with the keys' row or with the completion row, a row that has room for the model
-    // when the status line holds no meter has the model when it holds one.
     let mut with_meter = state(100, Motion::Full);
     with_meter.model = Some("qwen3.8-27b q4".to_owned());
     with_meter.context = Some((Tokens(44_000), Some(Tokens(131_072))));
@@ -1089,10 +1046,6 @@ fn the_meter_never_costs_the_model_name() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Gleed's eyes at the left of the rule (2026-12-12).
-
-/// The rule's first two cells: their text and the style of the first.
 fn eyes_of(s: &State) -> (String, Style) {
     let rule = rule(s);
     (
@@ -1101,8 +1054,6 @@ fn eyes_of(s: &State) -> (String, Style) {
     )
 }
 
-/// The status rule of the frame at any width: the row over the composer's first. A rule narrow enough may hold a
-/// single rule cell, which `rule` does not find.
 fn status_row(s: &State) -> String {
     let mut buf = Buffer::new(1, 1);
     let frame = view(s, &mut buf);
@@ -1116,7 +1067,6 @@ fn status_row(s: &State) -> String {
         .unwrap_or_default()
 }
 
-/// A turn that works with nothing else alive, the clock at `ms`.
 fn working_at(ms: u64, motion: Motion) -> State {
     let mut s = state(COLS, motion);
     send(&mut s);
@@ -1124,12 +1074,10 @@ fn working_at(ms: u64, motion: Motion) -> State {
     s
 }
 
-/// A rule of `width` cells that is all rule.
 fn bare(width: u16) -> String {
     "─".repeat(usize::from(width))
 }
 
-/// A row made by hand: `head`, then `dashes` cells of rule, then `tail`.
 fn row_of(head: &str, dashes: usize, tail: &str) -> String {
     format!("{head}{}{tail}", "─".repeat(dashes))
 }
@@ -1141,9 +1089,6 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_wink_and_the_wor
     let ash = palette().style(Role::Dim);
     let open = "▗▗".to_owned();
 
-    // The machine works and the rule's indicator is the one that moves: the eyes wink, a frame every four ticks, in
-    // the opening's flame colour, and the words follow them after a space. Derived before the run from the frames
-    // `▗▗ ╺▗ ▗▗ ▗╺` and the frame being the tick over four, modulo four.
     for (tick, cells) in [
         (0, "▗▗"),
         (3, "▗▗"),
@@ -1168,7 +1113,6 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_wink_and_the_wor
             "tick {tick}: the eyes, a space, then the words"
         );
     }
-    // The turn works and another row carries the ember: the eyes are open and still, in ash, and the word is gone.
     for (what, alive) in [
         (
             "the answer streams",
@@ -1205,7 +1149,6 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_wink_and_the_wor
             rule(&s).text
         );
     }
-    // The machine waits on something the core named: the eyes wink as while it works.
     let mut waiting = working_at(0, Motion::Full);
     event(
         &mut waiting,
@@ -1236,8 +1179,6 @@ fn while_the_machine_works_or_waits_on_something_named_the_eyes_wink_and_the_wor
 
 #[test]
 fn the_composers_bang_and_command_chips_keep_their_colour_and_weight_and_have_no_background() {
-    // 2026-12-13: written with the quieting pass. The rule of the look: a painted band means a selected row or a block of
-    // content, and a chip the person is typing is neither. FAIL-first: both chips were drawn on `Tint::Badge`.
     let pal = palette();
     let row = |text: &str| {
         composer_row_line(
@@ -1278,9 +1219,6 @@ fn the_composers_bang_and_command_chips_keep_their_colour_and_weight_and_have_no
 
 #[test]
 fn the_eyes_and_the_clock_beside_them_stand_one_space_apart_and_neither_has_a_tint() {
-    // 2026-12-13: written with the quieting pass. The eyes' two cells looked like a fault beside a clock that was
-    // painted on a badge. FAIL-first: the clock's cells were on `Tint::Badge`. The eyes are one pair of cells, one
-    // space follows them and the words or the clock start at the fourth cell; no cell of the left end has a background.
     let thinks = UiEvent::ReasoningDelta {
         text: "Look at the failing test first.".to_owned(),
     };
@@ -1339,7 +1277,6 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
     let slits = "▐▐".to_owned();
     let shut = "╺╺".to_owned();
 
-    // The person decides: the eyes are narrowed to slits and still, in ash.
     let mut deciding = working_at(0, Motion::Full);
     event(&mut deciding, approval());
     assert_eq!(
@@ -1354,7 +1291,6 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
         "the decision's words after the eyes and a space: {:?}",
         rule(&deciding).text
     );
-    // The person asked the turn to stop: the eyes are shut and still, in ash.
     let mut stopping = working_at(0, Motion::Full);
     reduce(&mut stopping, Msg::Key(Key::plain(KeyCode::Esc)));
     assert_eq!(
@@ -1368,7 +1304,6 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
         "the stop's word after the eyes and a space: {:?}",
         rule(&stopping).text
     );
-    // The turn ended well: the eyes are shut for the ticks before its words, and the words take the cells.
     let cooling = turn_of_14s(Motion::Full, Stop::Done);
     assert_eq!(
         eyes_of(&cooling),
@@ -1383,7 +1318,6 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
         "its words take the cells: {:?}",
         rule(&done).text
     );
-    // No turn runs: the rule has no eyes, as it had no ember.
     let idle = state(COLS, Motion::Full);
     assert_eq!(rule(&idle).text, ruled_of_nothing(), "idle: the rule alone");
     let mut refused = working_at(0, Motion::Full);
@@ -1403,8 +1337,6 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
 
 #[test]
 fn from_forty_one_columns_the_rule_has_the_eyes_and_below_it_the_words_take_their_cells() {
-    // The width alone decides, for every thing a turn does. At 40 columns the row is the row at 41 without its
-    // first three cells: the eyes and their space go whole, never cut, and the words move into their place.
     fn pair(build: impl Fn(&mut State)) -> (String, String) {
         let mut wide = state(EYES_COLS, Motion::Full);
         build(&mut wide);
@@ -1412,8 +1344,6 @@ fn from_forty_one_columns_the_rule_has_the_eyes_and_below_it_the_words_take_thei
         build(&mut narrow);
         (status_row(&wide), status_row(&narrow))
     }
-    // The row at 40: the row at 41 without its first three cells, and two cells of rule where they were (the row is one
-    // cell narrower, and its words three cells nearer the left).
     let strip = |wide: &str| {
         let mut row: String = wide.chars().skip(3).collect();
         row.push_str("──");
@@ -1466,7 +1396,6 @@ fn from_forty_one_columns_the_rule_has_the_eyes_and_below_it_the_words_take_thei
     });
     assert!(wide.starts_with("▗▗ 0s ─"), "{wide:?}");
     assert_eq!(narrow, strip(&wide), "a quiet clock");
-    // The ticks before a finished turn's words: the eyes at 41 columns, a bare rule below.
     let done = |cols: u16| {
         let mut s = state(cols, Motion::Full);
         send(&mut s);
@@ -1515,11 +1444,6 @@ fn from_forty_one_columns_the_rule_has_the_eyes_and_below_it_the_words_take_thei
 #[test]
 fn a_turn_that_measured_its_speed_shows_the_eyes_for_the_cooling_and_then_the_words_the_rule_gives_it()
  {
-    // The eyes of a turn that ended well are two cells and the rule's own space; the speed is said by the words that
-    // follow them, which take the cells. Derived before the run: the words are `done in 17s`, then with 60 columns
-    // `· ~142 tok/s · pp 2.1k tok/s` and from the width that holds it `· first token 0.4s` (the speed line's own rule:
-    // the parts leave from the right, and all of them under 60 columns). The eyes change none of it: the words and
-    // their width rules are the same whether the turn cooled first (full motion) or not (reduced motion).
     let figures = Figures {
         decode: Some(DecodeRate {
             milli: 142_300,
@@ -1579,7 +1503,6 @@ fn a_turn_that_measured_its_speed_shows_the_eyes_for_the_cooling_and_then_the_wo
     }
 }
 
-/// A turn that works on a conversation whose tree holds a prompt, with `mode` in force when there is one, `cols` wide.
 fn on_a_tree(cols: u16, mode: Option<ApprovalMode>) -> State {
     let mut s = state(cols, Motion::Full);
     if let Some(mode) = mode {
@@ -1597,12 +1520,6 @@ fn on_a_tree(cols: u16, mode: Option<ApprovalMode>) -> State {
 
 #[test]
 fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
-    // The rule of a narrow row, derived before the run from the widths of its parts. A turn that works, nothing
-    // else alive, the clock at 0: its left words are fifteen cells with the eyes and their space (three, where the
-    // ember's glyph and its space were two) and twelve without. With a mode in force the right end is `mode edits`
-    // from 40 columns (ten cells, and the rule reserves five more beside them) and `edits` below (five cells, and the
-    // same five): the left words are cut to what is left of the row. The eyes come at 41, one column after the mode's
-    // full word, so that at 40 the words alone leave the breadcrumb its path.
     fn with_mode(cols: u16) -> State {
         let mut s = state(cols, Motion::Full);
         event(
@@ -1627,8 +1544,6 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
     assert!(Room::Whole.crumb(), "room for the breadcrumb from 41");
     assert!(Room::Words.crumb(), "and to 30");
     assert!(!Room::State.crumb(), "and none below 30");
-    // 1. From 41 columns: the eyes and their space, the words whole, and the mode's full word. 2026-12-12: the dashes
-    // are one fewer than before the space (the head is 16 cells where it was 15; 16 + 12 + 13 is 41).
     assert_eq!(
         status_row(&with_mode(41)),
         row_of("▗▗ working (0s) ", 12, " mode edits ─"),
@@ -1639,8 +1554,6 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
         row_of("▗▗ working (0s) ", 51, " mode edits ─"),
         "80 columns"
     );
-    // 2. At 40 the eyes go and the words take their cells (13 + 14 + 13 is 40), the mode's full word still there; below
-    // 40 the mode loses its word `mode`.
     assert_eq!(
         status_row(&with_mode(40)),
         row_of("working (0s) ", 14, " mode edits ─"),
@@ -1656,7 +1569,6 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
         "working (0s) ─ edits ─",
         "22 columns: the last width where the words are whole beside the mode's word"
     );
-    // 3. Then the left words are cut from their end, and the mode's word stays.
     for (cols, cut) in [
         (21, "working (0…"),
         (20, "working (…"),
@@ -1671,7 +1583,6 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
             "{cols} columns: the words cut, the mode's word whole"
         );
     }
-    // 4. At 10 the words are gone; at 8 the mode's word goes: the rule alone.
     assert_eq!(status_row(&with_mode(10)), "── edits ─", "10 columns");
     assert_eq!(status_row(&with_mode(9)), "─ edits ─", "9 columns");
     assert_eq!(status_row(&with_mode(8)), bare(8), "8 columns");
@@ -1680,9 +1591,6 @@ fn a_narrow_row_drops_its_parts_in_order_by_its_width_alone() {
 
 #[test]
 fn the_breadcrumb_comes_and_goes_by_width_beside_the_eyes_and_the_modes_word() {
-    // The breadcrumb comes and goes by width too: from 30 columns, in what the rest of the row leaves (at most
-    // half the row). No mode in force, and a tree whose path is `start › fix parser` (eighteen cells; the active
-    // turn's label is ten, and `… › ` before a cut path is four).
     assert_eq!(
         status_row(&on_a_tree(41, None)),
         "▗▗ working (0s) ──── start › fix parser ─",
@@ -1708,19 +1616,11 @@ fn the_breadcrumb_comes_and_goes_by_width_beside_the_eyes_and_the_modes_word() {
         row_of("working (0s) ", 16, ""),
         "29 columns, no mode: no breadcrumb below 30, though the room would hold the active turn"
     );
-    // With a mode in force the path and the mode's word are one piece, three cells apart, and the path is cut
-    // to what is left of it.
     assert_eq!(
         status_row(&on_a_tree(80, Some(ApprovalMode::Edits))),
         row_of("▗▗ working (0s) ", 30, " start › fix parser · mode edits ─",),
         "80 columns: everything"
     );
-    // 2026-12-12: the eyes come from 41 columns, not 40, for this row. With the eyes and their space at 40 the path
-    // has seven cells (the row less the left words, the mode's word and the cells around them), and a path under eight
-    // cells is not drawn: the eyes would cost the breadcrumb, and the rule would show the mode's word alone
-    // (`▗▗ working (0s) ─────────── mode edits ─`). At 41 the path has the eight it needs, which hold the active turn cut,
-    // `fix par…`; at 40 the words alone leave it ten, which hold it whole. FAIL-first: the eyes from 40 columns made
-    // this row at 40 the mode's word alone, the breadcrumb gone.
     assert_eq!(
         status_row(&on_a_tree(41, Some(ApprovalMode::Edits))),
         "▗▗ working (0s) ─ fix par… · mode edits ─",
@@ -1745,9 +1645,6 @@ fn the_breadcrumb_comes_and_goes_by_width_beside_the_eyes_and_the_modes_word() {
 
 #[test]
 fn on_a_row_that_draws_the_eyes_they_are_whole_at_every_width() {
-    // The most the rule reserves for its right end is 33 cells: ten for the longest mode word, eighteen for the
-    // sandbox's shortest words with their separator, five beside them. From 41 columns the left words so keep
-    // at least eight, more than the eyes' two and their space: the eyes are never what a cut row loses.
     let sandboxes = [
         None,
         Some(SandboxShown::Unconfined {
@@ -1814,10 +1711,6 @@ fn on_a_row_that_draws_the_eyes_they_are_whole_at_every_width() {
 
 #[test]
 fn the_opening_s_rule_by_width_is_one_for_gleed_and_the_served_pieces_go_from_the_right() {
-    // `State::open` decides by one function, `opening_form`: the drawing from 40 columns and the one-row header
-    // below. Derived before the run from the widths of the pieces
-    // (a model of 14 cells, an engine of 8, a folder of 12, three between them): the header's text starts at
-    // column 7 and the drawing's at column 10.
     for (cols, form) in [
         (0, Opening::Header),
         (39, Opening::Header),
@@ -1831,7 +1724,6 @@ fn the_opening_s_rule_by_width_is_one_for_gleed_and_the_served_pieces_go_from_th
         (40, 40, 41),
         "the opening's drawing from 40 columns, the status rule's eyes from 41: at 40 their three cells would leave the breadcrumb's path seven"
     );
-    // What the opening says of what serves the session: ten cells into the drawing's last row, seven into the header.
     let served = |held: Held, cols: u16| -> String {
         let rows = opening(cols, held);
         match rows.len() {
@@ -1879,8 +1771,6 @@ fn the_opening_s_rule_by_width_is_one_for_gleed_and_the_served_pieces_go_from_th
             "{held:?}: the drawing goes at 40 columns and no text with it: the header says what the drawing did"
         );
     }
-    // As the row narrows, the pieces go from the right: the folder first, then the drawing itself, then the
-    // engine, then the model. The wordmark stays.
     let all = "qwen3.8-27b q4 ∙ bloomery ∙ ~/src/parser";
     let two = "qwen3.8-27b q4 ∙ bloomery";
     let one = "qwen3.8-27b q4";
@@ -1905,10 +1795,6 @@ fn the_opening_s_rule_by_width_is_one_for_gleed_and_the_served_pieces_go_from_th
         Some("tongs"),
         "and the wordmark stays"
     );
-    // The rule is by width alone, and its one cost is stated: the drawing's row starts three columns further
-    // right than the header's, so from 47 to 49 columns it says one piece less than a 39-column terminal would,
-    // where a header would say all three. A rule that compared the two piece by piece would swap the drawing for
-    // the header and back four times between 39 and 50 columns; this one swaps once, at 40.
     assert_eq!(served(Held::Warm, 47), two, "47 columns");
     assert_eq!(
         header("qwen3.8-27b q4", "bloomery", "~/src/parser", 47, palette()).plain(),
@@ -1917,7 +1803,6 @@ fn the_opening_s_rule_by_width_is_one_for_gleed_and_the_served_pieces_go_from_th
     );
 }
 
-/// A small repeatable generator: the same sequence every run.
 struct Dice(u64);
 
 impl Dice {

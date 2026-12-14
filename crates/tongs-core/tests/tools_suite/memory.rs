@@ -1,9 +1,3 @@
-//! `remember` and `forget` as the loop meets them (design §7.7): the specs the model reads, the plan each call makes, the
-//! approval modes that judge it as a write, and the text each call answers with. The files they change are covered in
-//! `notebook.rs`.
-//!
-//! The expected texts are written out here, never read from the code under test.
-
 use std::fs;
 use std::sync::Arc;
 
@@ -37,8 +31,6 @@ fn notebook(dir: &TempDir) -> Arc<Notebook> {
     ))
 }
 
-/// A toolbox over a work folder in `dir` with the built-in tools and the two memory ones, a gate over `approver` in the
-/// mode of the returned seat.
 fn toolbox(dir: &TempDir, approver: Arc<dyn Approver>) -> (Toolbox, Arc<ModeSeat>) {
     let work = dir.dir("work");
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("the built-ins");

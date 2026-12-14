@@ -1,16 +1,3 @@
-//! The session list: saved sessions as resume cards on the alternate screen, each saying where it was, how big it is
-//! and what resuming it costs.
-//!
-//! ```text
-//! tongs · sessions                                         ↑↓ move  ⏎ resume  esc close
-//!
-//! ▸ fix the parser on empty input                                     12 turns · 41k
-//!   ~/src/parser · qwen3.8-27b · 2 min ago                ● warm · resumes at once
-//!
-//!   port the lexer to nom                                              7 turns · 18k
-//!   ~/src/parser · qwen3.8-27b · yesterday            ○ cold · re-reads up to 18k ~ 8 s
-//! ```
-
 use crate::buffer::Buffer;
 use crate::event::{Cost, LeftOut, SessionCard, SessionId, Tail};
 use crate::fuzzy::{FilterStep, ListFilter, match_score, push_highlighted};
@@ -20,20 +7,16 @@ use crate::style::{Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::clean;
 
-/// Rows a card takes: its title, its facts, a blank.
 const CARD_ROWS: u16 = 3;
 
-/// The listed sessions and the selection, and how many sessions the list leaves out.
 #[derive(Debug, Default)]
 pub(crate) struct SessionsModel {
     sessions: Vec<SessionCard>,
     selected: usize,
     left_out: LeftOut,
-    /// Explicit `/` live fuzzy search state machine (`Off` when browsing normally).
     filter: ListFilter,
 }
 
-/// `just now`, `4 min ago`, `3 h ago`, `yesterday`, `5 days ago`.
 pub(crate) fn age(secs: u64) -> String {
     const MINUTE: u64 = 60;
     const HOUR: u64 = 60 * MINUTE;
@@ -51,7 +34,6 @@ pub(crate) fn age(secs: u64) -> String {
     }
 }
 
-/// Puts `right` at the right edge of a row that has `left`, when both fit with two cells between.
 pub(crate) fn put_pair(buf: &mut Buffer, y: u16, left: &Line, right: Option<&Line>) {
     let width = buf.width();
     let right = right.filter(|right| left.width() + right.width() + 2 <= width);
@@ -61,7 +43,6 @@ pub(crate) fn put_pair(buf: &mut Buffer, y: u16, left: &Line, right: Option<&Lin
     }
 }
 
-/// The key hints: keys in text, what they do in ash.
 pub(crate) fn hints(pairs: &[(&str, &str)], palette: Palette) -> Line {
     let mut line = Line::new();
     for (i, (key, does)) in pairs.iter().enumerate() {
@@ -75,7 +56,6 @@ pub(crate) fn hints(pairs: &[(&str, &str)], palette: Palette) -> Line {
     line
 }
 
-/// An overlay's title: the wordmark, then what the overlay is.
 pub(crate) fn overlay_title(what: &str, palette: Palette) -> Line {
     let mut line = Line::styled("tongs", palette.style(Role::Accent).bold());
     line.push_text(" · ", palette.style(Role::Faint));
@@ -100,13 +80,10 @@ impl SessionsModel {
         }
     }
 
-    /// The model, told how many sessions the list leaves out.
     pub(crate) fn left_out(self, left_out: LeftOut) -> SessionsModel {
         SessionsModel { left_out, ..self }
     }
 
-    /// The quiet line that says sessions exist that this list does not offer, and where to find them: the counts as a
-    /// person says them, in the longest form that fits `width` and then the shortest. `None` when nothing is left out.
     fn left_out_line(&self, width: u16, palette: Palette) -> Option<Line> {
         let LeftOut {
             other_folders,
@@ -141,17 +118,14 @@ impl SessionsModel {
         ))
     }
 
-    /// Whether the `/` fuzzy search bar is currently open.
     pub(crate) const fn is_filtering(&self) -> bool {
         self.filter.is_on()
     }
 
-    /// Opens the `/` fuzzy search bar.
     pub(crate) fn start_filter(&mut self) {
         self.filter.start(self.sessions.len(), self.selected);
     }
 
-    /// Appends a character to the `/` search query.
     pub(crate) fn filter_push(&mut self, c: char) {
         let sessions = &self.sessions;
         let fallback = self.selected;
@@ -160,7 +134,6 @@ impl SessionsModel {
         });
     }
 
-    /// Removes the last character from the `/` search query.
     pub(crate) fn filter_pop(&mut self) {
         let sessions = &self.sessions;
         let fallback = self.selected;
@@ -169,7 +142,6 @@ impl SessionsModel {
         });
     }
 
-    /// Closes the `/` search bar, keeping selection on the highlighted card when one exists.
     pub(crate) fn clear_filter(&mut self) {
         if let Some(idx) = self.filter.close() {
             self.selected = idx;
@@ -217,7 +189,6 @@ impl SessionsModel {
             Cost::Warm(tail) => {
                 let mut line = Line::styled("● ", on(Role::Accent));
                 line.push_text("warm", on(Role::Accent).bold());
-                // Nothing to re-read resumes at once; an engine that keeps the session and re-reads a tail says what it reads.
                 let rest = match tail {
                     Tail::Nothing => " · resumes at once".to_owned(),
                     Tail::Reads(reread) => format!(" · re-reads {}", at_most(reread.tokens)),
@@ -325,7 +296,6 @@ impl SessionsModel {
         }
     }
 
-    /// Draws the list over the whole buffer, the selected card in view, and what resuming it means on the last row.
     pub(crate) fn draw(&self, buf: &mut Buffer, palette: Palette) {
         let (w, h) = (buf.width(), buf.height());
         if w == 0 || h == 0 {
@@ -360,7 +330,6 @@ impl SessionsModel {
             );
             buf.put_line(0, 1, &bar.truncated(w), w);
         }
-        // The line about what is left out takes the last row, when the screen has a row for it.
         let note = self.left_out_line(w, palette).filter(|_| h >= 4);
         let note_rows = u16::from(note.is_some());
         if let Some(note) = &note {
@@ -385,8 +354,6 @@ impl SessionsModel {
         };
         let footer = u16::from(h >= 6);
         let room = h.saturating_sub(list_top + footer + note_rows);
-        // The window of the cards the rows hold is the layout owner's: the selected card is always in it, and a line says
-        // how many cards are hidden above and below. With a filter the cards are its hits, in its order.
         let (visible_len, cursor) = match active_filter {
             Some(active) => (active.hits().len(), active.cursor()),
             None => (self.sessions.len(), self.selected),
@@ -423,7 +390,6 @@ impl SessionsModel {
             y += CARD_ROWS;
         }
         if span.below > 0 && y > list_top && y - 1 < h {
-            // The line under the last card is set where the gap after it would be.
             buf.put_line(0, y - 1, &more(span.below, palette), w);
         }
         if footer > 0
@@ -483,8 +449,6 @@ fn draw_session_footer(card: &SessionCard, buf: &mut Buffer, y: u16, w: u16, pal
     buf.put_line(0, y, &line, w);
 }
 
-/// Puts a left/right pair on one session card row; when `selected`, paints a continuous `Tint::Selected` surface from
-/// column 0 to `buf.width()` when surfaces are active.
 fn put_card_row(
     buf: &mut Buffer,
     y: u16,
@@ -610,8 +574,8 @@ mod tests {
             "where, on what, when, and warm: {:?}",
             rows[3]
         );
-        // 2026-12-12: re-pinned. The price's "about" mark is `~`, one cell in every terminal, where it was
-        // `≈`, which is East Asian Ambiguous (one or two cells by the terminal).
+        // RE-PIN(2026-12-12): The price's "about" mark is `~`, one cell in every terminal, where it was `≈`, which is
+        // East Asian Ambiguous (one or two cells by the terminal).
         assert!(
             rows[6].ends_with("○ cold · re-reads up to 18k ~ 8 s"),
             "a cold session names its price: {:?}",
@@ -667,8 +631,6 @@ mod tests {
 
     #[test]
     fn a_session_the_engine_keeps_is_warm_with_its_tail_named_and_one_that_it_does_not_is_cold() {
-        // 2026-12-11: a live-append:1 server keeps the session and re-reads a tail of tens of tokens; the
-        // list said cold, as it did of a session the engine had lost.
         let kept = SessionCard {
             price: Price {
                 reread: Some(Tokens(22)),
@@ -705,8 +667,6 @@ mod tests {
 
     #[test]
     fn a_price_is_warm_while_the_engine_keeps_at_least_what_it_may_read_again() {
-        // 2026-12-11: one function gives the word, for the list, the tree, the opening picture and the
-        // resume card. The boundary both ways, the report's case, and the two readings it replaces.
         let held = |reread: Option<u64>, kept: Option<u64>| {
             Price {
                 reread: reread.map(Tokens),
@@ -735,13 +695,11 @@ mod tests {
             Held::Warm,
             "nothing to read again is warm with no kept count"
         );
-        // The report's reopen on a live-append:1 server: 2.2k kept, up to 22 read again.
         assert_eq!(
             held(Some(22), Some(2_200)),
             Held::Warm,
             "a tail read again against a long kept prefix is warm"
         );
-        // Not "some kept": a few hundred of thousands read again is not warm whatever the word's old rule said.
         assert_eq!(
             held(Some(14_000), Some(300)),
             Held::Cold,

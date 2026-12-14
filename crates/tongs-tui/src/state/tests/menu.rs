@@ -1,7 +1,3 @@
-//! The menu `/mode` and `/model` open over the status rule: the keys it takes while the person has typed nothing, what
-//! Enter asks for, what Esc writes, the row that names its keys, and the line that says rows of an answer are above the
-//! screen.
-
 use super::super::*;
 use super::{committed, enter, event, screen, state, type_text};
 use crate::event::{Engine, Held};
@@ -23,7 +19,6 @@ fn shift_tab() -> Key {
     }
 }
 
-/// A state with the header drawn, `edits` in force and the config's engines named, the chat on `local`.
 fn opened(cols: u16, rows: u16) -> State {
     let mut s = state(cols, rows);
     event(
@@ -61,7 +56,6 @@ fn run_line(s: &mut State, line: &str) -> Vec<Effect> {
     enter(s)
 }
 
-/// The live region's rows as text.
 fn rows(s: &State) -> Vec<String> {
     screen(s).0
 }
@@ -75,7 +69,6 @@ fn up_and_down_move_the_cursor_and_enter_asks_for_the_mode_it_is_on() {
     let mut s = opened(80, 24);
     assert_eq!(run_line(&mut s, "/mode"), []);
     assert!(has(&s, "▸ edits"), "the cursor starts on the mode in force");
-    // Down: the cursor is on `plan`, and the mode in force keeps its own mark.
     assert_eq!(press(&mut s, KeyCode::Down), []);
     assert!(has(&s, "▸ plan"), "{:?}", rows(&s));
     assert!(
@@ -83,7 +76,6 @@ fn up_and_down_move_the_cursor_and_enter_asks_for_the_mode_it_is_on() {
         "the mode in force is still marked: {:?}",
         rows(&s)
     );
-    // The ends stop the cursor: three more downs stay on `all`, five ups stay on `ask`.
     for _ in 0..3 {
         press(&mut s, KeyCode::Down);
     }
@@ -92,7 +84,6 @@ fn up_and_down_move_the_cursor_and_enter_asks_for_the_mode_it_is_on() {
         press(&mut s, KeyCode::Up);
     }
     assert!(has(&s, "▸ ask"), "{:?}", rows(&s));
-    // Enter asks for what `/mode plan` asks for, and the menu is gone without a row in the transcript.
     press(&mut s, KeyCode::Down);
     press(&mut s, KeyCode::Down);
     assert_eq!(
@@ -195,7 +186,6 @@ fn what_the_person_types_takes_the_keys_back_from_the_menu() {
         "the menu stays on screen until something is written or Esc: {:?}",
         rows(&s)
     );
-    // Enter sends the text, as it always does; the menu goes into the transcript first.
     let effects = enter(&mut s);
     assert!(
         matches!(effects.as_slice(), [Effect::Submit { .. }]),
@@ -259,7 +249,6 @@ fn shift_tab_still_cycles_the_mode_and_the_cursor_follows_the_mode_in_force() {
 
 #[test]
 fn a_menu_is_for_an_idle_chat_with_something_to_choose_from() {
-    // A turn running: the answer goes into the transcript at once, beside what is written.
     let mut s = opened(80, 24);
     type_text(&mut s, "explain the parser");
     enter(&mut s);
@@ -271,7 +260,6 @@ fn a_menu_is_for_an_idle_chat_with_something_to_choose_from() {
             .any(|row| row.contains("engines in the config")),
         "the rows it always was"
     );
-    // One engine in the config: nothing to choose, the rows it always was.
     let mut one = opened(80, 24);
     event(
         &mut one,
@@ -320,8 +308,6 @@ fn the_line_that_says_rows_are_above_stands_over_the_rule_until_the_next_key() {
         screen_rows.get(at + 1).is_some_and(|row| row.contains('─')),
         "the line is the row over the status rule: {screen_rows:?}"
     );
-    // The number is the rows of the answer the screen cannot hold above the live region (the line itself is one of its
-    // rows), counted once when the answer was put.
     let visible = usize::from(s.rows - frame.rows);
     assert_eq!(
         usize::from(s.above),
@@ -333,11 +319,9 @@ fn the_line_that_says_rows_are_above_stands_over_the_rule_until_the_next_key() {
         screen_rows[at].contains(&format!("↑ {} lines above", s.above)),
         "{screen_rows:?}"
     );
-    // The next key takes it away: whatever it is.
     press(&mut s, KeyCode::Char('x'));
     assert_eq!(s.above, 0);
     assert!(!has(&s, "lines above"), "{:?}", rows(&s));
-    // An answer the screen holds says nothing.
     let mut tall = opened(100, 40);
     run_line(&mut tall, "/help");
     assert_eq!(tall.above, 0);
@@ -346,9 +330,6 @@ fn the_line_that_says_rows_are_above_stands_over_the_rule_until_the_next_key() {
 
 #[test]
 fn the_hint_row_under_an_open_menu_names_the_keys_of_that_menu() {
-    // 2026-12-13: written with the quieting pass. One row named the keys of every menu (`esc close`), and the theme's
-    // own keys (`tab dark/light`, `esc cancel`: Esc reverts there) stood in its title. FAIL-first: the theme's hint row
-    // said `esc close` and its title said `tab dark/light`.
     let mut s = opened(100, 24);
     for command in ["/mode", "/model"] {
         run_line(&mut s, command);

@@ -1,9 +1,3 @@
-//! What a server lists, checked before tongs keeps any of it. A server's tool list goes into every request's header and
-//! its bytes are the server's choice, so the list has bounds: how many tools, how long a description and how large an
-//! input schema. A tool over a bound is skipped by name ([`Skipped`]) and keeps nothing but its name; a list over its
-//! count fails the start ([`McpError::TooManyTools`]), never shortened. Each tool is checked as its page arrives, so
-//! what the start holds is bounded and what it does after its last await (building the tools) is bounded work.
-
 use std::fmt;
 
 use serde_json::value::RawValue;
@@ -15,32 +9,25 @@ use super::text::ListedText;
 use crate::tools::ToolError;
 use crate::units::Bytes;
 
-/// The most tools one server may list. A list over it fails the start: the model gets no shortened list.
 // PIN(2026-12-10): design value; a model cannot choose among more, and with the two limits below the start holds and
 // builds at most 256 x (8 KiB + 32 KiB) = 10 MiB of tool text [d] after its last await.
 pub(super) const MAX_TOOLS: usize = 256;
 
-/// The most bytes of one tool's description.
 // PIN(2026-12-10): design value; 8 KiB is about 2k tokens at 4 bytes a token [d]. A description is a sentence or a
 // paragraph; past this it is documentation sent with every request.
 const MAX_DESCRIPTION: Bytes = Bytes::new(8 * 1024);
 
-/// The most bytes of one tool's input schema.
 // PIN(2026-12-10): design value; 32 KiB is about 8k tokens at 4 bytes a token [d]. A schema past it is generated, not
 // written, and costs more of every request than the tool is worth.
 const MAX_SCHEMA: Bytes = Bytes::new(32 * 1024);
 
-/// The two parts of a listed tool that have a size limit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToolPart {
-    /// The tool's description.
     Description,
-    /// The tool's `inputSchema`.
     InputSchema,
 }
 
 impl ToolPart {
-    /// The most bytes this part may have.
     #[must_use]
     pub const fn limit(self) -> Bytes {
         match self {
@@ -49,7 +36,6 @@ impl ToolPart {
         }
     }
 
-    /// The part's name in a message.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -65,42 +51,25 @@ impl fmt::Display for ToolPart {
     }
 }
 
-/// A tool the server listed that tongs did not register, and why. One case a reason, each holding the name in the form
-/// its check left it: a name that failed the check is text (and only its head), a name that passed is a
-/// [`McpToolName`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Skipped {
-    /// `mcp__<server>__<tool>` is not a tool name (a capital, a `-`, a `.`, or over 64 bytes); never renamed.
     Misnamed {
-        /// The server.
         server: ServerName,
-        /// The name as the server listed it (its head, when long).
         tool: ListedText,
     },
-    /// A description or an input schema is over its limit.
     TooLarge {
-        /// The server.
         server: ServerName,
-        /// The tool.
         tool: McpToolName,
-        /// The part over its limit.
         part: ToolPart,
-        /// The part's size.
         bytes: Bytes,
     },
-    /// The tool's name fits and its parts are within their limits, and it still cannot be registered: its
-    /// `inputSchema` is unusable ([`ToolError::BadSchema`]) or the server listed the name twice
-    /// ([`ToolError::DuplicateTool`]).
     Unusable {
-        /// The tool.
         tool: McpToolName,
-        /// Why.
         error: ToolError,
     },
 }
 
 impl Skipped {
-    /// The tool's name as the server listed it (its head, when it is not a tool name and long).
     #[must_use]
     pub fn tool(&self) -> &str {
         match self {
@@ -109,7 +78,6 @@ impl Skipped {
         }
     }
 
-    /// Why the tool was skipped, as the error a person reads.
     #[must_use]
     pub fn error(&self) -> ToolError {
         match self {
@@ -139,26 +107,17 @@ impl fmt::Display for Skipped {
     }
 }
 
-/// A listed tool whose name and sizes passed: what [`McpServer`](super::McpServer) builds its tool from.
 pub(super) struct Fitting {
-    /// The tool's own name on the server.
     pub(super) name: McpToolName,
-    /// Its description, if it has one.
     pub(super) description: Option<String>,
-    /// Its `inputSchema`, as the bytes the server sent.
     pub(super) schema: Box<RawValue>,
 }
 
-/// One listed tool after the checks of its name and sizes.
 pub(super) enum Offered {
-    /// Within every limit.
     Fits(Fitting),
-    /// Over one: only its name is kept.
     Skip(Skipped),
 }
 
-/// `tool`, as listed by `server`, checked: its name first, then its description, then its schema. The first check it
-/// fails is its reason, and a skipped tool drops its description and schema here.
 pub(super) fn offer(server: &ServerName, tool: RemoteTool) -> Offered {
     let RemoteTool {
         name,
@@ -203,7 +162,6 @@ pub(super) fn offer(server: &ServerName, tool: RemoteTool) -> Offered {
 mod tests {
     use super::*;
 
-    /// A tool as a page lists it, read the way a page's tools are read.
     fn remote(name: &str, description: Option<&str>, schema: &str) -> RemoteTool {
         let listed = serde_json::json!({
             "name": name,
@@ -235,7 +193,6 @@ mod tests {
             ),
             "one byte over is skipped, naming the part and its size"
         );
-        // `{"p":"…"}` is 8 bytes of frame around the padding.
         let schema_at = format!(r#"{{"p":"{}"}}"#, "s".repeat(32 * 1024 - 8));
         assert!(
             matches!(

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use tongs_core::entry::{Entry, EntryBody, NoteEntry, NoteKind, Origin, UserEntry};
 use tongs_core::ids::EntryId;
@@ -7,7 +8,6 @@ use tongs_core::units::UnixMillis;
 
 use super::*;
 
-/// The date of these parts.
 const fn ymd(year: i64, month: u8, day: u8) -> Date {
     Date { year, month, day }
 }
@@ -38,12 +38,10 @@ fn typed(at: u8) -> Arc<Entry> {
     )
 }
 
-/// The kinds due with memory off, which is what every note but the memory note is judged with.
 fn kinds(path: &[Arc<Entry>], attention: Attention) -> Vec<NoteKind> {
     due(&PathNotes::of(path), attention, Memory::Off)
 }
 
-/// The kinds due with memory on.
 fn kinds_remembering(path: &[Arc<Entry>], attention: Attention) -> Vec<NoteKind> {
     due(&PathNotes::of(path), attention, Memory::On)
 }
@@ -79,8 +77,6 @@ fn the_place_note_is_written_once_whatever_comes_after() {
 
 #[test]
 fn a_session_with_a_message_and_no_place_note_never_gets_one() {
-    // A journal made before notes existed holds a message and no note: its first run under this build writes no place
-    // note, so a session's bytes before this change stay what they were.
     let before = [typed(1)];
     assert_eq!(kinds(&before, Attention::Attended), []);
     assert_eq!(
@@ -283,7 +279,6 @@ fn a_test_names_the_day_through_the_seat_and_the_clock_is_the_machine_s() {
     );
 }
 
-/// The notes of a file that holds `rows`, read the way a session reads it.
 fn notes_of(rows: &[&str]) -> Notes {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(

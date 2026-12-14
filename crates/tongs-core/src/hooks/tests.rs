@@ -1,6 +1,3 @@
-//! Unit and process-level tests for lifecycle hooks: protocol, bounds, matcher grammar, approval monotonicity,
-//! process-group cleanup, environment allow-list, and sequential chaining.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -183,7 +180,6 @@ fn protocol_encodes_tongs_and_compat_fields_for_all_events() {
 
 #[test]
 fn protocol_decodes_session_prompt_and_pre_tool_verdicts() {
-    // session_start
     assert_eq!(
         decode_session_start(&raw(0, "", "")),
         Ok(SingleSessionStart::Pass)
@@ -206,7 +202,6 @@ fn protocol_decodes_session_prompt_and_pre_tool_verdicts() {
         "exit 2 is a failure on non-blocking session_start"
     );
 
-    // user_prompt
     assert_eq!(
         decode_user_prompt("p", &raw(2, "", "secret detected")),
         Ok(SingleUserPrompt::Block("secret detected".into()))
@@ -223,7 +218,6 @@ fn protocol_decodes_session_prompt_and_pre_tool_verdicts() {
         Ok(SingleUserPrompt::Add("ticket=123".into()))
     );
 
-    // pre_tool
     assert_eq!(
         decode_pre_tool("g", &raw(2, "", "dangerous command")),
         Ok(SinglePreTool::Deny("dangerous command".into()))
@@ -290,7 +284,6 @@ fn protocol_decodes_session_prompt_and_pre_tool_verdicts() {
             ask: super::protocol::RewriteAsk::Ask(Some("check rewrite".to_owned())),
         }
     );
-    // Supplying both arguments and updatedInput is rejected.
     let dup = decode_pre_tool(
         "g",
         &raw(0, r#"{"arguments":{"a":1},"updatedInput":{"b":2}}"#, ""),
@@ -301,7 +294,6 @@ fn protocol_decodes_session_prompt_and_pre_tool_verdicts() {
 
 #[test]
 fn protocol_decodes_post_stop_compact_end_and_rejects_bad_output() {
-    // post_tool
     assert_eq!(
         decode_post_tool(&raw(0, r#"{"feedback":"lint warning"}"#, "")),
         Ok(SinglePostTool {
@@ -335,7 +327,6 @@ fn protocol_decodes_post_stop_compact_end_and_rejects_bad_output() {
         HookFailureKind::Exit
     );
 
-    // stop
     assert_eq!(
         decode_stop("s", &raw(2, "", "run tests first")),
         Ok(SingleStop::Continue("run tests first".into()))
@@ -355,13 +346,11 @@ fn protocol_decodes_post_stop_compact_end_and_rejects_bad_output() {
         Ok(SingleStop::Continue("check clippy".into()))
     );
 
-    // pre_compact
     assert_eq!(
         decode_pre_compact(&raw(0, r#"{"instruction":"preserve\n  all   SHAs"}"#, "")),
         Ok(SinglePreCompact::Instruction("preserve all SHAs".into()))
     );
 
-    // session_end
     assert_eq!(decode_session_end(&raw(0, "", "")), Ok(()));
     assert_eq!(
         decode_session_end(&raw(0, r#"{"suppressOutput":true}"#, "")),
@@ -374,7 +363,6 @@ fn protocol_decodes_post_stop_compact_end_and_rejects_bad_output() {
         HookFailureKind::BadOutput
     );
 
-    // Garbage / unknown keys / truncated stdout
     assert_eq!(
         decode_pre_tool("g", &raw(0, "not json at all", ""))
             .unwrap_err()
@@ -402,7 +390,6 @@ fn protocol_decodes_post_stop_compact_end_and_rejects_bad_output() {
 
 #[test]
 fn plain_non_json_stdout_is_context_on_session_start_and_user_prompt_only() {
-    // Plain text on session_start and user_prompt (exit 0) is accepted as bounded context.
     assert_eq!(
         decode_session_start(&raw(0, "  branch=main\nstatus=clean  \n", "")),
         Ok(SingleSessionStart::Add("branch=main\nstatus=clean".into())),
@@ -414,7 +401,6 @@ fn plain_non_json_stdout_is_context_on_session_start_and_user_prompt_only() {
         "plain stdout on user_prompt becomes trimmed context"
     );
 
-    // Bounded to CONTEXT_MAX_BYTES (4 KiB) UTF-8 head, including when truncated mid-codepoint at stdout_limit.
     let long_plain = "가".repeat(2000);
     let Ok(SingleSessionStart::Add(bounded)) = decode_session_start(&raw(0, &long_plain, ""))
     else {
@@ -427,7 +413,7 @@ fn plain_non_json_stdout_is_context_on_session_start_and_user_prompt_only() {
     );
 
     let mut cut_utf8 = "가".repeat(2000).into_bytes();
-    cut_utf8.push(0xEA); // incomplete leading UTF-8 byte at truncation boundary
+    cut_utf8.push(0xEA);
     let truncated_plain = RawOutput {
         code: 0,
         stdout: cut_utf8,
@@ -444,7 +430,6 @@ fn plain_non_json_stdout_is_context_on_session_start_and_user_prompt_only() {
         "truncated plain stdout still yields bounded 4 KiB UTF-8 head"
     );
 
-    // Malformed or unknown-key JSON starting with `{` NEVER falls back silently to plain text (R4).
     assert_eq!(
         decode_session_start(&raw(0, "  {\"context\": \"unclosed", ""))
             .unwrap_err()
@@ -479,7 +464,6 @@ fn plain_non_json_stdout_is_context_on_session_start_and_user_prompt_only() {
         "truncated JSON starting with '{{' must still fail as BadOutput"
     );
 
-    // Invalid UTF-8 bytes in plain stdout still fail loudly.
     let bad_utf8 = RawOutput {
         code: 0,
         stdout: vec![b'o', b'k', 0xFF, b'\n'],
@@ -493,7 +477,6 @@ fn plain_non_json_stdout_is_context_on_session_start_and_user_prompt_only() {
         "non-UTF-8 plain stdout must fail as BadOutput"
     );
 
-    // All other events still reject plain non-JSON stdout.
     assert_eq!(
         decode_pre_tool("g", &raw(0, "plain text", ""))
             .unwrap_err()
@@ -533,7 +516,6 @@ fn plain_non_json_stdout_is_context_on_session_start_and_user_prompt_only() {
 
 #[test]
 fn plain_stdout_matches_json_control_cleaning_and_treats_non_object_json_as_plain_text() {
-    // JSON arrays and quoted strings do not start with `{`, so they are plain text under this rule by design.
     assert_eq!(
         decode_session_start(&raw(0, "[1, 2, 3]\n", "")),
         Ok(SingleSessionStart::Add("[1, 2, 3]".into())),
@@ -545,8 +527,6 @@ fn plain_stdout_matches_json_control_cleaning_and_treats_non_object_json_as_plai
         "a quoted JSON string on user_prompt does not start with '{{' and is plain text by design"
     );
 
-    // Control characters, ANSI escapes, and bidi overrides decode identically to JSON `{"context": ...}`
-    // and produce the exact same cleaned `head_line`.
     let hostile = "branch\x1b[31m\x07\r\u{9b}\u{202e}main\nsecond line";
     let hostile_json = serde_json::json!({ "context": hostile }).to_string();
     let plain_start = decode_session_start(&raw(0, hostile, "")).unwrap();
@@ -593,8 +573,6 @@ fn pre_tool_verdict_can_never_widen_approval_gate() {
         .with_mode(Arc::clone(&mode_seat))
         .with_rules(Arc::new(rules));
 
-    // Even in mode `all` AND matching an allow rule, hook `Ask` forces Ask (with empty always_key)
-    // and hook `Deny` forces Bar::DeniedByHook.
     let allowed_cmd = shell_plan(&folder, "git status");
     assert!(matches!(
         gate.judge_under(&allowed_cmd, ApprovalMode::All),
@@ -633,7 +611,6 @@ fn pre_tool_verdict_can_never_widen_approval_gate() {
         Judgment::Settled(Admission::Barred(Bar::DeniedByHook { .. }))
     ));
 
-    // A deny rule stays DeniedByRule regardless of hook Pass or Ask.
     let denied_cmd = shell_plan(&folder, "rm -rf build");
     for verdict in [
         PreToolVerdict::Pass,
@@ -652,7 +629,6 @@ fn pre_tool_verdict_can_never_widen_approval_gate() {
         );
     }
 
-    // Plan mode stays PlanMode regardless of hook Pass or Ask.
     let target = folder.resolve("a.txt").unwrap();
     let write_plan = Plan::new(
         PlanToolName::new("write").unwrap(),
@@ -664,8 +640,6 @@ fn pre_tool_verdict_can_never_widen_approval_gate() {
         Judgment::Settled(Admission::Barred(Bar::PlanMode))
     ));
 
-    // Rewrite verdicts go through the exact same gate: cannot widen deny rules, plan mode, or ask mode,
-    // carry `hook_rewrite()`, and with `ask: Some(...)` force an ask with empty `always_key` even under mode All.
     let rewrite_pass = PreToolVerdict::Rewrite {
         hook: "redirect".into(),
         origin: HookOrigin::Project,
@@ -736,7 +710,6 @@ fn tool_matcher_shares_grammar_with_permission_rules() {
     );
     assert!(mcp_all.matches(&mcp_plan));
 
-    // Shared error reporting with Rule
     assert_eq!(
         ToolMatcher::parse("shell(git * push)", &HOOK_TOOLS)
             .unwrap_err()
@@ -839,7 +812,6 @@ async fn timed_out_hook_kills_whole_process_group_leaving_no_child() {
 
     let pid_text = std::fs::read_to_string(&pid_file).expect("grandchild pid was recorded");
     let child_pid: i32 = pid_text.trim().parse().expect("valid pid");
-    // Give the kernel a brief beat to reap the killed process.
     let mut alive = true;
     for _ in 0..20 {
         if kill(Pid::from_raw(child_pid), None) == Err(Errno::ESRCH) {
@@ -1023,7 +995,6 @@ async fn post_tool_filter_allows_shorter_or_equal_bytes_and_rejects_longer() {
         error_name: None,
     };
 
-    // Equal-length redaction (9 -> 9 bytes) succeeds.
     let redact = HookSpec::new(
         "redact".into(),
         HookEvent::PostTool,
@@ -1052,8 +1023,6 @@ async fn post_tool_filter_allows_shorter_or_equal_bytes_and_rejects_longer() {
         })
     );
 
-    // Shorter replacement (100 -> 4 bytes) succeeds; a following hook returning 5 bytes (> 4) fails
-    // with FilterTooLong while the valid 4-byte filter stands.
     let shrink = HookSpec::new(
         "shrink".into(),
         HookEvent::PostTool,
@@ -1124,13 +1093,11 @@ fn notify_encodes_payload_ignores_stdout_and_defaults_to_5s_timeout() {
     assert_eq!(payload["session_name"], "fix-parser");
     assert_eq!(payload["reason"], "hook review asks: confirm push");
 
-    // Exit 0 ignores arbitrary non-JSON or blocking JSON stdout completely.
     assert_eq!(decode_notify(&raw(0, "not even json!!!", "")), Ok(()));
     assert_eq!(
         decode_notify(&raw(0, r#"{"decision":"block","context":"ignored"}"#, "")),
         Ok(())
     );
-    // Non-zero exit (including exit 2) is reported as a failure.
     assert_eq!(
         decode_notify(&raw(2, "", "webhook unreachable"))
             .unwrap_err()

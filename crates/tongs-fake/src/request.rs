@@ -1,19 +1,3 @@
-//! The chat request as the fake reads it: the fields it uses, checked as the server it imitates checks them, with
-//! unknown fields ignored.
-//!
-//! Two sets of refusals. The first holds for every profile: a body that is not JSON (`tests/shapes/*/41-bad-json`), a
-//! `messages` that is not an array (`40-bad-messages`), and the type checks bloomery 0.4.6's source makes on the fields
-//! the fake reads (`crates/serve/src/api.rs`, `render_chat`: a message that is not an object or has no string `role`,
-//! a `content` of no accepted type, a `tools` that is not an array) [r]. The second holds only for the profiles that
-//! write OpenAI's wire ([`Dialect::follows_openai_schema`]): tool specs of the documented shape, string `arguments` in a
-//! tool call, and a tool result that answers a call [u: from OpenAI's documented errors; neither captured server
-//! refuses these, so a client's mistake there passes on them and the fake does not copy that for them].
-//!
-//! Images are the third: an `image_url` part is read in the roles the dialect reads one in (a `user` message; any role on
-//! `llama-server`), its `data:` URL decoded by the fake's own decoder, and a server told to refuse images
-//! ([`ImageInput::Refused`]) answers with its own words. In the messages the fake keeps, an image's URL is replaced by the
-//! SHA-256 of its decoded bytes, so a prompt is the same prompt exactly when its images are.
-
 use serde_json::Value;
 
 use crate::api_error::ApiError;
@@ -21,30 +5,18 @@ use crate::config::ImageInput;
 use crate::dialect::{BlindRefusal, Dialect, ImageRoles};
 use crate::image::{PLACEHOLDER, SeenImage, read_data_url};
 
-/// `POST /v1/chat/completions`, the fields the fake acts on.
 #[derive(Debug)]
 pub(crate) struct ChatRequest {
-    /// The model name, echoed in the answer; the fake serves any.
     pub(crate) model: Option<String>,
-    /// The messages, each a JSON object with a string `role`; checked by [`ChatRequest::parse`]. An image part's URL is
-    /// replaced by `image:sha256:<hex of its decoded bytes>`.
     pub(crate) messages: Vec<Value>,
-    /// The images of every message, in order, as decoded.
     pub(crate) images: Vec<SeenImage>,
-    /// Whether the answer is a server-sent event stream.
     pub(crate) stream: bool,
-    /// Whether a stream ends with a chunk carrying `usage` (a stream without this reports none, as OpenAI's does).
     pub(crate) include_usage: bool,
-    /// Tool specs; part of the header unit of the prompt. An empty list is no tools [u: the Qwen templates read an
-    /// empty list as none; no capture sends one], so it is `None` here and `tools: []` and no `tools` share a prefix.
     pub(crate) tools: Option<Value>,
-    /// Template render settings; part of the header unit of the prompt.
     pub(crate) chat_template_kwargs: Option<Value>,
 }
 
 impl ChatRequest {
-    /// Reads a request body as `dialect`'s server would. A body that is not a chat request is a 400 whose message says
-    /// why and whose `param` (where the dialect writes one) names the top-level field at fault.
     pub(crate) fn parse(
         body: &[u8],
         dialect: Dialect,
@@ -115,12 +87,10 @@ impl ChatRequest {
     }
 }
 
-/// A 400, boxed: an error answer is large and a refusal is the rare path.
 fn refuse(message: String, param: Option<&str>) -> Box<ApiError> {
     Box::new(ApiError::invalid_request(message, param))
 }
 
-/// A boolean field: absent or `null` is false, any other type a 400 naming `param`.
 fn flag(value: Option<&Value>, param: &str) -> Result<bool, Box<ApiError>> {
     match value {
         None | Some(Value::Null) => Ok(false),
@@ -132,7 +102,6 @@ fn flag(value: Option<&Value>, param: &str) -> Result<bool, Box<ApiError>> {
     }
 }
 
-/// The checks on `messages` that every profile makes, then the ones OpenAI's schema adds.
 fn check_messages(messages: &[Value], dialect: Dialect) -> Result<(), Box<ApiError>> {
     for (index, message) in messages.iter().enumerate() {
         let Value::Object(fields) = message else {
@@ -169,8 +138,6 @@ fn check_messages(messages: &[Value], dialect: Dialect) -> Result<(), Box<ApiErr
     Ok(())
 }
 
-/// Reads every image part of `messages`, in order, and puts the SHA-256 of its decoded bytes where its URL was. Refused
-/// as the dialect's server refuses: by role first, then by having no image input, then for a URL that is not an image.
 fn read_images(
     messages: &mut [Value],
     dialect: Dialect,
@@ -224,7 +191,6 @@ fn read_images(
 }
 
 impl ChatRequest {
-    /// What the fake decoded of the request's images, for [`Reply::EchoImages`](crate::Reply::EchoImages).
     pub(crate) fn echo_images(&self) -> String {
         let mut lines = vec![format!("images: {}", self.images.len())];
         lines.extend(self.images.iter().map(|image| {
@@ -239,7 +205,6 @@ impl ChatRequest {
     }
 }
 
-/// OpenAI's schema for tool specs: `{"type": "function", "function": {"name": ...}}`.
 fn check_tool_specs(tools: &[Value]) -> Result<(), Box<ApiError>> {
     for (index, tool) in tools.iter().enumerate() {
         let is_function = tool.get("type").and_then(Value::as_str) == Some("function");
@@ -256,8 +221,6 @@ fn check_tool_specs(tools: &[Value]) -> Result<(), Box<ApiError>> {
     Ok(())
 }
 
-/// OpenAI's schema for tool calls and their results: a call's `arguments` is a string (R24), and a `tool` message has
-/// the `tool_call_id` of a call in the assistant message just before its run of tool messages.
 fn check_tool_traffic(messages: &[Value]) -> Result<(), Box<ApiError>> {
     let mut open_calls: Vec<&str> = Vec::new();
     for (index, message) in messages.iter().enumerate() {
@@ -309,7 +272,6 @@ fn check_tool_traffic(messages: &[Value]) -> Result<(), Box<ApiError>> {
     Ok(())
 }
 
-/// What a JSON value is, for a message that says what it got.
 fn kind_of(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",

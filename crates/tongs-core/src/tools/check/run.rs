@@ -1,6 +1,3 @@
-//! Starting a checker: one command, through the same launcher and under the same sandbox and environment as a `shell`
-//! call, with its own short limits. What comes back is a named outcome; nothing here fails the write that was made.
-
 use std::io;
 use std::path::Path;
 
@@ -17,21 +14,15 @@ use crate::tools::support::blocking;
 // PIN(2026-12-12): design values of a checker's limits: two seconds is some thirty times a `node --check` start and the
 // longest a person waits behind a write for a verdict [u]; 8 KiB holds a syntax error and its banner many times over
 // and bounds what a runaway checker can make the process hold.
-/// How long a checker may run before it is ended.
 pub(crate) const TIMEOUT: Millis = Millis::new(2_000);
-/// The most output bytes of a checker that are kept.
 pub(crate) const OUTPUT_BYTES: usize = 8 * 1024;
 
-/// What a checker did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Ran {
-    /// It exited with `code`, having written `output`.
     Exited { code: i32, output: String },
-    /// It did not run to an exit that says anything about the file.
     Skipped(SkipWhy),
 }
 
-/// Runs `argv` in the work folder and reads it to its end.
 pub(crate) async fn run(cx: &ToolCx, argv: Vec<String>, cancel: &CancellationToken) -> Ran {
     let Ok(confine) = cx.shell().sandbox.confine(&cx.work().writable_roots()) else {
         return Ran::Skipped(SkipWhy::SandboxRefused);
@@ -69,8 +60,6 @@ pub(crate) async fn run(cx: &ToolCx, argv: Vec<String>, cancel: &CancellationTok
     }
 }
 
-/// The session's temp folder, where a script written out for a parser goes: only a session whose sandbox is enforced
-/// has one.
 pub(crate) fn temp_dir(cx: &ToolCx) -> Option<std::path::PathBuf> {
     cx.shell()
         .sandbox

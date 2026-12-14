@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! An answer that ends with `stop` and holds no text and no call (design §6.3): it is kept off the path as an `empty`
-//! entry, the turn is asked once more after a `note` entry that says so, and a second empty answer in the turn ends the
-//! run. Nothing of the empty answer, its reasoning included, is in the request that asks again.
 
 use std::sync::Arc;
 
@@ -27,7 +24,6 @@ fn go() -> CancellationToken {
     CancellationToken::new()
 }
 
-/// The answer the defect was measured on: the model reasoned, then ended its turn with `stop`, no text and no call.
 pub(super) fn silent() -> Step {
     Step::reply(&[])
         .reasoning(&["a long plan, ", "and no answer"])
@@ -35,19 +31,16 @@ pub(super) fn silent() -> Step {
         .completion(18)
 }
 
-/// The text of the one note the re-ask is sent after.
 pub(super) fn note_text() -> String {
     format!(
         "{NOTE_LEAD}your last answer held neither text nor a tool call. Call a tool, or answer in text."
     )
 }
 
-/// The body of request `n` as the engine saw it.
 fn body(rig: &Rig, n: usize) -> String {
     String::from_utf8(rig.engine.seen()[n].body.clone()).unwrap()
 }
 
-/// `TurnEnded`'s ends among `events`, in order.
 fn ends(events: &[Event]) -> Vec<TurnEnd> {
     events
         .iter()
@@ -123,9 +116,6 @@ async fn a_first_answer_with_nothing_in_it_is_asked_again_once_and_the_run_goes_
         (NoteKind::Empty, note_text().as_str())
     );
 
-    // Three requests, and the second is the first with the note after it: the note joins the user message it follows,
-    // so the message count is the first's, nothing of the empty answer is in it, and everything before the user's text
-    // is byte for byte the first request's.
     let seen = rig.engine.seen();
     assert_eq!(seen.len(), 3, "a request each");
     assert_eq!(
@@ -155,7 +145,6 @@ async fn a_first_answer_with_nothing_in_it_is_asked_again_once_and_the_run_goes_
     );
 }
 
-/// What a run announced of its first attempt's end, the empty note and its second attempt's start, in order.
 fn announced(events: &[Event]) -> Vec<&'static str> {
     events
         .iter()
@@ -245,7 +234,6 @@ async fn an_empty_answer_after_a_tool_result_is_asked_again_with_the_note_as_a_m
     let closing = second
         .rfind(']')
         .expect("a request body holds its messages in an array");
-    // The messages of the second request are a prefix of the third's: its bytes up to the array's end, then the note.
     assert!(
         third.starts_with(&second[..closing]),
         "the history before the note is byte for byte what the empty answer's request sent"
@@ -409,7 +397,6 @@ async fn blank_space_is_no_text_and_an_empty_answer_with_it_is_asked_again() {
 
 #[tokio::test]
 async fn with_no_turn_left_an_empty_answer_is_not_asked_again_and_no_note_is_written() {
-    // One turn: the empty answer used the run's only request, so nothing is asked again and no note is written.
     let one = Limits {
         turns: 1,
         ..Limits::default()
@@ -435,7 +422,6 @@ async fn with_no_turn_left_an_empty_answer_is_not_asked_again_and_no_note_is_wri
 
 #[tokio::test]
 async fn the_re_ask_is_a_request_of_the_run_and_counts_toward_its_turns() {
-    // Two turns: the re-ask is the second.
     let two = Limits {
         turns: 2,
         ..Limits::default()
@@ -459,8 +445,6 @@ async fn the_re_ask_is_a_request_of_the_run_and_counts_toward_its_turns() {
 
 #[tokio::test]
 async fn an_empty_answer_on_the_last_allowed_turn_ends_the_run_as_an_answer_with_no_call_does() {
-    // A limit reached by a turn of calls leaves no room for a re-ask: the empty answer of the last allowed turn is the
-    // end, not the turn limit.
     let dir = TempDir::new("empty-at-limit");
     dir.file("a.txt", "alpha\n");
     let two = Limits {
@@ -480,7 +464,6 @@ async fn an_empty_answer_on_the_last_allowed_turn_ends_the_run_as_an_answer_with
 
 #[tokio::test]
 async fn the_last_turn_after_the_limit_is_never_asked_again() {
-    // The limit's last request asks for no call; an empty answer to it ends the run at the limit, as any answer to it does.
     let dir = TempDir::new("empty-limit-turn");
     dir.file("a.txt", "alpha\n");
     let one = Limits {
@@ -511,8 +494,6 @@ async fn the_last_turn_after_the_limit_is_never_asked_again() {
 
 #[tokio::test]
 async fn an_empty_answer_after_retried_requests_is_still_asked_again() {
-    // The first attempt is refused with 429 and sent again; its answer is empty and is asked again; the re-ask is refused
-    // with 503 once and sent again too.
     let rig = rig().build(vec![
         Step::refuse(http(429, "rate_limit_error", Some(0))),
         silent(),
@@ -554,8 +535,6 @@ async fn an_empty_answer_after_retried_requests_is_still_asked_again() {
 
 #[tokio::test]
 async fn a_lost_connection_on_the_re_ask_is_a_server_that_went_away_not_one_never_there() {
-    // The empty answer is an answer: the engine is known to be there, so a connection lost on the re-ask is waited
-    // for and sent again, as it is after any answer.
     let rig = rig().build(vec![
         silent(),
         Step::refuse(connect()),
@@ -577,7 +556,6 @@ async fn a_token_that_fires_while_the_re_ask_waits_ends_the_run_cancelled_with_t
         let (session, cancel) = (session.clone(), cancel.clone());
         async move { session.prompt(typed("Go."), cancel).await }
     });
-    // The engine has the re-ask: the second request is seen and the step that hangs is taken.
     within(async {
         while rig.engine.seen().len() < 2 {
             tokio::task::yield_now().await;
@@ -604,12 +582,10 @@ async fn a_token_that_fires_while_the_re_ask_waits_ends_the_run_cancelled_with_t
         "the re-ask's cancelled answer is a partial, as any request's is"
     );
     assert_eq!(rig.engine.left(), 1, "no request after the cancel");
-    // The path ends with the note, a place a run can go on from: the next call asks again with it.
     let end = session.resume_run(go()).await.unwrap();
     assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
 }
 
-/// Limits whose retries know bloomery's unreadable-call error.
 fn marked() -> Limits {
     let mut limits = Limits::default();
     limits.retries.unreadable = Some(UnreadableMark::bloomery());
@@ -627,8 +603,6 @@ fn unreadable() -> End {
 async fn an_unreadable_answer_to_the_re_ask_fails_the_run_by_name_without_another_retry() {
     let dir = TempDir::new("empty-unreadable");
     dir.file("a.txt", "alpha\n");
-    // Empty, asked again, and the re-ask is unreadable: the turn's one extra request is spent, so the run fails by name
-    // and does not retry again.
     let rig = rig().limits(marked()).tools(Arc::new(AllowAll)).build(vec![
         silent(),
         Step::reply(&[]).ending(unreadable()),
@@ -649,7 +623,6 @@ async fn an_unreadable_answer_to_the_re_ask_fails_the_run_by_name_without_anothe
 async fn an_empty_answer_to_the_retry_of_an_unreadable_one_ends_the_run_without_a_re_ask() {
     let dir = TempDir::new("unreadable-then-empty");
     dir.file("a.txt", "alpha\n");
-    // Unreadable, retried, and the retry is empty: the extra request is spent, so the run ends on the empty answer.
     let rig = rig().limits(marked()).tools(Arc::new(AllowAll)).build(vec![
         Step::reply(&[]).ending(unreadable()),
         silent(),
@@ -670,8 +643,6 @@ async fn an_empty_answer_to_the_retry_of_an_unreadable_one_ends_the_run_without_
     assert_eq!(empty.reask, Reask::Barred);
 }
 
-/// A session of `scenario`, closed and opened again when `reopen` before its last prompt: the bodies of every request
-/// the engine saw and the verdict of every answer the journal holds.
 async fn replayed(reopen: bool, tools: bool) -> (Vec<String>, Vec<&'static str>) {
     let dir = TempDir::new("empty-reopen");
     dir.file("a.txt", "alpha\n");
@@ -759,7 +730,6 @@ async fn the_re_ask_request_is_the_history_and_the_note_byte_for_byte_after_a_us
     );
 }
 
-/// The bytes of request `n` from its first assistant message on: what follows the work folder's own text.
 fn from_the_call(rig: &Rig, n: usize) -> String {
     let body = body(rig, n);
     let at = body

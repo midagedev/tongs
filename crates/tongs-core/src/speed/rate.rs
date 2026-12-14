@@ -1,52 +1,33 @@
-//! A rate, and the work it was measured over.
-//!
-//! A [`Rate`] is an integer number of thousandths of a token a second, above zero. Integers because a rate is compared,
-//! stored and summed: it is `Eq` and `Hash`, never `NaN`, and the same journal gives the same sums on every machine (R42).
-//! A `f64` appears at two edges only: where a server's own figure is read (the wire client) and where a rate is written
-//! as a JSON number ([`Rate::per_second`]).
-
 use std::num::NonZeroU64;
 
 use serde::{Deserialize, Serialize};
 
 use crate::units::{Millis, Tokens};
 
-/// Thousandths of a token in a token.
 const MILLI: u128 = 1_000;
 
-/// Microseconds in a second.
 const MICROS_PER_SECOND: u128 = 1_000_000;
 
-/// Microseconds in a millisecond.
 const MICROS_PER_MILLI: u64 = 1_000;
 
-/// The largest rate, in thousandths of a token a second: 2^53, so [`Rate::per_second`] is exact in a `f64`.
 // PIN(2026-12-12): design value (a rate is an integer of thousandths): no engine comes near 9 × 10^12 tokens
 // a second, so a larger figure is a corrupt one and is refused by name rather than rounded.
 pub(crate) const MAX_MILLI: u64 = 1 << 53;
 
-/// A rate in tokens a second, kept as an integer number of thousandths of a token, and never zero: a rate over no
-/// tokens or no time is no measurement, and is absent (the project's first rule: never a number that was not measured).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "u64", into = "u64")]
 pub struct Rate(NonZeroU64);
 
-/// A figure that is no rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RateError {
-    /// Zero thousandths of a token a second.
     #[error(
         "rate_zero: a rate of zero is no measurement — a rate is written only where tokens were counted over a span of time"
     )]
     Zero,
-    /// More than 2^53 thousandths of a token a second.
     #[error(
         "rate_too_large: {milli} thousandths of a token a second is above the largest this format holds ({MAX_MILLI}) — the line is damaged"
     )]
-    TooLarge {
-        /// The figure read.
-        milli: u64,
-    },
+    TooLarge { milli: u64 },
 }
 
 impl TryFrom<u64> for Rate {
@@ -67,20 +48,16 @@ impl From<Rate> for u64 {
 }
 
 impl Rate {
-    /// The rate in thousandths of a token a second.
     #[must_use]
     pub const fn milli(self) -> u64 {
         self.0.get()
     }
 
-    /// The rate in tokens a second, as a number for JSON. Exact: the rate is at most 2^53 thousandths, which a `f64` holds.
     #[must_use]
     pub fn per_second(self) -> f64 {
         milli_to_f64(self.milli()) / 1_000.0
     }
 
-    /// The rate of `tokens` over `took`, rounded to the nearest thousandth; `None` for no tokens, no time, or a figure
-    /// that rounds to zero or is above [`MAX_MILLI`].
     #[must_use]
     pub(crate) fn over(tokens: Tokens, took: Micros) -> Option<Self> {
         let took = u128::from(took.get());
@@ -92,13 +69,12 @@ impl Rate {
             .saturating_mul(MICROS_PER_SECOND)
             .saturating_add(took / 2)
             / took;
-        // R4 reason: a figure that is zero or too large is no rate, and that is what `None` says.
+        // WHY: a figure that is zero or too large is no rate, and that is what `None` says.
         u64::try_from(milli)
             .ok()
             .and_then(|milli| Self::try_from(milli).ok())
     }
 
-    /// The rate of `tokens` over `total_micros`, when the span is the sum of many.
     #[must_use]
     pub(super) fn over_sum(tokens: u128, total_micros: u128) -> Option<Self> {
         if total_micros == 0 {
@@ -109,14 +85,12 @@ impl Rate {
             .saturating_mul(MICROS_PER_SECOND)
             .saturating_add(total_micros / 2)
             / total_micros;
-        // R4 reason: as in `over`.
         u64::try_from(milli)
             .ok()
             .and_then(|milli| Self::try_from(milli).ok())
     }
 }
 
-/// A figure of thousandths as a `f64`.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a rate is at most 2^53 thousandths (MAX_MILLI), which a f64 holds exactly"
@@ -125,42 +99,32 @@ fn milli_to_f64(milli: u64) -> f64 {
     milli as f64
 }
 
-/// A span of time in whole microseconds: the unit a server's own figure is read in (`prompt_ms` carries three decimals).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct Micros(u64);
 
 impl Micros {
-    /// `count` microseconds.
     pub(crate) const fn new(count: u64) -> Self {
         Self(count)
     }
 
-    /// The span of `millis`, saturating.
     pub(crate) const fn of_millis(millis: Millis) -> Self {
         Self(millis.get().saturating_mul(MICROS_PER_MILLI))
     }
 
-    /// The count.
     pub(crate) const fn get(self) -> u64 {
         self.0
     }
 }
 
-/// Tokens counted, and the rate they went at: the figure of one phase of one request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pace {
-    /// The tokens the rate is over.
     pub tokens: Tokens,
-    /// How fast they went, in thousandths of a token a second.
     #[serde(rename = "milli_per_second")]
     pub rate: Rate,
 }
 
 impl Pace {
-    /// The pace of one phase as a server says it: its own rate when it gave one (`*_per_second`), else the tokens over
-    /// the time it gave (`*_ms`); `None` when it counted no tokens, or gave neither figure, or a figure that is no rate
-    /// (zero, as a server that did no work writes it).
     #[must_use]
     pub(crate) fn reported(
         tokens: Option<Tokens>,
@@ -168,14 +132,13 @@ impl Pace {
         milli_per_second: Option<u64>,
     ) -> Option<Self> {
         let tokens = tokens.filter(|tokens| tokens.get() > 0)?;
-        // The server's own rate wins when it is a rate; one that is zero or too large is no rate, and the time it gave
+        // WHY: the server's own rate wins when it is a rate; one that is zero or too large is no rate, and the time it gave
         // is read instead (a figure that is no measurement is absent, so the next source is the only one left).
         let own = milli_per_second.and_then(|milli| Rate::try_from(milli).ok());
         let rate = own.or_else(|| took.and_then(|took| Rate::over(tokens, took)))?;
         Some(Self { tokens, rate })
     }
 
-    /// The time these tokens took at this rate, in microseconds.
     #[must_use]
     pub(super) fn micros(self) -> u128 {
         let tokens = u128::from(self.tokens.get());
@@ -211,7 +174,6 @@ mod tests {
 
     #[test]
     fn a_rate_over_tokens_and_time_is_rounded_to_the_nearest_thousandth() {
-        // 59 tokens in 1,249,166 µs is 47.2315… tokens a second.
         let rate = Rate::over(Tokens::new(59), Micros::new(1_249_166)).expect("a rate");
         assert_eq!(
             rate.milli(),

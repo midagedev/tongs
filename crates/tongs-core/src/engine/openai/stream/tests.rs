@@ -1,9 +1,5 @@
-//! The stream's state machine against byte streams: what each case adds up to, and that where the chunk boundaries fall
-//! changes neither the answer nor a single delta.
-
 use super::*;
 
-/// What a sink saw, one line per delta.
 #[derive(Default)]
 struct Recorder(Vec<String>);
 
@@ -18,15 +14,12 @@ impl Sink for Recorder {
     }
 }
 
-/// How a stream ended and what the sink saw on the way.
 #[derive(Debug, PartialEq, Eq)]
 struct Run {
     deltas: Vec<String>,
-    /// The completion, or the fault with the answer that arrived before it.
     ended: Result<Completion, (Fault, Answer)>,
 }
 
-/// Feeds `inputs` to a fresh machine until it ends one way or the other.
 fn run_inputs(inputs: &[Input<'_>]) -> Run {
     let mut machine = Machine::default();
     let mut sink = Recorder::default();
@@ -50,14 +43,12 @@ fn run_inputs(inputs: &[Input<'_>]) -> Run {
     panic!("the inputs ended with the machine still waiting for more");
 }
 
-/// The body in these chunks, then its clean end.
 fn run(chunks: &[&[u8]]) -> Run {
     let mut inputs: Vec<Input<'_>> = chunks.iter().map(|chunk| Input::Chunk(chunk)).collect();
     inputs.push(Input::End);
     run_inputs(&inputs)
 }
 
-/// Each JSON text as an event, then `[DONE]` when `done` says so.
 fn stream(json: &[&str], done: bool) -> Vec<u8> {
     let mut bytes = Vec::new();
     for json in json {
@@ -100,7 +91,6 @@ const REASONING: &[&str] = &[
     r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
 ];
 
-/// Every case the machine must read the same however the bytes are cut.
 fn cases() -> Vec<(&'static str, Vec<u8>)> {
     let mut with_error = stream(&TEXT[..2], false);
     with_error.extend_from_slice(
@@ -395,7 +385,6 @@ fn the_cache_refusal_is_kept_as_sent() {
     );
 }
 
-// 2026-12-12: the model a response names is carried to the finished answer, as sent.
 #[test]
 fn the_model_the_first_chunk_names_is_the_answer_s_and_none_named_is_none() {
     let named = stream(
@@ -618,7 +607,6 @@ fn an_event_of_an_unknown_kind_is_skipped() {
     );
 }
 
-/// A stream of about `size` bytes of realistic chunk events, finished and `[DONE]`.
 fn big_stream(size: usize) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(size + 1024);
     let mut n = 0_usize;
@@ -633,8 +621,6 @@ fn big_stream(size: usize) -> Vec<u8> {
     bytes
 }
 
-/// Throughput of the framing alone and of the whole machine on a 1 MiB stream, to read with `--release --ignored
-/// --nocapture`. It asserts nothing about speed: the report quotes the numbers, and a loose bound here would be a guess.
 #[test]
 #[ignore = "a measurement: run with --release --ignored --nocapture"]
 fn throughput_of_the_decoder_and_the_machine() {
@@ -696,7 +682,6 @@ fn throughput_of_the_decoder_and_the_machine() {
     );
 }
 
-/// What a sink was told, in order: `heard` for each read of the body and `delta` for each piece of the answer.
 #[derive(Default)]
 struct Told(Vec<&'static str>);
 
@@ -710,9 +695,6 @@ impl Sink for Told {
     }
 }
 
-/// Added 2026-12-13: a read of the body is told to the sink whatever it holds, so a client that watches for a silent
-/// connection hears a server that sends only comments, keep-alive lines, empty deltas and usage chunks. FAIL-first: the
-/// sink was told of deltas alone, so a server that kept a long tool call alive with comments looked silent.
 #[test]
 fn every_read_of_the_body_is_told_to_the_sink_before_the_deltas_in_it_and_the_end_is_not() {
     let mut machine = Machine::default();
@@ -740,7 +722,6 @@ fn every_read_of_the_body_is_told_to_the_sink_before_the_deltas_in_it_and_the_en
     assert_eq!(sink.0.len(), before, "the end of the body is no read");
 }
 
-/// A sink that counts its deltas.
 struct Count(usize);
 
 impl Sink for Count {
@@ -749,9 +730,6 @@ impl Sink for Count {
     }
 }
 
-/// What the wait after `[DONE]` is worth, on the clock a test pauses: [`ended_within`] takes the body's end as a future,
-/// so no socket is involved (a socket and a paused clock do not mix: with the runtime idle on I/O the clock jumps to the
-/// nearest timer, which is some other wait's limit).
 mod the_drain {
     use std::time::Duration;
 
@@ -764,10 +742,8 @@ mod the_drain {
         Duration::from_millis(n)
     }
 
-    /// The most the paused clock rounds a timer up by: tokio's timer ticks in whole milliseconds.
     const TICK: Duration = Duration::from_millis(1);
 
-    /// Waits `end` out under `grace` and returns whether it came in time and the virtual time that passed.
     async fn waited(end: Duration, grace: Duration) -> (bool, Duration) {
         let started = Instant::now();
         let in_time = ended_within(sleep(end), grace).await;
@@ -803,7 +779,6 @@ mod the_drain {
 
     #[tokio::test(start_paused = true)]
     async fn the_grace_is_the_one_given_and_not_the_product_default() {
-        // The two cases above hold for a drain that ignores its argument and waits the default; these two do not.
         let (short_in_time, short_passed) = waited(millis(50), millis(20)).await;
         assert!(
             !short_in_time && short_passed >= millis(20) && short_passed <= millis(20) + TICK,
@@ -826,7 +801,6 @@ mod the_drain {
     }
 }
 
-/// What a real server sent for one step of `tests/shapes`, byte for byte.
 fn shape(set: &str, file: &str) -> Vec<u8> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/shapes")
@@ -835,7 +809,6 @@ fn shape(set: &str, file: &str) -> Vec<u8> {
     std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// A finish chunk and a closing `timings` chunk holding `timings`, as the servers send them.
 fn with_timings(timings: &str) -> Vec<u8> {
     stream(
         &[
@@ -857,9 +830,6 @@ fn figures(tokens: u64, micros: Option<u64>, milli_per_second: Option<u64>) -> F
 
 #[test]
 fn what_a_real_llama_server_and_a_real_bloomery_server_say_of_their_speed_is_read_whole() {
-    // Read from the files: llama-server `prompt_n` 18 at `prompt_per_second` 149.85139736428044 over `prompt_ms` 120.119,
-    // `predicted_n` 5 at 52.40884137153938 over 76.323 ms; bloomery 17 at 247.6957158956948 over 68.632596 ms, 5 at
-    // 73.19023529840916 over 68.315124 ms. A rate is kept in thousandths, rounded to the nearest, a time in microseconds.
     let llama = run(&[&shape("llama", "11-chat-stream-extend.body")]);
     assert_eq!(
         completed(&llama).timed,
@@ -933,7 +903,6 @@ fn a_timing_figure_that_is_not_a_number_is_no_figure_and_does_not_fault_the_answ
     );
 }
 
-/// A captured stream as one run: its body fed whole, then its end.
 fn captured_run(set: &str, file: &str) -> Run {
     let body = shape(set, file);
     run(&[&body])

@@ -1,6 +1,3 @@
-//! The https path end to end: a handshake against a certificate of the test's own, and the refusal of one the platform
-//! does not trust.
-
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,7 +16,6 @@ use super::super::{ClientConfig, Transport};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// A server certificate for 127.0.0.1 and the key that signs for it.
 struct Identity {
     cert: CertificateDer<'static>,
     key: Vec<u8>,
@@ -38,7 +34,6 @@ fn identity() -> Res<Identity> {
     })
 }
 
-/// A TLS server on loopback that answers each request on each connection with `answer`, and the task serving it.
 async fn serve(identity: &Identity, answer: String) -> Res<(SocketAddr, JoinHandle<()>)> {
     let config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
@@ -58,7 +53,6 @@ async fn serve(identity: &Identity, answer: String) -> Res<(SocketAddr, JoinHand
             let acceptor = acceptor.clone();
             let answer = answer.clone();
             tokio::spawn(async move {
-                // A handshake that fails is the client refusing the certificate: the test reads that on its side.
                 let Ok(mut tls) = acceptor.accept(tcp).await else {
                     return;
                 };
@@ -70,7 +64,7 @@ async fn serve(identity: &Identity, answer: String) -> Res<(SocketAddr, JoinHand
                         Ok(read) => seen.extend_from_slice(buffer.get(..read).unwrap_or_default()),
                     }
                 }
-                // A failed write means the client has gone.
+                // WHY: a failed write means the client has gone.
                 tls.write_all(answer.as_bytes()).await.ok();
                 tls.flush().await.ok();
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -80,7 +74,6 @@ async fn serve(identity: &Identity, answer: String) -> Res<(SocketAddr, JoinHand
     Ok((addr, task))
 }
 
-/// A 200 answer with this type and body, its length computed here so the text cannot drift from it.
 fn ok(content_type: &str, body: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\n\r\n{body}",
@@ -136,7 +129,6 @@ async fn the_platforms_trust_refuses_a_certificate_it_does_not_know() -> Res<()>
         ),
     )
     .await?;
-    // The default constructor: the operating system's verifier, which has never heard of this certificate.
     let transport = Transport::new(&endpoint(addr)?, None, short())?;
     let error = transport
         .models()
@@ -154,7 +146,6 @@ async fn the_platforms_trust_refuses_a_certificate_it_does_not_know() -> Res<()>
     Ok(())
 }
 
-/// Keeps the sink import honest: the chat path over TLS reads through the same stream type.
 struct Count(usize);
 
 impl Sink for Count {
@@ -193,7 +184,6 @@ async fn a_chat_stream_reads_over_tls_as_over_tcp() -> Res<()> {
 
 #[test]
 fn an_http_endpoint_never_starts_the_platform_verifier() -> Res<()> {
-    // A host with no certificate store cannot start the verifier; a plain-http engine must still be reachable there.
     let refuses = || {
         Err(SetupError::Tls {
             detail: "no certificate store".to_owned(),

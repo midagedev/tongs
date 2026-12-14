@@ -1,14 +1,13 @@
 #![cfg(test)]
-//! The `OpenAi` adapter against `tongs-fake`, through the public API only: a turn's answer, deltas and counts in each
-//! counting mode, every wire failure the fake can script and what each becomes, the request's own bytes on the wire,
-//! the served model, and a cancel at a known point of a stream. The fake does not serve `/props`, so the engine's
-//! backend and fingerprint are the baseline's here; the real servers' are in `src/engine/openai/tests/adapter.rs`.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use tongs_core::clock::{Clock, FixedClock};
-use tongs_core::engine::openai::{ConnectError, Endpoint, IdentityError, OpenAi, OpenAiConfig};
+use tongs_core::engine::openai::{
+    ConnectError, Endpoint, IdentityError, OpenAi, OpenAiConfig, Timeouts, Transport,
+};
 use tongs_core::engine::{
     CancellationToken, Delta, Engine, EngineError, EngineId, ModelName, RetryAfter, Sink,
 };
@@ -26,7 +25,6 @@ use tongs_fake::{
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// A request of one user message under the system text `system`, for the model `model`.
 fn request(system: &str, user: &str, model: &str) -> Res<ChatRequest> {
     let ids = SeqIds::new();
     let at = FixedClock::new(UnixMillis::new(1_765_000_000_000)).now();
@@ -57,7 +55,6 @@ fn request(system: &str, user: &str, model: &str) -> Res<ChatRequest> {
     Ok(projection.request(RequestFields::model(ModelName::new(model)))?)
 }
 
-/// What a sink saw: one line per delta, and the text; it fires `token` after `trip_after` deltas when it has one.
 #[derive(Default)]
 struct Seen {
     lines: Vec<String>,
@@ -89,7 +86,6 @@ async fn attach(fake: &FakeServer) -> Res<OpenAi> {
     Ok(OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&fake.url())?)).await?)
 }
 
-/// One turn on a fresh token and sink.
 async fn turn(
     engine: &OpenAi,
     request: &ChatRequest,
@@ -101,7 +97,6 @@ async fn turn(
     (seen, done)
 }
 
-/// The chat requests the fake recorded.
 fn chats(fake: &FakeServer) -> Vec<tongs_fake::RecordedRequest> {
     fake.requests()
         .into_iter()
@@ -392,7 +387,6 @@ async fn the_served_model_is_the_one_listed_or_the_one_named() -> Res<()> {
     Ok(())
 }
 
-/// What a hosted API that has no model list, or one this client cannot read, answers `GET /v1/models` with.
 const NO_LIST: [ModelsRoute; 2] = [ModelsRoute::Absent, ModelsRoute::Unreadable];
 
 #[tokio::test]
@@ -408,8 +402,6 @@ async fn a_named_model_is_used_as_named_when_the_server_has_no_model_list_or_one
         let engine = OpenAi::connect(OpenAiConfig::new(url).model(ModelName::new("hosted-model")))
             .await
             .map_err(|error| format!("{route:?}: {error}"))?;
-        // The engine with no list is the baseline engine of a server that declares nothing: the name the person gave,
-        // and `unknown` where nothing was declared. The URL is no part of it (design §4.2).
         assert_eq!(
             engine.id(),
             &EngineId {
@@ -595,5 +587,34 @@ async fn direct_constructor_skips_models_and_props_probes_and_completes_a_turn()
         vec!["/v1/chat/completions".to_owned()],
         "only /v1/chat/completions was ever requested (no /v1/models or /props)"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_caller_outside_the_crate_reads_a_chat_stream_through_the_transport_alone() -> Res<()> {
+    use tongs_core::engine::openai;
+
+    struct Heard(String);
+
+    impl openai::Sink for Heard {
+        fn delta(&mut self, delta: openai::Delta<'_>) {
+            if let openai::Delta::Text(text) = delta {
+                self.0.push_str(text);
+            }
+        }
+    }
+
+    let fake = FakeServer::start([Reply::text("hello")]).await?;
+    let endpoint = Endpoint::parse(&fake.url())?;
+    let transport = Transport::new(&endpoint, None, Timeouts::default())?;
+    let body = Bytes::from_static(
+        br#"{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}]}"#,
+    );
+    let mut stream = transport.chat(body).await?;
+    let mut heard = Heard(String::new());
+    let completion = stream.read(&mut heard).await?;
+    assert_eq!(heard.0, "hello");
+    assert!(completion.answer.finish.is_some());
+    fake.shutdown().await?;
     Ok(())
 }

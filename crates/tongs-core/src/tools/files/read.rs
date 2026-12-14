@@ -1,5 +1,3 @@
-//! `read`: a file, or a range of its lines.
-
 use std::io::Read as _;
 
 use memchr::{memchr, memchr_iter};
@@ -34,17 +32,11 @@ struct Args {
     end_line: Option<usize>,
 }
 
-/// The `read` tool.
 pub struct ReadTool {
     spec: ToolSpec,
 }
 
 impl ReadTool {
-    /// The tool with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new() -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(builtin_name("read")?.as_str(), DESCRIPTION, SCHEMA)?,
@@ -98,23 +90,11 @@ impl Tool for ReadTool {
     }
 }
 
-/// What `read` found at a path.
 enum Found {
-    /// The whole file, which is within every bound that applies to it.
     Whole(Content),
-    /// The first bytes of an image over the read limit, for an engine that takes no images: told what the file is,
-    /// whatever its size, without reading the rest.
     Head(ImageHead),
 }
 
-/// Opens `path` for `read`: judges the file by its length before it reads any of it, and reads no more than
-/// [`HEAD_BYTES`] of one that is over a bound it is held to, which is the read limit for any file and the image bound too
-/// for an engine that sees. A file over a bound that is a png or a jpeg by its first bytes is refused as the image it is
-/// (`image_too_large`), or, for an engine that takes no images, described ([`Found::Head`]); one that is not an image, or
-/// whose header the head does not hold, is as large as any other file. A format tongs does not send names a file only
-/// when the text path cannot read it: within the read limit such a file is read as text if it is text (the head decides
-/// nothing there), and is named by its format when it is not ([`show_image`]); over the read limit it is refused on its
-/// head (`unsupported_image_format`) unless the head is text, and then it is as large as any file.
 fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Found, ToolError> {
     let (file, len) = regular(
         path.open_file()
@@ -122,7 +102,6 @@ fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Foun
         path,
     )?;
     let size = Bytes::new(len);
-    // Only an engine that sees is held to the image bounds: a blind one is told the size, whatever it is.
     let bounds = sight.sees().map(|_| ImageLimits::default());
     let over_read_limit = size > limit;
     let over_image_bound = bounds
@@ -133,12 +112,6 @@ fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Foun
         let head = head_of(file).map_err(|error| io_error("read", path, &error))?;
         let image = match ImageHead::read(&head, size) {
             Ok(image) => image,
-            // A format tongs does not send, named by the first bytes of a file: the head is evidence about the file, not
-            // a verdict, and text can start as a gif does (`GIF89a format, ...`). Within the read limit the file goes to
-            // the text path, which decides by its own limits; one it finds is not text is named by its format there
-            // ([`show_image`]). Over the read limit the text path refuses the file whatever it holds, and the head names it
-            // only when the head is not text either: a text file that is too large is `file_too_large`, whatever it
-            // starts with.
             Err(ImageError::UnsupportedFormat { .. })
                 if !over_read_limit || starts_as_text(&head) =>
             {
@@ -153,7 +126,6 @@ fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Foun
         };
         match (image, bounds) {
             (Some(image), Some(bounds)) => {
-                // Within the image bounds and over the read limit (a host's own, smaller one): the file is only large.
                 return Err(image
                     .refusal(&bounds)
                     .map_or_else(too_large, |error| image_refusal(path, error)));
@@ -166,10 +138,6 @@ fn open(path: &WorkPath, limit: Bytes, sight: Sight, stop: &Stop) -> Result<Foun
     read_opened(file, len, path, limit, stop).map(Found::Whole)
 }
 
-/// Whether `head`, the first bytes of a file, are the start of what `read` calls text: [`read_content`]'s rule, UTF-8 with
-/// no NUL, applied to a head, which may end inside a character (the one way it differs from the rule on a whole file).
-/// A second copy of that rule is held to it by `tools_suite`'s `read_images` tests: a head with a NUL or a byte that is no
-/// UTF-8 is named by its format over the read limit, and a head that is text is `file_too_large`.
 fn starts_as_text(head: &[u8]) -> bool {
     memchr(0, head).is_none()
         && match std::str::from_utf8(head) {
@@ -178,14 +146,12 @@ fn starts_as_text(head: &[u8]) -> bool {
         }
 }
 
-/// The first [`HEAD_BYTES`] `source` gives, and not one byte more is asked of it.
 fn head_of(source: impl std::io::Read) -> std::io::Result<Vec<u8>> {
     let mut head = Vec::new();
     source.take(HEAD_BYTES.get()).read_to_end(&mut head)?;
     Ok(head)
 }
 
-/// The refusal for an image error: a file that is no image at all is the same refusal a binary file always had.
 fn image_refusal(path: &WorkPath, error: ImageError) -> ToolError {
     match error {
         ImageError::NotAnImage => ToolError::NotText {
@@ -201,7 +167,6 @@ fn image_refusal(path: &WorkPath, error: ImageError) -> ToolError {
     }
 }
 
-/// What an engine that takes no images is told of an image it cannot be shown: what the file is and how big.
 fn cannot_see(path: &WorkPath, image: &ImageHead, sight: Sight) -> ToolError {
     ToolError::CannotSee {
         path: path.shown().to_owned(),
@@ -213,15 +178,10 @@ fn cannot_see(path: &WorkPath, image: &ImageHead, sight: Sight) -> ToolError {
     }
 }
 
-/// The result for a file that is not text: the image it is, shown when the engine takes images, and a named refusal
-/// when it is an image that cannot be shown or no image at all (the vision design §c.1). The format is read from the
-/// first bytes and never from the name.
 fn show_image(path: &WorkPath, bytes: Vec<u8>, sight: Sight) -> Result<ToolOutput, ToolError> {
     let shown = path.shown().to_owned();
     let refused = |error: ImageError| image_refusal(path, error);
     let Some(sees) = sight.sees() else {
-        // An engine that takes no image is told what the file is and that it cannot be shown, whatever its size: a
-        // smaller copy would not help it.
         let image = CheckedImage::check(bytes, &ImageLimits::none()).map_err(refused)?;
         return Err(ToolError::CannotSee {
             path: shown,
@@ -247,7 +207,6 @@ fn show_image(path: &WorkPath, bytes: Vec<u8>, sight: Sight) -> Result<ToolOutpu
     Ok(ToolOutput::new(text).with_images(sees, vec![LabeledImage { label, image }]))
 }
 
-/// The result for lines `start..=end` of `text`: a header, the lines, and a footer naming what was cut.
 fn render(
     path: &WorkPath,
     text: &str,
@@ -336,8 +295,6 @@ fn render(
     Ok(out)
 }
 
-/// The whole lines of `wanted` that fit the limits, joined; how many; total source bytes of those lines; and, if the
-/// first line alone is over the byte limit, `(bytes shown, bytes in the line)` for it.
 fn take_within(
     wanted: &str,
     limits: &FileLimits,

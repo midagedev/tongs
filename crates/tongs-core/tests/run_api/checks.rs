@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! The check after a write, through the loop: what the model reads after `write` and `edit`, and what the journal keeps
-//! of it with the call (design §7.1). The scripted engine calls the real tools on a temporary directory.
 
 use std::sync::Arc;
 
@@ -61,7 +59,6 @@ async fn a_write_cut_off_is_named_to_the_model_and_the_check_is_kept_with_the_ca
     let second = check.expect("and so is this one");
     assert_eq!(second.concluded, Concluded::Clean, "clean now");
 
-    // What a later feature asks of the journal: the last check of a file, and whether the file is still what it checked.
     let records: Vec<CheckRecord> = entries
         .iter()
         .filter_map(|entry| {

@@ -1,6 +1,3 @@
-//! The presenter against a terminal emulator: what the bytes draw is checked on the emulator's screen and
-//! scrollback, never by reading the bytes.
-
 use super::scenes::{self, Script};
 use super::support::{Lcg, Term};
 use tongs_tui::{
@@ -31,7 +28,6 @@ fn random_text(g: &mut Lcg, graphemes: usize) -> String {
         .collect()
 }
 
-/// A terminal, a presenter and the history the test expects the terminal to hold.
 struct Rig {
     term: Term,
     pres: Presenter,
@@ -55,7 +51,6 @@ impl Rig {
         }
     }
 
-    /// Draws `region` (one string per row) with `commit` written above it, and feeds the bytes to the terminal.
     fn show(&mut self, commit: &[&str], region: &[String], caret: Option<(u16, u16)>) -> Vec<u8> {
         let mut buf = Buffer::new(self.cols, self.rows);
         let mut expected = Vec::new();
@@ -73,7 +68,6 @@ impl Rig {
             .iter()
             .map(|text| Line::styled(text, Style::DEFAULT))
             .collect();
-        // A committed line wider than the terminal is cut with an ellipsis by the presenter, never wrapped.
         self.committed.extend(
             lines
                 .iter()
@@ -143,7 +137,6 @@ fn caret_for(buf_rows: &[String], g: &mut Lcg, cols: u16) -> Option<(u16, u16)> 
 
 #[test]
 fn fuzz_inline_region_matches_the_buffer_at_odd_widths() {
-    // Odd and small widths put a wide cluster on the last column; commits and height changes are interleaved.
     for cols in [9u16, 11, 20] {
         for seed in 0..120u64 {
             let mut g = Lcg(seed * 7919 + u64::from(cols));
@@ -398,7 +391,6 @@ fn lines_committed_during_an_overlay_wait_for_the_inline_region() {
     rig.assert_matches("after the overlay");
 }
 
-/// Opens an overlay over the region `rig` shows, with `arrived` committed while it is up.
 fn open_overlay(rig: &mut Rig, arrived: &[Line]) {
     let overlay = Buffer::new(rig.cols, rig.rows);
     let bytes = rig.pres.present(

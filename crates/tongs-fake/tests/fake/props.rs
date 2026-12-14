@@ -1,6 +1,3 @@
-//! `GET /props`, served only when a test asks for it: the keys a client reads, in the captured shape, declaring image
-//! input true, false or not at all.
-
 use std::path::Path;
 
 use serde_json::Value;
@@ -8,7 +5,6 @@ use tongs_fake::{FakeError, FakeServer, Profile, PropsRoute};
 
 use crate::support::{Res, call};
 
-/// The document `GET /props` answered, as JSON.
 async fn props_of(profile: Profile, route: PropsRoute) -> Res<(u16, Value, Option<String>)> {
     let server = FakeServer::builder(profile).props(route).start().await?;
     let answer = call(server.addr(), "GET", "/props", "").await?;
@@ -71,8 +67,6 @@ async fn each_captured_profile_declares_image_input_as_the_route_says() -> Res<(
     Ok(())
 }
 
-/// Every key the fake's document holds is a key of the captured document of the server it imitates, at the top and one
-/// level down where the fake nests: the fake sends a subset, never a key a real server does not.
 #[tokio::test]
 async fn the_documents_keys_are_keys_of_the_captured_ones() -> Res<()> {
     let shapes = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/shapes");

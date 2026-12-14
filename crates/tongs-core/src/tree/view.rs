@@ -1,9 +1,3 @@
-//! The tree as a host reads it at rest (design §11.4): each node with its place, turn, label and token count, the
-//! heads, and the facts a resume card shows ([`SessionCard`]).
-//!
-//! A view is built in one pass over the entries in journal order. A parent is written before its children, so each
-//! node's values come from its parent's, already made: no path is walked per node, and a view is O(entries).
-
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -17,137 +11,65 @@ use crate::outcome::{Reused, Verdict};
 use crate::store::Holding;
 use crate::units::{Bytes, Tokens, UnixMillis};
 
-/// PIN(2026-12-09): 120 characters — design value: a label is one line of an overlay or a list; a terminal of 80 to 200
-/// columns shows it whole or cuts it further.
+// PIN(2026-12-09): 120 characters — design value: a label is one line of an overlay or a list; a terminal of 80 to 200
+// columns shows it whole or cuts it further.
 const LABEL: usize = 120;
 
-/// One node of the tree: a path entry, where it sits and what a person reads of it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Node {
-    /// The entry.
     pub id: EntryId,
-    /// Its parent; `None` for the root `header`.
     pub parent: Option<EntryId>,
-    /// `header`, `user`, `assistant` or `tool`.
     pub kind: Kind,
-    /// When it was written.
     pub at: UnixMillis,
-    /// The turn it belongs to on its path, counted from 1: a `user` entry a person or the host wrote (not a note)
-    /// that does not continue a user run opens the next turn. The root is turn 0.
     pub turn: u32,
-    /// One line for a person: a user's or an answer's first line, the tools an answer calls, a tool's result, a
-    /// header's reason; at most 120 characters.
     pub label: String,
-    /// The tokens of the path through this entry as the engine counted them, where a count came: for an answer, its
-    /// request's prompt plus its completion (derived from the two reported counts); for an entry a request was sent
-    /// from, that request's prompt (the last such request). `None` when no count covers it.
     pub tokens: Option<Tokens>,
-    /// An answer's verdict, as journaled.
     pub verdict: Option<Verdict>,
-    /// The calls on its path that have no result at this entry: more than zero for an answer with calls and for a
-    /// `tool` entry before its turn's last.
     pub waiting: u32,
-    /// The path entries hanging off it.
     pub children: u32,
-    /// The heads that name it, by name.
     pub heads: Vec<HeadName>,
 }
 
 impl Node {
-    /// Whether a branch may start here (design §6.1): no call on its path waits for a result.
     #[must_use]
     pub const fn is_branch_point(&self) -> bool {
         self.waiting == 0
     }
 }
 
-/// A head and where it stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeadView {
-    /// The head's name.
     pub name: HeadName,
-    /// The entry it names.
     pub entry: EntryId,
-    /// Whether it is the active head, where the next turn appends.
     pub active: bool,
-    /// The turn its entry belongs to.
     pub turn: u32,
 }
 
-/// What a session list and a resume card show of a session, read without its lock (design §11.4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionCard {
-    /// The session.
     pub session: SessionId,
-    /// The first line of the first typed user entry, in journal order; empty for a session nobody prompted yet.
     pub title: String,
-    /// The work folder the session was started in, as its first header records it; [`Folder::Unrecorded`] for a
-    /// journal written before the header held one.
     pub folder: Folder,
-    /// When its last whole entry was written.
     pub last_activity: UnixMillis,
-    /// Its whole entries.
     pub entries: u32,
-    /// How many heads it has.
     pub heads: u32,
-    /// The active head.
     pub active: HeadName,
-    /// The turns on the active head's path.
     pub turns: u32,
-    /// The verdict of its last answer, in journal order.
     pub last_verdict: Option<Verdict>,
-    /// The engine of its last request, in journal order.
     pub last_engine: Option<EngineId>,
-    /// Whether a call with an effect was marked `started` and has no `tool` entry. Every such call is in this state
-    /// while it runs (the mark is written ahead of the call), and a run that died leaves one so until a repair calls it
-    /// `interrupted` at the next open (design §6.2). The card is read without the session's lock, so it cannot say which:
-    /// [`Calls::of`] says it from the lock.
     pub unanswered: bool,
-    /// The bytes after the journal's last whole line, left out of the view: a write in flight in another client, or a
-    /// torn line the next open cuts.
     pub pending: Bytes,
 }
 
-/// What a session's calls with an effect are, as a reader that takes no lock can say: the journal's marks set against
-/// whether a client holds the session's lock when asked ([`DirStore::holding`](crate::store::DirStore::holding)).
-///
-/// A card alone does not word its unanswered call, so [`Calls::of`] takes the lock's answer with it and has no form
-/// without:
-///
-/// ```
-/// use tongs_core::store::Holding;
-/// use tongs_core::tree::{Calls, SessionCard};
-///
-/// fn worded(card: &SessionCard, lock: Holding) -> Calls {
-///     Calls::of(card, lock)
-/// }
-/// ```
-///
-/// ```compile_fail,E0061
-/// use tongs_core::tree::{Calls, SessionCard};
-///
-/// fn worded(card: &SessionCard) -> Calls {
-///     Calls::of(card)
-/// }
-/// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Calls {
-    /// Every call marked `started` has its `tool` entry.
     Settled,
-    /// A call marked `started` has no `tool` entry and no client holds the lock: the run that made it is over, and what
-    /// the call did is not known until a repair calls it `interrupted` at the next open.
     Left,
-    /// A call marked `started` has no `tool` entry and a client holds the lock: the call is running, as every effectful
-    /// call is between its mark and its result.
     InFlight,
-    /// A call marked `started` has no `tool` entry and the lock could not be asked: neither is said.
     Unknown,
 }
 
 impl Calls {
-    /// What `card`'s journal says of its calls, read against `lock`. The lock is asked before the journal is read, so
-    /// that a run that ends between the two is read as running (its call settles in the next read), and never as
-    /// over before it was.
     #[must_use]
     pub const fn of(card: &SessionCard, lock: Holding) -> Self {
         match (card.unanswered, lock) {
@@ -159,37 +81,22 @@ impl Calls {
     }
 }
 
-/// One session of a store's listing: its card, or why its journal could not be read.
 #[derive(Debug)]
 pub struct Listed {
-    /// The session.
     pub session: SessionId,
-    /// Its card, or the error reading it gave; one damaged journal does not hide the others.
     pub card: Result<SessionCard, JournalError>,
 }
 
-/// A session's tree as read at one moment, with each node's values (design §6.1 `view_session`, `Session::tree`).
 #[derive(Clone, Debug)]
 pub struct TreeView {
-    /// The tree read.
     tree: Tree,
-    /// The path entries, in journal order: a parent before its children.
     nodes: Vec<Node>,
-    /// Each node's place in `nodes` (lookups only, never iterated: R23).
     index: HashMap<EntryId, usize>,
-    /// The heads, by name.
     heads: Vec<HeadView>,
-    /// The resume card's facts.
     card: SessionCard,
 }
 
 impl TreeView {
-    /// The view of `tree`, session `session`'s, with `pending` bytes after its last whole line left out.
-    ///
-    /// # Errors
-    ///
-    /// [`TreeError::EntryShed`] when `tree` still holds shed entries; hydrate via the journal before building a full
-    /// view.
     pub fn new(session: SessionId, tree: Tree, pending: Bytes) -> Result<Self, TreeError> {
         let mut nodes: Vec<Node> = Vec::with_capacity(tree.len());
         let mut index: HashMap<EntryId, usize> = HashMap::with_capacity(tree.len());
@@ -241,49 +148,41 @@ impl TreeView {
         })
     }
 
-    /// The session.
     #[must_use]
     pub fn session(&self) -> SessionId {
         self.card.session
     }
 
-    /// The tree read: every entry, side and off-path ones included, for pricing ([`crate::run::price`]) and paths.
     #[must_use]
     pub fn tree(&self) -> &Tree {
         &self.tree
     }
 
-    /// The nodes (path entries) in journal order: a parent comes before its children.
     #[must_use]
     pub fn nodes(&self) -> &[Node] {
         &self.nodes
     }
 
-    /// The node of entry `id`, when it is a path entry of the tree.
     #[must_use]
     pub fn node(&self, id: EntryId) -> Option<&Node> {
         self.index.get(&id).and_then(|&at| self.nodes.get(at))
     }
 
-    /// The heads, by name.
     #[must_use]
     pub fn heads(&self) -> &[HeadView] {
         &self.heads
     }
 
-    /// The active head's name.
     #[must_use]
     pub fn active(&self) -> &HeadName {
         self.tree.active()
     }
 
-    /// The entries on head `name`'s path, root first; `None` when the tree has no such head.
     #[must_use]
     pub fn head_path(&self, name: &HeadName) -> Option<Vec<EntryId>> {
         self.tree.path_ids(self.tree.head(name)?)
     }
 
-    /// The resume card's facts.
     #[must_use]
     pub fn card(&self) -> &SessionCard {
         &self.card
@@ -291,8 +190,6 @@ impl TreeView {
 }
 
 impl SessionCard {
-    /// The card of `tree`, session `session`'s, with `pending` bytes after its last whole line left out.
-    /// Reads the tree's tracked facts in O(1), so it works identically whether entries are resident or shed.
     #[must_use]
     pub fn read(session: SessionId, tree: &Tree, pending: Bytes) -> Self {
         Self {
@@ -312,7 +209,6 @@ impl SessionCard {
     }
 }
 
-/// The node of path entry `entry`, whose parent's node is `parent`.
 fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
     let before = parent.map_or(0, |node| node.turn);
     let (turn, waiting, tokens, verdict) = match &entry.body {
@@ -340,8 +236,6 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
             None,
             None,
         ),
-        // A person's command is a user-side note: it opens no turn, as a context note does not. A cut answer is an answer
-        // the person stopped: it opens none either, and holds no count (the `partial` it repeats reported none).
         EntryBody::Header(_)
         | EntryBody::Command(_)
         | EntryBody::Note(_)
@@ -374,8 +268,6 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
     }
 }
 
-/// The label of a compaction header: `compaction · 9 turns`, from the turns it summarized (read from the path, as a replay
-/// reads them). `None` for any other entry, or a header whose path does not hold the turns it names.
 fn compaction_label(tree: &Tree, entry: &Entry) -> Option<String> {
     let EntryBody::Header(header) = &entry.body else {
         return None;
@@ -389,14 +281,10 @@ fn compaction_label(tree: &Tree, entry: &Entry) -> Option<String> {
     Some(format!("compaction · {} {unit}", covered.turns))
 }
 
-/// Whether a `user` entry of `origin`, after an entry of kind `before` (`None` at the root), opens a turn: one a
-/// person or the host wrote, not a note, that does not continue a user run.
 pub(crate) fn opens_turn(origin: Origin, before: Option<Kind>) -> bool {
     origin != Origin::Note && before != Some(Kind::User)
 }
 
-/// Gives `parent` the prompt count of the request `child` answers, when `child` is an answer that reported one: the
-/// tokens of the path through `parent`, as that request counted them.
 fn counted_from(parent: &mut Node, child: &Entry) {
     if let EntryBody::Assistant(answer) = &child.body
         && let Reused::Reported { prompt, .. } = answer.usage.reused
@@ -405,13 +293,10 @@ fn counted_from(parent: &mut Node, child: &Entry) {
     }
 }
 
-/// One line for a person of path entry `entry`.
 fn label(entry: &Entry) -> String {
     match &entry.body {
         EntryBody::Header(header) => match &header.why {
             Why::Start => "start".to_owned(),
-            // Tongs' own words, never the summary's text: the model wrote it, and it starts with the same mark whatever it
-            // says. [`compaction_label`] adds the turns it covers where the path is known.
             Why::Compaction(_) => "compaction".to_owned(),
             Why::Tools => "tools changed".to_owned(),
             Why::System => "system text changed".to_owned(),
@@ -440,7 +325,6 @@ fn label(entry: &Entry) -> String {
         },
         EntryBody::Command(command) => cap(&format!("ran {}", first_line(&command.command))),
         EntryBody::Cut(cut) => cap(first_line(&cut.answer.text)),
-        // Tongs' own word for the note, not its text: the person reads what it is, not the paragraph the model reads.
         EntryBody::Note(note) => cap(&format!("note: {}", note.note)),
         EntryBody::Hook(hook) => cap(&format!("hook {}: {}", hook.event.name(), hook.hook)),
         EntryBody::Partial(_)
@@ -457,19 +341,15 @@ fn label(entry: &Entry) -> String {
     }
 }
 
-/// The title a session takes from its first typed prompt `text`: its first line that holds more than white space, cut to
-/// `LABEL` characters. The one rule: the session list, the status line and the terminal's title all read it.
 #[must_use]
 pub fn title_of(text: &str) -> String {
     cap(first_line(text))
 }
 
-/// The first non-blank line of `text`, trimmed and capped to `LABEL` characters (shared with [`Tree`] for titles).
 pub(crate) fn cap_first_line(text: &str) -> String {
     title_of(text)
 }
 
-/// The first line of `text` that holds more than white space, trimmed.
 fn first_line(text: &str) -> &str {
     text.lines()
         .map(str::trim)
@@ -477,7 +357,6 @@ fn first_line(text: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// `text` cut to [`LABEL`] characters, a cut one ending in `…`.
 fn cap(text: &str) -> String {
     match text.char_indices().nth(LABEL) {
         None => text.to_owned(),
@@ -490,7 +369,6 @@ fn cap(text: &str) -> String {
     }
 }
 
-/// A count of things held in memory, as a `u32`; saturating, which a journal never reaches.
 fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }

@@ -1,18 +1,11 @@
-//! The `page_check` setting: whether the harness opens the pages a session changed before it accepts the end of a turn
-//! (design §6.2, the stop check).
-
-/// Whether the page check is on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PageCheck {
-    /// The pages a session wrote or edited are opened in a headless browser before a turn ends.
     #[default]
     On,
-    /// None is opened by the harness; the model's own `page` tool still works.
     Off,
 }
 
 impl PageCheck {
-    /// The setting a word names, when it names one.
     pub(crate) fn word(word: &str) -> Option<Self> {
         match word {
             "on" => Some(Self::On),
@@ -21,7 +14,6 @@ impl PageCheck {
         }
     }
 
-    /// The word of this setting: the inverse of [`PageCheck::word`].
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::On => "on",

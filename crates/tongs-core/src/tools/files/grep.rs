@@ -1,12 +1,3 @@
-//! `grep`: a regular expression over the lines of the files below a path.
-//!
-//! Regex dialect: Rust `regex` linear-time syntax with Unicode support for case folding (`(?i)`), Perl character
-//! classes (`\w`, `\d`, `\s`, `\b`), general categories (`\p{L}`, `\p{Nd}`, …), and scripts (`\p{Hangul}`,
-//! `\p{Greek}`, …). The rarely used `unicode-age` (`\p{Age:…}`), `unicode-bool` (`\p{Emoji}`, `\p{Alphabetic}`, …),
-//! and `unicode-segment` (`\p{Grapheme_Cluster_Break:…}`) tables are omitted to save release binary size (`docs/size.md`);
-//! patterns naming those classes fail explicitly as [`ToolError::BadPattern`] (`bad_pattern`), never silently matching
-//! nothing.
-
 use std::io::{self, Read as _};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -35,23 +26,18 @@ const DESCRIPTION: &str = "Search the lines of the files under a path for a regu
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"pattern":{"type":"string","description":"What to search for: a regular expression, or plain text with literal set."},"path":{"type":"string","description":"A file or folder to search. Default: the work folder."},"glob":{"type":"string","description":"Only search files whose path matches this glob, for example *.rs or src/**/*.toml."},"literal":{"type":"boolean","description":"Search for the pattern as plain text. Default false."},"ignore_case":{"type":"boolean","description":"Match letters of either case. Default false."}},"required":["pattern"],"additionalProperties":false}"#;
 
-/// How much of a file's start is looked at for a NUL byte before the file is called binary.
 // PIN(2026-12-09): design value; the same look git takes for its binary test is 8000 bytes [u: git `buffer_is_binary`].
 const BINARY_PROBE_BYTES: usize = 8192;
 
-/// Files queued before a parallel scan batch flushes; bounds open directory handles held in memory.
 // PIN(2026-12-13): design value; 256 files balances work-stealing granularity against early-stop overhead on hit bounds.
 const BATCH_SIZE: usize = 256;
 
-/// Minimum files in a batch before spawning scoped worker threads; small searches run inline with zero spawn overhead.
 // PIN(2026-12-13): design value; avoids thread-spawn cost on single-directory searches.
 const PARALLEL_MIN: usize = 16;
 
-/// Upper bound on scoped worker threads per `grep` call.
 // PIN(2026-12-13): design value; caps descriptor and memory fan-out on high-core hosts.
 const MAX_WORKERS: usize = 8;
 
-/// Largest scratch buffer retained between files by a worker; larger files release their allocation afterwards.
 // PIN(2026-12-13): design value; covers typical source files without pinning 8 MiB per worker.
 const MAX_REUSED_BUF: usize = 256 * 1024;
 
@@ -67,17 +53,11 @@ struct Args {
     ignore_case: bool,
 }
 
-/// The `grep` tool.
 pub struct GrepTool {
     spec: ToolSpec,
 }
 
 impl GrepTool {
-    /// The tool with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new() -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(builtin_name("grep")?.as_str(), DESCRIPTION, SCHEMA)?,
@@ -85,7 +65,6 @@ impl GrepTool {
     }
 }
 
-/// The one-line reason a pattern did not compile, from the parser's multi-line message.
 fn why(error: &regex::Error) -> String {
     match error {
         regex::Error::Syntax(message) => message
@@ -98,19 +77,14 @@ fn why(error: &regex::Error) -> String {
     }
 }
 
-/// How far the matches have come against the list's room and the counting bound.
 #[derive(Clone, Copy)]
 enum Count {
-    /// The list has room: every match so far is in it.
     Listing,
-    /// The list is full: `beyond` more matches were counted and not listed.
     Beyond(usize),
-    /// Counting reached its bound with `beyond` more matches than the list holds; there may be more.
     Bounded(usize),
 }
 
 impl Count {
-    /// The count after one more match that the full list cannot hold, against `room` (the bound less the list).
     const fn then(self, room: usize) -> Self {
         let beyond = match self {
             Self::Listing => 1,
@@ -123,29 +97,20 @@ impl Count {
         }
     }
 
-    /// Whether the walk can end: counting reached its bound.
     const fn done(self) -> bool {
         matches!(self, Self::Bounded(_))
     }
 }
 
-/// Why a file the walk handed over was not searched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Skip {
-    /// It holds a NUL byte near its start, or bytes that are not UTF-8.
     Binary,
-    /// It is over the size limit, or grew past it while it was read.
     Large,
-    /// It is a symbolic link, which the walk reports and never follows.
     Link,
-    /// It is a named pipe, a socket or a device, or became one or a folder after the walk named it: `grep` never reads
-    /// one.
     Special,
-    /// It could not be opened or read: no permission, removed after the walk named it, a read error.
     Unreadable,
 }
 
-/// Whether `pattern` contains any regex syntax metacharacter or newline.
 fn has_regex_meta(pattern: &str) -> bool {
     pattern.bytes().any(|b| {
         matches!(
@@ -170,17 +135,12 @@ fn has_regex_meta(pattern: &str) -> bool {
     })
 }
 
-/// Whole-file fast rejection before scanning line by line; never produces a false negative.
 enum Prefilter {
-    /// Case-sensitive literal substring search via SIMD `memmem` (exact on single lines too).
     Literal(Box<memmem::Finder<'static>>),
-    /// Multiline + CRLF regex that matches anywhere in the file if any single line matches.
     WholeText(regex::Regex),
-    /// Pattern uses whole-text anchors or inline flags whose multiline equivalence is not assumed.
     LineOnly,
 }
 
-/// Compiled pattern and its whole-file prefilter, shared read-only across workers.
 struct Matcher {
     regex: regex::Regex,
     prefilter: Prefilter,
@@ -209,9 +169,8 @@ impl Matcher {
             } else {
                 args.pattern.clone()
             };
-            // R4 reason: falling back to `LineOnly` keeps exact semantics when the whole-text variant fails to build.
-            // Without `.crlf(true)`, `.` matches bare `\r` identically to per-line matching, while patterns containing
-            // `$` stay on `LineOnly` so CRLF line endings keep exact `$` semantics.
+            // WHY: no `.crlf(true)`, so `.` matches a bare `\r` as per-line matching does; a pattern with `$` stays on
+            // `LineOnly` so CRLF endings keep exact `$` semantics.
             RegexBuilder::new(&pattern)
                 .case_insensitive(args.ignore_case)
                 .multi_line(true)
@@ -223,7 +182,6 @@ impl Matcher {
         Ok(Self { regex, prefilter })
     }
 
-    /// Returns `false` only when no line of `text` can match `self.regex`.
     fn may_match(&self, text: &str) -> bool {
         match &self.prefilter {
             Prefilter::Literal(finder) => finder.find(text.as_bytes()).is_some(),
@@ -232,7 +190,6 @@ impl Matcher {
         }
     }
 
-    /// First match byte range `(start, end)` in a single line, using SIMD `memmem` for plain literals.
     fn find_line(&self, line: &str) -> Option<(usize, usize)> {
         match &self.prefilter {
             Prefilter::Literal(finder) => finder
@@ -245,29 +202,21 @@ impl Matcher {
     }
 }
 
-/// One queued entry from the deterministic directory walk, ready to be scanned and folded in order.
 enum Pending {
-    /// A regular file to open below its already-held parent directory and scan.
     File {
         dir: Arc<Dir>,
         name: String,
         shown: String,
     },
-    /// A non-file entry skipped before opening (preserved in order for exact early-stop counts).
     Skipped(Skip),
 }
 
-/// Result of scanning one file on a worker before deterministic folding into [`Search`].
 enum FileOutcome {
-    /// File was read, valid UTF-8, and had no matching lines.
     Clean,
-    /// File had at least one matching line: formatted lines up to the batch's list cap, plus any extra match count.
     Matched { hits: Vec<String>, extra: usize },
-    /// File was skipped for a reason reported in the footer.
     Skipped(Skip),
 }
 
-/// Bounds handed to a worker for one batch so a single dense file stops promptly once the count bound is reached.
 #[derive(Clone, Copy)]
 struct BatchBounds {
     file_bytes: u64,
@@ -276,7 +225,6 @@ struct BatchBounds {
     total_cap: usize,
 }
 
-/// How many files were skipped for each reason, for the footer.
 #[derive(Default)]
 struct Skipped {
     binary: usize,
@@ -287,7 +235,6 @@ struct Skipped {
 }
 
 impl Skipped {
-    /// Counts one file skipped for `skip`.
     fn add(&mut self, skip: Skip) {
         let count = match skip {
             Skip::Binary => &mut self.binary,
@@ -308,7 +255,6 @@ impl Tool for GrepTool {
     fn plan(&self, arguments: &str, cx: &ToolCx) -> Result<Plan, ToolError> {
         let args: Args = parse_args(self.spec.name(), arguments)?;
         compile(&args)?;
-        // An empty path is the default too: some models send "" for an argument they leave out.
         let asked = args.path.as_deref().filter(|path| !path.trim().is_empty());
         let path = cx.work().resolve(asked.unwrap_or("."))?;
         Ok(Plan::new(
@@ -343,7 +289,6 @@ impl Tool for GrepTool {
                 let mut walker = Walker::new(&start, stop).without_sizes();
                 match opened {
                     Opened::Dir => {
-                        // Every file is opened below its held parent directory, with no link followed.
                         let held = start
                             .open_dir()
                             .map_err(|error| io_error("grep", &start, &error))?;
@@ -352,12 +297,10 @@ impl Tool for GrepTool {
                         })?;
                         search.finish_walk()?;
                     }
-                    // The one file the path names, searched as it was opened.
                     Opened::File { .. } => {
                         let shown = start.shown().to_owned();
                         search.single_file(Ok(opened), &shown)?;
                     }
-                    // A pipe, socket or device named outright is the whole question: refused by name, not skipped.
                     Opened::Special(what) => return Err(special_file(&start, what)),
                 }
                 Ok(ToolOutput::new(report(
@@ -372,7 +315,6 @@ impl Tool for GrepTool {
     }
 }
 
-/// One search in progress: the pattern, what it found and what it skipped.
 struct Search<'a> {
     matcher: Matcher,
     glob: Option<GlobOverride>,
@@ -385,7 +327,6 @@ struct Search<'a> {
     count: Count,
     pending: Vec<Pending>,
     scratch: Vec<u8>,
-    /// An error that ended the walk early; the walk's callback cannot return one.
     failure: Option<ToolError>,
 }
 
@@ -413,12 +354,10 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Called for each entry the walk finds, with its already-held parent directory and name.
     fn visit(&mut self, dir: &Arc<Dir>, name: &str, found: Found) -> Flow {
         let item = match found.kind {
             Kind::Dir => return Flow::Continue,
             Kind::Link => Pending::Skipped(Skip::Link),
-            // Never opened: a named pipe with no writer would wait for one.
             Kind::Special(_) => Pending::Skipped(Skip::Special),
             Kind::File(_) => {
                 if let Some(rules) = &self.glob
@@ -452,7 +391,6 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Flushes any remaining queued entries after the walk ends, propagating a walk-callback error first.
     fn finish_walk(&mut self) -> Result<(), ToolError> {
         if let Some(error) = self.failure.take() {
             return Err(error);
@@ -463,7 +401,6 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
-    /// Searches a single directly-named file without directory batching.
     fn single_file(&mut self, opened: io::Result<Opened>, shown: &str) -> Result<(), ToolError> {
         let bounds = self.batch_bounds();
         let outcome = scan_opened(
@@ -478,7 +415,6 @@ impl<'a> Search<'a> {
         Ok(())
     }
 
-    /// Computes remaining list and total-count bounds before scanning a batch.
     fn batch_bounds(&self) -> BatchBounds {
         let list_cap = self.limits.grep_matches.saturating_sub(self.hits.len());
         let beyond = match self.count {
@@ -499,7 +435,6 @@ impl<'a> Search<'a> {
         }
     }
 
-    /// Scans all queued items (in parallel when large enough) and folds their outcomes in strict walk order.
     fn flush_batch(&mut self) -> Result<Flow, ToolError> {
         let batch = std::mem::take(&mut self.pending);
         if batch.is_empty() {
@@ -540,7 +475,6 @@ impl<'a> Search<'a> {
         Ok(Flow::Continue)
     }
 
-    /// Applies one file's outcome in deterministic order, returning `Flow::Stop` once counting hits its bound.
     fn fold_outcome(&mut self, outcome: FileOutcome) -> Flow {
         match outcome {
             FileOutcome::Clean => Flow::Continue,
@@ -580,7 +514,6 @@ impl<'a> Search<'a> {
     }
 }
 
-/// Number of scoped worker threads for a batch of `file_count` files.
 fn worker_count(file_count: usize) -> usize {
     if file_count < PARALLEL_MIN {
         return 1;
@@ -589,7 +522,6 @@ fn worker_count(file_count: usize) -> usize {
     available.min(MAX_WORKERS).min(file_count)
 }
 
-/// Scans `batch` across `workers` scoped threads and returns outcomes aligned to `batch`'s exact index order.
 fn scan_parallel(
     batch: &[Pending],
     matcher: &Matcher,
@@ -626,7 +558,7 @@ fn scan_parallel(
                 local
             }));
         }
-        // R4 reason: workers run R2-clean code that does not panic; a panicked thread's missing slots map to Unreadable below.
+        // WHY: workers run R2-clean code that does not panic; a panicked thread's missing slots map to Unreadable below.
         handles
             .into_iter()
             .filter_map(|handle| handle.join().ok())
@@ -641,14 +573,13 @@ fn scan_parallel(
             }
         }
     }
-    // R4 reason: every index 0..batch.len() is claimed once by `cursor`; `None` is only possible if a worker panicked.
+    // WHY: every index 0..batch.len() is claimed once by `cursor`; `None` is only possible if a worker panicked.
     ordered
         .into_iter()
         .map(|slot| slot.unwrap_or(Ok(FileOutcome::Skipped(Skip::Unreadable))))
         .collect()
 }
 
-/// Reads and matches one opened file using a reusable scratch buffer.
 fn scan_opened(
     opened: io::Result<Opened>,
     shown: &str,
@@ -660,9 +591,7 @@ fn scan_opened(
     stop.check()?;
     let (mut file, len) = match opened {
         Ok(Opened::File { file, len }) => (file, len),
-        // Named a file when the walk listed it, a pipe, socket or device when it was opened: closed unread.
         Ok(Opened::Special(_)) => return Ok(FileOutcome::Skipped(Skip::Special)),
-        // A folder in the place of a file, or a name that could not be opened.
         Ok(Opened::Dir) | Err(_) => return Ok(FileOutcome::Skipped(Skip::Unreadable)),
     };
     if len > bounds.file_bytes {
@@ -677,7 +606,6 @@ fn scan_opened(
     if bytes.capacity() < reserve {
         bytes.reserve(reserve - bytes.capacity());
     }
-    // One byte past the limit is enough to tell a file that grew since its length was read.
     if (&mut file)
         .take(bounds.file_bytes.saturating_add(1))
         .read_to_end(bytes)
@@ -727,22 +655,13 @@ fn scan_opened(
     }
 }
 
-/// The part of a matched line that is shown, and how many characters were left out on each side of it.
 struct Window<'a> {
-    /// The bytes shown: the whole line, or a part of it that begins and ends on the start of a character.
     text: &'a str,
-    /// Characters of the line before `text`.
     before: usize,
-    /// Characters of the line after `text`.
     after: usize,
 }
 
 impl<'a> Window<'a> {
-    /// The window of `line` around `found`, its first match: the whole line when it is within `cap` bytes, and else at
-    /// most `cap` bytes that hold the whole match when the match fits in them. The room the match leaves free is
-    /// shared, half to the bytes before it and the rest to the bytes after it, as far as the line goes on each side.
-    /// A line's start before the window is never moved inside a character: where half the room would end is rounded
-    /// up to the next start of a character, and the far end is rounded down to one.
     fn of(line: &'a str, start: usize, end: usize, cap: usize) -> Self {
         if line.len() <= cap {
             return Self {
@@ -754,7 +673,7 @@ impl<'a> Window<'a> {
         let room = cap.saturating_sub(end - start);
         let from = char_start_at_or_after(line, start.saturating_sub(room / 2));
         let to = line.floor_char_boundary((from + cap).min(line.len()));
-        // R4 reason: `from` and `to` are starts of characters within `line` (`from` at most the match's own start), so
+        // WHY: `from` and `to` are starts of characters within `line` (`from` at most the match's own start), so
         // the three slices exist, and an empty one is a window of zero bytes, which a cap of 0 asks for.
         Self {
             text: line.get(from..to).unwrap_or(""),
@@ -763,7 +682,6 @@ impl<'a> Window<'a> {
         }
     }
 
-    /// The window as a line of the result: a marker for each side that was left out, saying how many characters.
     fn text_with_marks(&self) -> String {
         let mut out = String::new();
         if self.before > 0 {
@@ -787,7 +705,6 @@ impl<'a> Window<'a> {
     }
 }
 
-/// The first start of a character in `text` at or after `at`, which is at most the text's length.
 fn char_start_at_or_after(text: &str, mut at: usize) -> usize {
     while !text.is_char_boundary(at) {
         at += 1;
@@ -816,7 +733,6 @@ fn compile(args: &Args) -> Result<regex::Regex, ToolError> {
         })
 }
 
-/// The result text: a header, the matching lines, and a footer for each thing left out.
 fn report(pattern: &str, base: &str, search: &Search<'_>, ignored: usize) -> String {
     let hits = &search.hits;
     let mut out = if hits.is_empty() {
@@ -854,7 +770,6 @@ fn report(pattern: &str, base: &str, search: &Search<'_>, ignored: usize) -> Str
             );
         }
     }
-    // Every way a file is skipped is a field: a new one stops the build here until the footer says it.
     let Skipped {
         binary,
         large,
@@ -957,7 +872,6 @@ mod tests {
             "…[37 chars] aaaaaaaNEEDLE",
             "nothing is after the match: no right marker"
         );
-        // The match is wider than the window: its first bytes are shown, and both sides are named.
         assert_eq!(
             window(
                 "z+",

@@ -1,5 +1,3 @@
-//! The config file read from disk and the starter written there, in a temporary folder of the test's own.
-
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -12,7 +10,6 @@ use crate::config::file::File;
 use crate::config::path::Named;
 use crate::state_dir::Os;
 
-/// A folder under the system's temporary one, removed when it goes out of scope.
 struct Dir(PathBuf);
 
 impl Dir {
@@ -34,7 +31,7 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        // A leftover folder in the temp directory is harmless.
+        // WHY: a leftover folder in the temp directory is harmless.
         fs::remove_dir_all(&self.0).ok();
     }
 }

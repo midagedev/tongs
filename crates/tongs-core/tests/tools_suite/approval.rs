@@ -1,6 +1,3 @@
-//! The approval gate: the default policy, the four decisions, what an "always" covers, cancellation, and the test
-//! approvers. `admit` is called without `run`, so nothing here starts a command or writes a file unless a test says so.
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -33,12 +30,10 @@ fn reject_always(why: &str) -> Decision {
     }
 }
 
-/// A toolbox over a fresh folder and a scripted approver, with the folder (kept alive by the caller).
 fn scripted_box(test: &str, answers: Vec<Decision>) -> (TempDir, Arc<Scripted>, Toolbox) {
     scripted_box_raw(test, answers.into_iter().map(Ok).collect())
 }
 
-/// The same with answers that may be errors.
 fn scripted_box_raw(
     test: &str,
     answers: Vec<Result<Decision, ApprovalError>>,
@@ -432,7 +427,6 @@ async fn reject_once_asks_again_and_reject_always_is_remembered() {
     );
 }
 
-/// An approver whose request never resolves, and which records when the request was dropped.
 struct Hanging {
     dropped: Arc<AtomicBool>,
 }

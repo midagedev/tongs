@@ -1,22 +1,11 @@
-//! POSIX shell and bash: comments, single and double quotes, `$'…'`, backquotes, and the `$(` and `${` that nest inside
-//! them. Brackets are not counted at all: `case` patterns and `[`, `[[` and `{` as words make a count that is not sure.
-//!
-//! A heredoc (`<<` that is not `<<<`) makes the scan unsure, because its body is any text. So does a `case` inside `$(`,
-//! whose patterns hold an unpaired `)`.
-
 use super::{Cursor, Problem, Scanned, is_ident_char};
 use crate::tools::check::finding::{Region, Until};
 
-/// What is open, innermost last.
 #[derive(Clone, Copy, Debug)]
 enum Frame {
-    /// A double-quoted string.
     Dq { line: usize },
-    /// A `$(`, with the parentheses opened inside it.
     Cmd { line: usize, parens: u32 },
-    /// A `${`, with the braces opened inside it.
     Param { line: usize, braces: u32 },
-    /// A backquoted command.
     Bq { line: usize },
 }
 
@@ -31,7 +20,6 @@ impl Frame {
     }
 }
 
-/// Scans a shell script.
 pub(super) fn scan(text: &str) -> Scanned {
     let mut cur = Cursor::new(text);
     let mut stack: Vec<Frame> = Vec::new();
@@ -57,7 +45,6 @@ pub(super) fn scan(text: &str) -> Scanned {
     }
 }
 
-/// One character inside a double-quoted string.
 fn in_string(cur: &mut Cursor<'_>, stack: &mut Vec<Frame>, c: char) -> Option<Scanned> {
     match c {
         '\\' => {
@@ -73,7 +60,6 @@ fn in_string(cur: &mut Cursor<'_>, stack: &mut Vec<Frame>, c: char) -> Option<Sc
     None
 }
 
-/// One character of code: at the top level, or inside `$(`, `${` or a backquoted command.
 fn in_code(
     cur: &mut Cursor<'_>,
     stack: &mut Vec<Frame>,
@@ -106,7 +92,6 @@ fn in_code(
         '#' if starts_word(cur) && !matches!(top, Some(Frame::Param { .. })) => cur.skip_line(),
         '<' if cur.peek() == Some('<') => {
             cur.bump();
-            // `<<<` is a here-string; `<<` and `<<-` start a heredoc, whose body is any text.
             if cur.peek() != Some('<') {
                 return Some(Scanned::Unsure);
             }
@@ -175,7 +160,6 @@ fn in_code(
     None
 }
 
-/// What follows a `$`: `(`, `{` or `'`.
 fn expansion(cur: &mut Cursor<'_>, stack: &mut Vec<Frame>) {
     let line = cur.line();
     match cur.peek() {
@@ -189,7 +173,6 @@ fn expansion(cur: &mut Cursor<'_>, stack: &mut Vec<Frame>) {
         }
         Some('\'') => {
             cur.bump();
-            // `$'…'` keeps its escapes: `\'` does not end it.
             while let Some(c) = cur.bump() {
                 match c {
                     '\\' => {
@@ -204,14 +187,12 @@ fn expansion(cur: &mut Cursor<'_>, stack: &mut Vec<Frame>) {
     }
 }
 
-/// Puts `frame` in place of the innermost one.
 fn replace_top(stack: &mut [Frame], frame: Frame) {
     if let Some(top) = stack.last_mut() {
         *top = frame;
     }
 }
 
-/// Whether the character just taken starts a word: nothing, a blank or a shell operator stands before it.
 fn starts_word(cur: &Cursor<'_>) -> bool {
     cur.text_before_last()
         .chars()

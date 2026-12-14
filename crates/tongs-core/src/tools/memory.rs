@@ -1,10 +1,3 @@
-//! `remember` and `forget`: the model's two ways to change the notes files a later session starts with (design §7.7).
-//!
-//! They reach two files and nothing else, which the host named when it made the [`Notebook`]; no path comes from the
-//! model. A call is planned as one [`Effect::Memory`], so the approval modes judge it as a write: the card shows the line
-//! and the file, `edits` and `all` let it through, `plan` bars it. What is saved is read from the next session on, never
-//! by the one that saved it: a context note is written once, when a session is created, so the prefix never moves.
-
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -30,7 +23,6 @@ const REMEMBER_SCHEMA: &str = r#"{"type":"object","properties":{"text":{"type":"
 
 const FORGET_SCHEMA: &str = r#"{"type":"object","properties":{"text":{"type":"string","description":"The exact text of the note, without its leading dash and date."},"scope":{"type":"string","enum":["folder","user"],"description":"folder (the default): this folder's notes. user: the notes of every folder."}},"required":["text"],"additionalProperties":false}"#;
 
-/// What both tools take.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
@@ -39,12 +31,10 @@ struct Args {
     scope: Scope,
 }
 
-/// The tool's name, a constant that always passes the rule (a test covers it).
 fn name(word: &str) -> Result<ToolName, ToolError> {
     ToolName::new(word)
 }
 
-/// The plan of a call of `tool` with `arguments` that does `act`: the text checked, one memory effect, no side effect.
 fn plan_of(
     tool: &ToolSpec,
     book: &Notebook,
@@ -65,18 +55,12 @@ fn plan_of(
     ))
 }
 
-/// The `remember` tool: adds one note to a notes file.
 pub struct RememberTool {
     spec: ToolSpec,
     book: Arc<Notebook>,
 }
 
 impl RememberTool {
-    /// The tool over `book`, with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new(book: Arc<Notebook>) -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(
@@ -98,10 +82,6 @@ impl Tool for RememberTool {
         plan_of(&self.spec, &self.book, MemoryAct::Save, arguments)
     }
 
-    /// # Cancel safety
-    ///
-    /// A call cancelled before its file work starts writes nothing. Once started, the work is not withdrawn: the file is
-    /// whole before and after its one rename.
     fn run<'a>(
         &'a self,
         plan: Plan,
@@ -140,18 +120,12 @@ impl Tool for RememberTool {
     }
 }
 
-/// The `forget` tool: removes one note from a notes file.
 pub struct ForgetTool {
     spec: ToolSpec,
     book: Arc<Notebook>,
 }
 
 impl ForgetTool {
-    /// The tool over `book`, with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new(book: Arc<Notebook>) -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(name("forget")?.as_str(), FORGET_DESCRIPTION, FORGET_SCHEMA)?,
@@ -169,10 +143,6 @@ impl Tool for ForgetTool {
         plan_of(&self.spec, &self.book, MemoryAct::Forget, arguments)
     }
 
-    /// # Cancel safety
-    ///
-    /// As [`RememberTool`]'s: nothing is written for a call cancelled before its file work starts, and the file is whole
-    /// before and after the one rename.
     fn run<'a>(
         &'a self,
         plan: Plan,

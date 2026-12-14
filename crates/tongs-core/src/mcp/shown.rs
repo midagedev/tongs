@@ -1,29 +1,15 @@
-//! What a person reads of an MCP call's arguments before allowing it. The server receives the arguments the model
-//! wrote, and an approval that does not show them asks the person to allow what they cannot see.
-//!
-//! [`ShownArguments`] is those arguments as one compact line: the whitespace between JSON tokens left out (a string's
-//! own bytes, key order and number spelling are untouched, so the line is what the server is sent), a character that
-//! draws nothing or reorders the text around it written as its code point, and at most [`MAX_SHOWN`] bytes, with a
-//! count of what was left out after them. [`ShowingArguments`] builds the same line from the pieces the model streams
-//! the arguments in, keeping no more than the line it will show.
-
 use std::fmt;
 
 use super::text::with_count;
 
-/// The most bytes of a call's arguments a card shows.
 // PIN(2026-12-10): design value; about 25 rows of an 80-column terminal, enough to read a query, a path and a short
 // body, and a longer text is a file's worth that no one reviews on a card. The count after the cut says how much more.
 const MAX_SHOWN: usize = 2048;
 
-/// A call's arguments as a person reads them on an approval card: compact, every hidden character visible, under
-/// 2,048 bytes (`MAX_SHOWN`). Built only by [`new`](Self::new) or [`ShowingArguments::shown`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShownArguments(String);
 
 impl ShownArguments {
-    /// The card's text for `arguments`, which the model wrote and tongs sends as it is (one JSON object). Total: text
-    /// that is not JSON is shown by the same rules.
     #[must_use]
     pub fn new(arguments: &str) -> Self {
         let mut showing = ShowingArguments::default();
@@ -31,7 +17,6 @@ impl ShownArguments {
         showing.shown()
     }
 
-    /// The text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -44,23 +29,14 @@ impl fmt::Display for ShownArguments {
     }
 }
 
-/// [`ShownArguments`] as the model's arguments arrive in pieces: it holds the head of the compact line (at most
-/// `MAX_SHOWN` bytes) and the count of the bytes past it, never the arguments, so a call whose arguments are a file's
-/// worth costs a card's worth of memory however long it streams. The pieces joined and shown at once (`new`) give the
-/// same line as the pieces pushed one by one, wherever they are cut: the scan's state, not the piece, decides what a
-/// character shows as.
 #[derive(Clone, Debug, Default)]
 pub struct ShowingArguments {
     scan: Scan,
-    /// The compact line's first bytes, up to the last whole character that fits under the cap.
     head: String,
-    /// The bytes of the compact line after `head`. A character that did not fit is counted, and nothing after it is
-    /// kept, so `head` is always a prefix of the line.
     left_out: usize,
 }
 
 impl ShowingArguments {
-    /// The next piece of the arguments.
     pub fn push(&mut self, piece: &str) {
         for c in piece.chars() {
             let (next, shown) = self.scan.step(c);
@@ -73,7 +49,6 @@ impl ShowingArguments {
         }
     }
 
-    /// One character of the compact line: kept while the head has room for it whole and nothing was left out before it.
     fn keep(&mut self, c: char) {
         if self.left_out == 0 && self.head.len() + c.len_utf8() <= MAX_SHOWN {
             self.head.push(c);
@@ -82,39 +57,28 @@ impl ShowingArguments {
         }
     }
 
-    /// The card's text for the pieces so far.
     #[must_use]
     pub fn shown(&self) -> ShownArguments {
         ShownArguments(with_count(&self.head, self.left_out))
     }
 }
 
-/// Where the scan of the text is: JSON's whitespace is insignificant between tokens and inside a string it is part of
-/// the string, and a backslash makes the next character part of the string whatever it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Scan {
-    /// Between tokens.
     #[default]
     Between,
-    /// Inside a string.
     InString,
-    /// Right after a backslash inside a string.
     AfterBackslash,
 }
 
-/// What a character becomes on the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Piece {
-    /// Nothing: whitespace between tokens.
     Skip,
-    /// Itself.
     Keep(char),
-    /// Its code point, in braces: it draws nothing or changes how the text around it is drawn.
     Hidden(char),
 }
 
 impl Scan {
-    /// The scan after `c`, and what `c` shows as.
     fn step(self, c: char) -> (Self, Piece) {
         match (self, c) {
             (Self::Between, ' ' | '\t' | '\n' | '\r') => (Self::Between, Piece::Skip),
@@ -128,7 +92,6 @@ impl Scan {
 }
 
 impl Piece {
-    /// `c` itself, or its code point when it is hidden.
     fn of(c: char) -> Self {
         if hidden(c) {
             Self::Hidden(c)
@@ -138,11 +101,6 @@ impl Piece {
     }
 }
 
-/// Whether `c` draws nothing or changes how the text around it is drawn: a control character (a terminal acts on it),
-/// a bidirectional control (it reorders the text, so a card can read as other than what is sent), a zero-width or
-/// invisible format character, a line or paragraph separator, or a tag character (invisible text). The one predicate for
-/// "this character is not what it looks like": the arguments of a card are shown with these made visible, and an allow
-/// rule never matches a command that holds one ([`crate::tools::Rule`]).
 pub(crate) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(
@@ -229,7 +187,6 @@ mod tests {
         );
     }
 
-    /// The line `pieces` make when pushed in turn.
     fn showing(pieces: &[&str]) -> String {
         let mut showing = ShowingArguments::default();
         for piece in pieces {
@@ -240,7 +197,6 @@ mod tests {
 
     #[test]
     fn pieces_cut_anywhere_show_the_line_the_whole_text_shows() {
-        // `{"a":"é한` is 11 bytes, so the snowman starts at byte 2047 of the line and does not fit under the cap whole.
         let multibyte = format!(
             "{{\"a\":\"é한{}☃\",\"b\": [1, 2]}}",
             "x".repeat(MAX_SHOWN - 12)

@@ -1,25 +1,4 @@
 #![cfg(test)]
-//! The host's own cost per turn on a long session (design §12: at most 5 ms at p99 over 50 turns, on a path of about
-//! 400 KB of message bytes, in the test profile, with `MemStore`).
-//!
-//! The budget is a proxy: a turn's work does not grow with the history beyond the one copy of the body, because the
-//! store is asked for the turn's own entries and nothing else, and every message of the history is the bytes made when
-//! its entry was written, shared by each request that sends it. The default tests count those two facts at a path of
-//! about 400 KB of message bytes (100k tokens at 4 bytes a token, a derived size, not a tokenizer's count):
-//!
-//! - what a turn asks of the store: no read of the journal, no cut, one `append` an entry, and one sync a text turn
-//!   (design §3.3: a user entry is written, the answer, a run's last entry, is synced), the same at the start of the
-//!   timed turns as at their end;
-//! - what a turn copies: each request's closed messages are the projection's own bytes, at the same addresses, and the
-//!   history's messages at the end of the turns are the very ones that were there at the start.
-//!
-//! The wall-clock budget is the `#[ignore]`d tests, which time the same turns and fail past a bound ten times the
-//! budget, for a slow shared runner. A time says what the machine did on one run, so it runs when asked, on a quiet
-//! machine: `cargo test -p tongs-core --test overhead -- --ignored --nocapture` prints p50 and p99 of the request and
-//! of
-//! the whole turn (the journal and projection alone, then through the run API: `Session::prompt` over a canned engine
-//! that builds the body and streams its answer as four deltas) and a `DirStore` synced append beside them for scale,
-//! which is the disk's cost, not tongs'.
 
 mod common;
 #[path = "common/disk.rs"]
@@ -48,24 +27,16 @@ use tongs_core::units::Tokens;
 use tongs_core::wire::{ChatRequest, RequestFields, WireMessage};
 use traffic::{Counts, Traffic, distinct};
 
-/// The session's message bytes before the timed turns: 100k tokens at 4 bytes a token.
 const PATH_BYTES: usize = 100_000 * 4;
-/// Timed turns, as the design's budget counts them; each adds about 400 message bytes.
 const TURNS: usize = 50;
-/// The design's budget for a turn's p99 in the test profile.
 const BUDGET: Duration = Duration::from_millis(5);
-/// The wall test's bound on the whole turn's p99: ten times the budget, for a shared runner.
 const BOUND: Duration = Duration::from_millis(50);
-/// What a text turn of the journal asks of the store (design §3.3): its user entry written and its answer synced,
-/// nothing read or cut.
 const JOURNAL_TURN: Counts = Counts {
     reads: 0,
     truncates: 0,
     appends: 2,
     synced: 1,
 };
-/// What a text run asks of the store (design §3.3): its user entry and its answer written, and the closing sync, which
-/// is one more `append`, of no lines, that returns once synced.
 const TEXT_RUN: Counts = Counts {
     reads: 0,
     truncates: 0,
@@ -73,7 +44,6 @@ const TEXT_RUN: Counts = Counts {
     synced: 1,
 };
 
-/// Text of `len` bytes that needs escaping now and then, as code and prose do.
 fn text(len: usize, seed: usize) -> String {
     let words = [
         "let",
@@ -102,7 +72,6 @@ fn text(len: usize, seed: usize) -> String {
     out
 }
 
-/// The `p`-th percentile of `samples`, sorted in place.
 fn percentile(samples: &mut [Duration], p: usize) -> Duration {
     samples.sort_unstable();
     samples[(samples.len() - 1) * p / 100]
@@ -112,26 +81,17 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
 }
 
-/// What the turns of the journal and projection did.
 struct JournalTurns {
     start_messages: usize,
     start_body: usize,
-    /// Per timed turn: the time to the request's body.
     requests: Vec<Duration>,
-    /// Per timed turn: the host's time in the whole turn.
     turns: Vec<Duration>,
-    /// Per timed turn: what it asked of the store.
     asked: Vec<Counts>,
-    /// Closed messages, over the turns, that a request sent at other bytes than the projection holds.
     copied: usize,
-    /// History messages whose bytes at the end are not the bytes at the start.
     rendered_again: usize,
-    /// `DirStore` synced appends, for scale.
     syncs: Vec<Duration>,
 }
 
-/// Builds a session of about 400 KB on a counting store, then runs [`TURNS`] turns on it, each a user entry, the
-/// projection, the request and its body, and the answer's entry.
 async fn journal_turns() -> JournalTurns {
     let traffic = Arc::new(Traffic::default());
     let store: Arc<dyn Store> = traffic.clone();
@@ -143,7 +103,6 @@ async fn journal_turns() -> JournalTurns {
         .unwrap();
     let mut projection = Projection::new(journal.tree().path()).unwrap();
 
-    // The history: turns of a question, a call, its output and an answer, about 4 KB of messages each.
     let mut turn = 0;
     while projection
         .messages()
@@ -173,7 +132,6 @@ async fn journal_turns() -> JournalTurns {
         .unwrap()
         .body()
         .len();
-    // Held, so that the allocations stay and their addresses mean something at the end.
     let history: Vec<WireMessage> = projection.messages().to_vec();
 
     let (mut requests, mut turns) = (Vec::with_capacity(TURNS), Vec::with_capacity(TURNS));
@@ -193,7 +151,6 @@ async fn journal_turns() -> JournalTurns {
         black_box(request.body());
         let sent = started.elapsed();
         copied += not_shared(request.messages(), projection.messages());
-        // The engine's time is not the host's: the answer is ready when the clock starts again.
         let answered = Instant::now();
         let entry = journal
             .append(p.path(assistant(&answer, &[])), Durability::Synced)
@@ -231,7 +188,6 @@ async fn journal_turns() -> JournalTurns {
     }
 }
 
-/// How many of `held`'s messages are not, at the same bytes, the message at their place in `sent`.
 fn not_shared(sent: &[WireMessage], held: &[WireMessage]) -> usize {
     held.iter()
         .enumerate()
@@ -301,14 +257,10 @@ async fn a_turn_on_a_100k_token_session_stays_inside_the_budget() {
     );
 }
 
-/// A canned engine: it builds the request's body, as an adapter does, and streams `answer` as four deltas, with
-/// counts that leave the last 30 tokens re-read (4 bytes a token, a derived size).
 struct Canned {
     id: EngineId,
     answer: std::sync::Mutex<String>,
-    /// The last body's bytes.
     body: std::sync::atomic::AtomicUsize,
-    /// The last request's messages, held as it sent them.
     sent: std::sync::Mutex<Vec<WireMessage>>,
 }
 
@@ -361,20 +313,14 @@ impl Engine for Canned {
     }
 }
 
-/// What the turns through the run API did.
 struct RunTurns {
     warm: usize,
     start_body: usize,
-    /// Per timed turn: the whole turn.
     turns: Vec<Duration>,
-    /// Per timed turn: what it asked of the store.
     asked: Vec<Counts>,
-    /// History messages (the last request's open message left out: it is rendered for each request) whose bytes the
-    /// last request sent are not the bytes the first one sent.
     rendered_again: usize,
 }
 
-/// Builds a session of about 400 KB through the run itself, on a counting store, then runs [`TURNS`] turns on it.
 async fn run_turns() -> RunTurns {
     let id = EngineId {
         backend: "canned".into(),
@@ -402,7 +348,6 @@ async fn run_turns() -> RunTurns {
     let prompt =
         |question: String| session.prompt(UserInput::typed(question), CancellationToken::new());
 
-    // The history: turns of a question and an answer, about 4 KB of messages each, through the run itself.
     let mut warm = 0;
     while engine.body.load(std::sync::atomic::Ordering::Relaxed) < PATH_BYTES {
         warm += 1;

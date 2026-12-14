@@ -3,8 +3,6 @@
     clippy::wildcard_enum_match_arm,
     reason = "a test reads the one kind of entry or event it looks for"
 )]
-//! An answer cut at the server's length limit (design §6.3): the run asks the model to go on from where it stopped,
-//! after a `length` note, up to `Limits::cuts` times in a row; a cut answer's calls never run, whole as they may read.
 
 use std::sync::Arc;
 
@@ -17,16 +15,13 @@ use tongs_core::tools::AllowAll;
 
 use super::support::{Rig, Step, TempDir, drain, kinds, result_of, rig, tool_spec};
 
-/// The note's text, as the model reads it.
 const NOTE: &str = "Context from tongs, not from the user: your answer was cut at the server's length limit; continue \
                     from where it stopped, and prefer smaller steps.";
 
-/// An answer of `text`, cut at the length limit.
 fn cut(text: &'static str) -> Step {
     Step::reply(&[text]).finish("length")
 }
 
-/// The kinds of the `note` entries of the session's journal, in order.
 async fn notes(rig: &Rig, session: &tongs_core::run::Session) -> Vec<NoteKind> {
     rig.entries(session.id())
         .await

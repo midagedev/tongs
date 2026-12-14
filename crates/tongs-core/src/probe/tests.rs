@@ -1,5 +1,3 @@
-//! The judgments on counts and answers, without a server: each closed case of each check.
-
 use super::cases::{Cases, PLAIN_ANSWER, TOOL_ANSWER, TOOL_PROMPT_RESERVE, ToolBudget};
 use super::judge;
 use super::{
@@ -61,7 +59,6 @@ fn a_rate_counts_only_over_a_prompt_the_server_read_and_only_when_it_gave_one() 
 #[test]
 fn a_first_read_far_under_a_later_one_is_the_start_up_and_is_left_out_of_the_rate() {
     let read = |tokens: u64, rate: u64| judge::speed(&timings(Some(tokens), Some(rate)));
-    // The server that had just started: 251 tokens at 78 a second, then the tool question's 209 at 2613.
     let Check::Passed(seen) = judge::speed_after(&read(251, 78), &timings(Some(209), Some(2613)))
     else {
         panic!("two reads over the floor");
@@ -71,7 +68,6 @@ fn a_first_read_far_under_a_later_one_is_the_start_up_and_is_left_out_of_the_rat
         (Tokens::new(2613), Tokens::new(209), Some(Tokens::new(78))),
         "the later read is the rate, and the first is kept beside it"
     );
-    // Two reads of one warm server are within the factor: the first stays, nothing is left out.
     let warm = read(251, 3018);
     assert_eq!(
         judge::speed_after(&warm, &timings(Some(209), Some(2613))),
@@ -97,7 +93,6 @@ fn a_first_read_far_under_a_later_one_is_the_start_up_and_is_left_out_of_the_rat
         ),
         "one tick over the factor is a start-up"
     );
-    // A later request that is no rate (under the floor, no timings), or a first that is none, leaves the first alone.
     for (what, later) in [
         ("under the floor", timings(Some(99), Some(9000))),
         ("no prompt rate", timings(Some(209), None)),
@@ -271,17 +266,14 @@ fn the_reuse_rule_is_the_slack_the_repeat_re_read_and_only_when_the_extension_ke
     let derive = |repeat: PromptCounts, extended: PromptCounts| {
         judge::reuse(&base, &extension, counts(250, 0), repeat, extended, None)
     };
-    // The repeat re-read 4 of 250; the extension of 270 kept the whole 250-token base: live-append:4 holds.
     let Check::Passed(seen) = derive(counts(250, 246), counts(270, 250)) else {
         panic!("a repeat that re-reads 4 and an extension that keeps the base");
     };
     assert_eq!(seen.model.to_string(), "live-append:4");
-    // An extension that kept only half of the base fits no rule a three-request run can show.
     assert!(matches!(
         derive(counts(250, 246), counts(270, 125)),
         Check::Failed(Failure::NoRule { .. })
     ));
-    // An exact repeat that re-read nothing is not live-append (its slack is at least one).
     assert!(matches!(
         derive(counts(250, 250), counts(270, 250)),
         Check::Failed(Failure::NoRule { .. })
@@ -298,7 +290,6 @@ fn the_reuse_rule_is_the_slack_the_repeat_re_read_and_only_when_the_extension_ke
     );
 }
 
-/// The answer a session's journal would hold for these words.
 fn replayed(text: &str, reasoning: &str) -> Replayed {
     Replayed {
         text: text.to_owned(),
@@ -319,8 +310,6 @@ fn counts_after_answers_the_limit_cut_show_a_rule_with_the_cut_said_and_are_neve
     let derive = |repeat: PromptCounts, extended: PromptCounts, cut: Option<Tokens>| {
         judge::reuse(&base, &extension, counts(250, 0), repeat, extended, cut)
     };
-    // The extension kept the whole base and the reasoning the server held: the rule shows, and the row can say what the
-    // answers were.
     let Check::Passed(seen) = derive(counts(250, 246), counts(270, 270), cut) else {
         panic!("a repeat that re-reads 4 and an extension that kept it all");
     };
@@ -328,7 +317,6 @@ fn counts_after_answers_the_limit_cut_show_a_rule_with_the_cut_said_and_are_neve
         (seen.model.to_string(), seen.cut),
         ("live-append:4".to_owned(), cut)
     );
-    // Counts that fit no rule: not the server's failure when the answers were reasoning alone, and the numbers stay.
     assert_eq!(
         derive(counts(250, 246), counts(270, 125), cut),
         Check::NotChecked(Skipped::CutNoRule {
@@ -344,7 +332,6 @@ fn counts_after_answers_the_limit_cut_show_a_rule_with_the_cut_said_and_are_neve
         ),
         "the same counts after answers that had text are a failure"
     );
-    // What the cut cannot explain stays a failure: it never touches the repeat.
     assert_eq!(
         derive(counts(250, 0), counts(270, 0), cut),
         Check::Failed(Failure::NoReuse {
@@ -472,7 +459,6 @@ fn an_answer_the_limit_cut_is_not_judged_and_never_read_as_the_models_failure() 
             "{what}: the same words from a model that stopped by itself are its failure"
         );
     }
-    // What the cut did not touch still counts.
     let whole = weather(r#"{"city":"Paris"}"#);
     assert!(
         matches!(
@@ -538,7 +524,6 @@ fn a_plain_answer_counts_as_cut_before_text_only_when_the_limit_ended_it_with_no
     );
 }
 
-/// The answer the repeat was given, as the engine's answer a session would journal.
 fn finished(text: &str, reasoning: &str, calls: Vec<Call>, finish: Option<&str>) -> Replayed {
     let mut said = answer(text, calls);
     said.reasoning = reasoning.to_owned();
@@ -549,7 +534,6 @@ fn finished(text: &str, reasoning: &str, calls: Vec<Call>, finish: Option<&str>)
 #[test]
 fn only_an_answer_the_model_ended_with_nothing_is_one_a_session_keeps_off_its_path() {
     let whole = call("get_weather", r#"{"city":"Paris"}"#);
-    // (what it is, the answer, whether a session keeps it off its path and the probe sends no extension)
     let cases = [
         (
             "stop, no text, no call",
@@ -603,8 +587,6 @@ fn a_skipped_extension_names_itself_and_says_why() {
     );
 }
 
-// 2026-12-13 (issue #23): a server that holds the whole sequence (prompt + answer) re-reads the exact repeat because
-// the repeat lacks the answer, then reuses the whole held sequence on the extension. That is `whole`, not `no_reuse`.
 #[test]
 fn an_extension_that_reuses_the_held_sequence_shows_whole_even_when_the_repeat_re_read_all() {
     let cases = Cases::new(ModelName::new("m"), 1, ReasoningRule::Send);
@@ -624,7 +606,6 @@ fn an_extension_that_reuses_the_held_sequence_shows_whole_even_when_the_repeat_r
         "whole",
         "the rule read from a repeat of 0 and an extension that kept the prior prompt is whole"
     );
-    // Partial reuse on the extension (below whole's floor) is no_rule_fits, never no_reuse.
     assert!(
         matches!(
             judge::reuse(
@@ -655,8 +636,6 @@ fn an_extension_that_reuses_the_held_sequence_shows_whole_even_when_the_repeat_r
     );
 }
 
-// 2026-12-13 (issue #23): the tool question leaves room for thinking models (2048 tokens) and a cut answer names the
-// length limit and what to retry with, never blaming the server for failing tool calls.
 #[test]
 fn the_tool_question_leaves_room_to_reason_and_a_cut_answer_says_how_to_retry() {
     assert!(
@@ -673,8 +652,6 @@ fn the_tool_question_leaves_room_to_reason_and_a_cut_answer_says_how_to_retry() 
     );
 }
 
-// 2026-12-13 (issue #27): a small declared window clamps the tool question's max_tokens below TOOL_ANSWER so a strict
-// server does not reject the probe with HTTP 400; a 4k or larger window (or no declared window) leaves TOOL_ANSWER intact.
 #[test]
 fn a_small_declared_window_clamps_the_tool_answer_ceiling_and_records_the_limit() {
     assert_eq!(
@@ -712,7 +689,6 @@ fn a_small_declared_window_clamps_the_tool_answer_ceiling_and_records_the_limit(
         "clamped() records the clamped ceiling for reporting"
     );
 
-    // A window at or below the prompt reserve still asks for at least 1 answer token, never 0.
     for tiny in [0, 128, TOOL_PROMPT_RESERVE.get()] {
         assert_eq!(
             ToolBudget::for_window(Some(Tokens::new(tiny))),

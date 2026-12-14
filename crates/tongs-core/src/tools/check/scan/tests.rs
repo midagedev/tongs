@@ -1,12 +1,9 @@
-//! The scanner per language: what it reports, what it leaves alone, and what it will not say.
-
 use super::*;
 use crate::tools::check::finding::{Region, Until};
 
 mod corpus;
 mod truncation;
 
-/// The problems of a scan that found some.
 fn found(lang: Lang, text: &str) -> Vec<Problem> {
     match scan(lang, text) {
         Scanned::Found(problems) => problems,
@@ -39,8 +36,6 @@ fn open(region: Region, line: usize, until: Until) -> Problem {
 fn unclosed(opener: char, line: usize) -> Problem {
     Problem::Unclosed { opener, line }
 }
-
-// ---- JavaScript and TypeScript ----
 
 #[test]
 fn js_balanced_code_is_clean() {
@@ -218,8 +213,6 @@ fn ts_generics_arrows_and_types_are_clean() {
     );
 }
 
-// ---- Python ----
-
 #[test]
 fn python_balanced_code_with_every_kind_of_string_is_clean() {
     clean(
@@ -276,8 +269,6 @@ fn python_f_strings_count_their_fields_and_give_up_on_a_quote_inside_one() {
     );
 }
 
-// ---- Rust ----
-
 #[test]
 fn rust_lifetimes_and_character_literals_are_told_apart() {
     clean(
@@ -328,8 +319,6 @@ fn rust_a_quote_that_is_none_of_those_makes_the_scan_unsure() {
         "a character literal that holds two characters",
     );
 }
-
-// ---- C, C++, Java, Go ----
 
 #[test]
 fn c_preprocessor_lines_are_not_counted_and_error_lines_are_skipped() {
@@ -413,8 +402,6 @@ fn go_raw_strings_hold_everything_and_runes_are_read() {
     );
 }
 
-// ---- CSS ----
-
 #[test]
 fn css_rules_comments_strings_and_urls_are_read() {
     clean(
@@ -438,8 +425,6 @@ fn css_rules_comments_strings_and_urls_are_read() {
         "a comment cut by the end of the file"
     );
 }
-
-// ---- Shell ----
 
 #[test]
 fn shell_quotes_and_the_expansions_inside_them_nest() {
@@ -482,8 +467,6 @@ fn shell_a_heredoc_or_a_case_in_a_command_substitution_makes_the_scan_unsure() {
         "a here-string is a plain word",
     );
 }
-
-// ---- HTML ----
 
 #[test]
 fn html_script_and_style_bodies_are_scanned_in_the_files_own_lines() {
@@ -555,8 +538,6 @@ fn html_attributes_are_read_by_name() {
         "an attribute that is not there"
     );
 }
-
-// ---- JSON ----
 
 #[test]
 fn json_valid_and_broken_documents() {

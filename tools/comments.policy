@@ -2,8 +2,4 @@
 # mode ratchet: per crate, the comment lines outside tests may not rise above the ceiling and are lowered with it.
 #   After removing comments run tools/check-comments.sh --lower and commit this file with the removal.
 # mode strict: no comment but a marked one (`WHY:`, `PIN(`, `SAFETY:`), no doc comment; the ceilings are not read.
-mode ratchet
-ceiling tongs-cli 7898
-ceiling tongs-core 14799
-ceiling tongs-fake 1061
-ceiling tongs-tui 4623
+mode strict

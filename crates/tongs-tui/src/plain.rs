@@ -1,16 +1,7 @@
-//! A tool call's row as plain text, for a command that draws no screen (`tongs run`): the same row the chat draws, from
-//! the same function, with no colour and no cursor movement. The row's glyph, the words of its end and its time are
-//! the cards' ([`crate::cards::tool_done`]); this only chooses the palette that writes no style and the width the row is
-//! cut to.
-
 use crate::cards::{HookTags, Took, ToolEnd, tool_done_annotated};
 use crate::event::{ToolOutcome, UiImage};
 use crate::style::{Depth, Palette, Theme};
 
-/// The row of a finished tool call, as the chat's scrollback shows it, without styles and cut to `width` cells:
-/// `✓ read src/lib.rs  12 ms`, `⊘ write notes.txt  needs approval`. `took_ms` is the time the core measured, when it did;
-/// a call that did not run shows none. A call that returned `images` says what they are, as the chat's row does
-/// (`✓ read shot.png  png 1280x800 · 94 KiB  12 ms`), and never shows the picture.
 #[must_use]
 pub fn tool_row(
     name: &str,
@@ -23,7 +14,6 @@ pub fn tool_row(
     tool_row_annotated(name, command, outcome, took_ms, images, None, None, width)
 }
 
-/// Like [`tool_row`], appending `· filtered by <hook>` when a `post_tool` result filter shortened the tool's output.
 #[must_use]
 pub fn tool_row_filtered(
     name: &str,
@@ -39,7 +29,6 @@ pub fn tool_row_filtered(
     )
 }
 
-/// Like [`tool_row`], appending optional `· rewritten by hook <name>` and/or `· filtered by <name>` hook tags.
 #[expect(
     clippy::too_many_arguments,
     reason = "matches tool_row with optional pre_tool rewrite and post_tool filter hook names"
@@ -139,10 +128,6 @@ mod tests {
         assert!(row.chars().count() <= 40, "{row}");
     }
 
-    /// What an escape sequence in a tool's name, a command, a path or a failure's name would do on a terminal if it were
-    /// printed as it came: a cursor move and an erase, a window title, the clipboard (OSC 52), a C1 control, a carriage
-    /// return that starts the line again, a line feed that starts a line the model wrote (a fake approval), and a
-    /// bidirectional override. A row is one line in which none of them is a character.
     const HOSTILE: [&str; 8] = [
         "a\u{1b}[2J\u{1b}[H",
         "a\u{1b}]0;pwned\u{7}b",

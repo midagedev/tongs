@@ -1,5 +1,3 @@
-//! `DeadPort`: a port that refuses every connection and that the system does not hand to anything else while it is held.
-
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 
@@ -25,7 +23,6 @@ fn a_dead_port_refuses_a_connection_by_name() -> Res<()> {
 #[test]
 fn a_plain_bind_to_the_held_port_is_refused_on_both_systems() -> Res<()> {
     let dead = DeadPort::bind()?;
-    // A socket made by socket2 sets no `SO_REUSEADDR`, which std's `TcpListener::bind` always does.
     let plain = Socket::new(Domain::IPV4, Type::STREAM, None)?;
     let taken = plain.bind(&SockAddr::from(dead.addr()));
     assert!(
@@ -35,8 +32,6 @@ fn a_plain_bind_to_the_held_port_is_refused_on_both_systems() -> Res<()> {
     Ok(())
 }
 
-/// With `SO_REUSEADDR` the answer is the system's: Linux refuses, and macOS lets a bind past a connected socket, which
-/// is what holds the port (see [`DeadPort`]), so only Linux is asserted.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_listener_that_allows_reuse_cannot_bind_the_held_port_on_linux() -> Res<()> {
@@ -52,7 +47,6 @@ fn a_listener_that_allows_reuse_cannot_bind_the_held_port_on_linux() -> Res<()> 
 #[test]
 fn the_systems_own_pick_of_a_free_port_never_hands_the_held_one_out() -> Res<()> {
     let dead = DeadPort::bind()?;
-    // However many tests ask at once.
     let mut others = Vec::new();
     for _ in 0..64 {
         let other = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;

@@ -1,26 +1,15 @@
-//! The bounded, deterministic capture of a command's output (design §7.5): a head and a tail under one byte cap, the
-//! bytes between them named as dropped, and invalid UTF-8 replaced and flagged. Memory is bounded by the cap, not by
-//! the output.
-
 use std::borrow::Cow;
 use std::collections::VecDeque;
 
-/// What a capture kept.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Captured {
-    /// The first bytes, as text.
     pub head: String,
-    /// The last bytes, as text; empty when nothing was dropped.
     pub tail: String,
-    /// All bytes the command wrote.
     pub total_bytes: u64,
-    /// Bytes between the head and the tail that are not shown.
     pub dropped_bytes: u64,
-    /// Whether a shown byte was not valid UTF-8 and was replaced with U+FFFD.
     pub invalid_utf8: bool,
 }
 
-/// Collects output as it arrives.
 #[derive(Debug)]
 pub(crate) struct Capture {
     head: Vec<u8>,
@@ -31,7 +20,6 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    /// A capture that keeps at most `cap` bytes: half at the start, the rest at the end.
     pub(crate) fn new(cap: usize) -> Self {
         let head_cap = cap.div_ceil(2);
         Self {
@@ -43,7 +31,6 @@ impl Capture {
         }
     }
 
-    /// Takes the next bytes in arrival order.
     pub(crate) fn push(&mut self, bytes: &[u8]) {
         self.total = self
             .total
@@ -56,14 +43,11 @@ impl Capture {
         self.tail.drain(..excess);
     }
 
-    /// The kept text. When bytes were dropped, a cut that fell inside a multi-byte character gives the character's
-    /// bytes to the dropped count, so a cut never makes valid text look invalid.
     pub(crate) fn finish(self) -> Captured {
         let kept = self.head.len() + self.tail.len();
         let truncated = u64::try_from(kept).is_ok_and(|kept| kept < self.total);
         let tail: Vec<u8> = self.tail.into_iter().collect();
         if !truncated {
-            // Everything fit under the cap: what spilled past the head is the rest of the output, so it joins the head.
             let mut whole = self.head;
             whole.extend_from_slice(&tail);
             let text = String::from_utf8_lossy(&whole);
@@ -91,8 +75,6 @@ impl Capture {
     }
 }
 
-/// How many leading bytes of `bytes` end on a character boundary: a trailing, unfinished multi-byte sequence is left
-/// out.
 fn complete_end(bytes: &[u8]) -> usize {
     let len = bytes.len();
     for back in 1..=3.min(len) {
@@ -113,7 +95,6 @@ fn complete_end(bytes: &[u8]) -> usize {
     len
 }
 
-/// Where the first whole character of `bytes` starts: leading continuation bytes belong to a character that was cut.
 fn complete_start(bytes: &[u8]) -> usize {
     bytes
         .iter()
@@ -187,7 +168,6 @@ mod tests {
 
     #[test]
     fn a_cut_inside_a_character_is_not_called_invalid() {
-        // "é" is two bytes; a cap of 3 keeps head 2 bytes + tail 1 byte of "aéé" + ... so cuts fall inside characters.
         let text = "ééééé".as_bytes();
         let result = captured(5, &[text]);
         assert!(

@@ -1,20 +1,3 @@
-//! The transcript's rows for a command the person ran with `!`: the line, what it wrote, and how it ended.
-//!
-//! ```text
-//! ! cargo test --workspace
-//!   running 12 tests
-//!   … 31 rows not shown · the model reads 2481 bytes
-//!   test result: FAILED. 11 passed; 1 failed
-//! ✗ exit 101  3s
-//! ```
-//!
-//! Everything a command wrote is neutralised (every span is made by `Span::new`, which replaces control characters) and
-//! bounded twice: the core bounds its bytes (the output the
-//! model reads is the output shown), and these rows bound what a screen holds, [`MAX_ROWS`], with the cut said in a
-//! row of its own, which also says how many bytes of the output the model reads (all of what the core kept, not the
-//! rows that fit). A row longer than the width is cut with an ellipsis, never wrapped, so a command that wrote one very
-//! long line costs one row.
-
 use crate::cards::Took;
 use crate::event::ShellEnd;
 use crate::style::{Palette, Role};
@@ -28,8 +11,6 @@ use crate::width::{clean, display_width, wrap_words};
 const MAX_ROWS: usize = 16;
 const HEAD_ROWS: usize = 8;
 
-/// The rows of a command that ended: its line, its output, its ending, in that order, at `width` cells. `took` is the
-/// time on the ending's row, for a command that ran in front of the person; a command restored from a journal has none.
 pub(crate) fn shell_rows(
     command: &str,
     end: ShellEnd,
@@ -44,8 +25,6 @@ pub(crate) fn shell_rows(
     rows
 }
 
-/// The command line as the person typed it, after a `!`; it wraps by words, since a command cut short is a command
-/// misread.
 fn echo_rows(command: &str, width: u16, palette: Palette) -> Vec<Line> {
     let avail = width.saturating_sub(2).max(1);
     wrap_words(&clean(command), avail)
@@ -62,8 +41,6 @@ fn echo_rows(command: &str, width: u16, palette: Palette) -> Vec<Line> {
         .collect()
 }
 
-/// What the command wrote: every row up to [`MAX_ROWS`], else the first [`HEAD_ROWS`], a row that says how many were left
-/// out, and the rest of the room from the end.
 fn output_rows(output: &str, width: u16, palette: Palette) -> Vec<Line> {
     let lines: Vec<&str> = output.lines().collect();
     let row = |text: &str| {
@@ -79,11 +56,9 @@ fn output_rows(output: &str, width: u16, palette: Palette) -> Vec<Line> {
     let left_out = lines.len() - HEAD_ROWS - tail;
     let mut rows: Vec<Line> = lines.iter().take(HEAD_ROWS).map(|text| row(text)).collect();
     let noun = if left_out == 1 { "row" } else { "rows" };
-    // Words are Dim: Faint is for glyphs and rules, which a word in it would make unreadable.
     let mut cut = Line::styled("  ", palette.style(Role::Faint));
     let room = width.saturating_sub(2);
     let note = format!("… {left_out} {noun} not shown");
-    // The bytes the model reads go in the row when the row has the room; a narrow screen keeps the count of rows.
     let with_bytes = format!("{note} · the model reads {} bytes", output.len());
     let said = if display_width(&with_bytes) <= room {
         with_bytes
@@ -96,7 +71,6 @@ fn output_rows(output: &str, width: u16, palette: Palette) -> Vec<Line> {
     rows
 }
 
-/// A row's glyph, its role, and the ending in words.
 fn end_marks(end: ShellEnd) -> (&'static str, Role, String) {
     match end {
         ShellEnd::Exited { code: 0 } => ("✓ ", Role::Ok, "exit 0".to_owned()),
@@ -111,7 +85,6 @@ fn end_marks(end: ShellEnd) -> (&'static str, Role, String) {
     }
 }
 
-/// A timeout in words: whole seconds, or milliseconds below a second.
 fn span(ms: u64) -> String {
     if ms >= 1_000 {
         crate::status::elapsed(ms)
@@ -120,8 +93,6 @@ fn span(ms: u64) -> String {
     }
 }
 
-/// The ending's row: `✓ exit 0  3s`. The time goes first when the row is too narrow, then the words are cut; the glyph
-/// and its colour say how it ended at any width.
 fn end_row(end: ShellEnd, took: Took, width: u16, palette: Palette) -> Line {
     let (glyph, role, words) = end_marks(end);
     let time = took.words();

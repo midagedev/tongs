@@ -1,6 +1,3 @@
-//! Which ends of a prompt's run are a whole answer, and what each of the others says and exits with. The run against a
-//! server (a length-cut answer, an empty one, a normal one) is in `tests/first_hour.rs`.
-
 use std::sync::Arc;
 
 use tongs_core::digest::PrefixDigest;
@@ -16,7 +13,6 @@ use tongs_core::wire::RequestFields;
 use super::Incomplete;
 use crate::exit::Exit;
 
-/// The answer of `text` that ended with `finish`.
 fn answer(text: &str, finish: Option<&str>) -> Answer {
     Answer {
         text: text.to_owned(),
@@ -25,7 +21,6 @@ fn answer(text: &str, finish: Option<&str>) -> Answer {
     }
 }
 
-/// Every reason a run stops, which is not the model ending its turn.
 const OTHER_STOPS: [Stop; 5] = [
     Stop::Length,
     Stop::TurnLimit,
@@ -84,7 +79,6 @@ fn an_answer_with_a_call_is_never_empty_whatever_its_text() {
     );
 }
 
-/// A run that ended on an `empty` entry the run's own record says was `reask`.
 fn ended_empty(reask: Reask, stop: Stop) -> RunEnd {
     RunEnd {
         stop,
@@ -161,7 +155,6 @@ fn an_end_with_no_answer_of_the_model_to_read_is_a_defect_not_an_answer() {
         Incomplete::of(Stop::EndTurn, None),
         Err(Incomplete::NoAnswer)
     );
-    // Through the run's own record: its last entry is a user entry, which holds no answer.
     let end = RunEnd {
         stop: Stop::EndTurn,
         turns: 1,
@@ -242,8 +235,6 @@ fn every_case_has_its_name_its_exit_code_and_a_line_that_reads_as_a_refusal() {
     );
 }
 
-// 2026-12-13: the default of `--max-turns` has been the harness's own limit since 2026-12-12 (100 turns); this line still
-// said 24, the bound from before that. It now says whatever `Limits::default()` holds, so the two cannot drift apart again.
 #[test]
 fn the_turn_limit_line_names_the_default_of_max_turns_as_the_limits_hold_it() {
     let line = Incomplete::Stopped(Stop::TurnLimit).to_string();

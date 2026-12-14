@@ -1,11 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! A refused request is waited out and sent again by `tongs run`, end to end through the real binary against the fake
-//! server (design §6.3): the waits are announced on stderr and in the `--json` events, the result and the summary count
-//! them, the request is sent byte for byte again, `--timeout` counts the waits, and a signal ends one at once.
-//!
-//! What decides each test is what the fake recorded of the requests and what the binary exited with. The fake answers a
-//! refusal with `Retry-After: 0` wherever a test needs no wall time; the two tests that wait say how long and why.
 
 #[expect(
     dead_code,
@@ -27,7 +21,6 @@ use tongs_fake::{ErrorObject, FakeServer, Reply, RetryAfter, StatusCode};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
-/// How long a child may take to start its wait, or to end when told to: a hang's bound, never a speed.
 // PIN(2026-12-12): the bound headless.rs gives a process asked to end (`GONE`).
 const GONE: Duration = Duration::from_secs(20);
 
@@ -37,8 +30,6 @@ const TRY_AGAIN: i32 = 75;
 const TIMED_OUT: i32 = 81;
 const TERMINATED: i32 = 143;
 
-/// A refusal with `status`, the error type a hosted service gives it and a `Retry-After` of `after` (none: the run's own
-/// schedule).
 fn refusal(status: StatusCode, after: Option<Duration>) -> Reply {
     Reply::Error {
         status,
@@ -47,12 +38,10 @@ fn refusal(status: StatusCode, after: Option<Duration>) -> Reply {
     }
 }
 
-/// A 429 that says it may be sent again now.
 fn limited_now() -> Reply {
     refusal(StatusCode::TOO_MANY_REQUESTS, Some(Duration::ZERO))
 }
 
-/// A work folder and a state directory.
 struct Rig {
     tmp: Tmp,
 }
@@ -79,7 +68,6 @@ impl Rig {
         self.tmp.path().join("state").display().to_string()
     }
 
-    /// `tongs run FLAGS Hi.` against `url`.
     async fn run(&self, url: &str, flags: &[&str]) -> Res<Ran> {
         let state = self.state();
         let words = Self::words(url, &state, flags);
@@ -97,7 +85,6 @@ impl Rig {
         .await
     }
 
-    /// `tongs run FLAGS Hi.` started and left running.
     fn spawn(&self, url: &str, flags: &[&str]) -> Res<tokio::process::Child> {
         let state = self.state();
         let words = Self::words(url, &state, flags);
@@ -117,7 +104,6 @@ impl Rig {
     }
 }
 
-/// The chat requests the fake received, in order.
 fn chats(server: &FakeServer) -> Vec<tongs_fake::RecordedRequest> {
     server
         .requests()
@@ -126,14 +112,12 @@ fn chats(server: &FakeServer) -> Vec<tongs_fake::RecordedRequest> {
         .collect()
 }
 
-/// The lines of `text` as JSON objects.
 fn objects(text: &str) -> Res<Vec<Value>> {
     text.lines()
         .map(|line| Ok(serde_json::from_str::<Value>(line)?))
         .collect()
 }
 
-/// The `result` object `--json` ended with.
 fn result_of(ran: &Ran) -> Res<Value> {
     let lines = objects(&ran.stdout)?;
     let last = lines.last().ok_or("no lines")?;
@@ -141,7 +125,6 @@ fn result_of(ran: &Ran) -> Res<Value> {
     Ok(last.clone())
 }
 
-/// The `retry` waits of the `--json` events: `(attempt, of, after_ms, status)`.
 fn waits_of(ran: &Ran) -> Res<Vec<(u64, u64, u64, Value)>> {
     Ok(objects(&ran.stdout)?
         .iter()
@@ -374,7 +357,6 @@ async fn other_failures_and_a_cut_stream_are_not_sent_again() -> Res<()> {
 #[tokio::test]
 async fn a_server_that_is_not_there_fails_at_once_and_is_not_waited_for() -> Res<()> {
     let rig = Rig::new()?;
-    // A port nothing listens on: bind one, note it, and let it go.
     let url = {
         let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
         format!("http://{}/v1", listener.local_addr()?)
@@ -432,7 +414,6 @@ async fn timeout_counts_the_waits_and_ends_a_run_that_is_waiting_81() -> Res<()>
     Ok(())
 }
 
-// The test thread polls the fake's record, so the fake serves from other threads.
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_during_a_wait_ends_the_run_at_once() -> Res<()> {
     let rig = Rig::new()?;
@@ -451,8 +432,6 @@ async fn sigterm_during_a_wait_ends_the_run_at_once() -> Res<()> {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    // The refusal is answered and the run is in its wait as soon as the retry's event is out: give it a margin a hang's
-    // bound would not need.
     tokio::time::sleep(Duration::from_millis(500)).await;
     let signalled = Instant::now();
     kill_process(tongs, Signal::TERM)?;

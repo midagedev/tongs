@@ -1,6 +1,3 @@
-//! The sandbox on the status rule: the controller tells the UI once what holds the `shell` tool's commands, and the rule
-//! says so when the machine could not give it, beside the mode word, and says nothing otherwise.
-
 use std::sync::Arc;
 
 use tongs_core::tools::{AllPermit, ModeSeat};
@@ -8,7 +5,6 @@ use tongs_tui::SandboxShown;
 
 use super::*;
 
-/// A rig whose chat holds a mode seat and was told `shown` of the sandbox before it opened.
 fn told(shown: Option<SandboxShown>) -> Rig {
     let mut rig = Rig::new();
     rig.chat.modes(Arc::new(ModeSeat::new(AllPermit::Withheld)));

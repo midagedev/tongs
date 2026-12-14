@@ -149,7 +149,6 @@ fn a_page_with_text_on_one_colour_is_not_blank() {
     assert!(report.findings().is_empty());
 }
 
-/// A page that loaded and drew its frames, and whose picture did not come in 8 s.
 fn unpictured() -> PageReport {
     let mut report = clean();
     report.screen = Screen::NotPainted {
@@ -158,7 +157,6 @@ fn unpictured() -> PageReport {
     report
 }
 
-/// An error of the page's own.
 fn thrown() -> PageFault {
     PageFault {
         kind: ErrorKind::Uncaught,

@@ -1,6 +1,3 @@
-//! The `stop_checks` key of the config file: each row read with its name, command, glob and timeout, the default, and every refusal with
-//! the key it names.
-
 use std::path::Path;
 
 use tongs_core::tools::{ShellConfig, StopChecks};
@@ -19,7 +16,6 @@ fn checks(text: &str) -> StopChecks {
         .stop_checks
 }
 
-/// The table's names, commands and timeouts, in the file's order.
 fn rows(checks: &StopChecks) -> Vec<(String, String, Millis)> {
     checks
         .rows()

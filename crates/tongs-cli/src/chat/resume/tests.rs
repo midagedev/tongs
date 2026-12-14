@@ -13,7 +13,6 @@ fn session() -> SessionId {
     ID.parse().expect("a session id")
 }
 
-/// The line a chat ends with for `session` placed `placing`, run with `--work` `work`, typed into `shell`.
 fn line(work: Option<&str>, placing: Placing, shell: Shell) -> String {
     Resume {
         session: session(),
@@ -146,7 +145,6 @@ fn the_here_is_repeated_only_while_the_session_open_at_the_end_is_the_one_here_o
     }
 }
 
-/// The chat's `--work`, `--config` and `--state-dir` as a chat given all three has them.
 fn placed_by_all() -> Placement {
     Placement::new(
         Some("/work/proj".to_owned()),
@@ -155,7 +153,6 @@ fn placed_by_all() -> Placement {
     )
 }
 
-/// The line a chat ends with, for `placement` and `placing`, in a POSIX shell.
 fn exit_line(placement: &Placement, placing: Placing) -> String {
     Resume {
         session: session(),
@@ -198,7 +195,6 @@ fn the_line_repeats_the_state_directory_the_chat_was_given_quoted_when_it_needs_
     );
 }
 
-/// The line a chat that moved to engine `engine` ends with, placed as `placement` says, typed into `shell`.
 fn moved_line(placement: &Placement, engine: &str, shell: Shell) -> String {
     Resume {
         session: session(),
@@ -304,8 +300,6 @@ fn what_the_chat_prints_is_a_command_the_parser_reads_back_as_the_chat_it_descri
 
 #[test]
 fn a_name_starting_with_two_dashes_is_one_word_only_attached_to_its_flag() {
-    // Why the engine is written `--engine=NAME`: the parser takes the word after `--engine` for the next flag when it
-    // starts with `--`, and a name may (the config's rule: letters, digits, `-` and `_`).
     let apart: Vec<OsString> = ["chat", "--engine", "--x"].map(OsString::from).to_vec();
     assert!(
         matches!(
@@ -324,7 +318,6 @@ fn a_name_starting_with_two_dashes_is_one_word_only_attached_to_its_flag() {
         "one word reads: {:?}",
         parse(&attached, Attached::Elsewhere)
     );
-    // A `--config` or `--state-dir` value that starts the same way is attached too, by the one function.
     let odd = Placement::new(None, Some(Path::new("--odd.json")), None);
     assert_eq!(
         moved_line(&odd, "fast", Shell::Posix),

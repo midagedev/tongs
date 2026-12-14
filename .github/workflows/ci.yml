@@ -34,6 +34,7 @@ jobs:
       - run: tools/check-asserts.sh
       - run: tools/check-comments.sh --self-test
       - run: tools/check-comments.sh
+      - run: tools/strip-comments.py --self-test
 
   # The rules a scan of the files holds: private details and TODOs in any file (tools/check-text.sh), and the manifests,
   # the lint wiring, the toolchain pin, the dependency comments and the checks' own wiring (tools/check-shape.sh). Each

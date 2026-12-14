@@ -1,10 +1,3 @@
-//! Journal format v1: one entry as one line of JSON, written in a fixed key order and read strictly.
-//!
-//! Reading takes the line's top-level fields as raw JSON slices first, so `v` is checked before anything else is
-//! read: a line from a newer format is [`FormatError::UnknownVersion`], whatever its other fields are. Then `kind`,
-//! the common fields, and the kind's fields, each of which must be one the kind declares. Raw slices keep the bytes of
-//! a header's tool specs and settings exactly as written.
-
 use std::borrow::Cow;
 use std::fmt;
 
@@ -17,100 +10,52 @@ use super::{Entry, EntryBody, Kind, NoteKind, Origin, RESERVED_KINDS};
 use crate::ids::EntryId;
 use crate::units::UnixMillis;
 
-/// The journal format this build writes and reads: the `v` of every line.
 pub const FORMAT_VERSION: u64 = 1;
 
-/// A journal line this build cannot read as an entry, or an entry it cannot write. Each names the line (counted from
-/// 1) so a person can find it with `sed -n`.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FormatError {
-    /// Not a JSON object, a missing or ill-typed common field, or a kind field of the wrong shape.
     #[error(
         "malformed: line {line} is not a journal entry: {detail} — the journal is damaged; restore it from a copy"
     )]
-    Malformed {
-        /// The line, counted from 1.
-        line: u64,
-        /// What the reader found wrong.
-        detail: String,
-    },
-    /// `v` is a format this build does not read.
+    Malformed { line: u64, detail: String },
     #[error(
         "unknown_version: line {line} is journal format v{version}; this build reads v1 — upgrade tongs"
     )]
-    UnknownVersion {
-        /// The line, counted from 1.
-        line: u64,
-        /// The line's `v`.
-        version: u64,
-    },
-    /// `kind` is not a kind of format v1.
+    UnknownVersion { line: u64, version: u64 },
     #[error(
         "unknown_kind: line {line} has kind `{kind}`, which journal format v1 does not have — upgrade tongs"
     )]
-    UnknownKind {
-        /// The line, counted from 1.
-        line: u64,
-        /// The line's `kind`, as written.
-        kind: String,
-    },
-    /// `kind` is one design §3.1 names for a later milestone (`job`, `item`, `cache`).
+    UnknownKind { line: u64, kind: String },
     #[error(
         "reserved_kind: line {line} has kind `{kind}`, which a later tongs writes — upgrade tongs"
     )]
-    ReservedKind {
-        /// The line, counted from 1.
-        line: u64,
-        /// The line's `kind`.
-        kind: String,
-    },
-    /// A top-level field the line's kind does not declare.
+    ReservedKind { line: u64, kind: String },
     #[error(
         "unknown_field: line {line} ({kind}) has field `{field}`, which this build does not read — upgrade tongs"
     )]
     UnknownField {
-        /// The line, counted from 1.
         line: u64,
-        /// The line's kind.
         kind: Kind,
-        /// The field's name.
         field: String,
     },
-    /// The entry did not serialise; every type in it serialises, so this names a defect.
     #[error(
         "unencodable: entry {id} did not serialise: {detail} — this is a tongs defect; report it"
     )]
-    Unencodable {
-        /// The entry.
-        id: EntryId,
-        /// What the serialiser said.
-        detail: String,
-    },
-    /// The entry breaks a rule the reader holds, so the line it would be written as is one this build refuses to read:
-    /// nothing is written.
+    Unencodable { id: EntryId, detail: String },
     #[error(
         "unwritable: entry {id} breaks a rule of the format: {rule} — build the entry as the format says; nothing was written"
     )]
-    Unwritable {
-        /// The entry.
-        id: EntryId,
-        /// The rule, as the reader words it.
-        rule: &'static str,
-    },
+    Unwritable { id: EntryId, rule: &'static str },
 }
 
-/// Reusable top-level field buffer shared across lines while replaying a journal.
 pub(crate) struct FieldBuf<'a>(Vec<(Cow<'a, str>, &'a RawValue)>);
 
 impl FieldBuf<'_> {
-    /// An empty buffer with room for a typical entry's top-level fields.
     pub(crate) fn new() -> Self {
         Self(Vec::with_capacity(16))
     }
 }
 
-/// Writes the fixed common prefix (`v`, `id`, `parent`, `at`, `kind`) and merges the JSON object `entry.body`
-/// serializes into, without `#[serde(flatten)]`'s `FlatMapSerializer` monomorphizations.
 fn write_entry_json(entry: &Entry, out: &mut Vec<u8>) -> Result<(), serde_json::Error> {
     out.extend_from_slice(br#"{"v":"#);
     serde_json::to_writer(&mut *out, &FORMAT_VERSION)?;
@@ -144,13 +89,6 @@ fn write_entry_json(entry: &Entry, out: &mut Vec<u8>) -> Result<(), serde_json::
 }
 
 impl Entry {
-    /// Appends the entry's journal line, with its newline, to `out`.
-    ///
-    /// # Errors
-    ///
-    /// [`FormatError::Unwritable`] for an entry that breaks a rule the reader holds (`entry_rule`), the one check both
-    /// sides make, so no line is written that [`Entry::from_line`] refuses; [`FormatError::Unencodable`] if
-    /// serialisation fails, which no value of these types does.
     pub fn write_line(&self, out: &mut Vec<u8>) -> Result<(), FormatError> {
         entry_rule(self.parent, &self.body)
             .map_err(|rule| FormatError::Unwritable { id: self.id, rule })?;
@@ -166,19 +104,11 @@ impl Entry {
         Ok(())
     }
 
-    /// Reads one journal line, without its newline. `line` is its number, counted from 1, for the error.
-    ///
-    /// # Errors
-    ///
-    /// [`FormatError::UnknownVersion`] when `v` is not 1 (checked first); [`FormatError::ReservedKind`] or
-    /// [`FormatError::UnknownKind`] for a kind this build does not read; [`FormatError::UnknownField`] for a
-    /// top-level field the kind does not declare; [`FormatError::Malformed`] for anything else that is not an entry.
     pub fn from_line(text: &[u8], line: u64) -> Result<Self, FormatError> {
         let mut buf = FieldBuf::new();
         Self::from_line_in(text, line, &mut buf)
     }
 
-    /// Reads one journal line reusing `buf`'s allocation across lines.
     pub(crate) fn from_line_in<'a>(
         text: &'a [u8],
         line: u64,
@@ -234,9 +164,6 @@ impl Entry {
     }
 }
 
-/// The rules an entry keeps whatever the line says, which the writer and the reader both call so that neither can accept
-/// what the other refuses, each written once: an image belongs to an attachment entry, and a folder is recorded on a
-/// session's first header only (the entry with no parent). The texts are the reader's, as it has always worded them.
 fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static str> {
     match body {
         EntryBody::User(user) if user.image.is_some() && user.origin != Origin::Attachment => Err(
@@ -270,7 +197,6 @@ fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static 
     }
 }
 
-/// The field names each kind's type declares, pinned to every kind's derived `Deserialize` by the test suite.
 const fn declared_fields(kind: Kind) -> &'static [&'static str] {
     match kind {
         Kind::Header => &[
@@ -298,7 +224,6 @@ const fn declared_fields(kind: Kind) -> &'static [&'static str] {
     }
 }
 
-/// A JSON string key that borrows from the input slice when it contains no escapes, avoiding a heap allocation per key.
 struct Key<'de>(Cow<'de, str>);
 
 impl<'de> Deserialize<'de> for Key<'de> {
@@ -330,11 +255,9 @@ impl<'de> Deserialize<'de> for Key<'de> {
     }
 }
 
-/// A line's top-level fields as raw JSON slices of the line, borrowing keys where unescaped.
 struct TopFields<'buf, 'a>(&'buf mut Vec<(Cow<'a, str>, &'a RawValue)>);
 
 impl<'buf, 'a> TopFields<'buf, 'a> {
-    /// Reads `text` as one JSON object with no repeated key and nothing after it into `buf`.
     fn read_into(
         text: &'a [u8],
         buf: &'buf mut Vec<(Cow<'a, str>, &'a RawValue)>,
@@ -346,7 +269,6 @@ impl<'buf, 'a> TopFields<'buf, 'a> {
         Ok(Self(buf))
     }
 
-    /// Removes the common field `name` and reads it as `T`.
     fn take<T: Deserialize<'a>>(&mut self, name: &str, line: u64) -> Result<T, FormatError> {
         let Some(at) = self.0.iter().position(|(field, _)| field.as_ref() == name) else {
             return Err(FormatError::Malformed {
@@ -361,7 +283,6 @@ impl<'buf, 'a> TopFields<'buf, 'a> {
         })
     }
 
-    /// Reads the remaining fields as the body of `kind`.
     fn body(self, kind: Kind) -> Result<EntryBody, serde_json::Error> {
         Ok(match kind {
             Kind::Header => EntryBody::Header(self.read_as()?),
@@ -386,7 +307,6 @@ impl<'buf, 'a> TopFields<'buf, 'a> {
         })
     }
 
-    /// Reads the fields as one `T`, each value from its raw slice.
     #[inline(never)]
     fn read_as<T: Deserialize<'a>>(self) -> Result<T, serde_json::Error> {
         T::deserialize(MapDeserializer::<_, serde_json::Error>::new(
@@ -395,7 +315,6 @@ impl<'buf, 'a> TopFields<'buf, 'a> {
     }
 }
 
-/// Collects an object's fields as raw slices and refuses a repeated key.
 struct FieldsVisitor<'buf, 'de>(&'buf mut Vec<(Cow<'de, str>, &'de RawValue)>);
 
 impl<'de> Visitor<'de> for FieldsVisitor<'_, 'de> {
@@ -429,11 +348,8 @@ mod tests {
         RefusedEntry, StartedEntry, TodoEntry, ToolEntry, UserEntry,
     };
 
-    /// The field names `T`'s derived `Deserialize` declares: `T` is asked to read itself from a reader that records the
-    /// list its `deserialize_struct` call names and then stops.
     fn fields_of<T: DeserializeOwned>() -> &'static [&'static str] {
         let mut probe = FieldProbe(&[]);
-        // The read always stops with `ProbeStop`; only the recorded list matters.
         let _stopped = T::deserialize(&mut probe);
         probe.0
     }
@@ -462,10 +378,8 @@ mod tests {
         }
     }
 
-    /// A reader that answers only `deserialize_struct`, recording its field list.
     struct FieldProbe(&'static [&'static str]);
 
-    /// How a [`FieldProbe`] read always ends.
     #[derive(Debug)]
     struct ProbeStop;
 

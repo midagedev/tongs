@@ -1,8 +1,3 @@
-//! Outcomes (design §4.3): what a response reported about reuse ([`Reused`], [`Usage`], read from any of its three
-//! modes by [`Counts`]), the floor a fact backs ([`floor`]) and the [`Verdict`] that sets the two side by side
-//! ([`verdict`]). These are the shapes an `assistant` entry keeps, and the arithmetic is pure: the same journal and the
-//! same facts give the same verdicts on every run and after every reopen.
-
 mod counts;
 mod floor;
 
@@ -14,23 +9,13 @@ pub use counts::{Counts, CountsError, TimingCounts, UsageCounts};
 pub(crate) use floor::apply_model;
 pub use floor::{Chain, Digests, Prior, Series, floor, verdict};
 
-/// The prompt counts a response reported, or that it reported none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reused {
-    /// The response's `usage` (or `timings`) gave both counts.
-    Reported {
-        /// The request's prompt tokens.
-        prompt: Tokens,
-        /// The prompt tokens the engine did not compute again.
-        cached: Tokens,
-    },
-    /// The response carried no prompt counts.
+    Reported { prompt: Tokens, cached: Tokens },
     NotReported,
 }
 
 impl Reused {
-    /// The tokens the engine computed again, `prompt − cached`: the cost this design lowers. `None` when no counts
-    /// came, or when `cached` exceeds `prompt` (counts no response this crate reads gives, [`Counts::reused`]).
     #[must_use]
     pub const fn reread(self) -> Option<Tokens> {
         match self {
@@ -40,32 +25,24 @@ impl Reused {
     }
 }
 
-/// A request's token counts as the response reported them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "UsageFields", into = "UsageFields")]
 pub struct Usage {
-    /// The prompt and cached counts, or that none came.
     pub reused: Reused,
-    /// The completion tokens, when reported.
     pub completion: Option<Tokens>,
 }
 
-/// `usage` as the journal writes it: `prompt` and `cached` together or not at all, `completion` when reported.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UsageFields {
-    /// The prompt count of [`Reused::Reported`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     prompt: Option<Tokens>,
-    /// The cached count of [`Reused::Reported`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     cached: Option<Tokens>,
-    /// [`Usage::completion`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     completion: Option<Tokens>,
 }
 
-/// A `usage` object with `prompt` or `cached` but not both.
 #[derive(Debug)]
 struct HalfReported;
 
@@ -107,48 +84,31 @@ impl From<Usage> for UsageFields {
     }
 }
 
-/// The floor a fact backs, set beside what the engine reported (design §4.3).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Verdict {
-    /// The engine reused at least the floor.
     Met {
-        /// The tokens the fact says must be reused.
         floor: Tokens,
-        /// The tokens the engine reported reused.
         cached: Tokens,
     },
-    /// The engine reused less than the floor, with no cause named, under exclusive tenancy: a fact to doubt.
     Missed {
-        /// The tokens the fact says must be reused.
         floor: Tokens,
-        /// The tokens the engine reported reused.
         cached: Tokens,
     },
-    /// The engine reused less than the floor and named why (bloomery's `cache_refused`, as sent).
     Displaced {
-        /// The tokens the fact says must be reused.
         floor: Tokens,
-        /// The tokens the engine reported reused.
         cached: Tokens,
-        /// The cause, as the engine sent it.
         why: String,
     },
-    /// The engine reused less than the floor on a shared server, where another client may have taken the state.
     Unknown {
-        /// The tokens the fact says must be reused.
         floor: Tokens,
-        /// The tokens the engine reported reused.
         cached: Tokens,
     },
-    /// No fact backs a floor, or no earlier request qualifies.
     NoFloor,
-    /// The response reported no counts.
     NotReported,
 }
 
 impl Verdict {
-    /// The floor, when a fact backed one.
     #[must_use]
     pub const fn floor(&self) -> Option<Tokens> {
         match self {
@@ -160,8 +120,6 @@ impl Verdict {
         }
     }
 
-    /// The verdict's name, as the journal and `tongs run`'s line write it: `met`, `missed`, `displaced`, `unknown`,
-    /// `no_floor` or `not_reported`.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {

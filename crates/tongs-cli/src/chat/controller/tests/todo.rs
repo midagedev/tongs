@@ -1,11 +1,7 @@
-//! `/todo` through the controller: what it asks of the runtime, once no run is going, and what the person is told when
-//! the change was recorded or refused.
-
 use super::*;
 use tongs_core::run::SessionError;
 use tongs_core::todo::{Number, TodoEdit, TodoError, TodoList};
 
-/// The actions the controller has now.
 fn asked(rig: &mut Rig) -> Vec<Action> {
     rig.chat.actions()
 }
@@ -28,7 +24,6 @@ fn wake(rig: &mut Rig, wake: Wake) {
     rig.chat.wake(wake, now);
 }
 
-/// A controller on a session that lists the `todo` tool.
 fn on_a_session_with_todo() -> Rig {
     let mut rig = Rig::new();
     rig.chat.todo(&["read".to_owned(), "todo".to_owned()]);
@@ -49,7 +44,6 @@ fn four() -> TodoList {
     .expect("a list")
 }
 
-/// The list after `/todo add fix the bound`: the new item last, pending.
 fn five() -> TodoList {
     TodoList::parse(
         r#"{"items":[{"text":"read the parser","state":"done"},{"text":"fix the bound","state":"doing"},{"text":"run the tests","state":"pending"},{"text":"fix the bound","state":"pending"}]}"#,
@@ -153,7 +147,6 @@ fn a_refused_change_is_said_by_name_with_the_next_step_and_the_list_stands() {
 fn while_a_run_is_going_a_change_is_refused_on_screen_and_nothing_is_asked() {
     let mut rig = on_a_session_with_todo();
     let _cancel = rig.send("go");
-    // A running turn never goes quiet: one frame is read instead.
     rig.typed("/todo clear");
     rig.key(Key::plain(KeyCode::Enter));
     let screen = rig.draw();

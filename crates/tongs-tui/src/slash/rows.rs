@@ -1,6 +1,3 @@
-//! What the commands say in the transcript: `/help`'s table, `/model`'s answer and the refusals. Roles only, the way
-//! the key hints are drawn: what is typed in the text tone, what it means in ash.
-
 use std::iter;
 
 use super::{Name, Offer, ShellWhy, Why, completed};
@@ -18,21 +15,14 @@ use crate::style::{Palette, Role, Scheme, Style, Tint};
 use crate::text::Line;
 use crate::width::{clean, display_width, wrap_words};
 
-/// A row of `/help` that is a rule of the line, not a command: what the escape does.
 const ESCAPE: (&str, &str) = ("//WORD", "send /WORD as a message, not as a command");
 
-/// The rows' indent, in columns.
 const INDENT: u16 = 2;
 
-/// The columns between a usage and what it says.
 const GAP: u16 = 2;
 
-/// The fewest columns a help text may have beside its usage; narrower than that, the text goes under the usage.
 const MIN_HELP: u16 = 18;
 
-/// `/help`'s rows for a transcript `width` columns wide: the table, one command a row with its help in a second
-/// column, and the escape under it. The help wraps inside its column, so it is read whole at any width; where the
-/// column would be narrower than [`MIN_HELP`] each help goes under its usage instead.
 pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
     let entries: Vec<(String, &str)> = Name::ALL
         .iter()
@@ -79,8 +69,6 @@ pub(crate) fn help_rows(width: u16, palette: Palette) -> Vec<Line> {
     rows
 }
 
-/// `/model`'s answer: the model and engine in use, the engine of the config file the chat was started on (`chosen`) when
-/// it was started on one, and the engines the file names when it names more than one.
 pub(crate) fn model_rows(
     model: &str,
     engine: &str,
@@ -107,7 +95,6 @@ pub(crate) fn model_rows(
         pieces.push(("engines in the config:".to_owned(), ash));
         pieces.push((names(engines), text));
     }
-    // Indented as `/help`'s rows are: both are answers, set in from the refusals' grammar.
     wrap_pieces(&pieces, width.saturating_sub(INDENT))
         .into_iter()
         .map(|row| {
@@ -118,9 +105,6 @@ pub(crate) fn model_rows(
         .collect()
 }
 
-/// `/model`'s menu: the model and engine in use as the title, one option row an engine of the config file, the cursor on
-/// the option `cursor` and the engine the chat is on (`chosen`, when it was started on one) marked `✓` when the cursor is
-/// elsewhere.
 pub(crate) fn engine_menu(
     (model, engine, chosen): (&str, &str, Option<&str>),
     engines: &[Engine],
@@ -164,8 +148,6 @@ pub(crate) fn engine_menu(
     }
 }
 
-/// The row that says where the chat stands on an engine of the config: `lead` (`now on`, `already on`), the engine's
-/// name in the config file, then its served model and kind. Indented as `/model`'s rows are.
 pub(crate) fn engine_rows(
     lead: &str,
     name: &str,
@@ -195,9 +177,6 @@ pub(crate) fn engine_rows(
         .collect()
 }
 
-/// `/mcp`'s answer: one card a server of the config file, as the host read it when the command was typed. A card is its
-/// name, how it stands and its counts, then under it what the person needs to read whole: why a start failed or a server
-/// exited, and each tool the chat does not offer with why. Nothing is cut: every row wraps.
 pub(crate) fn mcp_rows(listing: &McpListing, width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
@@ -256,8 +235,6 @@ pub(crate) fn mcp_rows(listing: &McpListing, width: u16, palette: Palette) -> Ve
     rows
 }
 
-/// `/memory`'s answer: the text the host read of the two notes files, a row a line, set in as the other answers are, each
-/// line wrapped and cleaned (a note is a person's or a model's text). Nothing is cut.
 pub(crate) fn memory_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     let tone = palette.style(Role::Text);
     let mut rows = Vec::new();
@@ -276,10 +253,8 @@ pub(crate) fn memory_rows(text: &str, width: u16, palette: Palette) -> Vec<Line>
     rows
 }
 
-/// Narrow-width threshold below which `/skills` stacks each skill's description on a second indented line.
 const SKILLS_WIDE: u16 = 56;
 
-/// Appends `pieces` wrapped to `width` minus `INDENT + extra` into `rows`.
 fn push_wrapped(rows: &mut Vec<Line>, width: u16, pieces: &[(String, Style)], extra: u16) {
     let lead = INDENT + extra;
     for row in wrap_pieces(pieces, width.saturating_sub(lead)) {
@@ -289,8 +264,6 @@ fn push_wrapped(rows: &mut Vec<Line>, width: u16, pieces: &[(String, Style)], ex
     }
 }
 
-/// `/skills`'s answer: loaded skills (name, source, description cut to width), then any unlisted, skipped malformed
-/// and shadowed skills; or why skills are off / that none were found.
 pub(crate) fn skills_rows(listing: &SkillListing, width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
@@ -326,11 +299,8 @@ pub(crate) fn skills_rows(listing: &SkillListing, width: u16, palette: Palette) 
     rows
 }
 
-/// Narrow-width threshold below which `/hooks` stacks each hook's command and failure mark onto indented lines.
 const HOOKS_WIDE: u16 = 60;
 
-/// `/hooks`'s answer: configured hooks (name, event in words, matcher, command cut with an ellipsis, and any
-/// `failed last run` mark), or why hooks are off / that none are configured.
 pub(crate) fn hooks_rows(listing: &HookListing, width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
@@ -381,8 +351,6 @@ pub(crate) fn hooks_rows(listing: &HookListing, width: u16, palette: Palette) ->
     rows
 }
 
-/// Wide `/hooks` layout: aligned columns (`name`, optional `project`, `event`, optional `matcher`, `command` cut with
-/// `…`) with any `failed last run` badge preserved at the right.
 fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette: Palette) {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
@@ -452,8 +420,6 @@ fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette:
     }
 }
 
-/// Narrow `/hooks` layout (`width < 60`, e.g. 40 columns): stacked rows per hook so name, optional `project` badge,
-/// event, matcher, command (cut with `…`), and `failed last run` each stay legible.
 fn push_hooks_narrow(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette: Palette) {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
@@ -501,7 +467,6 @@ fn push_hooks_narrow(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palett
     }
 }
 
-/// Loaded skills section of `/skills`: aligned columns on wide screens, stacked rows on narrow screens.
 fn push_loaded_skills(
     rows: &mut Vec<Line>,
     loaded: &[crate::event::SkillRow],
@@ -579,7 +544,6 @@ fn push_loaded_skills(
     }
 }
 
-/// Trailing unlisted, skipped and shadowed sections of `/skills`.
 fn push_skill_notes(rows: &mut Vec<Line>, listing: &SkillListing, width: u16, palette: Palette) {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
@@ -629,8 +593,6 @@ fn push_skill_notes(rows: &mut Vec<Line>, listing: &SkillListing, width: u16, pa
     }
 }
 
-/// `/stats`'s answer: a row a model request of the last run, then the session's totals. A part the engine did not
-/// report, or the figure of which was not measured, is not on the row: no zero stands for it. Every row wraps.
 pub(crate) fn stats_rows(card: &StatsCard, width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
@@ -727,7 +689,6 @@ pub(crate) fn stats_rows(card: &StatsCard, width: u16, palette: Palette) -> Vec<
     rows
 }
 
-/// The first row of a card: name, state, and the counts that mean something in that state.
 fn card_pieces(
     card: &McpCard,
     ash: Style,
@@ -753,7 +714,6 @@ fn card_pieces(
             pieces.push((format!("{} skipped", card.skipped.len()), ash));
             pieces.push(("·".to_owned(), faint));
             pieces.push((format!("{} list_changed ignored", card.list_changed), ash));
-            // A session that was made before the server listed all of them says how many it has.
             if card.in_session != card.tools {
                 pieces.push(("·".to_owned(), faint));
                 pieces.push((format!("this session has {}", card.in_session), ash));
@@ -764,25 +724,15 @@ fn card_pieces(
     pieces
 }
 
-/// `text` on one line: a server's words may hold line breaks (its stderr's last lines), which a row must not.
 fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// One form of the hint row's left side.
 pub(crate) struct Form {
-    /// The form, with the row's two-column margin.
     pub(crate) line: Line,
-    /// Whether the status line may stand beside it: true for every form of a list of names, which is cut to fit the status
-    /// line and not the other way round; false for the cut-down forms of one name or of a near-name hint, which the status
-    /// line must not cost more of.
     pub(crate) beside_status: bool,
 }
 
-/// The hint row's left side while the composer is a `/` and letters, longest form first: the commands those letters
-/// start (cut whole from the end, and the cut says `…`), the one it is with its help and the Tab that writes it out, or
-/// the nearest name to a word that starts none. What is shown is what is true: `tab` is named only when Tab would
-/// change the composer's `text`, and a near name is never a promise Tab keeps.
 pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> Vec<Form> {
     let ash = palette.style(Role::Dim);
     let bright = palette.style(Role::Text);
@@ -804,7 +754,6 @@ pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> V
                     }
                     line
                 };
-                // The name, with Tab when Tab writes something, is the core: the status line may stand beside that.
                 if completed(text).is_some() {
                     vec![
                         Form {
@@ -846,10 +795,6 @@ pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> V
                     if shown < several.len() {
                         line.push_text("  …", ash);
                     }
-                    // Every form of the list stands beside the status line: the list is what is cut, and the longest one
-                    // that fits beside the whole status line is drawn (`draw_completion` tries the gauge longest first
-                    // and, for each, the lists longest first), so the status line never gives up a piece of itself to the
-                    // completion row.
                     Form {
                         line,
                         beside_status: true,
@@ -857,8 +802,6 @@ pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> V
                 })
                 .collect(),
         },
-        // A shell line says what Enter does with it, in the words that are true whether a turn runs (it waits for the
-        // turn) or not: it runs as a command, without the model and without an approval card.
         Offer::Shell => [
             ("shell line", " · runs as a command, not sent to the model"),
             ("shell line", " · runs as a command"),
@@ -892,7 +835,6 @@ pub(crate) fn completion_forms(offer: &Offer, text: &str, palette: Palette) -> V
     }
 }
 
-/// The refusal of a word that names no command: its reason and next step, in the refusal grammar's two parts.
 pub(crate) fn unknown_refusal(name: &str, near: Option<&str>) -> (String, String) {
     if name.is_empty() {
         return (
@@ -907,7 +849,6 @@ pub(crate) fn unknown_refusal(name: &str, near: Option<&str>) -> (String, String
     (format!("unknown command /{name}"), next)
 }
 
-/// The refusal of a `!` line that cannot run: what is wrong, and what the person does.
 pub(crate) fn shell_refusal(why: ShellWhy) -> (String, String) {
     match why {
         ShellWhy::Empty => (
@@ -923,12 +864,10 @@ pub(crate) fn shell_refusal(why: ShellWhy) -> (String, String) {
     }
 }
 
-/// The refusal of a command given arguments it does not take.
 pub(crate) fn malformed_refusal(command: Name, why: Why) -> (String, String) {
     (why.says(command), format!("usage: {}", command.usage()))
 }
 
-/// The engines' names, as `/model` lists them.
 fn names(engines: &[Engine]) -> String {
     engines
         .iter()
@@ -937,8 +876,6 @@ fn names(engines: &[Engine]) -> String {
         .join(", ")
 }
 
-/// The refusal of `/model NAME` for a word that names no engine of the config file: the engines there are, or, with
-/// none, how an engine is named.
 pub(crate) fn unknown_engine_refusal(name: &str, engines: &[Engine]) -> (String, String) {
     if engines.is_empty() {
         (
@@ -953,7 +890,6 @@ pub(crate) fn unknown_engine_refusal(name: &str, engines: &[Engine]) -> (String,
     }
 }
 
-/// The refusal of `/set` typed with nothing after it: it says what the command takes and which keys the screen has.
 pub(crate) fn set_bare_refusal() -> (String, String) {
     let keys: Vec<&str> = ShowKey::ALL.into_iter().map(ShowKey::word).collect();
     (
@@ -965,7 +901,6 @@ pub(crate) fn set_bare_refusal() -> (String, String) {
     )
 }
 
-/// The refusal of a command that needs the chat idle, typed while a turn runs.
 pub(crate) fn busy_refusal(command: Name) -> (String, String) {
     (
         format!("/{} needs no turn running", command.word()),
@@ -973,7 +908,6 @@ pub(crate) fn busy_refusal(command: Name) -> (String, String) {
     )
 }
 
-/// `/theme`'s listing: the active palette and every curated scheme with a colour swatch.
 pub(crate) fn theme_rows(width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let text = palette.style(Role::Text);
@@ -1033,7 +967,6 @@ pub(crate) fn theme_rows(width: u16, palette: Palette) -> Vec<Line> {
     rows
 }
 
-/// The one-row confirmation after `/theme NAME` changes the palette.
 pub(crate) fn theme_changed_rows(width: u16, palette: Palette) -> Vec<Line> {
     let ash = palette.style(Role::Dim);
     let accent = palette.style(Role::Accent);
@@ -1058,7 +991,6 @@ pub(crate) fn theme_changed_rows(width: u16, palette: Palette) -> Vec<Line> {
         .collect()
 }
 
-/// The refusal of `/theme NAME` for an unknown palette name.
 pub(crate) fn unknown_theme_refusal(given: &str) -> (String, String) {
     let names: Vec<&str> = Scheme::ALL.into_iter().map(Scheme::word).collect();
     (
@@ -1070,9 +1002,6 @@ pub(crate) fn unknown_theme_refusal(given: &str) -> (String, String) {
     )
 }
 
-/// Interactive `/theme` picker menu: one option row a curated scheme, built by [`option_row`] like every menu's, with
-/// the scheme's live swatches as the row's middle segment; the cursor's row is the selected one. The title says only what
-/// is in force, `theme <scheme> (<dark|light>)`; the keys are the hint row's ([`crate::menu::how_to`]).
 pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
     let cursor = cursor.min(Scheme::ALL.len().saturating_sub(1));
     let mut title = Line::styled("  ", Style::DEFAULT);
@@ -1092,7 +1021,6 @@ pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
         .map(|(idx, scheme)| {
             let preview = palette.with_scheme(scheme);
             let mark = Mark::of(idx, cursor, None);
-            // Each swatch is the role's colour in the scheme it previews, on the band when its row is the selected one.
             let mut swatches = Line::new();
             for role in [
                 Role::Accent,
@@ -1128,7 +1056,6 @@ pub(crate) fn theme_menu(width: u16, palette: Palette, cursor: usize) -> Rows {
     }
 }
 
-/// Live single-row syntax, diff, and cache-warmth preview rendered in `palette` beneath the `/theme` picker.
 fn theme_preview_row(width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("  preview  ", palette.style(Role::Dim));
     let code_bg = palette.surface_style(Tint::Code);
@@ -1148,7 +1075,6 @@ fn theme_preview_row(width: u16, palette: Palette) -> Line {
     line.truncated(width)
 }
 
-/// Renders up to `budget` inline popup rows for `/` command completion above the status rule.
 pub(crate) fn command_popup_rows(
     names: &[Name],
     typed: &str,

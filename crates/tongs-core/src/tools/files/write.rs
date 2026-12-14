@@ -1,5 +1,3 @@
-//! `write`: create a file or replace one whole.
-
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
@@ -26,29 +24,16 @@ struct Args {
     content: String,
 }
 
-/// The `write` tool.
 pub struct WriteTool {
     spec: ToolSpec,
     checks: CheckTable,
 }
 
 impl WriteTool {
-    /// The tool with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new() -> Result<Self, ToolError> {
         Self::with_checks(CheckTable::default())
     }
 
-    /// The tool with its built-in spec, and `checks` as the parsers that read a file after it is written. The built-in
-    /// scan of brackets and strings runs whatever the table holds; the table adds the commands that only parse
-    /// ([`CheckTable::builtin`]).
-    ///
-    /// # Errors
-    ///
-    /// As [`WriteTool::new`].
     pub fn with_checks(checks: CheckTable) -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(builtin_name("write")?.as_str(), DESCRIPTION, SCHEMA)?,
@@ -82,12 +67,6 @@ impl Tool for WriteTool {
         ))
     }
 
-    /// # Cancel safety
-    ///
-    /// On the token the write stops before the temporary file is made or before the rename: the target is untouched
-    /// and no temporary file is left. Dropped, the same flag is set; only the rename itself, once started, completes,
-    /// and then the file is whole. Once the file is whole the call is a success: a token that fires while the file is
-    /// checked ends the checker and the result is the write's, never a cancelled call.
     fn run<'a>(
         &'a self,
         plan: Plan,

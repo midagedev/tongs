@@ -1,5 +1,3 @@
-//! The typed chunk against what servers send: which strings borrow, which fields are optional, what is skipped.
-
 use std::borrow::Cow;
 
 use super::*;

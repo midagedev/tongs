@@ -1,12 +1,8 @@
-//! The overlay and its breadcrumb skip a context note: a note is tongs's word, not a step a person took.
-//! Built from entries alone: no session, no engine.
-
 use tongs_core::entry::NoteKind;
 
 use super::images::Path;
 use super::{labels, shown};
 
-/// `shown` of the entries of `path`: the nodes as `(id, parent, label)`, and the active node's id.
 fn overlay(path: &Path) -> (Vec<(u64, Option<u64>, String)>, u64) {
     let shown = shown(&path.view(), &[]);
     (labels(&shown), shown.snapshot.active.0)
@@ -14,8 +10,6 @@ fn overlay(path: &Path) -> (Vec<(u64, Option<u64>, String)>, u64) {
 
 #[test]
 fn a_note_is_no_node_whichever_run_wrote_it_and_each_turn_is_still_one_node_under_the_one_before() {
-    // What a chat that went to `tongs run` and back writes: the place note with the first message, the unattended note
-    // with the run's, the attended note with the chat's after it.
     let mut path = Path::new();
     path.note(NoteKind::Place);
     path.user();
@@ -44,7 +38,6 @@ fn a_note_is_no_node_whichever_run_wrote_it_and_each_turn_is_still_one_node_unde
 
 #[test]
 fn a_limit_note_inside_a_turn_leaves_the_turn_one_node_and_no_call_a_node_of_its_own() {
-    // The last turn of a run that reached its limit: the answer's call, the tool's result, the limit note, the answer.
     let mut path = Path::new();
     path.user();
     path.call();
@@ -65,7 +58,6 @@ fn a_limit_note_inside_a_turn_leaves_the_turn_one_node_and_no_call_a_node_of_its
 
 #[test]
 fn a_head_that_is_a_note_is_shown_at_the_nearest_node_above_it() {
-    // A run that wrote its notes and stopped before its request: the path ends at a note, which is no node.
     let mut path = Path::new();
     path.user();
     path.answer(true);

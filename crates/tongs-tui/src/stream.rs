@@ -1,48 +1,27 @@
-//! A streaming message: text arrives in any chunking, rows become final as soon as they cannot change, and rows that
-//! are final leave for the scrollback. What stays is the live tail.
-//!
-//! The rule that makes it safe: a block ends at a blank line outside a code fence, and rendering the blocks one by one
-//! gives the same rows as rendering the whole message (`markdown::split_chunks`). When the block still open grows past
-//! the live budget, its first rows are committed too, cut at a place in the source the rows record, and the rest of the
-//! block carries on with the same hanging indent. Either way a committed row is never rewritten, and the committed
-//! rows are the same whatever the chunking of the stream was.
-
 use std::mem;
 
 use crate::markdown::{CodeHeader, CodeResume, Row, fence_at, render, render_with, split_chunks};
 use crate::style::Palette;
 use crate::text::Line;
 
-/// How much room a rendering has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Layout {
-    /// Columns.
     pub(crate) width: u16,
-    /// The terminal's rows: a code block's language header row is drawn from [`crate::layout::CODE_HEADER_MIN_ROWS`].
     pub(crate) rows: u16,
-    /// Rows the live tail may take.
     pub(crate) budget: u16,
-    /// Colours.
     pub(crate) palette: Palette,
 }
 
-/// The text of one assistant message that has not ended.
 #[derive(Debug, Default)]
 pub(crate) struct Stream {
-    /// The source of the open block (after anything already committed).
     open: String,
-    /// What of the message reached the scrollback: what the open block's source and the next rows follow from.
     committed: Committed,
-    /// Explicit layout cache state of the open block's live tail.
     tail: TailState,
 }
 
-/// Whether the open block's live tail matches a settled [`Layout`] or has unlaid-out deltas pending.
 #[derive(Debug)]
 enum TailState {
-    /// New text arrived or layout has never run; retains the last shown tail until `relayout` / `finish`.
     Dirty(Tail),
-    /// Laid out for `layout`; `relayout` with the same `layout` is an O(1) no-op.
     Settled { layout: Layout, tail: Tail },
 }
 
@@ -75,40 +54,26 @@ impl TailState {
     }
 }
 
-/// What of a message has reached the scrollback, which decides how the rows still to come follow it.
 #[derive(Debug, Default)]
 enum Committed {
-    /// Nothing: the next rows are the message's first.
     #[default]
     Nothing,
-    /// Whole blocks, the last of them ended: the next rows get a blank row before them.
     Blocks,
-    /// The first rows of the block now open, and where its source was cut: the next rows follow with no blank row.
     Part(Resume),
 }
 
-/// How the source of the block now open carries on after the rows before the cut were committed.
 #[derive(Debug)]
 enum Resume {
-    /// Rows of a paragraph went: the rest hangs under the same indent.
     Hang(Line),
-    /// Rows of a code block went: the rest is inside the same fence, whose opening line is not in the source, so
-    /// rendering puts one back and continues syntax highlighting from `code` without repeating the header.
     Fence {
-        /// The fence's character.
         mark: char,
-        /// How many of them open it.
         run: usize,
-        /// The fence's language and post-line highlighter state.
         code: CodeResume,
     },
-    /// The cut fell where a block begins that parses the same on its own (a list item, the code block after its
-    /// paragraph): the rest is rendered afresh.
     Block,
 }
 
 impl Committed {
-    /// Whether a row committed now gets a blank row before it: a block ended and the next one starts.
     fn blank_before(&self) -> bool {
         match self {
             Committed::Blocks => true,
@@ -116,7 +81,6 @@ impl Committed {
         }
     }
 
-    /// The fence the open block's source begins inside, if its cut fell in a code block.
     fn fence(&self) -> Option<(char, usize)> {
         match self {
             Committed::Part(Resume::Fence { mark, run, .. }) => Some((*mark, *run)),
@@ -126,8 +90,6 @@ impl Committed {
         }
     }
 
-    /// The block open ended (a blank line closed it outside a fence) and its last rows were committed: a block that was
-    /// cut is whole blocks in the scrollback now, and with nothing committed there is still nothing.
     fn ended(self) -> Committed {
         match self {
             Committed::Nothing => Committed::Nothing,
@@ -136,13 +98,9 @@ impl Committed {
     }
 }
 
-/// The open block's rows, and how the screen shows them.
 #[derive(Debug)]
 enum Tail {
-    /// As rendered.
     Plain(Vec<Row>),
-    /// An inline marker whose other half has not arrived is in the source: `shown` is the same text drawn with the
-    /// marker hidden. The cut logic reads `rows`, the source as it is.
     Masked { rows: Vec<Row>, shown: Vec<Row> },
 }
 
@@ -166,24 +124,17 @@ impl Tail {
     }
 }
 
-/// Where the open block's source can be cut, and how the rest of it carries on.
 struct Cut {
-    /// The source offset the first rows end at.
     at: usize,
     resume: Resume,
 }
 
-/// Whether text that begins a row could be read as the start of another block (a list item, a heading, a quote, a
-/// fence, an HTML block, a definition, a table, a rule): a paragraph is never cut before such text.
 fn starts_block(rest: &str) -> bool {
     rest.chars()
         .next()
         .is_none_or(|c| c.is_ascii_digit() || "#>-+*=_~`<|[ \t".contains(c))
 }
 
-/// Whether rows of a paragraph show a character that may be part of inline markup whose other half has not arrived (an
-/// unclosed `**` renders as two asterisks until the closing pair comes): such rows are not committed, because the
-/// one-shot rendering of the finished text would draw them differently.
 fn shows_open_markup(text: &str) -> bool {
     let mut prev: Option<char> = None;
     let mut chars = text.chars().peekable();
@@ -205,9 +156,6 @@ fn shows_open_markup(text: &str) -> bool {
     false
 }
 
-/// `src` with the markers of inline markup that has not closed taken out: an unmatched backtick run and the emphasis
-/// runs (`*`, `**`, `_`, `__`) that open and do not close. `None` when nothing is open. Code spans are skipped whole; a
-/// fenced block is left alone (its text is literal). Display only: the cut logic reads the source as it is.
 fn hide_open_markers(src: &str) -> Option<String> {
     let lead = src.trim_start_matches([' ', '\n']);
     if lead.starts_with("```") || lead.starts_with("~~~") {
@@ -215,7 +163,6 @@ fn hide_open_markers(src: &str) -> Option<String> {
     }
     let bytes = src.as_bytes();
     let mut cut: Vec<(usize, usize)> = Vec::new();
-    // Emphasis openers waiting for a closer: (marker, run start, run end).
     let mut open: Vec<(u8, usize, usize)> = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
@@ -234,7 +181,6 @@ fn hide_open_markers(src: &str) -> Option<String> {
         if b == b'`' {
             let end = run_end(i, b'`');
             let len = end - i;
-            // The closer is the next run of exactly the same length.
             let mut j = end;
             let mut closed = None;
             while j < bytes.len() {
@@ -253,7 +199,6 @@ fn hide_open_markers(src: &str) -> Option<String> {
                 i = after;
                 continue;
             }
-            // An open code span: hide its backticks; what follows is literal, so nothing after it opens emphasis.
             cut.push((i, end));
             break;
         }
@@ -293,9 +238,6 @@ fn hide_open_markers(src: &str) -> Option<String> {
 }
 
 impl Stream {
-    /// The live tail as the screen shows it: an inline marker whose other half has not arrived (`**`, a backtick)
-    /// is hidden, so the text after it reads plain until the closer comes. Such rows are never committed while they
-    /// show open markup, so what reaches the scrollback is the one-shot rendering either way.
     pub(crate) fn shown(&self) -> &[Row] {
         match self.tail.tail() {
             Tail::Plain(rows) => rows,
@@ -303,24 +245,18 @@ impl Stream {
         }
     }
 
-    /// Whether a blank row separates the live tail from what was committed before it: the row the tail will have in
-    /// the scrollback, shown while it is still live so that committing it moves nothing.
     pub(crate) fn lead_blank(&self) -> bool {
         self.committed.blank_before() && !self.tail.tail().rows().is_empty()
     }
 
-    /// Whether nothing is open or committed in this message yet.
     pub(crate) fn is_empty(&self) -> bool {
         self.open.is_empty() && matches!(self.committed, Committed::Nothing)
     }
 
-    /// Whether new text arrived that has not yet been settled into `tail`.
     pub(crate) fn is_dirty(&self) -> bool {
         matches!(self.tail, TailState::Dirty(_)) && !self.open.is_empty()
     }
 
-    /// Whether any visible row is shown, or would be once settled: used by the status rule to decide where the ember
-    /// sits when a caller inspects `view` directly after `reduce` without calling `commit` first.
     pub(crate) fn has_shown(&self) -> bool {
         if !self.shown().is_empty() {
             return true;
@@ -331,8 +267,6 @@ impl Stream {
         !self.open.trim().is_empty()
     }
 
-    /// Appends streaming text without running markdown layout yet; [`Stream::relayout`] or [`Stream::finish`] settles
-    /// all buffered deltas together once per frame.
     pub(crate) fn push_delta(&mut self, text: &str) {
         if text.is_empty() {
             return;
@@ -341,8 +275,6 @@ impl Stream {
         self.tail.mark_dirty();
     }
 
-    /// Read-only preview of the live tail when `is_dirty()` is true (only reached if a caller calls `view` directly
-    /// without calling `commit` first; `Ui::render` always commits first so `is_dirty()` is false there).
     pub(crate) fn preview_tail(&self, layout: Layout) -> (bool, Vec<Row>) {
         let mut copy = Stream {
             open: self.open.clone(),
@@ -370,7 +302,6 @@ impl Stream {
         (lead, rows)
     }
 
-    /// Re-lays out the open block when text arrived or the layout changed, and returns the lines that became final.
     pub(crate) fn relayout(&mut self, layout: Layout) -> Vec<Line> {
         if self.open.is_empty() && self.tail.tail().rows().is_empty() {
             let tail = mem::take(&mut self.tail).into_tail();
@@ -383,7 +314,6 @@ impl Stream {
         self.settle(layout)
     }
 
-    /// The message ended: every row is final. Returns them and empties the stream.
     pub(crate) fn finish(&mut self, layout: Layout) -> Vec<Line> {
         let mut out = if self.tail.is_settled_for(layout) {
             Vec::new()
@@ -396,7 +326,6 @@ impl Stream {
         out
     }
 
-    /// Commits `rows` to `out`, a blank row first when a block ended before them.
     fn append(&mut self, out: &mut Vec<Line>, rows: impl Iterator<Item = Line>) {
         let mut rows = rows.peekable();
         if rows.peek().is_none() {
@@ -443,8 +372,6 @@ impl Stream {
         }
     }
 
-    /// Commits every block that ended, commits the head of the open block when it outgrows the budget, and refreshes
-    /// the live tail.
     fn settle(&mut self, layout: Layout) -> Vec<Line> {
         let mut out = Vec::new();
         let (closed, _) = split_chunks(&self.open, self.committed.fence());
@@ -477,7 +404,6 @@ impl Stream {
         out
     }
 
-    /// Where the source can be cut after row `count - 1` of `rows`, and how the rest continues.
     fn cut_at(&self, rows: &[Row], count: usize) -> Option<Cut> {
         let last = rows.get(count.checked_sub(1)?)?;
         let next = rows.get(count)?;
@@ -515,8 +441,6 @@ impl Stream {
         })
     }
 
-    /// Commits the first rows of the open block, leaving `budget` rows or fewer where the source allows. False when
-    /// there is no safe place to cut.
     fn cut(&mut self, rows: &[Row], budget: usize, out: &mut Vec<Line>) -> bool {
         let want = rows.len() - budget;
         let Some((count, cut)) = (1..=want)
@@ -548,7 +472,6 @@ mod tests {
     use crate::highlight::{HlState, Lang};
 
     impl Stream {
-        /// Adds text and settles immediately, for stream chunking tests.
         pub(crate) fn push(&mut self, text: &str, layout: Layout) -> Vec<Line> {
             self.push_delta(text);
             self.settle(layout)
@@ -556,13 +479,11 @@ mod tests {
     }
 
     impl Stream {
-        /// The live tail: rows of the open block, at the layout of the last `settle`.
         fn live(&self) -> &[Row] {
             self.tail.tail().rows()
         }
     }
 
-    /// The reference rendering of a whole message: every block rendered on its own, a blank row between blocks.
     fn render_message(src: &str, layout: Layout) -> Vec<Line> {
         let (closed, open) = split_chunks(src, None);
         let mut out: Vec<Line> = Vec::new();
@@ -656,8 +577,6 @@ mod tests {
         }
     }
 
-    /// A fence closed with no blank line after it: the prose that follows belongs to the same chunk, and a cut right after
-    /// the last code row would hand the closing fence to the next piece as a new opening one.
     const TIGHT: &str = "Before the code, a sentence that is long enough to wrap.\n```sh\ncargo build --release --workspace --all-targets\ncargo test\n```\nright after the fence, a paragraph that is long enough to wrap too\nand goes on.";
 
     const RICH: &str = "A **bold phrase that is long enough to wrap across several rows** and `inline code with spaces inside` plus a [link text that wraps](https://example.com/a/very/long/path) and *emphasis spanning words* ending.\n\n1. first numbered item with enough words to wrap around\n2. second item\n   - nested bullet with some more words to wrap\n   - another nested\n3. third\n\n> a quoted paragraph that is long enough to wrap on a narrow terminal\n> and continues\n\n# A heading that is long enough to wrap on narrow terminals\n\n~~~text\ntilde fence content that is long enough to need wrapping at narrow widths\n\nafter blank\n~~~\n\n---\n\nTail with an escaped \\* star and &amp; entity and - a dash and 1. a number inside the text, then a hard  \nbreak.";
@@ -783,7 +702,6 @@ mod tests {
         );
     }
 
-    /// Streams `text` in small pieces at `layout` and returns the stream with what it committed.
     fn streamed(text: &str, layout: Layout) -> (Stream, Vec<Line>) {
         let mut stream = Stream::default();
         let mut out = Vec::new();

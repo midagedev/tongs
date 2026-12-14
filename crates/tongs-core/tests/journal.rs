@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! The journal on both stores (design §3.3, §3.5, §6.2): heads replayed from entries, the repair at every byte of a
-//! torn last line, a damaged line refused by name, the sync points, a dropped write and what the next call sees, the
-//! lock, and the store listing.
 
 mod common;
 #[path = "common/disk.rs"]
@@ -36,7 +33,6 @@ fn session(n: u64) -> SessionId {
     SessionId::from_bytes(u128::from(n).to_be_bytes())
 }
 
-/// A side or off-path entry hanging off the path's tip.
 fn side(p: &mut PathBuilder, body: EntryBody) -> Entry {
     p.entry(p.tip, body)
 }
@@ -48,7 +44,6 @@ fn started(entry: EntryId, call: &str) -> EntryBody {
     })
 }
 
-/// A store of each kind; the `TempDir` keeps a `DirStore`'s root alive.
 fn stores() -> Vec<(&'static str, Arc<dyn Store>, Option<TempDir>)> {
     let dir = TempDir::new();
     let on_disk: Arc<dyn Store> =
@@ -72,7 +67,6 @@ async fn heads_are_replayed_from_entries() {
         for entry in [question.clone(), answer.clone()] {
             journal.append(entry, Durability::Written).await.unwrap();
         }
-        // Switch to a new head at the question, then answer differently there.
         let switch = side(
             &mut path,
             EntryBody::Head(HeadEntry {
@@ -126,8 +120,6 @@ async fn heads_are_replayed_from_entries() {
     }
 }
 
-/// A torn-line case: a whole journal whose last line is cut at every byte, and the calls the repair must answer and the
-/// head active after it, when that line survives whole and when it does not.
 struct Torn {
     name: &'static str,
     entries: Vec<Entry>,
@@ -136,14 +128,11 @@ struct Torn {
     active: [&'static str; 2],
 }
 
-/// What one cut's open must leave: the calls answered and the head active.
 struct Expected {
     calls: Vec<RepairedCall>,
     active: &'static str,
 }
 
-/// Journals whose last line is an assistant entry with calls, a `started` mark and a `tool` entry on one head, then
-/// the multi-head ones (`multi_head_cases`).
 fn torn_cases() -> Vec<Torn> {
     let mut p = PathBuilder::new();
     let (h, u) = (p.path(header("s")), p.path(user("q")));
@@ -186,7 +175,6 @@ fn torn_cases() -> Vec<Torn> {
     .collect()
 }
 
-/// A `head` entry naming `name` at `to`, off the builder's tip.
 fn head_at(p: &mut PathBuilder, name: &str, to: EntryId) -> Entry {
     side(
         p,
@@ -197,8 +185,6 @@ fn head_at(p: &mut PathBuilder, name: &str, to: EntryId) -> Entry {
     )
 }
 
-/// Journals with two heads (design §3.3): main answered `q`, then a branch `b1` at `q`. The last line is the branch's
-/// `head` entry, the first path entry on the branch, an answer with calls on it, and a switch back to main.
 fn multi_head_cases() -> Vec<Torn> {
     let mut p = PathBuilder::new();
     let (h, u) = (p.path(header("s")), p.path(user("q")));
@@ -253,11 +239,8 @@ fn repaired(calls: &[(&str, ToolResult)]) -> Vec<RepairedCall> {
         .collect()
 }
 
-/// The most cuts in flight at once: each holds open files, and a default descriptor limit is 1024 on Linux.
 const CUTS_IN_FLIGHT: usize = 64;
 
-/// Opens every cut of every case's last line on `store`, then opens each again. The cuts run as concurrent tasks,
-/// each on its own session, so a disk's syncs overlap; at most [`CUTS_IN_FLIGHT`] run at a time.
 async fn torn_last_line_on(name: &'static str, store: Arc<dyn Store>) {
     let mut cuts = tokio::task::JoinSet::new();
     let mut n = 0;
@@ -294,7 +277,6 @@ async fn torn_last_line_on(name: &'static str, store: Arc<dyn Store>) {
     }
 }
 
-/// Plants `prefix` and the first `keep` bytes of `last` as a session, opens it twice and checks each repair.
 async fn open_cut(
     store: Arc<dyn Store>,
     id: SessionId,
@@ -308,7 +290,6 @@ async fn open_cut(
     planted.extend_from_slice(&last[..keep]);
     store.create(&id, &planted).await.unwrap();
 
-    // Fresh random ids for the repair's entries: the planted ones count from 1.
     let (clock, ids) = (PathBuilder::new().clock, RandomIds::new().unwrap());
     let (journal, repair) = Journal::open(Arc::clone(&store), id, &clock, &ids)
         .await
@@ -421,7 +402,6 @@ async fn a_damaged_whole_line_is_refused_by_name_and_left_alone() {
     }
 }
 
-/// A store that records each append's durability and kinds, over a `MemStore`.
 #[derive(Default)]
 struct Recording {
     inner: MemStore,
@@ -606,7 +586,6 @@ async fn a_sync_writes_only_when_a_written_line_waits_for_one() {
 #[tokio::test]
 async fn a_journal_opened_clean_owes_one_sync_and_one_opened_after_a_repair_that_wrote_owes_none() {
     let store = Arc::new(Recording::default());
-    // Another handle wrote a line and was dropped before it synced: this one cannot see that.
     let mut p = PathBuilder::new();
     let mut journal = Journal::create(store.clone(), session(1), p.path(header("s")))
         .await
@@ -632,7 +611,6 @@ async fn a_journal_opened_clean_owes_one_sync_and_one_opened_after_a_repair_that
     );
     drop(journal);
 
-    // An open whose repair wrote (the unanswered call's `tool` entry is one synced append) owes nothing after it.
     store.appends.lock().unwrap().clear();
     let mut q = PathBuilder::new();
     let mut journal = Journal::create(store.clone(), session(2), q.path(header("s")))
@@ -664,8 +642,6 @@ async fn a_journal_opened_clean_owes_one_sync_and_one_opened_after_a_repair_that
     );
 }
 
-/// A store whose next armed append writes only its first `keep` bytes and then never returns, like a write cut off
-/// by a dropped future mid-way. It records the byte count and durability of every append that returns.
 #[derive(Default)]
 struct Tearing {
     inner: MemStore,
@@ -716,7 +692,6 @@ impl Store for Tearing {
     }
 }
 
-/// Polls `future` once.
 fn poll_once<F: Future>(future: F) -> Poll<F::Output> {
     let mut future = pin!(future);
     future
@@ -733,7 +708,6 @@ async fn a_dropped_append_unsettles_the_journal_until_settle_cuts_its_torn_line(
         .unwrap();
     let before = journal.len();
 
-    // Dropped before its first poll: nothing ran, nothing to settle.
     drop(journal.append(p.path(user("never")), Durability::Written));
     assert!(
         !journal.is_unsettled(),
@@ -788,7 +762,6 @@ async fn a_journal_left_unsettled_syncs_the_store_and_says_so_and_a_settle_says_
         .await
         .unwrap();
 
-    // A write that landed whole and never returned: the settle cuts nothing and writes nothing.
     let whole = p.path(user("whole"));
     *store.keep.lock().unwrap() = Some(lines(std::slice::from_ref(&whole)).len());
     assert!(poll_once(journal.append(whole, Durability::Synced)).is_pending());
@@ -820,7 +793,6 @@ async fn a_journal_left_unsettled_syncs_the_store_and_says_so_and_a_settle_says_
         "the line may have landed without its sync, so the settled journal owes one"
     );
 
-    // A write torn mid-way: the settle's cut syncs the store, so nothing is owed after it.
     p.tip = Some(journal.tree().active_entry());
     *store.keep.lock().unwrap() = Some(10);
     assert!(poll_once(journal.append(p.path(user("torn")), Durability::Written)).is_pending());
@@ -961,14 +933,9 @@ async fn on_disk_a_dropped_append_already_on_the_pool_lands_whole_before_the_nex
         let dropped = p.path(user("dropped"));
         let dropped_id = dropped.id;
         let dropped_line = lines(std::slice::from_ref(&dropped));
-        // The first poll hands the write to the blocking pool and then asks for its result. The
-        // pool's thread can finish before that question is put (seen on a loaded runner, 2026-12-13),
-        // and then there is no future left to drop: the append simply ended, and must have ended well.
-        // Either way the lines below hold: the write is whole and the next operation sees it.
         if let Poll::Ready(ended) = poll_once(journal.append(dropped, Durability::Synced)) {
             ended.unwrap_or_else(|e| panic!("round {round}: the append that ended failed: {e}"));
         }
-        // The session's gate is held by the write itself, so settle's read waits for it to finish.
         let repair = journal.settle(&p.clock, &p.ids).await.unwrap();
         assert_eq!(
             repair,
@@ -991,10 +958,6 @@ async fn on_disk_a_dropped_append_already_on_the_pool_lands_whole_before_the_nex
     }
 }
 
-/// A second handle on `store` that is another client's: for a `DirStore`, a store over the same directory whose holder
-/// is
-/// another process's (the same pid, as two containers over one state directory have, and another token); a `MemStore`
-/// has one process's handles only and cannot tell holders apart, so its other client is the same store.
 fn another_client(store: &Arc<dyn Store>, dir: Option<&TempDir>, holder: Holder) -> Arc<dyn Store> {
     dir.map_or_else(
         || Arc::clone(store),
@@ -1009,26 +972,20 @@ async fn a_session_open_elsewhere_is_locked_and_still_viewable() {
         let journal = Journal::create(Arc::clone(&store), session(1), p.path(header("s")))
             .await
             .unwrap();
-        // Another holder, with the pid of the first: its token is what tells them apart.
         let elsewhere = another_client(
             &store,
             dir.as_ref(),
             Holder::new(1, HolderToken::from_bytes([2; 16])),
         );
         let second = Journal::open(Arc::clone(&elsewhere), session(1), &p.clock, &p.ids).await;
-        // Re-pinned 2026-12-11 (tongs80; design §3.5): the test was named for another client and ran this process's
-        // own, which the lock file named by its pid. A `DirStore` over the same directory with another holder is
-        // another
+        // RE-PIN(2026-12-11): (tongs80; design §3.5): the test was named for another client and ran this process's own,
+        // which the lock file named by its pid. A `DirStore` over the same directory with another holder is another
         // client, and its refusal is `locked`, with the holder's pid, whatever its own pid is; a `MemStore` cannot tell
         // holders apart and says `locked` with no pid.
         assert!(
             matches!(&second, Err(JournalError::Store(StoreError::Locked { .. }))),
             "{name}: another client's open is refused as locked, got {second:?}"
         );
-        // The holder's pid is read from the lock file through the second handle, which only a platform whose lock is
-        // advisory allows. Windows locks the file against every other handle's reads, so the holder line cannot be read
-        // there and the store answers `locked` with no pid, as it does for any line it cannot read (2026-12-11: from
-        // the code; CI runs no Windows, so this has not been run there).
         #[cfg(unix)]
         {
             let want_pid = dir.as_ref().map(|_| 1);
@@ -1059,7 +1016,6 @@ async fn a_session_open_through_another_handle_of_the_same_process_is_held_here(
         let journal = Journal::create(Arc::clone(&store), session(1), p.path(header("s")))
             .await
             .unwrap();
-        // The process's one holder, given to a second store over the same directory: this process's second handle.
         let sibling = another_client(&store, dir.as_ref(), Holder::fixed(1));
         let second = Journal::open(sibling, session(1), &p.clock, &p.ids).await;
         let held_here = matches!(
@@ -1071,13 +1027,8 @@ async fn a_session_open_through_another_handle_of_the_same_process_is_held_here(
             held_here || locked,
             "{name}: the second handle's open is refused by one of the two lock refusals, got {second:?}"
         );
-        // That the holder is this process's is read from the lock file through the second handle, which only a
-        // platform whose lock is advisory allows. Windows locks the file against every other handle's reads, so the
-        // holder line cannot be read there and a `DirStore` answers `locked` with no pid, as for any line it cannot read
-        // (2026-12-11: from the code; CI runs no Windows, so this has not been run there).
         #[cfg(unix)]
         assert!(
-            // A `MemStore` cannot tell holders apart, so every handle of it is another client's.
             if dir.is_some() { held_here } else { locked },
             "{name}: the holder is this process's, so a `DirStore` says held_here and a `MemStore` locked, got {second:?}"
         );
@@ -1186,7 +1137,6 @@ async fn an_entry_that_breaks_guarantee_one_is_refused_before_it_is_written() {
             .unwrap();
         let main = journal.tree().active_entry();
 
-        // A branch off the assistant entry is checked along its own path, where both calls still wait.
         let length = store.read(&session(1)).await.unwrap().len();
         p.tip = Some(calls_id);
         let refused = journal
@@ -1310,7 +1260,6 @@ async fn the_store_lists_its_sessions_in_id_order() {
     );
 }
 
-/// Whether `text` has the shape `<name>: <what> — <next step>`, `name` in snake case.
 fn named(text: &str) -> bool {
     let Some((name, rest)) = text.split_once(": ") else {
         return false;
@@ -1416,7 +1365,6 @@ fn every_store_tree_and_journal_error_names_itself_and_a_next_step() {
     }
 }
 
-/// A header whose folder is `folder`, hanging off nothing.
 fn header_in(p: &mut PathBuilder, folder: Folder) -> Entry {
     p.path(EntryBody::Header(HeaderEntry {
         system: "s".into(),
@@ -1433,13 +1381,11 @@ async fn the_folder_of_a_session_is_read_from_its_first_line_alone_on_every_stor
     let recorded = Folder::At(FolderPath::new("/work/here").unwrap());
     let recording = Arc::new(Recording::default());
     let mut stores = stores();
-    // A store that does not override the first-line read gets the trait's default, which reads the journal and cuts it.
     stores.push(("default", Arc::clone(&recording) as Arc<dyn Store>, None));
     for (name, store, _dir) in stores {
         let mut p = PathBuilder::new();
         let root = header_in(&mut p, recorded.clone());
         let mut bytes = lines(&[root]);
-        // What follows the header is no entry at all: only the first line is read, so it is not met.
         bytes.extend_from_slice(b"not an entry\nnor is this one\n");
         store.create(&session(1), &bytes).await.unwrap();
         assert_eq!(
@@ -1457,7 +1403,6 @@ async fn the_folder_of_a_session_is_read_from_its_first_line_alone_on_every_stor
             "{name}: a header that records none reads as none"
         );
 
-        // The first line torn, no newline yet: nothing whole is in the journal.
         store.create(&session(3), b"{\"v\":1,\"id\"").await.unwrap();
         assert!(
             matches!(
@@ -1467,7 +1412,6 @@ async fn the_folder_of_a_session_is_read_from_its_first_line_alone_on_every_stor
             "{name}: a torn first line is an empty journal, as the open says"
         );
 
-        // A first line that is a whole entry and not a header.
         let mut r = PathBuilder::new();
         let first = r.path(user("not a header"));
         store.create(&session(4), &lines(&[first])).await.unwrap();
@@ -1479,7 +1423,6 @@ async fn the_folder_of_a_session_is_read_from_its_first_line_alone_on_every_stor
             "{name}: a journal starts with a header that has no parent, as the open says"
         );
 
-        // A first line that is no entry.
         store.create(&session(5), b"{}\n").await.unwrap();
         assert!(
             matches!(
@@ -1505,7 +1448,6 @@ async fn a_first_line_past_the_bound_is_refused_by_name_on_every_store() {
     let mut stores = stores();
     stores.push(("default", Arc::clone(&recording) as Arc<dyn Store>, None));
     for (name, store, _dir) in stores {
-        // One byte over the bound, newline or not: nothing tongs wrote.
         let mut over = vec![b'x'; bound];
         over.push(b'\n');
         store.create(&session(1), &over).await.unwrap();
@@ -1518,7 +1460,6 @@ async fn a_first_line_past_the_bound_is_refused_by_name_on_every_store() {
             ),
             "{name}: a first line of the bound and a newline is over it, refused with the bound: {refused:?}"
         );
-        // Exactly the bound, its newline included: read, and then refused as the entry it is not.
         let mut within = vec![b'x'; bound - 1];
         within.push(b'\n');
         store.create(&session(2), &within).await.unwrap();
@@ -1530,9 +1471,6 @@ async fn a_first_line_past_the_bound_is_refused_by_name_on_every_store() {
     }
 }
 
-/// A header whose line, its newline included, is exactly `len` bytes: the system text is padded with a letter, which
-/// JSON writes as itself, so one letter is one byte. Every `PathBuilder` starts at the same ids and times, so the line
-/// without padding has one length, found with a first, empty header.
 fn header_line_of(len: usize) -> Entry {
     let bare = lines(&[PathBuilder::new().path(header(""))]).len();
     let padding = len
@@ -1552,7 +1490,6 @@ async fn a_header_over_the_first_line_bound_is_refused_before_it_is_written_and_
  {
     let bound = usize::try_from(FIRST_LINE_MAX.get()).unwrap();
     for (name, store, _dir) in stores() {
-        // One byte over: refused by name, with what the line holds, and no session is left behind.
         let over = header_line_of(bound + 1);
         let refused = Journal::create(Arc::clone(&store), session(1), over).await;
         match refused {
@@ -1600,8 +1537,6 @@ async fn a_header_over_the_first_line_bound_is_refused_before_it_is_written_and_
             "{name}: the refusal names the parts and the way out: {text}"
         );
 
-        // Exactly the bound, its newline included: made, and read back as the header it is by the first-line read, the
-        // open and the viewer.
         let at = header_line_of(bound);
         let root_id = at.id;
         let journal = Journal::create(Arc::clone(&store), session(2), at)

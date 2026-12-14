@@ -1,18 +1,3 @@
-//! The check that runs after a successful `write` or `edit` and puts its finding in that tool's result (design §7.1).
-//!
-//! Two layers answer to one owner. The built-in scan ([`scan`]) reads a file's brackets, strings and comments with the
-//! rules of its language, chosen by the extension, and reports only what it is sure of: an opener never closed, a closer
-//! with nothing open, a string or comment that runs to the end of the file. A file whose extension it does not know, or
-//! that holds a construct it cannot read surely, is left alone. When a real parser is on the machine, one row of the
-//! table ([`CheckTable`]) names the command that only parses (`node --check`, a Python `compile`, `sh -n`); it runs
-//! through the launcher `shell` uses, under the same sandbox and environment, for two seconds at most, and its verdict
-//! replaces the scan's. Nothing is installed, and a parser that is missing, late or unreadable is a named outcome
-//! ([`SkipWhy`]) after which the scan speaks.
-//!
-//! The check only informs: the write has been made, and nothing here blocks or reverts it. What the model reads is a
-//! block of at most five new findings after the tool's own first line ([`note`]); what the session remembers between
-//! checks is [`history`]; and each check leaves a [`CheckRecord`] with the call in the journal.
-
 mod finding;
 mod history;
 mod lang;
@@ -48,49 +33,29 @@ pub use self::record::{
 };
 pub use self::table::{CheckTable, TableError};
 
-/// What a write left behind: where, what, and what the built-in scan made of it.
 pub(crate) struct Wrote {
-    /// The file.
     pub(crate) path: WorkPath,
-    /// Its whole new content.
     pub(crate) text: String,
-    /// The scan's result; `None` for a language the scan does not read.
     pub(crate) scanned: Option<Scanned>,
 }
 
-/// Reads `text` with the rules of the language of the file `shown`; `None` when the extension is not one the scan reads.
-/// A pure function of its two arguments, run where the write ran, off the async runtime.
 pub(crate) fn scan_file(shown: &str, text: &str) -> Option<Scanned> {
     let lang = extension_of(shown).and_then(Lang::of_extension)?;
     Some(scan::scan(lang, text))
 }
 
-/// Who judged, what they concluded, and the parser that was due and did not speak.
 struct Trial {
     by: By,
     verdict: Verdict,
     skipped: Option<Skipped>,
 }
 
-/// What a parser row came to.
 enum Spoke {
-    /// It read the file: the defects it named, none for a pass.
     Verdict(Vec<Problem>),
-    /// It was due and did not speak.
     Skipped(SkipWhy),
-    /// Its row does not apply to this file (an HTML page with no script).
     NotApplicable,
 }
 
-/// The result of a write that was made, with the check of the file after it.
-///
-/// `first` is the tool's own first line and stays the first line of the result. The write has happened, so this never
-/// fails: a check that cannot run is a skipped parser in the record and the built-in scan's word, or none.
-///
-/// # Cancel safety
-///
-/// A token that fires while a parser runs ends it (the launcher ends the process group) and the check falls back to the
-/// scan; the result is still the write's, never a cancelled call. Dropped, the launcher's guard kills the process group.
 pub(crate) async fn checked(
     cx: &ToolCx,
     table: &CheckTable,
@@ -149,8 +114,6 @@ pub(crate) async fn checked(
     ToolOutput::new(result).with_check(record)
 }
 
-/// Settles who judges the file and what they conclude: the row's parser when it speaks, else the built-in scan. `None`
-/// when nothing reads the file at all.
 async fn judge(
     cx: &ToolCx,
     table: &CheckTable,
@@ -204,7 +167,6 @@ async fn judge(
     }
 }
 
-/// Runs the row's parser on the file.
 async fn speak(
     cx: &ToolCx,
     row: &Checker,
@@ -227,7 +189,6 @@ async fn speak(
     }
 }
 
-/// Runs the row's command on `file` and reads what it said.
 async fn command(
     cx: &ToolCx,
     row: &Checker,
@@ -251,8 +212,6 @@ async fn command(
     }
 }
 
-/// Runs the row's command on the scripts of an HTML page: the classic ones as one file and the modules as another, each
-/// padded with blank lines so that a line of the file is the same line of the page.
 async fn scripts(cx: &ToolCx, row: &Checker, text: &str, cancel: &CancellationToken) -> Spoke {
     let all = scan::scripts(text);
     if all.is_empty() {
@@ -306,7 +265,6 @@ async fn scripts(cx: &ToolCx, row: &Checker, text: &str, cancel: &CancellationTo
     Spoke::Verdict(problems)
 }
 
-/// The scripts as one file: each body at the line of the page it starts on, blank lines between.
 fn extract(scripts: &[&Script]) -> String {
     let mut out = String::new();
     let mut line = 1;
@@ -324,7 +282,6 @@ fn extract(scripts: &[&Script]) -> String {
     out
 }
 
-/// Writes `body` to `file`; whether it was written.
 async fn put(cancel: &CancellationToken, file: &Path, body: String) -> bool {
     let file = file.to_path_buf();
     super::support::blocking(cancel, move |_| Ok(fs::write(&file, body).is_ok()))
@@ -332,8 +289,6 @@ async fn put(cancel: &CancellationToken, file: &Path, body: String) -> bool {
         .unwrap_or(false)
 }
 
-/// Removes a script written for a parser. A failure to remove leaves a small file in the session's temp folder, which
-/// goes with the folder; the check's verdict does not depend on it.
 async fn take_away(cancel: &CancellationToken, file: &Path) {
     let file = file.to_path_buf();
     super::support::blocking(cancel, move |_| Ok(fs::remove_file(&file).is_ok()))

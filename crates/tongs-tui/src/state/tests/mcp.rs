@@ -1,6 +1,3 @@
-//! `/mcp`: the command asks the host for the servers' state, and the answer is drawn in the transcript, one card a
-//! server, at any width, with nothing cut.
-
 use super::super::*;
 use super::{committed, enter, event, state, type_text};
 use crate::event::{McpCard, McpListing, McpState, SkippedTool};
@@ -16,7 +13,6 @@ fn card(name: &str, state: McpState, tools: usize, list_changed: u64) -> McpCard
     }
 }
 
-/// Four servers in four states, one of them with a tool it skipped and a reason that spans lines.
 fn servers() -> McpListing {
     let mut files = card("files", McpState::Running, 17, 2);
     files.skipped = vec![SkippedTool {
@@ -45,7 +41,6 @@ fn servers() -> McpListing {
     ])
 }
 
-/// The rows `/mcp` answers `listing` with at `cols` columns, each as the text a person reads.
 fn answered(cols: u16, listing: McpListing) -> Vec<String> {
     let mut s = state(cols, 24);
     type_text(&mut s, "/mcp");
@@ -161,7 +156,6 @@ fn no_server_listed_says_so_and_where_they_are_configured_and_a_flag_that_turned
 #[test]
 fn what_a_server_wrote_never_reaches_the_screen_as_itself() {
     let hazard = "\u{1b}[2J\u{7}\u{202e}\u{85}";
-    // Every text of a card a server can reach: why a start failed, a skipped tool's name and reason, why a server exited.
     let mut running = card("quirky", McpState::Running, 1, 0);
     running.skipped = vec![SkippedTool {
         name: format!("bad{hazard}name"),

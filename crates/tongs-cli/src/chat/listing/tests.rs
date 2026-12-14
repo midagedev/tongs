@@ -1,7 +1,3 @@
-//! The session list's cards, from real journals: two sessions run through the harness against the fake server under
-//! a reuse fact, one never asked anything (not listed), and one that cannot be read; and the folders: a list holds only
-//! the sessions started in the folder the chat works in, and counts the rest.
-
 use std::fs;
 
 use tongs_core::engine::CancellationToken;
@@ -15,7 +11,6 @@ use super::{Listing, listing};
 use crate::chat::tests::journals::{Dir, harness};
 use crate::chat::tree::{elsewhere, resume_card, ui_price};
 
-/// The sessions the cards of `list` open, by place.
 fn sessions_of(list: &Listing) -> Vec<SessionId> {
     list.ids
         .iter()
@@ -86,8 +81,6 @@ async fn the_list_is_newest_first_priced_as_each_resume_card_and_says_nothing_it
         "a counted path has its size: {card:?}"
     );
 
-    // The card's price is the resume card's after Enter, and backed by a floor while the engine holds what the
-    // journal says.
     let tree = asked_view.tree();
     let tip = tree.head(asked_view.active()).unwrap();
     let held = price(tree, tip, &Cached::last_sent(tree, &engine), &facts).unwrap();
@@ -113,8 +106,6 @@ async fn the_list_is_newest_first_priced_as_each_resume_card_and_says_nothing_it
         "the list's price is the resume card's"
     );
 
-    // Once the chat has sent the engine the other session's request, the floor is gone: all of the prompt, a bound
-    // still, and the session whose request it was keeps its own.
     let after = listing(read().await, Some(empty.id()), &work, &engine, &facts, now);
     assert_eq!(
         after.cards[0].price,
@@ -151,8 +142,6 @@ async fn the_list_offers_only_this_folder_s_sessions_and_counts_the_others_by_ki
     let (harness, _store, engine) = harness(&dir.0, &fake, Some("live-append:1")).await;
     let here = WorkFolder::new([dir.0.join("work")]).unwrap();
     let there = WorkFolder::new([dir.0.join("other")]).unwrap();
-    // (the session's folder, what it was asked): two sessions here, one in another folder, and one that records none;
-    // a session of another folder that asked nothing is no session to count.
     let mut made = Vec::new();
     for (spec, words) in [
         (SessionSpec::new().work(here.clone()), "ask here"),
@@ -206,7 +195,6 @@ async fn the_list_offers_only_this_folder_s_sessions_and_counts_the_others_by_ki
         },
         "the other folder's session and the one with no folder are counted, each by its kind"
     );
-    // From the other folder the same journals give that folder's one session, and the two of this folder are the others.
     let from_there = listing(read().await, None, &there, &engine, &facts, now);
     assert_eq!(
         (sessions_of(&from_there).as_slice(), from_there.left_out),

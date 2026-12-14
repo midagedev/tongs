@@ -1,6 +1,5 @@
 use super::*;
 
-/// The date of these parts.
 const fn ymd(year: i64, month: u8, day: u8) -> Date {
     Date { year, month, day }
 }

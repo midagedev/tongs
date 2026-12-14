@@ -1,5 +1,3 @@
-//! The maps from the core's answers to what the UI is told.
-
 use std::io;
 use std::path::PathBuf;
 

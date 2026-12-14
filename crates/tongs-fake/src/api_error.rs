@@ -1,5 +1,3 @@
-//! The error answers: an HTTP refusal and the JSON error object, written in the shape of the dialect that serves it.
-
 use bytes::Bytes;
 use hyper::StatusCode;
 use hyper::header::InvalidHeaderValue;
@@ -8,20 +6,15 @@ use serde::Serialize;
 use crate::dialect::ParamField;
 use crate::script::{ErrorCode, ErrorObject, RetryAfter};
 
-/// An error answer: the status and the `{"error": {...}}` body it carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ApiError {
     pub(crate) status: StatusCode,
     error: ErrorObject,
-    /// The `Allow` header of a 405.
     pub(crate) allow: Option<&'static str>,
-    /// The `Retry-After` header of a scripted refusal.
     pub(crate) retry_after: Option<RetryAfter>,
 }
 
 impl ApiError {
-    /// 400: the request is not a chat request. `param` names the request field at fault, where there is one: the
-    /// captured bloomery error has it (`40-bad-messages`), the captured `llama-server` one never does.
     pub(crate) fn invalid_request(message: String, param: Option<&str>) -> Self {
         let error = ErrorObject::new("invalid_request_error", message)
             .with_code(ErrorCode::Number(StatusCode::BAD_REQUEST.as_u16()));
@@ -35,8 +28,6 @@ impl ApiError {
         )
     }
 
-    /// 500: the server threw while it read the request. `llama-server` answers an image part it has no projector for so
-    /// [m: build 12774, 2026-12-11]: type `server_error`, code 500.
     pub(crate) fn server_error(message: &str) -> Self {
         Self::named(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -46,7 +37,6 @@ impl ApiError {
         )
     }
 
-    /// 404: no route at this path.
     pub(crate) fn not_found(path: &str) -> Self {
         Self::named(
             StatusCode::NOT_FOUND,
@@ -56,7 +46,6 @@ impl ApiError {
         )
     }
 
-    /// 405: the route exists but not for this method.
     pub(crate) fn method_not_allowed(method: &str, allow: &'static str) -> Self {
         let message = format!("{method} is not allowed here, use {allow}");
         Self {
@@ -70,8 +59,6 @@ impl ApiError {
         }
     }
 
-    /// 500: a chat request arrived after the script's last reply. Its type and code name the fake, so a test can tell it
-    /// from a scripted failure.
     pub(crate) fn script_exhausted(answered: usize) -> Self {
         let message = format!("the script holds {answered} replies and all are used");
         Self::named(
@@ -82,7 +69,6 @@ impl ApiError {
         )
     }
 
-    /// 500: the fake could not write its own answer.
     pub(crate) fn internal(source: &serde_json::Error) -> Self {
         let message = format!("the fake could not serialise its answer: {source}");
         Self::named(
@@ -93,7 +79,6 @@ impl ApiError {
         )
     }
 
-    /// 500: a scripted header is not a value a header holds.
     pub(crate) fn bad_header(source: &InvalidHeaderValue) -> Self {
         let message = format!("the fake could not write a scripted header: {source}");
         Self::named(
@@ -104,7 +89,6 @@ impl ApiError {
         )
     }
 
-    /// The error a script asked for.
     pub(crate) fn scripted(
         status: StatusCode,
         error: ErrorObject,
@@ -126,14 +110,11 @@ impl ApiError {
         )
     }
 
-    /// The JSON body of this error.
     pub(crate) fn body(&self, param: ParamField) -> Bytes {
         error_json(&self.error, param)
     }
 }
 
-/// `{"error": {"code", "message", "type"}}` and `param` last where the dialect writes one: bloomery's key order
-/// (`tests/shapes/bloomery/40-bad-messages`), which `llama-server` shares less the `param`.
 #[derive(Serialize)]
 struct ErrorBody<'a> {
     error: ErrorFields<'a>,
@@ -149,7 +130,6 @@ struct ErrorFields<'a> {
     param: Param<'a>,
 }
 
-/// The `code` of an error: a number or a string.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum Code<'a> {
@@ -157,7 +137,6 @@ enum Code<'a> {
     Text(&'a str),
 }
 
-/// The `param` of an error: left out, written as `null`, or the field at fault.
 enum Param<'a> {
     Absent,
     Null,
@@ -197,12 +176,9 @@ fn error_json(error: &ErrorObject, param: ParamField) -> Bytes {
             param,
         },
     };
-    // A struct of strings and numbers serialises; if it ever cannot, an empty object is a body that fails a client's
-    // parse loudly and is no plausible answer.
     serde_json::to_vec(&body).map_or_else(|_| Bytes::from_static(b"{}"), Bytes::from)
 }
 
-/// The event that ends a stream that failed after it began.
 pub(crate) fn error_event(error: &ErrorObject, param: ParamField) -> Bytes {
     let mut event = b"data: ".to_vec();
     event.extend_from_slice(&error_json(error, param));
@@ -278,7 +254,6 @@ mod tests {
             StatusCode::INTERNAL_SERVER_ERROR,
             "llama-server answers a text-only model's image with 500, not 400"
         );
-        // Captured 2026-12-11 from llama-server 1.1.0 (build 12774, commit 171527522) on a text-only model.
         let measured = r#"{"error":{"code":500,"message":"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj","type":"server_error"}}"#;
         assert_eq!(
             String::from_utf8_lossy(&refusal.body(ParamField::Never)),

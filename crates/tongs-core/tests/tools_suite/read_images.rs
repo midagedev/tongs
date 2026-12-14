@@ -1,6 +1,3 @@
-//! `read` on a file that is not text (the vision design §c.1): an image it shows to an engine that takes images, and the
-//! named refusals for every other case. The format is read from the first bytes, never from the file's name.
-
 use std::fs;
 use std::path::Path;
 
@@ -12,7 +9,6 @@ use tongs_core::tools::{ToolCx, ToolError, ToolOutput, Toolbox};
 
 use crate::support::{TempDir, cx_over, toolbox};
 
-/// A fixture's bytes, written by `tests/fixtures/images/make.py`.
 fn fixture(name: &str) -> Vec<u8> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/images")
@@ -20,7 +16,6 @@ fn fixture(name: &str) -> Vec<u8> {
     fs::read(&path).unwrap_or_else(|error| panic!("the fixture {name} must read: {error}"))
 }
 
-/// The sight of an engine that declared `vision` at `/props`.
 fn declared(vision: bool) -> Sight {
     Sight::decide(
         None,
@@ -31,13 +26,11 @@ fn declared(vision: bool) -> Sight {
     )
 }
 
-/// A toolbox over `dir` whose session sees as `sight` says.
 fn seeing(dir: &TempDir, sight: Sight) -> Toolbox {
     let cx: ToolCx = cx_over(&[dir.path()]).with_sight(sight);
     toolbox(cx)
 }
 
-/// Runs `read` of `path` and returns the whole output, or the error.
 async fn read(toolbox: &Toolbox, path: &str) -> Result<ToolOutput, ToolError> {
     let cancel = CancellationToken::new();
     toolbox
@@ -93,7 +86,6 @@ async fn a_jpeg_is_sent_as_it_is_and_the_format_is_read_from_the_bytes_not_the_n
         output.text()
     );
     assert_eq!(output.images().len(), 1, "one image");
-    // And a png under a name that says jpg is a png.
     dir.bytes("liar.jpg", &fixture("px_red_8x6.png"));
     let liar = read(&seeing(&dir, declared(true)), "liar.jpg")
         .await
@@ -105,8 +97,6 @@ async fn a_jpeg_is_sent_as_it_is_and_the_format_is_read_from_the_bytes_not_the_n
     );
 }
 
-/// Each is a whole file of its format (`tests/fixtures/images/make.py`): a format is named by its structure, so a header
-/// written by hand in a test is the file the text path reads, not a bitmap.
 #[tokio::test]
 async fn webp_gif_and_bmp_are_refused_by_name_and_the_message_says_what_to_do() {
     let dir = TempDir::new("read_other_formats");
@@ -161,7 +151,6 @@ async fn an_engine_that_cannot_see_is_told_what_the_file_is_and_why_it_is_not_sh
         "cannot_see: shot.png is a png image, 8×6, 74 B; this engine takes no images (vision false, declared by /props) — ask for an engine that takes images, or work from the file's name and size",
         "name, dimensions, size and where the verdict came from"
     );
-    // Configured false says so as well, and its source is the configuration.
     let configured = Sight::decide(Some(false), None);
     let error = read(&seeing(&dir, configured), "shot.png")
         .await
@@ -187,7 +176,6 @@ async fn an_engine_nothing_says_anything_of_gets_no_image_and_is_told_how_to_set
         "the way to say it sees is named: {}",
         error.for_model()
     );
-    // A toolbox that was never given a sight is unknown too.
     let bare = toolbox(cx_over(&[dir.path()]));
     let error = read(&bare, "shot.png")
         .await
@@ -260,8 +248,6 @@ async fn the_description_does_not_depend_on_the_engine_and_names_images_once() {
     );
 }
 
-/// A whole png of `len` bytes, 8×6 as the red fixture is: its magic and `IHDR`, one `IDAT` chunk that holds `salt`
-/// bytes (the check walks chunks and does not decode them), and `IEND`.
 fn png_of_len(len: usize, salt: u8) -> Vec<u8> {
     let red = fixture("px_red_8x6.png");
     let mut png = red[..33].to_vec();
@@ -290,7 +276,6 @@ async fn an_image_between_the_image_bound_and_the_read_limit_is_refused_as_an_im
     );
 }
 
-/// The review's F6: the same image, over the read limit, was `file_too_large` with advice about grep.
 #[tokio::test]
 async fn an_image_over_the_read_limit_is_still_an_image_too_large_and_not_a_file_too_large() {
     let dir = TempDir::new("read_nine_mib");
@@ -326,11 +311,9 @@ async fn a_blind_engine_is_told_what_an_image_over_the_read_limit_is() {
 async fn a_file_over_the_read_limit_that_is_no_png_or_jpeg_is_as_large_as_any_file() {
     let dir = TempDir::new("read_nine_mib_other");
     dir.bytes("log.txt", &vec![b'a'; 9 * MIB]);
-    // A real gif's first bytes, then padding: the head holds the whole structure the format fixes.
     let mut gif = fixture("px_red_1x1.gif");
     gif.resize(9 * MIB, 0);
     dir.bytes("anim.gif", &gif);
-    // A png magic whose first chunk is not an IHDR: the head says nothing of the image, so the file is only large.
     let mut junk = fixture("px_red_8x6.png")[..12].to_vec();
     junk.resize(9 * MIB, 0xab);
     dir.bytes("junk.png", &junk);
@@ -359,12 +342,6 @@ async fn a_text_file_between_the_image_bound_and_the_read_limit_is_still_read() 
     );
 }
 
-/// The review's regression and its class: a head sniff must never turn a file the text path would have read into a
-/// refusal. A text file that starts with the letters of a format tongs does not send is text, at a size the engine's image
-/// bound refuses (3.75 MiB) and under the read limit (8 MiB), and over the read limit it is as large as any file. The
-/// last one starts as a gif's whole first block does (`GIF89a format, ...` has a flags byte with no colour table and a
-/// comma where the first block starts), so the structure alone cannot say it is no text: within the read limit the text
-/// path decides, and the head decides nothing.
 #[tokio::test]
 async fn a_text_file_that_starts_like_a_format_tongs_does_not_send_is_read_as_text_at_any_size_the_text_path_reads()
  {
@@ -409,8 +386,6 @@ async fn a_text_file_that_starts_like_a_format_tongs_does_not_send_is_read_as_te
     }
 }
 
-/// The other side of the same rule: a real bitmap or gif that the text path cannot read is named by its format, at any
-/// size, small or between the image bound and the read limit or over it.
 #[tokio::test]
 async fn a_real_bitmap_or_gif_is_named_by_its_format_at_every_size() {
     let dir = TempDir::new("read_real_formats_sizes");
@@ -439,13 +414,9 @@ async fn a_real_bitmap_or_gif_is_named_by_its_format_at_every_size() {
     }
 }
 
-/// The other half of the text rule on a head: a gif that passes the structure table and holds a byte that is no UTF-8 (its
-/// width) is no text, so over the read limit it is named by its format and not `file_too_large`; with that byte a letter it
-/// is the review's text file. The NUL half is the real fixtures of the test above.
 #[tokio::test]
 async fn a_head_that_passes_the_gif_table_is_text_or_not_by_whether_it_is_utf8() {
     let dir = TempDir::new("read_head_utf8");
-    // `GIF89a`, width and height, flags `m` (no colour table), background, aspect, then `,` (an image block).
     for (width, name, expected) in [
         (b"\xff\xfe", "broken.gif", "unsupported_image_format"),
         (b"AA", "text.gif", "file_too_large"),
@@ -462,8 +433,6 @@ async fn a_head_that_passes_the_gif_table_is_text_or_not_by_whether_it_is_utf8()
     }
 }
 
-/// A jpeg may have bytes after its end-of-image marker (a motion photo, a multi-picture file) and is shown as the file is,
-/// none cut; the bound is judged on the whole file, so a trailer that takes it over is `image_too_large`.
 #[tokio::test]
 async fn a_jpeg_with_a_trailer_is_shown_as_the_file_is_and_a_trailer_over_the_bound_is_too_large() {
     let dir = TempDir::new("read_jpeg_trailer");

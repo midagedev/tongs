@@ -20,7 +20,7 @@ A machine holds these: its check fails the change, and the R-number's text is in
 | Take a released target's binary to 10 MB (R43) | `tools/check-size.sh` |
 | Add global state (R18) | `clippy.toml`; `tools/check-asserts.sh` |
 | Add a dependency without its licence and a one-line reason (R35) | `cargo deny`; `tools/check-shape.sh` |
-| Write a comment that is not one `WHY:` line, a `SAFETY:` note or a dated `PIN(`; write any doc comment (R44) | `tools/check-comments.sh` (ratchet now, strict after the strip) |
+| Write a comment that is not one `WHY:` line, a `SAFETY:` note or a dated `PIN(`; write any doc comment (R44) | `tools/check-comments.sh` (strict) |
 | Commit a local path with a person's name, a tailnet host, a private address or a credential; leave a `TODO` without `(#123)` | `tools/check-text.sh` |
 
 Held by review:
@@ -44,7 +44,8 @@ Held by review:
 Every change, before it is pushed (seconds to a few minutes): `just check`, which runs
 
     tools/check-asserts.sh                     # R2 and the line rules that no lint sees
-    tools/check-comments.sh                    # comments are minimal (R44): a ceiling per crate, then none
+    tools/check-comments.sh                    # comments are minimal (R44): no comment but a marked one, no doc comment
+    tools/strip-comments.py --self-test        # the tool that removes the unmarked ones, and its own plants
     tools/check-text.sh                        # private details, TODOs
     tools/check-shape.sh                       # manifests, lints, toolchain pin, dependency comments, check wiring
     tools/check-size.sh --self-test            # the size gate's own plants (R43)

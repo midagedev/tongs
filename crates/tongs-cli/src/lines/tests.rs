@@ -1,5 +1,3 @@
-//! The outcome line: every field, with and without counts, for each way a turn ends.
-
 use tongs_core::engine::ServerError;
 use tongs_core::entry::Ended;
 use tongs_core::events::TurnEnd;

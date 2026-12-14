@@ -1,6 +1,3 @@
-//! Standard base64 (RFC 4648 §4, with padding) to bytes: how the protocol sends a screenshot.
-
-/// The value of one character of the alphabet.
 fn value(byte: u8) -> Option<u32> {
     let value = match byte {
         b'A'..=b'Z' => byte - b'A',
@@ -13,8 +10,6 @@ fn value(byte: u8) -> Option<u32> {
     Some(u32::from(value))
 }
 
-/// The bytes `text` encodes; `None` for a character outside the alphabet, a length that is not a multiple of four, or
-/// padding anywhere but the end.
 #[must_use]
 pub(super) fn decode(text: &str) -> Option<Vec<u8>> {
     let bytes = text.as_bytes();

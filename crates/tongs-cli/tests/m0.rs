@@ -1,13 +1,4 @@
 #![cfg(test)]
-//! The M0 script (`tests/scripts/m0.txt`, design §15.3) through the real binary against the fake: the five outcome
-//! lines under every reuse model with its matching fact, byte for byte, and the variants of the resume line.
-//!
-//! The expected lines are not read off a run. Each was derived on paper from the script and the fake's documented
-//! prefix model (a unit is one message's canonical JSON at one token a four bytes, rounded up; the server holds the
-//! last prompt and its answer as sent) with the floor of design §4.3, by `tests/scripts/m0_oracle.py`, which builds the
-//! five request lists from the script's meaning and never from a body tongs sent. The prompts are 30, 57, 87, 87 and
-//! 118 tokens. The fake is named in full (profile, echo, served model), not taken from a profile's defaults: the lines
-//! are for a server that caches an answer sent back whole, which is the echo `--reuse` declares.
 
 mod common;
 mod m0_fixture;
@@ -17,7 +8,6 @@ use tongs_fake::{CountsMode, Grid, Reply, ReuseModel, Tokens};
 use common::Res;
 use m0_fixture::{Played, SCRIPT, play, play_with, replies};
 
-/// One row: the `--reuse` fact, the fake's model, and the five lines the binary prints.
 type Row = (&'static str, ReuseModel, [&'static str; 5]);
 
 fn tokens(count: usize) -> Tokens {
@@ -104,7 +94,6 @@ fn rows() -> Vec<Row> {
     ]
 }
 
-/// The verdict column of an outcome line.
 fn verdict(line: &str) -> &str {
     line.split(' ').nth(5).unwrap_or_default()
 }
@@ -195,7 +184,6 @@ async fn a_server_that_reports_nothing_is_not_reported_on_every_line() -> Res<()
 #[tokio::test(flavor = "multi_thread")]
 async fn the_resume_below_its_floor_is_missed_when_tongs_is_alone_and_unknown_when_not() -> Res<()>
 {
-    // The fact says a slot keeps its sequence; the server reuses all or nothing, so the resume re-reads everything.
     for (args, name) in [
         (&["--reuse", "live-append:1", "--exclusive"][..], "missed"),
         (&["--reuse", "live-append:1"][..], "unknown"),
@@ -236,7 +224,6 @@ async fn with_no_fact_every_line_with_counts_is_no_floor() -> Res<()> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cancel_that_the_answer_never_reaches_is_a_named_script_failure() -> Res<()> {
-    // `cancel 99` on a two-delta answer: the run ends first, and the command says so instead of printing a plain line.
     let tmp = common::Tmp::new()?;
     let script = tmp.path().join("s.txt");
     std::fs::write(&script, "cancel 99\nuser Say hi.\n")?;
@@ -301,7 +288,6 @@ async fn show_puts_each_answer_before_its_line_and_events_are_json_lines_on_stde
     assert_eq!(lines[8], "You are welcome.");
     assert_eq!(lines[9], "5 118 108 10 - no_floor stop");
 
-    // The log: one JSON object a line, the session first, kinds from the documented list.
     let known = [
         "session",
         "run_started",
@@ -408,8 +394,6 @@ async fn sessions_lists_each_session_with_its_turns_its_head_and_its_title() -> 
     let lines: Vec<&str> = listed.stdout.lines().collect();
     assert_eq!(lines.len(), 1, "one session: {}", listed.stdout);
     let line = lines.first().copied().unwrap_or_default();
-    // Its turns, its head, its last verdict, the folder the run was made in, and its title. The run and this list were
-    // each started in a folder of their own, so the folder is named and is not marked as this one.
     let (_, tail) = line
         .split_once("  2 turns  1 head (main)  no_floor  ")
         .ok_or("the line's turns, head and verdict")?;
@@ -420,10 +404,8 @@ async fn sessions_lists_each_session_with_its_turns_its_head_and_its_title() -> 
         folder.starts_with('/') && !folder.contains("(here)"),
         "the folder the run was made in, as an absolute path and not marked: {line}"
     );
-    // `list` may be left out.
     let bare = common::tongs(common::DEADLINE, &[list[0], list[2], list[3]], &[]).await?;
     assert_eq!(bare.stdout, listed.stdout, "{}", bare.stderr);
-    // A journal that does not read is listed by its id with why; the others still are.
     let broken = "0123456789abcdef0123456789abcdef";
     let dir = state.join("sessions").join(broken);
     std::fs::create_dir_all(&dir)?;
@@ -461,7 +443,6 @@ async fn a_reuse_fact_recorded_in_the_state_directory_backs_the_floor_without_th
     let url = server.url();
     let tmp = common::Tmp::new()?;
     let state = tmp.path().join("state");
-    // The facts a probe would record, under the id the binary's engine will have.
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&url)?)).await?;
     let facts = EngineFacts::from_flags(Some("live-append:1"), None)?;
     DirStore::new(state.join("sessions"), Holder::fixed(1))

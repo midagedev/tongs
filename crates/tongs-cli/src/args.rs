@@ -1,33 +1,3 @@
-//! The command line, parsed by hand from one table (no argument-parsing crate: the grammar is small and every refusal
-//! names its flag and its next step). The table also writes `--help`, so a flag exists in the parser and in the help
-//! text or in neither.
-//!
-//! ```text
-//! tongs run (--script FILE | -p TEXT) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]
-//!           [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events]
-//!           [--no-project-file] [--system SETTING]
-//! tongs run (PROMPT | -) [--mode MODE] [--max-turns N] [--timeout SECONDS] [--idle-timeout SECONDS] [--json | --quiet]
-//!           [--work DIR]
-//!           [--session ID [--here] | -c] [--no-tools] [--no-mcp] [--sandbox NAME] [--endpoint URL] [--engine NAME]
-//!           [--config FILE] [--model NAME] [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME]
-//!           [--no-project-file] [--system SETTING] [--language NAME] [--no-memory] [--no-page-check] [--freeze GLOB]...
-//! tongs chat [--endpoint URL] [--engine NAME] [--config FILE] [--session ID [--here] | --new | -c] [--work DIR]
-//!            [--no-tools] [--theme NAME] [--reduced-motion] [--sandbox NAME] [--model NAME] [--reuse SPEC]
-//!            [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-project-file] [--system SETTING] [--language NAME]
-//!            [--no-mcp] [--allow-all] [--no-memory] [--no-page-check] [--freeze GLOB]...
-//! tongs memory [--edit [--user]] [--work DIR] [--state-dir DIR]
-//! tongs config [--config FILE] [--engine NAME] [--init | --system [--no-tools]]
-//! tongs doctor [--endpoint URL | --engine NAME] [--config FILE] [--model NAME] [--key-env NAME] [--state-dir DIR]
-//!              [--json] [--save] [--hosted-cache]
-//! tongs config (get KEY | set KEY VALUE | unset KEY) [--config FILE]
-//! tongs sessions ([list] | export ID [--format WORD] [--head NAME]) [--state-dir DIR]
-//! tongs --help | -h | help        tongs --version | -V        tongs run --help        tongs chat --help
-//! ```
-//!
-//! A value is the next argument or follows an `=` (`--model=NAME`); a value that starts with `--` is taken only after
-//! an `=`, so a forgotten value is a refusal, not a model called `--script`. A flag may have a one-letter form (`-p`),
-//! which takes its value the same two ways.
-
 use std::ffi::OsString;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
@@ -45,41 +15,25 @@ use crate::effort::Effort;
 use crate::language::Language;
 use crate::system;
 
-/// A command that takes flags.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Verb {
-    /// `tongs run`.
     Run,
-    /// `tongs chat`.
     Chat,
-    /// `tongs sessions`: the list, or one session written out.
     Sessions,
-    /// `tongs memory`.
     Memory,
-    /// `tongs config`.
     Config,
-    /// `tongs doctor`.
     Doctor,
-    /// `tongs send`.
     Send,
-    /// `tongs completions`.
     Completions,
 }
 
-/// Where the person who typed the command is: at a terminal, or not. Read once where the process is built (R18), and the
-/// one fact the parser needs from outside the arguments: `tongs` typed alone means the chat only where there is a
-/// person to draw it for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Attached {
-    /// Standard input and output are both a terminal.
     Terminal,
-    /// A pipe, a file, a script or a service: nobody is there to type.
     Elsewhere,
 }
 
 impl Verb {
-    /// Every command that takes flags, in the order the texts list them: the one table the parser, `tongs help
-    /// COMMAND`, the refusal of an unknown command and the top help read.
     pub(crate) const ALL: [Self; 8] = [
         Self::Run,
         Self::Chat,
@@ -91,12 +45,10 @@ impl Verb {
         Self::Completions,
     ];
 
-    /// The command typed as `word`, if there is one.
     fn named(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|verb| verb.word() == word)
     }
 
-    /// The help text of the command.
     pub(crate) const fn topic(self) -> Topic {
         match self {
             Self::Run => Topic::Run,
@@ -110,7 +62,6 @@ impl Verb {
         }
     }
 
-    /// The command as typed.
     pub(crate) const fn word(self) -> &'static str {
         match self {
             Self::Run => "run",
@@ -124,7 +75,6 @@ impl Verb {
         }
     }
 
-    /// The command's flags, in the order `--help` lists them.
     pub(crate) const fn flags(self) -> &'static [Flag] {
         match self {
             Self::Run => &RUN_FLAGS,
@@ -139,19 +89,13 @@ impl Verb {
     }
 }
 
-/// One flag of a command.
 pub(crate) struct Flag {
-    /// The flag as typed, with its dashes.
     pub(crate) name: &'static str,
-    /// Its one-letter form with its dash (`-p`), when it has one.
     pub(crate) short: Option<&'static str>,
-    /// The placeholder of its value, or `None` for a switch.
     pub(crate) value: Option<&'static str>,
-    /// What it is, as a noun phrase: `--help` prints it and a missing flag's refusal quotes it.
     pub(crate) about: &'static str,
 }
 
-/// Every flag of `tongs run`, in the order `--help` lists them.
 pub(crate) const RUN_FLAGS: [Flag; 41] = [
     Flag {
         name: "--endpoint",
@@ -401,7 +345,6 @@ pub(crate) const RUN_FLAGS: [Flag; 41] = [
     },
 ];
 
-/// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
 pub(crate) const CHAT_FLAGS: [Flag; 33] = [
     Flag {
         name: "--endpoint",
@@ -603,8 +546,6 @@ pub(crate) const CHAT_FLAGS: [Flag; 33] = [
     },
 ];
 
-/// The flags of `tongs sessions`. `--format` and `--head` are `export`'s alone: with the listing, or with no word at all,
-/// each is refused by name.
 pub(crate) const SESSIONS_FLAGS: [Flag; 3] = [
     Flag {
         name: "--state-dir",
@@ -626,7 +567,6 @@ pub(crate) const SESSIONS_FLAGS: [Flag; 3] = [
     },
 ];
 
-/// The flags of `tongs memory`.
 pub(crate) const MEMORY_FLAGS: [Flag; 4] = [
     Flag {
         name: "--edit",
@@ -654,7 +594,6 @@ pub(crate) const MEMORY_FLAGS: [Flag; 4] = [
     },
 ];
 
-/// The flags of `tongs send`.
 pub(crate) const SEND_FLAGS: [Flag; 4] = [
     Flag {
         name: "--to",
@@ -682,10 +621,8 @@ pub(crate) const SEND_FLAGS: [Flag; 4] = [
     },
 ];
 
-/// The flags of `tongs completions`.
 pub(crate) const COMPLETIONS_FLAGS: [Flag; 0] = [];
 
-/// The flags of `tongs config`.
 pub(crate) const CONFIG_FLAGS: [Flag; 5] = [
     Flag {
         name: "--config",
@@ -719,8 +656,6 @@ pub(crate) const CONFIG_FLAGS: [Flag; 5] = [
     },
 ];
 
-/// The flags of `tongs doctor`: the server's flags are `tongs run`'s, and the ones that say what else to ask and what to do
-/// with what was found.
 pub(crate) const DOCTOR_FLAGS: [Flag; 9] = [
     Flag {
         name: "--endpoint",
@@ -778,31 +713,20 @@ pub(crate) const DOCTOR_FLAGS: [Flag; 9] = [
     },
 ];
 
-/// The arguments of `tongs doctor`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct DoctorArgs {
-    /// `--endpoint`, when given; the environment or the chosen engine may give it instead.
     pub(crate) endpoint: Option<String>,
-    /// `--engine`.
     pub(crate) engine: Option<String>,
-    /// `--config`.
     pub(crate) config: Option<PathBuf>,
-    /// `--model`.
     pub(crate) model: Option<String>,
-    /// `--key-env`.
     pub(crate) key_env: Option<String>,
-    /// `--state-dir`.
     pub(crate) state_dir: Option<PathBuf>,
-    /// `--json`.
     pub(crate) json: bool,
-    /// `--save`.
     pub(crate) save: bool,
-    /// `--hosted-cache`.
     pub(crate) hosted_cache: bool,
 }
 
 impl DoctorArgs {
-    /// What the flags say of the settings.
     pub(crate) fn flags(&self) -> Flags<'_> {
         Flags {
             engine: self.engine.as_deref(),
@@ -814,104 +738,69 @@ impl DoctorArgs {
     }
 }
 
-/// The arguments of `tongs config`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfigArgs {
-    /// `--config`.
     pub(crate) config: Option<PathBuf>,
-    /// `--engine`.
     pub(crate) engine: Option<String>,
-    /// `--init`.
     pub(crate) init: bool,
-    /// `--system`: print the system text a new session would send.
     pub(crate) system: bool,
-    /// `--no-tools`: for that text, a session with no tools.
     pub(crate) no_tools: bool,
-    /// `get`, `set` or `unset` with its words; `None` for the command that shows the settings.
     pub(crate) edit: Option<ConfigEdit>,
 }
 
-/// What `tongs config get`, `set` and `unset` were asked to do, with the words typed after them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConfigEdit {
-    /// `get KEY`: the value in force.
     Get { key: String },
-    /// `set KEY VALUE`: write the key in the config file.
     Set { key: String, value: String },
-    /// `unset KEY`: remove the key from the config file.
     Unset { key: String },
 }
 
-/// The arguments of `tongs memory`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MemoryArgs {
-    /// `--edit`: open a notes file in the person's editor.
     pub(crate) edit: bool,
-    /// `--user`: with `--edit`, the file of every folder.
     pub(crate) user: bool,
-    /// `--work`.
     pub(crate) work: Option<PathBuf>,
-    /// `--state-dir`.
     pub(crate) state_dir: Option<PathBuf>,
 }
 
-/// The arguments of `tongs sessions`: the listing, or one session written out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionsArgs {
-    /// What was asked for: the list, or an export.
     pub(crate) action: SessionsAction,
 }
 
-/// What `tongs sessions` does: list the sessions, or write one out.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SessionsAction {
-    /// `tongs sessions [list]`: one line a session.
     List(SessionsListArgs),
-    /// `tongs sessions export ID`: one session's path, as a document.
     Export(SessionsExportArgs),
 }
 
-/// The arguments of `tongs sessions list`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SessionsListArgs {
-    /// `--state-dir`.
     pub(crate) state_dir: Option<PathBuf>,
 }
 
-/// The arguments of `tongs sessions export ID`, checked for shape; the session and the head are looked for where it runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SessionsExportArgs {
-    /// `ID`: the session to write out.
     pub(crate) id: SessionId,
-    /// `--format`; `md` when not given.
     pub(crate) format: ExportFormat,
-    /// `--head`, when given; the session's active head when not.
     pub(crate) head: Option<String>,
-    /// `--state-dir`.
     pub(crate) state_dir: Option<PathBuf>,
 }
 
-/// The form `tongs sessions export` writes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ExportFormat {
-    /// `--format md` (or `markdown`): a Markdown document, the default.
     #[default]
     Markdown,
-    /// `--format json`: one JSON object.
     Json,
 }
 
-/// Whether a new session reads the project's instruction file into its system text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProjectFile {
-    /// The default of a chat and a prompt: read the folder's project file, when it has one.
     Read,
-    /// `--no-project-file`, and the only way of a script run: do not look for it.
     Skip,
 }
 
 impl ProjectFile {
-    /// What the command line says: the switch given or not.
     fn of(given: &Given) -> Self {
         if given.has("--no-project-file") {
             Self::Skip
@@ -921,18 +810,13 @@ impl ProjectFile {
     }
 }
 
-/// Whether `tongs chat` and `tongs run PROMPT` start the MCP servers the config file lists (`tongs run -p` and `--script` have
-/// no tools, so they start none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum McpUse {
-    /// The file's servers are started (the default).
     Listed,
-    /// `--no-mcp`: none is started and nothing is said of them.
     Off,
 }
 
 impl McpUse {
-    /// What the switch `--no-mcp` says: given, none is started.
     fn of(given: &Given) -> Self {
         if given.has("--no-mcp") {
             Self::Off
@@ -942,17 +826,13 @@ impl McpUse {
     }
 }
 
-/// Whether `tongs chat` and `tongs run PROMPT` leave memory to the config file or turn it off for this one command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemoryUse {
-    /// The config file's `memory` decides, and it is on when the file says nothing (the default).
     Config,
-    /// `--no-memory`: no note, no tool, and no notes file read or written, whatever the file says.
     Off,
 }
 
 impl MemoryUse {
-    /// What the switch `--no-memory` says: given, memory is off for this command.
     fn of(given: &Given) -> Self {
         if given.has("--no-memory") {
             Self::Off
@@ -961,23 +841,18 @@ impl MemoryUse {
         }
     }
 
-    /// Whether the command line turned memory off: the one fact the settings' resolution reads of it.
     pub(crate) const fn is_off(self) -> bool {
         matches!(self, Self::Off)
     }
 }
 
-/// Whether `tongs chat` and `tongs run PROMPT` leave Agent Skills to the config file or turn them off for this command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SkillsUse {
-    /// The config file's `skills` decides, and it is on when the file says nothing (the default).
     Config,
-    /// `--no-skills`: no discovery, no `# Skills` block, and no `skill` tool, whatever the file says.
     Off,
 }
 
 impl SkillsUse {
-    /// What the switch `--no-skills` says: given, skills are off for this command.
     fn of(given: &Given) -> Self {
         if given.has("--no-skills") {
             Self::Off
@@ -986,23 +861,18 @@ impl SkillsUse {
         }
     }
 
-    /// Whether the command line turned skills off: the one fact the settings' resolution reads of it.
     pub(crate) const fn is_off(self) -> bool {
         matches!(self, Self::Off)
     }
 }
 
-/// Whether `tongs chat` and `tongs run PROMPT` leave the page check to the config file or turn it off for this command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PageCheckUse {
-    /// The config file's `page_check` decides, and it is on when the file says nothing (the default).
     Config,
-    /// `--no-page-check`: no page is opened before a turn ends, whatever the file says.
     Off,
 }
 
 impl PageCheckUse {
-    /// What the switch `--no-page-check` says: given, the check is off for this command.
     fn of(given: &Given) -> Self {
         if given.has("--no-page-check") {
             Self::Off
@@ -1011,24 +881,19 @@ impl PageCheckUse {
         }
     }
 
-    /// Whether the command line turned the check off: the one fact the settings' resolution reads of it.
     pub(crate) const fn is_off(self) -> bool {
         matches!(self, Self::Off)
     }
 }
 
-/// Whether `tongs chat` and `tongs run PROMPT` leave lifecycle hooks to the config file or turn them off for this command.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum HooksUse {
-    /// The config file's `hooks` decides, and none run when the file says nothing (the default).
     #[default]
     Config,
-    /// `--no-hooks`: no lifecycle hook runs, whatever the file says.
     Off,
 }
 
 impl HooksUse {
-    /// What the switch `--no-hooks` says: given, hooks are off for this command.
     fn of(given: &Given) -> Self {
         if given.has("--no-hooks") {
             Self::Off
@@ -1037,74 +902,49 @@ impl HooksUse {
         }
     }
 
-    /// Whether the command line turned hooks off.
     pub(crate) const fn is_off(self) -> bool {
         matches!(self, Self::Off)
     }
 }
 
-/// What `tongs run` runs: exactly one of the two ways to say it, and what each says of the project file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RunSource {
-    /// `--script FILE`: the file of directives. A script is the measuring tool, so the bytes it sends do not depend on
-    /// the folder it is run from: it never reads the project file, and holds no choice about it. A script that wants
-    /// text in its system message says it in a `system` line.
     Script(PathBuf),
-    /// `--prompt TEXT`: one user turn, the text as typed (standard input is put after it when the run starts, because
-    /// whether it is a terminal is a fact of the process, not of the command line). It reads the project file unless
-    /// `--no-project-file` says not to.
     Prompt { text: String, project: ProjectFile },
 }
 
-/// Where the prompt of `tongs run PROMPT` comes from: the one word typed after the flags.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Said {
-    /// The word is the prompt. Standard input is not read, so a script that has none to give cannot hang on it.
     Text(String),
-    /// The word is `-`: the prompt is standard input, read to its end.
     Stdin,
 }
 
-/// What `tongs run PROMPT` writes where: the text, the rows beside it, or the events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Output {
-    /// The final text on stdout; one row a tool call and a summary line on stderr (the default).
     Human,
-    /// `--json`: every event as a JSON line on stdout, the last the `result`; stderr holds refusals only.
     Json,
-    /// `--quiet`: the final text on stdout and nothing else.
     Quiet,
 }
 
-/// How `--json` writes the text a model streams.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum JsonDeltas {
-    /// `--json-deltas on`, and what `--json` has always done: one `text_delta` or `thought_delta` line a piece the engine
-    /// sent.
     #[default]
     On,
-    /// `--json-deltas off`: one `text_delta` or `thought_delta` line a finished block, holding all of its text.
     Off,
 }
 
-/// Which tools `tongs run PROMPT` lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tooling {
-    /// `--no-tools`: none, and no MCP server is started.
     Off,
-    /// `--no-mcp`: the built-in tools only.
     Builtin,
-    /// The built-in tools and the config file's MCP servers (the default).
     Listed,
 }
 
 impl Tooling {
-    /// Whether no tool is listed.
     pub(crate) const fn no_tools(self) -> bool {
         matches!(self, Self::Off)
     }
 
-    /// What this says of the MCP servers: started unless `--no-mcp` or `--no-tools` said not to.
     pub(crate) const fn mcp(self) -> McpUse {
         match self {
             Self::Off | Self::Builtin => McpUse::Off,
@@ -1113,11 +953,8 @@ impl Tooling {
     }
 }
 
-/// `tongs run PROMPT`: the chat's tool loop with nobody to ask. What the command line says of it, checked for shape; the
-/// values are checked where they are used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Agent {
-    /// `--endpoint`, when given; the environment or the chosen engine may give it instead.
     pub(crate) endpoint: Option<String>,
     pub(crate) engine: Option<String>,
     pub(crate) config: Option<PathBuf>,
@@ -1126,62 +963,36 @@ pub(crate) struct Agent {
     pub(crate) exclusive: bool,
     pub(crate) state_dir: Option<PathBuf>,
     pub(crate) key_env: Option<String>,
-    /// The prompt, or that it is standard input.
     pub(crate) said: Said,
-    /// `--mode`: what runs without asking; `ask` when not given.
     pub(crate) mode: ApprovalMode,
-    /// `--max-turns`; `None` is the harness's own limit.
     pub(crate) max_turns: Option<NonZeroU32>,
-    /// `--timeout`, in seconds; `None` is no bound.
     pub(crate) timeout: Option<NonZeroU64>,
-    /// `--idle-timeout`, in seconds; `None` is the file's `idle_timeout`, else the harness's default.
     pub(crate) idle_timeout: Option<NonZeroU64>,
     pub(crate) output: Output,
-    /// `--json-deltas`: with `--json`, whether each streamed piece of text is a line or each finished block is.
     pub(crate) json_deltas: JsonDeltas,
-    /// A new session, or the one `--session` or `-c` names.
     pub(crate) opening: Opening,
-    /// `--work`, when given.
     pub(crate) work: Option<PathBuf>,
     pub(crate) tooling: Tooling,
-    /// `--no-memory`: no notes in, no memory tools, no notes file read or written.
     pub(crate) memory: MemoryUse,
-    /// `--no-skills`: no Agent Skills discovered, no `# Skills` block, no `skill` tool.
     pub(crate) skills: SkillsUse,
-    /// `--no-page-check`: no page opened before a turn ends.
     pub(crate) page_check: PageCheckUse,
-    /// `--no-hooks`: leave hooks to the file or turn them off for this command.
     pub(crate) hooks: HooksUse,
-    /// `--trust-project-hooks=<sha256>`: exact 64-hex SHA-256 to trust for this run's repository hooks.
     pub(crate) trust_project_hooks: Option<String>,
-    /// `--sandbox`, as written; its word is checked where it is used.
     pub(crate) sandbox: Option<String>,
-    /// Every `--shell-env`, in the order given: names of variables of tongs's own environment, each already a variable name.
     pub(crate) shell_env: Vec<String>,
-    /// `--effort`: the level asked for; checked against the engine where the session starts.
     pub(crate) effort: Option<Effort>,
-    /// Every `--add-dir`, in the order given.
     pub(crate) add_dirs: Vec<AddDir>,
-    /// Every `--freeze`, in the order given: globs of paths no tool may change, after the config file's list.
     pub(crate) freeze: Vec<String>,
-    /// What a new session's system text reads of the project file.
     pub(crate) project: ProjectFile,
-    /// `--system`, when given: the config file's `system` and then the default stand behind it.
     pub(crate) system: Option<system::Source>,
-    /// `--language`, when given: the config file's `language` stands behind it.
     pub(crate) language: Option<Language>,
-    /// `--inbox`, as written: the file whose lines the run reads as messages.
     pub(crate) inbox: Option<PathBuf>,
-    /// `--outbox`, as written: the file the `tell` tool appends to; with it the tool is listed.
     pub(crate) outbox: Option<PathBuf>,
-    /// `--output-schema`, as written: JSON Schema file validated against the final answer in phase 2.
     pub(crate) output_schema: Option<PathBuf>,
 }
 
-/// The arguments of `tongs run`, checked for shape; their values are checked where they are used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RunArgs {
-    /// `--endpoint`, when given; the environment or the chosen engine may give it instead.
     pub(crate) endpoint: Option<String>,
     pub(crate) source: RunSource,
     pub(crate) engine: Option<String>,
@@ -1193,12 +1004,10 @@ pub(crate) struct RunArgs {
     pub(crate) key_env: Option<String>,
     pub(crate) show: bool,
     pub(crate) events: bool,
-    /// `--system`, when given; only a `-p` run has it (a script writes its own `system` line).
     pub(crate) system: Option<system::Source>,
 }
 
 impl RunArgs {
-    /// What the run's flags say of the settings.
     pub(crate) fn flags(&self) -> Flags<'_> {
         Flags {
             engine: self.engine.as_deref(),
@@ -1214,7 +1023,6 @@ impl RunArgs {
 }
 
 impl Agent {
-    /// What the run's flags say of the settings.
     pub(crate) fn flags(&self) -> Flags<'_> {
         Flags {
             engine: self.engine.as_deref(),
@@ -1242,63 +1050,40 @@ impl Agent {
     }
 }
 
-/// What `--session` does with a session that was not started in this folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Placing {
-    /// The session must belong to this folder: one of another folder, or one whose folder was not recorded, is refused
-    /// by name before the terminal is taken (the default).
     OnlyHere,
-    /// `--here`: the session is opened in this folder whatever folder it was started in, on purpose.
     HereAnyway,
 }
 
-/// Which session `tongs chat` talks in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
-    /// A new session (`--new`, the default).
     New,
-    /// The session with this id, as typed (`--session ID`), and whether another folder's may be opened.
     Resume { id: String, placing: Placing },
-    /// The session used last among those of this folder (`--continue`, `-c`): which one that is, is read from the
-    /// state directory.
     Continue,
 }
 
-/// The arguments of `tongs chat`, checked for shape; their values are checked where they are used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ChatArgs {
-    /// `--endpoint`, when given.
     pub(crate) endpoint: Option<String>,
     pub(crate) engine: Option<String>,
     pub(crate) config: Option<PathBuf>,
     pub(crate) opening: Opening,
     pub(crate) work: Option<PathBuf>,
     pub(crate) no_tools: bool,
-    /// Whether the config file's MCP servers are started.
     pub(crate) mcp: McpUse,
-    /// `--no-memory`: no notes in, no memory tools, no notes file read or written.
     pub(crate) memory: MemoryUse,
-    /// `--no-skills`: no Agent Skills discovered, no `# Skills` block, no `skill` tool.
     pub(crate) skills: SkillsUse,
-    /// `--no-page-check`: no page opened before a turn ends.
     pub(crate) page_check: PageCheckUse,
-    /// `--no-hooks`: leave hooks to the file or turn them off for this command.
     pub(crate) hooks: HooksUse,
-    /// `--trust-project-hooks=<sha256>`: exact 64-hex SHA-256 to trust for this run's repository hooks.
     pub(crate) trust_project_hooks: Option<String>,
-    /// `--allow-all`: whether `/mode all` can be chosen in this chat.
     pub(crate) all: AllPermit,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
-    /// `--sandbox`, as written; its word is checked where it is used.
     pub(crate) sandbox: Option<String>,
-    /// Every `--shell-env`, in the order given: names of variables of tongs's own environment, each already a variable name.
     pub(crate) shell_env: Vec<String>,
-    /// `--effort`: the level asked for; checked against the engine where the session starts.
     pub(crate) effort: Option<Effort>,
-    /// Every `--add-dir`, in the order given.
     pub(crate) add_dirs: Vec<AddDir>,
-    /// Every `--freeze`, in the order given: globs of paths no tool may change, after the config file's list.
     pub(crate) freeze: Vec<String>,
     pub(crate) model: Option<String>,
     pub(crate) reuse: Option<String>,
@@ -1306,18 +1091,13 @@ pub(crate) struct ChatArgs {
     pub(crate) state_dir: Option<PathBuf>,
     pub(crate) key_env: Option<String>,
     pub(crate) project: ProjectFile,
-    /// `--system`, when given.
     pub(crate) system: Option<system::Source>,
-    /// `--language`, when given: the config file's `language` stands behind it.
     pub(crate) language: Option<Language>,
-    /// `--inbox`, as written: the file whose lines the chat's sessions read as messages.
     pub(crate) inbox: Option<PathBuf>,
-    /// `--outbox`, as written: the file the `tell` tool appends to; with it the tool is listed.
     pub(crate) outbox: Option<PathBuf>,
 }
 
 impl ChatArgs {
-    /// What the chat's flags say of the settings.
     pub(crate) fn flags(&self) -> Flags<'_> {
         Flags {
             engine: self.engine.as_deref(),
@@ -1344,155 +1124,122 @@ impl ChatArgs {
     }
 }
 
-/// The arguments of `tongs send`, checked for shape; their values are checked where they are used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SendArgs {
-    /// Where the message goes: a session's inbox by id, or a file.
     pub(crate) to: Destination,
-    /// `--from`, as written; `user` when not given.
     pub(crate) from: Option<String>,
-    /// `--state-dir`, when given.
     pub(crate) state_dir: Option<PathBuf>,
-    /// The message, or that it is standard input.
     pub(crate) said: Said,
 }
 
-/// Where `tongs send` writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Destination {
-    /// `--to ID`: the inbox the session's journal records.
     Session(String),
-    /// `--inbox FILE`.
     File(PathBuf),
 }
 
-/// Which help text to print.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Topic {
-    /// `tongs --help`.
     Top,
-    /// `tongs run --help`.
     Run,
-    /// `tongs chat --help`.
     Chat,
-    /// `tongs sessions --help`.
     Sessions,
-    /// `tongs memory --help`.
     Memory,
-    /// `tongs config --help`.
     Config,
-    /// `tongs doctor --help`.
     Doctor,
-    /// `tongs send --help`.
     Send,
-    /// `tongs completions --help`.
     Completions,
 }
 
-/// What the command line asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Command {
-    /// Print the version.
     Version,
-    /// Print a help text.
     Help(Topic),
-    /// Run a script, or one prompt with no tools.
     Run(RunArgs),
-    /// Run one prompt with the chat's tools and nobody to ask.
     Agent(Box<Agent>),
-    /// Chat in the terminal.
     Chat(Box<ChatArgs>),
-    /// List the sessions, or write one out.
     Sessions(SessionsArgs),
-    /// Show the notes earlier sessions saved, or open a notes file in the person's editor.
     Memory(MemoryArgs),
-    /// Show the config file and the settings it gives, or write a starter.
     Config(ConfigArgs),
-    /// Ask the server what it can do, and say what tongs will do about each gap.
     Doctor(DoctorArgs),
-    /// Append one message to an inbox.
     Send(SendArgs),
-    /// Print a shell completion script.
     Completions(Shell),
 }
 
-/// Why a command line is not accepted; every variant names the flag or word it is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ArgError {
-    /// No argument at all, where there is no terminal to start the chat on.
     NoCommand,
-    /// The first argument is not a command.
-    UnknownCommand { given: String },
-    /// A flag the command does not have.
-    UnknownFlag { verb: Verb, flag: String },
-    /// A flag the command cannot do without is missing (today the endpoint, which no flag, variable or engine gave).
+    UnknownCommand {
+        given: String,
+    },
+    UnknownFlag {
+        verb: Verb,
+        flag: String,
+    },
     MissingFlag {
         flag: &'static str,
         value: &'static str,
         about: &'static str,
     },
-    /// A flag that takes a value has none.
     MissingValue {
         flag: &'static str,
         value: &'static str,
     },
-    /// A switch was given a value with `=`.
-    UnexpectedValue { flag: &'static str },
-    /// A flag given twice.
-    RepeatedFlag { flag: &'static str },
-    /// A word that is not a flag where the command takes only flags.
-    UnexpectedArgument { verb: Verb, given: String },
-    /// `tongs run` was given neither `--script`, `--prompt` nor a PROMPT.
+    UnexpectedValue {
+        flag: &'static str,
+    },
+    RepeatedFlag {
+        flag: &'static str,
+    },
+    UnexpectedArgument {
+        verb: Verb,
+        given: String,
+    },
     NothingToRun,
-    /// `tongs run` was given more than one word that is not a flag: `first` and `extra`, `count` words in all.
     SeveralPrompts {
         first: String,
         extra: String,
         count: usize,
     },
-    /// `tongs send` was given no message, several, or nowhere to send it.
     Send(SendWords),
-    /// `tongs sessions export` was given no session, several, a word that is no session id, or a head the session
-    /// does not have.
     Export(Box<ExportWords>),
-    /// A flag whose value is not one the flag takes.
     BadValue {
         flag: &'static str,
         given: String,
         expected: &'static str,
     },
-    /// A flag of `tongs run PROMPT` given to a `--script` or `-p` run, which has no tools to bound or permit.
-    NeedsPrompt { flag: &'static str },
-    /// A flag of the measuring runs (`--show`, `--events`) given with a PROMPT.
-    PromptRefuses { flag: &'static str },
-    /// Two flags that exclude each other were both given.
+    NeedsPrompt {
+        flag: &'static str,
+    },
+    PromptRefuses {
+        flag: &'static str,
+    },
     ConflictingFlags {
         first: &'static str,
         second: &'static str,
     },
-    /// `tongs config get`, `set` or `unset` was given the wrong number of words.
     ConfigWords {
         verb: &'static str,
         usage: &'static str,
         given: usize,
     },
-    /// A flag that only goes with another was given without it.
     NeedsFlag {
         flag: &'static str,
         needs: &'static str,
     },
-    /// `--help` or `--version` with another argument.
-    TooManyArguments { count: usize },
-    /// An argument or a value that is not UTF-8 where text is needed.
-    NotUnicode { what: String },
-    /// `tongs completions` was given no shell name.
+    TooManyArguments {
+        count: usize,
+    },
+    NotUnicode {
+        what: String,
+    },
     MissingShell,
-    /// `tongs completions` was given a shell name other than `bash`, `zsh`, or `fish`.
-    UnknownShell { given: String },
+    UnknownShell {
+        given: String,
+    },
 }
 
 impl ArgError {
-    /// The name a script can match on.
     pub(crate) const fn name(&self) -> &'static str {
         match self {
             Self::NoCommand => "no_command",
@@ -1521,11 +1268,9 @@ impl ArgError {
     }
 }
 
-/// At most this many characters of an argument are quoted back.
 // PIN(2026-12-09): design value; a prompt typed where a flag belongs is quoted for its start only.
 const QUOTED: usize = 40;
 
-/// `text`, cut to [`QUOTED`] characters with an ellipsis when longer.
 fn quoted(text: &str) -> String {
     let mut shown: String = text.chars().take(QUOTED).collect();
     if text.chars().count() > QUOTED {
@@ -1534,7 +1279,6 @@ fn quoted(text: &str) -> String {
     shown
 }
 
-/// The refusal of a word that is not a flag, as the command `verb` that was given it says it: what that command takes.
 fn unexpected_argument(verb: Verb, given: &str) -> String {
     match verb {
         Verb::Run => format!(
@@ -1572,23 +1316,18 @@ fn unexpected_argument(verb: Verb, given: &str) -> String {
     }
 }
 
-/// What `tongs send` was given wrong besides a flag (design §7.8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SendWords {
-    /// No message.
     Nothing,
-    /// More than one word that is not a flag: `first` and `extra`, `count` words in all.
     Several {
         first: String,
         extra: String,
         count: usize,
     },
-    /// Neither `--to` nor `--inbox`.
     NoDestination,
 }
 
 impl SendWords {
-    /// The refusal's name.
     const fn name(&self) -> &'static str {
         match self {
             Self::Nothing => "nothing_to_send",
@@ -1599,7 +1338,6 @@ impl SendWords {
 }
 
 impl fmt::Display for SendWords {
-    /// The sentence after the name: what was wrong and the next step.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Nothing => f.write_str(
@@ -1622,20 +1360,15 @@ impl fmt::Display for SendWords {
     }
 }
 
-/// What `tongs sessions export` was given wrong besides a flag (design §11.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ExportWords {
-    /// No word after `export`.
     NoSession,
-    /// More than one word after `export`: `first` and `extra`, `count` words in all.
     Several {
         first: String,
         extra: String,
         count: usize,
     },
-    /// The word after `export` is not a session id.
     NotSession(ParseIdError),
-    /// `--head` names a head the session does not have; `heads` are the ones it has, by name, the active one marked.
     UnknownHead {
         session: SessionId,
         head: String,
@@ -1644,7 +1377,6 @@ pub(crate) enum ExportWords {
 }
 
 impl ExportWords {
-    /// The refusal's name.
     const fn name(&self) -> &'static str {
         match self {
             Self::NoSession => "no_session_id",
@@ -1656,7 +1388,6 @@ impl ExportWords {
 }
 
 impl fmt::Display for ExportWords {
-    /// The sentence after the name: what was wrong and the next step.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoSession => f.write_str(
@@ -1690,7 +1421,6 @@ impl fmt::Display for ExportWords {
 }
 
 impl fmt::Display for ArgError {
-    /// `<name>: <what> — <next step>` (R3, design §12).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: ", self.name())?;
         match self {
@@ -1792,22 +1522,18 @@ impl fmt::Display for ArgError {
 
 impl std::error::Error for ArgError {}
 
-/// What was given for each flag: its value, or `None` for a switch that was set.
 #[derive(Default)]
 struct Given {
     entries: Vec<(&'static Flag, Option<OsString>)>,
-    /// The words that are not flags, in order: only `tongs run` and `tongs send` take any (a PROMPT or a message, or `-` for standard input).
     words: Vec<String>,
 }
 
-/// The flag of `verb` with this name.
 fn flag_named(verb: Verb, name: &str) -> Option<&'static Flag> {
     verb.flags()
         .iter()
         .find(|flag| flag.name == name || flag.short == Some(name))
 }
 
-/// The flags that may be given more than once: each occurrence adds a value.
 const REPEATABLE: [&str; 3] = ["--shell-env", "--add-dir", "--freeze"];
 
 impl Given {
@@ -1830,7 +1556,6 @@ impl Given {
             .and_then(|(_, value)| value.as_ref())
     }
 
-    /// Every value of a repeatable flag, in the order given, each of which must be text.
     fn texts(&self, name: &str) -> Result<Vec<String>, ArgError> {
         self.entries
             .iter()
@@ -1847,7 +1572,6 @@ impl Given {
             .collect()
     }
 
-    /// A value that must be text.
     fn text(&self, name: &str) -> Result<Option<String>, ArgError> {
         self.value(name)
             .map(|value| {
@@ -1862,7 +1586,6 @@ impl Given {
     }
 }
 
-/// The refusal for a flag that takes a value and was not given one.
 const fn missing_value(flag: &Flag) -> ArgError {
     ArgError::MissingValue {
         flag: flag.name,
@@ -1870,7 +1593,6 @@ const fn missing_value(flag: &Flag) -> ArgError {
     }
 }
 
-/// The placeholder of a flag's value.
 const fn placeholder(flag: &Flag) -> &'static str {
     match flag.value {
         Some(value) => value,
@@ -1878,7 +1600,6 @@ const fn placeholder(flag: &Flag) -> &'static str {
     }
 }
 
-/// Reads the flags after `tongs <verb>`.
 fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     let mut given = Given::default();
     let mut awaiting: Option<&'static Flag> = None;
@@ -1928,7 +1649,6 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     Ok(given)
 }
 
-/// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
 const AGENT_ONLY: [&str; 27] = [
     "--mode",
     "--max-turns",
@@ -1959,11 +1679,8 @@ const AGENT_ONLY: [&str; 27] = [
     "--output-schema",
 ];
 
-/// The flags only a script or `-p` run has, which `tongs run PROMPT` refuses by name.
 const MEASURE_ONLY: [&str; 2] = ["--show", "--events"];
 
-/// A number flag's value: a whole number of at least 1, or the refusal that names the flag, what was given and what is
-/// wanted.
 fn count<T: std::str::FromStr>(
     given: &Given,
     flag: &'static str,
@@ -1979,8 +1696,6 @@ fn count<T: std::str::FromStr>(
     })
 }
 
-/// The names `--shell-env` was given, each checked to be a variable name: a name `shell` could never be handed is refused
-/// here, by flag, and not as a defect where the session records its variables.
 fn shell_env_of(given: &Given) -> Result<Vec<String>, ArgError> {
     let names = given.texts("--shell-env")?;
     match names
@@ -1996,7 +1711,6 @@ fn shell_env_of(given: &Given) -> Result<Vec<String>, ArgError> {
     }
 }
 
-/// The folders `--add-dir` was given, each `PATH` or `PATH:ro`: text with no path in it is refused here, by flag.
 fn add_dirs_of(given: &Given) -> Result<Vec<AddDir>, ArgError> {
     given
         .texts("--add-dir")?
@@ -2011,7 +1725,6 @@ fn add_dirs_of(given: &Given) -> Result<Vec<AddDir>, ArgError> {
         .collect()
 }
 
-/// `--trust-project-hooks`: a 64-character hex SHA-256 digest, normalized to lowercase.
 fn trust_project_hooks_of(given: &Given) -> Result<Option<String>, ArgError> {
     given
         .text("--trust-project-hooks")?
@@ -2025,7 +1738,6 @@ fn trust_project_hooks_of(given: &Given) -> Result<Option<String>, ArgError> {
         .transpose()
 }
 
-/// `--effort`: one of the words `off`, `low`, `medium`, `high`, `xhigh` and `max`.
 fn effort_of(given: &Given) -> Result<Option<Effort>, ArgError> {
     given
         .text("--effort")?
@@ -2039,8 +1751,6 @@ fn effort_of(given: &Given) -> Result<Option<Effort>, ArgError> {
         .transpose()
 }
 
-/// The globs `--freeze` was given, each checked to be a pattern the core accepts: one that is not is refused here, by
-/// flag, and not as a config defect where the session is about to start.
 fn freeze_of(given: &Given) -> Result<Vec<String>, ArgError> {
     let globs = given.texts("--freeze")?;
     for glob in &globs {
@@ -2058,7 +1768,6 @@ fn freeze_of(given: &Given) -> Result<Vec<String>, ArgError> {
     Ok(globs)
 }
 
-/// What `tongs run PROMPT` is, from the one word and the flags.
 fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
     if let Some(flag) = MEASURE_ONLY.iter().find(|flag| given.has(flag)) {
         return Err(ArgError::PromptRefuses { flag });
@@ -2164,7 +1873,6 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
     })
 }
 
-/// Reads the arguments after `tongs run`.
 fn parse_run(args: &[OsString]) -> Result<Command, ArgError> {
     let given = parse_flags(Verb::Run, args)?;
     let source = match (
@@ -2215,7 +1923,6 @@ fn parse_run(args: &[OsString]) -> Result<Command, ArgError> {
     if let Some(flag) = AGENT_ONLY.iter().find(|flag| given.has(flag)) {
         return Err(ArgError::NeedsPrompt { flag });
     }
-    // A script writes its own `system` line, and what it sends must not depend on the setting: refused, not ignored.
     if matches!(source, RunSource::Script(_)) && given.has("--system") {
         return Err(ArgError::ConflictingFlags {
             first: "--script",
@@ -2238,8 +1945,6 @@ fn parse_run(args: &[OsString]) -> Result<Command, ArgError> {
     }))
 }
 
-/// Which session a command opens: a new one, or the one `--session` or `--continue` names (with `--here` for a session of
-/// another folder). `tongs run` has no `--new`: it is the default.
 fn opening(given: &Given) -> Result<Opening, ArgError> {
     let conflict = |first, second| Err(ArgError::ConflictingFlags { first, second });
     let placing = if given.has("--here") {
@@ -2268,7 +1973,6 @@ fn opening(given: &Given) -> Result<Opening, ArgError> {
     }
 }
 
-/// The commands of [`Verb::ALL`] as a sentence part: "`run`, `chat`, `sessions` and `config`".
 fn commands_in_words() -> String {
     let words: Vec<String> = Verb::ALL
         .iter()
@@ -2281,7 +1985,6 @@ fn commands_in_words() -> String {
     }
 }
 
-/// Reads the arguments after `tongs chat`.
 fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
     let given = parse_flags(Verb::Chat, args)?;
     let opening = opening(&given)?;
@@ -2329,7 +2032,6 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
     })
 }
 
-/// Reads the arguments after `tongs send`.
 fn parse_send(args: &[OsString]) -> Result<SendArgs, ArgError> {
     let given = parse_flags(Verb::Send, args)?;
     let to = match (given.text("--to")?, given.value("--inbox")) {
@@ -2369,7 +2071,6 @@ fn parse_send(args: &[OsString]) -> Result<SendArgs, ArgError> {
     })
 }
 
-/// Parses `tongs completions (bash | zsh | fish)`.
 fn parse_completions(args: &[OsString]) -> Result<Shell, ArgError> {
     let Some((first, rest)) = args.split_first() else {
         return Err(ArgError::MissingShell);
@@ -2401,11 +2102,6 @@ fn parse_completions(args: &[OsString]) -> Result<Shell, ArgError> {
     })
 }
 
-/// The `--system` flag's value as a choice, when given.
-///
-/// # Errors
-///
-/// [`ArgError::BadValue`] for an empty value, which names no choice.
 fn system_of(given: &Given) -> Result<Option<system::Source>, ArgError> {
     given
         .text("--system")?
@@ -2419,13 +2115,6 @@ fn system_of(given: &Given) -> Result<Option<system::Source>, ArgError> {
         .transpose()
 }
 
-/// The `--language` flag's value, when given.
-///
-/// # Errors
-///
-/// [`ArgError::BadValue`] for a value that is empty, longer than 40 characters or holds a control character, which names
-/// the flag and what was wrong; [`ArgError::ConflictingFlags`] for one given beside `--system none`, because a system
-/// text of no text of its own has nowhere to say it.
 fn language_of(given: &Given) -> Result<Option<Language>, ArgError> {
     let Some(text) = given.text("--language")? else {
         return Ok(None);
@@ -2444,7 +2133,6 @@ fn language_of(given: &Given) -> Result<Option<Language>, ArgError> {
     Ok(Some(language))
 }
 
-/// Reads the arguments after `tongs memory`.
 fn parse_memory(args: &[OsString]) -> Result<MemoryArgs, ArgError> {
     let given = parse_flags(Verb::Memory, args)?;
     if given.has("--user") && !given.has("--edit") {
@@ -2461,8 +2149,6 @@ fn parse_memory(args: &[OsString]) -> Result<MemoryArgs, ArgError> {
     })
 }
 
-/// Reads the arguments after `tongs sessions`: `export ID` and its flags (in any order), or the listing (`list` may be
-/// left out). `list export` is not an export: the word is the listing's alone when it comes first.
 fn parse_sessions(args: &[OsString]) -> Result<SessionsArgs, ArgError> {
     let (flags, words) = apart(Verb::Sessions, args)?;
     if words.first().map(String::as_str) == Some("export") {
@@ -2472,9 +2158,7 @@ fn parse_sessions(args: &[OsString]) -> Result<SessionsArgs, ArgError> {
     }
 }
 
-/// Reads the arguments of the listing, `tongs sessions [list]`, which has no use for `export`'s two flags.
 fn parse_listing(args: &[OsString]) -> Result<SessionsArgs, ArgError> {
-    // `list` is the one listing there is; it may be left out.
     let flags = args
         .strip_prefix(&[OsString::from("list")][..])
         .unwrap_or(args);
@@ -2492,10 +2176,8 @@ fn parse_listing(args: &[OsString]) -> Result<SessionsArgs, ArgError> {
     })
 }
 
-/// The flags of `tongs sessions` that only `export` takes.
 const EXPORT_ONLY: [&str; 2] = ["--format", "--head"];
 
-/// Reads the flags and words after `tongs sessions export`: the id and the flags, in any order.
 fn parse_export(flags: &[OsString], words: &[String]) -> Result<SessionsArgs, ArgError> {
     let given = parse_flags(Verb::Sessions, flags)?;
     let id = match words {
@@ -2532,9 +2214,6 @@ fn parse_export(flags: &[OsString], words: &[String]) -> Result<SessionsArgs, Ar
     })
 }
 
-/// The flags and the words of `args` after `tongs <verb>`, apart: a flag that takes a value keeps the argument after
-/// it, and every other argument is a word. The flags are then read as everywhere ([`parse_flags`]), which refuses the
-/// ones the command does not have.
 fn apart(verb: Verb, args: &[OsString]) -> Result<(Vec<OsString>, Vec<String>), ArgError> {
     let mut flags: Vec<OsString> = Vec::new();
     let mut words: Vec<String> = Vec::new();
@@ -2559,7 +2238,6 @@ fn apart(verb: Verb, args: &[OsString]) -> Result<(Vec<OsString>, Vec<String>), 
     Ok((flags, words))
 }
 
-/// Reads the arguments after `tongs config`.
 fn parse_config(args: &[OsString]) -> Result<ConfigArgs, ArgError> {
     let given = parse_flags(Verb::Config, args)?;
     if given.has("--init") && given.has("--engine") {
@@ -2590,7 +2268,6 @@ fn parse_config(args: &[OsString]) -> Result<ConfigArgs, ArgError> {
     })
 }
 
-/// Reads the arguments after `tongs doctor`.
 fn parse_doctor(args: &[OsString]) -> Result<DoctorArgs, ArgError> {
     let given = parse_flags(Verb::Doctor, args)?;
     Ok(DoctorArgs {
@@ -2606,8 +2283,6 @@ fn parse_doctor(args: &[OsString]) -> Result<DoctorArgs, ArgError> {
     })
 }
 
-/// Reads `tongs config get KEY`, `set KEY VALUE` and `unset KEY`; `None` when the first word is none of the three, so the
-/// words are the command that shows the settings (which takes flags only).
 fn parse_config_edit(args: &[OsString]) -> Result<Option<ConfigArgs>, ArgError> {
     let (verb, usage) = match args.first().and_then(|word| word.to_str()) {
         Some("get") => ("get", "KEY"),
@@ -2666,8 +2341,6 @@ fn parse_config_edit(args: &[OsString]) -> Result<Option<ConfigArgs>, ArgError> 
     }))
 }
 
-/// The refusal of `tongs run` when no flag, variable or engine gave the server's address: the flag's own entry in the
-/// table, so the help and the refusal say the same.
 pub(crate) fn missing_endpoint() -> ArgError {
     let about =
         flag_named(Verb::Run, "--endpoint").map_or("the server's address", |flag| flag.about);
@@ -2678,15 +2351,6 @@ pub(crate) fn missing_endpoint() -> ArgError {
     }
 }
 
-/// Reads the command line, without the program name, typed `attached` as it is.
-///
-/// `tongs` alone is the chat with its defaults on a terminal, and [`ArgError::NoCommand`] anywhere else: the one place
-/// that says which command the bare form means, so no later check can disagree.
-///
-/// # Errors
-///
-/// The [`ArgError`] of the first argument that is not accepted, in command-line order; then a pair of flags that
-/// exclude each other, or `tongs run` with neither `--script` nor `--prompt`.
 pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, ArgError> {
     let Some((first, rest)) = args.split_first() else {
         return match attached {
@@ -2747,8 +2411,6 @@ pub(crate) fn parse(args: &[OsString], attached: Attached) -> Result<Command, Ar
     }
 }
 
-/// `tongs help` and `tongs help COMMAND`: the help of one command, the same text as `tongs COMMAND --help`. `count` is
-/// the number of arguments given, `help` included.
 fn help_of(rest: &[OsString], count: usize) -> Result<Command, ArgError> {
     match rest {
         [] => Ok(Command::Help(Topic::Top)),

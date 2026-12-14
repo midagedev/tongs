@@ -1,6 +1,3 @@
-//! Every refusal of the config file: the text a person reads, the exit code a script reads, and that none quotes a
-//! value of the file.
-
 use std::io;
 use std::path::PathBuf;
 
@@ -32,7 +29,6 @@ fn edit_key_refusal() -> Error {
     })
 }
 
-/// One value of every variant, with the exit code each gives.
 fn table() -> Vec<(Error, Exit)> {
     let unreadable = |named| Error::Unreadable {
         path: path(),
@@ -132,7 +128,6 @@ fn table() -> Vec<(Error, Exit)> {
         (Error::EndpointNotUnicode, Exit::Usage),
     ];
     table.push((edit_key_refusal(), Exit::Usage));
-    // The variables that hold a value that is none of the words they take.
     table.extend(
         [
             Error::BadReducedMotion {
@@ -226,10 +221,9 @@ fn an_unknown_key_lists_the_keys_of_its_place() {
     .to_string();
     assert!(
         top.contains("not a key of the file")
-            // 2026-12-11 (permission modes): `permissions` is a top-level key now, listed between `mcpServers` and `theme`.
-            // 2026-12-12: `system` is one too, listed between `permissions` and `theme`.
-            // 2026-12-13: `language` is listed after `system`. Pre-edited with the key, no red run of the old expectation.
-            && top.contains("default, engines, mcpServers, permissions, system, language, theme, reduced_motion"),
+            && top.contains(
+                "default, engines, mcpServers, permissions, system, language, theme, reduced_motion"
+            ),
         "{top}"
     );
 }

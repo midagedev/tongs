@@ -1,15 +1,8 @@
-//! Python: comments, single and triple-quoted strings with their prefixes, f-strings, and brackets.
-//!
-//! An f-string is read as a plain string whose `{}` fields are counted. A quote that ends the string while a field is
-//! open (Python 3.12 allows the same quote inside a field) or a line break inside a field makes the scan unsure.
-
 use super::{Brackets, Cursor, Problem, Scanned, is_ident_char, is_ident_start};
 use crate::tools::check::finding::{Region, Until};
 
-/// The letters that may stand before a quote, lowercased.
 const PREFIXES: &[&str] = &["r", "u", "b", "f", "br", "rb", "fr", "rf"];
 
-/// Scans Python source.
 pub(super) fn scan(text: &str) -> Scanned {
     let mut cur = Cursor::new(text);
     let mut brackets = Brackets::default();
@@ -50,7 +43,6 @@ pub(super) fn scan(text: &str) -> Scanned {
     brackets.finish()
 }
 
-/// The rest of a string whose opening `quote` was taken: `None` when it closed, else how the scan ends.
 fn string(cur: &mut Cursor<'_>, quote: char, fstring: bool) -> Option<Scanned> {
     let line = cur.line();
     let triple = cur.starts_with(if quote == '"' { "\"\"" } else { "''" });

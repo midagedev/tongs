@@ -1,5 +1,4 @@
 #![cfg(test)]
-//! The prompt history of a project: kept across reopen, per folder, bounded, whole under writers that meet.
 
 #[path = "common/disk.rs"]
 #[expect(
@@ -141,7 +140,6 @@ async fn a_corrupt_line_and_a_torn_end_are_skipped_and_counted_never_guessed() {
     assert_eq!(read.unreadable, 1, "the garbage line, not the torn end");
 }
 
-/// A prompt of about 4000 bytes that says who wrote it and which one it was.
 fn big(writer: usize, n: usize) -> String {
     let mut line = format!("w{writer}-n{n}-");
     line.push_str(&"z".repeat(4000 - line.len()));
@@ -178,7 +176,6 @@ async fn a_full_file_is_moved_aside_and_a_read_spans_both() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writers_that_meet_lose_no_prompt_and_break_no_line_even_across_the_move_aside() {
     let dir = TempDir::new();
-    // Two stores over one root: two chats of one project, each with its own tasks.
     let stores = [Arc::new(store(&dir)), Arc::new(store(&dir))];
     let (writers, each) = (8_usize, 40_usize);
     let mut tasks = Vec::new();
@@ -244,7 +241,6 @@ async fn a_write_after_a_torn_end_starts_a_line_of_its_own_and_the_fragment_is_c
     store.append_history(&key(), "good").await.unwrap();
     let file = history_file(&dir);
     let mut text = std::fs::read(&file).unwrap();
-    // A crash or a full disk cut the last line: no newline ends the file.
     text.extend_from_slice(b"\"torn");
     std::fs::write(&file, text).unwrap();
     store.append_history(&key(), "after").await.unwrap();
@@ -267,7 +263,6 @@ async fn a_write_after_a_torn_end_starts_a_line_of_its_own_and_the_fragment_is_c
     );
 }
 
-/// The project's current history file in `dir`.
 fn history_file(dir: &TempDir) -> std::path::PathBuf {
     dir.path()
         .join("sessions")

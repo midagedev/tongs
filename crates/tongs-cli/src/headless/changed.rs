@@ -1,16 +1,3 @@
-//! What a headless run changed in the work folder, so that a caller of a run that did not end whole knows a partial result
-//! exists: the files it wrote, edited and moved, and how many calls changed things this list cannot name.
-//!
-//! It is read off the run's own events and nothing else, never from a scan of the folder: a call is *planned* with the
-//! paths its tool resolved under the granted root (`call_planned`), and *finished* with what became of it
-//! (`call_finished`, whose `tool` entry is already in the journal). A file counts as changed when the call that names
-//! it ran and returned. A call that was running when the run was cut (`--timeout`, a signal) may have changed what it
-//! names: those paths are listed apart, as interrupted. A shell command or an MCP tool changes whatever it likes out of
-//! sight, so it is counted and never listed.
-//!
-//! Only this run's calls count: the events are this run's, so a session continued with `-c` does not list what its
-//! earlier runs wrote.
-
 use serde_json::{Value, json};
 use tongs_core::engine::CallId;
 use tongs_core::events::{CallOutcome, Event};
@@ -18,59 +5,42 @@ use tongs_core::tools::Effect;
 
 use crate::printed::inert;
 
-/// The built-in tools whose effect on a path is a change of it, by name (`tongs-core`'s file tools); any other call that
-/// is not a read is counted as one whose changes are not listed.
 const WRITE: &str = "write";
 const EDIT: &str = "edit";
 const MOVE: &str = "move";
 
-/// The most paths of one kind the line names before it counts the rest.
 // PIN(2026-12-11): design value [d], not measured: a handful of paths fits a log line, and a caller that wants every one
 // has the `changed` object of `--json`, which lists them all.
 const SHOWN: usize = 6;
 
-/// One move: a path and where it went.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Move {
     pub(crate) from: String,
     pub(crate) to: String,
 }
 
-/// What a run changed, as far as its events say.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Changed {
-    /// Files created or overwritten by `write` calls that returned, in the order they ran, each once.
     pub(crate) written: Vec<String>,
-    /// Files changed by `edit` calls that returned.
     pub(crate) edited: Vec<String>,
-    /// Moves by `move` calls that returned.
     pub(crate) moved: Vec<Move>,
-    /// Paths a call named that was running when the run was cut: they may be changed, whole or not at all.
     pub(crate) interrupted: Vec<String>,
-    /// Calls that ran and may have changed things this list cannot name: shell commands and MCP tools.
     pub(crate) unlisted: u32,
 }
 
-/// What one effect of a planned call comes to for the folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
     Writes(String),
     Edits(String),
     Moves(Move),
-    /// Something that is not a read, and that the list cannot say.
     Unlisted,
 }
 
 impl Step {
-    /// The steps of a call of `tool` with `effects`: none for a call that only reads, and at most one `Unlisted`.
     fn of(tool: &str, effects: &[Effect]) -> Vec<Self> {
         let mut steps: Vec<Self> = Vec::new();
         for effect in effects {
             let step = match (tool, effect) {
-                // A read changes nothing, and a note is the person's own file outside the work folder: the run changed nothing
-                // in the folder.
-                // Opening a page writes nothing in the work folder either: the browser's own files are in its profile, in
-                // the session's temp folder, removed after the look.
                 (
                     _,
                     Effect::Read(_)
@@ -102,23 +72,19 @@ impl Step {
     }
 }
 
-/// A call that was planned and not yet answered.
 #[derive(Debug)]
 struct Open {
     call: CallId,
     steps: Vec<Step>,
-    /// Whether it had started to run: a call cut before that changed nothing.
     running: bool,
 }
 
-/// Follows the run's calls as the events go by.
 #[derive(Debug, Default)]
 pub(crate) struct Ledger {
     open: Vec<Open>,
     done: Changed,
 }
 
-/// Adds `value` to `list` unless it is there.
 fn push_once<T: PartialEq>(list: &mut Vec<T>, value: T) {
     if !list.contains(&value) {
         list.push(value);
@@ -126,7 +92,6 @@ fn push_once<T: PartialEq>(list: &mut Vec<T>, value: T) {
 }
 
 impl Changed {
-    /// The steps of a call that ran and returned.
     fn ran(&mut self, steps: Vec<Step>) {
         for step in steps {
             match step {
@@ -138,7 +103,6 @@ impl Changed {
         }
     }
 
-    /// The steps of a call that was running when the run was cut.
     fn cut(&mut self, steps: Vec<Step>) {
         for step in steps {
             match step {
@@ -152,7 +116,6 @@ impl Changed {
         }
     }
 
-    /// The `changed` object of the `result` that `--json` ends with: every list, empty when there is nothing in it.
     pub(crate) fn json(&self) -> Value {
         json!({
             "written": self.written,
@@ -163,9 +126,6 @@ impl Changed {
         })
     }
 
-    /// What the run did to the folder, in words for the line a person reads: each kind that has paths, then the calls
-    /// that cannot be listed, or that nothing was changed. A path is shown inert, and a kind with more than [`SHOWN`] is
-    /// cut with the count of the rest.
     pub(crate) fn words(&self) -> String {
         let mut parts = Vec::new();
         if !self.written.is_empty() {
@@ -203,13 +163,11 @@ impl Changed {
     }
 }
 
-/// `paths` shown inert, at most [`SHOWN`] of them, with the count of the rest.
 fn listed(paths: &[String]) -> String {
     let inert_paths: Vec<String> = paths.iter().map(|path| inert(path).into_owned()).collect();
     cut_to_shown(&inert_paths)
 }
 
-/// The first [`SHOWN`] of `items` joined by commas, and how many more there are.
 fn cut_to_shown(items: &[String]) -> String {
     let more = items.len().saturating_sub(SHOWN);
     let text = items
@@ -226,7 +184,6 @@ fn cut_to_shown(items: &[String]) -> String {
 }
 
 impl Ledger {
-    /// Follows `event`: a call planned, started and answered.
     pub(crate) fn see(&mut self, event: &Event) {
         match event {
             Event::CallPlanned {
@@ -288,8 +245,6 @@ impl Ledger {
         }
     }
 
-    /// What the run changed so far. A call still open that had started (the run was dropped under it) may have changed
-    /// what it names, as one cancelled while it ran.
     pub(crate) fn changed(&self) -> Changed {
         let mut changed = self.done.clone();
         for open in self.open.iter().filter(|open| open.running) {

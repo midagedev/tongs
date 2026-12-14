@@ -1,6 +1,3 @@
-//! The connection's two state machines, each one enum moved only by its named transitions, with no I/O: [`Link`], the
-//! connection's life, and [`CallState`], one call's life in the link's table.
-
 use std::collections::BTreeMap;
 use std::mem;
 
@@ -11,51 +8,34 @@ use super::ServerState;
 use crate::mcp::error::McpError;
 use crate::mcp::rpc::{GiveUp, Method, Notice, RequestId, RpcError, Withdrawal};
 
-/// The outcome the connection hands a waiting call.
 #[derive(Debug)]
 pub(super) enum Settled {
-    /// The result, as its JSON text.
     Answered(Box<RawValue>),
-    /// A JSON-RPC error.
     Refused(RpcError),
-    /// The connection died first, with its reason.
     Orphaned(McpError),
 }
 
-/// Where a call's outcome goes.
 pub(super) type Waiter = oneshot::Sender<Settled>;
 
-/// What closing the link left: how many orphaned calls nobody waited for, and the reason the link died with.
 #[derive(Debug)]
 pub(super) struct Closed {
     pub(super) late: u64,
     pub(super) reason: McpError,
 }
 
-/// Whether an outcome reached a caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Delivery {
-    /// The caller had it.
     Delivered,
-    /// Nobody waited any more: a late reply, counted and dropped.
     Late,
 }
 
-/// One call's life in the connection's table.
 pub(super) enum CallState {
-    /// Registered, its line not yet handed to the writer: the server has not seen it.
     Unsent { method: Method, waiter: Waiter },
-    /// Its line is queued or written: the server may be working on it.
     Sent { method: Method, waiter: Waiter },
-    /// Given up after it was sent: a reply that still comes is late. MCP asks a server not to answer a cancelled
-    /// request, so the entry usually stays until the connection ends. It is one request id and a tag, and the table
-    /// gains one only when this session gives up a call it made: it cannot grow faster than the session calls, so
-    /// it has no bound of its own (`docs/mcp.md`, "Abandoned calls").
     Abandoned,
 }
 
 impl CallState {
-    /// The line went to the writer.
     fn sent(self) -> Self {
         match self {
             Self::Unsent { method, waiter } => Self::Sent { method, waiter },
@@ -64,8 +44,6 @@ impl CallState {
         }
     }
 
-    /// The caller gave up: what stays in the table (nothing for a call the server never saw) and the notice the
-    /// server gets.
     fn give_up(self, id: RequestId, why: GiveUp) -> (Option<Self>, Option<Notice>) {
         match self {
             Self::Unsent { .. } => (None, None),
@@ -80,7 +58,6 @@ impl CallState {
         }
     }
 
-    /// The call's outcome arrived; the call leaves the table.
     fn settle(self, settled: Settled) -> Delivery {
         match self {
             Self::Unsent { waiter, .. } | Self::Sent { waiter, .. } => match waiter.send(settled) {
@@ -92,23 +69,22 @@ impl CallState {
     }
 }
 
-/// The connection's life.
 pub(super) enum Link {
-    /// Requests are taken; `calls` holds every call in flight.
     Open {
         calls: BTreeMap<RequestId, CallState>,
     },
-    /// Dead to callers (shut down, or its input broke); the process may still be winding down.
-    Closing { reason: McpError },
-    /// Dead to callers, and the process has exited while something it started holds its output open. The reader is
-    /// still reading, and a shutdown's first step is over: the second ends what is left of the group.
-    Exited { reason: McpError },
-    /// The reader has ended: the server's output closed or broke the protocol.
-    Gone { reason: McpError },
+    Closing {
+        reason: McpError,
+    },
+    Exited {
+        reason: McpError,
+    },
+    Gone {
+        reason: McpError,
+    },
 }
 
 impl Link {
-    /// Takes call `id` into the table, or refuses it with the reason the connection died.
     pub(super) fn register(
         &mut self,
         id: RequestId,
@@ -126,7 +102,6 @@ impl Link {
         }
     }
 
-    /// Call `id`'s line went to the writer.
     pub(super) fn sent(&mut self, id: RequestId) {
         match self {
             Self::Open { calls } => {
@@ -134,12 +109,10 @@ impl Link {
                     calls.insert(id, call.sent());
                 }
             }
-            // The call was orphaned with the connection.
             Self::Closing { .. } | Self::Exited { .. } | Self::Gone { .. } => {}
         }
     }
 
-    /// The caller of `id` gave up: the notice the server gets, if any.
     pub(super) fn give_up(&mut self, id: RequestId, why: GiveUp) -> Option<Notice> {
         match self {
             Self::Open { calls } => {
@@ -153,8 +126,6 @@ impl Link {
         }
     }
 
-    /// The server answered `id`. A reply to an id not in the table was never sent or was answered already: a
-    /// protocol error.
     pub(super) fn reply(&mut self, id: RequestId, settled: Settled) -> Result<Delivery, String> {
         match self {
             Self::Open { calls } => match calls.remove(&id) {
@@ -163,12 +134,10 @@ impl Link {
                     "answered request id {id}, which tongs never sent or had answered"
                 )),
             },
-            // Every call was orphaned when the connection died.
             Self::Closing { .. } | Self::Exited { .. } | Self::Gone { .. } => Ok(Delivery::Late),
         }
     }
 
-    /// Dead to callers with `reason`, unless it died already (the first reason stays).
     pub(super) fn close(&mut self, reason: McpError) -> Closed {
         match self {
             Self::Open { calls } => {
@@ -187,8 +156,6 @@ impl Link {
         }
     }
 
-    /// The reader has ended with `reason`, which stays only if the connection was open. Returns how many orphaned
-    /// calls nobody waited for.
     pub(super) fn gone(&mut self, reason: McpError) -> u64 {
         match self {
             Self::Open { calls } => {
@@ -205,11 +172,8 @@ impl Link {
         }
     }
 
-    /// The process exited while the link was closing and its output stayed open: a shutdown's first step is over from
-    /// here, though the reader goes on reading to the end of that output. The reason is the one already there.
     pub(super) fn exited(&mut self) {
         match self {
-            // The reader asks only once it saw the link close, and never again after this.
             Self::Open { .. } | Self::Exited { .. } | Self::Gone { .. } => {}
             Self::Closing { reason } => {
                 *self = Self::Exited {
@@ -228,23 +192,19 @@ impl Link {
         }
     }
 
-    /// Whether the reader has ended: the link is `Gone`.
     pub(super) fn is_gone(&self) -> bool {
         matches!(self, Self::Gone { .. })
     }
 
-    /// Whether the link stopped taking requests: it is closing, exited or gone.
     pub(super) fn is_closed(&self) -> bool {
         !matches!(self, Self::Open { .. })
     }
 
-    /// Whether a shutdown's first step is over: the server is gone, or its process is and something holds its output.
     pub(super) fn is_exited_or_gone(&self) -> bool {
         !matches!(self, Self::Open { .. } | Self::Closing { .. })
     }
 }
 
-/// Hands `reason` to every call of `calls`; returns how many had nobody waiting.
 fn orphan(calls: BTreeMap<RequestId, CallState>, reason: &McpError) -> u64 {
     let late = calls
         .into_values()
@@ -323,7 +283,6 @@ mod tests {
         );
     }
 
-    /// How many calls the table holds.
     fn held(link: &Link) -> usize {
         match link {
             Link::Open { calls } => calls.len(),

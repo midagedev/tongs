@@ -1,6 +1,3 @@
-//! What the person chose to see (`show`): each choice removes its own rows or parts and nothing else, the defaults draw
-//! everything a log without the choice drew, and what a person must see to be safe is drawn whatever is chosen.
-
 use super::super::*;
 use super::{at, committed, delta, enter, event, screen, type_text};
 use crate::esc::Keys;
@@ -8,7 +5,6 @@ use crate::event::{DecodeRate, Figures, Held, MoveKind, RateSource, RetryWhy, Wa
 use crate::show::{Form, Part, ShowKey, SpeedParts};
 use crate::style::{Depth, Theme};
 
-/// A state whose animations end in their final rows at once (reduced motion), 100 columns wide.
 fn settled() -> State {
     State::new(Config {
         cols: 100,
@@ -20,7 +16,6 @@ fn settled() -> State {
     })
 }
 
-/// `show` with `key` set as `text` says, nothing else changed.
 fn with(show: Show, key: ShowKey, text: &str) -> Show {
     show.set(key, text).unwrap_or_else(|why| {
         panic!(
@@ -44,17 +39,12 @@ fn measured() -> Figures {
     }
 }
 
-/// What a person saw of one scenario: the rows that went to the scrollback, and the status rule that stands at the end.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
-    /// Every row committed to the scrollback, in order.
     transcript: Vec<String>,
-    /// The row of the live region that starts `done in`, when there is one.
     rule: Option<String>,
 }
 
-/// The scenario every test runs: a chat opens, tongs notes something for the model, the person asks, the model thinks,
-/// answers, and the turn ends having reused `verdict`'s share. `show` is told first, as the host tells it, or never.
 fn scenario(show: Option<Show>, verdict: Option<UiVerdict>, took_ms: u64) -> Seen {
     let mut s = settled();
     if let Some(show) = show {
@@ -109,7 +99,6 @@ fn scenario(show: Option<Show>, verdict: Option<UiVerdict>, took_ms: u64) -> See
     Seen { transcript, rule }
 }
 
-/// The rows that hold something: blank rows are spacing, which a hidden row may leave one fewer of.
 fn words(rows: &[String]) -> Vec<&str> {
     rows.iter()
         .map(|row| row.trim_end())
@@ -117,13 +106,11 @@ fn words(rows: &[String]) -> Vec<&str> {
         .collect()
 }
 
-/// Whether no two blank rows stand together: a hidden row must not leave a gap.
 fn no_double_blank(rows: &[String]) -> bool {
     rows.windows(2)
         .all(|pair| !(pair[0].trim().is_empty() && pair[1].trim().is_empty()))
 }
 
-/// The scenario's words, minus the rows `drop` names.
 fn minus(seen: &Seen, drop: impl Fn(&str) -> bool) -> Vec<String> {
     words(&seen.transcript)
         .into_iter()
@@ -367,7 +354,6 @@ fn the_splash_hidden_opens_the_chat_with_the_one_row_header() {
 
 #[test]
 fn everything_chosen_away_still_leaves_a_refusal_a_host_note_and_the_rest_of_the_turn() {
-    // Every choice there is, set away: the table's rows, so a choice added to it is in this test with no line here.
     let nothing = ShowKey::ALL.into_iter().fold(Show::default(), |show, key| {
         let away = match key.form() {
             Form::Parts => "off",
@@ -477,7 +463,6 @@ fn set_asks_the_host_with_the_words_typed_and_refuses_a_line_that_is_not_two_wor
     let mut bare = super::state(80, 24);
     type_text(&mut bare, "/set");
     assert_eq!(enter(&mut bare), Vec::<Effect>::new());
-    // The refusal wraps at 80 columns: read it as one line.
     let shown = committed(&mut bare)
         .join(" ")
         .split_whitespace()
@@ -544,9 +529,6 @@ fn thinking_hidden_shows_the_turn_as_working_with_the_elapsed_time_still_countin
 
 #[test]
 fn the_meter_hidden_leaves_the_row_that_reads_a_move_of_the_conversation() {
-    // The meter is the reuse figure; a move (the conversation went to another place in its tree) has its own row, which
-    // says what the first request after it re-read against what the screen quoted. A person who hid the meter still has
-    // that figure: the rows of the run with the meter hidden are the other's, less the meter's.
     let run = |show: Option<Show>| -> Vec<String> {
         let mut s = settled();
         if let Some(show) = show {
@@ -629,8 +611,6 @@ fn masked_figures_keep_the_parts_named_each_as_the_end_line_says_it_and_stats_ne
     );
 }
 
-/// The rows of a chat at `cols` columns that is told `show`, has been asked something and is waiting out a retry, which
-/// the status rule says (`waiting: rate limited · …`) behind Gleed's eyes where they are drawn.
 fn retry_wait(cols: u16, show: Show) -> Vec<String> {
     let mut s = super::state(cols, 12);
     event(&mut s, UiEvent::ShowIs { show });
@@ -652,7 +632,6 @@ fn retry_wait(cols: u16, show: Show) -> Vec<String> {
     screen(&s).0
 }
 
-/// The status rule of `rows`: the row that says the wait.
 fn waiting_row(rows: &[String]) -> &str {
     rows.iter()
         .find(|row| row.contains("waiting: "))

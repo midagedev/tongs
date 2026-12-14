@@ -1,12 +1,3 @@
-//! One look at a page: the browser started with a fresh profile, the page opened, watched for a bounded time, pictured,
-//! and the browser ended with its whole process group.
-//!
-//! Every step has its own deadline and the look one more ([`super::PageSeat::total`], from the browser's first answer;
-//! the start has its own, [`Waits::start`]); a step that misses its deadline is reported as what was seen by then,
-//! never waited for past the bound. The page's own main thread is never waited on for a fact the harness needs: frames
-//! and the load come out through a binding as they happen, and the renderer string and the reading of the picture are
-//! asked of a second, blank page in a context of its own, whose renderer a busy page cannot hold up.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -27,33 +18,21 @@ use crate::tools::Confine;
 use crate::units::Millis;
 use crate::workfolder::WorkFolder;
 
-/// The binding the page's injected script reports through.
 pub(super) const BINDING: &str = "__tongs_page";
 
-/// The viewport, in CSS pixels at one device pixel each: the picture's size.
 // PIN(2026-12-12): design value: a laptop's common window; 1280 and 800 are under the 2048 a side an image may have
 // (`crate::image::MAX_SIDE`), so the picture is sent as taken.
 pub(super) const VIEWPORT: (u32, u32) = (1280, 800);
 
-/// How long each step of a look may take, inside the look's bound ([`super::PageSeat::total`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Waits {
-    /// How long the browser has to answer its first command, from its start. The look's own bound
-    /// ([`super::PageSeat::total`]) runs from that answer, so a slow start does not shorten the page's time.
     pub start: Duration,
-    /// How long the load event is waited for.
     pub load: Duration,
-    /// How long frames are counted, from the load event.
     pub frames: Duration,
-    /// How long the picture is waited for: it needs the page to paint a frame.
     pub shot: Duration,
-    /// How long the helper page has to read the picture, or to name the renderer.
     pub helper: Duration,
-    /// How long the page has to say its title and text at the end.
     pub said: Duration,
-    /// How long the browser has to close before its group is killed.
     pub close: Duration,
-    /// Any other command's bound.
     pub step: Duration,
 }
 
@@ -80,38 +59,29 @@ impl Default for Waits {
     }
 }
 
-/// The longest path of a Unix socket, without its ending NUL: `sun_path` is 108 bytes on Linux, 104 on macOS.
 // PIN(2026-12-12): the systems' own sizes (Linux `sys/un.h`, macOS `sys/un.h`). The browser's first act is a socket at
 // `$TMPDIR/org.chromium.Chromium.XXXXXX/SingletonSocket`, and a path over this ends it at start [m: the built binary on
 // a Linux machine, profile `/tmp/tongs-sandbox-<pid>-<20 digits>-0/tongs-page-<pid>-0`: "Socket path too long", signal 6].
 #[cfg(target_os = "linux")]
 pub(super) const SOCKET_PATH_MAX: usize = 107;
-/// The longest path of a Unix socket, without its ending NUL: `sun_path` is 108 bytes on Linux, 104 on macOS.
 #[cfg(not(target_os = "linux"))]
 pub(super) const SOCKET_PATH_MAX: usize = 103;
 
-/// What the browser puts below its temp folder for its socket: a folder of a fixed-length random name and the socket.
 const SOCKET_BELOW: &str = "/org.chromium.Chromium.XXXXXX/SingletonSocket";
 
-/// What a Chromium browser writes when it ends at start because its own sandbox cannot start on this machine.
 // PIN(2026-12-13): Chromium's fatal line in `zygote_host_impl_linux.cc` [m: a Chromium build run as `nobody` on a
 // Linux machine with `kernel.apparmor_restrict_unprivileged_userns = 1` and no setuid helper: "No usable sandbox!"].
 const NO_SANDBOX: &str = "No usable sandbox!";
 
-/// The folder a profile goes in when the host's folder for them is too deep for the socket below a profile.
 // PIN(2026-12-13): the one short temp folder every Unix has. A macOS temp folder is 49 to 57 bytes
 // (`/private/var/folders/xx/<30>/T/`) [m: this Mac 49, a CI runner 57], and 57 + 19 + 45 is over the 103 a socket
 // path may have; `/private/tmp` with a profile name and the socket is 76.
 const SHORT_PARENT: &str = "/tmp";
 
-/// What a profile's name starts with; the rest is [`NAME_DIGITS`] random hex digits.
 const NAME_LEAD: &str = "tongs-";
 
-/// The random hex digits of a profile's name: 48 bits, so a name another user made first is a new draw, not a wait.
 const NAME_DIGITS: usize = 12;
 
-/// The variables that point the browser's own files at the profile folder. `MAC_CHROMIUM_TMPDIR` is the one a macOS
-/// build reads for its temp folder before the system's.
 pub(super) const PROFILE_VARS: [&str; 5] = [
     "HOME",
     "TMPDIR",
@@ -120,7 +90,6 @@ pub(super) const PROFILE_VARS: [&str; 5] = [
     "XDG_CACHE_HOME",
 ];
 
-/// The most the picture is asked for before the window ends ([`picture_due`]).
 // PIN(2026-12-13): [m: one 20-CPU aarch64 machine, 4 CPUs held, software rendering, three saved Three.js pages, 3 looks
 // each; only 2 s was tried] frames came 0.8 to 1.2 s apart and the picture took a frame or more after it was asked for.
 // Asked 2 s (at most) before the window's end, a look took 4.6, 4.8 and 10.5 s, not 5.6, 6.2 and 10.8 s, and 16.5, 17.6 and
@@ -128,58 +97,29 @@ pub(super) const PROFILE_VARS: [&str; 5] = [
 // the whole window, a stretch as long as the window: a lead as long would ask for the picture at its start, so it is capped.
 const SHOT_LEAD: Duration = Duration::from_secs(2);
 
-/// The most request addresses remembered, to name a request that failed.
 const REQUESTS_KEPT: usize = 4096;
-/// The most frames remembered.
 const FRAMES_KEPT: usize = 10_000;
 
-/// What a look needs from the session.
 pub(super) struct How<'a> {
-    /// The browser's program.
     pub(super) program: &'a Path,
-    /// The work folder: the files a page of it may load.
     pub(super) work: &'a WorkFolder,
-    /// What the browser runs under.
     pub(super) confine: &'a Confine,
-    /// The folder its profile is made in.
     pub(super) profiles: &'a Path,
-    /// The environment it gets.
     pub(super) env: Vec<(String, String)>,
-    /// The look's bound, from the browser's first answer.
     pub(super) total: Duration,
-    /// Each step's.
     pub(super) waits: Waits,
-    /// Whether tongs runs as root, where Chromium starts only without its own sandbox.
     pub(super) as_root: bool,
-    /// The most CPUs the browser is started on (Linux).
     pub(super) cpus: usize,
-    /// Whether the browser is asked for the machine's graphics card ([`super::graphics`]).
     pub(super) card: bool,
-    /// The graphics device nodes the browser may open for writing under a confining sandbox: the machine's
-    /// ([`super::graphics::devices`]) when it is asked for the card, none otherwise.
     pub(super) devices: Vec<PathBuf>,
 }
 
-/// A look's result: the report, and the picture when one was taken.
 #[derive(Debug)]
 pub(crate) struct Looked {
-    /// What was seen.
     pub(crate) report: PageReport,
-    /// The picture, png bytes.
     pub(crate) png: Option<Vec<u8>>,
 }
 
-/// Opens `target` in the browser of `how` and watches it.
-///
-/// # Errors
-///
-/// [`PageError`] when the profile cannot be made, the browser cannot be started or does not answer, the pipe breaks,
-/// or `cancel` fires.
-///
-/// # Cancel safety
-///
-/// On the token the browser's group is killed and its profile removed before this returns. Dropped, the group is
-/// killed (the child and the group guard die with the future); the profile is then left in its temp folder.
 pub(super) async fn look(
     how: &How<'_>,
     target: &Target,
@@ -200,8 +140,6 @@ pub(super) async fn look(
     result
 }
 
-/// Whether the socket the browser makes below `profile`, its temp folder, fits a socket's path: a profile too deep is
-/// said by name, with its length, rather than met as a browser that ends at start.
 pub(super) fn fits(profile: &Path) -> Result<(), PageError> {
     let socket = profile.as_os_str().len().saturating_add(SOCKET_BELOW.len());
     if socket <= SOCKET_PATH_MAX {
@@ -215,9 +153,6 @@ pub(super) fn fits(profile: &Path) -> Result<(), PageError> {
     })
 }
 
-/// The folder a profile is made in: `preferred` (the host's folder for them) as the system names it, when a profile
-/// there leaves room for the browser's socket, else [`SHORT_PARENT`]. Short by construction: a deep temp folder (a
-/// macOS one, a session's) never decides whether the browser can start.
 pub(super) fn profile_parent(preferred: &Path) -> PathBuf {
     let named = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
     let preferred = named(preferred);
@@ -231,7 +166,6 @@ pub(super) fn profile_parent(preferred: &Path) -> PathBuf {
     }
 }
 
-/// A profile's name: [`NAME_LEAD`] and [`NAME_DIGITS`] hex digits from the system's random source.
 fn random_name() -> Result<String, PageError> {
     use ring::rand::{SecureRandom as _, SystemRandom};
     let mut bytes = [0_u8; NAME_DIGITS / 2];
@@ -248,10 +182,6 @@ fn random_name() -> Result<String, PageError> {
     Ok(format!("{NAME_LEAD}{digits}"))
 }
 
-/// Makes a fresh profile folder below `parent`: private to this user (mode 0700) and made by this call, never one that
-/// was there. `create` refuses a name that exists, a link included, and does not follow it, so in a shared folder such
-/// as `/tmp` another user's file or link at the name is a new draw; the sticky bit of `/tmp` keeps others from moving
-/// the folder once it is made, and the folder is removed after the look.
 pub(super) async fn make_profile(parent: PathBuf) -> Result<PathBuf, PageError> {
     tokio::task::spawn_blocking(move || {
         let mut last = None;
@@ -283,43 +213,37 @@ pub(super) async fn make_profile(parent: PathBuf) -> Result<PathBuf, PageError> 
     })?
 }
 
-/// Makes the folder `path`, readable by this user alone; an existing name, a link included, is refused.
 #[cfg(unix)]
 fn create_private(path: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
     std::fs::DirBuilder::new().mode(0o700).create(path)
 }
 
-/// Makes the folder `path` (no mode bits to set here); an existing name is refused.
 #[cfg(not(unix))]
 fn create_private(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().create(path)
 }
 
-/// Removes a profile folder; one that cannot be removed is left in the temp folder it was made in.
 async fn remove_profile(profile: PathBuf) {
-    // R4 reason: the folder is in a temp folder, private to this user; a failure leaves bytes there, not state.
+    // WHY: the folder is in a temp folder, private to this user; a failure leaves bytes there, not state.
     tokio::task::spawn_blocking(move || std::fs::remove_dir_all(profile).ok())
         .await
         .ok();
 }
 
-/// Where in the list of CPUs the row the browser is held to starts: from the random digits of the profile's name, so two
-/// looks at once are not held to the same CPUs.
 pub(super) fn row_start(profile: &Path) -> usize {
     let digits = profile
         .file_name()
         .and_then(|name| name.to_str())
         .and_then(|name| name.strip_prefix(NAME_LEAD))
         .unwrap_or_default();
-    // R4 reason: the name was made by `random_name`, hex digits; a name that is not is the first row, which holds the same.
+    // WHY: the name was made by `random_name`, hex digits; a name that is not is the first row, which holds the same.
     u64::from_str_radix(digits, 16)
         .ok()
         .and_then(|digits| usize::try_from(digits).ok())
         .unwrap_or(0)
 }
 
-/// The browser's arguments.
 fn arguments(profile: &Path, as_root: bool, card: bool) -> Vec<String> {
     let mut arguments: Vec<String> = [
         "--headless=new",
@@ -332,7 +256,6 @@ fn arguments(profile: &Path, as_root: bool, card: bool) -> Vec<String> {
         "--disable-default-apps",
         "--disable-extensions",
         "--disable-sync",
-        // The person's keychain (macOS) and keyring (Linux) are not asked: the profile keeps its own keys.
         "--use-mock-keychain",
         "--password-store=basic",
         "--disable-crash-reporter",
@@ -356,9 +279,6 @@ fn arguments(profile: &Path, as_root: bool, card: bool) -> Vec<String> {
     arguments
 }
 
-/// The browser's confinement: under a session that confines its commands, the same rules with the profile as the one
-/// place the browser may write (it has no business writing the work folder), and `devices` (the graphics device nodes of
-/// a browser asked to draw on the card, none otherwise) opened for writing; none where the session has none.
 pub(super) fn narrowed(confine: &Confine, profile: &Path, devices: Vec<PathBuf>) -> Confine {
     match confine {
         Confine::Work(work) => Confine::Work(Arc::new(
@@ -368,7 +288,6 @@ pub(super) fn narrowed(confine: &Confine, profile: &Path, devices: Vec<PathBuf>)
     }
 }
 
-/// The look itself, from the start of the browser to its end.
 async fn watch(
     how: &How<'_>,
     target: &Target,
@@ -376,7 +295,6 @@ async fn watch(
     started: Instant,
 ) -> Result<Looked, PageError> {
     let mut env = how.env.clone();
-    // The browser's own files (its caches, its key store, its temporary files) go to the profile, removed after the look.
     env.extend(
         PROFILE_VARS
             .iter()
@@ -401,7 +319,6 @@ async fn watch(
         page: None,
         base: url::directory(&address),
         seen: Seen::default(),
-        // The start has its own bound; the look's runs from the browser's answer.
         end: started + how.waits.start,
         waits: how.waits,
         card: how.card,
@@ -445,7 +362,6 @@ async fn watch(
     };
     let png = session.steps(&address, &mut report).await;
     if let Some(status) = session.wire.exited() {
-        // The browser died during the look (a crash, a kill): what it saw is not a page's report.
         return Err(stopped(
             format!("ended during the look ({status})"),
             &session.wire.kill().await,
@@ -461,14 +377,12 @@ async fn watch(
     report.errors = errors;
     report.failed = failed;
     report.crashed = crashed;
-    // R4 reason: what the browser wrote is kept only for a browser that did not start.
+    // WHY: what the browser wrote is kept only for a browser that did not start.
     session.wire.end(Instant::now() + how.waits.close).await;
     report.took = elapsed(started);
     Ok(Looked { report, png })
 }
 
-/// The error of a browser that stopped answering (it ended, or its bound ran out) for `why`, with what it had written
-/// to its standard error: a browser whose own sandbox cannot start is named as that, whichever way it stopped.
 fn stopped(why: String, stderr: &[u8]) -> PageError {
     let stderr = String::from_utf8_lossy(stderr).trim().to_owned();
     if stderr.contains(NO_SANDBOX) {
@@ -478,18 +392,12 @@ fn stopped(why: String, stderr: &[u8]) -> PageError {
     }
 }
 
-/// Why a command got no answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Step {
-    /// Its deadline, or the look's, came first.
     Late,
-    /// The browser closed its end.
     Closed,
-    /// The browser's process ended, as its status says.
     Exited(String),
-    /// The browser refused it, with its words.
     Refused(String),
-    /// The pipe failed.
     Broken(PageError),
 }
 
@@ -505,13 +413,11 @@ impl Step {
     }
 }
 
-/// What the page did, collected from the events as they came.
 #[derive(Default)]
 struct Seen {
     errors: Listed<PageFault>,
     failed: Listed<FailedRequest>,
     requests: BTreeMap<String, String>,
-    /// The addresses tongs refused, whose failure the browser reports again in its own words.
     refused: BTreeSet<String>,
     asked: bool,
     frames: Vec<Instant>,
@@ -520,7 +426,6 @@ struct Seen {
     crashed: bool,
 }
 
-/// The browser, the answers that came early, and what was seen.
 struct Session<'a> {
     wire: Wire,
     answers: Answers,
@@ -530,23 +435,18 @@ struct Session<'a> {
     seen: Seen,
     end: Instant,
     waits: Waits,
-    /// Whether the browser was asked for the graphics card: a look that finds it has no WebGL with the request ends at
-    /// the renderer, for [`super::graphics`] to run again without it.
     card: bool,
 }
 
 impl Session<'_> {
-    /// Whether the look's bound has passed.
     fn past_end(&self) -> bool {
         Instant::now() >= self.end
     }
 
-    /// The earlier of `now + wait` and the look's end.
     fn by(&self, wait: Duration) -> Instant {
         (Instant::now() + wait).min(self.end)
     }
 
-    /// Sends a command and waits for its answer, handling every event that comes meanwhile.
     async fn call(
         &mut self,
         method: &str,
@@ -559,7 +459,6 @@ impl Session<'_> {
         self.answer(id, deadline).await
     }
 
-    /// Sends a command and returns its id: [`Session::answer`] takes the answer, whenever it is wanted.
     async fn ask(
         &mut self,
         method: &str,
@@ -572,7 +471,6 @@ impl Session<'_> {
             .map_err(Step::Broken)
     }
 
-    /// The answer to command `id`, handling every event that comes until it does or `deadline` passes.
     async fn answer(&mut self, id: u64, deadline: Instant) -> Result<Value, Step> {
         loop {
             if let Some(answer) = self.answers.take(id) {
@@ -582,7 +480,6 @@ impl Session<'_> {
         }
     }
 
-    /// Takes one message and handles it.
     async fn pump(&mut self, deadline: Instant) -> Result<(), Step> {
         match self.wire.next(deadline).await.map_err(Step::Broken)? {
             Ok(incoming) => {
@@ -595,7 +492,6 @@ impl Session<'_> {
         }
     }
 
-    /// Handles every message until `deadline` or until `done` says so.
     async fn until(&mut self, deadline: Instant, done: impl Fn(&Seen) -> bool) {
         while !done(&self.seen) {
             if self.pump(deadline).await.is_err() {
@@ -604,10 +500,8 @@ impl Session<'_> {
         }
     }
 
-    /// The steps after the browser answered; returns the picture. What a step that failed did not see stays as the
-    /// report's start says (not loaded, no picture, nothing known).
     async fn steps(&mut self, address: &str, report: &mut PageReport) -> Option<Vec<u8>> {
-        // R4 reason: a browser that will not deny downloads still runs the page; the profile folder is where a download
+        // WHY: a browser that will not deny downloads still runs the page; the profile folder is where a download
         // would go, and it is removed after the look.
         self.call(
             "Browser.setDownloadBehavior",
@@ -636,8 +530,6 @@ impl Session<'_> {
                 Rendering::Hardware(_) | Rendering::Software(_)
             )
         {
-            // The request took the browser's WebGL away or left it unreadable: no page can be looked at as it would be
-            // without it, so the look ends here and is run again without the request.
             return None;
         }
         let page = self.target().await.ok()?;
@@ -697,13 +589,10 @@ impl Session<'_> {
         };
         let window_start = Instant::now();
         let window_end = self.by(self.waits.frames);
-        // The picture is asked for a frame early, so its wait runs under the window's end and not after it.
         self.until_picture_is_due(window_start, window_end).await;
         let shot = PictureAsk::ask(self, &page, window_end).await;
         self.until(window_end, |_| false).await;
         report.frames = self.frames(window_start, Instant::now().min(window_end));
-        // The title and the text are asked for while the picture is on its way: both answers wait for a gap between the
-        // page's frames, and a heavy page's gap is a second or more.
         let said = self
             .ask(
                 "Runtime.evaluate",
@@ -729,7 +618,6 @@ impl Session<'_> {
         png
     }
 
-    /// A blank page in a browser context of its own, attached: its session id.
     async fn target(&mut self) -> Result<String, Step> {
         let context = self
             .call(
@@ -772,7 +660,6 @@ impl Session<'_> {
             .ok_or(Step::Late)
     }
 
-    /// The frames drawn between `start` and `end`.
     fn frames(&self, start: Instant, end: Instant) -> Frames {
         if !self.seen.asked {
             return Frames::NotAsked;
@@ -797,7 +684,6 @@ impl Session<'_> {
         }
     }
 
-    /// The picture asked for, as the protocol sends it (png in base64); sets the report's screen to the wait when none came.
     async fn picture(&mut self, shot: PictureAsk, report: &mut PageReport) -> Option<String> {
         let taken = match shot.asked {
             Some(id) => self.answer(id, shot.by).await.ok().and_then(|answer| {
@@ -816,7 +702,6 @@ impl Session<'_> {
         taken
     }
 
-    /// Handles messages until the picture is due: a frame's time before the window ends ([`picture_due`]).
     async fn until_picture_is_due(&mut self, start: Instant, end: Instant) {
         loop {
             let due = picture_due(&self.seen.frames, start, end, SHOT_LEAD);
@@ -826,7 +711,6 @@ impl Session<'_> {
         }
     }
 
-    /// Decodes the picture the browser sent, reads what it holds into the report's screen, and returns its bytes.
     async fn keep_picture(
         &mut self,
         helper: &str,
@@ -845,7 +729,6 @@ impl Session<'_> {
         png
     }
 
-    /// What the picture holds, read by the helper page.
     async fn read_picture(&mut self, helper: &str, base64: &str, size: (u32, u32)) -> Screen {
         match self
             .call(
@@ -864,7 +747,6 @@ impl Session<'_> {
         }
     }
 
-    /// Handles one message: an answer is kept, an event is read into what was seen.
     async fn handle(&mut self, incoming: Incoming) {
         if let Some(id) = incoming.id {
             self.answers.keep(id, incoming);
@@ -938,7 +820,6 @@ impl Session<'_> {
         }
     }
 
-    /// Records a failed request, but not the icon a browser asks for by itself.
     fn failed(&mut self, address: &str, why: &str) {
         let path = address.split(['?', '#']).next().unwrap_or(address);
         if path.ends_with("/favicon.ico") {
@@ -950,8 +831,6 @@ impl Session<'_> {
         });
     }
 
-    /// Lets a request for a file through when the file is in the work folder, and fails it when it is not, so a page
-    /// cannot put a file from outside the work folder on its screen.
     async fn decide(&mut self, params: &Value, session: Option<&str>) {
         let Some(request) = params.get("requestId").and_then(Value::as_str) else {
             return;
@@ -960,7 +839,6 @@ impl Session<'_> {
             .pointer("/request/url")
             .and_then(Value::as_str)
             .unwrap_or_default();
-        // The lookup reads the disk (each link on the way is followed), so it runs off the async threads (R19).
         let inside = match url::file_path(address) {
             Some(path) => {
                 let work = self.work.clone();
@@ -984,11 +862,10 @@ impl Session<'_> {
                 json!({"requestId": request, "errorReason": "AccessDenied"}),
             )
         };
-        // R4 reason: the answer to this command is not waited for; a browser that is gone ends the look at the next read.
+        // WHY: the answer to this command is not waited for; a browser that is gone ends the look at the next read.
         self.wire.send(method, answer, session).await.ok();
     }
 
-    /// A message of the injected script: a first request for a frame, a frame, or the title and text at load.
     fn bound(&mut self, params: &Value) {
         if params.get("name").and_then(Value::as_str) != Some(BINDING) {
             return;
@@ -1015,7 +892,6 @@ impl Session<'_> {
         }
     }
 
-    /// An exception nothing caught.
     fn thrown(&mut self, params: &Value) {
         let Some(details) = params.get("exceptionDetails") else {
             return;
@@ -1039,7 +915,6 @@ impl Session<'_> {
         });
     }
 
-    /// A `console.error`, or a `console.assert` that failed.
     fn console(&mut self, params: &Value) {
         let kind = params.get("type").and_then(Value::as_str);
         if kind != Some("error") && kind != Some("assert") {
@@ -1087,7 +962,6 @@ impl Session<'_> {
         });
     }
 
-    /// An error the browser logged: not one of the network's, which the failed requests already name.
     fn logged(&mut self, params: &Value) {
         let Some(entry) = params.get("entry") else {
             return;
@@ -1116,7 +990,6 @@ impl Session<'_> {
         });
     }
 
-    /// The first frame of `frames` in the page's own files, when it is not `top`.
     fn own_frame(&self, frames: Option<&Value>, top: Option<&Place>) -> Option<Place> {
         frames?
             .as_array()?
@@ -1138,7 +1011,6 @@ impl Session<'_> {
     }
 }
 
-/// The picture's request: its command (none when it could not be sent), when it was sent, and when its wait ends.
 struct PictureAsk {
     asked: Option<u64>,
     at: Instant,
@@ -1146,8 +1018,6 @@ struct PictureAsk {
 }
 
 impl PictureAsk {
-    /// Asks the page `page` for its picture. The wait is the same whenever the picture is asked for: `waits.shot` after the
-    /// window's end (or after the ask, when that is later), so a picture asked for early has the time it asked early too.
     async fn ask(session: &mut Session<'_>, page: &str, window_end: Instant) -> Self {
         let at = Instant::now();
         let by = (at.max(window_end) + session.waits.shot).min(session.end);
@@ -1163,11 +1033,6 @@ impl PictureAsk {
     }
 }
 
-/// When to ask for the picture, so that it comes as the window ends: `end` less the longest stretch without a frame so
-/// far (a stretch still going counts, and the one from the window's start to the first frame), at most `lead`. A picture
-/// needs a frame of its own, which a page that draws in software takes as long to make as any other, so a page whose
-/// frames come every second is asked a second before the window ends, and one that draws at 60 a second a frame before:
-/// asked at the end, it would wait that long again after it. Never before `start`.
 pub(super) fn picture_due(
     frames: &[Instant],
     start: Instant,
@@ -1184,14 +1049,12 @@ pub(super) fn picture_due(
         longest = longest.max(at.saturating_duration_since(last));
         last = at;
     }
-    // The stretch still going is as long as the time since `last`, and equals the time left at their midpoint.
     let midpoint = last + end.saturating_duration_since(last) / 2;
     let after_longest = end.checked_sub(longest).unwrap_or(start);
     let earliest = end.checked_sub(lead).unwrap_or(start);
     earliest.max(after_longest.min(midpoint)).max(start)
 }
 
-/// A place from an address and a 0-based line and column, as the protocol counts them; the report counts from 1.
 fn place(address: Option<&str>, line: Option<&Value>, column: Option<&Value>) -> Option<Place> {
     let address = address.filter(|address| !address.is_empty())?;
     let file = address
@@ -1214,7 +1077,6 @@ fn place(address: Option<&str>, line: Option<&Value>, column: Option<&Value>) ->
     })
 }
 
-/// The title and text length the page said, from `{title, text}`.
 fn said_of(value: Option<&Value>) -> Option<(String, u64)> {
     let value = value?;
     let title = value.get("title").and_then(Value::as_str)?.to_owned();
@@ -1222,7 +1084,6 @@ fn said_of(value: Option<&Value>) -> Option<(String, u64)> {
     Some((title, text))
 }
 
-/// The reading of a picture, from the helper's `{w, h, colours, main, other}`.
 fn shot_of(value: &Value) -> Option<Shot> {
     let number = |key: &str| {
         value
@@ -1239,12 +1100,10 @@ fn shot_of(value: &Value) -> Option<Shot> {
     })
 }
 
-/// A duration as the report's unit.
 fn millis(duration: Duration) -> Millis {
     Millis::new(u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
 }
 
-/// How long since `start`.
 fn elapsed(start: Instant) -> Millis {
     millis(start.elapsed())
 }

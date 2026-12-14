@@ -1,5 +1,3 @@
-//! The list of the work folder's files the `@` mention offers: the shared walk, bounded, with every omission counted.
-
 use std::fs;
 
 use tokio_util::sync::CancellationToken;
@@ -84,8 +82,6 @@ async fn a_link_is_not_followed_not_listed_and_counted() {
     assert_eq!(found.not_utf8, 0, "and every name here is UTF-8");
 }
 
-// macOS file systems refuse a name that is not UTF-8 (`Illegal byte sequence` on create), so the case cannot be made
-// there; the walk's handling of such a name is the same code on every Unix.
 #[cfg(all(unix, not(target_os = "macos")))]
 #[tokio::test]
 async fn a_name_that_is_not_utf8_is_counted_and_not_listed() {

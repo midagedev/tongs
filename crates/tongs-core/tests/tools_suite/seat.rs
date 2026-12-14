@@ -1,6 +1,3 @@
-//! The `shell` tool against a scripted executor: what it asks the seat for, and what it does with the events that come
-//! back. No process starts here, so these run the same on every platform.
-
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,19 +12,14 @@ use tongs_core::workfolder::WorkFolder;
 
 use crate::support::{TempDir, bounded};
 
-/// What the fake does for one command.
 #[derive(Clone)]
 struct Script {
     first: Vec<Event>,
     after_end: Vec<Event>,
     exit: ExitReport,
-    /// How the exit says the output ended.
     output_end: OutputEnd,
-    /// When set, `next` has nothing to say until `end` is called.
     hang_until_end: bool,
-    /// Cancelled the first time `next` is asked: the cancel arrives while the command runs, at the same place every run.
     cancel_on_first_next: Option<CancellationToken>,
-    /// What `end` says it found: the command was running, or had exited before.
     end_outcome: EndOutcome,
 }
 
@@ -89,7 +81,6 @@ impl RunningCommand for FakeRunning {
                 return Ok(event);
             }
             if self.hang && !self.ended {
-                // Nothing to say until `end`: the caller drops this call when it ends the command, and asks again.
                 std::future::pending::<()>().await;
             }
             self.exited = true;
@@ -214,8 +205,6 @@ async fn the_seat_is_asked_for_sh_dash_c_in_the_planned_folder_with_exactly_the_
     );
 }
 
-/// 2026-12-11: the person's own line gets the environment the chat was started with, and the model's call
-/// gets the host's allow-list, from the one tool: they differ in the constructor and in nothing else.
 #[tokio::test]
 async fn a_persons_line_is_started_with_the_inherited_environment_and_the_models_call_with_the_allow_list()
  {
@@ -258,8 +247,8 @@ async fn a_persons_line_is_started_with_the_inherited_environment_and_the_models
 #[tokio::test]
 async fn output_split_inside_a_character_is_joined_before_it_is_read() {
     let bytes = "caf\u{e9} \u{1f600} ok\n".as_bytes();
-    let (left, right) = bytes.split_at(4); // inside the two-byte e-acute
-    let (middle, tail) = right.split_at(3); // inside the four-byte emoji
+    let (left, right) = bytes.split_at(4);
+    let (middle, tail) = right.split_at(3);
     let rig = rig(
         "seat_split",
         exits(0, &[left, middle, tail]),
@@ -318,8 +307,8 @@ async fn a_timeout_asks_the_seat_to_end_the_group_once_and_still_reads_what_came
         1,
         "end was asked for exactly once"
     );
-    // Re-pinned 2026-12-13: the result of a call the timeout ended ends with the note that says which limit it was
-    // (the default, here 1 ms, since the call named none) and what to do next, after the output. Red before the change:
+    // RE-PIN(2026-12-13): the result of a call the timeout ended ends with the note that says which limit it was (the
+    // default, here 1 ms, since the call named none) and what to do next, after the output. Red before the change:
     // `ends_with("before\nduring-end\n")` failed on that line. The whole text is pinned, so the bytes written while the
     // group ended are still shown to be in it, in their place, which the old tail check did only by their being last.
     assert_eq!(

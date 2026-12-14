@@ -1,11 +1,9 @@
 #![cfg(test)]
-//! An engine a test never calls, for the tests that open, view and move a session without sending a request.
 
 use tongs_core::BoxFuture;
 use tongs_core::engine::{CancellationToken, Completion, Engine, EngineError, EngineId, Sink};
 use tongs_core::wire::ChatRequest;
 
-/// An engine the test never calls: opening, viewing and moving send nothing.
 pub(crate) struct Silent {
     pub(crate) id: EngineId,
 }

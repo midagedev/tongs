@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! The todo tool through the loop (design §7.11), with the public API and the scripted engine: the call's answer in a
-//! `tool` entry, the call in `plan` mode, and what the model is shown at the tail of a request, each once: a list
-//! carried into a later run, a person's edit, and the nudge once a run and never twice.
 
 use std::sync::Arc;
 
@@ -19,14 +16,11 @@ use tongs_core::workfolder::WorkFolder;
 
 use super::support::{Rig, Step, TEST_GRACE, TempDir, kinds, result_of, rig};
 
-/// Three steps: one done, one doing, one pending.
 const THREE: &str = r#"{"items":[{"text":"a","state":"done"},{"text":"b","state":"doing"},{"text":"c","state":"pending"}]}"#;
 
-/// Two pending steps and none doing.
 const TWO_LEFT: &str =
     r#"{"items":[{"text":"a","state":"pending"},{"text":"b","state":"pending"}]}"#;
 
-/// The built-in tools and `todo`, in the mode `seat` holds (`None`: no mode seat, every call allowed).
 fn with_todo(seat: Option<Arc<ModeSeat>>, steps: Vec<Step>) -> Rig {
     let mut registry =
         Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("the built-in tools register");
@@ -34,7 +28,6 @@ fn with_todo(seat: Option<Arc<ModeSeat>>, steps: Vec<Step>) -> Rig {
         .register(Arc::new(TodoTool::new().expect("the todo tool")))
         .expect("todo registers once");
     let approver: Arc<dyn tongs_core::tools::Approver> = match &seat {
-        // No answers: a request to the person would end the run.
         Some(_) => Arc::new(Scripted::new(Vec::new())),
         None => Arc::new(AllowAll),
     };
@@ -46,14 +39,12 @@ fn with_todo(seat: Option<Arc<ModeSeat>>, steps: Vec<Step>) -> Rig {
     rig().toolset(tools).build(steps)
 }
 
-/// A session listing `read` and `todo` over `dir`.
 fn spec(dir: &TempDir) -> SessionSpec {
     SessionSpec::new()
         .tools(["read", "todo"])
         .work(WorkFolder::new([dir.path()]).expect("grant the test directory"))
 }
 
-/// The role and the text of the last message of the request `body`.
 fn last_message(body: &[u8]) -> (String, String) {
     let value: Value = serde_json::from_slice(body).expect("the request body is JSON");
     let message = value["messages"]
@@ -70,7 +61,6 @@ fn three() -> TodoList {
     TodoList::parse(THREE).expect("a list")
 }
 
-/// The list on the session's active path.
 async fn list_of(rig: &Rig, session: &Session) -> TodoList {
     let tree = Journal::view(rig.store.as_ref(), session.id())
         .await
@@ -191,7 +181,6 @@ async fn a_carried_list_is_shown_once_at_the_tail_of_the_next_run_s_first_messag
         .prompt(UserInput::typed("Go."), token())
         .await
         .unwrap();
-    // Run 2 carries the list with two items left: its first message ends with the block, once.
     session
         .prompt(UserInput::typed("And?"), token())
         .await
@@ -209,7 +198,6 @@ async fn a_carried_list_is_shown_once_at_the_tail_of_the_next_run_s_first_messag
         ),
         "the block and the line that says to continue it or clear it, at the tail, after the person's words"
     );
-    // Run 3: nothing changed, so nothing is shown again.
     session
         .prompt(UserInput::typed("And now?"), token())
         .await
@@ -301,7 +289,6 @@ async fn the_nudge_asks_once_a_run_and_never_twice_and_off_asks_nothing() {
     );
     let session = rig.harness.new_session(spec(&dir)).await.unwrap();
     let token = CancellationToken::new;
-    // Off, the default: the model ends the run and the run ends.
     session
         .prompt(UserInput::typed("Go."), token())
         .await
@@ -316,8 +303,6 @@ async fn the_nudge_asks_once_a_run_and_never_twice_and_off_asks_nothing() {
     );
     assert_eq!(rig.engine.seen().len(), 2, "off: two requests");
 
-    // Once: the model ends the run with items left and no call, the run asks once more, and the model's second end is
-    // the run's.
     session.set_todo_nudge(Nudge::Once).expect("no run is on");
     let end = session
         .prompt(UserInput::typed("Again."), token())
@@ -352,8 +337,6 @@ async fn the_nudge_asks_once_a_run_and_never_twice_and_off_asks_nothing() {
     );
 }
 
-// 2026-12-13 (issue #26): Event::CallFinished carries the validated TodoList from the call's final arguments, so a
-// surface builds the live checklist without depending on streamed CallArgs pieces.
 #[tokio::test]
 async fn call_finished_carries_the_validated_todo_list_from_final_arguments() {
     use tongs_core::events::Event;

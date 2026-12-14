@@ -1,5 +1,3 @@
-//! What each answer says of the engine, as pure functions of the bytes and counts it sent back: no clock, no network.
-
 use serde_json::Value;
 
 use super::cases::{TOOL_ARGUMENT, TOOL_NAME, ToolBudget};
@@ -14,12 +12,10 @@ use crate::outcome::{Digests, Prior, Series, floor};
 use crate::units::Tokens;
 use crate::wire::{ChatRequest, WireVersion};
 
-/// Wire tokens as the core's: the same count, in the type the facts use.
 fn tokens(wire: crate::engine::openai::Tokens) -> Tokens {
     Tokens::new(wire.get())
 }
 
-/// Whether the stream carried the usage a request with `include_usage` asks for.
 pub(super) fn usage(report: &Report) -> Check<UsageSeen> {
     match (report.usage_prompt, report.usage_completion) {
         (Some(prompt), Some(completion)) => Check::Passed(UsageSeen {
@@ -31,7 +27,6 @@ pub(super) fn usage(report: &Report) -> Check<UsageSeen> {
     }
 }
 
-/// Whether the server says how much of the prompt it served from its cache, and in which of its two spellings.
 pub(super) fn cached(done: &Sampled) -> Check<CachedSeen> {
     let Reused::Reported { prompt, cached } = done.reused else {
         return Check::NotDeclared;
@@ -50,12 +45,10 @@ pub(super) fn cached(done: &Sampled) -> Check<CachedSeen> {
     })
 }
 
-/// The prompt-processing rate the server's `timings` gave for a request that read its prompt.
 pub(super) fn speed(report: &Report) -> Check<SpeedSeen> {
     let Some(timings) = report.timings else {
         return Check::NotDeclared;
     };
-    // A rate that rounds down to 0 tokens a second is no rate a time can be divided by (`PrefillRate` is at least 1).
     let Some(rate) = timings.prompt_rate.filter(|rate| rate.get() > 0) else {
         return Check::Failed(Failure::NoRate);
     };
@@ -70,9 +63,6 @@ pub(super) fn speed(report: &Report) -> Check<SpeedSeen> {
     })
 }
 
-/// The prompt rate once a later request that read a prompt has answered: that request's when the first request's rate
-/// (`first`) is under a [`STARTUP_FACTOR`]th of it, with the first's kept beside it, else `first` as it was. A later read
-/// that is no rate leaves `first` alone, as does a first read that is no rate: this only sets a start-up aside.
 pub(super) fn speed_after(first: &Check<SpeedSeen>, later: &Report) -> Check<SpeedSeen> {
     let (Check::Passed(seen), Check::Passed(next)) = (first, speed(later)) else {
         return first.clone();
@@ -86,7 +76,6 @@ pub(super) fn speed_after(first: &Check<SpeedSeen>, later: &Report) -> Check<Spe
     first.clone()
 }
 
-/// The digest after each whole-message prefix of the request: element 0 is `d₀`.
 fn chain(request: &ChatRequest) -> Vec<PrefixDigest> {
     let mut digests = vec![PrefixDigest::root(
         WireVersion::CURRENT,
@@ -100,12 +89,6 @@ fn chain(request: &ChatRequest) -> Vec<PrefixDigest> {
     digests
 }
 
-/// The reuse rule the three counts show, if one of tongs' rules fits them: the slack the exact repeat re-read, as
-/// `live-append`, or `whole` when the exact repeat reused nothing (it lacked the first answer) and the extension reused
-/// at least what `whole`'s floor says (the same floor a session's verdict reads). Anything else is named, with the
-/// numbers, and no rule is made up for it. `cut` is the limit the plain answers were cut at before any text, when the
-/// answer the extension sent back was: a rule that fits is then shown with it, and counts that fit none are
-/// [`Skipped::CutNoRule`], where an answer with text would be [`Failure::NoRule`].
 pub(super) fn reuse(
     base: &ChatRequest,
     extension: &ChatRequest,
@@ -149,7 +132,7 @@ pub(super) fn reuse(
     } else {
         let slack = repeat.prompt.checked_sub(repeat.cached).unwrap_or_default();
         let Some(slack) = PositiveTokens::new(slack) else {
-            // R4 reason: an exact repeat that re-reads nothing is no `live-append` (its slack is at least the last
+            // WHY: an exact repeat that re-reads nothing is no `live-append` (its slack is at least the last
             // token); no other rule is shown by three counts, so it is named as it is.
             return Check::Failed(Failure::NoRule { repeat, extended });
         };
@@ -164,7 +147,6 @@ pub(super) fn reuse(
             extended,
             cut,
         }),
-        // Counts that fit no rule after an answer that was reasoning alone are not the server's failure.
         _ => cut.map_or(
             Check::Failed(Failure::NoRule { repeat, extended }),
             |allowed| {
@@ -178,23 +160,16 @@ pub(super) fn reuse(
     }
 }
 
-/// The finish reason of an answer a token limit ended.
 const LENGTH: &str = "length";
 
-/// Whether the answer ended at the limit it was asked with.
 fn ended_by_limit(answer: &Answer) -> bool {
     answer.finish.as_deref() == Some(LENGTH)
 }
 
-/// Whether a plain answer was cut before it said anything: the limit ended it with no text (reasoning alone, or nothing).
 pub(super) fn cut_before_text(answer: &Answer) -> bool {
     ended_by_limit(answer) && answer.text.trim().is_empty()
 }
 
-/// Whether the answer is a native call of the offered tool with arguments that parse, and, when two were asked for, how
-/// many came. An answer the limit `budget` cut is judged only by what it finished: a whole call stands, and anything the
-/// cut could account for (no call, a last call whose arguments stop short, one call where two were asked) is not judged,
-/// never read as the model's failure.
 pub(super) fn tools(answer: &Answer, two_asked: bool, budget: ToolBudget) -> Check<ToolsSeen> {
     let cut = ended_by_limit(answer);
     let unjudged = Check::NotChecked(Skipped::CutByLimit {

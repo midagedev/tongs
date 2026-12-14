@@ -1,6 +1,3 @@
-//! What `/memory` shows: the two notes files as they stand when the command is typed, or that memory is off. The read is
-//! blocking file work, done by the runtime on a blocking thread (R19); the answer is a pure map to what the UI is told.
-
 use tongs_core::events::Refusal;
 use tongs_core::memory::{MemoryError, Notebook};
 use tongs_tui::UiEvent;
@@ -8,15 +5,8 @@ use tongs_tui::UiEvent;
 use super::map::note_of;
 use crate::memory::listing;
 
-/// What `/memory` says when memory is off: nothing was read, so nothing is shown of the files.
 const OFF: &str = "memory is off, so no notes file is read or written in this chat. The config file's `memory` set to `on`, and starting the chat without --no-memory, turn it on; `tongs memory` lists the files either way.";
 
-/// The text `/memory` draws for a chat whose notebook is `notebook` (`None` when memory is off): each file's path and its
-/// lines. Blocking.
-///
-/// # Errors
-///
-/// [`MemoryError::NotText`] or [`MemoryError::Io`] for a file that cannot be read.
 pub(super) fn shown(notebook: Option<&Notebook>) -> Result<String, MemoryError> {
     match notebook {
         Some(book) => listing(book.places()),
@@ -24,7 +14,6 @@ pub(super) fn shown(notebook: Option<&Notebook>) -> Result<String, MemoryError> 
     }
 }
 
-/// What the UI is told of the read's end: the listing, or a row that says why a file could not be read.
 pub(super) fn memory_event(result: Result<String, MemoryError>) -> UiEvent {
     match result {
         Ok(text) => UiEvent::MemoryListed { text },

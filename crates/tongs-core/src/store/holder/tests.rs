@@ -1,12 +1,9 @@
-//! The lock file's record: what names a holder, and each way a file names nobody.
-
 use std::io::{self, Read};
 
 use crate::ids::IdsError;
 
 use super::{Holder, HolderToken, RECORD_MAX, Unnamed};
 
-/// A holder with pid 4242 and a token of `n`s.
 fn holder(n: u8) -> Holder {
     Holder::new(4242, HolderToken::from_bytes([n; 16]))
 }
@@ -110,7 +107,6 @@ fn a_file_that_is_not_the_exact_record_names_nobody_and_each_has_its_reason() {
     }
 }
 
-/// A source that never ends and that says so when it is asked for more than a bound allows.
 struct Endless {
     served: usize,
 }

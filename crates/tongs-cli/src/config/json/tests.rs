@@ -1,5 +1,3 @@
-//! The reader takes what `serde_json` takes, and refuses a key given twice.
-
 use serde_json::json;
 
 use super::parse;
@@ -46,14 +44,11 @@ fn text_that_is_not_one_json_value_says_its_line_and_column() {
         ("{", "unclosed"),
         ("{\"a\": 1,}", "a trailing comma"),
         ("{\"a\": 1} {}", "two values"),
-        // 2026-12-11: a line that starts with `//` is a comment now (the next test), so the row that
-        // refused one is gone; a `//` anywhere else in a line is still no JSON.
         ("{\"a\": 1} // note\n", "a comment after a value"),
         ("{\"a\": // note\n 1}", "a comment inside a line's text"),
         ("/ note\n{}", "one slash"),
     ] {
         let error = parse(text).unwrap_err();
-        // An empty text ends at column 0 of line 1.
         assert!(error.line() >= 1, "{why}: {error}");
     }
 }
@@ -74,7 +69,6 @@ fn a_line_that_starts_with_two_slashes_is_a_comment_and_leaves_every_place_where
         json!({"a": 1, "b": "//not a comment"}),
         "a `//` inside a string is the string's"
     );
-    // The fault after the comments is named at its own line: 3 comment lines above it do not move it.
     let broken = "// one\n// two\n{\n  \"a\": 1,\n  // three\n  \"a\": 2\n}";
     let error = parse(broken).unwrap_err();
     assert!(error.to_string().contains("duplicate key `a`"), "{error}");

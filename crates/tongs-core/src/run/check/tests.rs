@@ -1,6 +1,3 @@
-//! Which pages are due, read from a record of changes, looks and checks; and the lines a check gives a person. The run
-//! loop's side is in `tests/run_api/check.rs`.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -41,7 +38,6 @@ impl Drop for Scratch {
     }
 }
 
-/// The pages `record` makes due in `scratch`, as shown, every page taken to exist unless `gone` names it.
 fn due(scratch: &Scratch, record: &Record, gone: &[&str]) -> Vec<String> {
     let work = scratch.work();
     let places: BTreeMap<String, WorkPath> = record
@@ -83,7 +79,6 @@ fn record(changes: &[(usize, &str)], opened: &[(usize, &str)], checks: &[usize])
     }
 }
 
-/// A syntax check's record of `path` by `by`, with `open` findings left.
 fn checked(path: &str, by: By, open: u32) -> CheckRecord {
     CheckRecord {
         path: path.to_owned(),

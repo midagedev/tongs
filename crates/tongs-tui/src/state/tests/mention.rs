@@ -1,5 +1,3 @@
-//! The `@` file mention and the search through the prompt history, through [`reduce`], with no terminal.
-
 use super::super::*;
 use super::{enter, event, screen, state, type_text};
 use crate::composer::HISTORY_LIMIT;
@@ -27,7 +25,6 @@ fn listing(files: &[&str], cut: Cut) -> UiEvent {
     }
 }
 
-/// The hint row: the last row of the screen.
 fn hint(s: &State) -> String {
     let (rows, _) = screen(s);
     rows.last()
@@ -37,7 +34,6 @@ fn hint(s: &State) -> String {
         .to_owned()
 }
 
-/// A state whose work folder has been walked once, with `files`, and whose composer holds `typed`.
 fn listed(files: &[&str], typed: &str) -> State {
     let mut s = state(60, 14);
     type_text(&mut s, typed);
@@ -384,9 +380,6 @@ fn the_mention_is_off_where_the_composer_does_not_take_keys() {
     );
 }
 
-// --- the prompt history --------------------------------------------------------------------------------------------
-
-/// `line` typed and sent, and its turn ended, so the next line is a new message and not a queued one.
 fn sent(s: &mut State, line: &str) {
     type_text(s, line);
     enter(s);
@@ -511,7 +504,6 @@ fn ctrl_r_while_the_earlier_prompts_are_being_read_says_so_instead_of_ringing_th
 
 #[test]
 fn a_key_that_finds_nothing_with_no_read_out_or_a_failed_one_shows_no_reading_row() {
-    // No read was asked (history off): Up on an empty composer does what it did.
     let mut s = state(60, 14);
     key(&mut s, Key::plain(KeyCode::Up));
     assert!(
@@ -524,7 +516,6 @@ fn a_key_that_finds_nothing_with_no_read_out_or_a_failed_one_shows_no_reading_ro
         [Effect::Bell],
         "and Ctrl-R rings"
     );
-    // A read that failed is no longer out.
     let mut s = state(60, 14);
     event(&mut s, UiEvent::HistoryReading);
     event(&mut s, UiEvent::HistoryFailed);
@@ -883,8 +874,6 @@ fn a_change_of_the_text_by_anything_but_the_search_ends_the_search_as_esc_does_a
 #[test]
 fn the_keys_of_the_mention_and_the_search_are_not_in_the_composers_table_so_held_keys_leave_them_out()
  {
-    // A draft made of the keys typed while a session opens keeps only the keys the composer's table uses
-    // (`State::edits`): Tab, Ctrl-N, Ctrl-P and Ctrl-R are none of them, as Ctrl-G is none.
     for key in [
         Key::plain(KeyCode::Tab),
         Key::ctrl('n'),

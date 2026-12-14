@@ -1,54 +1,3 @@
-//! The reasoning effort a session's requests ask for: the `--effort` flag, else the config file's `effort`, held to what
-//! the engine is declared to take.
-//!
-//! How a server takes an ask to think less or more is a fact about the server that no request reveals, and a field it does
-//! not know may be refused or taken and ignored. The person who set the engine up knows, so the engine's entry says it
-//! (`effort_field`, a named choice and never a guess from the address), and a server may say it of itself at `/props`
-//! (below); tongs sends nothing else:
-//!
-//! | `effort_field` | takes | sent as |
-//! |---|---|---|
-//! | `reasoning_effort` | the levels in the entry's `effort_levels` | the request field `reasoning_effort` |
-//! | `thinking` | `off` | the request field `thinking`, `{"type":"disabled"}` |
-//! | `template_kwargs` | `off` | the session's render settings, `{"enable_thinking":false}`, in its first header |
-//! | `reasoning_budget` | every level, and `off` | a level is the request field `reasoning_budget`, a count of tokens from [`BUDGETS`] or the entry's `effort_budgets`; `off` is the render settings of `template_kwargs` |
-//!
-//! A value the entry does not declare, and any value for an entry that declares nothing, is a refusal by name before the
-//! first request. Of the four only `template_kwargs`, and `off` of `reasoning_budget`, are in the header, so a session
-//! that did not start with it is not given it later: a reopen or a move that asks for it says so by name. The converse is
-//! refused too: a session started with thinking off in its header is not given a budget later, since the server ignores a
-//! budget on a prompt that has no thought to cap.
-//!
-//! `off` of `reasoning_budget` is the template's own switch and not a budget of 0: the switch is what was measured to take
-//! the thought away, and a server may read 0 as the same, as a cut at the first token, or refuse it.
-//!
-//! # The default
-//!
-//! An engine declared to take `reasoning_budget`, with no effort set by the flag, the engine's entry or the file, and
-//! none carried by the session, is asked for [`DEFAULT_LEVEL`]. Every other `effort_field` keeps sending nothing until an
-//! effort is set. The default is a state of its own ([`Settled::defaulted`]), never an asked effort: a session that
-//! carries a level of its own is not moved to the default by a reopen, and a flag, the entry or the file wins over it.
-//!
-//! # Where the field comes from
-//!
-//! An engine's entry is the first place that declares how it takes an effort, and the only one that can name any of the four.
-//! An entry that declares no `effort_field` (every start by `--endpoint` alone) is read as `reasoning_budget` when a fact
-//! says its server takes a thinking budget in each request ([`ThinkingBudget`]). A fact has four sources, in the order a
-//! start reads them, the first three costing nothing: what `tongs doctor --save` kept of a declaration or of an ask
-//! ([`Source::Saved`], [`Source::AskedBefore`]), what the server's `/props` declares now (`reasoning_budget: "request"`,
-//! [`Source::Declared`]), and, where those say nothing, one request that carries the field ([`Source::Asked`]). The entry wins:
-//! one that declares a field keeps it, whatever a fact says, and never asks. A fact is kept per engine id, which is known
-//! once the engine is connected, so an ask of an entry that declares no field is not refused until the connect has read the
-//! facts ([`Ask::waits_for_facts`], [`Ask::settle`]).
-//!
-//! The one request ([`tongs_core::probe::ask_budget`], made by `learn`) asks whether the server refuses the field, which
-//! is the only thing a request can show: a field a server ignores costs nothing, and one it refuses would fail a start, so
-//! the field goes out only on a fact. A 2xx keeps [`ThinkingBudget::PerRequest`], a 400 or a 422 keeps
-//! [`ThinkingBudget::Refused`] (neither is asked again), and an answer that settles nothing keeps nothing, sends none, and is
-//! said ([`Silence`], the row [`Settled::unlearned_line`]). A server that takes the field and ignores it is sent the field to
-//! no effect. A start that asks for `--effort off` asks nothing: it has no budget to send. `$TONGS_ASK_BUDGET=off` stops the
-//! request. [`Learned::of`] and [`Learned::asked`] are the places that decide.
-
 mod learn;
 
 use std::fmt;
@@ -68,19 +17,14 @@ use crate::args::ArgError;
 use crate::config::{self, Origin, Resolved};
 use crate::failure::Failure;
 
-/// The render settings `template_kwargs` writes for `off`.
 const TEMPLATE_OFF: &str = r#"{"enable_thinking":false}"#;
 
-/// Plain statement when a server's answer does not confirm that a thinking-budget field was read.
 pub(crate) const BUDGET_UNCONFIRMED: &str = "the server's answer gives no sign it was read";
 
-/// What tongs did when asking for a thinking budget of `tokens` via `field`: the one phrasing shared by the chat,
-/// `tongs run` and `tongs doctor`.
 pub(crate) fn asked_for_budget(tokens: u32, field: &str) -> String {
     format!("asked for a budget of {tokens} via {field}")
 }
 
-/// What tongs did when asking for `budget` (a token count or `-1` unbounded) via `field`.
 pub(crate) fn asked_budget_words(budget: ReasoningBudget, field: &str) -> String {
     match budget {
         ReasoningBudget::Tokens(tokens) => asked_for_budget(tokens, field),
@@ -88,9 +32,6 @@ pub(crate) fn asked_budget_words(budget: ReasoningBudget, field: &str) -> String
     }
 }
 
-/// What each level of effort asks for, in tokens of thinking, from an engine whose `effort_field` is `reasoning_budget`: the
-/// one table the docs and the help are tested against ([`Budgets::words`]). The engine's `effort_budgets` may replace a
-/// level's.
 // PIN(2026-12-12): a first measurement, one saved agent request (a 5,090-token prompt that asks for a large file) replayed
 // 8 times a setting against a 35B mixture-of-experts model on bloomery-serve, the server's own sampler (temperature 0.8):
 // with the thought unbounded the median answer took 24,911 completion ids, a median 53,905 characters of it thought, and
@@ -108,12 +49,10 @@ pub(crate) const BUDGETS: [(ReasoningEffort, ReasoningBudget); 5] = [
     (ReasoningEffort::Max, ReasoningBudget::Unbounded),
 ];
 
-/// The level an engine declared to take `reasoning_budget` is asked for when no effort is set anywhere.
 // PIN(2026-12-12): `medium`, 4096 tokens: of the two budgets the first measurement above tried, the one that kept the most
 // thought (anomalous first answers 1 of 8 against 2 of 8 for `low`, a gap n = 8 cannot rank); `off` was 0 of 8.
 pub(crate) const DEFAULT_LEVEL: ReasoningEffort = ReasoningEffort::Medium;
 
-/// The budget of each level an engine's requests carry: [`BUDGETS`] with the engine's own `effort_budgets` over it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Budgets {
     low: ReasoningBudget,
@@ -129,12 +68,9 @@ impl Default for Budgets {
     }
 }
 
-/// A merged table whose levels do not each take more than the one below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NotIncreasing {
-    /// The lower of the two levels, and its budget.
     pub(crate) lower: (ReasoningEffort, ReasoningBudget),
-    /// The level above it, whose budget is not above the lower's.
     pub(crate) higher: (ReasoningEffort, ReasoningBudget),
 }
 
@@ -153,7 +89,6 @@ impl fmt::Display for NotIncreasing {
     }
 }
 
-/// Whether `lower` takes fewer tokens than `higher`, `-1` taking more than any count.
 const fn below(lower: ReasoningBudget, higher: ReasoningBudget) -> bool {
     match (lower, higher) {
         (ReasoningBudget::Tokens(low), ReasoningBudget::Tokens(high)) => low < high,
@@ -163,7 +98,6 @@ const fn below(lower: ReasoningBudget, higher: ReasoningBudget) -> bool {
 }
 
 impl Budgets {
-    /// [`BUDGETS`], as the table.
     pub(crate) fn standard() -> Self {
         let mut table = Self {
             low: ReasoningBudget::Unbounded,
@@ -178,12 +112,6 @@ impl Budgets {
         table
     }
 
-    /// [`BUDGETS`] with `given` over it.
-    ///
-    /// # Errors
-    ///
-    /// [`NotIncreasing`] for the first two neighbouring levels of the merged table where the upper does not take more than
-    /// the lower: the check is of the whole table, so `low` alone given above the default `medium` is refused.
     pub(crate) fn with(
         given: &[(ReasoningEffort, ReasoningBudget)],
     ) -> Result<Self, NotIncreasing> {
@@ -204,7 +132,6 @@ impl Budgets {
         Ok(table)
     }
 
-    /// The budget `level` asks for.
     pub(crate) const fn of(self, level: ReasoningEffort) -> ReasoningBudget {
         match level {
             ReasoningEffort::Low => self.low,
@@ -225,12 +152,10 @@ impl Budgets {
         }
     }
 
-    /// Every level and its budget, lowest first.
     fn each(self) -> [(ReasoningEffort, ReasoningBudget); 5] {
         ReasoningEffort::ALL.map(|level| (level, self.of(level)))
     }
 
-    /// The table in the words the docs and the help give it: `low 1024, medium 4096, …, max -1`.
     pub(crate) fn words(self) -> String {
         self.each()
             .iter()
@@ -240,17 +165,13 @@ impl Budgets {
     }
 }
 
-/// What a person asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effort {
-    /// No thinking, as the engine takes the ask.
     Off,
-    /// A level of effort.
     Level(ReasoningEffort),
 }
 
 impl Effort {
-    /// The effort a word names: `off`, `low`, `medium`, `high`, `xhigh` or `max`.
     pub(crate) fn from_word(word: &str) -> Option<Self> {
         if word == "off" {
             return Some(Self::Off);
@@ -258,7 +179,6 @@ impl Effort {
         ReasoningEffort::from_word(word).map(Self::Level)
     }
 
-    /// The word the effort is spelled with, in a flag and in the file.
     pub(crate) const fn word(self) -> &'static str {
         match self {
             Self::Off => "off",
@@ -266,7 +186,6 @@ impl Effort {
         }
     }
 
-    /// Whether an engine declared to take its efforts as `field`, with `levels`, takes this one.
     pub(crate) fn declared(self, field: Option<EffortField>, levels: &[ReasoningEffort]) -> bool {
         match (self, field) {
             (
@@ -286,21 +205,15 @@ impl Effort {
     }
 }
 
-/// How an engine is declared to take an effort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EffortField {
-    /// The request field `reasoning_effort`, for the levels the entry lists.
     ReasoningEffort,
-    /// The request field `thinking`, for `off`.
     Thinking,
-    /// The session's render settings, for `off`.
     TemplateKwargs,
-    /// The request field `reasoning_budget` for every level, and the session's render settings for `off`.
     ReasoningBudget,
 }
 
 impl EffortField {
-    /// The field a word names.
     pub(crate) fn from_word(word: &str) -> Option<Self> {
         [
             Self::ReasoningEffort,
@@ -312,7 +225,6 @@ impl EffortField {
         .find(|field| field.word() == word)
     }
 
-    /// The word the field is spelled with in the file.
     pub(crate) const fn word(self) -> &'static str {
         match self {
             Self::ReasoningEffort => "reasoning_effort",
@@ -322,8 +234,6 @@ impl EffortField {
         }
     }
 
-    /// The field an engine whose kept facts say how it takes a thinking budget (`kept`) takes its efforts as: `None` for a
-    /// server that refused the field when it was asked.
     pub(crate) const fn kept(kept: ThinkingBudget) -> Option<Self> {
         match kept {
             ThinkingBudget::PerRequest => Some(Self::ReasoningBudget),
@@ -332,56 +242,36 @@ impl EffortField {
     }
 }
 
-/// Whose word it is that an engine takes a thinking budget, when its entry declares no `effort_field`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Source {
-    /// The server's `/props` said so at this start's connect.
     Declared,
-    /// `tongs doctor --save` kept such a declaration for the engine.
     Saved,
-    /// This start asked the server once, and it did not refuse the field.
     Asked,
-    /// An earlier start, or `tongs doctor --save`, asked the server once, and it did not refuse the field: kept for the engine.
     AskedBefore,
 }
 
-/// Whether a refusal of the field is this start's own finding or a kept one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Turned {
-    /// A kept fact says the server refused the field when it was asked: said at the start that learned it, and quiet after.
     Before,
-    /// This start asked, and the server refused with this status (400 or 422).
     Now(u16),
 }
 
-/// Why a start could not tell that a server takes a thinking budget, and sends none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Silence {
-    /// `/props` names `reasoning_budget` in a word tongs does not read: the server has said how it takes one, and not in a
-    /// way a request can be made for, so it is not asked.
     OtherWord,
-    /// Nothing declares it and no fact is kept, and no request was made: the ask is off (`$TONGS_ASK_BUDGET`), or no engine
-    /// is connected yet.
     NotAsked,
-    /// The request that asks settled nothing: the answer is not one that says the field is refused or taken.
     NoAnswer(NoAnswer),
 }
 
-/// What the server's `/props` said of a thinking budget at the connect: the one fact a start reads from the server itself,
-/// copied out of the adapter before the engine is handed to the harness.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Declaring {
-    /// `reasoning_budget` is `request`: each request takes an integer budget, `-1` for no cap.
     Request,
-    /// `reasoning_budget` is a word tongs does not read.
     OtherWord,
-    /// No document, or a document with no `reasoning_budget`: the server says nothing of it.
     #[default]
     Nothing,
 }
 
 impl Declaring {
-    /// What `declared`, the adapter's reading of `/props`, said.
     pub(crate) fn of(declared: Option<&Declaration>) -> Self {
         match declared {
             Some(declared) if declared.budget_per_request() => Self::Request,
@@ -394,23 +284,14 @@ impl Declaring {
     }
 }
 
-/// What a start learned of how the engine takes a thinking budget, apart from its entry: made by [`Learned::of`] and
-/// [`Learned::asked`] and by nothing else.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Learned {
-    /// A fact says the server takes a budget in each request (or did not refuse the field).
     Takes(Source),
-    /// The server refused the field when it was asked: none is sent.
     Refused(Turned),
-    /// Nothing says so.
     Unknown(Silence),
 }
 
 impl Learned {
-    /// What a start knows of an engine from the fact kept for it (`saved`) and what its server declares now (`declaring`),
-    /// before any request. A kept fact that says the server takes a budget stands first, which a person asked for or an
-    /// earlier ask settled; then the server's own word now, which stands over a kept refusal (the server may have changed since
-    /// it was asked); then a kept refusal. `Unknown(NotAsked)` is what a start may settle by asking ([`Learned::asked`]).
     pub(crate) fn of(saved: Option<&Fact<ThinkingBudget>>, declaring: Declaring) -> Self {
         let kept = saved.map(|fact| (fact.value, &fact.source));
         match (kept, declaring) {
@@ -425,7 +306,6 @@ impl Learned {
         }
     }
 
-    /// What the one request that asked the server came to.
     pub(crate) const fn asked(asked: BudgetAsked) -> Self {
         match asked {
             BudgetAsked::Taken => Self::Takes(Source::Asked),
@@ -434,56 +314,42 @@ impl Learned {
         }
     }
 
-    /// Whether asking the server could settle it: nothing declares it, no fact is kept, and no request was made yet.
     pub(crate) const fn may_be_asked(self) -> bool {
         matches!(self, Self::Unknown(Silence::NotAsked))
     }
 
-    /// What is known before the engine is connected: nothing.
     const fn before_the_connect() -> Self {
         Self::Unknown(Silence::NotAsked)
     }
 
-    /// The reason an ask of an engine whose entry declares no field is refused, when it is.
     const fn gap(self) -> Gap {
         match self {
             Self::Unknown(Silence::OtherWord) => Gap::OtherWord,
             Self::Unknown(Silence::NoAnswer(_)) => Gap::NoAnswer,
             Self::Refused(_) => Gap::Refused,
-            // A fact that says the server takes a budget gives the engine a field, so it never refuses for want of one.
             Self::Unknown(Silence::NotAsked) | Self::Takes(_) => Gap::NotAsked,
         }
     }
 }
 
-/// Where an engine's `effort_field` came from at this start.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum FieldFrom {
-    /// The engine's entry declares one.
     #[default]
     Entry,
-    /// The entry declares none, and this is what the start learned of the server.
     Learned(Learned),
 }
 
-/// Why an entry that declares no `effort_field` leaves an asked effort with nothing to be sent as.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Gap {
-    /// Nothing says the server takes a thinking budget, and no request was made to find out.
     NotAsked,
-    /// `/props` names `reasoning_budget` in a word tongs does not read.
     OtherWord,
-    /// The request that asks whether the server takes a budget got no answer that settles it.
     NoAnswer,
-    /// The server refused the field when it was asked.
     Refused,
 }
 
-/// What an engine is declared to take, kept with the effort settled so that a session's carried ask can be held to it too.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Declared {
     field: Option<EffortField>,
-    /// Bit `n` is [`ReasoningEffort::ALL`]`[n]`.
     levels: u8,
 }
 
@@ -497,7 +363,6 @@ impl Declared {
         Self { field, levels }
     }
 
-    /// Whether requests under `reasoning` are ones the engine is declared to take (none asked is always).
     fn takes(self, reasoning: &Reasoning) -> bool {
         let level_ok = reasoning.effort.is_none_or(|level| {
             self.field == Some(EffortField::ReasoningEffort)
@@ -513,28 +378,17 @@ impl Declared {
     }
 }
 
-/// What a start or a move settled: the fields of every request, whether the first header carries the switch, and what the
-/// engine is declared to take.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Settled {
-    /// The reasoning fields the requests carry; none when nothing was asked or the ask is in the header.
     pub(crate) reasoning: Reasoning,
-    /// Whether a session made now writes `{"enable_thinking":false}` as its render settings.
     pub(crate) template_off: bool,
-    /// Whether the start or the file asked for any effort.
     pub(crate) asked: bool,
-    /// The engine's default when `reasoning` is it and not an asked effort: nothing was asked and the engine is declared to
-    /// take a thinking budget ([`DEFAULT_LEVEL`]); `None` otherwise.
     pub(crate) defaulted: Option<Defaulted>,
-    /// Where the engine's `effort_field` came from: its entry, the server's `/props`, a kept fact, or nowhere.
     pub(crate) from: FieldFrom,
-    /// The JSON field name that carries a thinking budget when not the default (`reasoning_budget`).
     budget_field: Option<BudgetField>,
     declared: Declared,
 }
 
-/// The budget the engine's default asked for, and whether the highest level lifts it: all the line that says the default
-/// needs of the table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Defaulted {
     budget: ReasoningBudget,
@@ -542,11 +396,6 @@ pub(crate) struct Defaulted {
 }
 
 impl Settled {
-    /// The render settings a new session is made with, when the ask is in the header.
-    ///
-    /// # Errors
-    ///
-    /// [`Failure::SessionEffort`] when the constant settings are refused, which is a defect.
     pub(crate) fn settings(&self) -> Result<Option<RenderSettings>, Failure> {
         if !self.template_off {
             return Ok(None);
@@ -559,7 +408,6 @@ impl Settled {
             })
     }
 
-    /// The JSON field name that carries a thinking budget on the wire (`reasoning_budget` by default).
     pub(crate) fn budget_field_name(&self) -> &str {
         self.budget_field
             .as_ref()
@@ -568,7 +416,6 @@ impl Settled {
 }
 
 impl Settled {
-    /// A settled ask of nothing, for an engine declared as `field` with `levels`.
     pub(crate) fn declaring(field: Option<EffortField>, levels: &[ReasoningEffort]) -> Self {
         Self {
             declared: Declared::of(field, levels),
@@ -576,8 +423,6 @@ impl Settled {
         }
     }
 
-    /// This settled ask of nothing, with the engine's default where it has one: an engine declared to take
-    /// a thinking budget is asked for [`DEFAULT_LEVEL`] by `budgets`, and any other asks for nothing.
     fn by_default(self, budgets: Budgets, budget_field: Option<BudgetField>) -> Self {
         if self.declared.field != Some(EffortField::ReasoningBudget) {
             return Self {
@@ -601,7 +446,6 @@ impl Settled {
         }
     }
 
-    /// What the settled ask is, in words a row says.
     pub(crate) fn says(&self) -> String {
         if self.template_off {
             return if self.declared.field == Some(EffortField::ReasoningBudget) {
@@ -613,12 +457,7 @@ impl Settled {
         words(&self.reasoning)
     }
 
-    /// The line that says the engine's default is what the requests ask for, with what lifts it: `None` where the ask was
-    /// the person's and where the budget of the default is no cap. States only what tongs asked for (including the field
-    /// name) and never claims the budget took effect when the server's answer gives no sign it was read.
     pub(crate) fn default_line(&self) -> Option<String> {
-        // An ask the person made, or a budget with no cap, is not a default; but the request that probed the server
-        // was made all the same, and is said once.
         let Some(defaulted) = self.defaulted else {
             return self.asked_line();
         };
@@ -653,8 +492,6 @@ impl Settled {
         })
     }
 
-    /// The row of a probe request that got 2xx, said whatever the requests carry: it was made all the same, and a person
-    /// who sees one more request in their server's log is told once what it was and that a 2xx does not confirm it was read.
     pub(crate) fn asked_line(&self) -> Option<String> {
         matches!(self.from, FieldFrom::Learned(Learned::Takes(Source::Asked))).then(|| {
             let field = self.budget_field_name();
@@ -668,10 +505,6 @@ impl Settled {
         })
     }
 
-    /// The row a start owes about a thinking budget it sends none of, once: that the server refused the field when this start
-    /// asked, or that the ask settled nothing, or that the server declares one in a word tongs does not read. `None` where
-    /// the entry declares a field, where a fact says the server takes a budget (its row is [`Settled::default_line`]), where
-    /// a kept refusal stands (said when it was learned), and where no request was made.
     pub(crate) fn unlearned_line(&self) -> Option<String> {
         let FieldFrom::Learned(learned) = self.from else {
             return None;
@@ -694,13 +527,11 @@ impl Settled {
         }
     }
 
-    /// The one row a start owes about the thinking budget: the engine's default (or the ask that found it), or why none is sent.
     pub(crate) fn budget_row(&self) -> Option<String> {
         self.default_line().or_else(|| self.unlearned_line())
     }
 }
 
-/// Why an ask is refused: the text the file's key and the flag are refused with.
 #[derive(Clone, Copy)]
 enum Refusal {
     NoField(Gap),
@@ -711,7 +542,6 @@ enum Refusal {
 }
 
 impl Refusal {
-    /// Why the file's key is refused.
     const fn why(self) -> &'static str {
         match self {
             Self::NoField(Gap::NotAsked) => {
@@ -739,7 +569,6 @@ impl Refusal {
         }
     }
 
-    /// What the flag is refused with.
     const fn expected(self) -> &'static str {
         match self {
             Self::NoField(Gap::NotAsked) => {
@@ -770,7 +599,6 @@ impl Refusal {
     }
 }
 
-/// How `effort` is to be sent to an engine declared as `declared`, or why it is refused.
 fn express(
     effort: Effort,
     declared: Declared,
@@ -814,24 +642,16 @@ fn express(
     Ok(settled)
 }
 
-/// What settles an engine's effort: what was asked, and what the engine's entry declares of how it takes one. Kept by what
-/// settles again once the engine is connected and the facts kept for it can be read ([`Ask::settle`]).
 #[derive(Clone, Debug)]
 pub(crate) struct Ask {
-    /// What the flag, the environment or the file asked, and where it came from.
     effort: Option<(Effort, Origin)>,
-    /// The entry's `effort_field`.
     field: Option<EffortField>,
-    /// The entry's `effort_levels`.
     levels: Vec<ReasoningEffort>,
-    /// The tokens of each level.
     budgets: Budgets,
-    /// The entry's `budget_field`, when not the default.
     budget_field: Option<BudgetField>,
 }
 
 impl Ask {
-    /// What `resolved` asks, and what its engine's entry declares.
     pub(crate) fn of(resolved: &Resolved) -> Self {
         Self {
             effort: resolved.effort.clone(),
@@ -842,7 +662,6 @@ impl Ask {
         }
     }
 
-    /// The effort mechanism declared by the entry: `effort_field`, or `reasoning_budget` when `budget_field` is set.
     fn entry_field(&self) -> Option<EffortField> {
         self.field.or_else(|| {
             self.budget_field
@@ -851,37 +670,22 @@ impl Ask {
         })
     }
 
-    /// The configured budget wire field name, if set.
     pub(crate) fn budget_field(&self) -> Option<&BudgetField> {
         self.budget_field.as_ref()
     }
 
-    /// Whether the entry declares no field for an effort that was asked, which a thinking budget the connected server
-    /// declares, or the engine's kept facts say it takes, would still take: the refusal waits for the connect that reads them.
     pub(crate) fn waits_for_facts(&self) -> bool {
         self.entry_field().is_none() && self.effort.is_some()
     }
 
-    /// The budget the one request that asks a server whether it takes one carries: the engine's default.
     pub(crate) fn default_budget(&self) -> ReasoningBudget {
         self.budgets.of(DEFAULT_LEVEL)
     }
 
-    /// Whether this ask could be settled by asking the server whether it takes a thinking budget: the entry declares no
-    /// `effort_field` (and no `budget_field`), and what was asked is not `off`, which has no budget to send. An entry
-    /// that names a field never asks.
     pub(crate) fn wants_a_budget(&self) -> bool {
         self.entry_field().is_none() && !matches!(self.effort, Some((Effort::Off, _)))
     }
 
-    /// What the session's requests ask for, held to what the engine is declared to take: by its entry, or, where the entry
-    /// declares no `effort_field`, by the thinking budget a fact says it takes (`learned`: the server's own `/props` or a
-    /// kept fact). The entry wins. A value the engine does not declare is refused, naming why nothing said it takes one: a
-    /// flag's as [`ArgError::BadValue`], the file's as the file's own bad value.
-    ///
-    /// # Errors
-    ///
-    /// [`Failure::Args`] for a flag's value the engine does not declare, [`Failure::ConfigFile`] for the file's.
     pub(crate) fn settle(&self, learned: Learned) -> Result<Settled, Failure> {
         let by_fact = match learned {
             Learned::Takes(_) => EffortField::kept(ThinkingBudget::PerRequest),
@@ -925,23 +729,13 @@ impl Ask {
     }
 }
 
-/// What the session's requests ask for, held to what the chosen engine's entry declares it takes, before the engine is
-/// connected and any fact kept for it can be read ([`Ask::settle`] with none).
-///
-/// # Errors
-///
-/// [`Failure::Args`] for a flag's value the engine does not declare, [`Failure::ConfigFile`] for the file's.
 pub(crate) fn settle(resolved: &Resolved) -> Result<Settled, Failure> {
     Ask::of(resolved).settle(Learned::before_the_connect())
 }
 
-/// Why a session started with thinking off in its first header is not given a budget: the server ignores a budget on a
-/// prompt that has no thought to cap, so a request that carried one would say what it does not do.
 const HEADER_OFF_BUDGET: &str =
     "this session was started with thinking off, in its first header, which a budget does not lift";
 
-/// Whether the session's first header holds thinking off, for a settled ask that can meet it: only an engine that takes
-/// a thinking budget, or asks for `off` in the header, has a request whose meaning the header changes.
 fn header_off_matters(session: &Session, settled: &Settled) -> Result<bool, SessionError> {
     if settled.template_off || settled.declared.field == Some(EffortField::ReasoningBudget) {
         header_is_off(session)
@@ -950,15 +744,6 @@ fn header_off_matters(session: &Session, settled: &Settled) -> Result<bool, Sess
     }
 }
 
-/// Puts a reopened `session`'s next requests under what `settled` says: what was asked for, else what its last request
-/// carried when the engine is declared to take it, else, for a session that carried nothing, the engine's default.
-///
-/// # Errors
-///
-/// [`Failure::Open`] when a call of the session is running (a session just opened has none), and
-/// [`Failure::SessionEffort`] when the ask is the header's and the session started without it, when a budget is asked of a
-/// session started with thinking off, or when nothing was asked and the session's last request carried an effort this
-/// engine is not declared to take.
 pub(crate) fn apply(session: &Session, settled: &Settled) -> Result<(), Failure> {
     let header_off = header_off_matters(session, settled).map_err(Failure::Open)?;
     if settled.template_off && !header_off {
@@ -998,14 +783,6 @@ pub(crate) fn apply(session: &Session, settled: &Settled) -> Result<(), Failure>
     session.set_reasoning(reasoning).map_err(Failure::Open)
 }
 
-/// Puts a session opened inside a running chat under what `settled` says, which is the chat's current engine's: what was
-/// asked for, else what the session's last request carried when the engine is declared to take it, else, for a session
-/// that carried nothing, the engine's default. Where [`apply`] refuses at the start, a chat that is already drawn says so
-/// in a row and goes on without the effort it cannot ask for: the row is returned.
-///
-/// # Errors
-///
-/// [`SessionError::Busy`] when a call of the session is running, which one just opened has none.
 pub(crate) fn carry(session: &Session, settled: &Settled) -> Result<Option<String>, SessionError> {
     let carried = session.reasoning()?;
     let header_off = header_off_matters(session, settled)?;
@@ -1050,12 +827,6 @@ pub(crate) fn carry(session: &Session, settled: &Settled) -> Result<Option<Strin
     Ok(row)
 }
 
-/// What a move onto an engine asks of `session`: `settled`, with the engine's default taken out when the session's first header
-/// holds thinking off, as [`apply`] does at a reopen, so that the move asks for no budget and says no default.
-///
-/// # Errors
-///
-/// [`SessionError::Busy`] when a call of the session is running, which a session being moved has none.
 pub(crate) fn for_move(session: &Session, settled: Settled) -> Result<Settled, SessionError> {
     if settled.defaulted.is_some() && header_is_off(session)? {
         return Ok(Settled {
@@ -1067,14 +838,6 @@ pub(crate) fn for_move(session: &Session, settled: Settled) -> Result<Settled, S
     Ok(settled)
 }
 
-/// The row a start says once about the thinking budget: that an engine's default is in force for `session` (its next request
-/// carries the budget `settled` made the default, and not another a reopened session brought with it), or that none is sent
-/// because nothing says the server takes one. `None` where the ask was a person's, where the entry declares a field that
-/// takes no default, and where the session carries its own.
-///
-/// # Errors
-///
-/// [`SessionError::Busy`] when a call of the session is running, which a session just opened or reopened has none.
 pub(crate) fn default_row(
     session: &Session,
     settled: &Settled,
@@ -1089,7 +852,6 @@ pub(crate) fn default_row(
     Ok(settled.asked_line())
 }
 
-/// Whether the session's first header carries `enable_thinking: false` among its render settings.
 fn header_is_off(session: &Session) -> Result<bool, SessionError> {
     let settings = session.render_settings()?;
     Ok(settings.is_some_and(|text| {
@@ -1099,7 +861,6 @@ fn header_is_off(session: &Session) -> Result<bool, SessionError> {
     }))
 }
 
-/// `reasoning` in the words of the request fields it makes.
 fn words(reasoning: &Reasoning) -> String {
     let mut parts = Vec::new();
     if let Some(level) = reasoning.effort {
@@ -1237,7 +998,6 @@ mod tests {
         );
     }
 
-    /// The settled ask of an engine declared as `field`, with `effort` set, over the default table.
     fn settled_of(
         field: Option<EffortField>,
         effort: Option<(Effort, Origin)>,
@@ -1364,7 +1124,6 @@ mod tests {
         );
         assert_eq!(Budgets::with(&[]).unwrap(), Budgets::standard());
         let refused = [
-            // The check is of the merged table: `low` alone above the default `medium` fails.
             (
                 vec![(Low, Tokens(8192))],
                 (Low, Tokens(8192)),
@@ -1431,8 +1190,6 @@ mod tests {
             assert_eq!(
                 other,
                 Settled {
-                    // 2026-12-13: where the field comes from is part of a settled ask: what the start learned of the server for an
-                    // entry that declares none, the entry for the rest.
                     from: field.map_or(FieldFrom::Learned(NOTHING_SAID), |_| FieldFrom::Entry),
                     ..Settled::declaring(field, &[ReasoningEffort::Low, ReasoningEffort::High])
                 },
@@ -1440,7 +1197,6 @@ mod tests {
             );
             assert!(other.default_line().is_none());
         }
-        // A set effort is never moved to the default, whoever set it.
         for origin in [
             Origin::Flag,
             Origin::file(std::path::Path::new("config.json"), "effort".to_owned()),
@@ -1468,7 +1224,6 @@ mod tests {
                 "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it"
             )
         );
-        // An engine whose own table gives `max` a count raises the cap and does not lift it; the line says what is true.
         let table = Budgets::with(&[
             (ReasoningEffort::Medium, ReasoningBudget::Tokens(6000)),
             (ReasoningEffort::Max, ReasoningBudget::Tokens(99_999)),
@@ -1486,7 +1241,6 @@ mod tests {
                 "asked for a budget of 6000 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max raises it"
             )
         );
-        // A configured `budget_field` changes only the field name named in the line and on the request.
         let strata = settle(&Resolved {
             budget_field: Some(BudgetField::new("reasoning_budget_tokens").unwrap()),
             ..Resolved::default()
@@ -1504,10 +1258,8 @@ mod tests {
         );
     }
 
-    /// What a start learns of a server that declares nothing and has no kept fact.
     const NOTHING_SAID: Learned = Learned::Unknown(Silence::NotAsked);
 
-    /// The ask of an engine whose entry declares `field`, with `effort` set.
     fn ask_of(field: Option<EffortField>, effort: Option<(Effort, Origin)>) -> Ask {
         Ask::of(&Resolved {
             effort_field: field,
@@ -1516,8 +1268,6 @@ mod tests {
         })
     }
 
-    // 2026-12-12: a fact kept for the engine (`tongs doctor --save` of a server that declares a budget per request) declares
-    // `reasoning_budget` where the entry declares no field, and only there.
     #[test]
     fn a_kept_budget_stands_for_an_entry_that_declares_no_field_and_never_for_one_that_does() {
         let kept = Learned::Takes(Source::Saved);
@@ -1546,7 +1296,6 @@ mod tests {
             "an entry that declares the field says no more than it did before there were facts"
         );
 
-        // The entry wins: a field it declares is its own, whatever the fact says.
         let switch = ask_of(Some(EffortField::Thinking), high.clone()).settle(kept);
         assert!(
             switch.is_err(),
@@ -1561,7 +1310,6 @@ mod tests {
             "and the entry's other fields take no default from the fact"
         );
 
-        // No fact, no field: the refusal this settles with is the entry alone's.
         assert!(ask_of(None, high).settle(NOTHING_SAID).is_err());
         assert_eq!(
             ask_of(None, None).settle(NOTHING_SAID).unwrap().reasoning,
@@ -1600,15 +1348,10 @@ mod tests {
         );
     }
 
-    /// A fact kept for the engine, from `source`.
     fn kept(value: ThinkingBudget, source: FactSource) -> Fact<ThinkingBudget> {
         Fact { value, source }
     }
 
-    // 2026-12-13: a start learns that an engine whose entry declares no field takes a thinking budget from its server's own
-    // `/props` and from what one request showed, as well as from a fact kept by `tongs doctor --save`, and the functions that
-    // decide are these two. Red line before them: `settle` took the kept fact alone, so a bare `--endpoint` start on a server
-    // that declared `request`, or that was never refused the field, sent no budget.
     #[test]
     fn learned_is_decided_in_one_place_and_a_kept_fact_stands_where_the_server_is_silent() {
         use Declaring::{Nothing, OtherWord, Request};
@@ -1753,8 +1496,6 @@ mod tests {
         );
     }
 
-    // 2026-12-13 (#22): a budget asked after a 2xx probe states only what tongs did (`asked for a budget of N via
-    // <field>`) and that 2xx gives no sign the server read it.
     #[test]
     fn a_budget_sent_because_the_field_was_not_refused_says_so_and_not_that_thinking_is_capped() {
         let now = ask_of(None, None)
@@ -1849,8 +1590,6 @@ mod tests {
         }
     }
 
-    // 2026-12-13: an effort asked of an engine nothing says takes one is refused with the reason the start could not tell and
-    // the way out, and not with "a start by --endpoint alone has none".
     #[test]
     fn an_effort_asked_where_nothing_says_the_server_takes_one_is_refused_naming_why_and_the_way_out()
      {
@@ -1926,8 +1665,6 @@ mod tests {
         assert!(RenderSettings::from_json(TEMPLATE_OFF).is_ok());
     }
 
-    // 2026-12-13 (#22): every budget row states only what tongs asked ("asked for a budget of N via <field>") and never
-    // claims thinking was capped or that the budget applied when the server's answer gives no sign it was read.
     #[test]
     fn a_budget_row_states_only_what_tongs_asked_and_that_the_server_gave_no_sign_it_was_read() {
         for (label, settled) in [

@@ -1,19 +1,11 @@
-//! The `skills` setting: whether a new session loads Agent Skills from project and user folders.
-
-/// Whether skills are loaded: when on, tongs scans the project and user skills directories,
-/// appends `# Skills` to a new session's system text when at least one skill is found, and lists
-/// the `skill` tool.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Skills {
-    /// Load skills from project and user directories (the default).
     #[default]
     On,
-    /// Load no skills, add nothing to the system text, and list no `skill` tool.
     Off,
 }
 
 impl Skills {
-    /// The setting a word names, when it names one.
     pub(crate) fn word(word: &str) -> Option<Self> {
         match word {
             "on" => Some(Self::On),
@@ -22,7 +14,6 @@ impl Skills {
         }
     }
 
-    /// The word of this setting: the inverse of [`Skills::word`].
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::On => "on",

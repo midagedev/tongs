@@ -1,10 +1,3 @@
-//! The cell grid a frame is drawn into.
-//!
-//! One [`Cell`] holds one grapheme cluster. A wide cluster (Hangul, CJK, most emoji) takes two cells: a head that
-//! holds the text and a continuation that holds nothing. The grid keeps that pair whole: writing into either half
-//! blanks the other, a wide cluster that would not fit before the right edge is not drawn at all (never half of it),
-//! and a cell that is a continuation is never printed on its own. The presenter's diff relies on those invariants.
-
 use std::sync::Arc;
 
 use crate::style::{Color, Style};
@@ -28,14 +21,11 @@ impl Sym {
     }
 }
 
-/// One cell of the grid.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
     sym: Sym,
     style: Style,
-    /// 1 for an ordinary cell, 2 for the head of a wide cluster, 0 for its continuation.
     width: u8,
-    /// 1-based index into [`Buffer::links`]; 0 means no hyperlink.
     link: u16,
 }
 
@@ -49,7 +39,6 @@ impl Cell {
         }
     }
 
-    /// The text of the cell (a space for a blank, nothing for the continuation of a wide cluster).
     #[must_use]
     pub fn text(&self) -> String {
         match (&self.sym, self.width) {
@@ -59,19 +48,16 @@ impl Cell {
         }
     }
 
-    /// The style.
     #[must_use]
     pub fn style(&self) -> Style {
         self.style
     }
 
-    /// 1 for an ordinary cell, 2 for the head of a wide cluster, 0 for the continuation half of one.
     #[must_use]
     pub fn width(&self) -> u8 {
         self.width
     }
 
-    /// Whether this is a space in the default style with no hyperlink: a cell that looks like erased terminal.
     pub(crate) fn is_blank(&self) -> bool {
         self.width == 1
             && self.sym == Sym::One(' ')
@@ -79,13 +65,10 @@ impl Cell {
             && self.link == 0
     }
 
-    /// Whether two cells have the same glyph, style, and width (ignoring link table index).
     pub(crate) fn same_visual(&self, other: &Cell) -> bool {
         self.width == other.width && self.style == other.style && self.sym == other.sym
     }
 
-    /// Whether printing this cell can leave the terminal's cursor somewhere other than the width predicts
-    /// (a cluster of several code points: ZWJ sequences, variation selectors, accents).
     pub(crate) fn needs_resync(&self) -> bool {
         matches!(self.sym, Sym::Many(_))
     }
@@ -101,7 +84,6 @@ impl Cell {
     }
 }
 
-/// A grid of cells, `width` columns by `height` rows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Buffer {
     width: u16,
@@ -111,7 +93,6 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    /// A blank grid.
     #[must_use]
     pub fn new(width: u16, height: u16) -> Buffer {
         Buffer {
@@ -122,30 +103,25 @@ impl Buffer {
         }
     }
 
-    /// The number of columns.
     #[must_use]
     pub fn width(&self) -> u16 {
         self.width
     }
 
-    /// The number of rows.
     #[must_use]
     pub fn height(&self) -> u16 {
         self.height
     }
 
-    /// Whether any hyperlink is interned in this grid.
     pub(crate) fn has_links(&self) -> bool {
         !self.links.is_empty()
     }
 
-    /// The hyperlink target attached to `cell`, if any.
     pub(crate) fn link_of(&self, cell: &Cell) -> Option<&str> {
         let idx = cell.link.checked_sub(1)?;
         self.links.get(usize::from(idx)).map(AsRef::as_ref)
     }
 
-    /// Interns `href` in this buffer's link table, returning its 1-based index (0 when absent or table full).
     fn intern_link(&mut self, href: Option<&Arc<str>>) -> u16 {
         let Some(url) = href else {
             return 0;
@@ -163,13 +139,11 @@ impl Buffer {
         u16::try_from(self.links.len()).unwrap_or(0)
     }
 
-    /// Blanks every cell, keeping the size.
     pub fn clear(&mut self) {
         self.cells.fill(Cell::blank());
         self.links.clear();
     }
 
-    /// A blank grid of another size, reusing the allocation where it can.
     pub fn resize(&mut self, width: u16, height: u16) {
         if self.width == width && self.height == height {
             self.clear();
@@ -183,7 +157,6 @@ impl Buffer {
         self.links.clear();
     }
 
-    /// Changes the number of rows, keeping the rows that remain and blanking new ones.
     pub(crate) fn set_height(&mut self, height: u16) {
         self.height = height;
         self.cells
@@ -195,13 +168,11 @@ impl Buffer {
             .then(|| usize::from(y) * usize::from(self.width) + usize::from(x))
     }
 
-    /// The cell at a column and a row.
     #[must_use]
     pub fn cell(&self, x: u16, y: u16) -> Option<&Cell> {
         self.index(x, y).and_then(|i| self.cells.get(i))
     }
 
-    /// One row of cells (empty when the row is outside the grid).
     #[must_use]
     pub fn row(&self, y: u16) -> &[Cell] {
         let start = usize::from(y) * usize::from(self.width);
@@ -210,7 +181,6 @@ impl Buffer {
             .unwrap_or(&[])
     }
 
-    /// Copies one row from another grid (as many cells as both rows hold), re-interning any hyperlink targets.
     pub(crate) fn copy_row_from(&mut self, y: u16, from: &Buffer) {
         let start = usize::from(y) * usize::from(self.width);
         let len = usize::from(self.width);
@@ -251,7 +221,6 @@ impl Buffer {
         }
     }
 
-    /// The text of a row: wide clusters once, trailing blanks trimmed.
     #[must_use]
     pub fn row_text(&self, y: u16) -> String {
         let text: String = self.row(y).iter().map(Cell::text).collect();
@@ -268,7 +237,6 @@ impl Buffer {
         }
     }
 
-    /// Before a cell is overwritten: if it is half of a wide cluster, the other half becomes blank.
     fn unwide(&mut self, x: u16, y: u16) {
         match self.width_at(x, y) {
             0 => {
@@ -308,8 +276,6 @@ impl Buffer {
         }
     }
 
-    /// Draws already-clean text from column `x` of row `y`, stopping before column `limit` (exclusive). A cluster
-    /// that would cross the limit is not drawn. Returns the column after the last cell drawn.
     pub(crate) fn put_clean(
         &mut self,
         x: u16,
@@ -341,8 +307,6 @@ impl Buffer {
             let start = row_base + usize::from(x);
             let end = start + take;
             let bytes = text.as_bytes().get(..take).unwrap_or(&[]);
-            // When every cell in the span is width 1 (always true on a freshly cleared frame), write directly without
-            // checking or blanking wide-cluster neighbours.
             let plain_run = self
                 .cells
                 .get(start..end)
@@ -385,14 +349,11 @@ impl Buffer {
         x
     }
 
-    /// Draws text (cleaned first) from column `x` of row `y`, stopping before column `limit`; a cluster that would cross
-    /// the limit is not drawn. Returns the column after the last cell drawn.
     pub fn put_str(&mut self, x: u16, y: u16, text: &str, style: Style, limit: u16) -> u16 {
         let cleaned = clean_cow(text);
         self.put_clean_linked(x, y, &cleaned, style, 0, limit)
     }
 
-    /// Fills columns `from..end` on row `y` with space cells painted in `style`.
     fn fill_blank(&mut self, from: u16, y: u16, end: u16, style: Style) {
         let end = end.min(self.width);
         if y >= self.height || from >= end {
@@ -419,9 +380,6 @@ impl Buffer {
         }
     }
 
-    /// Draws a line of spans from column `x` of row `y` (see [`Buffer::put_str`]); returns the column after the last
-    /// cell drawn. When `line` carries a row surface fill, the remaining cells up to `limit` are painted in that
-    /// background without advancing the returned column.
     pub fn put_line(&mut self, x: u16, y: u16, line: &Line, limit: u16) -> u16 {
         let mut x = x;
         for span in line.spans() {

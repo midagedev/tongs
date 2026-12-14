@@ -1,12 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! The inbox and the outbox through the real binary against the fake server (design §7.8, §7.9): a line another process
-//! appends reaches the model at the next request, once, whatever happens to the session after; `tongs send` finds a
-//! session's inbox in its journal; `tell` writes the launcher's line. What decides each test is what the fake recorded of
-//! the requests and what the files hold, never a line the binary printed alone.
-//!
-//! A message "arrives while the run works" by the model's own shell call: the call runs `tongs send` between two requests,
-//! so the order of the two events is fixed by the loop and no test sleeps.
 
 #[expect(
     dead_code,
@@ -23,7 +16,6 @@ use tongs_fake::{FakeServer, Reply, ToolCallReply};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, binary, tongs_with};
 
-/// A work folder, a state directory and a folder for the launcher's files, side by side in one temporary folder.
 struct Rig {
     tmp: Tmp,
 }
@@ -45,14 +37,11 @@ impl Rig {
         self.tmp.path().join("state").display().to_string()
     }
 
-    /// A file of the launcher's, named as the launcher names it: an absolute path, with its folder resolved as the system
-    /// resolves it (the temporary folder may sit behind a link), so a path the test compares is the path tongs records.
     fn launcher(&self, name: &str) -> PathBuf {
         let folder = fs::canonicalize(self.tmp.path().join("launcher")).unwrap_or_default();
         folder.join(name)
     }
 
-    /// `tongs run --endpoint URL --state-dir STATE FLAGS PROMPT` in the work folder.
     async fn run(&self, url: &str, flags: &[&str], prompt: &str) -> Res<Ran> {
         let state = self.state();
         let mut words = vec!["run", "--endpoint", url, "--state-dir", &state];
@@ -61,7 +50,6 @@ impl Rig {
         self.tongs(&words, None).await
     }
 
-    /// `tongs WORDS` in the work folder, with `stdin` as its standard input.
     async fn tongs(&self, words: &[&str], stdin: Option<&[u8]>) -> Res<Ran> {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         let work = self.work();
@@ -77,7 +65,6 @@ impl Rig {
         .await
     }
 
-    /// The journal lines of the one session in the state directory, as objects.
     fn journal(&self) -> Res<Vec<Value>> {
         let dir = self.tmp.path().join("state").join("sessions");
         let session = fs::read_dir(&dir)?
@@ -92,12 +79,10 @@ impl Rig {
     }
 }
 
-/// A fake server answering with `replies`, in order.
 async fn fake(replies: Vec<Reply>) -> Res<FakeServer> {
     Ok(FakeServer::start(replies).await?)
 }
 
-/// The chat requests the fake received, in order.
 fn chats(server: &FakeServer) -> Vec<tongs_fake::RecordedRequest> {
     server
         .requests()
@@ -106,7 +91,6 @@ fn chats(server: &FakeServer) -> Vec<tongs_fake::RecordedRequest> {
         .collect()
 }
 
-/// The `shell` call of `command`, as the fake model sends it.
 fn shell(id: &str, command: &str) -> Reply {
     Reply::tool_call(ToolCallReply::new(
         id,
@@ -115,7 +99,6 @@ fn shell(id: &str, command: &str) -> Reply {
     ))
 }
 
-/// The `tell` call of `text`.
 fn tell(id: &str, text: &str) -> Reply {
     Reply::tool_call(ToolCallReply::new(
         id,
@@ -124,7 +107,6 @@ fn tell(id: &str, text: &str) -> Reply {
     ))
 }
 
-/// The lines of `path` as objects, or the first that is not one.
 fn objects(path: &Path) -> Res<Vec<Value>> {
     fs::read_to_string(path)?
         .lines()
@@ -137,27 +119,22 @@ fn objects(path: &Path) -> Res<Vec<Value>> {
         .collect()
 }
 
-/// How many times `needle` is in `body`.
 fn times(body: &str, needle: &str) -> usize {
     body.matches(needle).count()
 }
 
-/// The session id of a `--json` run's first line.
 fn session_of(ran: &Ran) -> Res<String> {
     let first = ran.lines().first().copied().ok_or("no stdout")?;
     let line: Value = serde_json::from_str(first)?;
     Ok(line["session"].as_str().ok_or("no session")?.to_owned())
 }
 
-/// The `event` of every stdout line of a `--json` run.
 fn events(ran: &Ran) -> Vec<Value> {
     ran.lines()
         .into_iter()
         .filter_map(|line| serde_json::from_str(line).ok())
         .collect()
 }
-
-// ---- receiving ---------------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_line_appended_while_a_tool_runs_reaches_the_next_request_once() -> Res<()> {
@@ -186,8 +163,6 @@ async fn a_line_appended_while_a_tool_runs_reaches_the_next_request_once() -> Re
     assert_eq!(ran.code, Some(0), "{}", ran.stderr);
     let requests = chats(&server);
     assert_eq!(requests.len(), 2, "one request a turn");
-    // The text is in the second request twice, once in the shell call that wrote it and once as the message; the words the
-    // message note adds are in it once.
     let words = "a message for this run from lead";
     assert_eq!(
         times(&requests[0].body, words),
@@ -230,7 +205,6 @@ async fn a_session_goes_on_from_where_its_journal_says_by_continue_and_by_send_t
     assert_eq!(first.code, Some(0), "{}", first.stderr);
     let id = session_of(&first)?;
 
-    // The id is all a program that started the run needs: the journal names the file.
     let sent = rig
         .tongs(
             &[
@@ -329,7 +303,6 @@ async fn the_same_file_under_two_spellings_is_one_attachment() -> Res<()> {
     let rig = Rig::new()?;
     let inbox = rig.launcher("inbox.jsonl");
     let server = fake(vec![Reply::text("One."), Reply::text("Two.")]).await?;
-    // The first run names it by an absolute path, the second by a path through the launcher's folder and a dot.
     let first = rig
         .run(
             &server.url(),
@@ -354,8 +327,6 @@ async fn the_same_file_under_two_spellings_is_one_attachment() -> Res<()> {
     assert_eq!(attached, 1, "one `attached` record, not one a spelling");
     Ok(())
 }
-
-// ---- sending ------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn tongs_send_names_what_it_refuses() -> Res<()> {
@@ -474,7 +445,6 @@ async fn a_session_with_no_inbox_is_refused_by_send_to() -> Res<()> {
     Ok(())
 }
 
-/// How many senders, and how many lines each, in the test below.
 const SENDERS: usize = 4;
 const EACH: usize = 12;
 
@@ -483,8 +453,6 @@ async fn senders_that_append_at_once_lose_no_line_and_mix_none() -> Res<()> {
     let rig = Rig::new()?;
     let inbox = rig.launcher("inbox.jsonl");
     let file = inbox.display().to_string();
-    // Long lines of different sizes, so a write that split or interleaved would show: each text says its sender and number
-    // and is padded to a size that differs from sender to sender.
     let mut children = Vec::new();
     for sender in 0..SENDERS {
         let (file, work) = (file.clone(), rig.work());
@@ -552,7 +520,6 @@ async fn senders_that_append_at_once_lose_no_line_and_mix_none() -> Res<()> {
         .flat_map(|sender| (0..EACH).map(move |n| (sender, n)))
         .collect();
     assert_eq!(seen, want, "every message exactly once");
-    // The lines of one sender are in the order it sent them: its next send began after the last one ended.
     for sender in 0..SENDERS {
         let order: Vec<usize> = lines
             .iter()
@@ -571,8 +538,6 @@ async fn senders_that_append_at_once_lose_no_line_and_mix_none() -> Res<()> {
     }
     Ok(())
 }
-
-// ---- telling ------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn tell_appends_one_line_to_the_outbox_and_the_event_stream_says_so() -> Res<()> {
@@ -636,8 +601,6 @@ async fn tell_appends_one_line_to_the_outbox_and_the_event_stream_says_so() -> R
     Ok(())
 }
 
-/// One run of the scenario the `--json-deltas` test reads: the model tells the launcher, sends the run a message with a
-/// shell call, and answers in a text long enough to stream in pieces. The lines of its `--json` stream.
 async fn told_and_messaged_run(deltas: &str) -> Res<Vec<Value>> {
     let rig = Rig::new()?;
     let inbox = rig.launcher("inbox.jsonl");
@@ -686,8 +649,6 @@ async fn the_mail_events_are_lines_of_their_own_with_json_deltas_on_or_off() -> 
             .map(|line| line["event"].as_str().unwrap_or_default().to_owned())
             .collect()
     };
-    // The pieces of a call's arguments are left out as well: how many there are follows the length of the shell command,
-    // which holds this run's temporary folder's path, so the count differs from one run to the next.
     let without_pieces = |lines: &[Value]| -> Vec<String> {
         kinds(lines)
             .into_iter()
@@ -740,7 +701,6 @@ async fn the_mail_events_are_lines_of_their_own_with_json_deltas_on_or_off() -> 
 async fn tell_is_bounded_in_size_and_in_count_by_name_and_the_run_goes_on() -> Res<()> {
     let rig = Rig::new()?;
     let outbox = rig.launcher("outbox.jsonl");
-    // One call over the size bound, then one more than a run may write, then the answer.
     let mut replies = vec![tell("big", &"w".repeat(4 * 1024 + 1))];
     replies.extend((0..33).map(|n| tell(&format!("t{n}"), &format!("line {n}"))));
     replies.push(Reply::text("Done."));

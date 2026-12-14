@@ -1,19 +1,3 @@
-//! The fact file (design §4.2, M1): one engine's facts as a store keeps them, shared by every session on that
-//! engine (and by `tongs doctor --save`). One JSON object with its own version, the [`EngineId`] it is
-//! about, and each fact with its source:
-//!
-//! ```json
-//! {"v":1,"engine":{…},"reuse":{"value":"live-append:1","source":"configured"},
-//!  "echo":{"value":{"short_by":0,"past_reasoning":"rendered"},"source":"default"},
-//!  "tenancy":{"value":"shared","source":"default"},"prefill":{"value":460,"source":"configured"}}
-//! ```
-//!
-//! `reuse` is written in `--reuse`'s grammar and `prefill` in tokens a second; either is absent when unknown. `budget` is
-//! how the server takes a cap on thinking (`"request"`, or `"refused"` for a server that refused the field when asked),
-//! written only when its `/props` declared one and `tongs doctor --save` kept it, or when a request that carried the
-//! field was answered or refused and the start (or the doctor) kept what came of it. A file that does not read, is of another version or is about another engine is refused by name, never
-//! read as defaults.
-
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -23,58 +7,36 @@ use crate::engine::EngineId;
 use crate::entry::FactSource;
 use crate::units::Tokens;
 
-/// The fact file's version.
 pub const FACT_FILE_VERSION: u32 = 1;
 
-/// A fact file that cannot be read as the facts of the engine asked for.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum FactFileError {
-    /// The bytes are not a fact file.
     #[error(
         "unreadable: the bytes are not a fact file: {why} — probe the engine again to write it"
     )]
-    Unreadable {
-        /// The parser's words.
-        why: String,
-    },
-    /// The file is of a version this build does not read.
+    Unreadable { why: String },
     #[error(
         "fact_version: the fact file is version {found}; this build reads {FACT_FILE_VERSION} — probe the engine again \
          with this build"
     )]
-    Version {
-        /// The version written.
-        found: u32,
-    },
-    /// The file is about another engine: two ids hashed to one name, or the file was copied.
+    Version { found: u32 },
     #[error(
         "other_engine: the fact file holds the facts of {found} — delete it; its name is shared by two engine ids"
     )]
-    OtherEngine {
-        /// The engine the file names.
-        found: EngineId,
-    },
-    /// The reuse model is not in `--reuse`'s grammar.
+    OtherEngine { found: EngineId },
     #[error("fact_reuse: the stored reuse model does not read ({source}) — probe the engine again")]
     Reuse {
-        /// Why.
         #[source]
         source: FactError,
     },
-    /// The prefill rate is 0 tokens a second.
     #[error("zero_rate: the stored prefill rate is 0 tokens a second — probe the engine again")]
     ZeroRate,
-    /// The thinking budget is a word this build does not read.
     #[error(
         "fact_budget: the stored thinking budget `{found}` is not one this build reads (request, refused) — probe the engine again"
     )]
-    Budget {
-        /// The word written.
-        found: String,
-    },
+    Budget { found: String },
 }
 
-/// The file as written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct File {
@@ -90,7 +52,6 @@ struct File {
     budget: Option<Stored<String>>,
 }
 
-/// One fact as written: its value and its source.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Stored<T> {
@@ -98,7 +59,6 @@ struct Stored<T> {
     source: FactSource,
 }
 
-/// [`Echo`] as written.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StoredEcho {
@@ -106,7 +66,6 @@ struct StoredEcho {
     past_reasoning: StoredReasoning,
 }
 
-/// [`PastReasoning`] as written.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StoredReasoning {
@@ -114,7 +73,6 @@ enum StoredReasoning {
     Dropped,
 }
 
-/// [`Tenancy`] as written.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum StoredTenancy {
@@ -123,7 +81,6 @@ enum StoredTenancy {
 }
 
 impl<T> Stored<T> {
-    /// `fact` as written, its value mapped by `value`.
     fn of<F>(fact: &Fact<F>, value: impl FnOnce(&F) -> T) -> Self {
         Self {
             value: value(&fact.value),
@@ -133,7 +90,6 @@ impl<T> Stored<T> {
 }
 
 impl EngineFacts {
-    /// These facts as `engine`'s fact file: one JSON object and a newline.
     #[must_use]
     pub fn to_file(&self, engine: &EngineId) -> Vec<u8> {
         let file = File {
@@ -163,18 +119,12 @@ impl EngineFacts {
                 .as_ref()
                 .map(|fact| Stored::of(fact, |budget| budget.word().to_owned())),
         };
-        // A struct of strings, numbers and enums always serializes; an empty file would read back as `unreadable`.
+        // WHY: a struct of strings, numbers and enums always serializes; an empty file would read back as `unreadable`.
         let mut bytes = serde_json::to_vec(&file).unwrap_or_default();
         bytes.push(b'\n');
         bytes
     }
 
-    /// The facts of `engine`'s fact file `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// [`FactFileError`]: bytes that are not a fact file, another version, another engine's file, or a value that is
-    /// not its fact (a reuse model outside `--reuse`'s grammar, a prefill rate of 0).
     pub fn from_file(bytes: &[u8], engine: &EngineId) -> Result<Self, FactFileError> {
         let file: File =
             serde_json::from_slice(bytes).map_err(|error| FactFileError::Unreadable {
@@ -237,8 +187,6 @@ impl EngineFacts {
         })
     }
 
-    /// These facts, a host's configured ones, over `stored`, the store's: each fact these give from a source (not the
-    /// default) wins, and `stored` fills the rest. A flag the host sets for one run overrides what a probe recorded.
     #[must_use]
     pub fn over(&self, stored: &Self) -> Self {
         Self {
@@ -251,7 +199,6 @@ impl EngineFacts {
     }
 }
 
-/// `mine` when a source gave it, else `theirs`.
 fn pick<T: Clone>(mine: &Fact<T>, theirs: &Fact<T>) -> Fact<T> {
     if mine.source == FactSource::Default {
         theirs.clone()

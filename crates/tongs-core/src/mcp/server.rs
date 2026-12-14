@@ -1,6 +1,3 @@
-//! `McpServer`: the host's handle on one connected server: its tools, what was skipped and why, its counters, and its
-//! shutdown.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,10 +9,6 @@ use super::spec::ServerSpec;
 use super::tool::McpTool;
 use crate::tools::{Tool, ToolError, ToolName, ToolSpec};
 
-/// A connected MCP server.
-///
-/// Its tools hold the connection: the server process lives while this handle or any of its tools does, and its whole
-/// process group is killed when the last of them is dropped. [`shutdown`](Self::shutdown) ends it gracefully first.
 pub struct McpServer {
     name: ServerName,
     revision: Revision,
@@ -23,14 +16,10 @@ pub struct McpServer {
     tools: Vec<Arc<dyn Tool>>,
     skipped: Vec<Skipped>,
     ready: Ready,
-    /// How long it has to exit at each step of a shutdown: the spec's.
     grace: Duration,
 }
 
 impl McpServer {
-    /// The handle over a listed server: each listed tool becomes a [`Tool`] or a [`Skipped`], in the server's
-    /// order. The work is bounded: the list has at most `MAX_TOOLS` tools, each within its size limits, and the
-    /// duplicate check is a set.
     pub(super) fn new(spec: &ServerSpec, listed: Listed) -> Self {
         let Listed {
             ready,
@@ -71,92 +60,52 @@ impl McpServer {
         }
     }
 
-    /// The server's name, as the host configured it.
     #[must_use]
     pub fn name(&self) -> &ServerName {
         &self.name
     }
 
-    /// The MCP revision both sides speak, as the server answered it.
     #[must_use]
     pub fn revision(&self) -> Revision {
         self.revision
     }
 
-    /// What the server said about itself, if it did.
     #[must_use]
     pub fn info(&self) -> Option<&ServerInfo> {
         self.info.as_ref()
     }
 
-    /// The server's tools, in the order it listed them, each named `mcp__<server>__<tool>`. The list is frozen at
-    /// connect: a `notifications/tools/list_changed` is counted ([`McpStats::list_changed`]), never applied, because
-    /// the tool list is part of every request's prefix.
     #[must_use]
     pub fn tools(&self) -> Vec<Arc<dyn Tool>> {
         self.tools.clone()
     }
 
-    /// The tools that were listed and not registered, in the server's order.
     #[must_use]
     pub fn skipped(&self) -> &[Skipped] {
         &self.skipped
     }
 
-    /// The connection's counters.
     #[must_use]
     pub fn stats(&self) -> McpStats {
         self.ready.stats()
     }
 
-    /// Whether the server still serves; once dead, its tools fail with the reason on every call.
     #[must_use]
     pub fn state(&self) -> ServerState {
         self.ready.state()
     }
 
-    /// The last bytes the server wrote to stderr, as text (bounded; never shown unless the host shows it).
     #[must_use]
     pub fn stderr_tail(&self) -> String {
         self.ready.stderr_tail()
     }
 
-    /// Ends the server as MCP's stdio transport asks: its input closed and the server waited for, then, unless that
-    /// ended it, its process group terminated and killed. Each wait is at most the spec's grace (two seconds unless the
-    /// spec says otherwise), and shorter: it is over as soon as the server is gone, or its process has exited and
-    /// something it started holds its output open. From the start every call to its tools fails with
-    /// [`McpError::Closed`](super::McpError::Closed).
-    ///
-    /// # What is over when it returns
-    ///
-    /// A server that ended at the input's close or at the SIGTERM was waited for: it is gone, not a zombie. One that had to
-    /// be killed was sent SIGKILL, which is not waited for. A process of the group that kept the server's output open is
-    /// waited for as the end of that output, which closes as the process exits. None of the server's descendants is this
-    /// host's child, so none is reaped here: init reaps them, and for a moment after this returns one may be finishing its
-    /// exit or waiting for init. A caller that looks for one waits for it to be gone, bounded, and does not look once.
-    ///
-    /// # Cancel safety
-    ///
-    /// No token: a shutdown is short and bounded, by at most three graces: the close notice's room in the writer's queue
-    /// (a wait only when the server has stopped reading with the queue full, else it is none), the server's exit after
-    /// its input is closed, and its exit after its group is terminated. Dropped part way, the server may still be
-    /// winding down, and it is killed when the last of this handle and its tools is dropped.
     pub async fn shutdown(&self) {
         if let Some(lingering) = self.close_input().await {
             lingering.end().await;
         }
     }
 
-    /// The first step of [`shutdown`](Self::shutdown): the server's input is closed and it has one grace to exit. `None`
-    /// when it is gone; else the server that is not, which [`Lingering::end`] ends. The wait is over before the grace
-    /// when the server is gone, or its process has exited and something it started holds its output open (the second
-    /// step ends what is left of its group); it takes the whole grace when the process is still running. A host that
-    /// wants to say that a shutdown is waiting calls the two steps itself, and the second only for a server the first
-    /// left.
-    ///
-    /// # Cancel safety
-    ///
-    /// As [`shutdown`](Self::shutdown).
     pub async fn close_input(&self) -> Option<Lingering<'_>> {
         match self.ready.close_input(self.grace).await {
             AfterClose::Gone => None,
@@ -165,32 +114,21 @@ impl McpServer {
     }
 }
 
-/// A server whose shutdown's first step left something to end: its process is still running, or it exited and
-/// something it started holds its output open. The way to the second step, which only a server the first step left can
-/// be given.
 pub struct Lingering<'a> {
     server: &'a McpServer,
 }
 
 impl Lingering<'_> {
-    /// The server's name.
     #[must_use]
     pub fn name(&self) -> &ServerName {
         &self.server.name
     }
 
-    /// The rest of the shutdown: the server's process group is terminated, then, after the grace, killed.
-    ///
-    /// # Cancel safety
-    ///
-    /// As [`McpServer::shutdown`].
     pub async fn end(self) {
         self.server.ready.end_group(self.server.grace).await;
     }
 }
 
-/// The spec of `fitting` under `server` and the tool's own name, with the registered name added to `taken`; or why it
-/// is skipped. A name already in `taken` is a second tool of one name.
 fn tool_spec(
     server: &ServerName,
     fitting: Fitting,
@@ -236,11 +174,8 @@ mod tests {
     use crate::tools::ShellEnv;
     use crate::units::Millis;
 
-    /// The fake server (`tests/mcp/fake-server.sh`), started as this crate's other tests of the client start it.
     const FAKE: &str = include_str!("../../../../tests/mcp/fake-server.sh");
 
-    /// How long a shutdown's first step may take, from its call to its return, for a server whose process exited at
-    /// its input's close while a helper of its group holds its output open (the fake's `grandchild`).
     // PIN(2026-12-12): before the reader waited for the process, the first step waited out the whole grace of 2 s:
     // measured 2.00 s here, 2.05 s for one `tongs run` with the fake and 4.12 s for that run's test. The process's exit
     // ends it now, and the SIGTERM ends the helper: [m: 2026-12-12, a 20-core aarch64 Linux host, 60 calls each of
@@ -249,12 +184,9 @@ mod tests {
     // than a hundred times the most measured under that load, and half of the grace, so a return to the old wait shows.
     const WITHIN: Duration = Duration::from_secs(1);
 
-    /// How long a process that was asked to end may take to be gone: a hang's bound, never a speed.
     // PIN(2026-12-12): the five seconds `gone` in `tests/mcp.rs` gives a process to be reaped.
     const REAPED_WITHIN: Duration = Duration::from_secs(5);
 
-    /// A started fake server whose helper holds its output open: the server, its directory, and the pids of its
-    /// process and of the helper.
     struct Held {
         server: McpServer,
         dir: PathBuf,
@@ -262,7 +194,6 @@ mod tests {
         helper: Pid,
     }
 
-    /// Starts the fake with a helper that inherits its output and outlives it (`FAKE_START=grandchild`).
     async fn held(test: &str) -> Held {
         let dir =
             std::env::temp_dir().join(format!("tongs-mcp-held-{test}-{}", std::process::id()));
@@ -284,7 +215,6 @@ mod tests {
         let server = connect(&spec, &ShellEnv::default(), &CancellationToken::new())
             .await
             .expect("the fake starts");
-        // The fake wrote both files before it answered its first line, so each holds its whole number now.
         let pid = |suffix: &str| {
             let written = fs::read_to_string(dir.join(format!("transcript.{suffix}")))
                 .expect("the fake wrote its pid");
@@ -305,8 +235,6 @@ mod tests {
         }
     }
 
-    /// Whether `pid` is gone, waiting up to [`REAPED_WITHIN`] for it: a process that outlived its parent is reaped by
-    /// init, a moment after its output closed.
     async fn gone(pid: Pid) -> bool {
         let until = Instant::now() + REAPED_WITHIN;
         while kill(pid, None).is_ok() {

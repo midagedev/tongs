@@ -1,16 +1,4 @@
 #![cfg(test)]
-//! The projection (design §3.4) and the prefix digest (§3.2).
-//!
-//! Property tests over generated paths (turns with text, reasoning and calls; user runs that merge; breaks of every
-//! kind; compactions with a kept tail), each checked at every entry:
-//!
-//! - built entry by entry, the projection equals the one built from scratch;
-//! - a request extends the previous sendable one byte for byte (its body less the closing `]}` is a prefix of the
-//!   next), except that a trailing user message grows when user content follows it (the one named exception);
-//! - after a break that changes the header, the system text or the history sent, it does not extend;
-//! - the digest equals a from-scratch SHA-256 chain over the header and message bytes read back out of the body.
-//!
-//! Then fixed cases: a compaction's exact messages, the shared message bytes across turns, and each error.
 
 mod common;
 
@@ -34,34 +22,25 @@ use tongs_core::wire::{
     WireVersion,
 };
 
-/// One step of a generated session.
 #[derive(Clone, Debug)]
 enum Step {
-    /// A user entry (typed or a note).
     User(String),
-    /// A person's own command, with its output: a user-side note that merges into the open user run.
     Command(String),
-    /// A stopped answer carried: an assistant message and the person's note, which joins the user run after it.
     Cut {
         text: String,
         reasoning: String,
         calls: u32,
     },
-    /// An assistant entry with `calls` calls, then a tool entry for each.
     Answer {
         text: String,
         reasoning: String,
         calls: usize,
     },
-    /// A header that changes the tools, the system text, the settings or the reasoning rule.
     Break(u8),
-    /// A compaction keeping the tail from the `back`-th last user entry.
     Compact(usize),
 }
 
 fn text() -> impl Strategy<Value = String> {
-    // Quotes, backslashes, newlines and a non-ASCII letter, so escaping is exercised; no `S`, so no user text equals
-    // a generated summary.
     "[a-z \"\\\\\n\u{e9}]{0,12}"
 }
 
@@ -76,17 +55,12 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
-/// What a step's header changes, for the property's expectation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Change {
-    /// A break that changes bytes every later request sends from its start.
     Moves,
-    /// A wire break: bytes change only where reasoning was sent.
     Wire,
 }
 
-/// A carried stopped answer of `text` (made non-blank, as a stopped answer is carried only with text in it) and
-/// `reasoning`, which had begun `calls` calls, repeating the `partial` entry `partial`.
 fn cut(partial: EntryId, text: &str, reasoning: &str, calls: u32) -> EntryBody {
     EntryBody::Cut(CutEntry {
         partial,
@@ -99,7 +73,6 @@ fn cut(partial: EntryId, text: &str, reasoning: &str, calls: u32) -> EntryBody {
     })
 }
 
-/// Builds the path a script makes: each entry with what, if anything, its header changes.
 fn build(steps: &[Step]) -> Vec<(Entry, Option<Change>)> {
     let mut p = PathBuilder::new();
     let mut current = HeaderEntry {
@@ -199,7 +172,6 @@ fn build(steps: &[Step]) -> Vec<(Entry, Option<Change>)> {
                 let Some(at) = users.len().checked_sub(*back) else {
                     continue;
                 };
-                // The users before the kept tail leave the projection; a later compaction keeps a tail of the rest.
                 users.drain(..at);
                 let tail_start = users[0];
                 let mut next = current.clone();
@@ -219,7 +191,6 @@ fn build(steps: &[Step]) -> Vec<(Entry, Option<Change>)> {
     path
 }
 
-/// The body's header and message bytes, read back out of the body by a JSON reader that keeps raw slices.
 #[derive(Deserialize)]
 struct BodyParts<'a> {
     #[serde(borrow)]
@@ -230,7 +201,6 @@ struct BodyParts<'a> {
     messages: Vec<&'a RawValue>,
 }
 
-/// SHA-256 of the concatenated parts: an independent statement of the chain, with `ring` called directly.
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     let mut context = Context::new(&SHA256);
     for part in parts {
@@ -239,7 +209,6 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     context.finish().as_ref().try_into().unwrap()
 }
 
-/// The digest of a body, from scratch: `d₀` over the domain, version 1 and the header; then each message.
 fn digest_of_body(body: &[u8]) -> [u8; 32] {
     let parts: BodyParts<'_> = serde_json::from_slice(body).unwrap();
     let mut header = String::new();
@@ -262,14 +231,11 @@ fn digest_of_body(body: &[u8]) -> [u8; 32] {
     digest
 }
 
-/// A user message's `content`, as a JSON reader reads it.
 fn user_content(message: &WireMessage) -> Option<String> {
     let value: serde_json::Value = serde_json::from_slice(message.as_bytes()).unwrap();
     (value["role"] == "user").then(|| value["content"].as_str().unwrap().to_owned())
 }
 
-/// Whether `b` extends `a` byte for byte; with `grown`, `a`'s last message may instead be a user message whose
-/// content `b`'s message at that place extends.
 fn extends(a: &ChatRequest, b: &ChatRequest, grown: bool) -> bool {
     let (am, bm) = (a.messages(), b.messages());
     if bm.len() < am.len() {
@@ -302,14 +268,12 @@ fn fields() -> RequestFields {
 }
 
 proptest! {
-    // No failure file: a failing case shrinks and prints; the tree stays as checked out.
     #![proptest_config(ProptestConfig { cases: 256, failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
     fn requests_extend_until_a_break_and_hash_what_they_send(steps in prop::collection::vec(step(), 1..24)) {
         let path = build(&steps);
         let mut incremental = Projection::new(vec![Arc::new(path[0].0.clone())]).unwrap();
-        // The last sendable request, whether a header came since, and whether the entry after it was a user entry.
         let mut last: Option<(ChatRequest, Option<Change>, Option<bool>)> = None;
         for at in 1..path.len() {
             let (entry, change) = &path[at];
@@ -426,8 +390,6 @@ fn a_compaction_sends_its_summary_merged_with_the_kept_tail() {
     );
 }
 
-/// The bytes a stopped answer and its note come to, written out: the assistant message with the text and the reasoning as
-/// they arrived and no call, then one user message that opens with the note and holds the next prompt after a blank line.
 #[test]
 fn a_cut_answer_is_an_assistant_message_and_its_note_opens_the_next_user_message() {
     const NOTE: &str =
@@ -468,7 +430,6 @@ fn a_cut_answer_is_an_assistant_message_and_its_note_opens_the_next_user_message
         ]
     );
 
-    // With a begun call: the second sentence, in the same message; no call on the wire.
     let mut p = PathBuilder::new();
     let mut projection = Projection::new(vec![Arc::new(p.path(header("S")))]).unwrap();
     projection.push(Arc::new(p.path(user("q")))).unwrap();
@@ -635,7 +596,6 @@ fn reasoning_follows_the_series_rule() {
     );
 }
 
-/// Whether `text` has the shape `<name>: <what> — <next step>`, `name` in snake case.
 fn named(text: &str) -> bool {
     let Some((name, rest)) = text.split_once(": ") else {
         return false;

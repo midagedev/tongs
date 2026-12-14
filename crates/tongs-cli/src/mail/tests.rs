@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::*;
 
-/// A folder of the test's own, removed when it goes out of scope; its path is as the system resolves it.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -16,7 +15,7 @@ impl Folder {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&made).unwrap_or_else(|error| panic!("{}: {error}", made.display()));
-        // The temporary folder may sit behind a link (`/var` is `/private/var` on macOS): the path the code returns is the
+        // WHY: the temporary folder may sit behind a link (`/var` is `/private/var` on macOS): the path the code returns is the
         // resolved one, so this is too.
         let resolved = fs::canonicalize(&made).unwrap_or(made);
         Self(resolved)
@@ -29,7 +28,6 @@ impl Drop for Folder {
     }
 }
 
-/// `place` for `path` seen from `folder`, the refusal's words when it fails.
 fn placed(folder: &Path, path: &str) -> Result<PathBuf, String> {
     let here = || Ok(folder.to_path_buf());
     place(Path::new(path), Flag::Inbox, &here, Asker::Chat)

@@ -1,6 +1,3 @@
-//! The sandbox on the status rule: nothing while it works or was asked off, the machine's named reason beside the mode
-//! word when it could not be given, at the four sizes the snapshots use, and never in the way of a card's question.
-
 use super::super::*;
 use super::{committed, enter, event, screen, state, type_text};
 use crate::event::{Ask, Held};
@@ -18,7 +15,6 @@ fn refused() -> SandboxShown {
     }
 }
 
-/// A state with the header drawn, the mode `ask` and what the host said of the sandbox, if it said anything.
 fn opened(cols: u16, rows: u16, shown: Option<SandboxShown>) -> State {
     let mut s = state(cols, rows);
     event(
@@ -43,7 +39,6 @@ fn opened(cols: u16, rows: u16, shown: Option<SandboxShown>) -> State {
     s
 }
 
-/// The status rule: the first row of the screen that holds rule glyphs.
 fn rule_row(s: &State) -> String {
     screen(s)
         .0
@@ -92,8 +87,6 @@ fn the_words_are_on_the_rule_at_all_four_sizes_and_never_overflow_it() {
                 SandboxShown::Refused { .. } => "sandbox refused",
                 SandboxShown::Unconfined { .. } | SandboxShown::Quiet => "no sandbox",
             };
-            // The head is whole at every size, except `sandbox refused` (15 cells) on a 20-cell row, where the rule's
-            // own right room (16) holds it too: it is whole there as well.
             assert!(
                 rule.contains(head),
                 "{cols}x{rows}: the rule says the sandbox in words: {rule:?}"
@@ -106,8 +99,6 @@ fn the_words_are_on_the_rule_at_all_four_sizes_and_never_overflow_it() {
     }
 }
 
-/// The longest name a reason has today, 37 cells (48 with the head and its separator): the rule says it whole where it
-/// fits beside the mode word, and the head alone where it does not, never a cut name and never an overflow.
 #[test]
 fn the_longest_reason_name_is_whole_where_it_fits_and_the_head_alone_where_it_does_not() {
     const NAME: &str = "sandbox_protected_inside_write_root";
@@ -129,7 +120,6 @@ fn the_longest_reason_name_is_whole_where_it_fits_and_the_head_alone_where_it_do
             "{cols}x{rows}: the words sit at the rule's right end: {rule:?}"
         );
     }
-    // the widest row says the name beside the mode word; the narrowest says the head alone
     let wide = rule_row(&opened(
         100,
         30,
@@ -156,12 +146,9 @@ fn the_longest_reason_name_is_whole_where_it_fits_and_the_head_alone_where_it_do
 
 #[test]
 fn the_name_gives_way_before_the_head_and_the_head_beside_the_mode_gives_way_last() {
-    // 40 columns: the room for the right piece is 36, `no sandbox: sandbox_kernel_too_old` is 33 cells and the mode
-    // word `mode ask` 8 more with a separator: the name goes, the head and the mode stay.
     let rule = rule_row(&opened(40, 12, Some(unconfined())));
     assert!(rule.contains("no sandbox · mode ask"), "{rule:?}");
     assert!(!rule.contains("sandbox_kernel_too_old"), "{rule:?}");
-    // 20 columns: the room is 16, `no sandbox` is 10 and the bare mode word `ask` with its separator is 6: both fit.
     let narrow = rule_row(&opened(20, 3, Some(unconfined())));
     assert!(narrow.contains("no sandbox · ask"), "{narrow:?}");
 }

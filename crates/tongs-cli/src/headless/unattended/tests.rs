@@ -1,5 +1,3 @@
-//! The refusal a headless run gives a call that would have asked.
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,7 +12,6 @@ use tongs_core::workfolder::{WorkFolder, WorkPath};
 
 use super::{NEEDS_APPROVAL, Unattended, joined_with_or, refusal};
 
-/// Unique temporary directory removed on drop so unit tests never collide or leave files behind.
 struct TestDir(PathBuf);
 
 impl TestDir {
@@ -37,7 +34,6 @@ impl Drop for TestDir {
     }
 }
 
-/// The request the gate makes for a call of `tool` with `effects`, in mode ask (the gate's own order decides it asks).
 fn asked(tool: &str, effects: Vec<Effect>) -> ApprovalRequest {
     let gate = ApprovalGate::new(Arc::new(Unattended), ApprovalPolicy::default());
     let plan = Plan::new(
@@ -51,7 +47,6 @@ fn asked(tool: &str, effects: Vec<Effect>) -> ApprovalRequest {
     }
 }
 
-/// A path under a work folder granted at the temporary directory, shown as `name`.
 fn work_path(name: &str) -> WorkPath {
     WorkFolder::new([std::env::temp_dir()])
         .unwrap()
@@ -104,7 +99,6 @@ fn an_mcp_call_is_told_all_or_a_rule_for_its_tool_and_never_edits_which_would_no
 
 #[test]
 fn a_call_with_no_rule_that_can_cover_it_is_told_the_mode_alone() {
-    // A host action's tool name is not a built-in, an MCP tool or a name a rule may use, so no allow rule is offered.
     let request = asked(
         "host_act",
         vec![Effect::Host {
@@ -209,7 +203,6 @@ fn a_frozen_path_refusal_names_the_path_read_only_even_in_mode_all_or_with_hook_
         "unattended frozen write names the relative path"
     );
 
-    // A hook Ask combined with Guard::Frozen produces the exact same frozen refusal (hook cannot change it).
     let hook_ask = PreToolVerdict::Ask {
         hook: "review".to_owned(),
         origin: HookOrigin::User,

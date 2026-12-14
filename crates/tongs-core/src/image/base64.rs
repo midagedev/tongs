@@ -1,19 +1,12 @@
-//! Base64, RFC 4648 §4: the standard alphabet, padded with `=`. The encoder is ours so the crate takes no dependency for
-//! thirty lines (R35); the fake server decodes with its own decoder, so a defect here cannot hide behind a twin.
-
-/// The alphabet of RFC 4648 §4, table 1.
 const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-/// The padding character.
 const PAD: u8 = b'=';
 
-/// The length of the padded encoding of `len` bytes.
 #[must_use]
 pub(crate) const fn encoded_len(len: usize) -> usize {
     len.div_ceil(3).saturating_mul(4)
 }
 
-/// The alphabet's character for the low six bits of `sextet`.
 fn symbol(sextet: u8) -> u8 {
     ALPHABET
         .get(usize::from(sextet & 0x3f))
@@ -21,7 +14,6 @@ fn symbol(sextet: u8) -> u8 {
         .unwrap_or(PAD)
 }
 
-/// Appends the padded base64 of `bytes` to `out`.
 pub(crate) fn encode_into(bytes: &[u8], out: &mut Vec<u8>) {
     out.reserve(encoded_len(bytes.len()));
     let mut groups = bytes.chunks_exact(3);
@@ -57,7 +49,6 @@ mod tests {
         String::from_utf8(out).unwrap()
     }
 
-    /// RFC 4648 §10, the seven test vectors.
     #[test]
     fn the_rfc_4648_vectors_encode_as_the_rfc_writes_them() {
         for (plain, base64) in [

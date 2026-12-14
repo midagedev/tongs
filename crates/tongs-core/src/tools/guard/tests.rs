@@ -143,8 +143,6 @@ fn frozen_globs_guard_writes_directory_moves_and_support_negation() {
         "regular source file outside frozen globs is untouched"
     );
 
-    // Directory move bypass checks:
-    // 1. Moving `tests` itself must be blocked by `tests/**`.
     let tests_dir = work.resolve("tests").expect("resolve tests dir");
     let tests_bak = work
         .resolve_for_write("tests_bak")
@@ -158,7 +156,6 @@ fn frozen_globs_guard_writes_directory_moves_and_support_negation() {
         "moving the parent directory of a frozen tree is caught as Frozen"
     );
 
-    // 2. Moving `src` must also be blocked when a wildcard-prefixed glob (`**/*_test.rs`) can match inside it.
     let src_dir = work.resolve("src").expect("resolve src dir");
     let src_bak = work.resolve_for_write("src_bak").expect("resolve src_bak");
     assert_eq!(
@@ -170,9 +167,6 @@ fn frozen_globs_guard_writes_directory_moves_and_support_negation() {
         "moving a directory that can contain **/*_test.rs matches is caught as Frozen (R41)"
     );
 
-    // 3. Moving an unrelated directory (`src`) or a subdirectory inside a carved-out `!tests/scratch/**` subtree is
-    //    allowed when no subsequent frozen glob can match inside it, while moving `tests/scratch` itself out of `tests/`
-    //    remains guarded unless `!tests/scratch` is also carved out.
     std::fs::create_dir_all(base.join("tests/scratch/sub")).expect("mkdir tests/scratch/sub");
     let scoped = Protected::new(&work, None, None)
         .expect("protected")
@@ -225,7 +219,6 @@ fn frozen_globs_guard_writes_directory_moves_and_support_negation() {
         "carving out both !tests/scratch and !tests/scratch/** permits moving tests/scratch itself"
     );
 
-    // Invalid frozen globs fail closed with matchable FrozenGlobError variants (R3).
     assert!(
         matches!(
             Protected::git_only().with_frozen_globs([""]),
@@ -256,7 +249,6 @@ fn frozen_globs_and_repository_hooks_both_apply() {
     std::fs::create_dir_all(base.join("src")).expect("mkdir src");
 
     let work = WorkFolder::new([base.as_path()]).expect("work folder");
-    // Even if a frozen glob tries to carve out `.tongs/**`, repository hooks stay protected alongside frozen globs.
     let protected = Protected::new(&work, None, None)
         .expect("protected")
         .with_frozen_globs(["tests/**", "!.tongs/**"])

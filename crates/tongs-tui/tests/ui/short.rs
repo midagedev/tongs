@@ -1,15 +1,9 @@
-//! The live region on a short terminal: a phone's terminal with the keyboard open has 6 to 12 rows and 40 to 80
-//! columns. Whatever the rows, the input line with the caret, the status rule and a menu's selected row are on the
-//! screen, nothing of the region is left in the scrollback by tongs's own drawing, and a resize redraws it at once.
-//! The shares themselves are tested in `layout`; this is what the emulator shows.
-
 use super::scenes;
 use super::snapshots::play;
 use super::support::{Lcg, Term};
 use std::fmt::Write as _;
 use tongs_tui::{Buffer, Config, Depth, Key, KeyCode, Keys, Motion, Msg, Theme, Ui, view};
 
-/// An 80-column terminal with the keyboard open in landscape, one in portrait with it open, and the one between.
 const SHORT: [(u16, u16); 3] = [(80, 6), (80, 8), (40, 8)];
 
 fn scene(name: &str) -> Vec<Msg> {
@@ -30,8 +24,6 @@ fn ui(cols: u16, rows: u16) -> Ui {
     })
 }
 
-/// Whether `row` is a status rule: a run of rule glyphs, with the words the rule carries at either end. A card's frame has
-/// one rule glyph beside its corner and never four in a row.
 fn is_rule(row: &str) -> bool {
     row.contains("────")
 }
@@ -40,7 +32,6 @@ fn rules(rows: &[String]) -> usize {
     rows.iter().filter(|row| is_rule(row)).count()
 }
 
-/// What the person sees: the screen's rows (numbered, so a blank row shows) and where the caret is.
 fn screen_text(term: &Term) -> String {
     let mut out = String::new();
     for (y, row) in term.screen_rows().iter().enumerate() {
@@ -51,8 +42,6 @@ fn screen_text(term: &Term) -> String {
     out
 }
 
-/// The invariants of a screen with the chat's own live region on it: one status rule, none in the scrollback, the input
-/// row right under it with the caret on it (when the chat takes input).
 fn check_the_screen(term: &mut Term, what: &str, input: bool) {
     let screen = term.screen_rows();
     assert_eq!(rules(&screen), 1, "{what}: one status rule: {screen:?}");
@@ -119,7 +108,6 @@ fn the_short_screens_are_what_the_priority_says() {
     }
 }
 
-/// Plays `msgs` on a terminal of `cols` by `rows` and returns it with the UI that drew it.
 fn played_on(msgs: &[Msg], cols: u16, rows: u16) -> (Term, Ui) {
     let mut ui = ui(cols, rows);
     let mut term = Term::new(cols, rows);
@@ -148,8 +136,6 @@ fn a_shorter_terminal_redraws_the_open_menu_at_once_and_a_taller_one_shows_it_wh
     let never_resized = term.screen_rows();
     check_the_screen(&mut term, "80x24", true);
 
-    // The keyboard opens: 24 rows become 8. Whatever the terminal pushed into its scrollback, the screen is the
-    // menu, the rule and the input, redrawn from where the region began.
     resize(&mut term, &mut ui, 80, 8);
     let shrunk = term.screen_rows();
     assert!(
@@ -162,7 +148,6 @@ fn a_shorter_terminal_redraws_the_open_menu_at_once_and_a_taller_one_shows_it_wh
     );
     check_the_screen(&mut term, "80x8 after 80x24", true);
 
-    // And to 5 rows, and to 3: the options a window, the selected one kept, then the input and the rule alone.
     resize(&mut term, &mut ui, 80, 5);
     let five = term.screen_rows();
     assert!(five.iter().any(|row| row.contains("▸ edits")), "{five:?}");
@@ -176,7 +161,6 @@ fn a_shorter_terminal_redraws_the_open_menu_at_once_and_a_taller_one_shows_it_wh
     );
     check_the_screen(&mut term, "80x3", true);
 
-    // The keyboard closes: the rows come back and so does the whole menu, above the rule, with the rule where it was.
     resize(&mut term, &mut ui, 80, 24);
     let back = term.screen_rows();
     check_the_screen(&mut term, "80x24 again", true);
@@ -232,12 +216,10 @@ fn a_long_input_keeps_the_caret_row_the_rule_and_a_row_for_the_menu_at_every_hei
     }
 }
 
-/// The text of an option row of a menu or a list, without its mark: `▸ fast` and `  fast` are `fast`.
 fn option_text(row: &str) -> &str {
     row.trim_start_matches([' ', '▸', '✓'])
 }
 
-/// The numbers on the `… N more` lines of `rows`.
 fn counted(rows: &[String]) -> usize {
     rows.iter()
         .filter_map(|row| {
@@ -250,7 +232,6 @@ fn counted(rows: &[String]) -> usize {
         .sum()
 }
 
-/// Where the cursor is when `/model` has been answered with a menu of a dozen engines and Down was pressed `downs` times.
 const CURSORS: [(&str, usize); 3] = [("first", 0), ("middle", 5), ("last", 14)];
 
 #[test]
@@ -368,7 +349,6 @@ fn sixty_turns_in_the_tree_on_a_short_terminal_keep_the_selected_row_and_count_t
                 .any(|row| row.trim_start().starts_with('▸') && row.contains(&selected)),
             "{what}: the selected row {selected} is drawn: {screen:?}"
         );
-        // The last row says what moving to the selected turn costs, and names it too.
         let turns = screen
             .iter()
             .filter(|row| row.contains("of sixty") && !row.starts_with('⏎'))
@@ -392,7 +372,6 @@ fn whatever_the_rows_an_open_menu_is_no_taller_than_the_terminal_and_its_cursor_
         let rows = 1 + u16::try_from(seed.below(40)).unwrap_or(1);
         let cols = widths[seed.below(widths.len())];
         let downs = seed.below(16);
-        // `/model` with a dozen engines, or `/mode` with its four.
         let (msgs, names, start) = if seed.below(2) == 0 {
             (scenes::model_menu(downs), scenes::MANY_ENGINES.to_vec(), 0)
         } else {
@@ -433,20 +412,6 @@ fn whatever_the_rows_an_open_menu_is_no_taller_than_the_terminal_and_its_cursor_
     }
 }
 
-/// The round trip the keyboard makes: 24 rows to 8 and back with the menu open. The contract asks that it ends as if it
-/// never happened, and it does not: the emulator (an xterm-style terminal) pushes the old region's top rows into the
-/// scrollback on the way down, so the menu's rows are there twice, and on the way up it pulls them back and the region,
-/// which holds the rows the terminal gave, pushes them out again. Which rows a real terminal pulls back is not known
-/// without asking it where the cursor is, so the presenter does not guess; run with `--ignored` to see the difference.
-///
-/// Asking (`ESC [ 6 n`, answered `ESC [ row ; col R`) was weighed and left out (2026-12-13). The answer says where the
-/// cursor is, not how many of the old region's rows went into the scrollback; the count is `old rows - new rows` only on
-/// a terminal that scrolls the region up, and a multiplexer or a phone's terminal keeps or drops them by its own rule, so
-/// the copy it leaves is stale in the scrollback either way and a question cannot take it out. To use the answer the
-/// reader would also need a pending-question state with a deadline, a `Msg` variant (and its encoding in the key log),
-/// `State::held` taken from the terminal instead of from the presenter's own count, and the answer told apart from
-/// Ctrl-F3 (`ESC [ 1 ; mR`). That is the input reader's state and the presenter's bookkeeping both, for a copy in the
-/// scrollback that no answer removes, so the test stays unmet and the engine draws only what it knows.
 #[test]
 #[ignore = "unmet: the terminal's own push and pull of the old region's rows (see the doc comment)"]
 fn a_round_trip_through_a_shorter_terminal_ends_as_if_it_never_happened() {

@@ -1,10 +1,3 @@
-//! The approval modes and the allow and deny rules, at the gate: the whole decision table (every tool kind under every
-//! mode under every rule situation), the order that makes it (deny rule, plan mode, protected path, remembered
-//! rejection, allow rule, mode, remembered grant, the person), a command with an operator, and the mode seat a switch
-//! goes through. The protected paths are in `protected.rs`.
-//!
-//! The expected verdicts are literal tables, written from the design (§7.3), not computed by the code under test.
-
 use std::sync::Arc;
 
 use serde_json::json;
@@ -20,10 +13,8 @@ use crate::support::{TempDir, cx_over, toolbox_with};
 
 use ApprovalMode::{All, Ask, Edits, Plan as PlanMode};
 
-/// The modes in the order the tables list them.
 const MODES: [ApprovalMode; 4] = [Ask, Edits, PlanMode, All];
 
-/// What the gate said, without the texts.
 #[derive(Debug, PartialEq, Eq)]
 enum Verdict {
     Denied,
@@ -52,22 +43,18 @@ fn verdict(judgment: Judgment) -> Verdict {
     }
 }
 
-/// The names a rule may use here: the built-ins and the two host tools below.
 fn known() -> Vec<&'static str> {
     let mut known = BUILTIN.to_vec();
     known.extend(["fetch", "host_act"]);
     known
 }
 
-/// One tool kind: its plan, and a rule text (allow and deny read the same) that matches it.
 struct Kind {
     name: &'static str,
     plan: Plan,
     rule: &'static str,
 }
 
-/// A plan for every effect kind: the five a real tool plans (read, write, move, shell) and the three the loop gets from
-/// host and MCP tools (network, host action, MCP call).
 fn kinds(dir: &TempDir) -> Vec<Kind> {
     dir.file("a.txt", "a");
     let toolbox = toolbox_with(cx_over(&[dir.path()]), Arc::new(DenyAll::new("no")));
@@ -135,7 +122,6 @@ fn kinds(dir: &TempDir) -> Vec<Kind> {
     ]
 }
 
-/// A gate with `rules` over a refusing approver (the table never asks it).
 fn gate(allow: &[&str], deny: &[&str]) -> ApprovalGate {
     let texts = |list: &[&str]| {
         list.iter()
@@ -147,7 +133,6 @@ fn gate(allow: &[&str], deny: &[&str]) -> ApprovalGate {
         .with_rules(Arc::new(rules))
 }
 
-/// The verdicts of kind `name` with no rule, under `MODES` in order.
 fn no_rule(name: &str) -> [Verdict; 4] {
     match name {
         "read" => [
@@ -172,7 +157,6 @@ fn no_rule(name: &str) -> [Verdict; 4] {
     }
 }
 
-/// The verdicts of kind `name` when an allow rule matches it (and nothing denies it).
 fn allow_only(name: &str) -> [Verdict; 4] {
     match name {
         "read" => [
@@ -194,7 +178,6 @@ fn allow_only(name: &str) -> [Verdict; 4] {
 fn the_whole_table_every_kind_under_every_mode_under_every_rule_situation() {
     let dir = TempDir::new("modes_table");
     for kind in kinds(&dir) {
-        // (the situation, its gate, the verdict under each mode)
         let situations: [(&str, ApprovalGate, [Verdict; 4]); 5] = [
             ("no rule", gate(&[], &[]), no_rule(kind.name)),
             (
@@ -271,7 +254,6 @@ async fn the_order_a_deny_rule_beats_plan_mode_beats_a_remembered_rejection_beat
     let dir = TempDir::new("modes_order");
     let kinds = kinds(&dir);
     let write = &kinds[1].plan;
-    // A remembered "reject always" for writes: the person's earlier refusal.
     let approver = Arc::new(Scripted::new(vec![Ok(Decision::RejectAlways {
         why: "no writes".to_owned(),
     })]));

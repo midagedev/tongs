@@ -1,9 +1,4 @@
 #![cfg(test)]
-//! The answer the person stops goes with their next message (design §3.1 `cut`, §3.4, §6.2): the first prompt after a
-//! cancelled answer with text writes a `cut` entry on the path, and the request after it lists the answer as an
-//! assistant message and the person's note that they stopped it, joined to the new text. Every request after that extends
-//! the one before it, and a reopened session sends the same bytes with the same verdicts. A stop that is not carried is a
-//! `partial` that stays off the path, as it always was.
 
 use std::sync::Arc;
 
@@ -24,12 +19,9 @@ use super::support::{
     server_error, tool_spec, within,
 };
 
-/// What the person tells the model of an answer they stopped, as the wire carries it: the words of the entry, written out
-/// here so a change to them fails a test and not only the golden.
 const NOTE: &str =
     "I stopped your last answer before you had finished it; it ends where I stopped it.";
 
-/// What the note adds when the stopped answer had begun a tool call.
 const CALL_NOTE: &str = "A tool call you had begun was cut off and did not run.";
 
 fn typed(text: &str) -> UserInput {
@@ -40,7 +32,6 @@ fn token() -> CancellationToken {
     CancellationToken::new()
 }
 
-/// The messages of a request body, each as a JSON value.
 fn messages(body: &[u8]) -> Vec<Value> {
     let value: Value = serde_json::from_slice(body).expect("the request body is JSON");
     value["messages"]
@@ -49,7 +40,6 @@ fn messages(body: &[u8]) -> Vec<Value> {
         .clone()
 }
 
-/// The role and the content of a message.
 fn say(message: &Value) -> (String, String) {
     (
         message["role"].as_str().unwrap_or_default().to_owned(),
@@ -57,7 +47,6 @@ fn say(message: &Value) -> (String, String) {
     )
 }
 
-/// The `messages` of a body as the bytes each was written in, for a byte-for-byte comparison.
 fn raw_messages(body: &[u8]) -> Vec<String> {
     #[derive(serde::Deserialize)]
     struct Body<'a> {
@@ -72,10 +61,8 @@ fn raw_messages(body: &[u8]) -> Vec<String> {
         .collect()
 }
 
-/// A prompt run until `ready` matches an event, then cancelled by its token; the end it returns.
 async fn stopped_on(session: &Session, text: &str, ready: fn(&Event) -> bool) -> RunEnd {
     let mut events = session.events();
-    // The first reader of a session gets its backlog: what came before this run is not counted.
     drain(&mut events);
     let cancel = CancellationToken::new();
     let run = tokio::spawn({
@@ -89,7 +76,6 @@ async fn stopped_on(session: &Session, text: &str, ready: fn(&Event) -> bool) ->
     end
 }
 
-/// Reads events until one matches `ready`.
 async fn wait(events: &mut EventStream, ready: fn(&Event) -> bool) {
     loop {
         if let Some(event) = events.next().await
@@ -104,7 +90,6 @@ fn is_text(event: &Event) -> bool {
     matches!(event, Event::TextDelta { .. })
 }
 
-/// The script every test below starts from: a colour, then a description the token cuts after its second piece of text.
 fn colours() -> Vec<Step> {
     vec![
         Step::reply(&["Red."]).usage(30, 0),
@@ -112,7 +97,6 @@ fn colours() -> Vec<Step> {
     ]
 }
 
-/// A session with a first turn answered and a second one stopped after a few pieces of text; the text that arrived.
 async fn stopped(rig: &Rig) -> (Session, String) {
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     session
@@ -128,7 +112,6 @@ async fn stopped(rig: &Rig) -> (Session, String) {
     (session, arrived)
 }
 
-/// The text of the journal's last `partial` entry.
 fn partial_text(entries: &[Arc<tongs_core::entry::Entry>]) -> String {
     entries
         .iter()
@@ -192,8 +175,6 @@ async fn the_next_message_after_a_stop_goes_with_the_cut_answer_and_the_note_tha
         "the cut hangs off the entry the stopped request ended at, as the partial does"
     );
 
-    // RED-FIRST (the prediction, written before the run): the third request lists the first turn, the stopped message,
-    // the stopped answer as the model's own, and one user message that is the note, a blank line and the new text.
     let seen = rig.engine.seen();
     assert_eq!(seen.len(), 3);
     let sent: Vec<(String, String)> = messages(&seen[2].body).iter().map(say).collect();
@@ -207,7 +188,6 @@ async fn the_next_message_after_a_stop_goes_with_the_cut_answer_and_the_note_tha
             ("user".to_owned(), format!("{NOTE}\n\nAnd the sky?")),
         ]
     );
-    // The bytes, not the values: the last two messages as written.
     let raw = raw_messages(&seen[2].body);
     assert_eq!(
         raw[3],
@@ -220,7 +200,6 @@ async fn the_next_message_after_a_stop_goes_with_the_cut_answer_and_the_note_tha
         raw[4],
         format!(r#"{{"role":"user","content":"{NOTE}\n\nAnd the sky?"}}"#)
     );
-    // What it replaces is the old behaviour: the stopped question and the new one as one user message.
     assert!(
         !raw.iter()
             .any(|message| message.contains("Describe the sea.\\n\\nAnd the sky?")),
@@ -228,7 +207,6 @@ async fn the_next_message_after_a_stop_goes_with_the_cut_answer_and_the_note_tha
     );
 }
 
-/// The script of the next tests: [`colours`], then two turns the model answers, with counts.
 fn long_script() -> Vec<Step> {
     let mut steps = colours();
     steps.push(Step::reply(&["Blue."]).usage(60, 30));
@@ -236,8 +214,6 @@ fn long_script() -> Vec<Step> {
     steps
 }
 
-/// The events of a run of the script, with the session closed and opened again before each of the two prompts after
-/// the stop when `reopen`.
 async fn play(builder: RigBuilder, reopen: bool) -> (Rig, SessionId, Vec<Event>) {
     let rig = builder.build(long_script());
     let (mut session, _) = stopped(&rig).await;
@@ -290,7 +266,6 @@ async fn every_request_after_the_stop_extends_the_one_before_and_a_reopen_sends_
         assert_eq!(event_verdicts(&on), event_verdicts(&again), "{model}");
         assert_eq!(floors(&on), floors(&again), "{model}");
 
-        // The series rule: request 4 lists request 3's messages byte for byte, then its answer as the engine sent it.
         let (third, fourth) = (raw_messages(&seen[2].body), raw_messages(&seen[3].body));
         assert_eq!(
             fourth[..third.len()],
@@ -302,7 +277,6 @@ async fn every_request_after_the_stop_extends_the_one_before_and_a_reopen_sends_
             r#"{"role":"assistant","content":"Blue."}"#,
             "{model}: then the answer"
         );
-        // And request 3 lists request 2's, the stopped one's, as it was sent: the cut answer follows it.
         let second = raw_messages(&seen[1].body);
         assert_eq!(
             third[..second.len()],
@@ -314,18 +288,11 @@ async fn every_request_after_the_stop_extends_the_one_before_and_a_reopen_sends_
 
 #[tokio::test]
 async fn the_verdicts_are_the_ones_the_rule_gives_for_a_list_that_holds_the_cut_answer() {
-    // Predicted before the run, from design §4.3 with live-append:1 shared. The events of `play` are those of its two
-    // prompts after the stop. The one that carries the cut answer reads the first turn as its shared estimate c = 30 (the
-    // stopped request reported no counts and adds none), so its floor is min(30, 60 - 1) = 30 and the engine cached 30
-    // (`met`); the next one's estimate is that request's 60, floor min(60, 90 - 1) = 60, cached 60 (`met`).
     let (_, _, events) = play(rig().reuse("live-append:1", Tenancy::Shared), false).await;
     assert_eq!(event_verdicts(&events), ["met", "met"]);
     assert_eq!(floors(&events), [Some(30), Some(60)]);
 }
 
-/// The session of the tool-loop tests: a call answered with an error the model reads, then a second request stopped after
-/// some text, so the partial hangs off the result; the session closed and opened again when `reopen`, then the prompt
-/// `Go on.`. The rig after it.
 async fn stopped_in_a_tool_loop(reopen: bool) -> Rig {
     let rig = rig().build(vec![
         Step::reply(&["<r1> let me look"]).calls(&[("c1", "read")]),
@@ -343,7 +310,6 @@ async fn stopped_in_a_tool_loop(reopen: bool) -> Rig {
             async move { session.prompt(typed("Read it."), cancel).await }
         });
         within(async {
-            // The first text is the answer with the call; the stop comes after the second request's second piece.
             while seen < 3 {
                 if let Some(Event::TextDelta { .. }) = events.next().await {
                     seen += 1;
@@ -479,7 +445,6 @@ async fn an_answer_with_no_text_is_not_carried_and_the_messages_merge_as_they_al
     ] {
         let rig = rig().build(vec![step, Step::reply(&["Ok."])]);
         let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
-        // The stop comes once the request was sent, whatever has arrived.
         stopped_on(&session, "Think.", |event| {
             matches!(event, Event::Waiting { .. })
         })
@@ -499,8 +464,6 @@ async fn an_answer_with_no_text_is_not_carried_and_the_messages_merge_as_they_al
 
 #[tokio::test]
 async fn an_answer_the_server_cut_or_broke_is_not_carried_as_one_the_person_stopped() {
-    // The note says "I stopped your last answer": true only of a stop by the person. A stream that ended on its own keeps
-    // its text in the `partial`, off the path, as it always did.
     for (what, ending) in [
         ("a stream cut", End::Cut),
         (
@@ -537,7 +500,6 @@ async fn an_answer_the_server_cut_or_broke_is_not_carried_as_one_the_person_stop
 
 #[tokio::test]
 async fn a_branch_at_the_stopped_question_itself_goes_on_from_the_same_place_and_carries_it() {
-    // The head entry is a side entry and the path's tip is still the question the partial hangs off: nothing moved.
     let rig = rig().build(vec![Step::hang(&["The ", "sea"]), Step::reply(&["Blue."])]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     stopped_on(&session, "Describe the sea.", is_text).await;
@@ -593,8 +555,6 @@ async fn a_resume_sends_the_stopped_list_again_and_carries_nothing() {
 
 #[tokio::test]
 async fn a_command_between_the_stop_and_the_message_leaves_the_stop_uncarried() {
-    // The command is written after the partial: the stop is no longer the last thing that happened, and the message goes
-    // as it always did.
     let dir = TempDir::new("carry-command");
     let rig = rig()
         .tools(Arc::new(Holding::default()))
@@ -620,7 +580,6 @@ async fn a_command_between_the_stop_and_the_message_leaves_the_stop_uncarried() 
 
 #[tokio::test]
 async fn a_prompt_that_wrote_the_cut_and_not_its_message_leaves_one_cut_for_the_next_prompt() {
-    // The store refuses the prompt's second append: the cut is written and the user entry is not.
     let store = Failing::new();
     let rig = rig()
         .store(Arc::clone(&store) as Arc<dyn Store>)
@@ -754,7 +713,6 @@ async fn a_path_that_ends_at_a_cut_answer_is_not_resumable_and_compacts_as_an_un
         .prompt(typed("And the sky?"), token())
         .await
         .unwrap();
-    // The path as a crash between the cut entry and the message would leave it: ending at the cut.
     let cut = rig.entries(session.id()).await[5].id;
     session
         .branch(cut, HeadName::new("at-cut").unwrap())

@@ -1,7 +1,3 @@
-//! `tongs config get|set|unset` changes one key and nothing else: the text outside the edited member is the same bytes,
-//! comments and a commented-out key included; what the typed parser refuses is never written; what cannot be spliced
-//! safely is refused by name.
-
 use std::fs;
 use std::path::Path;
 
@@ -90,7 +86,6 @@ fn a_value_is_written_as_the_json_it_is_typed_as() {
     ] {
         let target = Target::parse(path).unwrap();
         if path == "system" {
-            // A comma is only a list for `show.speed`; for another key it is part of the text.
             assert_eq!(literal(&target, typed).unwrap(), "\"a,b\"");
             continue;
         }

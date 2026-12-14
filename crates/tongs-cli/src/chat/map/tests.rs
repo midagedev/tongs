@@ -25,7 +25,6 @@ use crate::chat::tests::fixtures::{
 };
 use crate::chat::tests::screen::Screen;
 
-/// The instant every test maps at: the UI's clock at 10 s, the wall clock at 1 000 000 ms.
 const NOW: Now = Now {
     mono: Mono(10_000),
     unix: 1_000_000,
@@ -35,7 +34,6 @@ fn map(mapper: &mut Mapper, event: &Event) -> Vec<UiEvent> {
     map_in(mapper, Running::Turns, event)
 }
 
-/// `event` as an event of a run that is `running`, which the controller gives the mapper with each one.
 fn map_in(mapper: &mut Mapper, running: Running, event: &Event) -> Vec<UiEvent> {
     let mut out = Vec::new();
     mapper.map(event, running, NOW, &mut out);
@@ -63,7 +61,6 @@ fn a_call_the_rules_or_plan_mode_refused_has_its_own_end_and_every_other_failure
             "{name:?} is only a failure"
         );
     }
-    // The live mapping reads the same name off the call's error.
     let mut mapper = Mapper::new(None);
     for (call, name, wanted) in [
         ("c1", "denied_by_rule", ToolOutcome::DeniedByRule),
@@ -281,7 +278,6 @@ fn a_call_is_asked_started_and_finished_on_one_row_named_by_its_command() {
         }],
         "and closes with its exit and the time the core measured"
     );
-    // Servers number calls per answer: the same id in the next answer is a new row.
     assert_eq!(map(&mut mapper, &planned("c1", "pwd")), [], "planned again");
     assert_eq!(
         map(
@@ -371,8 +367,6 @@ fn a_read_that_returned_a_picture_closes_its_row_with_the_files_words_and_no_byt
 
 #[test]
 fn each_refusal_that_is_about_an_image_is_a_failed_row_with_its_text_under_it() {
-    // The names are written out here, the core's own (`ToolError::name`): a list read from `IMAGE_REFUSALS` would
-    // follow a name dropped from it.
     let names = [
         "cannot_see",
         "unsupported_image_format",
@@ -773,7 +767,6 @@ fn the_empty_note_is_not_drawn_because_the_answer_it_follows_has_the_row_that_sa
         1,
         "every other note is still its row"
     );
-    // An answer that held nothing and was asked again, as the run sends it: the turn's end, then the note.
     let mut drawn = map(
         &mut mapper,
         &turn_ended(
@@ -853,7 +846,6 @@ fn a_folder_under_home_is_written_from_the_tilde_and_an_always_key_in_words() {
     assert_eq!(under_home("/srv/x", None), "/srv/x", "no home, no tilde");
 }
 
-/// The folder an approval card in `events` names.
 fn folder_of(events: &[UiEvent]) -> Option<String> {
     events.iter().find_map(|event| {
         if let UiEvent::ApprovalRequested {
@@ -948,13 +940,10 @@ fn a_meter_with_no_floor_shows_the_measured_counts_and_no_word() {
     assert!(!text.contains("floor"), "no verdict word:\n{text}");
 }
 
-/// The file every file-tool test reads: one line.
 const ONE_LINE: Reader = |_| Ok(Some("fn a() {}\n".to_owned()));
 
-/// No file there.
 const NO_FILE: Reader = |_| Ok(None);
 
-/// `events` drawn by a UI of `cols` by `rows`.
 fn drawn(events: Vec<UiEvent>, cols: u16, rows: u16) -> String {
     let mut ui = Ui::new(Config {
         cols,
@@ -1073,7 +1062,6 @@ fn a_file_tool_s_card_is_the_diff_of_the_file_as_it_is_and_its_row_says_how_big(
         "and the applied diff follows under the finished row:\n{text}"
     );
 
-    // A rejected call reads the same name on its card and its row, with no size or diff.
     let mut mapper = Mapper::reading(None, ONE_LINE);
     map(&mut mapper, &planned_file("c2", "edit", "src/lib.rs"));
     let card = map(&mut mapper, &asked_file("c2", "edit", "src/lib.rs", EDIT));
@@ -1181,7 +1169,6 @@ fn a_write_into_dot_git_has_a_card_that_says_why_it_asks_and_offers_no_always() 
     );
 }
 
-/// An MCP call of `tool` on `server` with `arguments`, asked under the default policy.
 fn asked_mcp(server: &str, tool: &str, arguments: &str) -> Event {
     let server = ServerName::new(server).unwrap();
     let own = McpToolName::new(&server, tool).unwrap();
@@ -1257,7 +1244,6 @@ fn an_mcp_calls_card_cuts_long_arguments_with_the_count_of_what_it_left_out() {
     );
 }
 
-/// The events of an answer's call as the engine streams it: its name and its arguments, in pieces.
 fn streamed(call: &str, index: u32, registered: &str, pieces: &[&str]) -> Vec<Event> {
     let mut events = vec![Event::CallStart {
         index,
@@ -1271,7 +1257,6 @@ fn streamed(call: &str, index: u32, registered: &str, pieces: &[&str]) -> Vec<Ev
     events
 }
 
-/// The events of an MCP call once the answer is complete: its plan, then its start.
 fn run_mcp(call: &str, registered: &str) -> Vec<Event> {
     let server = ServerName::new("docs").unwrap();
     let own = McpToolName::new(&server, "search").unwrap();
@@ -1289,12 +1274,10 @@ fn run_mcp(call: &str, registered: &str) -> Vec<Event> {
     ]
 }
 
-/// Maps every event of `events`, in order.
 fn mapped(mapper: &mut Mapper, events: impl IntoIterator<Item = Event>) -> Vec<UiEvent> {
     mapped_in(mapper, Running::Turns, events)
 }
 
-/// Maps every event of `events`, in order, as those of a run that is `running`.
 fn mapped_in(
     mapper: &mut Mapper,
     running: Running,
@@ -1306,7 +1289,6 @@ fn mapped_in(
         .collect()
 }
 
-/// The detail of each row of `rows` that started a call.
 fn details(rows: &[UiEvent]) -> Vec<Option<&str>> {
     rows.iter()
         .filter_map(|row| {
@@ -1334,7 +1316,6 @@ fn an_mcp_calls_row_shows_the_arguments_the_model_streamed_bounded_as_the_card_b
         [Some("{\"query\":\"a  b\"}")],
         "the row's detail is the arguments as the card shows them, pieces joined"
     );
-    // The same bound as the card's, so a row is never a page.
     let mut mapper = Mapper::new(None);
     let big = format!("{{\"text\":\"{}\"}}", "x".repeat(10_000));
     let started = mapped(
@@ -1359,7 +1340,6 @@ fn an_mcp_calls_row_shows_the_arguments_the_model_streamed_bounded_as_the_card_b
 fn the_arguments_of_two_calls_of_one_answer_stay_with_their_own_calls_and_a_new_turn_forgets_them()
 {
     let mut mapper = Mapper::new(None);
-    // Both calls stream before either is planned, as an answer's calls do.
     let rows = mapped(
         &mut mapper,
         [
@@ -1375,7 +1355,6 @@ fn the_arguments_of_two_calls_of_one_answer_stay_with_their_own_calls_and_a_new_
         [Some("{\"n\":1}"), Some("{\"n\":2}")],
         "each row has its own arguments"
     );
-    // Ids repeat across turns: a call of the next answer that streamed nothing must not read the old one's.
     map(&mut mapper, &Event::TurnStarted { turn: 2 });
     let second = mapped(
         &mut mapper,
@@ -1474,7 +1453,6 @@ fn the_streamed_arguments_of_a_call_that_was_never_planned_go_when_the_run_ends_
     }
 }
 
-/// The events of one compaction run, as the core sends them.
 fn compaction_run(entry_byte: u8, usage: Usage) -> Vec<Event> {
     vec![
         compaction_started(),
@@ -1588,7 +1566,6 @@ fn a_compaction_the_person_stopped_says_nothing_was_changed_and_a_turn_stopped_s
         calm(),
         "a stopped turn is the calm stop mark: what the run is comes with the event, and is no state of the mapper's"
     );
-    // A compaction that failed is the core's own named refusal, whatever the run was.
     let failed = map_in(
         &mut mapper,
         Running::Compaction,
@@ -1615,8 +1592,6 @@ fn a_compaction_the_person_stopped_says_nothing_was_changed_and_a_turn_stopped_s
 
 #[test]
 fn a_compaction_stopped_after_its_start_event_was_lost_is_still_a_stopped_compaction() {
-    // The review's S7: the mapper used to learn that the run was a compaction from `RunStarted`, so a `RunStarted` the
-    // channel dropped (`Lagged`) made the person's Esc read as a calm stop of a turn. The fact comes with each event now.
     let mut mapper = Mapper::new(None);
     let lagged = map_in(
         &mut mapper,
@@ -1717,9 +1692,9 @@ fn a_summary_asked_again_is_one_dim_note_row_that_says_without_tools_when_the_as
     }
 }
 
-// RE-PIN 2026-12-11: the chat's words for a refusal as too long follow the refusal's typed [`Relief`], not its
-// name. The report's session sent another message after `context_full` and was told `/compact` again, which then failed
-// with `summary_too_long`: the old words were chosen by the name alone. FAIL-first: the `Alone` row below read `/compact
+// RE-PIN(2026-12-11): the chat's words for a refusal as too long follow the refusal's typed [`Relief`], not its name.
+// The report's session sent another message after `context_full` and was told `/compact` again, which then failed with
+// `summary_too_long`: the old words were chosen by the name alone. FAIL-first: the `Alone` row below read `/compact
 // summarizes the turns before this one; ...` before the fix.
 #[test]
 fn a_full_context_names_the_way_out_its_relief_allows_and_never_compact_when_it_has_nothing_to_summarize()
@@ -1761,7 +1736,6 @@ fn a_full_context_names_the_way_out_its_relief_allows_and_never_compact_when_it_
         )],
         "nothing to summarize: `/compact` is not among the ways, as it would be refused by name"
     );
-    // A refusal read back from text (no state to read) keeps the core's own words, which name no command that is not there.
     let mut mapper = Mapper::new(None);
     let text_only = map(
         &mut mapper,
@@ -1818,8 +1792,6 @@ fn a_request_that_did_not_finish_names_what_the_chat_has_to_ask_again_and_not_th
     }
 }
 
-/// A request that measured `decode` tokens written at `decode_tps`, `prompt` tokens computed at `prompt_tps` (both the
-/// engine's own figures) and a wait of `wait` ms for the first token, as the core's `TurnEnded` carries it.
 fn measured_request(decode: (u64, u64), prompt: (u64, u64), wait: u64) -> Event {
     let pace = |(tokens, per_second): (u64, u64)| Pace {
         tokens: CoreTokens::new(tokens),
@@ -1844,9 +1816,6 @@ fn measured_request(decode: (u64, u64), prompt: (u64, u64), wait: u64) -> Event 
 #[test]
 fn a_run_says_its_requests_added_up_before_its_end_and_a_run_that_measured_none_says_nothing() {
     let mut mapper = Mapper::new(None);
-    // A tool call and the answer after it: 35 tokens at 140 a second (0.25 s) and 10 at 40 (0.25 s); 1837 prompt tokens
-    // at 3674 a second (0.5 s) and 18 at 36 (0.5 s). Tokens over the sum of the time: 45 / 0.5 s and 1855 / 1 s, and the
-    // wait of the first request.
     for event in [
         measured_request((35, 140), (1_837, 3_674), 400),
         measured_request((10, 40), (18, 36), 150),
@@ -1882,7 +1851,6 @@ fn a_run_says_its_requests_added_up_before_its_end_and_a_run_that_measured_none_
         ],
         "the run's totals come before the end that draws the line, with the first request's wait"
     );
-    // The next run starts from nothing: no request measured, no event, and no leftover of the run before.
     assert_eq!(
         map(
             &mut mapper,
@@ -1894,7 +1862,6 @@ fn a_run_says_its_requests_added_up_before_its_end_and_a_run_that_measured_none_
         [UiEvent::TurnEnded { stop: UiStop::Done }],
         "a run with no measured request sends the UI no speed"
     );
-    // A failed run drops what it had held.
     map(
         &mut mapper,
         &measured_request((35, 140), (1_837, 3_674), 400),
@@ -1918,14 +1885,12 @@ fn a_run_says_its_requests_added_up_before_its_end_and_a_run_that_measured_none_
     );
 }
 
-/// What the bridge makes of a call that ended as `outcome`: its row opened by `ToolStarted` and closed by `ToolFinished`.
 fn row_events(outcome: CallOutcome) -> Vec<UiEvent> {
     let mut mapper = Mapper::new(None);
     map(&mut mapper, &planned("c1", "cp a ~/www/"));
     map(&mut mapper, &finished("c1", outcome))
 }
 
-/// The reason a closed row carries.
 fn reason_of(events: &[UiEvent]) -> &Reason {
     let [
         UiEvent::ToolStarted { .. },
@@ -1937,8 +1902,6 @@ fn reason_of(events: &[UiEvent]) -> &Reason {
     reason
 }
 
-/// A shell result as the core makes it: the report of a command that exited 1 with `output`, and the event the run sends
-/// for it (the text the model reads is `report.render()`, which the journal holds).
 fn shell_result(output: &str, denial_hint: Option<Sandbox>) -> (ShellReport, CallOutcome) {
     let report = ShellReport {
         ended: ShellEnded::Exited { code: 1 },
@@ -2000,7 +1963,6 @@ fn a_shell_result_with_the_sandbox_hint_closes_its_row_with_the_hints_forms_for_
             && screen.lines().any(|row| row.trim_start() == short),
         "the row and, under it, the short form whole:\n{screen}"
     );
-    // Two cells of indent and the short form do not fit 64 columns, and the shorter one does: the row says that one.
     let narrow = drawn(events, 64, 12);
     assert!(
         narrow
@@ -2160,8 +2122,6 @@ fn a_stop_checks_lines_are_check_rows_one_a_line_and_not_notes() {
     );
 }
 
-// 2026-12-13 (issue #26): a `todo` call's live checklist comes from the validated list on `CallFinished` (from the
-// call's final arguments), so a provider that emits no `CallArgs` deltas still emits `TodoChange::Written`.
 #[test]
 fn a_todo_call_without_streamed_call_args_updates_the_live_checklist_from_call_finished() {
     use crate::chat::todo::TodoCalls;
@@ -2173,7 +2133,6 @@ fn a_todo_call_without_streamed_call_args_updates_the_live_checklist_from_call_f
     )
     .expect("valid todo list");
     let expected = crate::chat::todo::ui_list(&list).expect("UI list");
-    // No CallStart or CallArgs streamed at all: only CallPlanned, CallStarted, CallFinished.
     let rows = mapped(
         &mut mapper,
         [

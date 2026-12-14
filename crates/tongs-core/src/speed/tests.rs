@@ -1,5 +1,3 @@
-//! Speed: where each figure comes from, the 250 ms bound, and what totals weigh.
-
 use super::*;
 
 fn pace(tokens: u64, milli: u64) -> Pace {
@@ -48,7 +46,6 @@ fn the_servers_decode_figure_is_the_servers_and_the_clock_is_not_asked() {
 
 #[test]
 fn a_server_that_gave_no_decode_figure_is_measured_on_the_clock_over_the_completion_tokens() {
-    // 100 tokens over a span of 2,000 ms from the first delta to the last: 50 tokens a second.
     let speed = Speed::of(
         Told::default(),
         observed(Some(400), Some(2_000), 2_500),
@@ -164,9 +161,6 @@ fn a_speed_is_written_with_its_sources_and_reads_back_and_a_bare_one_is_only_a_w
 
 #[test]
 fn totals_weigh_each_request_by_its_tokens_and_keep_the_first_requests_wait() {
-    // Decode: 100 tokens at 100 tokens a second take 1 s, and 300 at 50 take 6 s, so 400 tokens over 7 s is 57.143 tokens
-    // a second: not the mean of the two rates (75), which would weigh a 1 s request as much as a 6 s one.
-    // Prompt: 1,000 tokens at 2,000 a second and 500 at 1,000 take 0.5 s each: 1,500 tokens over 1 s.
     let one = Speed {
         first_token: Some(Millis::new(200)),
         decode: Some(Decode::Server(pace(100, 100_000))),
@@ -248,7 +242,6 @@ fn totals_cover_the_requests_that_have_the_figure_and_name_the_clock_when_any_pa
 
 #[test]
 fn a_decode_rate_over_fewer_than_32_tokens_is_a_sample_and_a_prompt_rate_over_fewer_than_100_is() {
-    // The floors, at each side of their edge, for both sources of a decode rate.
     for (tokens, sample) in [(26, true), (31, true), (32, false), (33, false)] {
         for decode in [
             Decode::Server(pace(tokens, 54_000)),

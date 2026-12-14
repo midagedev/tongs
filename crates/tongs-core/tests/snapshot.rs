@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! A snapshot of a session (design §6.1): one state of its journal copied out, holding no handle on the session. This
-//! binary starts no process, so a session dropped and opened again here meets no lock that another test's child keeps
-//! from its fork to its exec.
 
 mod common;
 #[path = "common/disk.rs"]
@@ -21,8 +18,6 @@ use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::run::{Harness, HarnessConfig, Session};
 use tongs_core::store::{DirStore, Holder, Store};
 
-/// A harness over a `DirStore` in `dir`, and a session in it of one turn with a call and its answer that no `Session`
-/// has locked before this open: the journal is stored whole, never made through a session that was then dropped.
 async fn opened(dir: &TempDir) -> (Harness, SessionId, Session) {
     let store = Arc::new(DirStore::new(dir.path().join("sessions"), Holder::fixed(1)));
     let mut p = PathBuilder::new();

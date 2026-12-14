@@ -40,7 +40,6 @@ fn live(list: &TodoList, budget: usize, width: u16) -> Vec<String> {
     ))
 }
 
-/// Two done, one doing, five pending.
 fn long() -> TodoList {
     list(&[
         ("a", Mark::Done),
@@ -172,8 +171,6 @@ fn korean_text_is_cut_by_display_width_at_forty_columns() {
     }
 }
 
-/// A text with no room for it is left out, never cut to nothing: on a narrow terminal the tool's row and the run's
-/// `stopped` row say the counts, and never an empty pair of quotes.
 #[test]
 fn on_a_narrow_row_a_text_with_no_room_is_left_out_and_never_cut_to_nothing() {
     let list = list(&[

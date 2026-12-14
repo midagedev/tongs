@@ -1,11 +1,4 @@
 #![cfg(all(test, unix))]
-//! Who may read what a session leaves on disk. A journal holds every message, the files a tool read and the output of
-//! every command, so `DirStore` makes what it creates the owner's alone: a new session directory 0700, its
-//! `journal.jsonl` and `lock` 0600, and the state directory and `sessions/` directory 0700 when it makes them. What is
-//! already there keeps its mode. The tests read the mode bits, not access: the machine that runs them may be root.
-//!
-//! The process's umask can only take bits away from these modes, so the values below hold under any umask that leaves
-//! the owner's bits (the usual 022 and 077 both do).
 
 #[path = "common/disk.rs"]
 mod disk;
@@ -21,20 +14,16 @@ use tongs_core::facts::EngineFacts;
 use tongs_core::ids::SessionId;
 use tongs_core::store::{DirStore, Durability, FactStore, Holder, Store};
 
-/// What the tests return: the first error ends the test with its text.
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// The permission bits of `path`.
 fn mode(path: &Path) -> io::Result<u32> {
     Ok(fs::metadata(path)?.permissions().mode() & 0o777)
 }
 
-/// Sets `path`'s mode, as a person or an older build that used the umask's default left it.
 fn set_mode(path: &Path, bits: u32) -> io::Result<()> {
     fs::set_permissions(path, fs::Permissions::from_mode(bits))
 }
 
-/// Asserts the modes of session `id` under `sessions`: the directory 0700, the journal and the lock 0600.
 fn assert_private_session(sessions: &Path, id: &SessionId) -> io::Result<()> {
     let session = sessions.join(id.to_string());
     assert_eq!(mode(&session)?, 0o700, "the session directory");
@@ -62,7 +51,6 @@ async fn a_new_session_and_the_directories_made_for_it_are_the_owners_alone() ->
         "the directory above, which was there, keeps its mode"
     );
 
-    // A second session in the same root is as private, and the lock a take rewrites is still the owner's alone.
     let second = SessionId::from_bytes([2; 16]);
     store.create(&second, &lines(&[])).await?;
     drop(store.lock(&second).await?);
@@ -95,7 +83,6 @@ async fn the_fact_file_that_comes_first_makes_the_same_private_root() -> Res<()>
     );
     assert_eq!(mode(&sessions.join("facts"))?, 0o700, "the fact directory");
 
-    // The session that follows finds the root there and adds its own private files.
     let id = SessionId::from_bytes([3; 16]);
     store.create(&id, &lines(&[])).await?;
     assert_eq!(mode(&sessions)?, 0o700, "the root is not touched again");
@@ -107,7 +94,6 @@ async fn the_fact_file_that_comes_first_makes_the_same_private_root() -> Res<()>
 async fn what_is_already_there_keeps_its_mode() -> Res<()> {
     let dir = TempDir::new();
     let sessions = dir.path().join("sessions");
-    // A state the way an older build, or a person who wanted it shared, left it: world-readable.
     let old = SessionId::from_bytes([4; 16]);
     let old_dir = sessions.join(old.to_string());
     fs::create_dir_all(&old_dir)?;

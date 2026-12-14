@@ -1,7 +1,3 @@
-//! The tools and the work-folder limit, driven directly: the registry and its schema check, the approval gate, the file
-//! tools on a temporary directory, the work-folder resolver on a real disk, and `shell` on fixed commands. One test
-//! crate, seven subjects, one shared `support` (the shape of `tongs-fake`'s tests). No test lets a model choose a command
-//! (AGENTS.md "Never"): every command here is a literal in this directory.
 #![cfg(test)]
 
 mod added_folders;

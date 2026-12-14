@@ -1,37 +1,19 @@
-//! The folders `--add-dir` and the config file's `add_dirs` grant beside the work folder, each `PATH` or `PATH:ro`.
-//!
-//! The file tools get them as roots of the work folder ([`tongs_core::workfolder::WorkFolder::granting`]): a `:ro` one is
-//! read, listed and searched, and a write, an edit or a move into or out of it is refused by name; any other is a root
-//! like the work folder. The shell's sandbox is handed the writable ones and no others, from the same work folder, so the
-//! file tools and a confined command agree. `--sandbox off` leaves the shell unconfined and so does not hold a `:ro`
-//! folder against a command; it does not widen the file tools either.
-
 use std::path::{Path, PathBuf};
 
 use tongs_core::workfolder::Access;
 
-/// The suffix that grants a folder for reading only.
 const READ_ONLY: &str = ":ro";
 
-/// One folder granted beside the work folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AddDir {
-    /// The folder as written: a relative path is taken from the work folder.
     pub(crate) path: String,
-    /// What the file tools may do below it.
     pub(crate) access: Access,
 }
 
-/// A folder that names nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Empty;
 
 impl AddDir {
-    /// `PATH` or `PATH:ro`.
-    ///
-    /// # Errors
-    ///
-    /// [`Empty`] for text with no path in it.
     pub(crate) fn parse(text: &str) -> Result<Self, Empty> {
         let (path, access) = match text.strip_suffix(READ_ONLY) {
             Some(path) => (path, Access::ReadOnly),
@@ -47,7 +29,6 @@ impl AddDir {
         }
     }
 
-    /// The text it was written as.
     pub(crate) fn text(&self) -> String {
         match self.access {
             Access::ReadWrite => self.path.clone(),
@@ -55,13 +36,11 @@ impl AddDir {
         }
     }
 
-    /// The place on disk: a relative path starts at `work`, the folder the tools start in.
     pub(crate) fn place(&self, work: &Path) -> PathBuf {
         work.join(&self.path)
     }
 }
 
-/// The folders of the file, then of the flags, none twice.
 pub(crate) fn merged(file: &[AddDir], flags: &[AddDir]) -> Vec<AddDir> {
     let mut all: Vec<AddDir> = Vec::with_capacity(file.len() + flags.len());
     for dir in file.iter().chain(flags) {

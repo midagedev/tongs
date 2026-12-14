@@ -1,6 +1,3 @@
-//! `tongs config`: the exact lines for the example of the design, that nothing secret is printed, and that the table
-//! `--help` is written from is the lines the command writes.
-
 use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
@@ -21,7 +18,6 @@ use crate::language::Language;
 use crate::state_dir::Os;
 use crate::system;
 
-/// The example of the design.
 const EXAMPLE: &str = r#"{
   "default": "local",
   "engines": {
@@ -59,14 +55,10 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString>
     }
 }
 
-/// A machine that enforces the sandbox with Landlock ABI 3: the probe value the reports are made under, so a test's
-/// lines do not depend on the machine it runs on.
 fn landlock() -> Probe {
     Probe::ready(Engine::Landlock { abi: 3 })
 }
 
-/// A machine with no browser and no `PATH` to look in: the answer the reports are made under, so a test's lines do not
-/// depend on the browsers of the machine it runs on.
 // RE-PIN(2026-12-13): every golden of this file that held `browser -` and `browser_source -` now holds the two lines
 // `browser_found -` and `browser_found_source not found: looked for ...` after them: `tongs config` says which program pages
 // open in, as the search finds it, and a search with no `PATH` finds none. Derivation: the lines are new keys, nothing else
@@ -76,12 +68,10 @@ fn no_browser() -> Located {
     Search::default().locate()
 }
 
-/// The report for `text` under `flags` and the variables `vars`, on a machine that answers `probe`.
 fn shown_on(probe: &Probe, text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
     shown_kept(probe, text, flags, vars, &KeptHere::Places(Vec::new()))
 }
 
-/// [`shown_on`] for a chat whose work folder holds `kept` places of tongs's own, or cannot place them.
 fn shown_kept(
     probe: &Probe,
     text: &str,
@@ -94,13 +84,10 @@ fn shown_kept(
     report(&file, &resolved, &env(vars), probe, kept, &no_browser())
 }
 
-/// The report for `text` under `flags` and the variables `vars`.
 fn shown(text: &str, flags: &Flags<'_>, vars: &[(&str, &str)]) -> String {
     shown_on(&landlock(), text, flags, vars)
 }
 
-// 2026-12-11: every report below gains one line, `reasoning`, after `compact_at`: the engine key it shows
-// (send where the file says nothing) did not exist before, and no other line moved.
 // RE-PIN(2026-12-12): every report below gains the `KEY_source` line of each setting that had none (model, context,
 // compact_at, reasoning, vision, theme, notify, history, memory), and the lines of the keys `max_turns`, `timeout` and
 // `show.*`, each with its source, after `sandbox_machine`: a setting's value and where it came from are now both on
@@ -359,8 +346,6 @@ fn history_is_the_files_word_and_on_when_the_file_says_nothing() {
     }
 }
 
-// 2026-12-12: every report gains one line, `memory`, after `history`: the setting did not exist before, and no
-// other line moved.
 #[test]
 fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns_it_off() {
     for (text, shown_word, source) in [
@@ -387,7 +372,6 @@ fn memory_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns
     );
 }
 
-// 2026-12-13: every report gains `skills` and `skills_source` after `memory`: the setting did not exist before.
 #[test]
 fn skills_is_the_files_word_and_on_when_the_file_says_nothing_and_the_flag_turns_it_off() {
     for (text, shown_word, source) in [
@@ -670,7 +654,6 @@ fn a_value_with_a_control_character_is_still_one_line() {
     );
 }
 
-/// `EXAMPLE` with the file's `sandbox` key set to `word`.
 fn example_with_sandbox(word: &str) -> String {
     EXAMPLE.replace(
         "\"reduced_motion\": false",
@@ -678,7 +661,6 @@ fn example_with_sandbox(word: &str) -> String {
     )
 }
 
-/// The `sandbox*` lines of `text`.
 fn sandbox_lines(text: &str) -> Vec<&str> {
     text.lines()
         .filter(|line| line.starts_with("sandbox"))
@@ -769,7 +751,6 @@ fn a_file_word_that_is_no_level_is_refused_when_the_file_is_read() {
     );
 }
 
-/// `EXAMPLE` with the file's `sandbox` key set to `word`, loaded from the config file `at`.
 fn resolved_from(at: &Path, word: &str, vars: &[(&str, &str)]) -> Resolved {
     let file =
         File::parse(&example_with_sandbox(word), at).unwrap_or_else(|error| panic!("{error}"));
@@ -783,7 +764,6 @@ fn resolved_from(at: &Path, word: &str, vars: &[(&str, &str)]) -> Resolved {
     resolve(&loaded, &Flags::default(), &env(vars)).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// The variables of a chat whose `$HOME` is `folder`.
 fn home(folder: &TempDir) -> [(&'static str, &str); 1] {
     [("HOME", folder.path().to_str().expect("utf-8"))]
 }
@@ -800,7 +780,6 @@ fn the_kept_places_of_a_chat_here_are_its_config_file_and_state_directory_in_the
         KeptHere::Places(vec![Kept::Config(inside_config.clone())]),
         "the config file in the folder is kept; the state directory, under a HOME outside it, is not"
     );
-    // a state directory in the folder is kept too, the config file first
     assert_eq!(
         kept_here(here.path(), &resolved, &env(&home(&here)), Os::Unix),
         KeptHere::Places(vec![
@@ -808,7 +787,6 @@ fn the_kept_places_of_a_chat_here_are_its_config_file_and_state_directory_in_the
             Kept::State(here.path().join(".local/share/tongs")),
         ])
     );
-    // a config file outside the folder and a state directory outside it: nothing
     let away = TempDir::new("config_kept_away");
     let outside_config = outside.path().join("config.json");
     let resolved = resolved_from(&outside_config, "work-folder", &home(&outside));
@@ -816,7 +794,6 @@ fn the_kept_places_of_a_chat_here_are_its_config_file_and_state_directory_in_the
         kept_here(away.path(), &resolved, &env(&home(&outside)), Os::Unix),
         KeptHere::Places(Vec::new())
     );
-    // a config file whose path cannot be placed: a chat here would stop, and the line says so by name
     let looped = TempDir::new("config_kept_loop");
     std::os::unix::fs::symlink(looped.path().join("loop"), looped.path().join("loop"))
         .expect("a link to itself");
@@ -832,8 +809,6 @@ fn the_kept_places_of_a_chat_here_are_its_config_file_and_state_directory_in_the
     );
 }
 
-/// Linux: Landlock cannot keep a place of tongs's own read-only inside the work folder, so `tongs config` says the
-/// chat would run with no sandbox, by that name.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_place_of_tongs_own_in_the_current_folder_shows_the_linux_state_by_name() {
@@ -869,7 +844,6 @@ fn a_place_of_tongs_own_in_the_current_folder_shows_the_linux_state_by_name() {
     assert_eq!(sandbox_lines(&off)[2], "sandbox_state off");
 }
 
-/// macOS: the profile keeps the place, so the state stays enforced and says so.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_place_of_tongs_own_in_the_current_folder_stays_enforced_on_macos_and_the_state_says_it() {
@@ -907,7 +881,6 @@ fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
     let rows = lines();
     let table: BTreeSet<&str> = rows.iter().map(|(key, _)| key.as_str()).collect();
     assert_eq!(table.len(), rows.len(), "no key twice");
-    // The default engine's lines, and the engine named with the variable exported (which adds `tongs_endpoint`).
     let ignored = Flags {
         engine: Some("zai"),
         ..Flags::default()
@@ -918,20 +891,16 @@ fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
         &ignored,
         &[("TONGS_ENDPOINT", "http://env:1")],
     ));
-    // 2026-12-13: a language beside `system` none adds `language_ignored`, as the engine named with the variable exported
-    // adds `tongs_endpoint`: a third report, so the table's row for it is held to a line that is written.
     text.push_str(&shown(
         r#"{"system": "none", "language": "Korean", "permissions": {"frozen": ["tests/**"]}}"#,
         &Flags::default(),
         &[],
     ));
-    // The last line of `tongs config` is not the report's: the work folder's.
     project_line(&mut text, &PathBuf::from("w"));
     let written: BTreeSet<String> = text
         .lines()
         .filter_map(|line| line.split_once(' '))
         .map(|(key, _)| {
-            // `allow.0`, `deny.0` and `frozen.0` stand for the Nth item of their list, as `mcp.files.…` for a server.
             let key = key.replace("files", "NAME");
             match key.split_once('.') {
                 Some((list @ ("allow" | "deny" | "frozen"), index))
@@ -944,14 +913,12 @@ fn the_table_the_help_is_written_from_is_the_lines_the_command_writes() {
         })
         .collect();
     let wanted: BTreeSet<String> = table.iter().map(|key| (*key).to_owned()).collect();
-    // `config_file`'s other value, `created`, is `--init`'s; every other key is written by one of the two.
     assert_eq!(
         written, wanted,
         "the help lists what is written and nothing else"
     );
 }
 
-/// A temporary folder of the test's own.
 struct Dir(PathBuf);
 
 impl Dir {
@@ -966,12 +933,11 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        // A leftover folder in the temp directory is harmless.
+        // WHY: a leftover folder in the temp directory is harmless.
         fs::remove_dir_all(&self.0).ok();
     }
 }
 
-/// `tongs config` run with `args` and `vars` in the current directory `folder`.
 fn run_in(
     args: &ConfigArgs,
     vars: &[(&str, &str)],
@@ -983,7 +949,6 @@ fn run_in(
     (exit, String::from_utf8_lossy(&out).into_owned())
 }
 
-/// `tongs config` run in a new empty folder: never the folder the test binary was started in.
 fn run(args: &ConfigArgs, vars: &[(&str, &str)]) -> (Result<Exit, Failure>, String) {
     let folder = TempDir::new("config-here");
     run_in(args, vars, folder.path())
@@ -1078,7 +1043,6 @@ fn show_with_no_file_and_no_place_prints_the_absent_lines_and_exits_zero() {
     );
 }
 
-/// What `project_line` writes for `folder`.
 fn project_line_of(folder: &std::path::Path) -> String {
     let mut out = String::new();
     project_line(&mut out, folder);
@@ -1192,14 +1156,6 @@ fn the_vision_of_the_chosen_engine_is_shown_as_true_false_or_the_dash() {
     "silent": { "endpoint": "http://127.0.0.1:8082" }
   }
 }"#;
-    // 2026-12-11 (vision port): the `reasoning` line, which the engine's entry gained first, sits between `compact_at`
-    // and `vision`; the assertion is the same, from the line that now precedes `vision`.
-    // 2026-12-12 (rebase of the system text): the `system` and `system_source` lines follow `vision` and
-    // precede `theme` (`report` writes the window lines, then the system lines, then the theme), so each expected line
-    // gains those two, same values; red first: the merged tree failed this test on `vision true\ntheme` alone.
-    // 2026-12-13 (reply language): the `language` and `language_source` lines follow `system_source` and precede `theme`;
-    // each expected line gains those two, unset (`-`), same values otherwise; the old expectation (`system_source -\ntheme`)
-    // is the report without the two lines, which no report has now.
     for (engine, line) in [
         // RE-PIN(2026-12-12): each fragment gains the `reasoning_source` and `vision_source` lines (the engine key's file
         // path, or `-`); the values are the same.
@@ -1360,7 +1316,6 @@ fn the_sandbox_line_says_it_holds_a_prompt_run_s_commands_as_well_as_the_chat_s(
     }
 }
 
-/// A file that sets every key a person sets by one word, so each line of the report has a value and a source.
 const FULL: &str = r#"{
   "default": "local",
   "engines": {
@@ -1381,7 +1336,6 @@ const FULL: &str = r#"{
   "show": { "speed": ["decode", "prompt"], "meter": false, "thinking": false, "notes": false, "splash": false }
 }"#;
 
-/// The lines of `report` as `(key, rest)`.
 fn lines_of(report: &str) -> Vec<(&str, &str)> {
     report
         .lines()
@@ -1442,8 +1396,6 @@ fn every_setting_the_chat_lists_is_a_line_and_a_source_line_of_the_report_and_sa
     );
 }
 
-/// The value and the source of the report's `browser_found` lines for `text` under `vars`, with `located` as the answer of the
-/// search.
 fn found_lines(text: &str, vars: &[(&str, &str)], located: &Located) -> (String, String) {
     let file = loaded(text);
     let resolved = resolve(&file, &Flags::default(), &env(vars)).unwrap_or_else(|e| panic!("{e}"));
@@ -1472,7 +1424,6 @@ fn the_browser_found_is_a_line_with_what_found_it_or_the_names_tried() {
         browser: Browser::chromium(PathBuf::from(path)),
         by,
     };
-    // The program the variable names, and the one the file names: the source says which, as `browser_source` does.
     assert_eq!(
         found_lines(
             "{}",
@@ -1489,7 +1440,6 @@ fn the_browser_found_is_a_line_with_what_found_it_or_the_names_tried() {
         ),
         ("/opt/chrome".to_owned(), "browser".to_owned())
     );
-    // Neither names one: the name on `PATH`, or the bundle in Applications.
     assert_eq!(
         found_lines(
             "{}",
@@ -1515,7 +1465,6 @@ fn the_browser_found_is_a_line_with_what_found_it_or_the_names_tried() {
             "Google Chrome.app in Applications".to_owned()
         )
     );
-    // None found: `-` and what was tried, a named program that is no program and a browser of another family included.
     let (value, source) = found_lines(
         "{}",
         &[("TONGS_BROWSER", "/opt/gone")],
@@ -1548,7 +1497,6 @@ fn the_report_finds_the_browser_the_page_tool_would_with_the_same_search() {
     let vars = [("PATH", path.as_str())];
     let file = loaded("{}");
     let resolved = resolve(&file, &Flags::default(), &env(&vars)).unwrap_or_else(|e| panic!("{e}"));
-    // The one search the page tool is made with: what `tongs config` says is what a start finds.
     let search = resolved.browser_search(&env(&vars));
     assert_eq!(
         search.find(),
@@ -1579,8 +1527,6 @@ fn every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help() {
     let has = |key: &str| lines.iter().any(|(line, _)| *line == key);
     let rows = super::lines();
     let table: BTreeSet<&str> = rows.iter().map(|(key, _)| key.as_str()).collect();
-    // A key whose line has another name: the engine's `default` is the line `engine`; a table of several values is its
-    // count line (`mcp_servers`, `allow_rules`) and the rows under it.
     let line_of = |key: &str| match key {
         "default" | "engines" => "engine".to_owned(),
         "mcpServers" => "mcp_servers".to_owned(),
@@ -1611,8 +1557,6 @@ fn every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help() {
         );
     }
     for key in ENGINE.names() {
-        // An engine's keys are lines of the chosen engine (`endpoint`, `model`, ...): the file's name for the engine's
-        // `key_env` and `reuse` is the same line.
         assert!(
             has(key),
             "the engine key `{key}` has no line in `tongs config`: {out}"
@@ -1620,7 +1564,6 @@ fn every_key_of_the_file_has_its_line_in_the_report_and_its_row_in_the_help() {
     }
 }
 
-/// `tongs config get|set|unset` on the file `path`, with what it wrote to standard output and standard error.
 fn edit_run(
     change: crate::args::ConfigEdit,
     path: &Path,
@@ -1641,8 +1584,6 @@ fn edit_run(
     )
 }
 
-// 2026-12-13: `language` is a key of the file like the others: `set` writes it as text, `get` names the file's key as its
-// source, `unset` removes it, and a value the file cannot use is refused by the key and writes nothing.
 #[test]
 fn language_is_set_read_unset_and_a_bad_value_is_refused_by_its_key_and_writes_nothing() {
     use crate::args::ConfigEdit::{Get, Set, Unset};
@@ -1895,8 +1836,6 @@ fn a_named_file_that_is_missing_is_a_mistake_for_set_and_for_get() {
     assert!(exit.is_err(), "{exit:?}");
 }
 
-// 2026-12-12: `shell_env` is the one line this report gained for the variables the shell is handed besides the default
-// ones: the names alone, comma-separated, and `-` when none.
 #[test]
 fn the_shell_env_line_shows_the_names_the_file_and_the_flags_add_and_never_a_value() {
     let with = EXAMPLE.replace(
@@ -1926,8 +1865,6 @@ fn the_shell_env_line_shows_the_names_the_file_and_the_flags_add_and_never_a_val
     );
 }
 
-// 2026-12-12: `checks` is the one line this report gained for the parsers the file adds after a write: each `EXTENSION=PROGRAM`
-// (`EXTENSION=-` for a built-in row it takes away), and `-` when it adds none.
 #[test]
 fn the_checks_line_shows_the_rows_the_file_adds_or_takes_away() {
     let with = EXAMPLE.replace(
@@ -1948,7 +1885,6 @@ fn the_checks_line_shows_the_rows_the_file_adds_or_takes_away() {
     );
 }
 
-// 2026-12-12: the three `effort` lines say what the requests ask for, where that came from and what the engine lists.
 #[test]
 fn the_effort_lines_show_the_level_in_force_its_source_and_the_engines_levels() {
     let with = EXAMPLE.replace(
@@ -1973,7 +1909,6 @@ fn the_effort_lines_show_the_level_in_force_its_source_and_the_engines_levels() 
     );
 }
 
-// 2026-12-12: an engine that takes a thinking budget shows the table its requests use, the entry's own over the defaults.
 #[test]
 fn the_budgets_line_shows_the_table_in_force_for_an_engine_that_takes_a_budget_and_a_dash_for_another()
  {
@@ -2042,8 +1977,6 @@ fn the_budgets_line_shows_the_table_in_force_for_an_engine_that_takes_a_budget_a
     );
 }
 
-// 2026-12-12: `tongs config get effort` answers with the effort in force and what set it, as `/config` lists it: a key of
-// the file that `get` reads from the listed rows and finds none would say `-` and "not set" for a value that is set.
 #[test]
 fn get_effort_says_the_level_in_force_and_where_it_was_written() {
     use crate::args::ConfigEdit::Get;
@@ -2103,7 +2036,6 @@ fn every_documented_engine_key_round_trips_through_set_get_and_unset() {
 "#;
     fs::write(&path, original).unwrap_or_else(|error| panic!("{error}"));
 
-    // Ordered so `context` precedes `compact_at` and `effort_field` precedes `effort_budgets`.
     let cases: &[(&str, &str, &str)] = &[
         (
             "endpoint",
@@ -2165,7 +2097,6 @@ fn every_documented_engine_key_round_trips_through_set_get_and_unset() {
         );
     }
 
-    // Unset every key in reverse order (so `effort_budgets` leaves before `effort_field` and `compact_at` before `context`).
     for &(field, _, _) in cases.iter().rev() {
         let full = format!("engines.glm.{field}");
         let (exit, _, _) = edit_run(Unset { key: full.clone() }, &path);
@@ -2463,7 +2394,6 @@ fn a_bad_engine_value_is_refused_with_the_loaders_message_and_the_file_stays_unc
         );
     }
 
-    // With `context` and `effort_field: reasoning_budget` set, test range and ordering checks.
     let budgeted = "{\n  \"engines\": {\n    \"glm\": { \"context\": 32768, \"effort_field\": \"reasoning_budget\" }\n  }\n}\n";
     fs::write(&path, budgeted).unwrap_or_else(|error| panic!("{error}"));
     for (key, value, loader_phrase) in [

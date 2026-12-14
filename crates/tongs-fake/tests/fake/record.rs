@@ -1,12 +1,11 @@
-//! The record: the answer's bytes and the two instants the overhead budget reads (design §12, §15.1).
-
 use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 use tongs_fake::{
-    ErrorObject, FakeServer, Profile, RecordedRequest, Reply, StatusCode, ToolCallReply,
+    Answer, CountsMode, ErrorObject, FakeServer, Profile, RecordedRequest, Reply, ReuseModel,
+    StatusCode, Tokens, ToolCallReply,
 };
 
 use crate::support::{
@@ -61,7 +60,6 @@ async fn the_gap_between_one_answer_and_the_next_request_is_the_clients_time() -
     let server = start([Reply::text("one"), Reply::text("two")]).await?;
     let addr = server.addr();
     chat(addr, &streaming(&[user("hi")], true)).await?;
-    // The client thinks for a while between its requests; the gap must contain that and nothing of the fake's work.
     let thinking = Duration::from_millis(80);
     sleep(thinking).await;
     chat(addr, &streaming(&[user("hi again")], true)).await?;
@@ -101,9 +99,6 @@ async fn the_gap_between_one_answer_and_the_next_request_is_the_clients_time() -
     Ok(server.shutdown().await?)
 }
 
-/// The first byte is stamped as the request head is read, before the body: a client that sends its head, waits and then
-/// sends the body is stamped at the head. A stamp taken after the body is read would put the fake's own work, and the
-/// wait, inside the gap.
 #[tokio::test]
 async fn the_first_byte_is_stamped_at_the_head_not_when_the_body_is_done() -> Res<()> {
     let server = start([Reply::text("ok")]).await?;
@@ -136,10 +131,6 @@ async fn the_first_byte_is_stamped_at_the_head_not_when_the_body_is_done() -> Re
     Ok(server.shutdown().await?)
 }
 
-// ---- a client that leaves ----
-
-/// Polls the record of the first request until `look` finds something in it, within the guard. The close of a
-/// connection reaches the server's task on its own schedule, so the test waits for the stamp and does not guess a time.
 async fn until<T>(server: &FakeServer, look: impl Fn(&RecordedRequest) -> Option<T>) -> Res<T> {
     timeout(IO_LIMIT, async {
         loop {
@@ -153,13 +144,11 @@ async fn until<T>(server: &FakeServer, look: impl Fn(&RecordedRequest) -> Option
     .map_err(|_| "the record never showed it".into())
 }
 
-/// Design §15.1 and the review's finding on it: "disconnects mid-stream leaves the prompt and the deltas sent" holds
-/// for a body that stays open, so the record says how many deltas were sent and when the client left.
 #[tokio::test]
 async fn a_client_that_leaves_a_stalled_stream_is_stamped_with_the_deltas_it_got() -> Res<()> {
-    let server = start([Reply::stall("0123456789abcdefghij")]).await?; // deltas of 8, 8 and 4
+    let server = start([Reply::stall("0123456789abcdefghij")]).await?;
     let mut live = Live::open(server.addr(), &streaming(&[user("hi")], true)).await?;
-    live.events(4).await?; // the role event and the three deltas
+    live.events(4).await?;
     let recorded = server.requests();
     let [before] = recorded.as_slice() else {
         return Err(format!("one request expected, got {}", recorded.len()).into());
@@ -186,8 +175,6 @@ async fn a_client_that_leaves_a_stalled_stream_is_stamped_with_the_deltas_it_got
     Ok(server.shutdown().await?)
 }
 
-/// A client that reads an answer to its end, and an answer the fake cut on purpose, are not clients that left: nothing
-/// is stamped.
 #[tokio::test]
 async fn an_answer_read_to_its_end_and_a_cut_one_are_not_a_client_leaving() -> Res<()> {
     let server = start([
@@ -212,11 +199,9 @@ async fn an_answer_read_to_its_end_and_a_cut_one_are_not_a_client_leaving() -> R
     Ok(server.shutdown().await?)
 }
 
-/// Where the first piece of a streamed call's arguments goes changes what is sent in the first delta: `llama-server`
-/// puts it in the header delta, bloomery sends the header bare. Three argument pieces of 8, 8 and 3 characters.
 #[tokio::test]
 async fn the_deltas_sent_follow_where_the_dialect_puts_the_first_arguments() -> Res<()> {
-    let arguments = r#"{"path":"/a/b/c","n":1}"#; // 23 characters
+    let arguments = r#"{"path":"/a/b/c","n":1}"#;
     for (profile, deltas, header) in [
         (Profile::Bloomery, 4, ""),
         (Profile::Slot, 3, r#"{"path":""#),
@@ -250,5 +235,27 @@ async fn the_deltas_sent_follow_where_the_dialect_puts_the_first_arguments() -> 
         );
         server.shutdown().await?;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_built_from_a_profile_and_a_script_records_nothing_before_a_client_posts()
+-> Res<()> {
+    let server = FakeServer::builder(Profile::Slot)
+        .reuse(ReuseModel::LiveAppend {
+            slack: Tokens::new(1),
+        })
+        .counts(CountsMode::UsageAndTimings)
+        .replies([
+            Reply::Answer(
+                Answer::text("It is blue.").with_reasoning("The sky scatters blue light."),
+            ),
+            Reply::stall("A second answer that nobody reads to the end"),
+        ])
+        .start()
+        .await?;
+    assert!(server.url().starts_with("http://127.0.0.1:"));
+    assert!(server.requests().is_empty());
+    server.shutdown().await?;
     Ok(())
 }

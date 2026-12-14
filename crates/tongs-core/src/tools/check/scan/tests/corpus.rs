@@ -1,23 +1,17 @@
-//! The false-alarm corpus: every source file of this workspace and every fenced code block of its docs is a program
-//! that works, so the scan must be silent on each one. A report on any of them is a defect of the scanner.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::*;
 use crate::tools::check::lang::extension_of;
 
-/// Directories that are build output or version-control state, not source.
 const SKIPPED_DIRS: &[&str] = &["target", ".git", "dist", "node_modules"];
 
-/// Files that are broken on purpose: the request shapes that exercise the server's answer to a body that is not JSON.
 const BROKEN_ON_PURPOSE: &[&str] = &["41-bad-json.request.json"];
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// Every file under `dir`, in a fixed order.
 fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
@@ -43,7 +37,6 @@ fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// The language a fence's info string names.
 fn fence_lang(info: &str) -> Option<Lang> {
     let word = info
         .split(|c: char| c.is_whitespace() || c == ',')
@@ -65,8 +58,6 @@ fn fence_lang(info: &str) -> Option<Lang> {
     }
 }
 
-/// The fenced blocks of a Markdown text that name a language the scan reads: the language, the line of the fence, the
-/// text.
 fn fences(markdown: &str) -> Vec<(Lang, usize, String)> {
     let mut blocks = Vec::new();
     let mut current: Option<(Option<Lang>, usize, String)> = None;
@@ -138,8 +129,6 @@ fn every_source_file_of_the_workspace_and_every_fenced_block_of_its_docs_is_sile
         sources > 500 && blocks >= 5,
         "the corpus is the workspace: {sources} source files and {blocks} fenced blocks were found"
     );
-    // The scan may decline a file it cannot read surely (a shell script with a heredoc); it may not decline most of
-    // them, or its silence on the rest would mean nothing. Measured 2026-12-12: 11 of 672 declined, all but one shell.
     assert!(
         unsure.len() * 100 <= (sources + blocks) * 3,
         "the scan declined {} of {} programs: {unsure:?}",

@@ -1,7 +1,3 @@
-//! The check after `write` and `edit`, through the tool layer: what the result says, what the session remembers between
-//! calls, and what happens when a parser is missing, late, unreadable or cut by a cancel. The executor is scripted, so no
-//! parser needs to be on the machine and the tests run the same on every platform.
-
 use std::collections::{BTreeMap, VecDeque};
 use std::fs;
 use std::io;
@@ -20,28 +16,21 @@ use tongs_core::workfolder::WorkFolder;
 
 use crate::support::{TempDir, bounded};
 
-/// What the fake does when a program is started.
 #[derive(Clone)]
 enum Act {
-    /// It exits with this code after writing this.
     Exits(i32, &'static str),
-    /// It runs until it is ended.
     Hangs,
-    /// The call's token has fired when it starts, and it would exit as `Exits` says.
     Cancels(CancellationToken, i32, &'static str),
 }
 
-/// What a started command was asked for, as the seat saw it.
 #[derive(Clone, Debug)]
 struct Seen {
     argv: Vec<String>,
     cwd: PathBuf,
     env: ExecEnv,
-    /// The text of the file named by the last word, as it was when the command started.
     file: Option<String>,
 }
 
-/// A seat that has the programs it was told about and answers the others with `NotFound`, like a machine without them.
 struct Seat {
     acts: BTreeMap<String, Act>,
     seen: Arc<Mutex<Vec<Seen>>>,
@@ -79,7 +68,6 @@ impl Executor for Seat {
                     Act::Exits(code, text) => (*code, *text, false),
                     Act::Hangs => (0, "", true),
                     Act::Cancels(token, code, text) => {
-                        // The cancel is already there when the tool starts reading the command.
                         token.cancel();
                         (*code, *text, false)
                     }
@@ -122,7 +110,6 @@ impl RunningCommand for Process {
     }
 }
 
-/// A session: a folder, a context whose seat is scripted, and the file tools with the table they were given.
 struct Rig {
     dir: TempDir,
     cx: ToolCx,
@@ -131,8 +118,6 @@ struct Rig {
     seen: Arc<Mutex<Vec<Seen>>>,
 }
 
-/// The shell configuration of the rigs: the host's `PATH` and a sandbox that confines nothing, with a temp folder when
-/// `temp` is given (what a session that made one has) and none otherwise.
 fn config(temp: Option<PathBuf>) -> ShellConfig {
     let state = match temp {
         Some(temp) => SandboxState::resolve(
@@ -177,7 +162,6 @@ fn rig_with(test: &str, table: CheckTable, acts: &[(&str, Act)], with_temp: bool
     }
 }
 
-/// A session with the default table: the built-in scan speaks and no command is started.
 fn scan_only(test: &str) -> Rig {
     rig_with(test, CheckTable::default(), &[], false)
 }
@@ -222,8 +206,6 @@ impl Rig {
 }
 
 const ADD_CUT: &str = "function add(a, b) {\n  return a + b;\n";
-
-// ---- the built-in scan, no parser ----
 
 #[tokio::test]
 async fn a_write_that_is_clean_or_of_a_kind_nothing_reads_is_the_tools_own_line_and_no_record() {
@@ -364,8 +346,6 @@ async fn json_that_parses_says_so_and_json_that_does_not_names_the_parsers_words
     );
 }
 
-// ---- a parser on the machine ----
-
 const NODE_SAYS_LINE_7: &str = "/t/check-1.js:6\n  let let = 2;\n      ^^^\n\nSyntaxError: let is disallowed as a lexically bound name\n";
 
 const NODE_SAYS: &str = "/x/let.js:1\nlet let = 1;\n    ^^^\n\nSyntaxError: let is disallowed as a lexically bound name\n    at wrapSafe (node:internal/modules/cjs/loader:1787:18)\n\nNode.js v24.16.0\n";
@@ -414,7 +394,6 @@ async fn a_parser_that_ran_gives_the_verdict_and_replaces_the_scans_and_is_start
     );
 }
 
-/// A parser is started without asking, on a path the model chose: a file named like an option must never be read as one.
 #[tokio::test]
 async fn a_file_named_like_an_option_is_handed_to_the_parser_by_its_absolute_path() {
     let rig = with_node("check_option_name", Act::Exits(0, ""));
@@ -596,8 +575,6 @@ async fn a_row_taken_away_leaves_the_scan_and_no_command() {
     assert!(rig.started().is_empty(), "and no command was started");
 }
 
-// ---- an HTML page ----
-
 const PAGE: &str = "<!doctype html>\n<html>\n<body>\n<script>\nconst a = 1;\nfunction f() {\n  let let = 2;\n}\n</script>\n<p>hi</p>\n<script type=\"module\">\nimport x from './x.js';\nconst b = 2;\n</script>\n</body>\n</html>\n";
 
 #[tokio::test]
@@ -766,8 +743,6 @@ async fn two_scripts_that_each_declare_a_name_are_not_one_scripts_redeclaration(
         "the record names the reason"
     );
 }
-
-// ---- through the registry ----
 
 #[tokio::test]
 async fn the_registry_a_host_builds_hands_its_table_to_write_and_edit() {

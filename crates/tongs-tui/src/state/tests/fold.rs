@@ -1,6 +1,3 @@
-//! Consecutive ok calls of `read`, `list` or `grep` fold into one row in the live region and commit once when the
-//! run closes.
-
 use super::super::*;
 use super::{committed, delta, enter, event, screen, state, type_text};
 use crate::Role;
@@ -252,7 +249,6 @@ fn approval_card_notice_and_text_close_an_open_fold() {
         "an approval card closes the open fold: {after_card:?}"
     );
 
-    // Dismiss the card by starting and finishing a new fold closed by a notice, then text.
     start(&mut s, 4, "read", Some("src/x.rs"));
     finish_ok(&mut s, 4, 1);
     start(&mut s, 5, "read", Some("src/y.rs"));
@@ -396,7 +392,6 @@ fn an_open_read_shows_its_reported_line_count_in_dim_and_never_guesses() {
         read_line.spans()
     );
 
-    // Without a reported count (e.g. empty file or unknown), no count is guessed.
     type_text(&mut s, "empty read");
     enter(&mut s);
     let _ = committed(&mut s);
@@ -418,7 +413,6 @@ fn a_cut_read_shows_the_range_actually_returned() {
     enter(&mut s);
     let _ = committed(&mut s);
 
-    // Open read cut short by the tool at line 200.
     start(&mut s, 1, "read", Some("big.rs"));
     finish_read(
         &mut s,
@@ -437,7 +431,6 @@ fn a_cut_read_shows_the_range_actually_returned() {
         "cut open read shows actual returned range: {lines:?}"
     );
 
-    // Ranged read 120–500 cut short at line 260.
     type_text(&mut s, "cut ranged");
     enter(&mut s);
     let _ = committed(&mut s);
@@ -467,7 +460,6 @@ fn a_fold_of_reads_keeps_ranges_and_disambiguates_paths_only() {
     enter(&mut s);
     let _ = committed(&mut s);
 
-    // Mixed ranged and open read fold: `files.rs:1–80 · cx.rs`.
     start(
         &mut s,
         1,
@@ -485,7 +477,6 @@ fn a_fold_of_reads_keeps_ranges_and_disambiguates_paths_only() {
         "fold carries range suffixes alongside open reads: {lines:?}"
     );
 
-    // Colliding basenames with ranges disambiguate the path part, while two ranges of the same file do not collide.
     type_text(&mut s, "fold colliding ranges");
     enter(&mut s);
     let _ = committed(&mut s);
@@ -536,7 +527,6 @@ fn a_fold_of_reads_keeps_ranges_and_disambiguates_paths_only() {
         "colliding basenames disambiguate on path while keeping each range: {lines:?}"
     );
 
-    // Two ranges of the exact same file with no other colliding file stay basename-only.
     type_text(&mut s, "same file two ranges");
     enter(&mut s);
     let _ = committed(&mut s);

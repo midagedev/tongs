@@ -1,13 +1,3 @@
-//! Tools: the host-registered interface and the v0 set (design §7).
-//!
-//! A tool is planned, approved and run. [`Tool::plan`] reads the arguments the server sent and lists the call's
-//! [`Effect`]s without a side effect; the [`ApprovalGate`] asks the host about every effect the policy says asks; and
-//! [`Tool::run`] does the work, resolving each path again first. The built-in tools are `read`, `list`, `grep`, `write`,
-//! `edit`, `move`, `shell` and `page`, all under the [work-folder limit](crate::workfolder).
-//!
-//! The outputs that enter the model's context are deterministic: the same input gives the same bytes, and every refusal
-//! is a [`ToolError`] with a name, a text for the model and a text for a person.
-
 mod approval;
 mod check;
 mod cx;

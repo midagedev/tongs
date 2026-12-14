@@ -1,11 +1,7 @@
-//! The retry policy as a table: each failure, what the request has used, and what the policy decides (design §6.3). The
-//! clock and the jitter are values here, so no case waits.
-
 use super::*;
 use crate::engine::Answer;
 use crate::run::jitter::FixedJitter;
 
-/// The design date, 2026-12-09T00:00:00Z.
 const NOW: UnixMillis = UnixMillis::new(1_796_774_400_000);
 
 fn sent(kind: Option<&str>, message: &str) -> ServerError {
@@ -182,11 +178,11 @@ fn every_other_failure_ends_the_run_at_once() {
         ("404", http(404, None)),
         ("500", http(500, None)),
         ("501", http(501, None)),
-        // RE-PIN 2026-12-13: the two cases that stood here, a `rate_limit_error` the stream reported after a delta
-        // and before any, ended the run at once ("nothing a stream began on is retried"), so one overloaded-service frame
-        // ended a long run. They are retried now, under the same rule as a refused request (the next test). The reason: a
-        // turn's calls run only from a journaled answer, so a stream's retry repeats a request, never a call. FAIL-first:
-        // against the old policy `decide` answered `Next::Fail` for each of them in the next test.
+        // RE-PIN(2026-12-13): the two cases that stood here, a `rate_limit_error` the stream reported after a delta and
+        // before any, ended the run at once ("nothing a stream began on is retried"), so one overloaded-service frame
+        // ended a long run. They are retried now, under the same rule as a refused request (the next test). The reason:
+        // a turn's calls run only from a journaled answer, so a stream's retry repeats a request, never a call.
+        // FAIL-first: against the old policy `decide` answered `Next::Fail` for each of them in the next test.
         (
             "an in-stream error that names nothing transient",
             EngineError::StreamError {
@@ -355,7 +351,6 @@ fn a_rule_with_no_waits_gives_up_at_once() {
     );
 }
 
-/// An in-stream `error` event with this `type` and `code`.
 fn framed(kind: Option<&str>, code: Option<&str>) -> EngineError {
     EngineError::StreamError {
         error: ServerError {
@@ -458,8 +453,6 @@ fn an_unreadable_call_in_the_stream_is_the_unreadable_rows_even_when_its_code_na
     );
 }
 
-/// Added 2026-12-13: what the server's words and the stream's start tell about whether it has spoken, one rule for
-/// every attempt's outcome.
 #[test]
 fn what_an_attempt_that_failed_says_of_whether_the_server_has_spoken() {
     use Earlier::{Answered, NoAnswer};

@@ -1,57 +1,20 @@
-//! How much of a prompt a server counts as already held: the reuse models, as one pure function.
-
 use crate::units::Tokens;
 
-/// How a server reuses the sequence it holds.
-///
-/// This mirrors tongs-core's `ReuseModel` (design §4.3) on purpose and does not depend on it: the fake is the
-/// independent instrument that the harness's floors are checked against, so it carries its own copy of the four rules.
-/// A test that builds a harness fact and a fake from one model writes the pair once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReuseModel {
-    /// The slot keeps its last sequence and reuses what a request shares with it, at the granularity of whole messages
-    /// (a request that diverges inside a message shares up to the start of that message: the captured servers
-    /// disagree about a partial share, bloomery caching 13 tokens of the template's head and `llama-server` none, so
-    /// the fake models neither), but re-reads at least `slack` tokens. `slack` is at least 1: an exact repeat re-reads
-    /// 1 token on bloomery and 4 on `llama-server` (`tests/shapes`, steps 12, 21, 31), and no engine reads a prompt
-    /// with nothing left to read. With a slack of 1 this and [`Grid::MessageStarts`] are the same rule.
-    LiveAppend {
-        /// The tokens a request re-reads at least; at least 1 ([`FakeError::InvalidReuse`](crate::FakeError) at
-        /// start otherwise).
-        slack: Tokens,
-    },
-    /// Reuse stops at a checkpoint of `grid`.
-    Checkpoints {
-        /// Where the checkpoints are.
-        grid: Grid,
-    },
-    /// All or nothing: only a request holding the whole held sequence, answer included, reuses it, less the 1 token
-    /// every request re-reads. A repeat of the last prompt lacks the answer, so it reuses nothing. [u: no captured
-    /// server is whole-or-nothing; the 1 token is design §4.3 step 1 applied to the model.]
+    LiveAppend { slack: Tokens },
+    Checkpoints { grid: Grid },
     Whole,
-    /// A hosted prompt cache: nothing under `min` tokens, then whole steps of `step`.
-    Granular {
-        /// The tokens under which nothing is reused. A reuse starts at `min`.
-        min: Tokens,
-        /// The size of a step above `min`; at least 1.
-        step: Tokens,
-    },
+    Granular { min: Tokens, step: Tokens },
 }
 
-/// Where a [`ReuseModel::Checkpoints`] server keeps its checkpoints.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Grid {
-    /// At message starts: reuse reaches the end of the shared messages, less the one token a request re-reads.
     MessageStarts,
-    /// At `first`, `2 * first`, `4 * first` and so on tokens (bloomery's host cache restores at 512 × 2ⁱ).
-    Doubling {
-        /// The first checkpoint, in tokens; at least 1.
-        first: Tokens,
-    },
+    Doubling { first: Tokens },
 }
 
 impl ReuseModel {
-    /// Why this model is not one the fake can run, or `None` when it is.
     pub(crate) fn invalid(self) -> Option<&'static str> {
         match self {
             Self::LiveAppend { slack } if slack.get() == 0 => Some(
@@ -72,12 +35,7 @@ impl ReuseModel {
         }
     }
 
-    /// The tokens of a `prompt` the server reuses, given the `shared` tokens its held sequence has in common with the
-    /// prompt (the echo's `short_by` already taken off) and whether the prompt `holds_all` of the held sequence.
-    ///
-    /// Design §4.3, step 3, one rule per variant. `shared` is at most `prompt`.
     pub(crate) fn cached(self, shared: Tokens, prompt: Tokens, holds_all: bool) -> Tokens {
-        // A request re-reads its last token, so reuse stops one short of the prompt.
         let reachable = shared.min(prompt.saturating_sub(Tokens::new(1)));
         match self {
             Self::LiveAppend { slack } => shared.min(prompt.saturating_sub(slack)),
@@ -99,7 +57,7 @@ impl ReuseModel {
                 if reused < min {
                     return Tokens::new(0);
                 }
-                // `step` is at least 1 (`invalid`); a zero step reuses `min` only rather than dividing by zero.
+                // WHY: `step` is at least 1 (`invalid`); a zero step reuses `min` only rather than dividing by zero.
                 let steps = (reused.get() - min.get())
                     .checked_div(step.get())
                     .unwrap_or(0);
@@ -109,7 +67,6 @@ impl ReuseModel {
     }
 }
 
-/// The largest of `first`, `2 * first`, `4 * first`, … that is at most `limit`, or none.
 fn largest_checkpoint(first: Tokens, limit: Tokens) -> Tokens {
     let mut best = Tokens::new(0);
     let mut next = first.get();
@@ -117,7 +74,6 @@ fn largest_checkpoint(first: Tokens, limit: Tokens) -> Tokens {
         best = Tokens::new(next);
         match next.checked_mul(2) {
             Some(doubled) if doubled > next => next = doubled,
-            // A first checkpoint of 0 never grows, and a doubling past `usize` is past every limit.
             Some(_) | None => break,
         }
     }
@@ -132,8 +88,6 @@ mod tests {
         Tokens::new(count)
     }
 
-    /// One row of a table worked by hand from design §4.3 step 3: the model, the tokens shared with the held
-    /// sequence, the prompt's tokens, whether the request holds every held unit, the expected cached tokens and why.
     type Row = (ReuseModel, usize, usize, bool, usize, &'static str);
 
     fn check(table: &[Row]) {
@@ -322,9 +276,9 @@ mod tests {
         ]);
     }
 
-    /// RE-PIN(2026-12-09): the first fake let `LiveAppend { slack: 0 }` run, which reports a prompt wholly cached. Design
-    /// §4.3 says the slack is at least 1, and every captured row has cached below the prompt (`tests/shapes`: 4 on
-    /// `llama-server`, 1 on bloomery, on every repeat).
+    // RE-PIN(2026-12-09): the first fake let `LiveAppend { slack: 0 }` run, which reports a prompt wholly cached. Design
+    // §4.3 says the slack is at least 1, and every captured row has cached below the prompt (`tests/shapes`: 4 on
+    // `llama-server`, 1 on bloomery, on every repeat).
     #[test]
     fn a_model_the_fake_cannot_run_is_named() {
         let zero_first = ReuseModel::Checkpoints {

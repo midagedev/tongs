@@ -1,6 +1,3 @@
-//! The idle limit's watch with no engine and no clock: a call that ends when its token fires, a timer the test fires, and
-//! the order of what is ready decided by the watch's own rule (R42).
-
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
@@ -9,7 +6,6 @@ use crate::engine::Answer;
 use crate::outcome::{Reused, Usage};
 use crate::speed::Told;
 
-/// A timer that completes only when the test fires it, and records every sleep it was asked for.
 struct TestTimer {
     fire: Notify,
     asked: Mutex<Vec<Millis>>,
@@ -41,8 +37,6 @@ impl Timer for TestTimer {
     }
 }
 
-/// Lets the watch under test run to its next wait: `join!` polls its branches in a rotating order, so one yield does not say
-/// which branch ran first. A count of yields, not a time.
 async fn settle() {
     for _ in 0..4 {
         tokio::task::yield_now().await;
@@ -75,7 +69,6 @@ fn completed() -> Completion {
     }
 }
 
-/// A call that ends only when `stop` fires, with what arrived as a cancelled stream does.
 fn hung(stop: &CancellationToken) -> BoxFuture<'_, Result<Completion, EngineError>> {
     Box::pin(async move {
         stop.cancelled().await;
@@ -116,7 +109,6 @@ async fn a_stream_that_began_and_then_says_nothing_is_a_stall_that_keeps_what_ar
 async fn before_the_first_delta_no_timer_runs_and_nothing_is_a_stall() {
     let (outer, pulse, timer) = (CancellationToken::new(), Pulse::default(), TestTimer::new());
     let stop = outer.child_token();
-    // The call ends after a few turns of the scheduler with no delta ever: a cold prompt still being read.
     let call: BoxFuture<'_, Result<Completion, EngineError>> = Box::pin(async {
         for _ in 0..5 {
             tokio::task::yield_now().await;
@@ -163,7 +155,6 @@ async fn every_delta_arms_the_timer_again_and_only_a_timer_that_runs_out_after_t
 async fn an_answer_that_finished_as_the_stall_was_called_is_the_answer() {
     let (outer, pulse, timer) = (CancellationToken::new(), Pulse::default(), TestTimer::new());
     let stop = outer.child_token();
-    // The call finishes whole even though its token fired: the answer wins over the stall.
     let call: BoxFuture<'_, Result<Completion, EngineError>> = Box::pin(async {
         stop.cancelled().await;
         Ok(completed())
@@ -191,7 +182,6 @@ async fn a_run_cancelled_in_the_same_moment_ends_cancelled_not_stalled() {
         async {
             pulse.beat();
             tokio::task::yield_now().await;
-            // The person's token and the timer are both ready: the token's reading stands.
             outer.cancel();
             timer.fire.notify_one();
         }
@@ -202,9 +192,6 @@ async fn a_run_cancelled_in_the_same_moment_ends_cancelled_not_stalled() {
     );
 }
 
-/// Added 2026-12-13: after the first delta, whatever the connection says re-arms the timer as a delta does, so a server
-/// that keeps a long call alive with comments is never cut at the limit. FAIL-first: only deltas armed the timer, and the
-/// silence between them was the whole stall.
 #[tokio::test]
 async fn after_the_first_delta_whatever_the_connection_says_arms_the_timer_again() {
     let (outer, pulse, timer) = (CancellationToken::new(), Pulse::default(), TestTimer::new());
@@ -234,8 +221,6 @@ async fn after_the_first_delta_whatever_the_connection_says_arms_the_timer_again
     );
 }
 
-/// Added 2026-12-13: before the first delta what the connection says begins nothing: a server may send keep-alives while a
-/// cold prompt is read, and the limit still starts at the first delta.
 #[tokio::test]
 async fn before_the_first_delta_what_the_connection_says_does_not_begin_the_limit() {
     let (outer, pulse, timer) = (CancellationToken::new(), Pulse::default(), TestTimer::new());

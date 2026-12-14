@@ -4,7 +4,6 @@ use tongs_tui::Depth;
 
 use super::Facts;
 
-/// The facts of an environment holding `vars` and nothing else.
 fn facts(vars: &[(&str, &str)]) -> Facts {
     let env = |name: &str| -> Option<OsString> {
         vars.iter()
@@ -14,7 +13,6 @@ fn facts(vars: &[(&str, &str)]) -> Facts {
     Facts::read(&env)
 }
 
-/// Fails unless an environment holding `vars` gives `depth`, and is `dumb` or not.
 #[track_caller]
 fn row(vars: &[(&str, &str)], depth: Depth, dumb: bool, what: &str) {
     let facts = facts(vars);

@@ -1,7 +1,3 @@
-//! Folders granted beside the work folder (`WorkFolder::granting`): the file tools read, list and search a read-only one
-//! and refuse a write, an edit and a move into or out of it by name, a link cannot carry a write into it or a path out
-//! of it, and the one decision, `writable_roots`, is what the shell's sandbox is handed.
-
 use std::fs;
 
 use serde_json::json;
@@ -10,7 +6,6 @@ use crate::support::{TempDir, call, cx_of, toolbox};
 use tongs_core::tools::ToolError;
 use tongs_core::workfolder::{Access, RootFault, WorkFolder, WorkFolderError};
 
-/// `proj` (read-write), `ref` (read-only, holds `doc.txt`) and `extra` (read-write), each granted by its real path.
 fn rig(test: &str) -> (TempDir, WorkFolder) {
     let dir = TempDir::new(test);
     dir.dir("proj");
@@ -103,7 +98,6 @@ async fn a_read_only_folder_is_read_listed_and_searched_and_a_write_edit_or_move
             && !dir.join("ref/a.txt").exists(),
         "no move happened"
     );
-    // A read-write folder beside it takes the same calls.
     let extra = dir.join("extra/w.txt");
     call(
         &toolbox,

@@ -1,10 +1,3 @@
-//! A raw HTTP/1.1 client on a socket, so the bytes a real client would see are the bytes the tests read, and the small
-//! helpers the tests share.
-//!
-//! Token numbers in the tests follow the rule in the crate docs: one token per four bytes of a unit's canonical render,
-//! rounded up. A test writes the render of a unit it expects by hand, with keys sorted, and costs it with [`cost`]; it
-//! never asks the fake for the number it checks the fake against.
-
 use std::error::Error;
 use std::net::SocketAddr;
 use std::time::Duration;
@@ -17,17 +10,13 @@ use tongs_fake::{FakeBuilder, FakeServer, Profile, Reply};
 
 pub(crate) type Res<T> = Result<T, Box<dyn Error>>;
 
-/// A guard so a hung socket fails a test instead of hanging it.
 // PIN(2026-12-09): design value, a test guard that is never reached by a passing run.
 pub(crate) const IO_LIMIT: Duration = Duration::from_secs(10);
 
-/// What came back on the socket.
 pub(crate) struct Raw {
     pub(crate) status: u16,
     pub(crate) headers: Vec<(String, String)>,
-    /// The body, with chunked framing removed.
     pub(crate) body: String,
-    /// Whether the body ended the way HTTP says it does: the closing chunk, or all `Content-Length` bytes.
     pub(crate) complete: bool,
 }
 
@@ -43,12 +32,10 @@ impl Raw {
         Ok(serde_json::from_str(&self.body)?)
     }
 
-    /// The `data:` payloads of a server-sent event stream, in order.
     pub(crate) fn events(&self) -> Res<Vec<&str>> {
         events_of(&self.body)
     }
 
-    /// The events that are JSON chunks, in order: every event but `[DONE]`.
     pub(crate) fn chunks(&self) -> Res<Vec<Value>> {
         self.events()?
             .into_iter()
@@ -69,16 +56,12 @@ fn events_of(body: &str) -> Res<Vec<&str>> {
         .collect()
 }
 
-/// Whether the server may keep the connection after the answer.
 #[derive(Clone, Copy)]
 pub(crate) enum Connection {
-    /// `Connection: close`: the answer ends at the end of the connection.
     Close,
-    /// HTTP/1.1's default.
     KeepAlive,
 }
 
-/// The head of a request with a body of `length` bytes: the one place a test writes a request line and its headers.
 pub(crate) fn request_head(
     method: &str,
     path: &str,
@@ -95,7 +78,6 @@ pub(crate) fn request_head(
     )
 }
 
-/// A whole request: its head and then `body`.
 pub(crate) fn request_text(method: &str, path: &str, body: &str, connection: Connection) -> String {
     format!(
         "{}{body}",
@@ -103,7 +85,6 @@ pub(crate) fn request_text(method: &str, path: &str, body: &str, connection: Con
     )
 }
 
-/// Sends `method path` with `body` on a fresh connection and reads the answer to the end of the connection.
 pub(crate) async fn call(addr: SocketAddr, method: &str, path: &str, body: &str) -> Res<Raw> {
     let mut stream = TcpStream::connect(addr).await?;
     stream
@@ -118,7 +99,6 @@ pub(crate) async fn chat(addr: SocketAddr, body: &Value) -> Res<Raw> {
     call(addr, "POST", "/v1/chat/completions", &body.to_string()).await
 }
 
-/// An answer split into its status, its headers in order and the bytes after the head.
 type Split<'a> = (u16, Vec<(String, String)>, &'a [u8]);
 
 fn split_head(bytes: &[u8]) -> Res<Split<'_>> {
@@ -168,7 +148,6 @@ fn parse(bytes: &[u8]) -> Res<Raw> {
     })
 }
 
-/// Removes chunked framing. The flag is true only when the closing zero-length chunk is there.
 fn decode_chunked(mut rest: &[u8]) -> (Vec<u8>, bool) {
     let mut out = Vec::new();
     loop {
@@ -195,14 +174,12 @@ fn decode_chunked(mut rest: &[u8]) -> (Vec<u8>, bool) {
     }
 }
 
-/// A connection kept open while a stream is read as far as a test wants, and then dropped.
 pub(crate) struct Live {
     stream: TcpStream,
     bytes: Vec<u8>,
 }
 
 impl Live {
-    /// Sends a chat request and keeps the connection.
     pub(crate) async fn open(addr: SocketAddr, body: &Value) -> Res<Self> {
         let mut stream = TcpStream::connect(addr).await?;
         let text = request_text(
@@ -218,8 +195,6 @@ impl Live {
         })
     }
 
-    /// Reads until `count` complete events of the stream have arrived, and returns them. The server may have sent
-    /// more; what has not been read stays unread.
     pub(crate) async fn events(&mut self, count: usize) -> Res<Vec<String>> {
         timeout(IO_LIMIT, async {
             loop {
@@ -243,7 +218,6 @@ impl Live {
         .await?
     }
 
-    /// Whether the server sends nothing more within `wait`: true for silence, false for a byte or a closed connection.
     pub(crate) async fn silent_for(&mut self, wait: Duration) -> Res<bool> {
         let mut buffer = [0_u8; 4096];
         match timeout(wait, self.stream.read(&mut buffer)).await {
@@ -263,7 +237,6 @@ impl Live {
         };
         let (body, _) = decode_chunked(rest);
         let body = String::from_utf8_lossy(&body).into_owned();
-        // Only an event that ends in its blank line is complete.
         let complete_len = body.rfind("\n\n").map_or(0, |at| at + 2);
         let complete = body.get(..complete_len).unwrap_or_default();
         Ok(events_of(complete)?
@@ -272,8 +245,6 @@ impl Live {
             .collect())
     }
 }
-
-// ---- small helpers ----
 
 pub(crate) fn field<'a>(value: &'a Value, pointer: &str) -> Res<&'a Value> {
     value
@@ -294,7 +265,6 @@ pub(crate) fn count(value: &Value, pointer: &str) -> Res<usize> {
     Ok(usize::try_from(number)?)
 }
 
-/// The `(prompt_tokens, cached_tokens)` an answer reports in `usage`.
 pub(crate) fn usage(answer: &Value) -> Res<(usize, usize)> {
     Ok((
         count(answer, "/usage/prompt_tokens")?,
@@ -302,13 +272,10 @@ pub(crate) fn usage(answer: &Value) -> Res<(usize, usize)> {
     ))
 }
 
-/// The tokens of a unit whose canonical render is `render`: one per four bytes, rounded up. The render is written by
-/// hand in the test, keys sorted.
 pub(crate) fn cost(render: &str) -> usize {
     render.len().div_ceil(4)
 }
 
-/// The canonical render of a message with a string content, written by hand: keys in order, no spaces.
 pub(crate) fn unit(role: &str, content: &str) -> String {
     format!(r#"{{"content":"{content}","role":"{role}"}}"#)
 }
@@ -333,14 +300,10 @@ pub(crate) fn streaming(messages: &[Value], include_usage: bool) -> Value {
     json!({"model": "m1", "messages": messages, "stream": true, "stream_options": {"include_usage": include_usage}})
 }
 
-/// A bloomery-profile server with this script: one held sequence that re-reads 1 token of an exact repeat and caches
-/// an answer sent back whole, which are the numbers the hand-costed tests below are written around. The profile's own
-/// numbers are pinned in `reuse.rs` (`each_profile_counts_as_the_engine_it_imitates`).
 pub(crate) async fn start(replies: impl IntoIterator<Item = Reply>) -> Res<FakeServer> {
     start_as(Profile::Bloomery, |builder| builder, replies).await
 }
 
-/// A server of this profile with this script.
 pub(crate) async fn start_as(
     profile: Profile,
     tune: impl FnOnce(FakeBuilder) -> FakeBuilder,
@@ -352,7 +315,6 @@ pub(crate) async fn start_as(
         .await?)
 }
 
-/// Sends each of `lists` as a non-stream chat request in order and returns `(prompt, cached)` of each answer.
 pub(crate) async fn usages(server: &FakeServer, lists: &[Vec<Value>]) -> Res<Vec<(usize, usize)>> {
     let mut out = Vec::new();
     for messages in lists {
@@ -367,11 +329,6 @@ pub(crate) async fn usages(server: &FakeServer, lists: &[Vec<Value>]) -> Res<Vec
     Ok(out)
 }
 
-/// The assistant message a client sends back for a streamed answer, built by hand from the stream's own bytes: the
-/// `content` the stream carried (`""` for calls with no text, as both captured servers answer a non-stream call), the
-/// `reasoning_content` only when there is any, each call with its `id`, `type` and `function`. It uses none of the
-/// fake's code. A client that writes `null` for calls with no text (design §3.4) is the case of
-/// `a_null_content_and_an_empty_one_are_the_same_unit`.
 pub(crate) fn echoed(chunks: &[Value]) -> Res<Value> {
     let mut content = String::new();
     let mut reasoning = String::new();

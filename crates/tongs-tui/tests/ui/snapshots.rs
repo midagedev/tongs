@@ -1,8 +1,3 @@
-//! Every screen at four sizes in both palettes. A snapshot has three parts: the text a person would read (scrollback
-//! and screen, one plane for both palettes because the palette must not change a single character), and for each
-//! palette the styles of the visible screen as runs. The text plane is asserted equal across palettes; the style
-//! planes are what differ.
-
 use super::scenes;
 use super::support::Term;
 use std::fmt::Write as _;
@@ -17,8 +12,6 @@ pub(crate) struct Played {
     pub(crate) bytes: Vec<u8>,
 }
 
-/// Plays on a terminal that speaks the keyboard protocol: every scene's snapshot takes the key names that go with it
-/// (`⇧⏎ newline` in the hint row).
 pub(crate) fn play(msgs: &[Msg], cols: u16, rows: u16, theme: Theme, depth: Depth) -> Played {
     run(
         msgs,
@@ -31,7 +24,6 @@ pub(crate) fn play(msgs: &[Msg], cols: u16, rows: u16, theme: Theme, depth: Dept
     )
 }
 
-/// Plays in the dark truecolour palette with the given motion.
 pub(crate) fn play_with(msgs: &[Msg], cols: u16, rows: u16, motion: Motion) -> Played {
     run(
         msgs,
@@ -44,7 +36,6 @@ pub(crate) fn play_with(msgs: &[Msg], cols: u16, rows: u16, motion: Motion) -> P
     )
 }
 
-/// Plays in the dark truecolour palette on a terminal whose keys are `keys`.
 fn play_keys(msgs: &[Msg], cols: u16, rows: u16, keys: Keys) -> Played {
     run(
         msgs,
@@ -139,7 +130,6 @@ fn tint_of(palette: Palette, bg: Color) -> Option<&'static str> {
         .map(|(_, name)| *name)
 }
 
-/// What each role looks like in a palette at each colour depth: the one place the two themes and the fallbacks differ.
 fn legend(theme: Theme) -> String {
     let mut out = String::new();
     for depth in [Depth::TrueColor, Depth::Ansi256, Depth::Ansi16] {
@@ -177,7 +167,6 @@ pub(crate) fn style_plane(term: &Term, palette: Palette, cols: u16, rows: u16) -
     let mut out = String::new();
     for y in 0..rows {
         let mut runs: Vec<(u16, u16, String)> = Vec::new();
-        // The tints painted on this row, in the order of its cells.
         let mut painted: Vec<&'static str> = Vec::new();
         for x in 0..cols {
             let Some(cell) = term.screen().cell(y, x) else {
@@ -296,9 +285,6 @@ fn every_screen_at_every_size_in_both_palettes() {
     }
 }
 
-/// A thought shown whole (`show.thinking` `full`) at 100 and 60 columns: while the model thinks (the head row
-/// `· thinking…` and the newest of its rows under it) and after the thought ended (its last rows in the scrollback under
-/// `· thought for 3s`, between the tool rows).
 #[test]
 fn a_thought_shown_whole_at_100_and_60_columns() {
     for cols in [100u16, 60] {
@@ -395,8 +381,6 @@ fn no_screen_paints_a_background_outside_truecolour_surfaces_and_each_depth_uses
                 }
             }
         }
-        // TrueColor with show.surfaces = false must paint zero backgrounds anywhere. A scene that sets the whole show
-        // (`thinking_line`) replaces the one set here, so it is not a screen with the surfaces off.
         if msgs
             .iter()
             .any(|msg| matches!(msg, Msg::Event(UiEvent::ShowIs { .. })))
@@ -448,15 +432,12 @@ fn the_text_is_the_same_at_every_colour_depth() {
     }
 }
 
-/// Whether an SGR parameter list sets a foreground or a background colour, in any of the forms.
 fn sets_a_colour(params: &[u32]) -> bool {
     params
         .iter()
         .any(|p| matches!(p, 30..=38 | 40..=48 | 90..=97 | 100..=107))
 }
 
-/// The colourless depth (`NO_COLOR`, a terminal with no colour) writes no colour: not the 16, not the 256, not the
-/// 24-bit, in any screen at any size. Bold, underline and reverse are the marks that remain.
 #[test]
 fn the_colourless_depth_writes_no_colour_in_any_screen() {
     for (name, msgs) in scenes::all() {
@@ -472,13 +453,6 @@ fn the_colourless_depth_writes_no_colour_in_any_screen() {
     }
 }
 
-/// The screens that say something by colour at the other depths (an approval, a tool that worked and one that failed,
-/// the price the meter shows, the warm and cold sessions, the tree, the openings in each of Gleed's poses, and Gleed's
-/// eyes at the status rule in each of their states), at the colourless depth: the words are the same (asserted above
-/// for every screen), and the styles that are left are the marks the snapshot shows. Gleed's body is cells filled by
-/// reverse video, so the opening's snapshot is where "the shape still reads with no colour" is pinned: its `inverse`
-/// runs are the body, in the terminal's own foreground. Its eyes at the rule set no colour and no mark there, so their
-/// snapshots show the glyphs alone: the flicker, which is the ember's colour when there is colour, and the still eyes.
 const WITHOUT_COLOUR: [&str; 14] = [
     "approval",
     "tool_outcomes",
@@ -522,9 +496,6 @@ fn without_colour_the_screens_that_lean_on_it_keep_their_meaning_in_words_and_ma
     assert_eq!(shown, WITHOUT_COLOUR.len(), "every named screen is a scene");
 }
 
-/// A terminal without the keyboard protocol sends Shift+Enter as Enter, which sends the message: its hint row names the
-/// key that does add a line there (`^J`), and never `⇧⏎`. The idle screen at two sizes, the wide one with every hint and
-/// the narrow one cut from the end.
 #[test]
 fn a_terminal_without_the_keyboard_protocol_is_told_the_newline_key_it_has() {
     let idle = scenes::idle();
@@ -550,8 +521,6 @@ fn a_terminal_without_the_keyboard_protocol_is_told_the_newline_key_it_has() {
     }
 }
 
-/// Faint (about 2:1 against the background) is for rules, separators and glyphs; a word or a number in it is a word a
-/// person cannot read. No screen draws one.
 #[test]
 fn no_screen_draws_a_word_in_faint() {
     for (name, msgs) in scenes::all() {
@@ -577,7 +546,6 @@ fn no_screen_draws_a_word_in_faint() {
     }
 }
 
-/// The skills start row and `/skills` answer at 100×30 and 40×12, in both palettes, with text parity and no faint words.
 #[test]
 fn skills_start_row_and_slash_skills_snapshots_at_100x30_and_40x12() {
     for (name, msgs) in [

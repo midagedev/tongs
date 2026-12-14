@@ -1,59 +1,27 @@
-//! The exit codes of `tongs` (design §11.2): one enum, each variant named in `--help`. The numbers are `sysexits.h`'s
-//! where it has a name for the case, so a shell script reads them as it reads any other command's; a case it has no
-//! name for ([`Exit::Incomplete`], [`Exit::Refused`], [`Exit::TimedOut`]) takes the next number after its block, 79, 80
-//! and 81.
-
-/// How the process ended. `Ok` is 0; every other variant is a refusal that prints one `tongs: <name>: …` line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Exit {
-    /// Every step of the script ran to its end, the chat was quit, or the prompt's answer was whole.
     Ok,
-    /// The command line was not accepted, or it asks for nothing: an empty prompt, no session to continue.
     Usage,
-    /// The script holds an error, or a step cannot run where it stands; for a prompt, standard input that is too large
-    /// or not UTF-8 text.
     BadScript,
-    /// The script file cannot be read, or the standard input of a prompt cannot.
     NoScript,
-    /// The server is not there, or will not take the request as it is.
     Unavailable,
-    /// The command failed inside, not for anything the command line or the server did.
     Internal,
-    /// The state directory cannot be made or written, or the starter config file cannot.
     CantCreate,
-    /// The output cannot be written.
     Output,
-    /// The server failed for now: running the same command again may work.
     TryAgain,
-    /// The server sent bytes that are not an OpenAI chat stream.
     Protocol,
-    /// The server refused the credential.
     NoPermission,
-    /// A setting does not fit the machine or the server: no state directory, an unusable key, a model it does not serve, a
-    /// config file or a project file that cannot be used, no terminal, the engine a saved session last ran on.
     Config,
-    /// `tongs chat` was ended by SIGHUP (its terminal went away), after it cancelled the run and gave the terminal back.
     HungUp,
-    /// `tongs chat` was ended by SIGINT, after it cancelled the run and gave the terminal back.
     Interrupted,
-    /// `tongs chat` was ended by SIGTERM, after it cancelled the run and gave the terminal back.
     Terminated,
-    /// `tongs chat` was ended by SIGQUIT, after it cancelled the run and gave the terminal back.
     Quit,
-    /// `tongs run`: the run ended, but its answer is not whole: cut by the length limit, empty, ended on something other
-    /// than a normal stop, or stopped by one of the run's own limits (`--max-turns`, the slip and repeat guards). What
-    /// arrived is on stdout. `tongs doctor`: the tool question's answer was cut by its length limit, so the check could
-    /// not judge it.
     Incomplete,
-    /// `tongs run PROMPT`: the answer is whole, but a call the model made was refused (it would have asked, and a run has
-    /// no one to ask; a deny rule; plan mode), so the work the answer speaks of may not have been done.
     Refused,
-    /// `tongs run PROMPT`: `--timeout` ran out; the run and any tool it had running were stopped.
     TimedOut,
 }
 
 impl Exit {
-    /// Every code, in the order `--help` lists them.
     pub(crate) const ALL: [Self; 19] = [
         Self::Ok,
         Self::Usage,
@@ -76,7 +44,6 @@ impl Exit {
         Self::TimedOut,
     ];
 
-    /// The process exit code.
     pub(crate) const fn code(self) -> u8 {
         match self {
             Self::Ok => 0,
@@ -91,22 +58,16 @@ impl Exit {
             Self::Protocol => 76,
             Self::NoPermission => 77,
             Self::Config => 78,
-            // 128 + the signal's number, as a shell reports a command a signal ended.
             Self::HungUp => 129,
             Self::Interrupted => 130,
             Self::Terminated => 143,
             Self::Quit => 131,
-            // sysexits.h ends at 78 (`EX_CONFIG`) and has no word for an answer that is not whole, for a run that
-            // finished with a refused call, or for one that ran out of time: the next three numbers.
             Self::Incomplete => 79,
             Self::Refused => 80,
             Self::TimedOut => 81,
         }
     }
 
-    /// Whether a signal ended the command with this exit: SIGHUP, SIGINT, SIGTERM or SIGQUIT. The exit of a signal is
-    /// what a chat that was told to stop reports in place of an output failure of leaving (a terminal that hung up
-    /// cannot take the last lines), as `chat::settled` ranks it; an error the chat ended with outranks it.
     pub(crate) const fn by_signal(self) -> bool {
         match self {
             Self::HungUp | Self::Interrupted | Self::Terminated | Self::Quit => true,
@@ -128,7 +89,6 @@ impl Exit {
         }
     }
 
-    /// The name `--help` gives the code.
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Ok => "ok",
@@ -153,7 +113,6 @@ impl Exit {
         }
     }
 
-    /// What the code means, as `--help` words it.
     pub(crate) const fn meaning(self) -> &'static str {
         match self {
             Self::Ok => {

@@ -1,6 +1,5 @@
 use super::{Cpu, Cpus, pick, pool};
 
-/// CPUs of the numbers given, each a core of its own, of one speed, in one domain.
 fn alike(ids: impl IntoIterator<Item = usize>) -> Vec<Cpu> {
     ids.into_iter()
         .map(|id| Cpu {
@@ -11,7 +10,6 @@ fn alike(ids: impl IntoIterator<Item = usize>) -> Vec<Cpu> {
         .collect()
 }
 
-/// The CPUs of one 20-CPU machine with two domains: in each, five slow cores and five fast ones (3.9 GHz against 2.8).
 fn two_clusters() -> Vec<Cpu> {
     (0..20)
         .map(|id| Cpu {
@@ -45,7 +43,6 @@ fn a_row_of_cpus_starts_where_the_look_says_and_wraps_at_the_end_of_the_list() {
 
 #[test]
 fn the_cpus_are_the_ones_the_process_may_use_not_the_first_numbers() {
-    // A process held by its parent to CPUs 4 to 9 and 12: the row is of those.
     let allowed = [4, 5, 6, 7, 8, 9, 12];
     assert_eq!(pick(&allowed, 3, 0), [4, 5, 6]);
     assert_eq!(pick(&allowed, 3, 5), [9, 12, 4]);
@@ -79,8 +76,6 @@ fn the_cpus_of_a_machine_that_are_alike_are_all_in_the_pool() {
 
 #[test]
 fn the_fast_cores_make_the_pool_and_their_small_differences_do_not_split_it() {
-    // [m: the build machine] CPUs 5 to 9 and 15 to 19 are its fast cores (3.9 GHz, cpu_capacity 997 to 1024), the others
-    // slow (2.8 GHz, 718 to 731).
     let cpus = two_clusters();
     assert_eq!(pool(&cpus, 4), [5, 6, 7, 8, 9, 15, 16, 17, 18, 19]);
     assert_eq!(pool(&cpus, 10), [5, 6, 7, 8, 9, 15, 16, 17, 18, 19]);
@@ -89,7 +84,6 @@ fn the_fast_cores_make_the_pool_and_their_small_differences_do_not_split_it() {
         [0, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19],
         "more than the fast cores: the fastest of the slow ones make it up"
     );
-    // The same machine as the system measures it: capacities that differ a little among the fast cores.
     let measured: Vec<Cpu> = (0..20)
         .map(|id| Cpu {
             id,
@@ -106,7 +100,6 @@ fn the_fast_cores_make_the_pool_and_their_small_differences_do_not_split_it() {
 
 #[test]
 fn a_core_counts_once_the_second_thread_of_it_only_when_there_are_not_cores_enough() {
-    // Four cores of two threads: threads 0 to 3 are first threads, 4 to 7 their siblings.
     let cpus: Vec<Cpu> = (0..8)
         .map(|id| Cpu {
             id,

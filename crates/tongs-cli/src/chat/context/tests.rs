@@ -1,5 +1,3 @@
-//! The context policy: when a compaction is due and how long a summary may be, on windows of every size.
-
 use tongs_core::compaction::INSTRUCTION;
 
 use super::*;
@@ -8,12 +6,10 @@ fn known(window: u64, at: CompactAt) -> Context {
     Context::of(Some(window), at)
 }
 
-/// The share of `percent`, which the test names in range.
 fn share(percent: u8) -> Percent {
     Percent::new(percent).expect("a share from 1 to 99")
 }
 
-/// The policy a known window holds.
 fn policy_of(context: Context) -> Policy {
     let Context::Known { policy, .. } = context else {
         panic!("a known window: {context:?}");
@@ -47,7 +43,6 @@ fn a_window_the_file_does_not_name_never_compacts_and_bounds_nothing() {
 
 #[test]
 fn a_window_of_zero_is_no_window() {
-    // The file refuses it; were one to reach here it would divide nothing and compact on every prompt.
     assert_eq!(Context::of(Some(0), CompactAt::DEFAULT), Context::Unknown);
 }
 
@@ -62,7 +57,6 @@ fn compaction_is_due_at_the_share_and_not_below_it() {
         context.due(Tokens::new(5_000)),
         "past the window itself, which a prompt the engine took can be"
     );
-    // A window that does not divide by a hundred: the line is the exact share, not a rounded one.
     let odd = known(131_072, CompactAt::Percent(share(75)));
     assert!(!odd.due(Tokens::new(98_303)), "75 % of 131072 is 98304");
     assert!(odd.due(Tokens::new(98_304)));
@@ -145,8 +139,6 @@ fn a_summary_may_take_an_eighth_of_the_window_and_never_nothing() {
 
 #[test]
 fn the_summary_cap_follows_the_share_the_policy_compacts_at() {
-    // 2026-12-13: `Line::limit` derives the cap from the window and the line's share, so the chat gives it the policy's
-    // own share (armed or stopped) and, for `off`, the default's: the table is in `tongs_core::compaction`'s tests.
     let sixty = CompactAt::Percent(share(60));
     assert_eq!(
         known(16_384, CompactAt::DEFAULT).limit(),
@@ -172,18 +164,11 @@ fn the_summary_cap_follows_the_share_the_policy_compacts_at() {
 
 #[test]
 fn the_default_share_leaves_the_summary_request_its_room() {
-    // 2026-12-11: the derivation in the module's text. At the line the prompt is `p % of W`; the summary request adds the
-    // instruction (at most its byte length in tokens) and may answer with `L = W / 8`; what is left of the window is the
-    // room for the turn's last answer and the prompt's growth past the line. Re-derived the same day for the review's S4,
-    // which made the instruction 619 bytes (it was 500, and 16 I was 8000): the 8192-token window no longer holds a
-    // sixteenth (1024 - 619 = 405 < 512), so the smallest window the loop names is 16384 and the one the text calls short
-    // is 8192.
     let CompactAt::Percent(percent) = CompactAt::DEFAULT else {
         panic!("the default is a share");
     };
     let percent = percent.get();
     let instruction = u64::try_from(INSTRUCTION.len()).expect("the instruction's length fits");
-    // The window from which the default holds a sixteenth: `W / 8 - I >= W / 16` is `W >= 16 I`.
     assert_eq!(
         16 * instruction,
         9_904,
@@ -204,7 +189,6 @@ fn the_default_share_leaves_the_summary_request_its_room() {
             "window {window}: {room} tokens of room are left past the line, under a sixteenth of the window"
         );
     }
-    // Below it the default does not hold the sixteenth: the module's text says so, and the file names a lower share.
     let small = 8_192_u64;
     let line = small * u64::from(percent) / 100;
     let limit = known(small, CompactAt::DEFAULT)

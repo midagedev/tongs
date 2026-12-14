@@ -1,6 +1,3 @@
-//! The grace of a run and of a move, driven by channels: each test decides which future is ready and waits for that,
-//! so no test waits a length of time and none depends on the scheduler.
-
 use std::future::{pending, ready};
 use std::pin::pin;
 use std::sync::Arc;
@@ -17,7 +14,6 @@ use super::{Graced, given_up, graced};
 use crate::chat::controller::Finish;
 use crate::chat::tests::fixtures::run_end;
 
-/// What `future` gives when it is polled once now; `None` while it is pending.
 async fn now<F: Future>(future: F) -> Option<F::Output> {
     let future = pin!(future);
     select! {
@@ -27,12 +23,10 @@ async fn now<F: Future>(future: F) -> Option<F::Output> {
     }
 }
 
-/// A run that has returned.
 fn returned() -> impl Future<Output = Result<RunEnd, RunError>> {
     ready(Ok(run_end(Stop::EndTurn)))
 }
 
-/// A run that never returns.
 fn stuck() -> impl Future<Output = Result<RunEnd, RunError>> {
     pending()
 }
@@ -119,7 +113,6 @@ async fn once_the_token_fired_the_run_is_given_up_when_its_grace_ends_and_not_be
     assert!(now(&mut giving_up).await.is_some(), "given up at its end");
 }
 
-/// A task of the loop's set that ends with `done` once `go` is sent.
 fn lands(set: &mut Tasks, done: Done) -> oneshot::Sender<()> {
     let (go, gone) = oneshot::channel::<()>();
     set.spawn(async move {
@@ -142,7 +135,6 @@ async fn a_run_given_up_after_its_grace_ends_its_own_task_and_the_list_read_and_
     let cancel = CancellationToken::new();
     let (end, ended) = oneshot::channel::<()>();
     let fired = cancel.clone();
-    // The run's task as the runtime spawns it, with its grace a channel instead of a sleep.
     tasks.spawn(async move {
         let grace = move || async move { drop(ended.await) };
         Done::Run(Graced(
@@ -210,7 +202,6 @@ async fn a_move_out_when_the_chat_is_quit_returns_within_its_grace_or_is_dropped
         let (end, ended) = oneshot::channel::<()>();
         let (back, came_back) = oneshot::channel::<()>();
         let fired = leave.clone();
-        // The move's task as the runtime spawns it, with its grace a channel instead of a sleep.
         tasks.spawn(async move {
             let grace = move || async move { drop(ended.await) };
             let moved = async move {

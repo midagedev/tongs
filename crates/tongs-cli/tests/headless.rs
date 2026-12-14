@@ -1,12 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! `tongs run PROMPT` end to end through the real binary against the fake server: the chat's tool loop with nobody to
-//! ask. What decides each test is what the fake recorded of the requests (the tool result the model read) and what the
-//! disk and the process table hold afterwards, never a line the binary printed alone.
-//!
-//! The commands the fake model sends to the `shell` tool are this file's own, run in a temporary work folder. The
-//! `--timeout` and signal tests start a `sleep` and check, by the pids the command wrote, that none of the process group
-//! is left.
 
 #[expect(
     dead_code,
@@ -31,7 +24,6 @@ use tongs_fake::{
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
-/// The notes `tongs` writes, as the tests expect them (design §7.6).
 #[path = "common/notes.rs"]
 #[expect(
     dead_code,
@@ -39,8 +31,6 @@ use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 )]
 mod notes;
 
-/// A process the test reads the pid of and waits to be gone, and how the fake MCP server's pid files are read: what
-/// `chat_pty.rs` waits with too (`tests/common/process.rs`).
 #[path = "common/process.rs"]
 #[expect(
     dead_code,
@@ -50,14 +40,12 @@ mod process;
 
 use process::{GONE, gone, pid_in};
 
-/// The exits of `tongs run PROMPT`, by number (the table in `tongs run --help`).
 const OK: i32 = 0;
 const INCOMPLETE: i32 = 79;
 const REFUSED: i32 = 80;
 const TIMED_OUT: i32 = 81;
 const TERMINATED: i32 = 143;
 
-/// A work folder with two files, and a state directory beside it.
 struct Rig {
     tmp: Tmp,
 }
@@ -80,7 +68,6 @@ impl Rig {
         self.tmp.path().join("state").display().to_string()
     }
 
-    /// The arguments of `tongs run` against `url`, then `flags`, then `prompt`.
     fn words<'a>(url: &'a str, state: &'a str, flags: &[&'a str], prompt: &'a str) -> Vec<&'a str> {
         let mut words = vec!["run", "--endpoint", url, "--state-dir", state];
         words.extend_from_slice(flags);
@@ -88,12 +75,10 @@ impl Rig {
         words
     }
 
-    /// `tongs run FLAGS PROMPT` in the work folder.
     async fn run(&self, url: &str, flags: &[&str], prompt: &str) -> Res<Ran> {
         self.run_with(url, flags, prompt, None).await
     }
 
-    /// [`Rig::run`] with `stdin` as the standard input.
     async fn run_with(
         &self,
         url: &str,
@@ -117,8 +102,6 @@ impl Rig {
         .await
     }
 
-    /// `tongs run FLAGS PROMPT` in the work folder with the server named by the config file `config` (its default engine),
-    /// not by `--endpoint`: an address given by hand is an engine of its own, with none of the file's other keys.
     async fn run_engine(&self, config: &Path, flags: &[&str], prompt: &str) -> Res<Ran> {
         let (state, config) = (self.state(), config.display().to_string());
         let mut words = vec!["run", "--state-dir", &state, "--config", &config];
@@ -138,7 +121,6 @@ impl Rig {
         .await
     }
 
-    /// `tongs run` started and left running: the child, to be signalled and waited for.
     fn spawn(&self, url: &str, flags: &[&str], prompt: &str) -> Res<tokio::process::Child> {
         let state = self.state();
         let words = Self::words(url, &state, flags, prompt);
@@ -158,12 +140,10 @@ impl Rig {
     }
 }
 
-/// A fake server answering with `replies`, in order.
 async fn fake(replies: Vec<Reply>) -> Res<FakeServer> {
     Ok(FakeServer::start(replies).await?)
 }
 
-/// The chat requests the fake received, in order.
 fn chats(server: &FakeServer) -> Vec<tongs_fake::RecordedRequest> {
     server
         .requests()
@@ -172,17 +152,14 @@ fn chats(server: &FakeServer) -> Vec<tongs_fake::RecordedRequest> {
         .collect()
 }
 
-/// The body of the first chat request the fake received.
 fn first_body(server: &FakeServer) -> Res<String> {
     Ok(chats(server).first().ok_or("no chat request")?.body.clone())
 }
 
-/// The call of `tool` with `arguments`, as the fake model sends it.
 fn call(id: &str, tool: &str, arguments: &Value) -> Reply {
     Reply::tool_call(ToolCallReply::new(id, tool, arguments.to_string()))
 }
 
-/// The last `tool` message the model was sent in request `n`: what the model read as the result of its last call.
 fn tool_result(server: &FakeServer, n: usize) -> Res<String> {
     let body: Value = serde_json::from_str(&chats(server).get(n).ok_or("no such request")?.body)?;
     let messages = body["messages"].as_array().ok_or("no messages")?;
@@ -194,7 +171,6 @@ fn tool_result(server: &FakeServer, n: usize) -> Res<String> {
     Ok(last["content"].as_str().ok_or("no content")?.to_owned())
 }
 
-/// The lines of `text` that parse as JSON objects, or the first line that does not.
 fn objects(text: &str) -> Result<Vec<Value>, String> {
     text.lines()
         .map(|line| {
@@ -206,7 +182,6 @@ fn objects(text: &str) -> Result<Vec<Value>, String> {
         .collect()
 }
 
-/// `event` of every object.
 fn kinds(lines: &[Value]) -> Vec<&str> {
     lines
         .iter()
@@ -214,7 +189,6 @@ fn kinds(lines: &[Value]) -> Vec<&str> {
         .collect()
 }
 
-/// The position of the first line of `kind` at or after `from`.
 fn position(lines: &[Value], kind: &str, from: usize) -> Res<usize> {
     lines
         .iter()
@@ -225,14 +199,10 @@ fn position(lines: &[Value], kind: &str, from: usize) -> Res<usize> {
         .ok_or_else(|| format!("no `{kind}` after line {from}: {:?}", kinds(lines)).into())
 }
 
-/// The shell command that starts a `sleep` in the background, writes its pid and its own to the work folder, and waits.
 fn sleeper() -> Value {
     json!({"command": "/bin/sleep 300 & echo $! > child.pid; echo $$ > sh.pid; wait"})
 }
 
-// ---- the shell's variables ----------------------------------------------------------------------------------------------
-
-/// `tongs run FLAGS PROMPT` in the work folder with `vars` in its environment.
 async fn run_with_vars(
     rig: &Rig,
     url: &str,
@@ -259,9 +229,6 @@ async fn run_with_vars(
 #[tokio::test]
 async fn a_variable_named_by_shell_env_reaches_the_shell_and_only_its_name_is_ever_recorded()
 -> Res<()> {
-    // The default seven stay the only others: a variable that is set in tongs's environment and not named is withheld, a
-    // named one that is not set is skipped and said once, and the value of the named one is in no journal line, no
-    // event and no note: only the command's own output could show it, and this command prints no value.
     let rig = Rig::new()?;
     let command = r#"{"command":"test -n \"$TONGS_PROBE_PASSED\" && echo passed; test -z \"$TONGS_PROBE_WITHHELD\" && echo withheld","timeout_s":20}"#;
     let server = fake(vec![
@@ -344,10 +311,6 @@ async fn a_variable_named_by_shell_env_reaches_the_shell_and_only_its_name_is_ev
     Ok(())
 }
 
-/// The server of these tests is on this machine, so a run says nothing of where the conversation goes: not on the
-/// standard error, and never in the events or the text a script reads from the standard output. (The line for an engine
-/// that is not on this machine is `reach::text`'s, told per address in its own tests: the fake server cannot be reached
-/// at another address without a test that depends on the machine's network.)
 #[tokio::test]
 async fn a_run_against_an_engine_on_this_machine_says_nothing_of_where_the_conversation_goes()
 -> Res<()> {
@@ -393,9 +356,6 @@ async fn with_no_shell_env_the_first_request_is_the_bytes_it_always_was() -> Res
     Ok(())
 }
 
-// ---- --json-deltas -------------------------------------------------------------------------------------------------------
-
-/// The `--json` lines of a run of one answer, with `flags` added.
 async fn json_lines_of(flags: &[&str]) -> Res<Vec<Value>> {
     let rig = Rig::new()?;
     let server = fake(vec![Reply::Answer(
@@ -410,7 +370,6 @@ async fn json_lines_of(flags: &[&str]) -> Res<Vec<Value>> {
     objects(&ran.stdout).map_err(Into::into)
 }
 
-/// The `text` of every line of `kind`, in order.
 fn texts_of<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a str> {
     lines
         .iter()
@@ -449,7 +408,6 @@ async fn json_deltas_off_writes_one_line_a_finished_block_and_changes_no_other_l
         texts_of(&off, "text_delta").concat(),
         "the same text either way"
     );
-    // The reasoning block comes before the text block, and both before the turn's end, as the pieces did.
     let (thought, text, ended) = (
         position(&off, "thought_delta", 0)?,
         position(&off, "text_delta", 0)?,
@@ -493,10 +451,6 @@ async fn json_deltas_off_writes_one_line_a_finished_block_and_changes_no_other_l
     Ok(())
 }
 
-// ---- --effort ----------------------------------------------------------------------------------------------------------
-
-/// The config file `c.json` of a rig, with one engine `e` that lists `levels` and says `extra` (a comma and members, or
-/// nothing) of itself and `top` (the same) beside it; its path.
 fn effort_config(rig: &Rig, url: &str, levels: &str, extra: &str, top: &str) -> Res<String> {
     let path = rig.tmp.path().join("c.json");
     fs::write(
@@ -508,7 +462,6 @@ fn effort_config(rig: &Rig, url: &str, levels: &str, extra: &str, top: &str) -> 
     Ok(path.display().to_string())
 }
 
-/// The `reasoning_effort` of each chat request the fake saw, as the body wrote it.
 fn efforts_sent(server: &FakeServer) -> Res<Vec<Option<String>>> {
     chats(server)
         .iter()
@@ -554,7 +507,6 @@ async fn effort_is_sent_in_every_request_when_the_engine_lists_it_and_is_in_the_
             .all(|entry| entry["request"]["fields"]["reasoning_effort"] == "high"),
         "each assistant entry records the request's field: {entries:?}"
     );
-    // The same engine and file, no flag and no `effort` key: no field in the request, and none in the journal.
     let before = chats(&server).len();
     let plain = Rig::new()?;
     let config = effort_config(&plain, &server.url(), r#"["low","high"]"#, "", "")?;
@@ -592,7 +544,6 @@ async fn the_files_effort_is_the_default_the_engines_own_wins_and_the_flag_wins_
     ])
     .await?;
     let mut seen = Vec::new();
-    // (the engine's extra members, the file's top-level member, the flags) -> the level the request asked for.
     let cases: [(&str, &str, &[&str]); 4] = [
         ("", r#","effort":"low""#, &[]),
         (r#","effort":"high""#, r#","effort":"low""#, &[]),
@@ -625,7 +576,6 @@ async fn the_files_effort_is_the_default_the_engines_own_wins_and_the_flag_wins_
     Ok(())
 }
 
-/// `tongs run` against `server` with an engine `e` that lists `levels` and says `extra` of itself, and `flags`.
 async fn refused_effort(
     rig: &Rig,
     server: &FakeServer,
@@ -680,13 +630,10 @@ async fn an_effort_the_engine_does_not_list_is_a_named_refusal_before_any_reques
     Ok(())
 }
 
-/// The config file `c.json` of a rig with the engines `e` and `n`: `e` declares `field` (and the levels `low` and `high`),
-/// `n` declares nothing; its path.
 fn declared_config(rig: &Rig, url: &str, field: &str) -> Res<String> {
     declared_config_in(rig, url, field, "")
 }
 
-/// [`declared_config`] with `top` (a comma and members, or nothing) beside the engines, to name a default or an effort.
 fn declared_config_in(rig: &Rig, url: &str, field: &str, top: &str) -> Res<String> {
     let path = rig.tmp.path().join("c.json");
     fs::write(
@@ -757,7 +704,6 @@ async fn off_is_sent_as_the_engine_declares_it_a_request_field_or_the_first_head
         "template_kwargs is the render settings and nothing else: {}",
         bodies[1]
     );
-    // The same engines with no flag: neither field is sent, whatever the entry declares.
     let rig = Rig::new()?;
     let config = declared_config(&rig, &server.url(), "thinking")?;
     let ran = rig
@@ -845,7 +791,6 @@ async fn a_reopened_session_keeps_the_effort_only_where_the_engine_declares_it_a
         .as_str()
         .ok_or("no session")?
         .to_owned();
-    // Same engine, no flag: the session goes on with what it asked for.
     let kept = rig
         .run(
             &server.url(),
@@ -858,7 +803,6 @@ async fn a_reopened_session_keeps_the_effort_only_where_the_engine_declares_it_a
         efforts_sent(&server)?,
         [Some("high".to_owned()), Some("high".to_owned())]
     );
-    // An engine that declares nothing is not given what the session carries, and the refusal says so by name.
     let other = rig
         .run(
             &server.url(),
@@ -873,7 +817,6 @@ async fn a_reopened_session_keeps_the_effort_only_where_the_engine_declares_it_a
         other.stderr
     );
     assert_eq!(chats(&server).len(), 2, "the refused start sent no request");
-    // The first header holds what a session started with: one that started without `template_kwargs` is not given it.
     let template = declared_config(&rig, &server.url(), "template_kwargs")?;
     let late = rig
         .run(
@@ -917,8 +860,6 @@ async fn a_saved_session_asks_what_the_entry_of_the_engine_it_runs_on_declares_n
             .ok_or("no session")?
             .to_owned())
     };
-    // The file's default engine `n` declares nothing; the session ran on `e`, which declares the levels. No `--endpoint`
-    // and no `--engine` on the later runs, so the session's own engine is the one that serves.
     let rig = Rig::new()?;
     let config = declared_config_in(&rig, &server.url(), "reasoning_effort", r#","default":"n""#)?;
     let config = Path::new(&config);
@@ -956,7 +897,6 @@ async fn a_saved_session_asks_what_the_entry_of_the_engine_it_runs_on_declares_n
         ],
         "the session's engine is the one asked, and a flag changes it from the next request"
     );
-    // The reverse: the default `e` declares and the file's top-level effort would apply to it; the session ran on `n`.
     let other = Rig::new()?;
     let config = declared_config_in(
         &other,
@@ -982,13 +922,8 @@ async fn a_saved_session_asks_what_the_entry_of_the_engine_it_runs_on_declares_n
     Ok(())
 }
 
-// ---- reasoning_budget ----------------------------------------------------------------------------------------------------
-
-/// The line a run says once on stderr when an engine that takes a thinking budget is asked for its default.
 const DEFAULT_SAID: &str = "asked for a budget of 4096 via reasoning_budget (effort medium; the server's answer gives no sign it was read); --effort max lifts it";
 
-/// The config file `c.json` of a rig with the engine `e` declaring `effort_field` `reasoning_budget`, saying `extra` (a comma
-/// and members, or nothing) of itself and `top` (the same) beside the engines; its path.
 fn budget_config(rig: &Rig, url: &str, extra: &str, top: &str) -> Res<String> {
     let path = rig.tmp.path().join("c.json");
     fs::write(
@@ -1000,7 +935,6 @@ fn budget_config(rig: &Rig, url: &str, extra: &str, top: &str) -> Res<String> {
     Ok(path.display().to_string())
 }
 
-/// What the request at `at` asked of reasoning: its `reasoning_budget`, and whether it carried any other reasoning field.
 fn budget_sent(server: &FakeServer, at: usize) -> Res<(Option<i64>, bool)> {
     let body: Value = serde_json::from_str(&chats(server).get(at).ok_or("no such request")?.body)?;
     let others = ["reasoning_effort", "thinking", "chat_template_kwargs"]
@@ -1013,7 +947,6 @@ fn budget_sent(server: &FakeServer, at: usize) -> Res<(Option<i64>, bool)> {
 async fn a_budget_engine_sends_each_levels_tokens_and_max_as_minus_one_and_nothing_else_of_reasoning()
 -> Res<()> {
     let server = fake((0..5).map(|_| Reply::text("ok")).collect()).await?;
-    // The table is the code's own, written out here once so that a level moved by one place is a red line.
     let table = [
         ("low", 1024),
         ("medium", 4096),
@@ -1052,8 +985,6 @@ async fn a_budget_engine_sends_each_levels_tokens_and_max_as_minus_one_and_nothi
             "each assistant entry records the budget it was sent with: {entries:?}"
         );
     }
-    // 2026-12-12: the bytes of one level, in a whole request: the field is one integer after the fields before it and before
-    // `stream` (the unit test of the wire pins a whole body; this pins the place in the one a run sends).
     let medium = &chats(&server)[1].body;
     assert!(
         medium.contains(
@@ -1135,7 +1066,6 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
             .all(|entry| entry["request"]["fields"]["reasoning_budget"] == 4096),
         "the journal records what was sent: {entries:?}"
     );
-    // `--quiet` leaves the line out, as it leaves out every line of that channel; the request is the same.
     let quiet = Rig::new()?;
     let config = budget_config(&quiet, &server.url(), "", "")?;
     let ran = quiet
@@ -1152,7 +1082,6 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
         "{}",
         ran.stderr
     );
-    // The other three ways of taking an effort send nothing when none is set, and say nothing.
     for (at, field) in ["reasoning_effort", "thinking", "template_kwargs"]
         .into_iter()
         .enumerate()
@@ -1178,8 +1107,6 @@ async fn the_default_is_medium_for_a_budget_engine_alone_said_once_and_not_with_
     Ok(())
 }
 
-/// One run of an engine that takes a budget, with `extra` in its entry, `top` beside the engines and `flags`: the tokens the
-/// request asked for, which are held to be the ask that was set and not the default, with nothing said of a default.
 async fn wins_over_the_default(extra: &str, top: &str, flags: &[&str], tokens: i64) -> Res<()> {
     let server = fake(vec![Reply::text("ok")]).await?;
     let rig = Rig::new()?;
@@ -1283,7 +1210,6 @@ async fn a_reopened_budget_session_sends_the_bytes_it_sent_and_a_level_of_its_ow
         .as_str()
         .ok_or("no session")?
         .to_owned();
-    // The default again, from the journal: nothing set, the session carries 4096, and the line is said of what is sent.
     let again = rig
         .run(
             &server.url(),
@@ -1307,7 +1233,6 @@ async fn a_reopened_budget_session_sends_the_bytes_it_sent_and_a_level_of_its_ow
         before(1)?,
         "a reopened session writes the bytes before its messages that it wrote"
     );
-    // A level the person asked for is the session's own from then on: a reopen with nothing set keeps it, and says nothing.
     let lifted = rig
         .run(
             &server.url(),
@@ -1392,8 +1317,6 @@ async fn a_session_started_with_thinking_off_goes_on_without_a_budget_and_refuse
     Ok(())
 }
 
-// 2026-12-13 (#22): `budget_field` changes only the JSON key that carries the thinking budget on the wire (for example
-// Strata's `reasoning_budget_tokens`) and names that field in the opening row; default bytes stay unchanged.
 #[tokio::test]
 async fn a_configured_budget_field_changes_only_the_field_name_on_the_wire_and_in_the_opening_row()
 -> Res<()> {
@@ -1460,8 +1383,6 @@ async fn a_configured_budget_field_changes_only_the_field_name_on_the_wire_and_i
     Ok(())
 }
 
-// 2026-12-13 (#22): `budget_field` alone enables the thinking-budget table (including `--effort` levels, `--effort off`, and
-// journaled reopens) under that JSON field name, without guessing any server by name.
 #[tokio::test]
 async fn budget_field_alone_carries_the_budget_through_levels_off_and_reopen() -> Res<()> {
     let server = fake((0..4).map(|_| Reply::text("ok")).collect()).await?;
@@ -1564,16 +1485,10 @@ async fn budget_field_alone_carries_the_budget_through_levels_off_and_reopen() -
     Ok(())
 }
 
-// ---- --add-dir -----------------------------------------------------------------------------------------------------------
-
-/// The canonical text of `path`: the roots a session records are the places they lead to.
 fn real(path: &Path) -> Res<String> {
     Ok(fs::canonicalize(path)?.display().to_string())
 }
 
-/// A rig with two folders beside its work folder, `extra` (read-write) and `docs` (read-only), and a first session that
-/// reads, is refused a write into `docs` and writes into `extra`: the rig, the session's id, the two folders' canonical
-/// text, the read-only one as `--add-dir` takes it, and the run.
 async fn session_with_added_folders() -> Res<(Rig, FakeServer, String, [String; 3], Ran)> {
     let rig = Rig::new()?;
     let extra = rig.tmp.path().join("extra");
@@ -1661,7 +1576,6 @@ async fn an_added_folder_is_reached_by_the_tools_a_read_only_one_refuses_a_write
 async fn a_saved_session_is_granted_its_folders_again_the_same_flags_are_the_same_and_others_are_refused_by_name()
 -> Res<()> {
     let (rig, _, id, [extra, docs, read_only], _) = session_with_added_folders().await?;
-    // No flag: the recorded folders are granted again, the read-only one readable and still not writable.
     let again = fake(vec![
         call("r1", "read", &json!({"path": format!("{docs}/d.txt")})),
         call(
@@ -1688,7 +1602,6 @@ async fn a_saved_session_is_granted_its_folders_again_the_same_flags_are_the_sam
         tool_result(&again, 2)?.contains("read_only_folder"),
         "and keeps what it allows"
     );
-    // The same flags are the same folders; others are refused by name, before any request.
     let same = fake(vec![Reply::text("same")]).await?;
     let flags = [
         "--session",
@@ -1733,7 +1646,6 @@ async fn an_added_folder_that_cannot_be_granted_is_a_named_refusal_with_the_flag
         "{}",
         ran.stderr
     );
-    // A read-only folder inside the work folder is one decision twice, refused by name.
     let inside = format!("{}:ro", real(&rig.work())?);
     let ran = rig
         .run(&server.url(), &["--add-dir", &inside], "hi")
@@ -1804,8 +1716,6 @@ async fn a_permission_rule_reads_the_same_with_a_folder_added_and_the_changed_li
     Ok(())
 }
 
-// ---- the model the server says answered ---------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn the_model_a_response_names_is_on_turn_ended_and_in_the_journal_and_another_than_asked_is_said_once()
 -> Res<()> {
@@ -1874,12 +1784,9 @@ async fn a_server_that_answers_as_the_model_asked_says_nothing_about_it() -> Res
     Ok(())
 }
 
-// ---- the loop: the output ------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn two_tools_then_the_answer_stdout_is_the_final_text_and_nothing_else() -> Res<()> {
     let rig = Rig::new()?;
-    // The first two answers say something beside their calls: none of it is the answer.
     let server = fake(vec![
         Reply::Answer(
             Answer::text("Looking at the file.").with_call(ToolCallReply::new(
@@ -1916,7 +1823,6 @@ async fn two_tools_then_the_answer_stdout_is_the_final_text_and_nothing_else() -
         rows[2]
     );
     assert_eq!(chats(&server).len(), 3, "one request a turn");
-    // The model read the file's text as the first call's result.
     assert!(
         tool_result(&server, 1)?.contains("alpha"),
         "{}",
@@ -1952,7 +1858,6 @@ async fn json_is_one_object_a_line_request_calls_results_answer_and_a_last_resul
         1,
         "one result"
     );
-    // request, calls, results, answer, end, result.
     let started = position(&lines, "turn_started", 0)?;
     let planned = position(&lines, "call_planned", started)?;
     let finished = position(&lines, "call_finished", planned)?;
@@ -1972,7 +1877,7 @@ async fn json_is_one_object_a_line_request_calls_results_answer_and_a_last_resul
     assert_eq!(result["turns"], 2);
     assert_eq!(result["tool_calls"], 1);
     assert_eq!(result["refusals"]["total"], 0);
-    // 2026-12-12: the default is 100 turns (the harness's `Limits`, PIN 2026-12-12 with the survey); it was 24.
+    // RE-PIN(2026-12-12): 2026-12-12: the default is 100 turns (the harness's `Limits`, With the survey); it was 24.
     assert_eq!(
         result["bounds"]["max_turns"], 100,
         "the default bound is reported"
@@ -2020,7 +1925,6 @@ async fn a_prompt_of_dash_is_read_from_standard_input() -> Res<()> {
         body.contains("summarize the folder"),
         "the model got the piped text: {body}"
     );
-    // A prompt given as an argument never reads standard input.
     let server = fake(vec![Reply::text("ok.")]).await?;
     rig.run_with(
         &server.url(),
@@ -2036,8 +1940,6 @@ async fn a_prompt_of_dash_is_read_from_standard_input() -> Res<()> {
     );
     Ok(())
 }
-
-// ---- the permission modes -----------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn under_ask_a_write_is_refused_by_name_and_the_model_reads_the_refusal_in_its_next_request()
@@ -2216,11 +2118,6 @@ async fn plan_refuses_a_write_as_the_chat_does_and_a_deny_rule_by_its_name_and_b
     Ok(())
 }
 
-// ---- the check after a write ---------------------------------------------------------------------------------------------
-
-/// The config key `checks` reaches the tools of a run: a row of the file runs the command it names on a file the model
-/// wrote, what it says is in the result the model reads, and the record of the check is in the journal beside the call.
-/// The command is a script of the test, so the test needs no parser on the machine.
 #[tokio::test]
 async fn a_check_row_of_the_config_file_runs_on_a_write_and_its_finding_reaches_the_model_and_the_journal()
 -> Res<()> {
@@ -2315,9 +2212,6 @@ async fn an_allow_rule_of_the_config_file_lets_the_exact_command_run_under_ask()
     Ok(())
 }
 
-// ---- an answer that held nothing ----------------------------------------------------------------------------------
-
-/// The answer the defect was measured on: the model reasoned, then stopped with no text and no call.
 fn nothing() -> Reply {
     Reply::Answer(Answer::text("").with_reasoning("a long plan, and no answer"))
 }
@@ -2429,8 +2323,6 @@ async fn two_empty_answers_in_a_turn_are_exit_79_and_the_refusal_says_it_was_ask
     Ok(())
 }
 
-// ---- the bounds ---------------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_bound_it() -> Res<()>
 {
@@ -2449,8 +2341,6 @@ async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_
         )
         .await?;
     assert_eq!(ran.code, Some(INCOMPLETE), "stderr: {}", ran.stderr);
-    // 2026-12-12: a run that reached its limit with calls pending asks once more, with a note and no call
-    // allowed (design §7.6); it was "two turns and no third request".
     assert_eq!(
         chats(&server).len(),
         3,
@@ -2482,8 +2372,6 @@ async fn max_turns_stops_the_run_by_name_with_its_exit_and_the_result_says_what_
 
 #[tokio::test]
 async fn the_file_s_max_turns_bounds_the_run_as_the_flag_does_and_the_flag_wins() -> Res<()> {
-    // 2026-12-12: the key and the flag are one bound: a file with `max_turns: 2` ends the run where `--max-turns 2` does,
-    // and a flag over a file's number is the flag's.
     let replies = || {
         vec![
             call("c1", "read", &json!({"path": "a.txt"})),
@@ -2548,8 +2436,6 @@ async fn the_file_s_max_turns_bounds_the_run_as_the_flag_does_and_the_flag_wins(
 
 #[tokio::test]
 async fn a_choice_of_show_and_the_bounds_of_the_run_change_no_request_byte() -> Res<()> {
-    // The one comparison a request-changing key would fail: the same prompt, sent from the same folder under a file that
-    // chooses what to show and bounds the run, is byte for byte the request the plain file sends.
     let rig = Rig::new()?;
     let body_under = |extra: &'static str| {
         let rig = &rig;
@@ -2577,10 +2463,6 @@ async fn a_choice_of_show_and_the_bounds_of_the_run_change_no_request_byte() -> 
         chosen, plain,
         "no key of show, and no turn bound of the run, is in a request"
     );
-    // 2026-12-13: `timeout` left the first assertion. A run with a time limit tells the model the limit in its
-    // first note (design §6.2, "The time limit"), so its request is no longer the plain one; red line before the change:
-    // `"timeout": 600` in the set above and the bodies differed by the note. What it adds is pinned to the byte instead of
-    // left unchecked: the plain request with the start note ahead of the first message's text, and nothing else.
     let timed = body_under(r#", "timeout": 600"#).await?;
     let opening = r#""role":"user","content":""#;
     assert_eq!(
@@ -2648,7 +2530,6 @@ async fn timeout_ends_a_sleeping_command_and_its_process_group_and_the_session_r
         (&json!("timeout"), &json!("timed_out"), &json!(81))
     );
     assert_eq!(result["bounds"]["timeout_seconds"], 2);
-    // The journal holds what happened: the session goes on from it.
     let id = lines[0]["session"]
         .as_str()
         .ok_or("no session id")?
@@ -2666,14 +2547,12 @@ async fn timeout_ends_a_sleeping_command_and_its_process_group_and_the_session_r
     Ok(())
 }
 
-// The test thread waits on files the command writes, so the fake serves from other threads.
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_in_the_middle_of_a_tool_leaves_no_child_and_a_journal_that_reopens() -> Res<()> {
     let rig = Rig::new()?;
     let server = fake(vec![call("c1", "shell", &sleeper())]).await?;
     let child = rig.spawn(&server.url(), &["--mode", "all", "--json"], "sleep")?;
     let tongs = Pid::from_raw(i32::try_from(child.id().ok_or("no pid")?)?).ok_or("a pid of 0")?;
-    // The command has written both pids: the tool is running.
     let (shell, grandchild) = (rig.work().join("sh.pid"), rig.work().join("child.pid"));
     pid_in(&shell)?;
     pid_in(&grandchild)?;
@@ -2706,12 +2585,10 @@ async fn sigterm_in_the_middle_of_a_tool_leaves_no_child_and_a_journal_that_reop
     Ok(())
 }
 
-// The test thread waits for the request to reach the fake, so the fake serves from other threads.
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_while_the_model_is_still_answering_ends_the_request_and_the_session_reopens()
 -> Res<()> {
     let rig = Rig::new()?;
-    // The model says a few words and goes silent: the run is waiting for the rest of an answer.
     let server = fake(vec![Reply::stall(Answer::text(
         "a long answer that never ends",
     ))])
@@ -2745,7 +2622,6 @@ async fn sigterm_while_the_model_is_still_answering_ends_the_request_and_the_ses
         (&result["cause"], &result["stop"]),
         (&json!("signal"), &json!("cancelled"))
     );
-    // The request was ended, not left open: the server saw the client leave.
     let left = Instant::now() + GONE;
     while chats(&server)
         .iter()
@@ -2769,9 +2645,6 @@ async fn sigterm_while_the_model_is_still_answering_ends_the_request_and_the_ses
     Ok(())
 }
 
-// ---- the chat's own lines mean nothing in a prompt -----------------------------------------------------------
-
-/// The `content` of the last `user` message of the first chat request the fake received: the prompt as the model got it.
 fn typed_in(server: &FakeServer) -> Res<String> {
     let body: Value = serde_json::from_str(&first_body(server)?)?;
     let messages = body["messages"].as_array().ok_or("no messages")?;
@@ -2783,7 +2656,6 @@ fn typed_in(server: &FakeServer) -> Res<String> {
     Ok(last["content"].as_str().ok_or("no content")?.to_owned())
 }
 
-/// Every entry of every session journal under the rig's state directory.
 fn journal_entries(rig: &Rig) -> Res<Vec<Value>> {
     let mut entries = Vec::new();
     for session in fs::read_dir(rig.tmp.path().join("state").join("sessions"))? {
@@ -2801,8 +2673,6 @@ fn journal_entries(rig: &Rig) -> Res<Vec<Value>> {
 #[tokio::test]
 async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_and_no_engine_moves()
 -> Res<()> {
-    // 2026-12-11: the chat reads `!cmd` (a command the person runs) and `/model NAME` (a move to another engine) off its
-    // composer. `tongs run PROMPT` has no composer: the prompt is a message, whatever its first character is.
     let rig = Rig::new()?;
     let prompts = [
         "!touch banged.txt",
@@ -2819,8 +2689,6 @@ async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_
         let after = notes::utc_date()?;
         assert_eq!(ran.code, Some(OK), "{prompt:?}: {}", ran.stderr);
         assert_eq!(ran.stdout, "ok.\n", "{prompt:?}: the model's answer alone");
-        // 2026-12-12: the user message now opens with the two notes a new unattended run writes (design
-        // §7.6); the prompt itself is what follows them, as it was given.
         let sent = typed_in(&server)?;
         assert!(
             notes::is_on_one_of(&notes::between(&before, &after), &sent, |day| format!(
@@ -2836,7 +2704,6 @@ async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_
         "a `!` line of a prompt is not run as a command"
     );
     let entries = journal_entries(&rig)?;
-    // The sessions' directories are read in no order, so the prompts are compared sorted.
     let mut typed: Vec<&str> = entries
         .iter()
         .filter(|entry| entry["kind"] == "user")
@@ -2849,13 +2716,6 @@ async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_
         typed, given,
         "each prompt is one `user` entry of a session of its own, as it was given"
     );
-    // 2026-12-11 (re-pin): this test said no `engine` entry at all was written. One rule
-    // now holds for the chat and for a run: before a request, the journal names the engine it goes to, and a command line
-    // that names what serves (`--engine`, `--endpoint`, `--model`) is the person's word for it. Every run here is started
-    // with `--endpoint`, so each session holds the one entry of its own start, written before its first request.
-    // Derivation: five prompts make five sessions, so five `engine` entries, each `addressed` (the start's address, which
-    // the run was given and no file names). What the test is about stands: a `/model other` prompt is plain text, so no
-    // entry names an engine of a file (`{"named": …}`, what a move writes) and no `command` entry (a `!` line) exists.
     let kinds: Vec<&str> = entries
         .iter()
         .filter_map(|entry| entry["kind"].as_str())
@@ -2878,9 +2738,6 @@ async fn a_prompt_that_starts_with_a_bang_or_a_slash_is_plain_text_nothing_runs_
     Ok(())
 }
 
-// ---- the sessions it shares with the chat -------------------------------------------------------------------
-
-/// The `messages` of a request body, each as the bytes it was sent in.
 fn messages_of(body: &str) -> Res<Vec<String>> {
     let top: std::collections::HashMap<&str, &serde_json::value::RawValue> =
         serde_json::from_str(body)?;
@@ -2929,7 +2786,6 @@ async fn a_run_continued_by_c_and_by_session_extends_one_prefix_with_the_same_to
             at + 1
         );
     }
-    // The tools are in the header of the session: every request lists the same ones.
     let tools: Vec<Value> = requests
         .iter()
         .map(|r| serde_json::from_str::<Value>(&r.body).map(|body| body["tools"].clone()))
@@ -2941,8 +2797,6 @@ async fn a_run_continued_by_c_and_by_session_extends_one_prefix_with_the_same_to
     Ok(())
 }
 
-// ---- compaction ----------------------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn after_a_whole_answer_the_policy_compacts_as_the_chat_does_and_one_turn_is_not_yet_a_failure()
 -> Res<()> {
@@ -2950,19 +2804,15 @@ async fn after_a_whole_answer_the_policy_compacts_as_the_chat_does_and_one_turn_
     let server = fake(vec![
         Reply::text("First."),
         Reply::text("Second."),
-        // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "A summary of the talk."
-        // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
         Reply::text("A summary of the talk: two turns were answered and nothing is open."),
     ])
     .await?;
-    // A window the first request already fills past the share: 1 percent of 1000 tokens.
     let config = rig.tmp.path().join("config.json");
     fs::write(
         &config,
         json!({"default": "fake", "engines": {"fake": {"endpoint": server.url(), "context": 1000, "compact_at": 1}}})
             .to_string(),
     )?;
-    // One turn: due, but the history holds nothing before the kept turn yet. No failure, no request for a summary.
     let first = rig.run_engine(&config, &["--json"], "one").await?;
     assert_eq!(first.code, Some(OK), "stderr: {}", first.stderr);
     let lines = objects(&first.stdout)?;
@@ -2972,7 +2822,6 @@ async fn after_a_whole_answer_the_policy_compacts_as_the_chat_does_and_one_turn_
         "nothing to compact is not a failure"
     );
     assert_eq!(chats(&server).len(), 1, "no summary was asked for");
-    // Two turns: the policy is due after the answer, and the summary is written.
     let second = rig.run_engine(&config, &["--json", "-c"], "two").await?;
     assert_eq!(second.code, Some(OK), "stderr: {}", second.stderr);
     let lines = objects(&second.stdout)?;
@@ -2995,9 +2844,6 @@ async fn after_a_whole_answer_the_policy_compacts_as_the_chat_does_and_one_turn_
     Ok(())
 }
 
-// ---- the MCP servers -----------------------------------------------------------------------------------------
-
-/// The fake MCP server's script.
 fn fake_mcp() -> String {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/mcp/fake-server.sh")
@@ -3005,8 +2851,6 @@ fn fake_mcp() -> String {
         .to_string()
 }
 
-/// A config file in `dir` listing the fake MCP server as `fake`, with its transcript at `<dir>/fake.log`; it starts a
-/// grandchild of its own (`<dir>/fake.log.child`), as a server that runs a helper does.
 fn mcp_config(dir: &Path) -> Res<String> {
     let log = dir.join("fake.log").display().to_string();
     let path = dir.join("mcp-config.json");
@@ -3017,16 +2861,15 @@ fn mcp_config(dir: &Path) -> Res<String> {
     Ok(path.display().to_string())
 }
 
-/// Fails unless the process whose pid `file` holds is gone at this very moment. Only for the server itself, the run's own
-/// child: the run waited for it, so nothing is left for anyone to reap after the run is over.
-///
-/// Not for a process the server started. That one is init's child, never the run's: what the run's shutdown sees of it is
-/// the end of the output it shares with the server, which it closes as it exits, a moment before the kernel has finished
-/// the process and init has reaped it. A look at that very moment finds it still there now and then under load (a process
-/// with no file left that is finishing its exit, or one that init has not reaped yet), so its end is waited for with
-/// [`gone`], which is bounded. (Re-pinned 2026-12-11: both checks were this one, and the helper's failed
-/// now and then under load; a helper the run did not end is still running when `gone`'s bound passes, since the fake's
-/// helper sleeps longer than the bound.)
+// RE-PIN(2026-12-11): Fails unless the process whose pid `file` holds is gone at this very moment. Only for the server
+// itself, the run's own child: the run waited for it, so nothing is left for anyone to reap after the run is over. Not
+// for a process the server started. That one is init's child, never the run's: what the run's shutdown sees of it is
+// the end of the output it shares with the server, which it closes as it exits, a moment before the kernel has finished
+// the process and init has reaped it. A look at that very moment finds it still there now and then under load (a
+// process with no file left that is finishing its exit, or one that init has not reaped yet), so its end is waited for
+// with [`gone`], which is bounded. ( Both checks were this one, and the helper's failed now and then under load; a
+// helper the run did not end is still running when `gone`'s bound passes, since the fake's helper sleeps longer than
+// the bound.)
 fn reaped_by_the_run(file: &Path) -> Res<()> {
     let pid = pid_in(file)?;
     match test_kill_process(pid) {
@@ -3039,7 +2882,6 @@ fn reaped_by_the_run(file: &Path) -> Res<()> {
     }
 }
 
-/// The calls the fake MCP server logged for `tool`.
 fn logged_calls(dir: &Path, tool: &str) -> usize {
     let log = fs::read_to_string(dir.join("fake.log")).unwrap_or_default();
     let wanted = format!("\"name\":\"{tool}\"");
@@ -3083,15 +2925,12 @@ async fn an_mcp_tool_call_works_and_the_server_is_ended_gracefully_when_the_run_
         "its row: {}",
         ran.stderr
     );
-    // The server is gone when the run is over, not a moment after: the run waited for it. Its helper went with it: the run
-    // ended the group, and the helper is not left running (it is init's child, so it is waited for until it is gone).
     assert!(
         rig.tmp.path().join("fake.log.eof").exists(),
         "the server was asked to end by the end of its input, not killed"
     );
     reaped_by_the_run(&rig.tmp.path().join("fake.log.pid"))?;
     gone(&rig.tmp.path().join("fake.log.child"))?;
-    // The same call under ask is refused by name, with the rule that would allow it.
     let server = fake(vec![
         call("c1", "mcp__fake__echo", &json!({})),
         Reply::text("no."),
@@ -3109,12 +2948,10 @@ async fn an_mcp_tool_call_works_and_the_server_is_ended_gracefully_when_the_run_
     Ok(())
 }
 
-// The test thread waits on files the command writes, so the fake serves from other threads.
 #[tokio::test(flavor = "multi_thread")]
 async fn sigterm_while_an_mcp_call_is_waiting_leaves_no_server_behind() -> Res<()> {
     let rig = Rig::new()?;
     let config = mcp_config(rig.tmp.path())?;
-    // `slow` never answers: the run waits on the server until it is stopped.
     let server = fake(vec![call("c1", "mcp__fake__slow", &json!({}))]).await?;
     let child = rig.spawn(
         &server.url(),
@@ -3140,16 +2977,12 @@ async fn sigterm_while_an_mcp_call_is_waiting_leaves_no_server_behind() -> Res<(
     Ok(())
 }
 
-// ---- what a run cut short leaves behind -----------------------------------------------------
-
-/// The `partial_result` line of a run's standard error, if it wrote one.
 fn partial_line(stderr: &str) -> Option<&str> {
     stderr
         .lines()
         .find(|line| line.starts_with("tongs: partial_result: "))
 }
 
-/// The `changed` object of the `result` a `--json` run ended with.
 fn changed_of(ran: &Ran) -> Res<Value> {
     let lines = objects(&ran.stdout)?;
     let result = lines.last().ok_or("no lines")?;
@@ -3157,7 +2990,6 @@ fn changed_of(ran: &Ran) -> Res<Value> {
     Ok(result["changed"].clone())
 }
 
-/// The three calls a model makes that change the work folder, then a text it is never allowed to reach.
 fn three_changes_then_text() -> Vec<Reply> {
     vec![
         call("c1", "write", &json!({"path": "out.txt", "content": "x\n"})),
@@ -3192,7 +3024,6 @@ async fn a_run_stopped_by_max_turns_says_what_it_wrote_edited_and_moved_and_its_
         line.contains(" — "),
         "the refusal grammar, with a next step: {line}"
     );
-    // What the line says is on the disk: the journal's record and the folder agree.
     assert_eq!(fs::read_to_string(rig.work().join("out.txt"))?, "x\n");
     assert!(rig.work().join("moved.txt").is_file() && !rig.work().join("b.txt").exists());
     let last = ran.stderr.lines().last().ok_or("no stderr")?;
@@ -3231,7 +3062,6 @@ async fn the_json_result_of_a_cut_run_lists_what_changed_and_a_whole_run_has_the
         "with --json the object says it and standard error holds refusals only: {}",
         ran.stderr
     );
-    // A run that ended whole says what it changed too, and writes no line.
     let rig = Rig::new()?;
     let server = fake(vec![
         call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
@@ -3279,7 +3109,6 @@ async fn a_timeout_in_a_shell_call_says_what_was_written_and_that_the_command_s_
         "the write is listed and the cut-off command is counted, not listed: {changed}"
     );
     gone(&rig.work().join("sh.pid"))?;
-    // The same, in words: the line a person reads.
     let rig = Rig::new()?;
     let server = fake(vec![
         call("c1", "write", &json!({"path": "out.txt", "content": "x"})),
@@ -3342,7 +3171,6 @@ async fn a_refusal_in_ask_mode_says_the_run_changed_no_file() -> Res<()> {
 #[tokio::test]
 async fn quiet_still_names_the_partial_result_and_a_path_is_written_inert() -> Res<()> {
     let rig = Rig::new()?;
-    // A file name with an escape sequence in it: the line is one line a terminal cannot be driven by.
     let server = fake(vec![
         call(
             "c1",
@@ -3365,9 +3193,6 @@ async fn quiet_still_names_the_partial_result_and_a_path_is_written_inert() -> R
         line.contains("wrote ") && !line.contains('\u{1b}'),
         "the path is shown without the escape byte: {line:?}"
     );
-    // 2026-12-12: the limit's last turn answers in text, and the text is the run's last message, so it is
-    // what `--quiet` prints; the cut turn before it had none. FAIL-first: the first full run on the changed code read
-    // `left: "never reached.\n"` against the old `""`.
     assert_eq!(
         ran.stdout, "Wrote it.\n",
         "the text alone: the answer of the last turn"
@@ -3403,7 +3228,6 @@ async fn a_continued_session_lists_only_what_this_run_changed_each_path_from_an_
         json!(["two.txt"]),
         "the first run's file is not this run's"
     );
-    // The journal: after the second run's `user` entry there is one `tool` entry that returned output.
     let entries = journal_entries(&rig)?;
     let from = entries
         .iter()
@@ -3420,11 +3244,6 @@ async fn a_continued_session_lists_only_what_this_run_changed_each_path_from_an_
     Ok(())
 }
 
-// ---- pictures --------------------------------------------------------------------------------------------------
-
-/// A run in which the model reads `shot.png` (the 8 × 6 px red fixture, 74 B) and then answers with what the server
-/// decoded of the request's images: the engine's `vision` in the config file is `vision`, and the server reads images.
-/// The rig comes back too: its folders are the run's evidence, and go with it.
 async fn read_a_picture(vision: Option<bool>, flags: &[&str]) -> Res<(Ran, FakeServer, Rig)> {
     let rig = Rig::new()?;
     fs::copy(
@@ -3452,7 +3271,6 @@ async fn read_a_picture(vision: Option<bool>, flags: &[&str]) -> Res<(Ran, FakeS
     Ok((ran, server, rig))
 }
 
-/// The base64 of the start of every PNG: what a line that carried the picture's bytes would hold.
 const PNG_IN_BASE64: &str = "iVBORw0KGgo";
 
 #[tokio::test]
@@ -3554,12 +3372,9 @@ async fn a_picture_a_run_reads_is_refused_by_name_for_an_engine_that_does_not_se
     );
     Ok(())
 }
-// ---- the sandbox: every command the model runs is held by the chat's own rule (2026-12-11) ------------------
 
-/// The line the model reads at the end of a confined command's failed result (`docs/permissions.md`, "The sandbox").
 const HINT_START: &str = "[sandbox: a command here can write only in the work folder";
 
-/// Whether this machine can confine a command (Landlock, or `sandbox-exec`); a test that needs it says so and returns.
 fn can_confine(test: &str) -> bool {
     match Probe::detect().answer() {
         Ok(_) => true,
@@ -3570,7 +3385,6 @@ fn can_confine(test: &str) -> bool {
     }
 }
 
-/// The `result` object of a `--json` run.
 fn result_of(ran: &Ran) -> Res<Value> {
     objects(&ran.stdout)?
         .into_iter()
@@ -3578,13 +3392,11 @@ fn result_of(ran: &Ran) -> Res<Value> {
         .ok_or_else(|| "no lines".into())
 }
 
-/// The call the fake model sends to write `echo x` into `target`.
 fn writes_to(target: &Path) -> Value {
     json!({"command": format!("echo x > '{}'", target.display())})
 }
 
 impl Rig {
-    /// `tongs run FLAGS PROMPT` against `url`, its state directory `state`, with `vars` added to its environment.
     async fn run_under(
         &self,
         url: &str,
@@ -3654,7 +3466,6 @@ async fn a_command_the_model_runs_cannot_write_outside_the_work_folder_and_reads
 
 #[tokio::test]
 async fn with_sandbox_off_the_same_command_writes_there_and_the_result_says_off() -> Res<()> {
-    // The control of the test above: the one thing that differs is the flag, so the refusal there was the sandbox's.
     let rig = Rig::new()?;
     let outside = rig.tmp.path().join("outside.txt");
     let server = fake(vec![
@@ -3735,7 +3546,6 @@ async fn a_run_with_no_tools_asks_nothing_of_the_machine_and_its_result_has_no_s
 {
     let rig = Rig::new()?;
     let server = fake(vec![Reply::text("just words.")]).await?;
-    // The word is not even read: no command can run, so a level asked for by name is no refusal of this run.
     let ran = rig
         .run(
             &server.url(),
@@ -3767,9 +3577,6 @@ async fn a_word_that_is_no_level_is_refused_by_name_before_anything_is_sent() ->
     Ok(())
 }
 
-/// A place of tongs's own in the work folder: on Linux the folder cannot be confined with it there (Landlock cannot keep
-/// a place read-only inside a folder a command may write), so the sandbox is unavailable by that name. It is a state any
-/// Linux machine that enforces can be put in, which makes both choices testable on the machine itself.
 #[cfg(target_os = "linux")]
 mod place_in_the_folder {
     use super::*;
@@ -3874,7 +3681,6 @@ mod place_in_the_folder {
                 server.requests()
             );
         }
-        // The same state with the level named `off` is no refusal: the control that the refusal is the level's.
         let server = fake(vec![Reply::text("fine.")]).await?;
         let ran = rig
             .run_under(
@@ -3890,21 +3696,15 @@ mod place_in_the_folder {
     }
 }
 
-// ---- the system text and the notes (design §7.6) ---------------------------------------------------
-
-/// The built-in system text of a session with tools and of one with none, as the binary embeds them.
 const CORE: &str = include_str!("../src/system/core.md");
 const NO_TOOLS: &str = include_str!("../src/system/no_tools.md");
 
-/// What goes between the chosen system text and the project file's.
 const PROJECT_HEADING: &str = "\n\n# Project instructions (from AGENTS.md)\n\n";
 
-/// The text the first message says when the chosen text is `text`: without its trailing newlines.
 fn trimmed(text: &str) -> &str {
     text.trim_end_matches('\n')
 }
 
-/// The `(role, content)` of every message of the chat request `n` the fake received.
 fn messages_in(server: &FakeServer, n: usize) -> Res<Vec<(String, String)>> {
     let body: Value = serde_json::from_str(&chats(server).get(n).ok_or("no such request")?.body)?;
     body["messages"]
@@ -3920,7 +3720,6 @@ fn messages_in(server: &FakeServer, n: usize) -> Res<Vec<(String, String)>> {
         .collect()
 }
 
-/// The system message of request 0, or `None` when it has none.
 fn system_in(server: &FakeServer) -> Res<Option<String>> {
     Ok(messages_in(server, 0)?
         .into_iter()
@@ -3928,7 +3727,6 @@ fn system_in(server: &FakeServer) -> Res<Option<String>> {
         .and_then(|(role, content)| (role == "system").then_some(content)))
 }
 
-/// `tongs config ARGS` in the rig's work folder: the binary's own answer.
 async fn config_in(rig: &Rig, words: &[&str]) -> Res<Ran> {
     let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
     let work = rig.work();
@@ -3944,7 +3742,6 @@ async fn config_in(rig: &Rig, words: &[&str]) -> Res<Ran> {
     .await
 }
 
-/// What goes between the chosen system text and the text of a `CLAUDE.md` read in place of an `AGENTS.md`.
 const CLAUDE_HEADING: &str = "\n\n# Project instructions (from CLAUDE.md)\n\n";
 
 #[tokio::test]
@@ -4053,7 +3850,6 @@ async fn a_second_run_on_the_session_writes_no_second_note_and_the_first_request
     Ok(())
 }
 
-/// The start note of a limit of 600 s, as the core words it (design §7.6, the `deadline` row).
 const START_600: &str = "Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then.";
 
 #[tokio::test]
@@ -4087,7 +3883,6 @@ async fn a_run_with_a_timeout_starts_with_the_limit_as_its_first_note_and_a_run_
         .collect();
     assert_eq!(kinds, ["deadline", "place", "unattended"]);
 
-    // The same session goes on with a limit of its own: the new run is told it, and what the first told stays as it was.
     let again = fake(vec![Reply::text("Two.")]).await?;
     let second = rig
         .run(&again.url(), &["-c", "--timeout", "300"], "two")
@@ -4144,19 +3939,16 @@ async fn the_system_setting_chooses_the_text_by_a_word_a_path_or_the_config_key_
         Reply::text("f"),
     ])
     .await?;
-    // `none` with no project file: no system message at all, and the first message is the user's.
     let ran = rig.run(&server.url(), &["--system", "none"], "p0").await?;
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     assert_eq!(system_in(&server)?, None, "none: no text of its own");
     assert_eq!(messages_in(&server, 0)?[0].0, "user");
-    // A file replaces the default text; its trailing newlines are not sent.
     let ran = rig
         .run(&server.url(), &["--system", "mine.md"], "p1")
         .await?;
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     let sent = messages_in(&server, 1)?;
     assert_eq!(sent[0], ("system".to_owned(), "Be a pirate.".to_owned()));
-    // The project file follows the file's text, under its heading, as it is.
     fs::write(&agents, "Use tabs.\n")?;
     let ran = rig
         .run(&server.url(), &["--system", "mine.md"], "p2")
@@ -4170,7 +3962,6 @@ async fn the_system_setting_chooses_the_text_by_a_word_a_path_or_the_config_key_
         ),
         "the chosen text, the heading, the project file as it is"
     );
-    // `none` leaves the project file alone, as it is; `--no-project-file` leaves only the chosen text.
     let ran = rig.run(&server.url(), &["--system", "none"], "p3").await?;
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     assert_eq!(
@@ -4185,7 +3976,6 @@ async fn the_system_setting_chooses_the_text_by_a_word_a_path_or_the_config_key_
         ("system".to_owned(), trimmed(CORE).to_owned()),
         "the default text alone"
     );
-    // Exactly the word is the word: `./none` is the file.
     let ran = rig
         .run(
             &server.url(),
@@ -4201,7 +3991,6 @@ async fn the_system_setting_chooses_the_text_by_a_word_a_path_or_the_config_key_
             "A file that is called none.".to_owned()
         )
     );
-    // The config file's key is the setting, and the flag wins over it.
     fs::remove_file(&agents)?;
     let config = rig.tmp.path().join("system.json");
     fs::write(&config, json!({"system": "mine.md"}).to_string())?;
@@ -4245,8 +4034,6 @@ async fn no_tools_starts_with_the_text_of_a_session_with_none_and_its_place_note
         Some(trimmed(NO_TOOLS)),
         "a session with no tools starts with its own, shorter text"
     );
-    // 2026-12-12: a session with no tool is not told that commands
-    // run with sh; the place note is the same words without that clause.
     let sent = messages_in(&server, 0)?;
     assert!(
         notes::is_on_one_of(&notes::between(&before, &after), &sent[1].1, |day| format!(
@@ -4289,7 +4076,6 @@ async fn a_system_file_that_cannot_be_used_is_refused_by_name_before_any_request
         chats(&server).is_empty(),
         "every refusal comes before the server is asked anything"
     );
-    // The limit itself is allowed, and nothing of the file is cut.
     fs::write(rig.work().join("edge.md"), vec![b'a'; 16 * 1024])?;
     let ran = rig
         .run(&server.url(), &["--system", "edge.md"], "hi")
@@ -4305,7 +4091,6 @@ async fn tongs_config_system_prints_the_bytes_a_new_run_sends_and_a_line_a_part_
     let rig = Rig::new()?;
     fs::write(rig.work().join("AGENTS.md"), "Use tabs.\n")?;
     let server = fake(vec![Reply::text("a"), Reply::text("b")]).await?;
-    // With tools, with the project file.
     let printed = config_in(&rig, &["config", "--system"]).await?;
     assert_eq!(printed.code, Some(0), "stderr: {}", printed.stderr);
     let ran = rig.run(&server.url(), &[], "hi").await?;
@@ -4341,7 +4126,6 @@ async fn tongs_config_system_prints_the_bytes_a_new_run_sends_and_a_line_a_part_
         "{}",
         parts[2]
     );
-    // With no tools.
     let printed = config_in(&rig, &["config", "--system", "--no-tools"]).await?;
     let ran = rig.run(&server.url(), &["--no-tools"], "hi").await?;
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
@@ -4352,7 +4136,6 @@ async fn tongs_config_system_prints_the_bytes_a_new_run_sends_and_a_line_a_part_
             .map(|(_, content)| content.as_str()),
         "the same for a session with no tools"
     );
-    // `none` and no file: nothing on stdout, and stderr says why.
     fs::remove_file(rig.work().join("AGENTS.md"))?;
     let config = rig.tmp.path().join("none.json");
     fs::write(&config, json!({"system": "none"}).to_string())?;
@@ -4413,7 +4196,6 @@ async fn a_call_in_the_answer_of_the_last_turn_is_refused_turn_limit_nothing_run
     let server = fake(vec![
         call("c1", "read", &json!({"path": "a.txt"})),
         call("c2", "read", &json!({"path": "b.txt"})),
-        // The answer to the limit note calls a tool anyway. Mode all would run it; the marker file shows that none ran.
         call("c3", "shell", &json!({"command": "touch marker.txt"})),
         Reply::text("a fourth request would be a defect"),
     ])
@@ -4483,10 +4265,6 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
     .await?;
     let ran = rig.run(&server.url(), &[], "delete a.txt").await?;
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
-    // 2026-12-12: memory is on by default, so the tools the model has include `remember` and `forget`, after the
-    // built-in ones; `--no-memory` is the list as it was.
-    // 2026-12-13: `todo` is listed in every session with tools, last; `todo: off` in the config file is the list as it was
-    // (`todo_switch.rs` holds the request's bytes).
     assert_eq!(
         tool_result(&server, 1)?,
         "unknown_tool: there is no tool named \"rm\". The tools are: read, list, grep, write, edit, move, shell, page, remember, forget, todo. If the task needs something none of these does, say so in your answer instead of looking for another way."
@@ -4511,8 +4289,6 @@ async fn an_unknown_tool_is_refused_with_the_tools_there_are_and_a_way_out_that_
 async fn a_journal_written_before_the_notes_reopens_with_its_own_header_and_gets_no_place_note()
 -> Res<()> {
     let rig = Rig::new()?;
-    // A session as the code before this change wrote it: made by this binary with no system text and no notes taken
-    // out, then the notes cut from its journal and the header's system text set to what a project file's was.
     let server = fake(vec![Reply::text("First."), Reply::text("Second.")]).await?;
     let made = rig
         .run(&server.url(), &["--no-tools", "--system", "none"], "first")
@@ -4529,7 +4305,6 @@ async fn a_journal_written_before_the_notes_reopens_with_its_own_header_and_gets
         std::collections::HashMap::new();
     for line in fs::read_to_string(&journal)?.lines() {
         let mut entry: Value = serde_json::from_str(line)?;
-        // The notes are in a row: what hung off a cut note hangs off what the cut note hung off, which may itself be cut.
         if let Some(parent) = entry["parent"]
             .as_str()
             .and_then(|parent| parent_of_removed.get(parent))
@@ -4590,26 +4365,20 @@ async fn a_journal_written_before_the_notes_reopens_with_its_own_header_and_gets
     Ok(())
 }
 
-// ---- memory: what a later session should know, in files the person can read ----------------
-
 mod memory {
     use super::*;
     use tongs_core::store::HistoryKey;
 
-    /// The exit of a run that could not use its memory files, by name (the config exit).
     const CONFIG: i32 = 78;
 
-    /// The memory folder of the rig's state directory.
     fn dir(rig: &Rig) -> PathBuf {
         rig.tmp.path().join("state").join("memory")
     }
 
-    /// The person's notes file.
     fn user_file(rig: &Rig) -> PathBuf {
         dir(rig).join("user.md")
     }
 
-    /// This work folder's notes file: named by the key of its prompt history, the SHA-256 of the folder's own path.
     fn folder_file(rig: &Rig) -> Res<PathBuf> {
         let work = fs::canonicalize(rig.work())?;
         let key = HistoryKey::of_folder(&work.display().to_string());
@@ -4618,14 +4387,12 @@ mod memory {
             .join(format!("{}.md", key.as_str())))
     }
 
-    /// Writes `text` to `file`, with the folders above it.
     fn seed(file: &Path, text: &str) -> Res<()> {
         fs::create_dir_all(file.parent().ok_or("no parent")?)?;
         fs::write(file, text)?;
         Ok(())
     }
 
-    /// The names of the tools the first request offers.
     fn tool_names(server: &FakeServer) -> Res<Vec<String>> {
         let body: Value = serde_json::from_str(&first_body(server)?)?;
         let tools = body["tools"].as_array().ok_or("no tools")?;
@@ -4640,7 +4407,6 @@ mod memory {
             .collect()
     }
 
-    /// The kinds of the notes of the session's journal, in order.
     fn note_kinds(rig: &Rig) -> Res<Vec<String>> {
         Ok(journal_entries(rig)?
             .iter()
@@ -4652,7 +4418,6 @@ mod memory {
     const USER: &str = "- 2026-12-01 answer in Korean\n- 2026-12-02 short replies\n";
     const FOLDER: &str = "- 2026-12-03 tests: cargo nextest\n";
 
-    /// A case: its name, the person's file, the folder's file, and the note it must make.
     type Case<'a> = (&'a str, Option<&'a str>, Option<&'a str>, Option<String>);
 
     #[tokio::test]
@@ -4741,7 +4506,6 @@ mod memory {
         let server = fake(vec![Reply::text("One."), Reply::text("Two.")]).await?;
         let first = rig.run(&server.url(), &[], "one").await?;
         assert_eq!(first.code, Some(OK), "stderr: {}", first.stderr);
-        // What a later session would be told: the file changed between the runs, and this session is not told.
         seed(
             &user_file(&rig),
             &format!("{USER}- 2026-12-09 a note from elsewhere\n"),
@@ -4804,7 +4568,6 @@ mod memory {
         };
         for how in ["--no-memory", "memory: off"] {
             let rig = Rig::new()?;
-            // Present, and the person's file is not even text: nothing may read it.
             seed(&user_file(&rig), "")?;
             fs::write(user_file(&rig), [0xff_u8, 0xfe, b'\n'])?;
             seed(&folder_file(&rig)?, FOLDER)?;
@@ -4863,8 +4626,6 @@ mod memory {
             "{}",
             ran.stderr
         );
-        // The engine's own probe of its model may have been made (the file is read when the session is made, after it);
-        // no message was sent.
         assert!(
             chats(&server).is_empty(),
             "the refusal comes before the first message: {:?}",
@@ -4877,7 +4638,6 @@ mod memory {
         Ok(())
     }
 
-    /// The text of a note of `len` bytes that starts with `head`.
     fn sized(head: &str, len: usize) -> String {
         let mut text = head.to_owned();
         while text.len() < len {
@@ -4905,7 +4665,6 @@ mod memory {
             read.contains("needs_approval: ")
                 && read.contains(r#"save the note "use just" in the notes for this folder ("#)
                 && read.contains("/memory/projects/"),
-            // The refusal is one line bounded at 160 characters (`unattended::SHOWN`): the file's name may be cut short.
             "the refusal names the line and where it would go: {read}"
         );
         Ok(())
@@ -5148,7 +4907,6 @@ mod memory {
     }
 }
 
-/// A hosted API that has no model list, answering `reply`.
 async fn without_list(route: ModelsRoute, reply: Reply) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Hosted)
         .models_route(route)
@@ -5180,7 +4938,6 @@ async fn a_run_with_a_named_model_goes_on_without_the_servers_model_list_and_say
             "{route:?}: the request names the model the person gave: {}",
             sent[0].body
         );
-        // What could not be learned is said once, by name, on standard error where the run's other rows are.
         assert_eq!(
             ran.stderr.matches("list of its models").count(),
             1,
@@ -5226,11 +4983,8 @@ async fn a_run_with_no_model_named_and_no_model_list_is_refused_by_name_with_the
 #[tokio::test]
 async fn a_dead_address_says_where_it_came_from_and_the_step_that_fits_the_place() -> Res<()> {
     let rig = Rig::new()?;
-    // Held until the end of the test: a port nobody listens on that no other test can take.
     let dead = tongs_fake::DeadPort::bind()?;
     let url = dead.url();
-    // The file's default engine: nothing on the command line says the address, so the person is told which engine of
-    // which file it is.
     let config = rig.tmp.path().join("config.json");
     fs::write(
         &config,
@@ -5252,7 +5006,6 @@ async fn a_dead_address_says_where_it_came_from_and_the_step_that_fits_the_place
             ran.stderr
         );
     }
-    // `--engine` names it: the words say so, and not that it is the default.
     let ran = rig
         .run_engine(&config, &["--engine", "local"], "hi")
         .await?;
@@ -5263,14 +5016,12 @@ async fn a_dead_address_says_where_it_came_from_and_the_step_that_fits_the_place
         "{}",
         ran.stderr
     );
-    // An address given by hand says where it was given.
     let ran = rig.run(&url, &[], "hi").await?;
     assert!(
         ran.stderr.contains("The address was given with --endpoint"),
         "{}",
         ran.stderr
     );
-    // And one exported.
     let state = rig.state();
     let words = ["run", "--state-dir", state.as_str(), "hi"];
     let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -5375,13 +5126,9 @@ async fn an_mcp_server_that_cannot_start_names_the_command_and_where_it_is_confi
     Ok(())
 }
 
-// ---- the states a server is in before it answers ---------------------------------------------------------------
-
-/// The exits of a refused key and of a server that is busy, by number.
 const NO_PERMISSION: i32 = 77;
 const TRY_AGAIN: i32 = 75;
 
-/// A fake server that answers every route 503 "Loading model" `refusals` times, then answers `text`.
 async fn loading(refusals: usize, text: &str) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Slot)
         .loading(refusals)
@@ -5489,8 +5236,6 @@ async fn a_busy_server_and_a_refused_key_are_named_and_not_waited_for() -> Res<(
     Ok(())
 }
 
-// ---- the work folder's overview in the first note --------------------------------------------------------------------------
-
 #[tokio::test]
 async fn a_new_session_is_shown_the_work_folders_top_level_once_and_the_key_turns_it_off() -> Res<()>
 {
@@ -5525,9 +5270,6 @@ async fn a_new_session_is_shown_the_work_folders_top_level_once_and_the_key_turn
     Ok(())
 }
 
-// ---- the stop check's command kind, from the config file to the run ----
-
-/// A config file with one row of `stop_checks`, named `gate` and due for `**/*.zz`: its path, as text.
 fn stop_checks_config(rig: &Rig, command: &str) -> Res<String> {
     let config = rig.tmp.path().join("stop-checks.json");
     fs::write(
@@ -5538,7 +5280,6 @@ fn stop_checks_config(rig: &Rig, command: &str) -> Res<String> {
     Ok(config.display().to_string())
 }
 
-/// The `checked` events of a `--json` run: each `check` object, in order.
 fn checked_events(lines: &[Value]) -> Vec<&Value> {
     lines
         .iter()
@@ -5547,7 +5288,6 @@ fn checked_events(lines: &[Value]) -> Vec<&Value> {
         .collect()
 }
 
-/// The first line of a `check` object, as text.
 fn first_line(check: &Value) -> &str {
     check["lines"][0].as_str().unwrap_or_default()
 }
@@ -5586,7 +5326,6 @@ async fn a_failing_stop_check_row_of_the_config_file_goes_back_to_the_model_and_
         );
     }
     assert!(checks[0]["nth"] == 1 && checks[1]["nth"] == 2, "{checks:?}");
-    // The note is the next request's last message: the model reads what the command said.
     let requests = chats(&server);
     assert_eq!(requests.len(), 4, "two returns, then the end is accepted");
     let body = &requests[2].body;
@@ -5730,7 +5469,6 @@ async fn a_stop_check_row_no_rule_allows_is_not_run_in_edits_and_the_events_say_
     Ok(())
 }
 
-/// The replies of an answer cut at the length limit and the one that goes on from it, mid-sentence.
 fn cut_then_continued() -> Vec<Reply> {
     vec![
         Reply::Answer(Answer::text("abc").with_finish(Finish::Length)),
@@ -5738,7 +5476,6 @@ fn cut_then_continued() -> Vec<Reply> {
     ]
 }
 
-/// FAIL-first: the headless tally cleared its text at each turn's start, so stdout held the continuation alone (`def`).
 #[tokio::test]
 async fn an_answer_cut_at_the_length_limit_and_continued_is_one_answer_on_stdout_in_the_result_and_with_quiet()
 -> Res<()> {
@@ -5773,8 +5510,6 @@ async fn an_answer_cut_at_the_length_limit_and_continued_is_one_answer_on_stdout
     Ok(())
 }
 
-/// The turn that goes on from the cut answer held nothing and is asked again: the model's later words still go on from the
-/// cut answer, so they are one answer.
 #[tokio::test]
 async fn an_answer_cut_at_the_length_limit_whose_continuation_is_empty_and_asked_again_is_still_one_answer()
 -> Res<()> {
@@ -5796,9 +5531,6 @@ async fn an_answer_cut_at_the_length_limit_whose_continuation_is_empty_and_asked
     Ok(())
 }
 
-/// A path whose first component is `~` is the home folder `HOME` names, the one source the binary has of it, judged like any
-/// path: in a home outside the granted work folder it is refused before anything is made; with no `HOME` it is `no_home`;
-/// in neither case is it a folder named `~` in the work folder.
 #[tokio::test]
 async fn a_tilde_path_is_the_home_the_environment_names_and_with_none_it_is_no_home() -> Res<()> {
     let rig = Rig::new()?;
@@ -6124,7 +5856,6 @@ async fn output_schema_validates_fenced_json_repairs_once_and_rejects_mismatch_o
     )?;
     let schema_arg = schema_path.display().to_string();
 
-    // 1. Two-phase happy path: unconstrained tool call first, then fenced JSON answer extracted cleanly on stdout.
     fs::write(rig.work().join("info.txt"), "hello\n")?;
     let server = fake(vec![
         call("c1", "read", &json!({"path": "info.txt"})),
@@ -6147,7 +5878,6 @@ async fn output_schema_validates_fenced_json_repairs_once_and_rejects_mismatch_o
     let parsed: Value = serde_json::from_str(ran.stdout.trim())?;
     assert_eq!(parsed, json!({"status": "ok", "count": 2}));
 
-    // 2. Bounded single repair turn: invalid JSON on turn 1 -> repair prompt -> valid JSON on turn 2.
     let server = fake(vec![
         Reply::text(r#"{"status":"unknown","count":0}"#),
         Reply::text(r#"{"status":"ok","count":3}"#),
@@ -6184,7 +5914,6 @@ async fn output_schema_validates_fenced_json_repairs_once_and_rejects_mismatch_o
         "phase-2 repair turn disables tool calls via tool_choice = none"
     );
 
-    // 3. Persistent mismatch after one repair turn exits 79 (Incomplete) naming schema_mismatch.
     let server = fake(vec![
         Reply::text("not json at all"),
         Reply::text(r#"{"status":"ok","count":0}"#),
@@ -6210,7 +5939,6 @@ async fn output_schema_validates_fenced_json_repairs_once_and_rejects_mismatch_o
         ran.stderr
     );
 
-    // 4. Malformed schema file is refused up front with exit 78 before any request is sent.
     let bad_schema = rig.tmp.path().join("bad.schema.json");
     fs::write(&bad_schema, r#"{"type": "not-a-type"}"#)?;
     let bad_arg = bad_schema.display().to_string();

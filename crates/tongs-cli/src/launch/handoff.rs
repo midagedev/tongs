@@ -1,38 +1,23 @@
-//! The bytes the first image hands the second: a header that names the process and the length of what follows, then
-//! the variables, each as `NAME NUL VALUE NUL`. A name never holds `=` or NUL and a value never holds NUL, so nothing
-//! is escaped; a header that does not name this process is a handoff that was not made for it.
-
 use std::ffi::OsString;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
-/// The first bytes of a handoff.
 const MAGIC: [u8; 8] = *b"tongsenv";
 
-/// The most bytes a handoff holds, whatever the carrier could take.
 // PIN(2026-12-12): design value, not measured. An environment and the arguments of one `exec` share one limit, which is
 // 2 MiB on a default Linux stack and 1 MiB on macOS, so no real environment reaches this; it bounds what a second image
 // reads from a descriptor it did not make, and a macOS socket pair is asked for no more than this.
 pub(super) const MAX: usize = 8 * 1024 * 1024;
 
-/// Why a handoff is not the one the first image made for this process.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HandoffError {
-    /// It ends inside its header.
     Short,
-    /// It does not start with the marker bytes.
     Magic,
-    /// It names another process: a left-over variable and descriptor, not a handoff made for this one.
     Process { expected: u32, found: u32 },
-    /// The header's length is not the bytes that follow it, or is more than a handoff may hold.
     Length { header: u64, found: usize },
-    /// A name or a value is not closed by its NUL.
     Unterminated,
-    /// A name is empty or holds `=`.
     Name,
 }
 
-/// The handoff of `vars` made by process `pid`. A pair whose name is empty or holds `=` is not a variable any program
-/// can read, so it is left out.
 pub(super) fn pack(pid: u32, vars: &[(OsString, OsString)]) -> Vec<u8> {
     let mut body = Vec::new();
     for (name, value) in vars {
@@ -53,11 +38,6 @@ pub(super) fn pack(pid: u32, vars: &[(OsString, OsString)]) -> Vec<u8> {
     bytes
 }
 
-/// The variables of a handoff that was made for process `pid`, in the order they were packed.
-///
-/// # Errors
-///
-/// A [`HandoffError`] naming the first thing that is wrong.
 pub(super) fn unpack(bytes: &[u8], pid: u32) -> Result<Vec<(OsString, OsString)>, HandoffError> {
     let (magic, rest) = bytes
         .split_at_checked(MAGIC.len())
@@ -98,7 +78,6 @@ pub(super) fn unpack(bytes: &[u8], pid: u32) -> Result<Vec<(OsString, OsString)>
     Ok(vars)
 }
 
-/// The bytes up to the first NUL, and what follows it.
 fn field(bytes: &[u8]) -> Result<(&[u8], &[u8]), HandoffError> {
     let end = bytes
         .iter()

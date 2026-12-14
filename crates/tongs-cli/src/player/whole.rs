@@ -1,9 +1,3 @@
-//! Whether the run of a one-shot prompt (`tongs run -p`) gave a whole answer. The answer's text goes to stdout as it
-//! streams, so a caller that saves it (`> answer.txt`) and reads the exit code needs the code to say whether what it
-//! saved is the model's whole answer: only a turn the model ended by itself (finish reason `stop`), with text, is.
-//!
-//! A script's runs are not checked: a script measures, and its outcome lines, whatever they end with, are its result.
-
 use std::fmt;
 
 use tongs_core::engine::{Answer, FINISH_STOP};
@@ -12,34 +6,17 @@ use tongs_core::run::{Limits, RunEnd, Stop};
 
 use crate::exit::Exit;
 
-/// Why the run of a prompt ended without a whole answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Incomplete {
-    /// The run stopped before the model ended its turn: [`Stop::Length`] is an answer the length limit cut, the others
-    /// a limit of the run or its token.
     Stopped(Stop),
-    /// The model ended its turn with a finish reason that is not `stop` (`content_filter`, a server's own word), or
-    /// with none.
     Finish(Option<String>),
-    /// The model ended its turn with `stop`, no text and no call ([`Answer::held_nothing`]), and the run did not ask
-    /// again: it had no turn left, or the request was the retry of an unreadable call.
     Empty,
-    /// The model ended its turn with nothing twice: the run asked once more after a note, and the answer to that was
-    /// empty too.
     EmptyTwice,
-    /// The run ended its turn with no answer of the model to read; the run's own record says there is one, so this is
-    /// a defect in tongs.
     NoAnswer,
-    /// `--output-schema`: the final answer did not conform to the schema, even after one bounded repair turn.
     SchemaMismatch(String),
 }
 
 impl Incomplete {
-    /// The check of a finished run: `Ok` for a whole answer.
-    ///
-    /// # Errors
-    ///
-    /// The [`Incomplete`] that says why what the run ended with is not a whole answer.
     pub(crate) fn of_end(end: &RunEnd) -> Result<(), Self> {
         let whole = Self::of(end.stop, answer_of(&end.last));
         if let Err(Self::Empty) = whole
@@ -51,7 +28,6 @@ impl Incomplete {
         whole
     }
 
-    /// The check of a run that stopped as `stop` says, with `answer` its last entry's answer, when that entry has one.
     pub(crate) fn of(stop: Stop, answer: Option<&Answer>) -> Result<(), Self> {
         match (stop, answer) {
             (Stop::EndTurn, Some(answer)) => match answer.finish.as_deref() {
@@ -66,15 +42,12 @@ impl Incomplete {
                 | Stop::SlipLimit
                 | Stop::RepeatLimit
                 | Stop::Cancelled
-                // A run compacts between its rounds and goes on, so no run `tongs run` plays ends so; were it to, it is no
-                // answer.
                 | Stop::Compacted,
                 _,
             ) => Err(Self::Stopped(stop)),
         }
     }
 
-    /// The name a script can match on.
     pub(crate) const fn name(&self) -> &'static str {
         match self {
             Self::Stopped(_) | Self::Finish(_) | Self::Empty | Self::EmptyTwice => {
@@ -85,7 +58,6 @@ impl Incomplete {
         }
     }
 
-    /// The exit code: an answer that is not whole is its own code; a run with no answer to read is a defect.
     pub(crate) const fn exit(&self) -> Exit {
         match self {
             Self::Stopped(_)
@@ -98,7 +70,6 @@ impl Incomplete {
     }
 }
 
-/// The answer an entry holds, when it is the model's answer to a turn.
 fn answer_of(entry: &Entry) -> Option<&Answer> {
     match &entry.body {
         EntryBody::Assistant(assistant) => Some(&assistant.answer),
@@ -124,7 +95,6 @@ fn answer_of(entry: &Entry) -> Option<&Answer> {
 }
 
 impl fmt::Display for Incomplete {
-    /// `<name>: <what> — <next step>`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: ", self.name())?;
         match self {

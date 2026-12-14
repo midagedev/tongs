@@ -1,17 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! The `todo` switch, against the bytes a run sends. `tests/golden/tools/01.request.json` is the first request of a run
-//! in a work folder with one file, as the build before the `todo` tool existed (0.1.0) sent it, with three things of the
-//! place note written as placeholders (the folder's path `<work>`, the day `<date>` and the platform `<system>`): with the
-//! file's `todo` off this build sends the same bytes. With the tool on (the file says nothing) the
-//! request is that body with the tool's definition at the end of the header's `tools` array and no other byte moved, so
-//! the definition's cost is read here as the server reads it.
-//!
-//! The golden is recorded on a build that has no `todo` tool, never on this one:
-//!
-//! ```text
-//! TONGS_RECORD=1 cargo test -p tongs-cli --test todo_switch
-//! ```
 
 #[expect(
     dead_code,
@@ -26,17 +14,12 @@ use std::path::{Path, PathBuf};
 use common::{DEADLINE, Res, Setup, Tmp, tongs_with};
 use tongs_fake::{FakeServer, Reply};
 
-/// The config file of the run that must send the golden: the `todo` tool left out.
 const OFF: &str = r#"{"todo": "off"}"#;
 
-/// The config file of the run that lists the tool: one that says nothing.
 const ON: &str = "{}";
 
-/// Where the work folder's path stands in the golden.
 const WORK: &str = "<work>";
 
-/// `body` with what changes from one machine or day to the next written as a placeholder: after `lead`, the word or
-/// words up to `stop` (the platform, `linux aarch64`; the date, 10 characters of digits and dashes).
 fn generalised(body: &str, lead: &str, stop: impl Fn(char) -> bool, mark: &str) -> String {
     let mut out = String::new();
     let mut rest = body;
@@ -61,7 +44,6 @@ fn golden_path() -> PathBuf {
         .join("01.request.json")
 }
 
-/// Whether the environment variable `name` is set to something. This and nothing else here reads the environment.
 #[expect(
     clippy::disallowed_methods,
     reason = "R18: the one place this test reads the environment"
@@ -70,8 +52,6 @@ fn flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
-/// The first chat request of `tongs run PROMPT` in a work folder holding `a.txt`, under the config file `config`, with
-/// the folder's path written `<work>`.
 async fn first_request(config: &str) -> Res<String> {
     let tmp = Tmp::new()?;
     let work = tmp.path().join("work");
@@ -108,7 +88,6 @@ async fn first_request(config: &str) -> Res<String> {
         .find(|request| request.path.ends_with("/chat/completions"))
         .map(|request| request.body)
         .ok_or("no chat request")?;
-    // The run names the folder by its real path: on macOS a temporary folder under `/var` is `/private/var`.
     let real = fs::canonicalize(&work)?;
     let body = body
         .replace(&real.display().to_string(), WORK)
@@ -122,8 +101,6 @@ async fn first_request(config: &str) -> Res<String> {
     ))
 }
 
-/// The `tools` array of a request body: where it starts (at its `[`) and where it ends (past its `]`). A schema holds
-/// arrays of its own, and a string may hold a bracket, so the end is the one that closes the first `[` outside a string.
 fn tools_span(body: &str) -> Res<(usize, usize)> {
     let start = body
         .find(r#""tools":["#)
@@ -225,8 +202,5 @@ async fn with_the_tool_on_the_request_is_the_golden_and_the_definition_and_nothi
     Ok(())
 }
 
-/// The bytes of the `todo` tool's definition in a request (`{"type":"function","function":{…}}`, the comma before it
-/// and the bracket after it not counted).
 // PIN(2026-12-13): measured by the test above when the tool was added, the same 723 `tools_suite`'s
-/// `the_definitions_bytes_are_measured` counts: about 181 tokens at four bytes a token [d].
 const TODO_DEFINITION_BYTES: usize = 723;

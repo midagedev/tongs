@@ -1,32 +1,3 @@
-//! `tongs run PROMPT` (design §11.2): the chat's tool loop with no terminal and nobody to ask.
-//!
-//! It is the same loop, built from the same owners: the work folder, the protected places, the tools and the MCP servers
-//! come from the functions of [`crate::chat`], the session is made or reopened as the chat's is, and the run is the core's
-//! [`Session::prompt`] with its events read beside it. What differs is only what a terminal gave the chat:
-//!
-//! - **Who answers an ask.** The core's gate decides which calls run, are refused or ask, in the chat and here alike; the
-//!   chat answers an ask with a card, this answers with a named refusal ([`unattended`]), so the run goes on.
-//! - **What is shown.** The final text on stdout; one row a tool call on stderr, made by the chat's own row text
-//!   ([`tongs_tui::tool_row`]); one summary line; or with `--json` every event on stdout ([`eventlog`]) and a `result`;
-//!   or with `--quiet` the text alone ([`report`]).
-//! - **Which engine.** A saved session goes on where it last ran, by the chat's one rule ([`Basis::continue_on_last`]); one
-//!   that cannot be found again is refused by name, where the chat draws a row and goes on. A session left on an address
-//!   goes on at the address `$TONGS_ENDPOINT` holds when the same model answers there, and is refused, once connected,
-//!   when another model does ([`Basis::engine_left_for_another`]). A flag that names the engine, the address or the model
-//!   moves the session and writes the `engine` entry, as `/model` does ([`Placed::started`]).
-//! - **What bounds it.** `--max-turns` and the core's repeat and slip guards end the run by name; `--timeout`, SIGINT and
-//!   SIGTERM cancel the engine's request and any tool running, and the run is journaled and exits with its code. A second
-//!   signal drops the run at once; the servers' and the tools' process groups end with their handles, so no child is
-//!   left behind.
-//!
-//! ```text
-//!   argv ─▶ settings ─▶ prompt ─▶ work folder ─▶ session (new | -c | --session) ─▶ engine ─▶ tools
-//!                                                               │
-//!        signals / --timeout ─▶ CancellationToken ─▶ Session::prompt ─▶ events ─▶ Tally ─▶ Sink (stdout/stderr)
-//!                                                               │
-//!                                   compaction when the policy says ─▶ servers ended ─▶ exit
-//! ```
-
 mod changed;
 mod report;
 mod tally;
@@ -84,7 +55,7 @@ use crate::mail::{self, Mail};
 use crate::mcp::{InSession, Servers, Shutdown, Started};
 use crate::memory::notebook_of;
 use crate::player::{Incomplete, PlayError};
-use crate::printed::{self, Stdout};
+use crate::printed::{self, Stdout, best_effort_line};
 use crate::reach;
 use crate::script::Place;
 use crate::served::ServedAs;
@@ -93,12 +64,10 @@ use crate::situation::{self, Also, Attention, Today, Where};
 use crate::system::{self, Choice, Listing};
 use crate::{eventlog, state_dir};
 
-/// The widest a progress row is drawn, in cells: a row is one line in a log, so a long command is cut with an ellipsis.
 // PIN(2026-12-11): design value [d], not measured: wide enough for a path and a short command, narrow enough that a row is
 // one line in a CI log; a reader that wants a command whole has `--json` and the journal.
 const ROW_WIDTH: u16 = 100;
 
-/// The refusal of a prompt the run cannot make: the text is blank, or `-` found nothing on standard input.
 fn prompt_of(said: &Said, input: Input<'_>) -> Result<Prompt, Failure> {
     match said {
         Said::Text(text) => Prompt::compose(text, Input::Terminal),
@@ -107,25 +76,15 @@ fn prompt_of(said: &Said, input: Input<'_>) -> Result<Prompt, Failure> {
     .map_err(Failure::Prompt)
 }
 
-/// The run's time limit (`--timeout` or the file's `timeout`), counted once from one start in two places.
 #[derive(Clone, Copy, Debug)]
 struct Timed {
-    /// For the model's notes: the limit and what is left of it, on the clock the harness runs on ([`SystemClock`], the seat
-    /// the CLI never replaces). The session is told it ([`Session::set_deadline`]).
     deadline: Deadline,
-    /// The instant the driver stops the run at, on the monotonic clock. This is the authority: a laptop that sleeps or a
-    /// wall clock that is stepped moves `deadline` and not this, so neither ends a run early or keeps it past its limit.
-    /// The two are read back to back from the start, so the notes can differ from the stop by the wall clock's own drift
-    /// and no more.
     stop_at: Instant,
-    /// The seconds the run was given, for the refusal that names them.
     seconds: NonZeroU64,
 }
 
-/// How far past its start a stop is put when the limit is too long for the clock to count to: longer than any run lives.
 const FAR: Duration = Duration::from_secs(60 * 60 * 24 * 365 * 30);
 
-/// The time limit of the run, counted from now: `--timeout` or the file's `timeout`.
 fn deadline_of(settings: &Resolved) -> Option<Timed> {
     let seconds = settings.timeout.as_ref()?.value;
     let total = Millis::new(seconds.get().saturating_mul(1000));
@@ -141,8 +100,6 @@ fn deadline_of(settings: &Resolved) -> Option<Timed> {
     })
 }
 
-/// The window as the chat settles it (the file's `context`, else what the server declares at `/props`) and the file's
-/// `compact_at`: compaction between turns and the run's own between rounds both go by it.
 fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
     Context::of(
         Window::settle(settings.context, engine.context_window()).tokens(),
@@ -150,8 +107,6 @@ fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
     )
 }
 
-/// The limits the run goes under: the harness's own, with the turn bound `--max-turns` or the file's `max_turns` gives,
-/// and the idle limit of a stream `--idle-timeout` or the file's `idle_timeout` gives, else the default every command has.
 fn limits_of(settings: &Resolved) -> Limits {
     let defaults = Limits::default();
     Limits {
@@ -166,14 +121,6 @@ fn limits_of(settings: &Resolved) -> Limits {
     }
 }
 
-/// Runs `tongs run PROMPT`: refuses what it can before the network, cheapest first (the flags were read; then the config
-/// file, the endpoint, the prompt, the work folder, the engine's settings, the state directory, how the session starts),
-/// then runs the prompt and writes what the output mode says.
-///
-/// # Errors
-///
-/// A [`Failure`] naming what was refused before the run began. A run that began never fails here: what ended it is its
-/// exit, with the named line on stderr and the result.
 pub(crate) fn run(
     args: &Agent,
     env: Env<'_>,
@@ -234,8 +181,6 @@ pub(crate) fn run(
         holder,
         &runtime,
     )?;
-    // A saved session goes on where it last ran, by the rule the chat's reopening uses; the tools read the settings of the
-    // engine that rule settles, so they are made after it.
     let last = start.left_on(&DirStore::new(&journal, holder), &runtime);
     if let Some(unplaced) = basis.continue_on_last(
         last.as_ref(),
@@ -246,13 +191,9 @@ pub(crate) fn run(
     ) {
         return Err(Failure::SessionEngine(unplaced));
     }
-    // The effort is asked of the engine the session runs on, so a refusal of it waits for that engine to be placed.
     basis.pay()?;
     let skills = discover_skills(basis.settings.skills, args, Path::new(&root), os, env);
     let start = start.with_skills(&skills);
-    // The chat's one function makes the tools and settles what holds the `shell` tool's commands (`--sandbox`, the file's
-    // `sandbox`, what this machine can enforce, the places of tongs's own in the folder), once, before anything is sent.
-    // `sandbox` owns the session's temp folder, so it lives until the run is over.
     let (tools, mcp, sandbox, shell_names) = chat::tools_of(
         permit_for(args.mode),
         args.tooling.mcp(),
@@ -262,16 +203,12 @@ pub(crate) fn run(
         Path::new(&root),
         protected,
     )?;
-    // Memory on gives the run a notebook: `remember` and `forget` save into it, and a new session's first message reads it
-    // into a note. `--no-memory` and the file's `memory` set to `off` give none.
     let memory = notebook_of(basis.settings.memory, &state, &root, today);
     let tools = tools
         .homed(chat::home_for(os, env))
         .remembering(memory.clone())
         .telling(mail.outbox())
         .with_skills(Some(Arc::clone(&skills)));
-    // `work-folder` asked for by name and not available: no command may run unconfined, so the run ends here, with
-    // nothing sent. Nothing asked is no refusal: the state is said below and the run goes on.
     let sandboxing =
         Sandboxing::of(args.tooling.no_tools(), &sandbox.state()).map_err(Failure::SandboxRun)?;
     let (hooks, project_hooks_row) = resolve_hooks(args, &basis.settings, env, &root)?;
@@ -311,7 +248,6 @@ pub(crate) fn run(
     sailed
 }
 
-/// Whether `mode` grants `AllPermit` for a headless run.
 const fn permit_for(mode: ApprovalMode) -> AllPermit {
     match mode {
         ApprovalMode::All => AllPermit::Granted,
@@ -319,7 +255,6 @@ const fn permit_for(mode: ApprovalMode) -> AllPermit {
     }
 }
 
-/// The bounds of a headless run from its settled limits and config settings.
 fn bounds_of(limits: &Limits, settings: &config::Resolved) -> Bounds {
     Bounds {
         max_turns: limits.turns,
@@ -329,7 +264,6 @@ fn bounds_of(limits: &Limits, settings: &config::Resolved) -> Bounds {
     }
 }
 
-/// The situation description handed to a headless run's opening turn.
 fn place_of(
     folder: String,
     today: Today,
@@ -342,7 +276,6 @@ fn place_of(
     Where {
         folder,
         today,
-        // The harness lists no tool exactly when `--no-tools` is given, which is also what picks the system text.
         listing: if no_tools {
             Listing::NoTools
         } else {
@@ -357,7 +290,6 @@ fn place_of(
     }
 }
 
-/// Loads `--output-schema FILE` when passed, returning `Ok(None)` when absent.
 fn load_optional_output_schema(
     path: Option<&Path>,
     here: Here<'_>,
@@ -365,8 +297,6 @@ fn load_optional_output_schema(
     path.map(|path| load_output_schema(path, here)).transpose()
 }
 
-/// Reads and validates `--output-schema FILE` up front before any server request is sent, capping the read at
-/// [`MAX_SCHEMA_BYTES`] + 1 byte so a huge file is refused without unbounded allocation.
 fn load_output_schema(path: &Path, here: Here<'_>) -> Result<JsonSchema, Failure> {
     let resolved = if path.is_absolute() {
         path.to_path_buf()
@@ -409,7 +339,6 @@ fn load_output_schema(path: &Path, here: Here<'_>) -> Result<JsonSchema, Failure
     })
 }
 
-/// Resolves user and trusted repository hooks for a headless `tongs run PROMPT` (never prompts).
 fn resolve_hooks(
     args: &Agent,
     settings: &crate::config::Resolved,
@@ -427,7 +356,6 @@ fn resolve_hooks(
     .map_err(Failure::Hooks)
 }
 
-/// Discovers Agent Skills for a headless `tongs run`.
 fn discover_skills(
     setting: crate::config::Skills,
     args: &Agent,
@@ -445,50 +373,28 @@ fn discover_skills(
     ))
 }
 
-/// What was settled before the network, for the part that runs once the servers are up.
 struct Afloat<'a> {
     agent: &'a Agent,
-    /// The engine's settings and how to connect, after a saved session's last engine was settled.
     basis: &'a Basis,
     journal: PathBuf,
     holder: Holder,
     start: Start,
-    /// The last `engine` entry of the session a saved start reopens, which the engine that connects is read against
-    /// ([`Basis::engine_left_for_another`]).
     last: Option<EngineEntry>,
     prompt: String,
-    /// What holds the run's `shell` commands, for the `result`.
     sandbox: Sandboxing,
-    /// The row that says it when this machine could not give the sandbox, said once before the first request.
     sandbox_row: Option<String>,
-    /// The row that says repository-level hook files were found and ignored, said once in every output.
     project_hooks_row: Option<String>,
-    /// User-configured lifecycle hooks (or `NoHooks` when absent/disabled).
     hooks: Arc<dyn Hooks>,
-    /// The line that names the `--shell-env` names that were not set, said in every output like the sandbox's.
     shell_row: Option<String>,
-    /// Where the work folder is and where the date comes from, for the place note of a new session.
     place: Where,
-    /// The inbox and the outbox the flags named.
     mail: Mail,
-    /// The Agent Skills discovered for this run.
     skills: Arc<SkillCatalog>,
     bounds: Bounds,
     limits: Limits,
-    /// Where the run's standard output goes: the answer is written out for a terminal.
     stdout: Stdout,
-    /// Parsed `--output-schema` for two-phase final-output validation, when requested.
     output_schema: Option<JsonSchema>,
 }
 
-/// The part that needs the runtime: the engine's connect, the servers' start, the run and the servers' end, with the
-/// signals listened for through all of it. A signal before the session exists ends the command with its exit (and, with
-/// `--json`, a `result` that says nothing ran).
-///
-/// # Errors
-///
-/// A [`Failure`] from the connect, the servers' names, the harness or the session; the servers that started are ended
-/// first.
 async fn sail(
     config: OpenAiConfig,
     mcp: &Mcp,
@@ -522,9 +428,6 @@ async fn sail(
         }
         Ok(exit)
     };
-    // A server that is loading its model is waited for, as long as `--timeout` leaves (else as long as the transport waits
-    // for a silent server), and said once on stderr, where the progress rows go; `--json` and `--quiet` keep stderr for
-    // refusals.
     let limit = loading::Limit::of(&config, afloat.bounds.timeout);
     let server = config.endpoint().to_string();
     let wait = LoadingWait {
@@ -537,8 +440,7 @@ async fn sail(
         .or_exit(OpenAi::connect_ready(config, &wait, &mut |_| {
             if !told {
                 told = true;
-                // R4 reason: a courtesy line; a standard error that is gone has nowhere to take it, and the wait goes on.
-                writeln!(err, "{}", loading::once(&server, limit.wait)).ok();
+                best_effort_line(err, loading::once(&server, limit.wait));
             }
         }))
         .await;
@@ -554,45 +456,33 @@ async fn sail(
         Started::Ready(servers) => servers,
         Started::Ended(exit) => return nothing(exit, out),
     };
-    // From here the servers run, and every way out of this block ends them gracefully: the part that can fail returns its
-    // result, whatever it is, and the shutdown follows it. (A panic ends them as their handles are dropped.)
     let ran = Box::pin(afloat.go(tools, engine, &servers, &mut signals, out, err)).await;
     let quiet = output == Output::Quiet;
     let shutdown = servers
         .shutdown_until(&mut signals, |waiting| {
             let names: Vec<&str> = waiting.iter().map(|name| name.as_str()).collect();
             if !quiet {
-                // R4 reason: a courtesy line; a standard error that is gone has nowhere to take it, and the second step
-                // of the shutdown runs all the same.
-                writeln!(err, "{}", crate::mcp::ending_line(&names, ROW_WIDTH)).ok();
+                best_effort_line(err, crate::mcp::ending_line(&names, ROW_WIDTH));
             }
         })
         .await;
     match (ran?, shutdown) {
-        // A signal that cut the shutdown short is the exit of a run that otherwise ended: the person asked to stop.
         (_, Shutdown::Cut(signal)) => Ok(signal),
         (exit, Shutdown::Finished) => Ok(exit),
     }
 }
 
-/// How a driven task came back.
 enum Driven {
-    /// The task returned.
     Ended(Result<RunEnd, RunError>),
-    /// A second signal came after the first had cancelled the run: the task was dropped, and this is the signal's exit.
     Forced(Exit),
 }
 
-/// The pieces of one block of streamed text, gathered under `--json-deltas off`.
 struct Held {
-    /// Whether the pieces are the answer's text or its reasoning.
     reasoning: bool,
-    /// The pieces so far, in the order they came.
     text: String,
 }
 
 impl Held {
-    /// The one event line of the whole block.
     fn line(self) -> String {
         let text = Arc::<str>::from(self.text);
         eventlog::line(&if self.reasoning {
@@ -603,8 +493,6 @@ impl Held {
     }
 }
 
-/// What is written where, as the events go by.
-/// One open tool call row tracked by [`Sink`] in human output mode.
 struct OpenTool {
     id: u64,
     name: String,
@@ -617,24 +505,16 @@ struct Sink<'a> {
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
     output: Output,
-    /// With `--json`: whether each streamed piece of text is a line or each finished block is.
     deltas: JsonDeltas,
-    /// With `--json-deltas off`: the text or reasoning block being gathered, written as one line before whatever line
-    /// comes next on stdout.
     held: Option<Held>,
-    /// The model the request asked for, and whether the server's answering as another has been said.
     asked: String,
     served: ServedAs,
-    /// The chat's mapping of events to its rows: only the rows of tool calls are read from it.
     mapper: Mapper,
-    /// The calls whose rows are open.
     open: Vec<OpenTool>,
-    /// Where `out` goes: on a terminal the answer is written out for the screen.
     stdout: Stdout,
 }
 
 impl<'a> Sink<'a> {
-    /// The sink of a run of `agent` that asked the server for `asked`.
     fn new(
         out: &'a mut dyn Write,
         err: &'a mut dyn Write,
@@ -658,8 +538,6 @@ impl<'a> Sink<'a> {
 }
 
 impl Sink<'_> {
-    /// A line on stdout, flushed: a reader of a pipe sees each event when it happens. A block of text that is being
-    /// gathered ([`JsonDeltas::Off`]) is written first, so no line passes the text that came before it.
     fn stdout_line(&mut self, line: &str) -> Result<(), PlayError> {
         if let Some(held) = self.held.take() {
             self.write_line(&held.line())?;
@@ -667,15 +545,12 @@ impl Sink<'_> {
         self.write_line(line)
     }
 
-    /// One line on stdout, flushed, with nothing held back ahead of it.
     fn write_line(&mut self, line: &str) -> Result<(), PlayError> {
         writeln!(self.out, "{}", self.stdout.json_line(line))
             .and_then(|()| self.out.flush())
             .map_err(PlayError::Output)
     }
 
-    /// With `--json-deltas off`, a piece of text joins the block being gathered (a piece of the other kind ends that
-    /// block first); true when `event` was such a piece and is held, so it is not a line of its own.
     fn hold(&mut self, event: &Event) -> Result<bool, PlayError> {
         if self.deltas == JsonDeltas::On {
             return Ok(false);
@@ -702,7 +577,6 @@ impl Sink<'_> {
         Ok(true)
     }
 
-    /// A line on stderr, flushed: unless the output is `--quiet`.
     fn stderr_line(&mut self, line: &str) -> Result<(), PlayError> {
         match self.output {
             Output::Quiet => Ok(()),
@@ -710,18 +584,13 @@ impl Sink<'_> {
         }
     }
 
-    /// A line on stderr, flushed, whatever the output is: what a reader must not miss even when they asked for the text
-    /// alone.
     fn stderr_always(&mut self, line: &str) -> Result<(), PlayError> {
         writeln!(self.err, "{line}")
             .and_then(|()| self.err.flush())
             .map_err(PlayError::Output)
     }
 
-    /// One event: a JSON line on stdout with `--json`, a row on stderr when it ends a tool call in the default output.
     fn event(&mut self, event: &Event, refusal: Option<Refusal>) -> Result<(), PlayError> {
-        // A server that answers as another model than the one asked for is said once, whatever the output is: what a
-        // reader must not miss, as the sandbox's state is.
         if let Event::TurnEnded { model, .. } = event
             && let Some(note) = self.served.note(&self.asked, model.as_ref())
         {
@@ -763,8 +632,6 @@ impl Sink<'_> {
         }
     }
 
-    /// The row of a message that arrived, a line of the inbox that was refused, or a line the model told: said once each,
-    /// so a person who tails stderr sees the mail beside the tool rows.
     fn mail_row(&mut self, event: &Event) -> Result<(), PlayError> {
         if let Event::Received { from, text, .. } = event {
             return self.stderr_line(&mail::row(&format!("message from {from}: "), text));
@@ -772,8 +639,6 @@ impl Sink<'_> {
         if let Event::InboxRefused { refusal, .. } = event {
             return self.stderr_line(&mail::row("", refusal.text()));
         }
-        // The run goes on without compacting its tool loop again: said once, as a refusal row is. The text quotes the
-        // server's own error message, so it is any text: one line and inert, as every row above it.
         if let Event::CompactionStopped { refusal } = event {
             return self.stderr_line(&printed::inert(refusal.text()));
         }
@@ -804,9 +669,7 @@ impl Sink<'_> {
         Ok(())
     }
 
-    /// The row of the tool call `event` ends, if it ends one, from the chat's mapping and the chat's row text.
     fn rows(&mut self, event: &Event, refusal: Option<Refusal>) -> Result<(), PlayError> {
-        // A retry's wait is not a tool call's row, and a person watching must not think the run hung: the chat's own words.
         if let Event::Waiting {
             wait:
                 Wait::Retry {
@@ -822,7 +685,6 @@ impl Sink<'_> {
             let why = chat::retry_why(*cause);
             return self.stderr_line(&tongs_tui::retry_words(why, *attempt, *of, after.get()));
         }
-        // The mapping reads the file a write would change, for the card of an approval; nobody is shown a card here.
         if matches!(event, Event::ApprovalRequested { .. }) {
             return Ok(());
         }
@@ -857,15 +719,12 @@ impl Sink<'_> {
                     entry.filtered = Some(filter.hook.clone());
                 }
             } else if let UiEvent::Note { reason, next_step } = &ui {
-                // An answer that held nothing: the chat's own row, as a line, so a person watching a run sees why a
-                // second request follows.
                 self.stderr_line(&format!("{reason} — {next_step}"))?;
             } else if let UiEvent::ToolFinished {
                 id,
                 outcome,
                 took_ms,
                 images,
-                // The reason, applied diff and read span are for the screen; `tongs run` keeps one plain line per call.
                 reason: _,
                 change: _,
                 read: _,
@@ -881,8 +740,6 @@ impl Sink<'_> {
                     filtered,
                     ..
                 } = self.open.remove(at);
-                // The chat says "rejected" for a call the person turned down; a call nobody could be asked about is said
-                // by its own words.
                 let outcome = match (outcome, refusal) {
                     (ToolOutcome::Rejected, Some(Refusal::NeedsApproval)) => {
                         ToolOutcome::NeedsApproval
@@ -907,21 +764,16 @@ impl Sink<'_> {
     }
 }
 
-/// The run being driven: the events read from the session, what they add up to, where they go, and what bounds it.
 struct Driver<'a> {
     events: EventStream,
     tally: Tally,
     sink: Sink<'a>,
     signals: &'a mut Signals,
     cancel: CancellationToken,
-    /// `--timeout`: when the whole run must end, and the seconds it was given.
     deadline: Option<Timed>,
     cause: Option<Cause>,
 }
 
-/// What the session is told before its prompt of how the run is bounded: whether it compacts its own tool loop, whether
-/// a run the model ends with todo items left asks it once more (`todo_nudge`) and, when `--timeout` is set, the limit,
-/// which is the instant the run is stopped at (the model's notes and the stop come from one).
 fn bound(
     session: &Session,
     upkeep: Upkeep,
@@ -934,14 +786,6 @@ fn bound(
 }
 
 impl Driver<'_> {
-    /// What the run says before its prompt goes: `--json`'s session line (`session_line`), the rows `always` says in every
-    /// output, a quiet run's too, and the opening `notes`. A sandbox this machine could not give is said so, since what the
-    /// commands run under is not progress and a run that hid it would be the silent downgrade the sandbox rules out; so is a
-    /// shell name asked for that is not set, a fact about what the commands get, as the sandbox's state is.
-    ///
-    /// # Errors
-    ///
-    /// A [`PlayError`] when an output cannot be written.
     fn say_opening(
         &mut self,
         session_line: Option<&str>,
@@ -960,12 +804,6 @@ impl Driver<'_> {
         Ok(())
     }
 
-    /// Runs `task` (a prompt or a compaction of the session whose events are read) to its end while its events are read, the first signal and
-    /// `--timeout` cancel it, and a second signal drops it. The events still in the ring when it ends are read too.
-    ///
-    /// # Errors
-    ///
-    /// A [`PlayError`] when an output cannot be written, the reader fell behind, or the task did not come back.
     async fn drive(
         &mut self,
         task: impl Future<Output = Result<RunEnd, RunError>> + Send + 'static,
@@ -1005,7 +843,6 @@ impl Driver<'_> {
                 joined = tasks.join_next() => break joined,
             }
         };
-        // The run is over: what it sent before returning is still in the ring.
         while let Some(event) = self.events.try_next() {
             self.see(&event)?;
         }
@@ -1015,7 +852,6 @@ impl Driver<'_> {
             .map_err(PlayError::Task)
     }
 
-    /// Counts one event and writes what it means.
     fn see(&mut self, event: &Event) -> Result<(), PlayError> {
         if let Event::Lagged { dropped } = event {
             return Err(PlayError::Lagged { dropped: *dropped });
@@ -1026,13 +862,6 @@ impl Driver<'_> {
 }
 
 impl Afloat<'_> {
-    /// The harness the run goes under: the engine, the facts, the bounds, and unless `--no-tools` the chat's tools with the
-    /// unattended approver in the mode the command line gave; with the tools' names and the engine's id for the session.
-    ///
-    /// # Errors
-    ///
-    /// [`Failure::Ids`], [`Failure::Tools`] and [`Failure::Config`] as the chat's harness refuses; [`Failure::Args`] when
-    /// the mode is one the seat will not take (cannot happen: the seat's permit is made from the mode).
     fn harness(
         &self,
         tools: Tools,
@@ -1041,8 +870,6 @@ impl Afloat<'_> {
     ) -> Result<(Harness, Vec<String>, EngineId), Failure> {
         let agent = self.agent;
         let engine_id = engine.id().clone();
-        // What an engine's session is made of is the chat's one owner's: the images of a session are kept in blob files
-        // beside its journal and the engine's `vision` in the config file is its sight, exactly as in the chat.
         let served = Served {
             engine,
             facts: self.basis.facts.clone(),
@@ -1057,7 +884,6 @@ impl Afloat<'_> {
         } else {
             let (config, names, seat) =
                 chat::with_tools(config, tools, Arc::new(Unattended), servers)?;
-            // The mode is the command line's, never the session's recorded one: a run does what it was told to do.
             if let Reopened::Downgraded { .. } = seat.reopen(agent.mode) {
                 return Err(Failure::Args(ArgError::BadValue {
                     flag: "--mode",
@@ -1071,8 +897,6 @@ impl Afloat<'_> {
         Ok((harness, names, engine_id))
     }
 
-    /// What the run could not learn of a server whose model list was not read, said once with the run's other rows; none
-    /// for a server whose list was read. The window it names unknown is the one tongs has from the file or `/props`.
     fn unlisted_row(&self, engine: &OpenAi) -> Option<String> {
         engine.unlisted().map(|why| {
             unlisted_row(
@@ -1084,9 +908,6 @@ impl Afloat<'_> {
         })
     }
 
-    /// The rows the run says of how it starts, in the order they are written: what the server's list could not tell
-    /// (`unlisted`), the endpoint's reach, the servers' starts, and unless `--no-tools` the rules the servers' tools are
-    /// under, for the tools `names`.
     fn opening_notes(
         &self,
         unlisted: Option<String>,
@@ -1106,9 +927,6 @@ impl Afloat<'_> {
         notes
     }
 
-    /// The row the run says when a reply language it was given is dropped: a new session whose system text has nowhere to
-    /// carry it, or a saved one that keeps the language it was made with. A language only the config file names is a
-    /// default for new sessions and is not a flag dropped, so a saved session says nothing of it.
     fn language_row(&self) -> Option<String> {
         match &self.start {
             Start::New(parts, _) => parts.language_ignored(),
@@ -1116,13 +934,6 @@ impl Afloat<'_> {
         }
     }
 
-    /// The harness, the session, the run, the compaction when the policy says, and what is written of them.
-    ///
-    /// # Errors
-    ///
-    /// [`Failure::Ids`], [`Failure::Tools`], [`Failure::Config`] for the harness; what [`chat::new_session`] refuses for a
-    /// new session, [`Failure::Open`] for a saved one; [`Failure::Play`] when an output cannot be written or the reader
-    /// fell behind. A run that began and ended is not a failure here.
     async fn go(
         self,
         tools: Tools,
@@ -1146,9 +957,6 @@ impl Afloat<'_> {
         let mut notes = self.opening_notes(unlisted, servers, &names);
         notes.extend(self.language_row());
         let placed = Placed::started(self.basis, engine_id.clone());
-        // The effort is settled with the facts kept for the engine, which the id the connect made known reads, with what the
-        // server declared and, when neither says, one request to it: an ask that nothing learned takes is refused here, before
-        // the first turn.
         let (effort, not_kept) = self
             .basis
             .effort_learned(&asker, &harness, &engine_id)
@@ -1195,13 +1003,9 @@ impl Afloat<'_> {
             let (session, cancel) = (session.clone(), driver.cancel.clone());
             let (prompt, place, timed) = (prompt_text, self.place, driver.deadline);
             let nudge = self.basis.settings.todo_nudge.nudge();
-            // The journal is made to name the engine the request goes to first, as the chat's is; one that cannot be
-            // written sends nothing and ends the run as any run's journal failure does.
             async move {
                 placed.keep(&session).await?;
                 bound(&session, context.upkeep(), timed, nudge)?;
-                // Nobody is there to answer: the notes the path is owed (the place of a new session, and that this run is
-                // unattended) go before the prompt.
                 let notes = situation::notes(&session, &place, Attention::Unattended).await?;
                 session
                     .prompt(UserInput::typed(prompt).noted(notes), cancel)
@@ -1257,7 +1061,6 @@ impl Afloat<'_> {
     }
 }
 
-/// Appends the output schema instruction to the Phase 1 prompt only when `--output-schema` was passed.
 fn schema_prompt(prompt: String, schema: Option<&JsonSchema>) -> String {
     match schema {
         Some(schema) => format!(
@@ -1268,7 +1071,6 @@ fn schema_prompt(prompt: String, schema: Option<&JsonSchema>) -> String {
     }
 }
 
-/// Whether a turn ended cleanly with a whole answer and no error or external stop cause.
 fn is_clean_turn(
     failed: Option<&Failure>,
     cause: Option<Cause>,
@@ -1278,7 +1080,6 @@ fn is_clean_turn(
     failed.is_none() && cause.is_none() && ended == Ended::Stopped(Stop::EndTurn) && whole.is_ok()
 }
 
-/// Drives one turn future to completion, mapping forced signals, run errors, and stop reasons into the verdict tuple.
 async fn drive_turn(
     driver: &mut Driver<'_>,
     task: impl Future<Output = Result<RunEnd, RunError>> + Send + 'static,
@@ -1303,8 +1104,6 @@ async fn drive_turn(
     })
 }
 
-/// Phase 2 of `--output-schema`: validates the final answer text against `schema`, running at most one bounded repair
-/// turn on failure. Returns the serialized validated JSON on success, or sets `whole` to [`Incomplete::SchemaMismatch`].
 async fn validate_or_repair(
     driver: &mut Driver<'_>,
     session: &Session,
@@ -1342,8 +1141,6 @@ async fn validate_or_repair(
     }
 }
 
-/// Fires `session_end` and `notify` (`run_ended`) hooks at the end of a headless run and drains any resulting hook
-/// events into `driver`.
 async fn finish_session_hooks(
     session: &Session,
     driver: &mut Driver<'_>,
@@ -1358,7 +1155,7 @@ async fn finish_session_hooks(
         } else {
             (SessionEndReason::Done, "done")
         };
-    // R4 reason: session_end hooks are observe-only; a busy/closed session cannot run them, and any hook failure
+    // WHY: session_end hooks are observe-only; a busy/closed session cannot run them, and any hook failure
     // is already emitted on the session's event stream below.
     drop(
         session
@@ -1379,22 +1176,12 @@ async fn finish_session_hooks(
     Ok(())
 }
 
-/// What a run's requests are written under: the engine's reasoning rule and the effort settled for it.
 #[derive(Clone)]
 struct Asks {
-    /// Whether a new session sends reasoning back.
     reasoning: ReasoningRule,
-    /// What its requests ask of the effort.
     effort: Settled,
 }
 
-/// The session the run goes on in: a new one, with the tools' names the harness listed and its requests written under
-/// `asks`, or the saved one `-c` or `--session` named, reopened with the folder it was admitted for; what the servers
-/// say of a reopened session's tools goes to `notes`.
-///
-/// # Errors
-///
-/// What [`chat::new_session`] refuses for a new session, [`Failure::Open`] for a saved one.
 async fn open_session(
     harness: &Harness,
     engine_id: &EngineId,
@@ -1429,21 +1216,12 @@ async fn open_session(
                 session.unavailable_tools().map_err(Failure::Open)?,
             );
             notes.extend(servers.session_rows(&tools));
-            // A saved session goes on with the effort of its last request, unless this run asked for one.
             effort::apply(&session, &asks.effort)?;
             Ok(session)
         }
     }
 }
 
-/// The compaction the policy asks for after a whole answer, as the chat's own: when the window is known (the file's, or the
-/// server's), the policy is armed and the last request's prompt reached the share, between turns. Inside the tool loop the
-/// run compacts on its own ([`Session::set_upkeep`]). A compaction that gives no summary changes nothing and not the exit;
-/// it is said in the result.
-///
-/// # Errors
-///
-/// A [`PlayError`] when an output cannot be written or the reader fell behind.
 async fn compacted(
     driver: &mut Driver<'_>,
     session: &Session,
@@ -1468,7 +1246,6 @@ async fn compacted(
             Finish::Dropped
         }
     };
-    // What the chat makes of a compaction that did not work is its own to say ([`Unworked`]): "not yet" is no failure.
     Ok(match (Unworked::of(&finish), finish) {
         (None, _) => Compaction::Done,
         (Some(Unworked::NotYet), _) => Compaction::NotDue,
@@ -1487,15 +1264,11 @@ async fn compacted(
     })
 }
 
-/// How a run that began is said to have ended: its exit, and the one named line for a failure, a timeout or an answer that
-/// is not whole (none for success, a signal, or a finish with refusals, which the summary and the result count).
 struct Verdict {
     exit: Exit,
     line: Option<String>,
 }
 
-/// The verdict: a failed run is its failure; otherwise [`exit_of`] reads the table, and the line is the named refusal of the
-/// two ways a run ends that no signal asked for.
 fn verdict(
     failed: Option<&Failure>,
     cause: Option<Cause>,
@@ -1521,24 +1294,18 @@ fn verdict(
     }
 }
 
-/// Writes what ends the run: the named line for a refusal (on stderr, even with `--quiet`), the final text, and the summary
-/// line or the `result`.
 fn finish(
     sink: &mut Sink<'_>,
     report: &Report<'_>,
     refusal: Option<&str>,
 ) -> Result<(), PlayError> {
     if let Some(line) = refusal {
-        // R4 reason: the line names why the exit is not 0; a standard error that is gone has nowhere to take it.
-        writeln!(sink.err, "tongs: {line}").ok();
+        best_effort_line(sink.err, format_args!("tongs: {line}"));
     }
-    // The partial result is named in words for a person, with `--quiet` too: it is the other half of why the exit is not
-    // 0. `--json` says it in the result's `changed`, and its standard error holds refusals only.
     if sink.output != Output::Json
         && let Some(line) = report.partial_line()
     {
-        // R4 reason: as above.
-        writeln!(sink.err, "tongs: {line}").ok();
+        best_effort_line(sink.err, format_args!("tongs: {line}"));
     }
     match sink.output {
         Output::Json => sink.stdout_line(&report.result_json())?,

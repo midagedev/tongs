@@ -1,8 +1,4 @@
 #![cfg(test)]
-//! The approval modes and the rules in the loop (design §7.3): plan mode and a deny rule answer the model by name and
-//! ask nobody, `edits` lets a write through and still asks for a command, a switch applies from the next call and
-//! never to a card already open, and the mode a session was left in is a journal entry that a reopened session reads
-//! back, with `all` coming back as `ask` unless the host permits it again.
 
 use std::sync::Arc;
 
@@ -28,7 +24,6 @@ fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
 }
 
-/// The modes the journal's `policy` entries record, in the order written.
 fn recorded(entries: &[Arc<Entry>]) -> Vec<ApprovalMode> {
     entries
         .iter()
@@ -44,7 +39,6 @@ fn recorded(entries: &[Arc<Entry>]) -> Vec<ApprovalMode> {
         .collect()
 }
 
-/// The name and text of a failed call's `tool` entry: the model's next input.
 fn error_of(entries: &[Arc<Entry>], call: &str) -> (String, String) {
     let ToolResult::Error { name, message } = result_of(entries, call) else {
         panic!("{call} was not answered by a named error");
@@ -60,8 +54,6 @@ fn error_text(entries: &[Arc<Entry>], call: &str) -> String {
     error_of(entries, call).1
 }
 
-/// Ids that start after the first `skip` of a sequential seat: a second harness over a store the first one wrote, as a
-/// new process is, with ids of its own.
 struct After(SeqIds);
 
 impl After {
@@ -95,7 +87,6 @@ async fn plan_mode_answers_the_model_by_name_asks_nobody_and_runs_nothing() {
     dir.file("a.txt", "alpha\n");
     let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
     seat.set(ApprovalMode::Plan).expect("plan");
-    // No answers: a request to the person would fail `approval_transport` and end the run.
     let approver = Arc::new(Scripted::new(vec![]));
     let rig = rig()
         .toolset(toolset(Arc::clone(&approver) as _).mode(Arc::clone(&seat)))
@@ -191,7 +182,6 @@ async fn edits_lets_a_write_through_unasked_and_still_asks_for_a_command() {
     let dir = TempDir::new("modes-edits");
     let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
     seat.set(ApprovalMode::Edits).expect("edits");
-    // One answer, for the command: a second request (the write asking) would fail the run.
     let approver = Arc::new(Scripted::new(vec![Ok(Decision::AllowOnce)]));
     let rig = rig()
         .toolset(toolset(Arc::clone(&approver) as _).mode(seat))
@@ -221,8 +211,6 @@ async fn edits_lets_a_write_through_unasked_and_still_asks_for_a_command() {
     assert_eq!(asked[0].tool().as_str(), "shell");
 }
 
-/// An approver that switches the chat to plan mode while its card is open, then allows the call: the one case where a
-/// switch and a card meet.
 struct SwitchesWhileAsked {
     seat: Arc<ModeSeat>,
 }
@@ -301,7 +289,6 @@ async fn the_mode_a_session_was_left_in_is_read_back_and_all_without_a_permit_co
     let id = session.id();
     drop(session);
 
-    // The chat is started again without the permit: the journal says `all`, the seat says `ask` and says why.
     let fresh = Arc::new(ModeSeat::new(AllPermit::Withheld));
     let asked_again = Arc::new(Scripted::new(vec![Ok(Decision::AllowOnce)]));
     let second = rig()
@@ -402,7 +389,6 @@ async fn a_recorded_plan_is_kept_by_a_reopen_and_refuses_the_next_write() {
     let id = session.id();
     drop(session);
 
-    // A new chat, a new seat: the journal's mode puts it back in plan, and the next write is refused.
     let fresh = Arc::new(ModeSeat::new(AllPermit::Withheld));
     let second = rig()
         .store(Arc::clone(&first.store))
@@ -437,9 +423,6 @@ async fn a_recorded_plan_is_kept_by_a_reopen_and_refuses_the_next_write() {
 
 #[tokio::test]
 async fn a_persons_command_runs_in_every_mode_asks_nobody_and_no_deny_rule_bars_it() {
-    // The command is the person's own (`!cmd` in the chat), not a call of the model's: the modes, the rules and the
-    // protected places judge the calls (`ApprovalGate::judge_under`), and `Session::run_command` never reaches the gate.
-    // Both rules below would answer the same text as a call of the model's (`denied_by_rule`) in every mode.
     for mode in [
         ApprovalMode::Ask,
         ApprovalMode::Edits,
@@ -455,7 +438,6 @@ async fn a_persons_command_runs_in_every_mode_asks_nobody_and_no_deny_rule_bars_
             &known(),
         )
         .expect("rules");
-        // No answers: a request to the person would fail `approval_transport`.
         let approver = Arc::new(Scripted::new(vec![]));
         let rig = rig()
             .toolset(
@@ -479,7 +461,6 @@ async fn a_persons_command_runs_in_every_mode_asks_nobody_and_no_deny_rule_bars_
             Some("beta\n"),
             "{mode:?}: the command wrote the file, which no mode, rule or card was asked about"
         );
-        // A write into `.git` asks in every mode but `all` when the model makes it; the person's own does not.
         let entry = session
             .run_command(
                 "mkdir -p .git && echo x > .git/config",
@@ -533,8 +514,6 @@ async fn plan_mode_refuses_the_models_write_by_name_and_not_the_persons_command_
 
 #[tokio::test]
 async fn a_command_and_an_engine_move_after_a_mode_record_leave_the_mode_the_session_was_left_in() {
-    // The journal's last `policy` mode entry is the record, whatever side entries follow it: a `command` (`!cmd`) and an
-    // `engine` (`/model NAME`) are not modes. Read back from the journal, as a reopened session reads it.
     let dir = TempDir::new("modes-side-entries");
     let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
     seat.set(ApprovalMode::Plan).expect("plan");
@@ -595,8 +574,6 @@ async fn a_command_and_an_engine_move_after_a_mode_record_leave_the_mode_the_ses
 
 #[tokio::test]
 async fn plan_mode_stays_in_force_for_the_models_calls_when_the_session_moves_to_another_engine() {
-    // `/model NAME` moves the session; the tools and the gate belong to the harness, so the mode, the rules and the
-    // protected places judge the new engine's calls as they judged the old one's.
     let dir = TempDir::new("modes-plan-moved");
     let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
     seat.set(ApprovalMode::Plan).expect("plan");

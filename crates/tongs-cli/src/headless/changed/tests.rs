@@ -1,5 +1,3 @@
-//! What a run's calls changed, read off its events.
-
 use std::sync::Arc;
 
 use serde_json::json;
@@ -13,7 +11,6 @@ use tongs_core::workfolder::WorkFolder;
 use super::{Changed, Ledger, SHOWN};
 use crate::app::tests::dir::TempDir;
 
-/// A work folder to resolve the paths of effects in.
 fn folder() -> (TempDir, WorkFolder) {
     let dir = TempDir::new("changed");
     let work = WorkFolder::new([dir.path()]).expect("a work folder");
@@ -84,11 +81,9 @@ fn run(events: &[Event]) -> Ledger {
 fn a_call_counts_when_it_ran_and_returned_and_only_then() {
     let (_dir, work) = folder();
     let ledger = run(&[
-        // Ran and returned: written.
         planned(&work, "c1", "write", &[("a.txt", None)]),
         started("c1", "write"),
         finished("c1", "write", output()),
-        // Refused by the host, failed by name, never run, cancelled before it started: nothing changed.
         planned(&work, "c2", "write", &[("b.txt", None)]),
         finished(
             "c2",
@@ -162,13 +157,11 @@ fn a_call_cut_while_it_ran_is_interrupted_and_one_cut_before_it_started_is_nothi
     ]);
     assert_eq!(cut_running.changed().interrupted, ["a.txt"]);
     assert!(cut_running.changed().written.is_empty());
-    // The run was dropped under the call: it never finished, and it had started.
     let dropped = run(&[
         planned(&work, "c1", "move", &[("a.txt", Some("b.txt"))]),
         started("c1", "move"),
     ]);
     assert_eq!(dropped.changed().interrupted, ["a.txt", "b.txt"]);
-    // Planned and waiting for an answer when the run ended: it never started.
     let waiting = run(&[planned(&work, "c1", "write", &[("a.txt", None)])]);
     assert_eq!(waiting.changed(), Changed::default());
 }
@@ -227,7 +220,6 @@ fn the_words_say_nothing_changed_cut_a_long_list_and_show_a_path_inert() {
         ..Changed::default()
     };
     assert!(!hostile.words().contains('\u{1b}'), "{:?}", hostile.words());
-    // The object holds every path, whole.
     assert_eq!(
         many.json()["written"].as_array().map(Vec::len),
         Some(SHOWN + 3)

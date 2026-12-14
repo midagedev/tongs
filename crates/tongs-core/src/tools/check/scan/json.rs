@@ -1,12 +1,8 @@
-//! JSON, read by the strict parser. A file that holds comments or trailing commas (JSON with comments, which editors
-//! and tools such as `tsconfig.json` accept) is read again with them blanked out, and is not reported when that parses.
-
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use super::{Problem, Scanned};
 
-/// Scans JSON text.
 pub(super) fn scan(text: &str) -> Scanned {
     if text.trim().is_empty() {
         return Scanned::Unsure;
@@ -23,14 +19,12 @@ pub(super) fn scan(text: &str) -> Scanned {
     }
 }
 
-/// Reads `text` as one JSON value and nothing after it.
 fn parse(text: &str) -> Result<(), serde_json::Error> {
     let mut reader = serde_json::Deserializer::from_str(text);
     IgnoredAny::deserialize(&mut reader)?;
     reader.end()
 }
 
-/// The parser's error as a problem. A document nested deeper than the parser reads is not an error of the file.
 fn report(error: &serde_json::Error) -> Scanned {
     let shown = error.to_string();
     if shown.contains("recursion limit") {
@@ -46,13 +40,10 @@ fn report(error: &serde_json::Error) -> Scanned {
     })
 }
 
-/// `text` with its comments and trailing commas replaced by blanks, line breaks kept so that lines stay where they were;
-/// `None` when it has neither.
 fn blanked(text: &str) -> Option<String> {
     let mut out: Vec<char> = Vec::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     let mut changed = false;
-    // The place of a comma that only a closing bracket has to follow to be a trailing one.
     let mut comma: Option<usize> = None;
     while let Some(c) = chars.next() {
         match c {

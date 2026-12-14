@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use super::{Browser, Browsers, FoundBy, Located, Missing, Search};
 
-/// Two folders of a `PATH`, removed when dropped.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -178,8 +177,6 @@ fn a_bundle_in_applications_is_found_by_its_app_name() {
         bundles: true,
         ..Search::default()
     };
-    // `/Applications` is looked in first, so on a Mac that has a Chrome there it is the one found: the bundle's name is
-    // the answer either way.
     let Located::Found { browser, by } = search.locate() else {
         panic!("a bundle of Applications is found");
     };
@@ -194,7 +191,6 @@ fn a_bundle_in_applications_is_found_by_its_app_name() {
     assert!(runnable_at(&program), "the bundle this test made");
 }
 
-/// Whether `path` is a file with an execute bit.
 fn runnable_at(path: &std::path::Path) -> bool {
     fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o111 != 0)
 }

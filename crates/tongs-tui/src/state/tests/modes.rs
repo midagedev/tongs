@@ -1,13 +1,9 @@
-//! The permission mode on the screen: Shift-Tab and `/mode` ask the host, the host's word is what the status rule shows
-//! (the word, never only a colour), at the four sizes the snapshots use, and a switch never touches a card that waits.
-
 use super::super::*;
 use super::{committed, enter, event, screen, state, type_text};
 use crate::event::{Ask, Cut, FileListing, Held};
 use crate::msg::Mods;
 use crate::permission::ApprovalMode;
 
-/// The key Shift-Tab.
 fn shift_tab() -> Key {
     Key {
         code: KeyCode::Tab,
@@ -19,7 +15,6 @@ fn shift_tab() -> Key {
     }
 }
 
-/// A state with the header drawn and the host's word for the mode, if it gave one.
 fn opened(cols: u16, rows: u16, mode: Option<ApprovalMode>) -> State {
     let mut s = state(cols, rows);
     event(
@@ -38,7 +33,6 @@ fn opened(cols: u16, rows: u16, mode: Option<ApprovalMode>) -> State {
     s
 }
 
-/// The status rule: the row of rule glyphs (the first row of the screen's region that holds them).
 fn rule_row(s: &State) -> String {
     screen(s)
         .0
@@ -47,7 +41,6 @@ fn rule_row(s: &State) -> String {
         .unwrap_or_default()
 }
 
-/// What the waiting card asks, in the words the status rule uses; `None` when no card waits.
 fn question(s: &State) -> Option<String> {
     s.mode
         .run()
@@ -168,7 +161,6 @@ fn shift_tab_works_under_a_waiting_card_without_touching_it() {
     );
 }
 
-/// The hint row: the last row of the screen.
 fn hint_row(s: &State) -> String {
     screen(s)
         .0
@@ -181,8 +173,6 @@ fn hint_row(s: &State) -> String {
 
 #[test]
 fn shift_tab_moves_the_mode_under_an_open_at_row_and_an_open_search_and_touches_neither() {
-    // The `@` row and the history search are the composer's; Shift-Tab is the chat's, answered before the composer
-    // sees a key, so it moves the mode and the row, the search and the text stay as they were.
     let mut s = opened(60, 14, Some(ApprovalMode::Ask));
     type_text(&mut s, "see @mai");
     event(
@@ -269,8 +259,6 @@ fn the_mode_command_asks_the_host_lists_the_modes_and_refuses_what_is_no_mode() 
     );
     type_text(&mut s, "/mode");
     assert_eq!(enter(&mut s), [], "a bare /mode asks nothing of the host");
-    // 2026-12-13: the answer is a menu over the status rule, windowed to the rows the terminal has, until Esc (or any
-    // other row of the transcript) puts it there whole. What the transcript holds of it is asserted below, as before.
     assert_eq!(
         committed(&mut s),
         Vec::<String>::new(),
@@ -365,7 +353,6 @@ fn the_mode_word_is_on_the_rule_at_all_four_sizes_and_the_left_words_give_way_to
             );
         }
     }
-    // A turn running at the narrowest size: the left words (the ember and `thinking`) are cut, the word is whole.
     let mut s = opened(20, 3, Some(ApprovalMode::Edits));
     type_text(&mut s, "x");
     enter(&mut s);
@@ -376,8 +363,6 @@ fn the_mode_word_is_on_the_rule_at_all_four_sizes_and_the_left_words_give_way_to
     );
 }
 
-/// The status rule of a 60x4 chat (too short for a card, so the question is on the rule) that waits on an approval of
-/// `command`, in a chat whose host said `mode`.
 fn rule_while_asked(mode: Option<ApprovalMode>, command: &str) -> String {
     let mut s = opened(60, 4, mode);
     type_text(&mut s, "x");
@@ -398,15 +383,12 @@ fn rule_while_asked(mode: Option<ApprovalMode>, command: &str) -> String {
     rule_row(&s)
 }
 
-/// The row with the rule glyphs and spaces cut off its end: it ends in the label, in whatever form it took.
 fn without_rule(row: &str) -> &str {
     row.trim_end_matches(['─', ' '])
 }
 
 #[test]
 fn the_label_takes_the_widest_form_the_question_leaves_room_for_and_never_overflows_the_row() {
-    // While the question is on the rule (a command longer than the row has room for moves it to the card), a longer
-    // command leaves the label less: `mode ask`, then `ask`, then nothing, and the question is whole all the while.
     let mut seen = Vec::new();
     for len in 1..=60 {
         let command = "x".repeat(len);
@@ -439,14 +421,11 @@ fn the_label_takes_the_widest_form_the_question_leaves_room_for_and_never_overfl
 
 #[test]
 fn a_question_on_the_rule_is_whole_and_the_mode_word_gives_way_only_when_they_cannot_both_fit() {
-    // 60x4 is too short for a card: the question is on the rule.
     let rule = rule_while_asked(Some(ApprovalMode::Ask), "ls");
     assert!(
         rule.contains("ls") && rule.contains("ask"),
         "a short command and the word both fit: {rule:?}"
     );
-    // The same card in a chat with no mode, and in one with a mode, at a width where the label could take cells from
-    // the question: the question's words are the same, the label only has what they leave.
     for command in ["ls", "cargo build --release --all-targets"] {
         let bare = rule_while_asked(None, command);
         let labelled = rule_while_asked(Some(ApprovalMode::Ask), command);
@@ -460,7 +439,6 @@ fn a_question_on_the_rule_is_whole_and_the_mode_word_gives_way_only_when_they_ca
 
 #[test]
 fn the_open_menu_follows_the_mode_in_force_and_keeps_its_option_in_view_on_a_short_terminal() {
-    // Five rows: the input, the rule and three rows of the menu, which are a window around the marked option.
     let mut s = opened(80, 5, Some(ApprovalMode::Ask));
     type_text(&mut s, "/mode");
     enter(&mut s);
@@ -473,7 +451,6 @@ fn the_open_menu_follows_the_mode_in_force_and_keeps_its_option_in_view_on_a_sho
         rows.iter().any(|row| row.contains("… 2 more")),
         "what is below it is counted: {rows:?}"
     );
-    // The host says the mode is `all` (Shift-Tab went round): the mark moves, and the window with it.
     event(
         &mut s,
         UiEvent::ModeIs {
@@ -490,7 +467,6 @@ fn the_open_menu_follows_the_mode_in_force_and_keeps_its_option_in_view_on_a_sho
         rows.iter().any(|row| row.contains("… 2 more")),
         "what is above it is counted: {rows:?}"
     );
-    // Esc puts the menu in the transcript, whole, as the mode in force reads now.
     press(&mut s, Key::plain(KeyCode::Esc));
     let written = committed(&mut s);
     assert!(
@@ -552,7 +528,6 @@ fn theme_picker_live_previews_reverts_on_esc_and_applies_on_enter() {
     );
     assert!(s.menu.is_none(), "Esc closes the picker");
 
-    // Reopen, move to Catppuccin, and confirm with Enter.
     type_text(&mut s, "/theme");
     enter(&mut s);
     press(&mut s, Key::plain(KeyCode::Down));
@@ -571,10 +546,8 @@ fn theme_picker_live_previews_reverts_on_esc_and_applies_on_enter() {
 fn slash_popup_steps_with_down_and_completes_with_tab() {
     let mut s = opened(80, 24, Some(ApprovalMode::Ask));
     type_text(&mut s, "/");
-    // Without stepping in, Tab leaves bare `/` alone.
     press(&mut s, Key::plain(KeyCode::Tab));
     assert_eq!(s.composer.text(), "/");
-    // Step down twice: `/help` (0) -> `/sessions` (1), then Tab completes `/sessions`.
     press(&mut s, Key::plain(KeyCode::Down));
     press(&mut s, Key::plain(KeyCode::Down));
     let rows = screen(&s).0;
@@ -615,7 +588,6 @@ fn tree_and_sessions_overlays_support_slash_fuzzy_filtering() {
     );
     assert!(!s.tree_open());
 
-    // Sessions overlay `/` fuzzy search.
     event(
         &mut s,
         UiEvent::SessionsListed {
@@ -718,7 +690,7 @@ fn workspace_info_and_context_micro_bar_appear_on_status_rule_when_room_allows()
         rule.contains("git:feat/tui"),
         "git branch badge appears on wide status rule: {rule:?}"
     );
-    // 2026-12-13: re-pinned. The micro-bar repeated the hint row's `ctx (80%)`: it stands on the rule only where the
+    // RE-PIN(2026-12-13): The micro-bar repeated the hint row's `ctx (80%)`: it stands on the rule only where the
     // terminal has no hint row (under eight rows), and this one (24 rows) has one. The 7-row terminal below holds the
     // bar's own pin.
     assert!(
@@ -739,7 +711,6 @@ fn workspace_info_and_context_micro_bar_appear_on_status_rule_when_room_allows()
         short_rule.contains("▪▪▪▪▫"),
         "5-cell narrow context micro-bar reflects 80% fill where there is no hint row: {short_rule:?}"
     );
-    // Narrow terminal drops optional badges so mode word stays intact.
     let mut narrow = opened(30, 12, Some(ApprovalMode::Edits));
     event(
         &mut narrow,
@@ -775,7 +746,6 @@ fn theme_shimmer_runs_a_bounded_sweep_and_returns_idle_clock_to_none() {
     enter(&mut s);
     assert_eq!(s.tick_interval(), None, "opening /theme starts no pulse");
 
-    // Stepping to Tokyo Night triggers a bounded horizon shimmer.
     press(&mut s, Key::plain(KeyCode::Down));
     assert_eq!(
         s.tick_interval(),
@@ -807,7 +777,6 @@ fn theme_shimmer_runs_a_bounded_sweep_and_returns_idle_clock_to_none() {
         "shimmer self-terminates cleanly so idle UI returns to zero wakeups"
     );
 
-    // Under reduced motion, switching themes never requests a clock.
     let mut calm = State::new(Config {
         cols: 90,
         rows: 24,

@@ -1,17 +1,3 @@
-//! `tongs config get|set|unset`: reads or changes one key of the config file without touching anything else in it.
-//!
-//! The file is JSON with whole-line `//` comments, and a person's own comments, order and spacing are theirs. So a change
-//! is a splice, not a rewrite: the text is scanned for the object and the member the key names (a comment line is never
-//! part of the scan, so a commented-out `// "memory": "off"` is no member), and only the bytes of that member's value are
-//! replaced, or one member is added before the object's closing brace, or one member is removed with its comma and its
-//! line. Everything else stays byte for byte, a byte order mark and the file's line ends included.
-//!
-//! Nothing is written that the typed parser would refuse: the spliced text is read again by [`File::parse`], and the file
-//! is replaced by a rename of a finished temporary file in the same folder, so a failure at any step leaves the old file.
-//! What cannot be done safely is refused by name: a key that holds several values (`engines`, `mcpServers`,
-//! `permissions`), a file whose top level is not one object, a `show` that is not an object, a file that is a symbolic
-//! link (a rename would replace the link, not the file it points to).
-
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -24,21 +10,15 @@ use super::file::{EFFORT_BUDGETS, EngineKey, File, Name};
 use super::keys::{self, KEYS, Kind};
 use super::path::Place;
 
-/// A validated key target that `tongs config get|set|unset` reads, writes or removes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
-    /// A top-level key (`default`, `theme`, `memory`, …).
     Top(&'static str),
-    /// A choice under `show` (`show.speed`, `show.meter`, …).
     Show(ShowKey),
-    /// One key of an engine entry (`engines.NAME.KEY`), validated against [`EngineKey`].
     Engine { name: Name, key: EngineKey },
-    /// One level of an engine's `effort_budgets` (`engines.NAME.effort_budgets.LEVEL`).
     EngineBudget { name: Name, level: ReasoningEffort },
 }
 
 impl Target {
-    /// The canonical dotted path of this key in the config file.
     pub(crate) fn path(&self) -> String {
         match self {
             Self::Top(name) => (*name).to_owned(),
@@ -50,12 +30,6 @@ impl Target {
         }
     }
 
-    /// Resolves `key` into a settable target, or refuses it by name with the closest valid keys.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::EditRefused`] with [`EditRefused::Key`] when `key` holds several values, names an invalid engine name,
-    /// or is not a key of the config file.
     pub(crate) fn parse(key: &str) -> Result<Self, Error> {
         if let Some(rest) = key.strip_prefix("engines.") {
             return parse_engine_target(key, rest);
@@ -75,7 +49,6 @@ impl Target {
     }
 }
 
-/// Parses `engines.<rest>` against [`Name`], [`EngineKey`] and [`EFFORT_BUDGETS`].
 fn parse_engine_target(key: &str, rest: &str) -> Result<Target, Error> {
     let parts: Vec<&str> = rest.split('.').collect();
     let raw_name = parts.first().copied().unwrap_or_default();
@@ -130,7 +103,6 @@ fn parse_engine_target(key: &str, rest: &str) -> Result<Target, Error> {
     }
 }
 
-/// Refusal for a structured top-level key (`engines`, `show`, `mcpServers`, …).
 fn structured_key(key: &str, name: &str) -> Error {
     let next = match name {
         "engines" => "set one of an engine's keys (`engines.NAME.KEY`, e.g. `engines.NAME.endpoint`, `engines.NAME.context`), or edit the config file".to_owned(),
@@ -147,11 +119,9 @@ fn structured_key(key: &str, name: &str) -> Error {
     })
 }
 
-/// How many closest valid keys a refusal names.
 // PIN(2026-12-13): design value; three names fit on one line without dumping the whole table.
 const CLOSEST_LIMIT: usize = 3;
 
-/// Refusal for an unknown engine key under `engines.<name>`.
 fn unknown_engine_key(key: &str, name: &Name, field: &str) -> Error {
     let candidates: Vec<(String, &str)> = EngineKey::ALL
         .iter()
@@ -168,7 +138,6 @@ fn unknown_engine_key(key: &str, name: &Name, field: &str) -> Error {
     })
 }
 
-/// Refusal for an unknown level under `engines.<name>.effort_budgets`.
 fn unknown_budget_key(key: &str, name: &Name, level: &str) -> Error {
     let candidates: Vec<(String, &str)> = EFFORT_BUDGETS
         .names()
@@ -186,7 +155,6 @@ fn unknown_budget_key(key: &str, name: &Name, level: &str) -> Error {
     })
 }
 
-/// Refusal for an unknown key outside `engines.*`.
 fn unknown_key(key: &str) -> Error {
     if let Some(rest) = key.strip_prefix("show.") {
         let candidates: Vec<(String, &str)> = ShowKey::ALL
@@ -248,7 +216,6 @@ fn unknown_key(key: &str) -> Error {
     })
 }
 
-/// Up to `limit` candidates closest to `query`, ties broken by candidate order.
 fn closest_keys(query: &str, candidates: &[(String, &str)], limit: usize) -> Vec<String> {
     let mut ranked: Vec<((usize, usize), usize, &str)> = candidates
         .iter()
@@ -266,8 +233,6 @@ fn closest_keys(query: &str, candidates: &[(String, &str)], limit: usize) -> Vec
         .collect()
 }
 
-/// Closeness of `query` to `word` (smaller is closer): exact/substring matches and underscore-segment matches rank ahead
-/// of unrelated words of similar length.
 fn closeness(query: &str, word: &str) -> (usize, usize) {
     let q = query.to_ascii_lowercase();
     let w = word.to_ascii_lowercase();
@@ -287,7 +252,6 @@ fn closeness(query: &str, word: &str) -> (usize, usize) {
     (best, whole)
 }
 
-/// Levenshtein edit distance between `a` and `b`.
 fn edit_distance(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut previous: Vec<usize> = (0..=b.len()).collect();
@@ -309,22 +273,12 @@ fn edit_distance(a: &str, b: &str) -> usize {
     previous.last().copied().unwrap_or(0)
 }
 
-/// What a change does to the key.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Op {
-    /// Write this JSON text as the key's value.
     Set(String),
-    /// Remove the key from the file.
     Unset,
 }
 
-/// The JSON text `value` is written as for `target`: a JSON boolean or whole number as it is, a list of words for
-/// `show.speed` or `engines.NAME.effort_levels` an array, a `level=tokens` list or JSON object for
-/// `engines.NAME.effort_budgets`, and anything else a string.
-///
-/// # Errors
-///
-/// [`EditRefused::Value`] for `null`, a fractional number on a scalar key, or an array/object typed for a scalar key.
 pub(crate) fn literal(target: &Target, value: &str) -> Result<String, Error> {
     let path = target.path();
     let refused = |why: &'static str| {
@@ -335,7 +289,6 @@ pub(crate) fn literal(target: &Target, value: &str) -> Result<String, Error> {
     };
     match target {
         Target::Show(ShowKey::Speed) if !matches!(value, "all" | "off") => {
-            // `all` and `off` are words; anything else is a list of parts, however many, typed with commas.
             let words: Vec<&str> = value.split(',').map(str::trim).collect();
             serde_json::to_string(&words).map_err(|_| refused("is not a list of words"))
         }
@@ -353,7 +306,6 @@ pub(crate) fn literal(target: &Target, value: &str) -> Result<String, Error> {
     }
 }
 
-/// One scalar value (boolean, whole number or text) as JSON text.
 fn scalar_literal(value: &str) -> Result<String, &'static str> {
     match serde_json::from_str::<serde_json::Value>(value) {
         Ok(serde_json::Value::Bool(flag)) => Ok(flag.to_string()),
@@ -372,8 +324,6 @@ fn scalar_literal(value: &str) -> Result<String, &'static str> {
     }
 }
 
-/// `engines.NAME.effort_levels` as a JSON array: accepts a JSON array (`["low","high"]`) or comma-separated words
-/// (`low,high`).
 fn effort_levels_literal(value: &str) -> Result<String, &'static str> {
     let trimmed = value.trim();
     if trimmed == "null" {
@@ -387,8 +337,6 @@ fn effort_levels_literal(value: &str) -> Result<String, &'static str> {
     serde_json::to_string(&words).map_err(|_| "is not a list of levels")
 }
 
-/// `engines.NAME.effort_budgets` as JSON: accepts a JSON object (`{"low": 2048}`) or comma-separated `level=tokens`
-/// pairs (`low=2048,max=-1`); any other value is passed as JSON so [`File::parse`] refuses it with the loader's message.
 fn effort_budgets_literal(value: &str) -> Result<String, &'static str> {
     let trimmed = value.trim();
     if trimmed == "null" {
@@ -431,13 +379,6 @@ fn effort_budgets_literal(value: &str) -> Result<String, &'static str> {
     scalar_literal(value)
 }
 
-/// `text` changed by `op` at the dotted key `path`, as the typed parser reads it for the file at `place`; `text` is
-/// `None` for a file that is not there yet.
-///
-/// # Errors
-///
-/// [`Error::EditRefused`] for what cannot be spliced safely or that leaves nothing to remove; whatever [`File::parse`]
-/// refuses of the text before the change (that file is not touched) or after it (nothing is written).
 pub(crate) fn changed(
     text: Option<&str>,
     path: &str,
@@ -480,13 +421,11 @@ pub(crate) fn changed(
     Ok(spliced)
 }
 
-/// The text of a file that holds only `path` set to `literal`.
 fn fresh(path: &str, literal: &str, place: &Path, key: &str) -> Result<String, Error> {
     let parts: Vec<&str> = path.split('.').collect();
     fresh_parts(&parts, literal, place, key)
 }
 
-/// The text of a file that holds only the nested object path `parts` set to `literal`.
 fn fresh_parts(parts: &[&str], literal: &str, place: &Path, key: &str) -> Result<String, Error> {
     let mut inner = literal.to_owned();
     for (level, name) in parts.iter().enumerate().skip(1).rev() {
@@ -507,13 +446,6 @@ fn fresh_parts(parts: &[&str], literal: &str, place: &Path, key: &str) -> Result
     Ok(text)
 }
 
-/// Persists a repository-hook trust decision (`trusted_project_hooks.<folder> = { sha256, trusted }`) into
-/// the user's config file at `place`, preserving comments and formatting and replacing the file atomically.
-///
-/// # Errors
-///
-/// [`Error`] if the existing file cannot be read/parsed, is a symlink, has an unsafe top-level shape, or
-/// cannot be written atomically.
 pub(crate) fn save_project_hook_trust(
     place: &Place,
     folder: &str,
@@ -570,8 +502,6 @@ fn unsafe_shape(place: &Path, why: &'static str) -> Error {
     })
 }
 
-/// `text` as bytes with each comment line (and a byte order mark) blanked, so that offsets are the text's own and a
-/// comment is never read as structure.
 fn masked(text: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
@@ -591,7 +521,6 @@ fn masked(text: &str) -> Vec<u8> {
     out
 }
 
-/// The index of the `{` that opens the file's one object, when it is what the text begins with and ends with.
 fn first_open(mask: &[u8]) -> Option<usize> {
     let start = skip_space(mask, 0);
     let end = mask.iter().rposition(|byte| !is_space(*byte))?;
@@ -609,7 +538,6 @@ fn skip_space(bytes: &[u8], mut at: usize) -> usize {
     at
 }
 
-/// The index after the string that starts at `at` (a quote).
 fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
     let mut i = at + 1;
     while let Some(byte) = bytes.get(i) {
@@ -622,7 +550,6 @@ fn string_end(bytes: &[u8], at: usize) -> Option<usize> {
     None
 }
 
-/// The index after the value that starts at `at`.
 fn value_end(bytes: &[u8], at: usize) -> Option<usize> {
     match bytes.get(at)? {
         b'"' => string_end(bytes, at),
@@ -661,16 +588,12 @@ fn value_end(bytes: &[u8], at: usize) -> Option<usize> {
     }
 }
 
-/// One member of an object, as offsets into the text.
 struct Member {
     name: String,
-    /// The key's opening quote.
     start: usize,
-    /// The value's first byte, and the byte after its last.
     value: (usize, usize),
 }
 
-/// An object the text holds: the `{`, the `}`, and each member.
 struct Object {
     open: usize,
     close: usize,
@@ -712,7 +635,6 @@ fn scan(text: &str, bytes: &[u8], open: usize) -> Option<Object> {
     }
 }
 
-/// The start of the line that holds `at`.
 fn line_start(bytes: &[u8], at: usize) -> usize {
     bytes
         .get(..at)
@@ -720,7 +642,6 @@ fn line_start(bytes: &[u8], at: usize) -> usize {
         .map_or(0, |newline| newline + 1)
 }
 
-/// The indentation one level of the file uses: the leading white space of its first member's line, or two spaces.
 fn unit_of(text: &str, mask: &[u8], open: usize) -> String {
     let Some(first) = scan(text, mask, open).and_then(|object| object.members.into_iter().next())
     else {
@@ -735,7 +656,6 @@ fn unit_of(text: &str, mask: &[u8], open: usize) -> String {
     }
 }
 
-/// What the splice needs to know about the text it changes.
 struct Splicer<'a> {
     text: &'a str,
     mask: &'a [u8],
@@ -746,7 +666,6 @@ struct Splicer<'a> {
 }
 
 impl Splicer<'_> {
-    /// The text with `op` done at `path` inside the object that opens at `open`, `depth` objects deep.
     fn edit(&self, open: usize, depth: usize, path: &[&str], op: &Op) -> Result<String, Error> {
         let object = scan(self.text, self.mask, open).ok_or_else(|| {
             unsafe_shape(self.place, "it could not be read as objects and members")
@@ -812,7 +731,6 @@ impl Splicer<'_> {
         )
     }
 
-    /// A member `"name": literal` added to the object, after its last member.
     fn insert(&self, object: &Object, depth: usize, name: &str, literal: &str) -> String {
         let quoted = serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""));
         let member = format!("{quoted}: {literal}");
@@ -846,7 +764,6 @@ impl Splicer<'_> {
         }
     }
 
-    /// The text without the member `index` of the object, its comma and, when it stands alone on its line, the line.
     fn remove(&self, object: &Object, index: usize) -> Result<String, Error> {
         let member = self.member(object, index)?;
         let start = line_start(self.mask, member.start);
@@ -866,7 +783,6 @@ impl Splicer<'_> {
         } else {
             None
         };
-        // The comma that ends the member before this one, which a last member takes with it.
         let previous_comma = match index.checked_sub(1) {
             Some(before) if !has_comma => {
                 let previous = self.member(object, before)?;
@@ -878,7 +794,6 @@ impl Splicer<'_> {
         let text = match (alone_before.then_some(line_end).flatten(), previous_comma) {
             (Some(end), None) => self.spliced(start, end, ""),
             (Some(end), Some(comma)) => {
-                // The later cut first, so the earlier offset stays where it is.
                 let cut = self.spliced(start, end, "");
                 Self::without(&cut, comma, comma + 1)
             }
@@ -898,7 +813,6 @@ impl Splicer<'_> {
     }
 }
 
-/// The index of the first byte at or after `at` that is not a space or a tab.
 fn skip_blank(bytes: &[u8], mut at: usize) -> usize {
     while matches!(bytes.get(at), Some(b' ' | b'\t')) {
         at += 1;
@@ -906,12 +820,6 @@ fn skip_blank(bytes: &[u8], mut at: usize) -> usize {
     at
 }
 
-/// Replaces the file at `place` with `text`: written whole to a temporary file in the same folder, with the old file's
-/// permissions, then renamed over it. A file that does not exist yet gets its folder made.
-///
-/// # Errors
-///
-/// [`EditRefused::Symlink`] for a link; [`Error::Write`] for anything the file system refuses; the old file stays.
 pub(crate) fn write_atomic(place: &Place, text: &str) -> Result<(), Error> {
     let path = &place.path;
     let write = |error: io::Error| Error::Write {
@@ -954,19 +862,13 @@ pub(crate) fn write_atomic(place: &Place, text: &str) -> Result<(), Error> {
         fs::rename(&temporary, path)
     })();
     if let Err(error) = made {
-        // The temporary file is ours and half made: it goes, and the error is the one that stopped the write.
+        // WHY: the temporary file is ours and half made: it goes, and the error is the one that stopped the write.
         fs::remove_file(&temporary).ok();
         return Err(write(error));
     }
     Ok(())
 }
 
-/// The text of the config file at `place`, or `None` for the platform's place when nothing is there (a file a person named
-/// that is not there is a mistake, as everywhere else).
-///
-/// # Errors
-///
-/// [`Error::Unreadable`] and [`Error::NotUtf8`], as [`super::load::load`] refuses them.
 pub(crate) fn read_text(place: &Place) -> Result<Option<String>, Error> {
     let bytes = match fs::read(&place.path) {
         Ok(bytes) => bytes,

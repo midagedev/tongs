@@ -1,22 +1,4 @@
 #![cfg(test)]
-//! Images through the whole loop (the vision design §h, R1 tests 1, 2, 4 and 6): a harness with the OpenAI adapter, a
-//! disk store and a tool that returns images, talking to the fake in bloomery's dialect, which refuses an image anywhere
-//! but in a user message.
-//!
-//! - the second request of a run whose tool returned an image is `tests/golden/images/01.request.json`, byte for byte:
-//!   the tool message is text, the image follows it as a user message, after the label the tool gave. A change to those
-//!   bytes fails the comparison until the same change bumps `WireVersion`, adds a `PREFIX_MOVES` entry and re-records:
-//!
-//!   ```text
-//!   TONGS_RECORD=1 cargo test -p tongs-core --test images
-//!   ```
-//!
-//!   Re-recording is refused when `CI` is set;
-//! - two calls of one turn that return an image each give one user message after both tool messages;
-//! - a session read back from its files sends what it sent, and the digest it recorded is the chain over the bytes it
-//!   sends now;
-//! - a blob that is gone or damaged does not stop the session opening, nor a branch from before the image sending; the
-//!   path that holds the image is refused by name and writes nothing.
 
 #[path = "common/disk.rs"]
 #[expect(
@@ -52,9 +34,7 @@ use tongs_fake::{Answer, FakeServer, Profile, RecordedRequest, Reply, SeenImage,
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// The red fixture's SHA-256, as `shasum -a 256` prints it.
 const RED_SHA: &str = "43d63867d042774ecd99695af8b9cd3de38098727e5ebf8fed47e30a58b768fa";
-/// The green fixture's SHA-256, as `shasum -a 256` prints it.
 const GREEN_SHA: &str = "3ddf87964da0212694a67596c6aef0b1c34727c8a4f419904a5768617a3b98d1";
 
 fn root() -> PathBuf {
@@ -66,9 +46,6 @@ fn fixture(name: &str) -> CheckedImage {
     CheckedImage::check(bytes, &ImageLimits::default()).unwrap()
 }
 
-/// A test-only tool: `snap` of `{"name":"red"}` or `{"name":"green"}` returns a line of text and that fixture, with a
-/// label the tool wrote and nothing could derive from the image (`frame 1`); `{"name":"both"}` returns the red one and then
-/// the green one, as a host's tool that takes several pictures a call would.
 struct Snap {
     spec: ToolSpec,
 }
@@ -152,7 +129,6 @@ fn call(id: &str, name: &str) -> ToolCallReply {
     ToolCallReply::new(id, "snap", format!(r#"{{"name":"{name}"}}"#))
 }
 
-/// A server in bloomery's dialect that answers `replies` in order.
 async fn serve(replies: impl IntoIterator<Item = Reply>) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Bloomery)
         .replies(replies)
@@ -160,7 +136,6 @@ async fn serve(replies: impl IntoIterator<Item = Reply>) -> Res<FakeServer> {
         .await?)
 }
 
-/// A harness over the sessions in `dir`, with `snap` as its one tool and blobs beside the journals.
 async fn harness(dir: &Path, server: &FakeServer, holder: u8) -> Res<(Harness, Arc<DirStore>)> {
     let store = Arc::new(DirStore::new(dir.join("sessions"), Holder::fixed(holder)));
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
@@ -190,7 +165,6 @@ fn spec() -> SessionSpec {
     SessionSpec::new().system("You are terse.").tools(["snap"])
 }
 
-/// The chat requests the server was sent, in order.
 fn chats(server: &FakeServer) -> Vec<RecordedRequest> {
     server
         .requests()
@@ -199,7 +173,6 @@ fn chats(server: &FakeServer) -> Vec<RecordedRequest> {
         .collect()
 }
 
-/// A request body's messages as JSON values.
 fn messages(body: &str) -> Vec<Value> {
     let mut value: Value = serde_json::from_str(body).unwrap();
     serde_json::from_value(value["messages"].take())
@@ -213,7 +186,6 @@ fn roles(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// The `type` of each part of a user message's content.
 fn part_types(message: &Value) -> Vec<String> {
     message["content"]
         .as_array()
@@ -223,7 +195,6 @@ fn part_types(message: &Value) -> Vec<String> {
         .collect()
 }
 
-/// The text of the last `tool` message of a request body.
 fn last_tool_text(body: &str) -> String {
     messages(body)
         .iter()
@@ -234,9 +205,6 @@ fn last_tool_text(body: &str) -> String {
         .expect("a request whose last tool message has a text")
 }
 
-// ---- the golden ------------------------------------------------------------------------------------------------
-
-/// Whether the environment variable `name` is set to something. This and nothing else here reads the environment.
 #[expect(
     clippy::disallowed_methods,
     reason = "R18: the one place this test reads the environment"
@@ -245,7 +213,6 @@ fn flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
-/// Compares `body` with the golden file `name`, or writes it when `TONGS_RECORD` is set (refused when `CI` is).
 fn golden(name: &str, body: &str) {
     let path = root().join("tests/golden/images").join(name);
     match (flag("TONGS_RECORD"), flag("CI")) {
@@ -377,9 +344,6 @@ async fn two_calls_of_one_turn_give_one_user_message_after_both_tool_messages() 
     Ok(())
 }
 
-// ---- reopened ---------------------------------------------------------------------------------------------------
-
-/// SHA-256 of the concatenated parts, with `ring` called directly.
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     let mut context = Context::new(&SHA256);
     for part in parts {
@@ -388,7 +352,6 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     context.finish().as_ref().try_into().unwrap()
 }
 
-/// A body's header and message bytes, read back out of the body by a JSON reader that keeps raw slices.
 #[derive(Deserialize)]
 struct BodyParts<'a> {
     #[serde(borrow)]
@@ -397,8 +360,6 @@ struct BodyParts<'a> {
     messages: Vec<&'a RawValue>,
 }
 
-/// The chain over the first `count` messages of `body`, from scratch: `d₀` over the domain, version 1 and the header
-/// (the body's tools, here); then each message's length and bytes.
 fn chain(body: &str, count: usize) -> String {
     let parts: BodyParts<'_> = serde_json::from_str(body).unwrap();
     let mut header = String::new();
@@ -417,7 +378,6 @@ fn chain(body: &str, count: usize) -> String {
     })
 }
 
-/// The `request` the journal's last `assistant` line recorded: its digest and its message count.
 fn recorded_request(journal: &[u8]) -> (String, usize) {
     let last = journal
         .split(|byte| *byte == b'\n')
@@ -472,7 +432,6 @@ async fn a_session_read_back_from_its_files_sends_what_it_sent_and_the_digest_it
         "the journal holds the tool's own label and no image bytes"
     );
 
-    // A new harness, as a new process would have: nothing of the first one is in it.
     let (harness, _store) = harness_again(dir.path(), &server).await?;
     let session = harness.open_session(&id).await?;
     assert_eq!(
@@ -516,15 +475,10 @@ async fn a_session_read_back_from_its_files_sends_what_it_sent_and_the_digest_it
     Ok(())
 }
 
-/// A second harness over `dir` for the same server: the holder differs, as a process's does.
 async fn harness_again(dir: &Path, server: &FakeServer) -> Res<(Harness, Arc<DirStore>)> {
     harness(dir, server, 2).await
 }
 
-// ---- an image that cannot be had --------------------------------------------------------------------------------
-
-/// A session in `dir` that ran one turn with an image, closed; the entry a branch can start from before the image, and
-/// the journal as it was left.
 async fn left_with_image(
     dir: &Path,
     server: &FakeServer,
@@ -548,8 +502,6 @@ async fn left_with_image(
     Ok((session.id(), before))
 }
 
-/// What a damaged or lost blob does, for a way of breaking `blob`'s file: the session opens, the path with the image
-/// is refused by name before anything is written, and a branch from before the image sends.
 async fn unavailable(break_blob: impl FnOnce(&Path), name: &str) -> Res<()> {
     let server = serve([
         Reply::tool_call(call("c1", "red")),
@@ -633,7 +585,6 @@ async fn a_blob_no_line_names_is_gone_after_the_session_is_opened() -> Res<()> {
     .await?;
     let dir = TempDir::new();
     let (id, _) = left_with_image(dir.path(), &server).await?;
-    // The crash between a blob and the line that names it: the green blob is there, no line names it.
     let (harness, store) = harness_again(dir.path(), &server).await?;
     store.put_blob(&id, &fixture("px_green_6x8.png")).await?;
     let orphan = session_dir(dir.path(), id).join("blobs").join(GREEN_SHA);
@@ -651,13 +602,6 @@ async fn a_blob_no_line_names_is_gone_after_the_session_is_opened() -> Res<()> {
     Ok(())
 }
 
-/// The review's M1. A host's tool may return several pictures in one call (`ToolOutput::with_images` takes a list). Each
-/// picture's room is judged against the images of the request's path, and the call's own pictures are on no path until
-/// its `tool` entry is appended, so two pictures that each fit would both be kept, past the bound, unless the call is
-/// judged as a whole before its first blob is written (`keep_images`). Nineteen pictures are on the path (the green one,
-/// under nineteen names: the same call twice in a run is blocked) and the call returns two: it is refused whole, the
-/// request after it carries nineteen, and the session wrote no blob for the call (the red one, which was the first of
-/// the two, has none).
 #[tokio::test]
 async fn a_call_whose_pictures_do_not_fit_together_is_refused_whole_and_writes_no_blob() -> Res<()>
 {

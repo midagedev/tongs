@@ -1,7 +1,3 @@
-//! The adapter against a raw socket server: what the fake cannot show. What each real server says about itself, a
-//! credential on every route, a token that fires while the call waits, mid-stream or after `[DONE]`, a future that is
-//! dropped, and what `connect` says when the server is not there.
-
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,15 +22,12 @@ use crate::wire::{ChatRequest, RequestFields, UserPart, WireHeader, WireMessage,
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// How long a test waits for the server to see the client leave.
 // PIN(2026-12-09): a test guard; the client leaves in milliseconds.
 const LEAVE: Duration = Duration::from_secs(5);
 
-/// How long a test lets a call run before it drops the future, or the token fires on its own.
 // PIN(2026-12-09): a test guard; long enough for the request to arrive on loopback.
 const PATIENCE: Duration = Duration::from_millis(250);
 
-/// The one request every test sends.
 fn chat_request(model: &str) -> ChatRequest {
     ChatRequest::new(
         WireVersion::CURRENT,
@@ -47,32 +40,23 @@ fn chat_request(model: &str) -> ChatRequest {
     )
 }
 
-/// What the server answers a chat request with.
 #[derive(Clone, Copy, Debug)]
 enum Chat {
-    /// `Hello world`, a finish with usage, `[DONE]` and the body's end.
     Whole,
-    /// The same, in one chunk, and the body stays open after `[DONE]`.
     WholeThenOpen,
-    /// The request is read and nothing is said.
     Silent,
-    /// The head and two pieces of text, then silence.
     Stall,
 }
 
-/// What the server answers the read routes with.
 #[derive(Clone)]
 struct Routes {
     models_status: &'static str,
     models: Vec<u8>,
-    /// A `Retry-After` header the model list's answer carries, in seconds.
     models_retry_after: Option<&'static str>,
-    /// The status line and the body, or `None` for the route that is not there.
     props: Option<(&'static str, Vec<u8>)>,
 }
 
 impl Routes {
-    /// What a captured set answers both routes with.
     fn of(set: &str) -> Res<Self> {
         Ok(Self {
             models_status: "200 OK",
@@ -82,7 +66,6 @@ impl Routes {
         })
     }
 
-    /// One listed model and no `/props`.
     fn plain(model: &str) -> Self {
         let models = format!(r#"{{"object":"list","data":[{{"id":"{model}","object":"model"}}]}}"#);
         Self {
@@ -102,8 +85,6 @@ const TEXT_ONE: &str = "{\"content\":\"Hello \"}";
 const TEXT_TWO: &str = "{\"content\":\"world\"}";
 const FINISH: &str = "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":6}}}\n\ndata: [DONE]\n\n";
 
-/// A server for the adapter: every request it gets goes to `seen`, and `left` gets whether the client left a connection
-/// the server stopped answering on.
 struct Harness {
     server: RawServer,
     seen: UnboundedReceiver<Request>,
@@ -133,7 +114,6 @@ impl Harness {
         self.server.url()
     }
 
-    /// The request lines the server has seen since the last call.
     fn lines(&mut self) -> Vec<String> {
         self.requests()
             .iter()
@@ -149,7 +129,6 @@ impl Harness {
         all
     }
 
-    /// Whether the server saw the client leave, within [`LEAVE`].
     async fn client_left(&mut self) -> bool {
         timeout(LEAVE, self.left.recv())
             .await
@@ -158,7 +137,6 @@ impl Harness {
             .unwrap_or(false)
     }
 
-    /// Waits until the server has the chat request.
     async fn chat_arrived(&mut self) {
         while let Some(request) = self.seen.recv().await {
             if request.request_line().starts_with("POST ") {
@@ -216,7 +194,6 @@ async fn serve(
     }
 }
 
-/// Answers a chat request; `true` when the server then stops answering and waits for the client to leave.
 async fn answer(conn: &mut Conn, chat: Chat) -> io::Result<bool> {
     match chat {
         Chat::Whole => {
@@ -243,7 +220,6 @@ async fn answer(conn: &mut Conn, chat: Chat) -> io::Result<bool> {
     }
 }
 
-/// A sink that keeps the text and fires a token at its first delta.
 struct Trip {
     token: Option<CancellationToken>,
     text: String,
@@ -425,7 +401,6 @@ async fn a_whole_turn_returns_the_answer_the_counts_and_every_delta_in_order() -
     Ok(())
 }
 
-/// A sink that keeps each text delta.
 #[derive(Default)]
 struct Lines(Vec<String>);
 
@@ -593,7 +568,6 @@ async fn another_first_byte_limit_keeps_the_engine_and_changes_only_the_wait() -
     Ok(())
 }
 
-/// The refusal `connect` gives for a server that answers the model list with `status` and `body`.
 async fn refusal(status: &'static str, body: &[u8]) -> Res<(String, ConnectError)> {
     let mut routes = Routes::plain("m");
     routes.models_status = status;
@@ -652,7 +626,6 @@ async fn an_endpoint_that_is_not_an_openai_server_is_named_as_that() -> Res<()> 
 
 #[tokio::test]
 async fn a_port_nothing_listens_on_is_unreachable_with_the_url_and_a_next_step() -> Res<()> {
-    // Held until the end of the test: a port nobody listens on that no other test can take.
     let dead = tongs_fake::DeadPort::bind()?;
     let url = dead.url();
     let failed = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&url)?)).await;
@@ -711,7 +684,6 @@ async fn a_model_the_server_does_not_list_is_refused_before_any_turn() -> Res<()
     Ok(())
 }
 
-/// The refusal `connect` gives for a model list answered with `status`, `body` and, when given, `Retry-After`.
 async fn refusal_after(
     status: &'static str,
     body: &[u8],
@@ -727,8 +699,6 @@ async fn refusal_after(
     Ok((url, failed.err().ok_or("connect succeeded")?))
 }
 
-/// Not captured: the loading answer both servers document (llama-server's own wording, which bloomery-serve repeats
-/// and puts its progress beside).
 const LOADING_LLAMA: &[u8] =
     br#"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#;
 const LOADING_BLOOMERY: &[u8] = br#"{"status":"loading","phase":"load","bytes_done":1048576,"bytes_total":4194304,"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#;
@@ -785,7 +755,6 @@ async fn a_server_with_no_free_slot_is_named_busy_with_the_wait_it_asked_for() -
 async fn a_refusal_that_names_no_state_stays_the_generic_failure() -> Res<()> {
     let busy_words =
         br#"{"error":{"code":503,"message":"all slots are busy","type":"unavailable_error"}}"#;
-    // The same 503 with no Retry-After says nothing of waiting; the other 503s name no state either.
     let (_, no_wait) = refusal_after("503 Service Unavailable", busy_words, None).await?;
     let (_, lowercase) = refusal_after(
         "503 Service Unavailable",
@@ -830,7 +799,6 @@ async fn a_forbidden_key_is_the_same_state_as_a_missing_one() -> Res<()> {
     Ok(())
 }
 
-/// A server whose model list answers 503 "Loading model" the first `loading` times it is asked, then lists `m`.
 async fn loading_server(loading: usize) -> Res<RawServer> {
     const JSON: &[&str] = &["content-type: application/json"];
     let asked = Arc::new(AtomicUsize::new(0));

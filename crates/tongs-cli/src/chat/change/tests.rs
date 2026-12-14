@@ -105,7 +105,6 @@ fn a_removed_line_that_starts_with_dashes_is_a_line_of_the_diff() {
     assert_eq!(applied.size(), "−1");
 }
 
-/// A work folder at a temporary folder `name`, which is made again empty, and the folder's own canonical name.
 fn granted(name: &str) -> (tongs_core::workfolder::WorkFolder, std::path::PathBuf) {
     let top = std::env::temp_dir().join(format!("tongs-{name}-{}", std::process::id()));
     fs::remove_dir_all(&top).ok();
@@ -133,8 +132,6 @@ fn the_file_is_read_as_it_is_or_refused_by_name() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-/// A path that is a named pipe or a socket is no file to preview: [`current`] says what it is and does not wait for a
-/// writer (the pipe's other end is never opened here). Asked on a thread so a regression fails by the guard.
 #[cfg(unix)]
 #[test]
 fn a_named_pipe_and_a_socket_are_refused_by_what_they_are_and_are_not_waited_for() {
@@ -143,7 +140,6 @@ fn a_named_pipe_and_a_socket_are_refused_by_what_they_are_and_are_not_waited_for
     use std::time::Duration;
 
     let (work, top) = granted("change-special");
-    // `rustix` has no `mknodat` on Apple targets, where this suite runs too.
     let made = std::process::Command::new("mkfifo")
         .arg(top.join("pipe"))
         .status()
@@ -174,7 +170,6 @@ fn a_folder_swapped_for_a_link_after_the_call_was_planned_shows_no_file_from_out
     ));
     fs::create_dir_all(&outside).unwrap();
     fs::write(outside.join("secret.txt"), "secret").unwrap();
-    // The path is resolved while `d` is a folder, as the plan of a `write` holds it, and then `d` becomes a link.
     let planned = work.resolve("d/secret.txt").unwrap();
     fs::rename(top.join("d"), top.join("d.moved")).unwrap();
     std::os::unix::fs::symlink(&outside, top.join("d")).unwrap();

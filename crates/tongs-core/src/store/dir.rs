@@ -1,17 +1,3 @@
-//! [`DirStore`]: one directory a session, `<root>/<session id>/journal.jsonl` and `lock` (design §3.5).
-//!
-//! A session's `lock` file holds the record of the [`Holder`] that took the lock last (`<pid> <token>`), so that a
-//! refused
-//! take says whether the lock is held by this store's own holder, which is this process, or by another.
-//!
-//! A session's images are its `blobs/<SHA-256 of the bytes, hex>` files ([`BlobStore`]), a directory of mode 0700 and
-//! files of mode 0600 on Unix, written under the same gate as the journal's own operations.
-//!
-//! File work runs on tokio's blocking pool (R19). Each session has a gate, an async mutex whose owned guard moves
-//! into the blocking task: a task holds it until its file work is done, even when the future that started it was
-//! dropped, and the next operation on that session waits for it. So a dropped append is whole before any later
-//! read, append or truncate begins, or it never started.
-
 pub(crate) mod durable;
 pub(crate) mod history;
 
@@ -38,38 +24,22 @@ use crate::hex;
 use crate::ids::SessionId;
 use crate::image::{BlobHash, CheckedImage, Unavailability};
 use crate::units::Bytes;
-use durable::{Durable, sync_dir};
+use durable::{Durable, let_go, sync_dir};
 
-/// The journal's file name inside a session's directory.
 const JOURNAL: &str = "journal.jsonl";
-/// The lock file's name inside a session's directory.
 const LOCK: &str = "lock";
-/// The prefix of a session directory being made; the rename into place drops it.
 const TEMPORARY: &str = ".tmp-";
-/// The directory of fact files under the root: not a session id, so `list` passes it by.
 const FACTS: &str = "facts";
-/// The directory of a session's image blobs, inside the session's own directory.
 const BLOBS: &str = "blobs";
 
-/// Sessions as directories under a root the host gives. The root is made on the first `create`; a missing root
-/// lists no sessions.
 #[derive(Debug)]
 pub struct DirStore {
-    /// The directory that holds one directory a session.
     root: PathBuf,
-    /// What this process calls itself in a lock file: written when this store takes a lock, and what a refused take
-    /// compares the file's holder with.
     holder: Holder,
-    /// Each session's gate, made on first use (R9: shared by every task of the store).
     gates: Mutex<BTreeMap<SessionId, Arc<Gate<()>>>>,
 }
 
 impl DirStore {
-    /// A store under `root` whose locks name `holder`: the process's one holder, made at the top of its `main` and
-    /// given
-    /// to every store it opens, so that a lock one of them took is this process's to the others. Nothing is read or
-    /// made
-    /// until the first operation.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>, holder: Holder) -> Self {
         Self {
@@ -79,39 +49,24 @@ impl DirStore {
         }
     }
 
-    /// The root directory.
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Whether some process holds session `id`'s lock now, asked without taking it and without writing: a viewer's one
-    /// way to tell a session that is open in another client from one nobody has. The answer is of the instant it was
-    /// asked: ask before reading the journal, so a call the journal shows started and not answered is read against a
-    /// lock that was held (or free) no later than the read. The probe takes the lock's shared side for the instant it
-    /// takes to ask, so a client that opens the session in that instant may be refused as locked, as it would be by any
-    /// other holder.
-    ///
-    /// # Errors
-    ///
-    /// [`StoreError::NoRuntime`] outside a tokio runtime; [`StoreError::ShutDown`] when the runtime is shutting down. A
-    /// lock that cannot be asked is no error: it is [`Holding::Unreadable`].
-    ///
-    /// # Cancel safety
-    ///
-    /// It writes nothing; dropped, nothing happened.
+    // WHY: the answer is of the instant it was asked: ask before reading the journal, so a call the journal shows started
+    // and not answered is read against a lock that was held (or free) no later than the read.
     pub async fn holding(&self, id: &SessionId) -> Result<Holding, StoreError> {
         let path = self.session_dir(id).join(LOCK);
         self.blocking(Some(*id), StoreOp::Lock, move || {
-            // R4 reason: a lock file that cannot be opened or asked names nobody; the reason is the variant, and the cause
+            // WHY: a lock file that cannot be opened or asked names nobody; the reason is the variant, and the cause
             // would change nothing a viewer can do.
             let Ok(file) = OpenOptions::new().read(true).open(&path) else {
                 return Ok(Holding::Unreadable);
             };
             Ok(match file.try_lock_shared() {
                 Ok(()) => {
-                    // Let go by name, as a session's lock is: a copy of the descriptor in a child keeps the lock otherwise.
-                    // R4 reason: the lock was free when asked, whatever the release says; a release that fails leaves the
+                    // WHY: the lock was free when asked, whatever the release says; a release that fails leaves the
                     // shared side held until `file` closes at the end of this closure.
                     file.unlock().ok();
                     Holding::Free
@@ -123,18 +78,15 @@ impl DirStore {
         .await
     }
 
-    /// Session `id`'s directory.
     fn session_dir(&self, id: &SessionId) -> PathBuf {
         self.root.join(id.to_string())
     }
 
-    /// Session `id`'s gate.
     fn gate(&self, id: &SessionId) -> Arc<Gate<()>> {
         let mut gates = self.gates.lock().unwrap_or_else(PoisonError::into_inner);
         Arc::clone(gates.entry(*id).or_default())
     }
 
-    /// Runs `work` on the blocking pool, holding session `id`'s gate (when given) until `work` returns.
     async fn blocking<T: Send + 'static>(
         &self,
         id: Option<SessionId>,
@@ -151,11 +103,8 @@ impl DirStore {
             &runtime,
             Box::new(move || {
                 let result = work();
-                // Release the session gate before waking the caller through `tx.send`, so a follow-up operation
-                // started immediately after `.await` returns cannot race with this worker's tail and observe the gate
-                // still locked.
                 drop(held);
-                // R4 reason: the caller dropped its future, so no receiver waits for the result.
+                // WHY: the caller dropped its future, so no receiver waits for the result.
                 tx.send(result).ok();
             }),
         );
@@ -163,14 +112,11 @@ impl DirStore {
     }
 }
 
-/// Spawns a type-erased closure on `runtime`'s blocking pool so every [`DirStore::blocking`] call shares one task
-/// harness.
 #[inline(never)]
 fn spawn_on_runtime(runtime: &Handle, work: Box<dyn FnOnce() + Send + 'static>) {
     drop(runtime.spawn_blocking(work));
 }
 
-/// The error for `op` on `path`, naming the session when the file is missing.
 fn io_error(
     op: StoreOp,
     path: &Path,
@@ -186,10 +132,6 @@ fn io_error(
     }
 }
 
-/// Makes `path` a directory only its owner may enter (mode 0700), where the platform has such modes, and the directories
-/// above it that are not there when `recursive` is set. What a person's journals sit in is theirs to read alone: the
-/// journal holds every message, the files a tool read and the output of every command. A directory that is already
-/// there is left as it is, its mode included: a person who made it wider meant it, and tongs does not change it.
 #[cfg(unix)]
 pub(crate) fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt as _;
@@ -208,8 +150,6 @@ pub(crate) fn private_dir(path: &Path, recursive: bool) -> io::Result<()> {
     }
 }
 
-/// Makes the new file `path`, readable and writable by its owner alone (mode 0600) where the platform has such modes,
-/// and refuses a path that is already there. A file that exists is never opened by this, so its mode is left as it is.
 #[cfg(unix)]
 pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -225,9 +165,6 @@ pub(crate) fn create_private(path: &Path) -> io::Result<File> {
     File::create_new(path)
 }
 
-/// Makes session `id` under `root`: the temporary directory, the journal (synced), the lock file, then the rename. The
-/// root, when it is not there, is made with the directories above it as the owner's alone ([`private_dir`]), the session
-/// directory is 0700 and the journal and the lock file 0600 ([`create_private`]); a root that exists keeps its mode.
 fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreError> {
     let at = |path: &Path| io_error(StoreOp::Create, path, id);
     private_dir(root, true).map_err(at(root))?;
@@ -237,7 +174,7 @@ fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreE
     }
     let temporary = root.join(format!("{TEMPORARY}{id}"));
     if fs::symlink_metadata(&temporary).is_ok() {
-        // Only a `create` of this same id makes this name; one that crashed left it, and it holds no session.
+        // WHY: only a `create` of this same id makes this name; one that crashed left it, and it holds no session.
         fs::remove_dir_all(&temporary).map_err(at(&temporary))?;
     }
     private_dir(&temporary, false).map_err(at(&temporary))?;
@@ -253,23 +190,11 @@ fn create_session(root: &Path, id: SessionId, lines: &[u8]) -> Result<(), StoreE
     Ok(())
 }
 
-/// Writes `holder`'s record into the lock file whose lock `file` just took, so that a refusal can say who holds it. The
-/// file keeps the record after the lock is let go: it names the holder that took the lock last, and that is what lets a
-/// copy of the descriptor in a child between `fork` and `exec` be told apart from another client. In the instant
-/// between
-/// another holder's take and its write the file still names the holder before it, and a refusal read then names that
-/// one; the instant is the two calls below.
 fn record_holder(file: &mut File, holder: Holder) -> io::Result<()> {
     file.set_len(0)?;
     file.write_all(holder.record().as_bytes())
 }
 
-/// The refusal of a lock another description holds: [`StoreError::HeldHere`] when the file names `ours`, this process's
-/// holder, as the last that took it, else [`StoreError::Locked`] with the holder's pid when the file names one. A
-/// file that does not name a
-/// holder (empty, cut short, from an earlier build, not a record, too long, or unreadable: [`Holder::read`]) names
-/// nobody, and the refusal keeps the words that say another client: it is never `HeldHere` on a guess. The read is
-/// bounded.
 fn refusal(file: &mut File, id: SessionId, ours: Holder) -> StoreError {
     match Holder::read(file) {
         Ok(theirs) if theirs.token() == ours.token() => StoreError::HeldHere { session: id },
@@ -288,8 +213,6 @@ fn refusal(file: &mut File, id: SessionId, ours: Holder) -> StoreError {
 // the same page neighborhood into a single contiguous read while bounding extra bytes read.
 const READ_RANGES_COALESCE_GAP: u64 = 4_096;
 
-/// Reads `ranges` from `path` in one open, coalescing contiguous or nearby spans in offset order and returning the
-/// bytes in the caller's order. Returns [`StoreError::RangeOutOfBounds`] when any range reaches past the file's end.
 fn read_journal_ranges(
     path: &Path,
     id: SessionId,
@@ -390,24 +313,17 @@ fn read_journal_ranges(
     Ok(out)
 }
 
-/// The first line of `source` with its newline, or all of it when it has none; reads at most one byte past
-/// [`FIRST_LINE_MAX`], so a file with no line end is not held whole.
 fn first_line_of(source: impl Read) -> io::Result<Vec<u8>> {
     let mut line = Vec::new();
     BufReader::new(source.take(FIRST_LINE_MAX.get() + 1)).read_until(b'\n', &mut line)?;
     Ok(line)
 }
 
-/// A session's lock, let go by name when this drops, not by closing the file: a command another thread is starting keeps
-/// a copy of every open descriptor from its `fork` to its `exec`, and an `flock` is on the open file description, which
-/// a copy keeps open. An explicit unlock on any descriptor of the description lets the lock go at once, so a session
-/// that is dropped can be opened again straight after.
 struct SessionLock(File);
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
-        // A lock that cannot be let go here goes with the file's last copy.
-        self.0.unlock().ok();
+        let_go(&self.0);
     }
 }
 
@@ -529,8 +445,6 @@ impl Store for DirStore {
     }
 }
 
-/// The session directories under `root`, in id order. A name that is not a session id (a temporary directory, a file
-/// the host keeps beside them) is not a session; a missing root holds none.
 fn list_sessions(root: &Path) -> Result<Vec<SessionId>, StoreError> {
     let error = |source| StoreError::Io {
         op: StoreOp::List,
@@ -559,10 +473,8 @@ fn list_sessions(root: &Path) -> Result<Vec<SessionId>, StoreError> {
 }
 
 impl DirStore {
-    /// `engine`'s fact file: `<root>/facts/<SHA-256 of the id's JSON, hex>.json`. The id is in the file too, and a read
-    /// checks it, so two ids that hashed alike would be refused, never mixed.
     fn facts_path(&self, engine: &EngineId) -> PathBuf {
-        // An id of three strings always serializes.
+        // WHY: an id of three strings always serializes.
         let id = serde_json::to_vec(engine).unwrap_or_default();
         self.root
             .join(FACTS)
@@ -570,37 +482,22 @@ impl DirStore {
     }
 }
 
-/// The SHA-256 of `bytes` as 64 lowercase hex digits: the name of a file that belongs to whatever the bytes name.
 fn digest_name(bytes: &[u8]) -> String {
     let mut name = [0_u8; 64];
     hex::encode_into(digest(&SHA256, bytes).as_ref(), &mut name);
     String::from_utf8_lossy(&name).into_owned()
 }
 
-/// The error for work `op` on `path` of a file no session owns: a fact file or a history file.
 fn facts_error(op: StoreOp, path: &Path) -> impl FnOnce(io::Error) -> StoreError + use<> {
     let path = path.to_path_buf();
     move |source| StoreError::Io { op, path, source }
 }
 
-/// The file that orders the writes of fact files against the sweep of the temporary files a dead write leaves:
-/// `<root>/facts.lock`, locked and never read. It is a file and not a session directory, so `list` passes it by.
 const FACTS_LOCK: &str = "facts.lock";
 
-/// A fact write in flight: the shared lock on [`FACTS_LOCK`], held from before the write's temporary file is made
-/// until the write has ended, whichever way it ended.
-///
-/// This is what decides which temporary file is stale, with no clock and no guess about a pid. Facts belong to an
-/// engine, not to a session, so no session's lock says whether another process is writing them. Every write holds the
-/// shared lock for the whole of its temporary file's life ([`create_temporary`] takes the proof of it), and the sweep
-/// ([`Writing::end_and_sweep`]) deletes only after taking the exclusive lock, which it gets only when no write holds a
-/// shared one: every temporary file it then finds belongs to a write that has ended, a dead process's included, since
-/// the operating system releases a dead process's lock. A build older than this lock does not take it, so a sweep may
-/// delete the file of its write in flight, and that write then fails by name at its rename and leaves no half file.
 struct Writing(File);
 
 impl Writing {
-    /// Takes the shared lock on `root`'s facts lock file, waiting only while a sweep holds the exclusive one.
     fn begin(root: &Path) -> io::Result<Self> {
         let file = OpenOptions::new()
             .create(true)
@@ -612,10 +509,9 @@ impl Writing {
         Ok(Self(file))
     }
 
-    /// Ends this write and, when no other write is in flight, deletes every temporary file of `facts`.
     fn end_and_sweep(self, facts: &Path) {
-        // A lock that cannot be changed or taken leaves the sweep for a later write: it is housekeeping, and the
-        // write it follows is already whole and synced.
+        // WHY: a lock that cannot be changed or taken leaves the sweep for a later write: it is housekeeping, and the write
+        // it follows is already whole and synced.
         if self.0.unlock().is_ok() && self.0.try_lock().is_ok() {
             sweep(facts);
         }
@@ -623,21 +519,15 @@ impl Writing {
 }
 
 impl Drop for Writing {
-    /// Lets the lock go by name, not by closing the file: a child forked in another thread holds a copy of the open
-    /// file until its `exec`, and a lock left to the close would outlive this write by that long.
     fn drop(&mut self) {
-        // A lock that cannot be let go here goes with the file's last copy.
-        self.0.unlock().ok();
+        let_go(&self.0);
     }
 }
 
-/// Deletes the temporary files of the fact directory `facts`; the caller holds the exclusive lock, so none is a live
-/// write's.
 fn sweep(facts: &Path) {
     let Ok(entries) = fs::read_dir(facts) else {
         return;
     };
-    // An entry or a file that cannot be read or removed is left, and the next sweep tries it again: it fails no write.
     for entry in entries.flatten() {
         if entry
             .file_name()
@@ -649,9 +539,6 @@ fn sweep(facts: &Path) {
     }
 }
 
-/// Makes a new file in `dir` named `<prefix>-<n>-<name>` for the first `n`, from 0, that is not taken: the file
-/// system decides (`create_new`), so two writes in one process, or two stores that share a holder, never share one.
-/// The `Writing` is the proof that the sweep cannot run while this file lives.
 fn create_temporary(
     _writing: &Writing,
     dir: &Path,
@@ -669,15 +556,9 @@ fn create_temporary(
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-/// Replaces the file at `path`, one of `root`'s fact files, with `bytes`: written under a temporary name in the same
-/// directory, synced, renamed over it, the directory synced. The name carries `holder`'s pid and token, so a person can
-/// tell whose file a leftover is, and a counter, so two writes that overlap, a process and a pid they share included,
-/// write two temporary files and not one. A write that fails removes its own temporary file; one that dies leaves it
-/// for the sweep a later write ends with ([`Writing`]).
 fn replace_file(root: &Path, path: &Path, bytes: &[u8], holder: Holder) -> Result<(), StoreError> {
     let at = |path: &Path| facts_error(StoreOp::WriteFacts, path);
     let dir = path.parent().unwrap_or(path);
-    // The fact directory may be the first thing a fresh state directory gets, so it makes the root as `create` does.
     private_dir(dir, true).map_err(at(dir))?;
     let writing = Writing::begin(root).map_err(at(&root.join(FACTS_LOCK)))?;
     let name = path
@@ -692,7 +573,7 @@ fn replace_file(root: &Path, path: &Path, bytes: &[u8], holder: Holder) -> Resul
         .map_err(at(&temporary))
         .and_then(|()| fs::rename(&temporary, path).map_err(at(path)));
     if let Err(error) = written {
-        // The error that matters is the write's own; a file that stays is a leftover the next sweep removes.
+        // WHY: the error that matters is the write's own; a file that stays is a leftover the next sweep removes.
         fs::remove_file(&temporary).ok();
         return Err(error);
     }
@@ -735,8 +616,6 @@ impl FactStore for DirStore {
     }
 }
 
-/// Deletes the temporary files a write that died left in `blobs`: the session's gate is held, so none is a live
-/// write's. One that cannot be removed is left for the next write.
 fn sweep_blob_temporaries(blobs: &Path) {
     let Ok(entries) = fs::read_dir(blobs) else {
         return;
@@ -752,11 +631,6 @@ fn sweep_blob_temporaries(blobs: &Path) {
     }
 }
 
-/// Writes blob `hash` of session `id` under `session_dir`: nothing when an intact blob of that hash is there, else the
-/// bytes under a temporary name, synced, renamed into place. A put returns only when the blob's name is durable: the
-/// blob directory is synced, and so is the session's directory, which holds the blob directory's own entry. Both are
-/// synced when the blob is there already too: a put that found it did not write it, and cannot know that the put that
-/// did got as far as the syncs (a crash, or a sync that failed, between the rename and them).
 fn put_blob_file(
     session_dir: &Path,
     id: SessionId,
@@ -766,8 +640,6 @@ fn put_blob_file(
     put_blob_synced(session_dir, id, hash, bytes, sync_dir)
 }
 
-/// [`put_blob_file`] with the directory sync it makes handed in, so that a test sees which directories are synced. The
-/// sync returns [`Durable`], which only [`sync_dir`] makes: a put cannot be handed a sync that does nothing.
 fn put_blob_synced(
     session_dir: &Path,
     id: SessionId,
@@ -777,8 +649,6 @@ fn put_blob_synced(
 ) -> Result<Put, StoreError> {
     let at = |path: &Path| io_error(StoreOp::PutBlob, path, id);
     let blobs = session_dir.join(BLOBS);
-    // The session's own directory must be there (a session the store does not hold has no blobs to write): the blob
-    // directory is made inside it and never above it, and one that is there already is left as it is.
     if let Err(source) = private_dir(&blobs, false)
         && source.kind() != io::ErrorKind::AlreadyExists
     {
@@ -794,7 +664,6 @@ fn put_blob_synced(
             durable()?;
             return Ok(Put::Existed);
         }
-        // A blob that is there and is not its name's is replaced, so the same image put again repairs it.
         Ok(_) => {}
         Err(source) if source.kind() == io::ErrorKind::NotFound => {}
         Err(source) => return Err(at(&target)(source)),
@@ -809,7 +678,7 @@ fn put_blob_synced(
         .map_err(at(&temporary))
         .and_then(|()| fs::rename(&temporary, &target).map_err(at(&target)));
     if let Err(error) = written {
-        // The write's own error is the one that matters; a file that stays is swept by the next write.
+        // WHY: the write's own error is the one that matters; a file that stays is swept by the next write.
         fs::remove_file(&temporary).ok();
         return Err(error);
     }
@@ -817,7 +686,6 @@ fn put_blob_synced(
     Ok(Put::Written)
 }
 
-/// The bytes of blob `hash` under `session_dir`, checked against their name.
 fn read_blob_file(
     session_dir: &Path,
     id: SessionId,
@@ -843,7 +711,6 @@ fn read_blob_file(
     }
 }
 
-/// The hashes of the blobs under `session_dir`, sorted; a file whose name is not a hash is not one.
 fn list_blob_files(session_dir: &Path) -> Result<Vec<BlobHash>, StoreError> {
     let blobs = session_dir.join(BLOBS);
     let error = |source| StoreError::Io {

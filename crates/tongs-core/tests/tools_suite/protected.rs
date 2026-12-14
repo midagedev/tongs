@@ -1,13 +1,3 @@
-//! The protected paths, at the gate: a write or a move that touches `.git` (at any depth), the config file of tongs in
-//! force or its state directory asks in mode `edits` and under an allow rule, with the reason; only mode `all` lets it
-//! through, and a deny rule and plan mode still refuse first. The plans are the real file tools' over a real folder, so
-//! the path each holds is the one the work folder resolved (symlinks followed).
-//!
-//! A move of a folder that holds a protected place is protected too (it puts another folder where the place was), and so
-//! is the directory a link or a `gitdir:` file at the root `.git` leads to.
-//!
-//! The expected verdicts are literals, written from the design (§7.3).
-
 use std::fs;
 use std::sync::Arc;
 
@@ -25,22 +15,14 @@ use crate::support::{TempDir, cx_over, toolbox_with};
 
 use ApprovalMode::{All, Ask, Edits, Plan as PlanMode};
 
-/// What the gate said about a plan, with the reason when it asked because a path is protected.
 #[derive(Debug, PartialEq, Eq)]
 enum Said {
-    /// Asked, for the ordinary reasons (nothing protected).
     Asks,
-    /// Asked because of this protected place.
     AsksFor(Guard),
-    /// Let through by the mode.
     ByMode,
-    /// Let through by the policy: nothing in the call asks.
     ByPolicy,
-    /// Let through by an allow rule.
     ByRule,
-    /// Refused by a deny rule.
     Denied,
-    /// Refused by plan mode.
     Planning,
 }
 
@@ -56,8 +38,6 @@ fn said(judgment: &Judgment) -> Said {
     }
 }
 
-/// A work folder `dir` with the gate over it: the plans of `calls` (tool, arguments) and a gate that holds `protected`
-/// and `allow` and `deny` rules.
 struct Over {
     dir: TempDir,
     work: WorkFolder,
@@ -70,7 +50,6 @@ impl Over {
         Self { dir, work }
     }
 
-    /// The plan the real tool makes for `args`.
     fn plan(&self, tool: &str, args: &serde_json::Value) -> Plan {
         toolbox_with(cx_over(&[self.dir.path()]), Arc::new(DenyAll::new("no")))
             .prepare(tool, &args.to_string())
@@ -113,7 +92,6 @@ fn a_write_into_dot_git_asks_in_edits_at_any_depth_and_a_write_beside_it_does_no
         ("sub/.git/config", Said::AsksFor(Guard::Git)),
         ("a/b/.git/objects/pack", Said::AsksFor(Guard::Git)),
         ("a/b/.git/new/deeper/file", Said::AsksFor(Guard::Git)),
-        // A new name below a `.git` that is not there yet is the folder's own work later: the component decides.
         ("fresh/.git", Said::AsksFor(Guard::Git)),
         (".gitignore", Said::ByMode),
         (".github/workflows/ci.yml", Said::ByMode),
@@ -155,7 +133,6 @@ fn a_dot_git_file_of_a_worktree_or_a_submodule_is_protected_too() {
 fn a_dot_git_in_another_letter_case_is_dot_git_on_a_volume_that_ignores_case() {
     let over = Over::new("protected_git_case");
     over.dir.dir(".git");
-    // Ask the volume, as the work folder does: the same directory under another spelling is the same name or it is not.
     let folds = fs::metadata(over.dir.join(".GIT")).is_ok();
     let gate = Over::git_only();
     let expected = if folds {
@@ -262,7 +239,6 @@ fn a_symlink_to_the_config_file_is_the_config_file_whichever_way_it_was_named() 
     let over = Over::new("protected_config_link");
     over.dir.file("real/tongs.json", "{}");
     over.dir.link("alias.json", "real/tongs.json");
-    // The cli names the file through a link: the place it leads to is what is protected.
     let named_by_link = over.dir.join("alias.json");
     let protected = Protected::new(&over.work, Some(&named_by_link), None).expect("placed");
     let gate = Over::gate(protected, &[], &[]);
@@ -375,7 +351,6 @@ async fn a_protected_write_offers_no_always_and_an_always_answer_is_once() {
         matches!(answered, Ok(Answer::Allowed(Allowance::Once))),
         "an always answer to a request that offers none is once: {answered:?}"
     );
-    // Nothing was granted: a write that is not protected still asks in `ask` mode, and a protected one asks again.
     assert_eq!(
         said(&gate.judge_under(&plain, Ask)),
         Said::Asks,
@@ -386,7 +361,6 @@ async fn a_protected_write_offers_no_always_and_an_always_answer_is_once() {
         Said::AsksFor(Guard::Git),
         "and the next write into .git asks again"
     );
-    // The ordinary write's own always still covers ordinary writes, never a protected one.
     let Judgment::Ask(ordinary) = gate.judge_under(&plain, Ask) else {
         panic!("an ordinary write asks in ask mode");
     };
@@ -490,8 +464,6 @@ fn only_a_write_or_a_move_is_protected_a_read_and_a_command_are_not() {
     );
 }
 
-/// A work folder in the state of review F1: the config file in force is `.tongs/config.json`, the state directory is
-/// `state`, and the model has written a config of its own beside them.
 fn holder_over(test: &str, config: &str, state: &str) -> (Over, ApprovalGate) {
     let over = Over::new(test);
     over.dir.file(config, "{}");
@@ -512,8 +484,6 @@ fn moving(over: &Over, from: &str, to: &str) -> Plan {
 
 #[test]
 fn the_three_calls_that_swap_a_folder_holding_the_config_in_ask_on_the_second_and_the_third() {
-    // Review F1, 2026-12-11. Mode edits, `--config ./.tongs/config.json`: the model writes a config of its own, moves the
-    // folder that holds the real one away, and moves its own folder into the place.
     let (over, gate) = holder_over("protected_swap", ".tongs/config.json", "state");
     let first = over.write("evil/config.json");
     assert_eq!(
@@ -535,7 +505,6 @@ fn the_three_calls_that_swap_a_folder_holding_the_config_in_ask_on_the_second_an
         card.always_key().is_empty(),
         "the card offers no always, as for every protected place"
     );
-    // The person allowed call 2 and it ran: the folder is gone from its place.
     fs::rename(over.dir.join(".tongs"), over.dir.join(".tongs.bak")).expect("call 2 runs");
     let third = moving(&over, "evil", ".tongs");
     assert_eq!(
@@ -590,8 +559,6 @@ fn a_move_that_holds_nothing_protected_is_an_ordinary_move_and_a_folder_with_dot
         ("a", "a2"),
         ("a/b", "b2"),
         (".tongs-other", "elsewhere"),
-        // The folder that holds a `.git` is not protected (docs/permissions.md "Protected paths"): a move changes no
-        // file's content and writing the name `.git` anywhere still asks, so the model cannot make a `.git` it controls.
         ("sub", "sub2"),
     ] {
         assert_eq!(
@@ -610,7 +577,6 @@ fn a_move_that_holds_nothing_protected_is_an_ordinary_move_and_a_folder_with_dot
 #[cfg(unix)]
 #[test]
 fn a_dot_git_that_is_a_link_to_a_folder_inside_protects_the_folder_and_what_holds_it() {
-    // Review F4, 2026-12-11: `write .git/config` resolves to `gitdata/config`, which has no `.git` component.
     let over = Over::new("protected_git_link_target");
     over.dir.dir("a/gitdata/hooks");
     over.dir.link(".git", "a/gitdata");
@@ -663,7 +629,6 @@ fn a_dot_git_file_that_names_a_folder_inside_protects_that_folder_and_one_that_n
         "a folder no `gitdir:` line names is an ordinary folder"
     );
 
-    // A line that names a place outside the work folder protects nothing: no tool reaches it.
     let outside = Over::new("protected_gitfile_outside");
     outside
         .dir
@@ -672,7 +637,6 @@ fn a_dot_git_file_that_names_a_folder_inside_protects_that_folder_and_one_that_n
         Protected::new(&outside.work, None, None).is_ok(),
         "a gitdir outside the folder is nothing to protect, and no error"
     );
-    // A file that is no gitfile is git's own refusal to use it: nothing more to protect.
     let plain = Over::new("protected_gitfile_plain");
     plain.dir.file(".git", "not a gitfile\n");
     plain.dir.dir("bare");
@@ -699,9 +663,6 @@ fn a_dot_git_link_that_loops_is_a_named_error_and_the_chat_does_not_start_withou
 #[test]
 fn every_effect_a_protected_place_can_guard_is_beyond_reading_so_plan_mode_refuses_it_before_the_guard()
  {
-    // The guard in `judge_under` is computed for plan mode too and is `None` there only because plan mode returns first for
-    // a call with an effect beyond reading. Pinned here for every kind of effect, so a kind that is guarded and read-only
-    // cannot be added without this test failing.
     let over = Over::new("protected_kinds_all");
     over.dir.file(".git/config", "c");
     let path = |text: &str| over.work.resolve(text).expect("placed");

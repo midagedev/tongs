@@ -1,5 +1,3 @@
-//! The client against `tongs-fake`: what an engine sends, answered by the engine's stand-in.
-
 use std::time::Duration;
 
 use tongs_fake::{
@@ -13,7 +11,6 @@ use super::support::{GENEROUS, Recorder, Res, ask, chat_body, transport, transpo
 
 const TEXT: &str = "The sky is blue because of Rayleigh scattering.";
 
-/// Reads a stream to its end, with the deltas it produced.
 async fn read_all(
     transport: &Transport,
     body: bytes::Bytes,
@@ -257,7 +254,6 @@ async fn other_statuses_get_their_own_class() -> Res<()> {
     Ok(())
 }
 
-/// The counts the fake says it computed for request `index` of the record.
 fn computed(fake: &FakeServer, index: usize) -> (Tokens, Tokens) {
     let record = &fake.requests()[index];
     let prompt = record.prompt_tokens.expect("a prompt was read");
@@ -268,7 +264,6 @@ fn computed(fake: &FakeServer, index: usize) -> (Tokens, Tokens) {
     )
 }
 
-/// Two turns, the second extending the first with its answer, against a server in `mode`: what the client read of each.
 async fn two_turns(mode: CountsMode, include_usage: bool) -> Res<(Reused, Reused, FakeServer)> {
     let question =
         "Tell me something about the weather in the mountains in winter, please, at some length.";
@@ -389,7 +384,6 @@ async fn completion_tokens_are_read_from_usage_and_from_timings() -> Res<()> {
 #[tokio::test]
 async fn the_body_goes_out_byte_for_byte() -> Res<()> {
     let fake = FakeServer::start([Reply::text("ok")]).await?;
-    // Keys out of order, odd spacing, a unicode escape: a client that parsed and re-wrote this would change it.
     let body = r#"{ "stream" :true,"messages":[{"content":"héllo  \"x\"","role":"user"}],  "model":"m" ,"extra":{"z":1,"a":2}}"#;
     let (_, end) = read_all(
         &transport(&fake.url())?,
@@ -434,7 +428,6 @@ async fn the_model_list_is_the_ids_in_the_servers_order() -> Res<()> {
 
 #[tokio::test]
 async fn a_server_that_goes_quiet_before_the_body_times_out_on_the_first_byte() -> Res<()> {
-    // A request that does not stream gets the head and no body from a stall: the answer's first byte never comes.
     let fake = FakeServer::start([Reply::stall("never")]).await?;
     let client = transport_with(
         &fake.url(),
@@ -502,7 +495,6 @@ async fn a_stream_that_stalls_after_its_pieces_can_be_dropped_and_keeps_what_arr
 
 #[tokio::test]
 async fn nothing_listening_is_a_connect_error() -> Res<()> {
-    // Held until the end of the test: a port nobody listens on that no other test can take.
     let dead = DeadPort::bind()?;
     let error = transport(&dead.url())?
         .chat(ask("hi"))
@@ -538,7 +530,6 @@ async fn a_stream_read_to_its_end_cannot_be_read_again() -> Res<()> {
     Ok(())
 }
 
-/// A sink that stops caring: a stream may be read into one that ignores every delta.
 struct Ignore;
 
 impl Sink for Ignore {
@@ -561,7 +552,6 @@ async fn the_sink_may_be_a_trait_object() -> Res<()> {
 #[tokio::test]
 async fn a_clone_with_its_own_first_byte_limit_shares_the_pool_and_leaves_the_original_alone()
 -> Res<()> {
-    // Design 6.3 sets the limit per request: a clone carries this call's, the transport the default.
     let fake = FakeServer::start([Reply::stall("never"), Reply::text("ok")]).await?;
     let base = transport(&fake.url())?;
     let quick = base.with_first_byte(Duration::from_millis(150));

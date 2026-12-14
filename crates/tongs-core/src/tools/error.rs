@@ -1,9 +1,3 @@
-//! `ToolError`: every way a tool call is refused or fails, by name (R3, design §12).
-//!
-//! Each variant has two texts. `Display` is for a person: `<name>: <what> — <next step>`, printed as is by the CLI and
-//! sent by ACP. [`ToolError::for_model`] is for the model: one sentence, what happened and what to do next, written
-//! so a small local model can act on it.
-
 use std::io;
 
 use thiserror::Error;
@@ -22,37 +16,26 @@ use crate::skills::SkillError;
 use crate::todo::TodoError;
 use crate::workfolder::{Special, WorkFolderError};
 
-/// How many line numbers an ambiguous edit names.
 // PIN(2026-12-09): design value; enough for a model to pick one place to widen, few enough to stay one line.
 pub(crate) const AMBIGUOUS_LINES_SHOWN: usize = 5;
 
-/// How many characters of each side of the first difference an edit's `no_match` shows.
 // PIN(2026-12-11): design value; enough to see a missing comma, a carriage return or an indent, short enough that a
 // model that repeats the call does not repeat a page of text back.
 pub(crate) const MISMATCH_SHOWN: usize = 24;
 
-/// Where an edit's `old_text` first stops being the file's text: what a model that got it wrong needs to change.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Near {
-    /// Not even the first character of `old_text` is in the file.
     Nowhere {
-        /// That character.
         first: char,
     },
-    /// The longest prefix of `old_text` that occurs in the file, at its first occurrence.
     Prefix {
-        /// How many characters of `old_text` occur there.
         chars: usize,
-        /// The 1-based line the prefix starts on.
         line: usize,
-        /// What `old_text` has next, as many characters as `MISMATCH_SHOWN` allows.
         wanted: String,
-        /// What the file has there, as many characters as `MISMATCH_SHOWN` allows; empty at the end of the file.
         found: String,
     },
 }
 
-/// How a person is told which tools exist, after an unknown tool's name.
 fn tools_are(known: &[String]) -> String {
     if known.is_empty() {
         "this session has no tools".to_owned()
@@ -61,7 +44,6 @@ fn tools_are(known: &[String]) -> String {
     }
 }
 
-/// How the model is told which tools exist, in the unknown tool's refusal.
 fn tools_are_for_model(known: &[String]) -> String {
     if known.is_empty() {
         "This session has no tools.".to_owned()
@@ -70,159 +52,78 @@ fn tools_are_for_model(known: &[String]) -> String {
     }
 }
 
-/// What the unknown tool's refusal ends with: the model is sent back to its answer, not to another way round.
 const UNKNOWN_TOOL_END: &str = "If the task needs something none of these does, say so in your answer instead of looking for another way.";
 
-/// A refusal or failure of a tool call.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ToolError {
-    /// No registered tool has this name.
     #[error("unknown_tool: no tool is named {name:?} — {}", tools_are(.known))]
-    UnknownTool {
-        /// The name the call used, as received.
-        name: String,
-        /// The names of the tools that do exist, in the session's order; empty when the session has none.
-        known: Vec<String>,
-    },
-    /// Two tools were registered under one name.
+    UnknownTool { name: String, known: Vec<String> },
     #[error(
         "duplicate_tool: a tool named {name:?} is already registered — give each tool one name"
     )]
-    DuplicateTool {
-        /// The name.
-        name: String,
-    },
-    /// A tool name outside the rule.
+    DuplicateTool { name: String },
     #[error(
         "bad_tool_name: {name:?} is not a tool name — use 1 to 64 lowercase letters, digits and underscores, starting with a letter"
     )]
-    BadToolName {
-        /// The text.
-        name: String,
-    },
-    /// A tool's schema is malformed.
+    BadToolName { name: String },
     #[error(
         "bad_schema: the schema of {tool} is unusable at {at} ({detail}) — fix the tool's schema"
     )]
     BadSchema {
-        /// The tool.
         tool: String,
-        /// Where in the schema, as a JSON pointer.
         at: String,
-        /// What is wrong.
         detail: String,
     },
-    /// The arguments break the tool's schema or cannot be read.
     #[error(
         "bad_arguments: {tool}: {detail} — send the call again with arguments that match the schema"
     )]
-    BadArguments {
-        /// The tool.
-        tool: String,
-        /// What is wrong, as the parser found it.
-        detail: String,
-    },
-    /// The work-folder limit refused a path.
+    BadArguments { tool: String, detail: String },
     #[error(transparent)]
     WorkFolder(#[from] WorkFolderError),
-    /// The approval hook failed or was cancelled.
     #[error(transparent)]
     Approval(#[from] ApprovalError),
-    /// The executor could not run a command.
     #[error(transparent)]
     Exec(#[from] ExecError),
-    /// An MCP server failed, or one of its tools reported an error.
     #[error(transparent)]
     Mcp(#[from] McpError),
-    /// A note was refused, or a notes file cannot be used (`remember`, `forget`).
     #[error(transparent)]
     Memory(#[from] MemoryError),
-    /// The outbox refused the `tell` call, or cannot be written (design §7.9).
     #[error(transparent)]
     Outbox(#[from] OutboxError),
-    /// `page` could not open the page in a browser.
     #[error(transparent)]
     Page(#[from] PageError),
-    /// The `todo` call's list is over a bound (design §7.1).
     #[error(transparent)]
     Todo(#[from] TodoError),
-    /// The `skill` tool could not find or read the named skill.
     #[error(transparent)]
     Skill(#[from] SkillError),
-    /// The host or the user refused the call.
     #[error(
         "rejected: the call to {tool} was not allowed ({why}) — do not repeat it; ask the user or choose another way"
     )]
-    Rejected {
-        /// The tool.
-        tool: String,
-        /// The reason the host gave, as given.
-        why: String,
-    },
-    /// The call was refused before anyone was asked: a deny rule, or plan mode.
+    Rejected { tool: String, why: String },
     #[error("{}", .0.text())]
     Barred(Bar),
-    /// A path names nothing.
     #[error("not_found: {path} does not exist — check the name with list")]
-    NotFound {
-        /// The path as shown to the model.
-        path: String,
-    },
-    /// A directory was named where a file is needed.
+    NotFound { path: String },
     #[error("not_a_file: {path} is not a file — name a file inside it")]
-    NotAFile {
-        /// The path as shown to the model.
-        path: String,
-    },
-    /// A named pipe, a socket or a device was named where a regular file is needed. It is never opened: opening a pipe
-    /// that has no writer waits for one.
+    NotAFile { path: String },
     #[error("special_file: {path} is a {what}, not a regular file — name a regular file")]
-    SpecialFile {
-        /// The path as shown to the model.
-        path: String,
-        /// What it is.
-        what: Special,
-    },
-    /// A file was named where a directory is needed.
+    SpecialFile { path: String, what: Special },
     #[error("not_a_directory: {path} is not a directory — name a directory")]
-    NotADirectory {
-        /// The path as shown to the model.
-        path: String,
-    },
-    /// The destination is taken.
+    NotADirectory { path: String },
     #[error("already_exists: {path} already exists — choose another name")]
-    AlreadyExists {
-        /// The path as shown to the model.
-        path: String,
-    },
-    /// The file is not UTF-8 text.
+    AlreadyExists { path: String },
     #[error("not_text: {path} is not UTF-8 text — this tool works on text files only")]
-    NotText {
-        /// The path as shown to the model.
-        path: String,
-    },
-    /// The file is over the size a tool handles whole.
+    NotText { path: String },
     #[error(
         "file_too_large: {path} has {bytes} and the limit is {limit} — use grep to find the part you need"
     )]
     FileTooLarge {
-        /// The path as shown to the model.
         path: String,
-        /// Its size.
         bytes: Bytes,
-        /// The limit.
         limit: Bytes,
     },
-    /// The file is an image tongs does not send: a format it recognises and does not send, an image over a bound, or a
-    /// header it cannot read. A file that is no image at all is [`ToolError::NotText`].
     #[error("{} — {}", image_detail(.path, .error), image_next(.error))]
-    Image {
-        /// The path as shown to the model.
-        path: String,
-        /// What is wrong with the image.
-        error: ImageError,
-    },
-    /// The file is an image and the session's engine does not take images, or nothing says that it does.
+    Image { path: String, error: ImageError },
     #[error(
         "cannot_see: {path} is {} image, {width}×{height}, {}; this engine takes no images ({}) — {}",
         article(*.media),
@@ -231,127 +132,67 @@ pub enum ToolError {
         .sight.next_step()
     )]
     CannotSee {
-        /// The path as shown to the model.
         path: String,
-        /// The image's format.
         media: ImageMedia,
-        /// Its width, in pixels.
         width: u32,
-        /// Its height, in pixels.
         height: u32,
-        /// The file's size.
         bytes: Bytes,
-        /// Why the engine's sight is not "sees".
         sight: Sight,
     },
-    /// The host keeps no image files, so the image a call returned could not be recorded.
     #[error(
         "no_blob_store: this host keeps no image files, so the image this call returned could not be recorded — the call's text is all there is; ask for it another way"
     )]
     NoBlobStore,
-    /// The request the image would join has no room for it (a request carries at most [`crate::image::IMAGES_PER_REQUEST`]
-    /// images, with or without a `context` configured): the call's images were not kept.
     #[error("too_many_images: {room} — {}", room.next_step())]
-    TooManyImages {
-        /// What is full.
-        room: ImagesFull,
-    },
-    /// The content to write is over the limit.
+    TooManyImages { room: ImagesFull },
     #[error(
         "content_too_large: the content has {bytes} and the limit is {limit} — write less, or split it across files"
     )]
-    ContentTooLarge {
-        /// Its size.
-        bytes: Bytes,
-        /// The limit.
-        limit: Bytes,
-    },
-    /// An edit's old text is nowhere in the file.
+    ContentTooLarge { bytes: Bytes, limit: Bytes },
     #[error(
         "no_match: the text to replace is not in {path} — read the file again and copy the text exactly"
     )]
-    NoMatch {
-        /// The path as shown to the model.
-        path: String,
-        /// Where the text first differs from the file.
-        near: Near,
-    },
-    /// An edit's old text is in more than one place.
+    NoMatch { path: String, near: Near },
     #[error(
         "ambiguous_match: the text to replace is in {count} places in {path} — add surrounding lines so it matches one place"
     )]
     AmbiguousMatch {
-        /// The path as shown to the model.
         path: String,
-        /// How many places.
         count: usize,
-        /// The first lines they start on, up to five, 1-based.
         lines: Vec<usize>,
     },
-    /// An edit would change nothing.
     #[error(
         "no_change: the old and the new text are the same in {path} — send the text you want instead"
     )]
-    NoChange {
-        /// The path as shown to the model.
-        path: String,
-    },
-    /// A search pattern that is not a regular expression.
+    NoChange { path: String },
     #[error(
         "bad_pattern: the pattern is not a valid regular expression ({detail}) — fix it, or set literal to search for the text as written"
     )]
-    BadPattern {
-        /// The parser's message.
-        detail: String,
-    },
-    /// The call would change or remove a granted root itself.
+    BadPattern { detail: String },
     #[error("is_root: {path} is the work folder itself — name something inside it")]
-    IsRoot {
-        /// The path as shown to the model.
-        path: String,
-    },
-    /// A move across two volumes.
+    IsRoot { path: String },
     #[error(
         "cross_device: {from} and {to} are on different volumes — write the file at the destination instead"
     )]
-    CrossDevice {
-        /// The source as shown to the model.
-        from: String,
-        /// The destination as shown to the model.
-        to: String,
-    },
-    /// The file system failed.
+    CrossDevice { from: String, to: String },
     #[error("io_error: {op} {path} failed ({kind}) — check the path and the permissions")]
     Io {
-        /// What was being done: `read`, `write`, `list` and so on.
         op: &'static str,
-        /// The path as shown to the model.
         path: String,
-        /// The kind the operating system reported.
         kind: io::ErrorKind,
     },
-    /// The token fired. A tool that has output so far returns it here.
     #[error("cancelled: the call was cancelled — nothing more was done")]
-    Cancelled {
-        /// What the call had produced when it stopped. Boxed so that an error is not as large as a result: `Skipped`
-        /// (an MCP tool that cannot be registered) holds a `ToolError` and the name beside it.
-        partial: Option<Box<ToolOutput>>,
-    },
-    /// A feature this platform does not have.
+    Cancelled { partial: Option<Box<ToolOutput>> },
     #[error("unsupported: {what} is not available on {platform} — use a tool that is")]
     Unsupported {
-        /// What was asked for.
         what: &'static str,
-        /// The platform.
         platform: &'static str,
     },
-    /// A worker thread of the tool died before it answered.
     #[error("worker_lost: the tool's worker stopped before it finished — try again")]
     WorkerLost,
 }
 
 impl ToolError {
-    /// The stable name of the refusal, the first word of its text.
     #[must_use]
     pub fn name(&self) -> &'static str {
         match self {
@@ -402,8 +243,6 @@ impl ToolError {
         }
     }
 
-    /// The text the model reads: one sentence that says what happened and what to do next, with no pid, no temporary
-    /// path and no time in it, so the same failure is the same bytes.
     #[must_use]
     pub fn for_model(&self) -> String {
         let name = self.name();
@@ -454,7 +293,6 @@ impl ToolError {
             Self::FileTooLarge { path, bytes, limit } => format!(
                 "{name}: {path} has {bytes} and the limit is {limit}; use grep to find the part you need."
             ),
-            // The person's text and the model's are one string for these: the name, what was found, and the way on.
             Self::Image { .. }
             | Self::CannotSee { .. }
             | Self::NoBlobStore
@@ -504,7 +342,6 @@ impl ToolError {
     }
 }
 
-/// Formats [`ToolError::NoMatch`] for the model.
 fn no_match_for_model(name: &str, path: &str, near: &Near) -> String {
     let at = match near {
         Near::Nowhere { first } => {
@@ -534,12 +371,10 @@ fn no_match_for_model(name: &str, path: &str, near: &Near) -> String {
     )
 }
 
-/// A size as a person reads it.
 fn size(bytes: Bytes) -> String {
     SizeText(bytes).to_string()
 }
 
-/// What to do about an image tongs does not send.
 fn image_next(error: &ImageError) -> &'static str {
     match error {
         ImageError::NotAnImage => "pass the file of an image",
@@ -550,13 +385,10 @@ fn image_next(error: &ImageError) -> &'static str {
     }
 }
 
-/// `a png` or `a jpeg`: the format as a sentence names it.
 fn article(media: ImageMedia) -> String {
     format!("a {}", media.name())
 }
 
-/// What is wrong with the image at `path`, as a name and a sentence: the first part of the person's text and the
-/// model's alike.
 fn image_detail(path: &str, error: &ImageError) -> String {
     match error {
         ImageError::NotAnImage => {

@@ -1,6 +1,3 @@
-//! The one rule that combines the flags, the environment and the chosen engine, as a table over the cases that matter:
-//! which engine is chosen, which value wins, and that an address given by hand never carries an engine's key.
-
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
@@ -14,7 +11,6 @@ use crate::config::file::{File, Name};
 use crate::config::load::Loaded;
 use crate::config::path::{Named, Place};
 
-/// A file with a default engine for a local server, one for a hosted API that has a key, and an MCP server.
 const FILE: &str = r#"{
   "default": "local",
   "engines": {
@@ -49,7 +45,6 @@ fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString>
     }
 }
 
-/// `flags` resolved against `FILE` and the variables `vars`.
 fn settled(flags: &Flags<'_>, vars: &[(&str, &str)]) -> Resolved {
     resolve(&loaded(FILE), flags, &env(vars)).unwrap_or_else(|error| panic!("{error}"))
 }
@@ -286,7 +281,6 @@ fn a_named_engine_with_no_address_of_its_own_is_not_given_the_variables() {
 
 #[test]
 fn an_address_given_by_hand_does_not_bring_the_defaults_model_or_key_along() {
-    // The file's default is `local`, and a default with a key would send that key to an address it never named.
     let with_key = loaded(
         r#"{"default": "zai", "engines": {"zai": {"endpoint": "https://api.example.com/v1", "model": "glm", "key_env": "ZAI_API_KEY", "exclusive": true}}}"#,
     );
@@ -344,7 +338,6 @@ fn a_switch_only_turns_its_setting_on() {
     assert!(named.exclusive, "the flag turns an engine's false on");
 }
 
-/// `flags` resolved against a file whose `reduced_motion` is `file` (absent when `None`) and the variables `vars`.
 fn motion(flags: &Flags<'_>, vars: &[(&str, &str)], file: Option<bool>) -> Resolved {
     let text = match file {
         None => "{}".to_owned(),
@@ -353,8 +346,6 @@ fn motion(flags: &Flags<'_>, vars: &[(&str, &str)], file: Option<bool>) -> Resol
     resolve(&loaded(&text), flags, &env(vars)).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// Fails unless reduced motion resolves to `on`, set by `origin` (`None`: by no one), when the flag is `flag`, the
-/// variable holds `var` and the file's `reduced_motion` is `file`.
 #[track_caller]
 fn motion_is(
     flag: bool,
@@ -481,8 +472,6 @@ fn the_flag_comes_before_the_variable_and_the_file() {
 
 #[test]
 fn the_motion_variable_is_read_whichever_engine_is_named() {
-    // `$TONGS_ENDPOINT` is not read with `--engine`, so that a named engine's key never goes to an address that was only
-    // exported; reduced motion has no key to protect and is a look, so the variable stands.
     let got = settled(
         &Flags {
             engine: Some("zai"),
@@ -505,7 +494,6 @@ fn the_motion_variable_is_read_whichever_engine_is_named() {
 fn the_motion_variable_is_one_of_three_things_by_a_table_of_words() {
     use super::{OFF_WORDS, ON_WORDS, Wish};
     let said = |text: &str| Wish::read(OsStr::new(text));
-    // Every word, as written and in the other cases (ASCII only).
     for word in ON_WORDS {
         for text in [word.to_owned(), word.to_uppercase(), capitalised(word)] {
             assert_eq!(said(&text), Some(Wish::On), "{text:?} is on");
@@ -517,8 +505,6 @@ fn the_motion_variable_is_one_of_three_things_by_a_table_of_words() {
         }
     }
     assert_eq!(said(""), Some(Wish::NotGiven), "empty says nothing");
-    // What is none of the words is not guessed at: not as on (the reading this replaced, for anything but 0), and not as
-    // off. Near misses, other numbers, other languages' yes, padding and non-ASCII look-alikes are all refused.
     for text in [
         "maybe",
         "2",
@@ -546,7 +532,6 @@ fn the_motion_variable_is_one_of_three_things_by_a_table_of_words() {
     }
 }
 
-/// `word` with its first letter in capitals.
 fn capitalised(word: &str) -> String {
     let mut letters = word.chars();
     letters
@@ -596,7 +581,6 @@ fn a_motion_variable_that_is_no_word_is_refused_by_name_with_what_it_held() {
 
 #[test]
 fn a_motion_variable_that_is_no_word_is_no_error_when_the_flag_already_says_on() {
-    // The flag wins, so with it the variable is not read, as `$TONGS_ENDPOINT` is not when `--endpoint` gives the address.
     let got = resolve(
         &loaded("{}"),
         &Flags {
@@ -613,8 +597,6 @@ fn a_motion_variable_that_is_no_word_is_no_error_when_the_flag_already_says_on()
 #[cfg(unix)]
 #[test]
 fn a_motion_variable_that_is_not_text_is_refused_like_any_other_value_that_is_no_word() {
-    // Changed from "present, not empty and not 0: on, whatever its bytes": that rule guessed on at any value but 0, and
-    // `$TONGS_REDUCED_MOTION=false` turned reduced motion on. A value that is not text is no word either.
     use std::os::unix::ffi::OsStringExt as _;
     let not_text = OsString::from_vec(vec![0xff]);
     let env = move |name: &str| (name == "TONGS_REDUCED_MOTION").then(|| not_text.clone());
@@ -629,7 +611,6 @@ fn a_motion_variable_that_is_not_text_is_refused_like_any_other_value_that_is_no
     );
 }
 
-/// `vars` and a file whose `browser_gpu` is `file` (absent when `None`), resolved.
 fn gpu(vars: &[(&str, &str)], file: Option<&str>) -> Result<Resolved, Error> {
     let text = match file {
         None => "{}".to_owned(),
@@ -744,7 +725,6 @@ fn a_gpu_variable_that_is_no_word_is_refused_by_name_with_what_it_held() {
     }
 }
 
-/// `vars` and a file whose `ask_budget` is `file` (absent when `None`), resolved.
 fn asking(vars: &[(&str, &str)], file: Option<&str>) -> Result<Resolved, Error> {
     let text = match file {
         None => "{}".to_owned(),
@@ -846,7 +826,6 @@ fn an_ask_variable_that_is_no_word_is_refused_by_name_with_what_it_held() {
     }
 }
 
-/// `vars` and a file whose `keyboard_probe` is `file` (a JSON value; absent when `None`), resolved.
 fn probing(vars: &[(&str, &str)], file: Option<&str>) -> Result<Resolved, Error> {
     let text = match file {
         None => "{}".to_owned(),
@@ -1192,7 +1171,6 @@ fn notify_is_the_files_word_or_the_bell_and_reduced_motion_does_not_touch_it() {
     );
 }
 
-/// A file whose two engines differ in what they say of the window and of compaction.
 const WINDOWS: &str = r#"{
   "default": "big",
   "engines": {
@@ -1359,8 +1337,6 @@ fn history_is_the_files_word_or_on_and_no_flag_or_variable_sets_it() {
     );
 }
 
-// 2026-12-12: the `memory` setting resolves as the history does: the file's word, on when it says nothing, and
-// a flag can only turn it off.
 #[test]
 fn memory_is_the_files_word_on_when_it_says_nothing_and_the_flag_only_turns_it_off() {
     use crate::config::Memory;
@@ -1390,8 +1366,6 @@ fn memory_is_the_files_word_on_when_it_says_nothing_and_the_flag_only_turns_it_o
     assert_eq!(memory("{}", &off), Memory::Off);
 }
 
-// 2026-12-12: `max_turns` and `timeout` resolve flag over file, and every setting that has no field of its own records
-// where it came from.
 #[test]
 fn the_bounds_of_a_run_come_from_the_flag_then_the_file_and_say_which() {
     use std::num::{NonZeroU32, NonZeroU64};
@@ -1602,7 +1576,6 @@ fn an_engine_that_takes_a_budget_takes_every_level_of_the_files_effort_and_carri
         };
         resolve(loaded, &flags, &env(&[])).unwrap_or_else(|error| panic!("{error}"))
     };
-    // No `effort_levels` is listed, and every level is taken: the budget is a number, not a word the server must know.
     let top = file(
         r#""effort": "high","#,
         r#", "effort_budgets": {"low": 2048}"#,
@@ -1702,7 +1675,6 @@ fn an_effort_the_engine_declares_is_asked_for_and_one_it_does_not_is_refused_by_
         panic!("an engine that lists none takes none");
     };
     assert!(expected.contains("this engine lists none"), "{expected}");
-    // Each declaration takes what its table row says: the switches take `off`, the field takes levels, and no one the other.
     let engine = |field: &str| {
         format!(
             r#"{{"engines": {{"a": {{"endpoint": "http://h", "effort_field": "{field}", "effort_levels": ["high"]}}}}, "default": "a"}}"#

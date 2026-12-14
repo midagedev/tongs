@@ -1,5 +1,3 @@
-//! Every failure: its text has the refusal shape, and its exit code is the one the design table gives.
-
 use std::io;
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
@@ -50,12 +48,10 @@ fn session() -> SessionId {
     SessionId::from_bytes([7; 16])
 }
 
-/// A run of a script or of a prompt that ended in `error`.
 fn play(error: PlayError) -> Failure {
     Failure::Play(Box::new(error))
 }
 
-/// Line `number` of the script `path()`, with no `cancel` before it.
 fn script_line(number: usize) -> ScriptLine {
     ScriptLine {
         script: path(),
@@ -64,7 +60,6 @@ fn script_line(number: usize) -> ScriptLine {
     }
 }
 
-/// The place of a run on line `number` of the script `path()`.
 fn line(number: usize) -> Place {
     Place::Line(Box::new(script_line(number)))
 }
@@ -85,7 +80,6 @@ fn bad_reuse() -> tongs_core::facts::FactError {
     "nonsense".parse::<ReuseModel>().unwrap_err()
 }
 
-/// The failures of the command line, the script and the settings, with the exit code each gives.
 fn setup_failures() -> Vec<(Failure, Exit)> {
     vec![
         (Failure::Args(ArgError::NoCommand), Exit::Usage),
@@ -194,12 +188,10 @@ fn setup_failures() -> Vec<(Failure, Exit)> {
     ]
 }
 
-/// A refusal of the connect whose address is not said to come from anywhere.
 fn connect(error: ConnectError) -> Failure {
     Failure::Connect { error, from: None }
 }
 
-/// A server nothing answers at.
 fn dead() -> ConnectError {
     ConnectError::Unreachable {
         endpoint: "http://127.0.0.1:8080".to_owned(),
@@ -251,8 +243,6 @@ fn a_refusal_of_the_connect_says_where_the_address_came_from_and_what_to_do_abou
             ". The address is the value of $TONGS_ENDPOINT: start a server there, or change or unset the variable"
         ),
     );
-    // A server that answered with no list route, or with what is not a list, is a server at some address that may not be
-    // its base: the step is to fix the address, not to start a server.
     let answered = ConnectError::Refused {
         endpoint: "http://h".to_owned(),
         status: 404,
@@ -273,7 +263,6 @@ fn a_refusal_of_the_connect_says_where_the_address_came_from_and_what_to_do_abou
         ) && !text.contains("start a server"),
         "{text}"
     );
-    // A refusal that is not about the address says nothing of where it came from: a key, a limit, a fault of its own.
     for status in [401, 429, 503] {
         let ConnectError::Refused {
             endpoint, error, ..
@@ -308,7 +297,6 @@ fn a_refusal_of_the_connect_says_where_the_address_came_from_and_what_to_do_abou
     }
 }
 
-/// The failures of attaching to the server.
 fn connect_failures() -> Vec<(Failure, Exit)> {
     vec![
         (
@@ -365,7 +353,6 @@ fn connect_failures() -> Vec<(Failure, Exit)> {
     ]
 }
 
-/// The ways the session cannot be made or moved, with the exit code each must give.
 fn session_failures() -> Vec<(Failure, Exit)> {
     vec![
         (
@@ -438,7 +425,6 @@ fn session_failures() -> Vec<(Failure, Exit)> {
     ]
 }
 
-/// The refusal of a header longer than a store reads.
 fn too_large() -> SessionError {
     SessionError::Journal(JournalError::HeaderTooLarge {
         session: session(),
@@ -449,7 +435,6 @@ fn too_large() -> SessionError {
     })
 }
 
-/// The failures of the harness and of a run, and of the output.
 fn run_failures() -> Vec<(Failure, Exit)> {
     vec![
         (Failure::Ids(IdsError::NoRandomness), Exit::Internal),
@@ -569,7 +554,6 @@ fn run_failures() -> Vec<(Failure, Exit)> {
     ]
 }
 
-/// The failures of the prompt, the project file and `--continue`, with the exit code each gives.
 fn first_hour_failures() -> Vec<(Failure, Exit)> {
     vec![
         (Failure::Prompt(input::Error::Empty), Exit::Usage),
@@ -671,7 +655,6 @@ fn first_hour_failures() -> Vec<(Failure, Exit)> {
     ]
 }
 
-/// One failure of every kind the command can end in, with the exit code it must give.
 fn table() -> Vec<(Failure, Exit)> {
     let mut all = setup_failures();
     all.extend(first_hour_failures());
@@ -946,7 +929,6 @@ fn the_flag_is_put_after_the_name_so_the_core_text_names_where_the_value_came_fr
     );
 }
 
-/// A value of the config file's key `key`.
 fn in_file(key: &str) -> Origin {
     Origin::file(std::path::Path::new("/p/config.json"), key.to_owned())
 }
@@ -1207,7 +1189,6 @@ fn a_run_of_a_prompt_names_no_place_where_a_script_names_its_file_and_line() {
             .to_string()
             .contains("the run at the prompt vanished"),
     );
-    // A script is named by its file, and by the line a run is on.
     let text = play(PlayError::RunVanished { at: line(5) }).to_string();
     assert!(
         text.contains("the run at script s.txt, line 5 vanished"),
@@ -1255,7 +1236,6 @@ fn an_answer_that_is_not_whole_says_what_ended_it_and_where_what_arrived_is() {
     );
 }
 
-/// `no_session_to_continue` with the counts, as a person reads it.
 fn nothing_to_continue(elsewhere: usize, unrecorded: usize, unreadable: usize) -> String {
     Failure::NoSessionToContinue {
         elsewhere,
@@ -1341,7 +1321,6 @@ fn a_session_of_another_folder_or_of_none_is_refused_by_name_with_both_folders_a
     );
 }
 
-/// A folder as the disk can hold it: a line break, an escape sequence and a space in one name.
 const WILD: &str = "/work/a\nb\x1b[2J c";
 
 #[test]
@@ -1512,8 +1491,6 @@ fn a_project_file_that_cannot_be_used_is_told_to_a_command_line_with_the_flag_it
     );
 }
 
-/// What a hostile server sends in an error: an 8-bit CSI, a bidi override, an escape sequence and a line break, in the
-/// error's type and in its message.
 fn hostile() -> ServerError {
     ServerError {
         kind: Some("bad\u{9b}31m_type".to_owned()),
@@ -1522,8 +1499,6 @@ fn hostile() -> ServerError {
     }
 }
 
-/// The failed runs whose refusal line quotes the server: the plain arm, the key arm (401, 403), a stream error and a
-/// run that gave up its retries.
 fn hostile_runs() -> Vec<RunError> {
     vec![
         RunError::Engine(EngineError::Http {
@@ -1559,9 +1534,6 @@ fn hostile_runs() -> Vec<RunError> {
     ]
 }
 
-/// Added 2026-12-13: the refusal line of a failed run printed the server's error text as it came, so a terminal
-/// read an 8-bit CSI or a bidi override out of a server's reply. FAIL-first: against the old `play_failed`, each of the
-/// runs below printed U+009B, U+202E, U+001B and a raw line break.
 #[test]
 fn the_refusal_line_of_a_failed_run_holds_no_character_a_terminal_acts_on() {
     for index in 0..hostile_runs().len() {
@@ -1580,9 +1552,6 @@ fn the_refusal_line_of_a_failed_run_holds_no_character_a_terminal_acts_on() {
     }
 }
 
-/// Added 2026-12-13: the run of a prompt that ends on a stream that broke tells a person at the command line what to
-/// type, not `resume_run` (an embedder's name) or a script's `resume` line; a script's line keeps the core's words.
-/// FAIL-first: the line ended with the embedder's advice, `resume_run` and a `resume` line in a script.
 #[test]
 fn a_stream_that_broke_in_a_prompt_run_names_the_commands_that_go_on_from_the_session() {
     let broke = || {
@@ -1631,9 +1600,6 @@ fn a_stream_that_broke_in_a_prompt_run_names_the_commands_that_go_on_from_the_se
     }
 }
 
-/// Added 2026-12-13: a prompt run whose stream failed again and again ends `engine_unavailable`, and its line
-/// names the failure and the retries, never the embedder's `resume_run`. FAIL-first: `refused` wrote the engine error's own
-/// text there, advice and all, so the line ended with the embedder's `resume_run` advice.
 #[test]
 fn a_stream_that_failed_through_every_retry_ends_in_a_line_without_an_embedders_name() {
     let gave_up = GaveUp::Exhausted {

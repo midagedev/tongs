@@ -1,14 +1,4 @@
 #![cfg(test)]
-//! Seeing a picture through the whole loop (the vision design §h, R1b): the built-in `shell` and `read` tools, a harness
-//! with the OpenAI adapter and a disk store, and the fake in a dialect that reads images or one that refuses them.
-//!
-//! - a model that has a command write `shot.png` and then `read`s it sees the picture in its next request: the fake
-//!   echoes the length and SHA-256 of what it decoded, and the test compares them with the fixture;
-//! - what the harness knows of the engine's sight (configured, declared or neither) decides what `read` says;
-//! - a host with no blob store gets a named tool result, and the run goes on;
-//! - an image is read from its blob when the path that holds it is projected, once for a process, and not before;
-//! - an engine that takes no images is not sent a path that holds one (`images_need_sight`), and one that was believed to
-//!   and refuses is `image_refused`, with its own words.
 
 #[path = "common/disk.rs"]
 #[expect(
@@ -46,9 +36,7 @@ use tongs_fake::{
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// The red fixture's SHA-256, as `shasum -a 256` prints it.
 const RED_SHA: &str = "43d63867d042774ecd99695af8b9cd3de38098727e5ebf8fed47e30a58b768fa";
-/// The green fixture's SHA-256, as `shasum -a 256` prints it.
 const GREEN_SHA: &str = "3ddf87964da0212694a67596c6aef0b1c34727c8a4f419904a5768617a3b98d1";
 
 fn root() -> PathBuf {
@@ -59,7 +47,6 @@ fn fixture_path(name: &str) -> PathBuf {
     root().join("tests/fixtures/images").join(name)
 }
 
-/// The work folder of a test's directory, with the red and green fixtures in it as `red.png` and `green.png`.
 fn work_in(dir: &Path) -> Res<WorkFolder> {
     let work = dir.join("work");
     fs::create_dir_all(&work)?;
@@ -68,7 +55,6 @@ fn work_in(dir: &Path) -> Res<WorkFolder> {
     Ok(WorkFolder::new([work])?)
 }
 
-/// A server in the dialect of `profile` that answers `replies` in order and reads images, or refuses them.
 async fn serve(
     profile: Profile,
     images: ImageInput,
@@ -81,17 +67,12 @@ async fn serve(
         .await?)
 }
 
-/// What a test says of the harness it opens: the engine's configured sight and where the blobs are.
 struct Seats {
-    /// The `vision` key of the engine in the config file, if there is one.
     vision: Option<bool>,
-    /// The blob store, or none.
     blobs: Option<Arc<dyn BlobStore>>,
-    /// The `reuse` fact of the engine (`--reuse`'s grammar), when a test prices requests.
     reuse: Option<&'static str>,
 }
 
-/// A harness over the sessions in `dir` on `server`, with the built-in `shell` and `read`.
 async fn harness(
     dir: &Path,
     server: &FakeServer,
@@ -126,7 +107,6 @@ async fn harness(
     Ok((Harness::new(config)?, store))
 }
 
-/// A harness that keeps its blobs beside the journals and has the engine's sight configured as `vision` says.
 async fn seeing(
     dir: &Path,
     server: &FakeServer,
@@ -159,7 +139,6 @@ fn read_call(id: &str, path: &str) -> ToolCallReply {
     ToolCallReply::new(id, "read", format!(r#"{{"path":"{path}"}}"#))
 }
 
-/// The chat requests the server was sent, in order.
 fn chats(server: &FakeServer) -> Vec<RecordedRequest> {
     server
         .requests()
@@ -168,7 +147,6 @@ fn chats(server: &FakeServer) -> Vec<RecordedRequest> {
         .collect()
 }
 
-/// A request body's messages as JSON values.
 fn messages(body: &str) -> Vec<Value> {
     let mut value: Value = serde_json::from_str(body).unwrap();
     serde_json::from_value(value["messages"].take())
@@ -182,7 +160,6 @@ fn roles(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// The text of the last message of `role` in `body`.
 fn last_text(body: &str, role: &str) -> String {
     let all = messages(body);
     let message = all
@@ -201,7 +178,6 @@ fn last_text(body: &str, role: &str) -> String {
         .join("\n")
 }
 
-/// The final answer's text of a run.
 fn answer(end: &RunEnd) -> String {
     let EntryBody::Assistant(entry) = &end.last.body else {
         panic!("the run ended on {:?}, not on an answer", end.last.body);
@@ -229,8 +205,6 @@ async fn ask(session: &Session, text: &str) -> Result<RunEnd, RunError> {
         .prompt(UserInput::typed(text), CancellationToken::new())
         .await
 }
-
-// ---- the picture the model just made -------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_picture_the_model_has_a_command_write_is_the_picture_it_sees_next() -> Res<()> {
@@ -354,7 +328,6 @@ async fn the_viewer_and_the_list_read_the_lines_and_never_a_blob() -> Res<()> {
     };
     let listed_with = card(harness.sessions().await?);
 
-    // The blobs are gone, as when a journal is copied without them: the viewer and the list are the same.
     fs::remove_dir_all(session_dir(dir.path(), id).join("blobs"))?;
     let without = seen(&harness.view_session(&id).await?);
     assert_eq!(
@@ -378,13 +351,9 @@ async fn the_viewer_and_the_list_read_the_lines_and_never_a_blob() -> Res<()> {
     Ok(())
 }
 
-// ---- what the harness knows of the engine's sight ----------------------------------------------------------------------
-
 #[tokio::test]
 async fn the_sight_of_a_session_is_what_the_config_says_and_nothing_else_the_fake_declares()
 -> Res<()> {
-    // This fake serves no `/props` (the route is opt-in, `FakeBuilder::props`), so nothing is declared: the config key is
-    // the only word there is.
     for (vision, want, shown) in [
         (Some(true), true, true),
         (Some(false), false, false),
@@ -434,8 +403,6 @@ async fn the_sight_of_a_session_is_what_the_config_says_and_nothing_else_the_fak
     Ok(())
 }
 
-/// A server of `profile` that serves `/props` as `route` says, reads or refuses images as `images` says, and answers
-/// `replies`.
 async fn serve_declaring(
     profile: Profile,
     route: PropsRoute,
@@ -450,13 +417,9 @@ async fn serve_declaring(
         .await?)
 }
 
-/// The review's test gap: `/props` to the connect, to the session's sight, to what a `read` of a picture does, end to
-/// end and on each captured dialect. The config says nothing (`Seats::vision` is `None`), so the server's declaration is
-/// the only word there is.
 #[tokio::test]
 async fn what_a_server_declares_at_props_decides_whether_read_shows_a_picture() -> Res<()> {
     for profile in [Profile::Slot, Profile::Bloomery] {
-        // (what /props declares, whether the session sees, what read's result starts with, whether a picture is sent)
         for (route, sees, result, sent) in [
             (PropsRoute::Sees, true, "red.png: png image, 8×6", true),
             (
@@ -516,8 +479,6 @@ async fn what_a_server_declares_at_props_decides_whether_read_shows_a_picture() 
     Ok(())
 }
 
-/// A server that declares it takes images and refuses them is the case the first test of this file cannot make: its
-/// `/props` says yes, the request says no.
 #[tokio::test]
 async fn a_server_that_declares_images_and_refuses_them_is_image_refused() -> Res<()> {
     let server = serve_declaring(
@@ -543,8 +504,6 @@ async fn a_server_that_declares_images_and_refuses_them_is_image_refused() -> Re
     server.shutdown().await?;
     Ok(())
 }
-
-// ---- a host with no blob store ------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_host_with_nowhere_to_keep_an_image_gets_a_named_result_and_the_run_goes_on() -> Res<()> {
@@ -592,11 +551,6 @@ async fn a_host_with_nowhere_to_keep_an_image_gets_a_named_result_and_the_run_go
     Ok(())
 }
 
-// ---- the count of images in a request ----------------------------------------------------------------------------------------
-
-/// The review's F5, as a run sees it: twenty-one pictures read in one session, with no `context` configured (the host
-/// config here has none, so nothing arms a compaction). The twenty-first read is answered `too_many_images`, with what to
-/// do, and no more than twenty pictures are in any request; before the fix all twenty-one were kept and sent.
 #[tokio::test]
 async fn the_twenty_first_picture_a_session_reads_is_refused_by_name_whatever_is_configured()
 -> Res<()> {
@@ -634,9 +588,9 @@ async fn the_twenty_first_picture_a_session_reads_is_refused_by_name_whatever_is
         .last()
         .expect("the request after the twenty-first read");
     let result = last_text(&after_the_last.body, "tool");
-    // Re-pinned 2026-12-11 (the second review of image input, item 5): the advice names what can succeed. A compaction
-    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it says
-    // (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
+    // RE-PIN(2026-12-11): (the second review of image input, item 5): the advice names what can succeed. A compaction
+    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it
+    // says (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
     assert_eq!(
         result,
         "too_many_images: the request already carries 20 images and one request carries at most 20, so the images this call returned were not kept — ask the user to send one more message and then run /compact (it keeps the last turn whole, so it frees only the images of earlier turns), or to branch back before an earlier image; then read the image again",
@@ -644,8 +598,6 @@ async fn the_twenty_first_picture_a_session_reads_is_refused_by_name_whatever_is
     );
     Ok(())
 }
-
-// ---- a repair that removed a blob ------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_blob_swept_at_open_is_an_event_with_its_count_and_a_second_open_has_none() -> Res<()> {
@@ -668,7 +620,6 @@ async fn a_blob_swept_at_open_is_an_event_with_its_count_and_a_second_open_has_n
     drop(harness);
     server.shutdown().await?;
 
-    // The crash between a blob and the line that names it: a blob no line names.
     let server = serve(Profile::Bloomery, ImageInput::Read, []).await?;
     let (harness, store_again) = seeing(dir.path(), &server, 2, Some(true)).await?;
     drop(store);
@@ -715,9 +666,6 @@ async fn a_blob_swept_at_open_is_an_event_with_its_count_and_a_second_open_has_n
     Ok(())
 }
 
-// ---- lazy loading -------------------------------------------------------------------------------------------------------
-
-/// A blob store that counts what is read from it.
 struct Counting {
     inner: Arc<DirStore>,
     reads: Mutex<Vec<BlobHash>>,
@@ -770,13 +718,10 @@ impl BlobStore for Counting {
     }
 }
 
-/// A session left in `dir` with two heads: `main` holds the red picture, `early` (the user's entry, then a turn of its own)
-/// the green one. The active head is `early`, the one worked on last.
 async fn left_with_two_pictures(dir: &Path) -> Res<SessionId> {
     left_with_two_pictures_on(dir, "early").await
 }
 
-/// [`left_with_two_pictures`] with `active` the head the session is left on: `early`, or `main` (switched back to).
 async fn left_with_two_pictures_on(dir: &Path, active: &str) -> Res<SessionId> {
     let server = serve(
         Profile::Bloomery,
@@ -866,7 +811,6 @@ async fn a_lost_blob_of_another_head_does_not_touch_the_head_in_use_and_refuses_
 -> Res<()> {
     let dir = TempDir::new();
     let id = left_with_two_pictures(dir.path()).await?;
-    // `main` holds red; break its blob.
     fs::remove_file(session_dir(dir.path(), id).join("blobs").join(RED_SHA))?;
     let server = serve(
         Profile::Bloomery,
@@ -914,9 +858,6 @@ async fn a_lost_blob_of_another_head_does_not_touch_the_head_in_use_and_refuses_
     Ok(())
 }
 
-// ---- an engine that takes no images -------------------------------------------------------------------------------------
-
-/// A session left in `dir` that ran a turn with the red picture and one after it; the user's entry, which a branch can start from.
 async fn left_with_red(dir: &Path) -> Res<(SessionId, EntryId)> {
     let server = serve(
         Profile::Bloomery,
@@ -931,7 +872,6 @@ async fn left_with_red(dir: &Path) -> Res<(SessionId, EntryId)> {
     let (harness, _store) = seeing(dir, &server, 1, Some(true)).await?;
     let session = harness.new_session(spec(work_in(dir)?)).await?;
     ask(&session, "Look at red.png.").await?;
-    // A second turn, so that a compaction has a turn to keep and the one with the picture to summarize.
     ask(&session, "Thanks.").await?;
     let user = session
         .tree()
@@ -1078,8 +1018,6 @@ async fn a_server_believed_to_see_that_refuses_the_picture_is_image_refused_with
     Ok(())
 }
 
-/// The review's F2: any 400 to a request with a picture was `image_refused`, whatever the server said. A server whose
-/// 400 does not say images are the cause keeps its own class and text, and one hint follows it.
 #[tokio::test]
 async fn a_400_that_does_not_say_images_keeps_its_own_error_and_gains_one_hint() -> Res<()> {
     let words =
@@ -1125,8 +1063,6 @@ async fn a_400_that_does_not_say_images_keeps_its_own_error_and_gains_one_hint()
     Ok(())
 }
 
-/// Item 8 of the review: a server's message with a newline in it is several lines already, and the hint goes on a line of
-/// its own, whole, instead of being the tail of the server's last line.
 #[tokio::test]
 async fn a_400_whose_message_has_a_newline_gets_the_hint_on_its_own_line() -> Res<()> {
     let words = "the request was refused:\nmax_tokens must be below 4096";
@@ -1164,8 +1100,6 @@ async fn a_400_whose_message_has_a_newline_gets_the_hint_on_its_own_line() -> Re
             && lines[2].ends_with("before the call that made them"),
         "the hint is a whole line of its own: {shown:?}"
     );
-    // R3 asks of a line `<name>: <what> — <next step>`: the hint line is one, named `hint`, so it is well formed whether or
-    // not the server's message above it is.
     let (name, rest) = lines[2].split_once(": ").expect("the hint line has a name");
     assert!(
         name == "hint" && rest.matches(" — ").count() == 1,
@@ -1183,8 +1117,6 @@ async fn a_400_whose_message_has_a_newline_gets_the_hint_on_its_own_line() -> Re
     Ok(())
 }
 
-/// Item 2 of the review: llama-server answers a text-only model's picture with 500, not 400. Its own words are the
-/// refusal on a 500; a 500 in other words is the server's failure and gets no guess about pictures.
 #[tokio::test]
 async fn a_500_in_the_words_of_no_image_input_is_image_refused_and_a_500_of_other_words_is_the_engines_failure()
 -> Res<()> {
@@ -1264,13 +1196,8 @@ async fn a_400_on_a_path_with_no_picture_is_the_engines_error_and_not_the_pictur
     Ok(())
 }
 
-// ---- the switch prices of a session that read a picture (the image-input review's F1) -----------------------------------
-
-/// The engine's reuse fact, so that a request has a price a figure can be read from.
 const REUSE: &str = "live-append:1";
 
-/// Every branch point of `session`'s tree with the price [`Session::price`] gives it alone: what [`Session::prices`] must
-/// hold, entry for entry.
 async fn priced_one_by_one(session: &Session) -> Res<Vec<(EntryId, Price)>> {
     let view = session.tree().await?;
     let mut each = Vec::new();
@@ -1343,23 +1270,15 @@ async fn every_branch_point_after_a_picture_is_priced_as_a_price_alone_prices_it
 #[tokio::test]
 async fn a_branch_whose_picture_is_not_held_is_priced_by_name_and_the_head_in_use_by_figure()
 -> Res<()> {
-    // `early` is in use: the picture that is not held (red) is under the first child of the fork, `main`'s.
     other_head_priced_by_name("early").await
 }
 
-/// With `main` in use the picture that is not held (green) is under a child of the fork that is not the first: the walk's
-/// copy for it goes on past the fork and prices every entry below the picture by name, as the first child's does. This is
-/// not the review's M3: a copy pushed strictly (`push` for `push_open` at the fork) drops a child only when the child's own
-/// entry names the picture, and a session cannot make that entry a later child (a branch at a call that waits is refused);
-/// `journal::tests::a_later_child_that_names_a_picture_not_held_is_priced_by_name_and_not_dropped_from_the_walk` is the M3 test.
 #[tokio::test]
 async fn a_picture_not_held_under_the_later_branch_of_a_fork_is_priced_by_name_as_well() -> Res<()>
 {
     other_head_priced_by_name("main").await
 }
 
-/// A session left on `active`, opened again: the other head's picture is not held, so every entry from the tool entry
-/// that names it on is priced `image_unavailable` with that entry, and the head in use is priced by figure.
 async fn other_head_priced_by_name(active: &str) -> Res<()> {
     let dir = TempDir::new();
     let id = left_with_two_pictures_on(dir.path(), active).await?;
@@ -1432,9 +1351,6 @@ async fn other_head_priced_by_name(active: &str) -> Res<()> {
     Ok(())
 }
 
-// ---- many pictures, many turns: room, compaction and the prefix (the second review's items 6a and 6b) ---------------
-
-/// `n` pictures in the work folder of `dir` as `r0.png` ... `r{n-1}.png`, each the red fixture's bytes.
 fn seed_pictures(dir: &Path, n: usize) -> Res<()> {
     for k in 0..n {
         fs::copy(
@@ -1445,11 +1361,6 @@ fn seed_pictures(dir: &Path, n: usize) -> Res<()> {
     Ok(())
 }
 
-/// What the advice of `too_many_images` claims, in the order it claims it. A compaction keeps the last turn whole: after
-/// twenty reads in one turn `/compact` says `nothing_to_compact` and the next read is refused (measured by the second
-/// review, on the build before this fix); after one more message a compaction summarizes the turn, and the pictures
-/// before its cut are not carried by the next request, so the read goes through. A room counted over the whole path and
-/// not from the cut (the review's M6) refuses that last read.
 #[tokio::test]
 async fn after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room()
 -> Res<()> {
@@ -1458,10 +1369,8 @@ async fn after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one
         .collect();
     replies.extend([
         Reply::text("Twenty."),
-        // Turn 2: a read that is refused, and the answer to the refusal.
         Reply::tool_call(read_call("c20", "r20.png")),
         Reply::text("It was refused."),
-        // The compaction's summary, then turn 3's read and its answer.
         Reply::text("Summary of the first turn: twenty pictures were read, one was refused, and nothing else is open."),
         Reply::tool_call(read_call("c21", "r20.png")),
         Reply::text("Seen."),
@@ -1513,7 +1422,6 @@ async fn after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one
     Ok(())
 }
 
-/// The raw text of each message of a request body, as the server received it.
 fn raw_messages(body: &str) -> Vec<String> {
     #[derive(serde::Deserialize)]
     struct Body<'a> {
@@ -1528,9 +1436,6 @@ fn raw_messages(body: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every request of a run extends the one before it byte for byte: each message of the earlier is the same bytes in the
-/// later, compared as raw JSON, so a picture's base64 and the label before it are what they were. That is what keeps the
-/// engine's cache.
 fn every_request_extends_the_one_before(sent: &[RecordedRequest], what: &str) {
     for (at, pair) in sent.windows(2).enumerate() {
         let (earlier, later) = (raw_messages(&pair[0].body), raw_messages(&pair[1].body));
@@ -1553,8 +1458,6 @@ fn every_request_extends_the_one_before(sent: &[RecordedRequest], what: &str) {
     }
 }
 
-/// The prefix of a session with pictures, in one process across turns: the tests that held it read a session back from its
-/// files (`tests/images.rs`), and none ran several turns without reopening.
 #[tokio::test]
 async fn across_three_turns_with_pictures_every_request_extends_the_one_before_byte_for_byte()
 -> Res<()> {
@@ -1589,8 +1492,6 @@ async fn across_three_turns_with_pictures_every_request_extends_the_one_before_b
     Ok(())
 }
 
-/// The same up to the bound: a read each call of one turn, twenty pictures carried and the twenty-first refused, and every
-/// one of the twenty-two requests extends the one before.
 #[tokio::test]
 async fn across_twenty_one_reads_every_request_extends_the_one_before_byte_for_byte() -> Res<()> {
     let mut replies: Vec<Reply> = (0..21)

@@ -1,61 +1,36 @@
-//! Compact `.gitignore` and glob matcher for `list`, `grep --glob`, and `stop_checks`.
-//!
-//! Replaces `ignore` + `globset` (and their transitive `aho-corasick` / `walkdir` / `crossbeam` / `regex-automata`
-//! engines) with a direct, linear-space path/segment matcher supporting `.gitignore` rules (comments, trailing-space
-//! trimming, `!` negation, anchored `/`, dir-only trailing `/`, `**`, `*`, `?`, `[...]` classes, `\` escapes) and
-//! brace expansion `{a,b}` for `grep` / `stop_checks` globs.
-
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// Maximum brace-expanded variants from one glob pattern, bounding worst-case compile time.
 // PIN(2026-12-13): design bound; 64 alternatives covers any realistic file-extension brace group (`*.{rs,toml,md}`)
 // while preventing exponential expansion from adversarial nested braces.
 const MAX_BRACE_EXPANSIONS: usize = 64;
 
-/// Whether a rule set ignores, whitelists, or has no opinion on a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Match {
-    /// No rule matched.
     None,
-    /// A positive ignore rule (or negated override) matched.
     Ignore,
-    /// A negated ignore rule (or positive override) matched.
     Whitelist,
 }
 
-/// Whether a glob override may match inside a directory subtree or unconditionally negates every path beneath it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SubtreeMatch {
-    /// This override has no opinion on descendants of the directory.
     None,
-    /// A positive rule in this override can match at least one path beneath the directory.
     MayMatch,
-    /// A negated rule in this override unconditionally matches every path beneath the directory.
     UnmatchesAll,
 }
 
-/// Structured cause of a malformed glob pattern (R3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum GlobErrorKind {
-    /// Pattern was empty or had no path segments.
     Empty,
-    /// Trailing backslash without an escaped character.
     DanglingEscape,
-    /// Unclosed `[...]` character class.
     UnclosedClass,
-    /// Inverted character class range (for example `[z-a]`).
     InvertedRange,
-    /// Brace expansion exceeded [`MAX_BRACE_EXPANSIONS`].
     TooManyBraces,
-    /// Closing `}` without a matching `{`.
     UnmatchedClosingBrace,
-    /// Unclosed `{` brace group.
     UnclosedBrace,
 }
 
 impl GlobErrorKind {
-    /// Human-readable cause for display messages.
     pub(super) const fn detail(self) -> &'static str {
         match self {
             Self::Empty => "glob pattern is empty",
@@ -69,7 +44,6 @@ impl GlobErrorKind {
     }
 }
 
-/// Error returned when a glob pattern is malformed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct GlobError {
     kind: GlobErrorKind,
@@ -80,7 +54,6 @@ impl GlobError {
         Self { kind }
     }
 
-    /// Structured cause of why the glob was rejected.
     pub(super) const fn kind(self) -> GlobErrorKind {
         self.kind
     }
@@ -92,14 +65,12 @@ impl fmt::Display for GlobError {
     }
 }
 
-/// One element inside a `[...]` character class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClassItem {
     Single(char),
     Range(char, char),
 }
 
-/// One token of a single path-segment wildcard pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Token {
     Literal(char),
@@ -111,16 +82,12 @@ enum Token {
     },
 }
 
-/// One path segment of a compiled glob pattern.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Segment {
-    /// `**`: matches zero or more path segments.
     DoubleStar,
-    /// Matches one path segment (no `/`).
     Pattern(Vec<Token>),
 }
 
-/// One compiled glob pattern (either anchored to a root or matching the basename at any depth).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Rule {
     negated: bool,
@@ -148,7 +115,6 @@ impl Rule {
         if self.anchored {
             match_segments(&self.segments, &parts)
         } else {
-            // Unanchored multi-segment pattern (only via `**` without `/`, or general suffix match).
             for start in 0..parts.len() {
                 if let Some(tail) = parts.get(start..)
                     && match_segments(&self.segments, tail)
@@ -160,18 +126,14 @@ impl Rule {
         }
     }
 
-    /// Whether there exists any non-empty relative path strictly beneath `dir_parts` that matches this rule.
     fn could_match_under(&self, dir_parts: &[&str]) -> bool {
         if !self.anchored {
-            // An unanchored basename/suffix pattern can match a descendant inside any directory.
             return !self.segments.is_empty();
         }
         let reachable = reachable_after_prefix(&self.segments, dir_parts);
         reachable.iter().take(self.segments.len()).any(|&ok| ok)
     }
 
-    /// Whether this rule unconditionally matches every non-empty file path strictly beneath `dir_parts` (for example
-    /// `!tests/scratch/**` over `["tests", "scratch"]`).
     fn covers_subtree(&self, dir_parts: &[&str]) -> bool {
         if self.dir_only {
             return false;
@@ -190,7 +152,6 @@ impl Rule {
     }
 }
 
-/// A compiled `.gitignore` file rooted at `root`.
 #[derive(Clone, Debug)]
 pub(super) struct Gitignore {
     root: PathBuf,
@@ -198,8 +159,6 @@ pub(super) struct Gitignore {
 }
 
 impl Gitignore {
-    /// Parses `.gitignore` lines rooted at `root`, skipping blank lines, comments, and malformed patterns just as git
-    /// does.
     pub(super) fn parse(root: PathBuf, text: &str) -> Self {
         let mut rules = Vec::new();
         for raw_line in text.lines() {
@@ -210,8 +169,6 @@ impl Gitignore {
         Self { root, rules }
     }
 
-    /// Evaluates `path` (which may be absolute under `root` or relative) against these rules; the last matching rule
-    /// wins.
     pub(super) fn matched(&self, path: &Path, is_dir: bool) -> Match {
         let rel = path.strip_prefix(&self.root).unwrap_or(path);
         let Some(rel_str) = rel.to_str() else {
@@ -235,21 +192,12 @@ impl Gitignore {
     }
 }
 
-/// A compiled single-glob override (used by `grep --glob` and `stop_checks.when`).
-///
-/// Polarity matches `ignore::overrides::Override`: a plain glob whitelists matching paths; a `!`-prefixed glob ignores
-/// matching paths.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct GlobOverride {
     rules: Vec<Rule>,
 }
 
 impl GlobOverride {
-    /// Compiles one glob override pattern (with brace expansion `{a,b}`).
-    ///
-    /// # Errors
-    ///
-    /// [`GlobError`] when the pattern is empty or has invalid wildcard/class/brace syntax.
     pub(super) fn parse(pattern: &str) -> Result<Self, GlobError> {
         let trimmed = pattern.trim_end_matches('\r');
         if trimmed.trim().is_empty() {
@@ -271,7 +219,6 @@ impl GlobOverride {
         Ok(Self { rules })
     }
 
-    /// Matches a relative `/`-separated path against this override.
     pub(super) fn matched_rel(&self, rel: &str, is_dir: bool) -> Match {
         for rule in self.rules.iter().rev() {
             if rule.matches(rel, is_dir) {
@@ -285,7 +232,6 @@ impl GlobOverride {
         Match::None
     }
 
-    /// Evaluates how this override affects descendants of a directory at `dir_rel` (`""` for the root).
     pub(super) fn subtree_effect(&self, dir_rel: &str) -> SubtreeMatch {
         let parts: Vec<&str> = dir_rel
             .trim_start_matches('/')
@@ -306,7 +252,6 @@ impl GlobOverride {
     }
 }
 
-/// Parses one `.gitignore` line into zero or more compiled rules, skipping comments, blanks, and malformed patterns.
 fn parse_gitignore_line(raw: &str) -> Option<Vec<Rule>> {
     let line = strip_unescaped_trailing_spaces(raw.trim_end_matches('\r'));
     if line.is_empty() || line.starts_with('#') {
@@ -326,7 +271,6 @@ fn parse_gitignore_line(raw: &str) -> Option<Vec<Rule>> {
     Some(vec![rule])
 }
 
-/// Strips trailing unescaped ASCII spaces (preserving `\ `).
 fn strip_unescaped_trailing_spaces(s: &str) -> &str {
     let bytes = s.as_bytes();
     let mut end = bytes.len();
@@ -345,7 +289,6 @@ fn strip_unescaped_trailing_spaces(s: &str) -> &str {
     s.get(..end).unwrap_or("")
 }
 
-/// Compiles one glob pattern (without leading `!` or brace syntax) into a [`Rule`].
 fn compile_pattern(raw: &str, negated: bool) -> Result<Rule, GlobError> {
     let (body, dir_only) = if raw.len() > 1
         && let Some(stripped) = raw.strip_suffix('/')
@@ -383,7 +326,6 @@ fn compile_pattern(raw: &str, negated: bool) -> Result<Rule, GlobError> {
     })
 }
 
-/// Parses wildcard tokens for a single path segment (no `/`).
 fn parse_segment_tokens(seg: &str) -> Result<Vec<Token>, GlobError> {
     let chars: Vec<char> = seg.chars().collect();
     let mut tokens = Vec::with_capacity(chars.len());
@@ -470,7 +412,6 @@ fn parse_char_class(chars: &[char], start: usize) -> Result<(Token, usize), Glob
     Err(GlobError::new(GlobErrorKind::UnclosedClass))
 }
 
-/// Expands `{a,b}` brace groups into flat pattern strings, rejecting unbalanced braces.
 fn expand_braces(pattern: &str) -> Result<Vec<String>, GlobError> {
     let mut out = vec![String::new()];
     let chars: Vec<char> = pattern.chars().collect();
@@ -494,7 +435,6 @@ fn expand_slice(chars: &[char], out: &mut Vec<String>) -> Result<(), GlobError> 
                 }
             }
             '[' => {
-                // Keep character classes verbatim inside brace scanning.
                 let start = i;
                 i = skip_char_class(chars, i);
                 for s in out.iter_mut() {
@@ -529,7 +469,6 @@ fn expand_slice(chars: &[char], out: &mut Vec<String>) -> Result<(), GlobError> 
     Ok(())
 }
 
-/// Advances `i` past a `[...]` character class starting at `chars[start] == '['`.
 fn skip_char_class(chars: &[char], start: usize) -> usize {
     let mut i = start + 1;
     if matches!(chars.get(i), Some('!' | '^')) {
@@ -585,8 +524,6 @@ fn split_brace_group(chars: &[char], start: usize) -> Result<(Vec<&[char]>, usiz
     Err(GlobError::new(GlobErrorKind::UnclosedBrace))
 }
 
-/// Computes the set of positions in `pattern` (`0..=pattern.len()`) reachable after consuming every directory segment
-/// in `dir_parts` (linear-space NFA simulation with zero backtracking).
 fn reachable_after_prefix(pattern: &[Segment], dir_parts: &[&str]) -> Vec<bool> {
     let n = pattern.len();
     let mut reachable = vec![false; n + 1];
@@ -621,7 +558,6 @@ fn reachable_after_prefix(pattern: &[Segment], dir_parts: &[&str]) -> Vec<bool> 
     reachable
 }
 
-/// Propagates zero-segment transitions across non-trailing `**` segments in `pattern`.
 fn advance_double_stars(pattern: &[Segment], reachable: &mut [bool]) {
     let last = pattern.len().saturating_sub(1);
     for (i, seg) in pattern.iter().enumerate() {
@@ -635,7 +571,6 @@ fn advance_double_stars(pattern: &[Segment], reachable: &mut [bool]) {
     }
 }
 
-/// Matches a compiled segment list (including `**`) against path components.
 fn match_segments(pattern: &[Segment], parts: &[&str]) -> bool {
     let mut pi = 0usize;
     let mut si = 0usize;
@@ -643,8 +578,6 @@ fn match_segments(pattern: &[Segment], parts: &[&str]) -> bool {
     loop {
         match (pattern.get(pi), parts.get(si)) {
             (Some(Segment::DoubleStar), _) if pi + 1 == pattern.len() && si < parts.len() => {
-                // Trailing `/**` matches one or more components beneath its parent, never the parent directory itself
-                // (so `.gitignore` `src/**` + `!src/keep.rs` still descends into `src/`).
                 return true;
             }
             (Some(Segment::DoubleStar), _) if pi + 1 < pattern.len() => {
@@ -672,7 +605,6 @@ fn match_segments(pattern: &[Segment], parts: &[&str]) -> bool {
     }
 }
 
-/// Matches one path segment against a compiled token list (linear-space two-pointer wildcard matching).
 fn match_segment(tokens: &[Token], text: &str) -> bool {
     let mut chars = text.chars();
     let mut ti = 0usize;

@@ -7,6 +7,7 @@ check:
     tools/check-asserts.sh
     tools/check-comments.sh --self-test
     tools/check-comments.sh
+    tools/strip-comments.py --self-test
     tools/check-text.sh --self-test
     tools/check-text.sh
     tools/check-shape.sh --self-test

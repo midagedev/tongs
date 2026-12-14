@@ -1,8 +1,4 @@
 #![cfg(test)]
-//! The loop with tools (design §6.2, §7, D13), through the public API with the scripted engine and the built-in tools
-//! on a temporary directory: calls run one at a time in order; a call with an effect is written ahead (`started`,
-//! synced) and its result synced after; the session's tool list is its header's, fixed and sent as written; an
-//! "always" answer is a `policy` entry that a reopened session keeps.
 
 use std::sync::Arc;
 
@@ -101,8 +97,6 @@ async fn three_calls_run_in_order_and_each_effect_is_written_ahead() {
         "the start policy names the variables shell gets, never their values: {policy:?}"
     );
 
-    // Durability, append by append: the assistant line is written and made durable by the first `started` sync
-    // (a sync covers every earlier line); each `started` and each effectful result is synced before the next step.
     let durabilities: Vec<Durability> = store.appends().iter().map(|&(_, d)| d).collect();
     let (s, w) = (Durability::Synced, Durability::Written);
     assert_eq!(
@@ -215,7 +209,6 @@ async fn a_reopened_session_names_the_tools_of_its_header_the_harness_lacks_in_t
 {
     let dir = TempDir::new("unavailable");
     let work = || WorkFolder::new([dir.path()]).unwrap();
-    // The first harness has every built-in tool, so its header can list four of them.
     let author = rig()
         .tools(Arc::new(AllowAll))
         .build(vec![Step::reply(&["One."])]);
@@ -244,7 +237,6 @@ async fn a_reopened_session_names_the_tools_of_its_header_the_harness_lacks_in_t
     let id = made.id();
     drop(made);
 
-    // The second has `read` and `shell` only: the header still lists the other two, and says so.
     let all = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap();
     let mut fewer = Registry::new(SchemaSubset::BLOOMERY);
     for name in ["read", "shell"] {
@@ -270,9 +262,8 @@ async fn a_reopened_session_names_the_tools_of_its_header_the_harness_lacks_in_t
         ["read", "grep", "shell", "write"],
         "the header's names are the session's whatever the harness has"
     );
-    drop(opened); // a session is open once: the next harness opens it after this one lets go
+    drop(opened);
 
-    // A harness with no tools at all lacks every one of them.
     let bare = rig().store(Arc::clone(&author.store)).build(vec![]);
     let opened = bare.harness.open_session_with(&id, work()).await.unwrap();
     assert_eq!(
@@ -287,7 +278,6 @@ async fn a_reopened_session_names_the_tools_of_its_header_the_harness_lacks_in_t
     );
 }
 
-/// A host tool that says its description and schema, and does nothing.
 struct Described {
     spec: ToolSpec,
 }
@@ -325,7 +315,6 @@ impl Tool for Described {
     }
 }
 
-/// A harness whose tools are the built-in `read` and a host tool `echo` described as `echo` says.
 fn rig_with_echo(echo: Arc<Described>, store: Option<Arc<dyn Store>>) -> super::support::Rig {
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap();
     registry.register(echo).unwrap();
@@ -361,7 +350,6 @@ async fn a_reopened_session_names_the_tools_whose_description_or_schema_the_harn
     drop(made);
     let store = Arc::clone(&author.store);
 
-    // The same description and schema: the header's bytes are the tool's.
     let same = rig_with_echo(Described::new("Says ok.", schema), Some(Arc::clone(&store)));
     let opened = same.harness.open_session_with(&id, work()).await.unwrap();
     assert!(
@@ -370,7 +358,6 @@ async fn a_reopened_session_names_the_tools_whose_description_or_schema_the_harn
     );
     drop(opened);
 
-    // Another description, and then another schema: each is one changed tool, `read` is not.
     for (what, description, schema) in [
         ("description", "Says hello.", schema),
         (
@@ -433,7 +420,6 @@ async fn a_session_without_tools_sends_none_writes_no_policy_and_answers_unknown
 #[tokio::test]
 async fn an_always_answer_is_a_policy_entry_that_a_reopened_session_keeps() {
     let dir = TempDir::new("always");
-    // One answer only: a second request would find none and fail `approval_transport`.
     let approver = Arc::new(Scripted::new(vec![Ok(Decision::AllowAlways)]));
     let rig = rig().tools(Arc::clone(&approver) as _).build(vec![
         Step::reply(&[]).call("c1", "shell", &json!({"command": "echo one"})),
@@ -615,7 +601,6 @@ async fn an_edit_call_finished_carries_the_applied_hunks_and_a_rejected_edit_car
         "fn parse(src: &str) -> bool {\n    !src.is_empty()\n}\n",
     );
 
-    // Approved (AllowAll): CallFinished carries the applied hunks, and the journal's tool result has no diff.
     let ok_rig = rig().tools(Arc::new(AllowAll)).build(vec![
         Step::reply(&[]).call(
             "c1",
@@ -665,7 +650,6 @@ async fn an_edit_call_finished_carries_the_applied_hunks_and_a_rejected_edit_car
         "the model-visible tool result carries no diff: {text}"
     );
 
-    // Rejected (DenyAll): CallFinished carries no applied change.
     let rej_rig = rig()
         .tools(Arc::new(tongs_core::tools::DenyAll::new("rejected")))
         .build(vec![

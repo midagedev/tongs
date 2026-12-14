@@ -1,19 +1,4 @@
 #![cfg(test)]
-//! Where a compaction cuts (design §8), over generated histories: turns with rounds of calls, user runs that merge,
-//! notes between turns, commands the person ran (`!cmd`), headers that are not compactions, turns left unfinished (in the middle, and at the end, where
-//! the path stops in the person's message or in a tool result, as a run the engine refused as too long leaves it), and
-//! compactions made by the cut itself (so later cuts count from a floor).
-//!
-//! Each history is checked against rules written here independently of the code under test:
-//!
-//! - the cut falls before the last turn start at or after the floor, and not at all when fewer than two start there;
-//! - the kept turn is unfinished when the last entry that is not a header or a command is not an answer without calls;
-//! - no call is parted from its result by the cut (the pair-not-split rule);
-//! - the history with the compaction header projects, sends the summary and what is at or after the cut and nothing
-//!   before it, and cuts nothing more right after;
-//! - the summary request holds what the projection sends before the kept turn and the instruction, and no entry at or
-//!   after the cut; its messages are a prefix of the messages of the request the whole path sends;
-//! - the turns a header covers are the ones the cut counted, and it says whether the kept turn had its answer.
 
 mod common;
 
@@ -31,32 +16,20 @@ use tongs_core::outcome::{Reused, Usage};
 use tongs_core::projection::Projection;
 use tongs_core::wire::{RequestFields, WireProfile};
 
-/// One part of a generated history.
 #[derive(Clone, Debug)]
 enum Part {
-    /// A turn: a typed message, then a round of calls with their results for each count in `rounds`, then the answer
-    /// that ends it (when `finished`); `merged` adds an attachment entry right after the message, which continues the
-    /// user run and so opens no turn of its own; `noted` is how many notes the host wrote before the message (a place,
-    /// an unattended or an attended note), which belong to the turn the message opens.
     Turn {
         rounds: Vec<usize>,
         finished: bool,
         merged: bool,
         noted: u8,
     },
-    /// A note between turns: a `user` entry that opens no turn.
     Note,
-    /// A command the person ran between turns: a `command` entry, which opens no turn and is read with the user text
-    /// that follows it.
     Command,
-    /// A header that is not a compaction.
     Break,
-    /// A compaction made by the cut, when it finds one.
     Compact,
 }
 
-/// A history: parts, and half the time an unfinished turn at the end (the person's message alone when it has no rounds,
-/// else a tool result last), which is the path a refused or stopped run leaves.
 fn history() -> impl Strategy<Value = Vec<Part>> {
     (
         prop::collection::vec(part(), 0..14),
@@ -109,7 +82,6 @@ fn user_from(text: &str, origin: Origin) -> EntryBody {
     })
 }
 
-/// The system text the path's last header has, which a compaction header keeps as it is.
 fn system_of(path: &[Arc<Entry>]) -> String {
     path.iter()
         .rev()
@@ -137,7 +109,6 @@ fn system_of(path: &[Arc<Entry>]) -> String {
         .unwrap_or_default()
 }
 
-/// The compaction header of `path` whose kept turn starts at entry `tail_start`, labelled `<sN>`.
 fn compaction(path: &[Arc<Entry>], n: usize, tail_start: tongs_core::ids::EntryId) -> EntryBody {
     header_why(
         &system_of(path),
@@ -153,8 +124,6 @@ fn compaction(path: &[Arc<Entry>], n: usize, tail_start: tongs_core::ids::EntryI
     )
 }
 
-/// The path the parts make, root first, and the builder that made it (so an entry can be added after it). Every text is
-/// a unique label `<kN>`, so a request's bytes say which entries it sends.
 fn build(parts: &[Part]) -> (Vec<Arc<Entry>>, PathBuilder) {
     let mut p = PathBuilder::new();
     let mut path = vec![Arc::new(p.path(header("S")))];
@@ -221,7 +190,6 @@ fn build(parts: &[Part]) -> (Vec<Arc<Entry>>, PathBuilder) {
     (path, p)
 }
 
-/// The index the projection starts from, by the rule written out: the last compaction header's `tail_start`, else 0.
 fn floor(path: &[Arc<Entry>]) -> usize {
     path.iter()
         .rev()
@@ -252,9 +220,6 @@ fn floor(path: &[Arc<Entry>]) -> usize {
         .unwrap_or(0)
 }
 
-/// The indexes from `from` on where a turn starts, by the rule written out: a `user` entry that is not a note and does
-/// not follow another `user` entry, or the first of the notes the host wrote just before it (a place, an unattended or
-/// an attended note: not a `limit` note, which is written in the middle of a turn).
 fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
     let prefix_note =
         |at: usize| matches!(&path[at].body, EntryBody::Note(n) if n.note != NoteKind::Limit);
@@ -293,8 +258,6 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
         .collect()
 }
 
-/// What the last turn is, by the rule written out: the last entry that is neither a header nor a command the person ran,
-/// an answer without calls ending it. `None` for a path of those alone.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "a test names the one kind that ends a turn and passes over the rest"
@@ -314,7 +277,6 @@ fn fields() -> RequestFields {
     RequestFields::model(ModelName::new("m"))
 }
 
-/// The labels (`<…>`) a request's body holds, in order.
 fn labels(body: &str) -> Vec<String> {
     let mut found = Vec::new();
     let mut rest = body;
@@ -328,7 +290,6 @@ fn labels(body: &str) -> Vec<String> {
     found
 }
 
-/// The label an entry's text carries, when it has one the request sends.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "a test reads the three kinds that carry labels and passes over the rest"
@@ -347,7 +308,6 @@ fn label_of(entry: &Entry) -> Option<String> {
     }
 }
 
-/// The call id a `tool` entry answers.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "a test reads the one kind that answers a call"
@@ -359,24 +319,18 @@ fn path_call(entry: &Entry) -> Option<String> {
     }
 }
 
-/// How many cases each property runs: 512, or what `PROPTEST_CASES` says when that is more. (A struct literal's `cases`
-/// beats the variable, which proptest reads into its own default config, so the default is the one place read here and
-/// this test reads no environment itself, R18: a longer sitting looks for another shape.)
 fn cases() -> u32 {
     ProptestConfig::default().cases.max(512)
 }
 
 proptest! {
-    // No failure file: a failing case shrinks and prints; the tree stays as checked out.
-    // `max_global_rejects` follows the case count: a case a `prop_assume!` drops counts against it (a few in a hundred here),
-    // and its default of 1024 would end a long sitting by name before it ran its cases.
     #![proptest_config(ProptestConfig { cases: cases(), max_global_rejects: cases().saturating_mul(4).max(1024), failure_persistence: None, ..ProptestConfig::default() })]
 
-    // RE-PIN 2026-12-11: the cut falls before the last turn, or before the earlier turn that holds the first
-    // result after the last answer: a result no answered request held is not put in the summary request. Derived: the
-    // engine refused a tool loop as too long, and the message sent after it was a turn of its own, so the old cut left the
-    // refused loop in the summary request (`summary_too_long` with `/compact` advised). FAIL-first: with the old cut, the
-    // case "a loop whose result is unread, then a message" shrank to `cut` summarizing three turns, not two (see
+    // RE-PIN(2026-12-11): the cut falls before the last turn, or before the earlier turn that holds the first result
+    // after the last answer: a result no answered request held is not put in the summary request. Derived: the engine
+    // refused a tool loop as too long, and the message sent after it was a turn of its own, so the old cut left the
+    // refused loop in the summary request (`summary_too_long` with `/compact` advised). FAIL-first: with the old cut,
+    // the case "a loop whose result is unread, then a message" shrank to `cut` summarizing three turns, not two (see
     // `a_message_sent_after_a_refused_tool_loop_is_refused_too_and_the_compaction_still_works` in `tests/run_api`).
     #[test]
     fn the_cut_falls_before_the_last_turn_or_the_turn_holding_an_unread_result_at_or_after_the_floor(parts in history()) {
@@ -384,7 +338,6 @@ proptest! {
         let from = floor(&path);
         let turns = starts(&path, from);
         let kept = kept_by_rule(&path);
-        // The oracle: the first tool result after the last answer at or after the floor, and the turn it is in.
         let unread = path
             .iter()
             .rposition(|e| matches!(e.body, EntryBody::Assistant(_)))
@@ -400,8 +353,6 @@ proptest! {
                     turns.is_empty() || kept_turn == 0,
                     "no cut, yet {} turns start at or after the floor {from} and the kept one is the {}th", turns.len(), kept_turn
                 );
-                // An unfinished turn with nothing before it is its own case; no turn, or one that has its answer, is a
-                // short history.
                 let alone_unfinished = !turns.is_empty() && kept == Some(Kept::Unfinished);
                 prop_assert_eq!(
                     why,
@@ -414,11 +365,11 @@ proptest! {
                 prop_assert_eq!(found.tail_start, path[turns[kept_turn]].id, "the kept turn is the last, or the one with the unread result");
                 prop_assert_eq!(found.summarized as usize, kept_turn, "the turns before it, from the floor");
                 prop_assert_eq!(Some(found.kept), kept, "the kept turn is finished when its last entry is an answer without calls");
-                // RE-PIN 2026-12-12: the cut falls before a user entry, or before the notes the host wrote for it
-                // (a place, an unattended or an attended note belongs to the turn its prompt opens): the first entry
-                // from there that is not a note is the user entry. Derived: a turn opens at the first of those notes,
-                // so a cut keeps them with their prompt. FAIL-first: with the assertion as it was (`Kind::User`
-                // alone) and a history of a turn with notes, `left: Note, right: User`.
+                // RE-PIN(2026-12-12): the cut falls before a user entry, or before the notes the host wrote for it (a
+                // place, an unattended or an attended note belongs to the turn its prompt opens): the first entry from
+                // there that is not a note is the user entry. Derived: a turn opens at the first of those notes, so a
+                // cut keeps them with their prompt. FAIL-first: with the assertion as it was (`Kind::User` alone) and a
+                // history of a turn with notes, `left: Note, right: User`.
                 let prompt = path[turns[kept_turn]..].iter().find(|e| e.kind() != Kind::Note);
                 prop_assert_eq!(prompt.map(|e| e.kind()), Some(Kind::User), "the cut falls before a user entry or the notes written for it");
             }
@@ -434,7 +385,6 @@ proptest! {
             let EntryBody::Assistant(a) = &entry.body else { continue };
             for call in &a.answer.calls {
                 let result = path.iter().position(|e| path_call(e).as_deref() == Some(call.id.as_str()));
-                // A turn left unfinished has its results (the generator writes every call's), so each call has one.
                 let result = result.expect("every generated call has a result entry");
                 prop_assert!(result > i, "a result follows its call");
                 prop_assert_eq!(
@@ -457,7 +407,6 @@ proptest! {
         let body = String::from_utf8(projection.request(fields()).expect("it sends").body()).expect("utf-8");
         let sent = labels(&body);
         prop_assert!(sent.contains(&"<s999>".to_owned()), "the summary is sent: {sent:?}");
-        // A compaction before this one is replaced by it: its summary is not sent.
         for entry in &before {
             if let EntryBody::Header(h) = &entry.body
                 && let Why::Compaction(c) = &h.why
@@ -474,28 +423,26 @@ proptest! {
                 "{} at {} (the cut is at {}): sent is {:?}", label, i, at, sent
             );
         }
-        // Right after a compaction, the kept turn is all the projection sends: there is nothing more to compact. Whether
-        // that turn is the unfinished one decides which reason.
         prop_assert_eq!(
             cut(&path),
             Err(if found.kept == Kept::Unfinished { NoCut::AloneUnfinished } else { NoCut::Short })
         );
-        // And the header covers the turns the cut counted, and says whether the kept turn had its answer.
         prop_assert_eq!(
             covered(&path, path.len() - 1),
             Some(Covered { turns: found.summarized, kept: found.kept })
         );
     }
 
-    // RE-PIN 2026-12-13: three changes, found with the history in `the_second_summary_request_of_the_shrunk_counterexample_is_the_first_summary_and_the_round_after_it`.
-    // (1) The prefix check compares the request the summary asks with the request the whole path sends, message by message
-    // (the old model projected `path[..at]`, which is the slice that lost the compaction after the cut, so it agreed with
+    // RE-PIN(2026-12-13): three changes, found with the history in
+    // `the_second_summary_request_of_the_shrunk_counterexample_is_the_first_summary_and_the_round_after_it`. (1) The
+    // prefix check compares the request the summary asks with the request the whole path sends, message by message (the
+    // old model projected `path[..at]`, which is the slice that lost the compaction after the cut, so it agreed with
     // the code it checked). (2) `prop_assume!` drops only a break after the cut, not a compaction: the old assumption
     // skipped every history of this shape (21 of 512 cases were rejected there). (3) The summary of the compaction the
     // floor came from must be sent: the loop over labels could not see a request that lost it together with what it
-    // covers. Derived: design §3.4 (a compaction is the only thing that leaves history out) and §8 (the summary request is
-    // a prefix of what the engine last read). FAIL-first: with the old `Cut::request` the property shrank to
-    // `<u0> at 1 (the floor is 3, the cut 6): sent is ["<u0>", "<a0>", "<u1>", "<r1_0>", "<tc1_0_0>"]` (after 1245 passing
+    // covers. Derived: design §3.4 (a compaction is the only thing that leaves history out) and §8 (the summary request
+    // is a prefix of what the engine last read). FAIL-first: with the old `Cut::request` the property shrank to `<u0>
+    // at 1 (the floor is 3, the cut 6): sent is ["<u0>", "<a0>", "<u1>", "<r1_0>", "<tc1_0_0>"]` (after 1245 passing
     // cases in one run, 505 in another); with the fix and a request that holds no summary text, to `the summary <s3> of
     // the compaction at the floor 3 is not sent: ["<u1>", "<r1_0>", "<tc1_0_0>"]` (after 8162 passing cases).
     #[test]
@@ -507,9 +454,6 @@ proptest! {
         let request = found.request(&path, fields()).expect("the summary request is sendable");
         let body = String::from_utf8(request.body()).expect("utf-8");
         let sent = labels(&body);
-        // Which entries the request holds, by the rule written out: those from the floor up to the cut, the summary of
-        // the compaction the floor came from (when there is one) in place of what lies before the floor, and no entry
-        // of the kept turn or after it.
         for (i, entry) in path.iter().enumerate() {
             let Some(label) = label_of(entry) else { continue };
             prop_assert_eq!(
@@ -517,7 +461,6 @@ proptest! {
                 "{} at {} (the floor is {}, the cut {}): sent is {:?}", label, i, from, at, sent
             );
         }
-        // The summary of the compaction the floor came from stands in place of what lies before the floor.
         let floor_came_from = path.iter().rev().find_map(|entry| {
             if let EntryBody::Header(h) = &entry.body
                 && let Why::Compaction(c) = &h.why
@@ -532,15 +475,9 @@ proptest! {
                 prop_assert!(sent.contains(&held), "the summary {held} of the compaction at the floor {from} is not sent: {sent:?}");
             }
         }
-        // The instruction ends it, once, and nothing is sent after it.
         prop_assert_eq!(body.matches(INSTRUCTION).count(), 1, "the instruction is in the request once: {}", body);
         let after = &body[body.rfind(INSTRUCTION).expect("it is in the request")..];
         prop_assert!(labels(after).is_empty(), "no entry's text follows the instruction: {}", after);
-        // The request is a prefix of what the engine last read: its messages but the last (the open user run and the
-        // instruction) are the first messages of the request the whole path sends. Under the same header:
-        // a break written after the cut (a changed system text or tool list) is not applied to the summary request, so a
-        // path with one is not compared. A compaction written after the cut is part of what the engine read: the cut can
-        // fall inside the span an earlier compaction kept, and the request then holds that summary.
         prop_assume!(path[at..].iter().all(|entry| {
             !matches!(&entry.body, EntryBody::Header(h) if !matches!(h.why, Why::Compaction(_)))
         }));
@@ -550,7 +487,6 @@ proptest! {
     }
 }
 
-/// A request body as the wire has it: the fields beside the messages, and the messages.
 fn wire_body(body: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
     let mut parsed: serde_json::Value = serde_json::from_str(body).expect("a request body is JSON");
     let messages = parsed
@@ -561,10 +497,6 @@ fn wire_body(body: &str) -> (serde_json::Value, Vec<serde_json::Value>) {
     (parsed, messages)
 }
 
-/// What is wrong with `asked` as a prefix of what `whole` sends, when something is: the fields beside the messages are the
-/// same, and every message of `asked` but the last (which holds the instruction) is a first message of `whole`, as the
-/// JSON parses (key order is not compared; the wire function fixes it), which is what makes the summary request a hit on
-/// an engine that reuses.
 fn prefix_fault(asked: &str, whole: &str) -> Option<String> {
     let (asked_fields, asked) = wire_body(asked);
     let (whole_fields, whole) = wire_body(whole);
@@ -580,8 +512,6 @@ fn prefix_fault(asked: &str, whole: &str) -> Option<String> {
         .then(|| format!("the first {closed} messages differ: {asked:?} and {whole:?}"))
 }
 
-/// The second compaction of `path`, which a first one is in: its cut and the labels its summary request sends, in
-/// order. The request is a prefix of what the whole path sends, and ends with the instruction, once.
 fn second_summary_request(path: &[Arc<Entry>]) -> (tongs_core::compaction::Cut, Vec<String>) {
     let found = cut(path).expect("a second compaction has turns to summarize");
     let request = found
@@ -610,13 +540,6 @@ fn second_summary_request(path: &[Arc<Entry>]) -> (tongs_core::compaction::Cut, 
     (found, labels(&body))
 }
 
-// 2026-12-13: found by the property above (one run in several, shrunk to the history below). A refused tool loop (`<u1>`
-// with a call whose result no answer read) and a message after it (`<u2>`): the first compaction keeps both turns
-// (design §8: the kept span starts at the turn that holds the first unread result), so a later cut can fall before
-// `<u2>`, which is inside the first compaction's kept span, with that compaction's header after it. The summary request
-// is the projection of what comes before the cut, which is the first summary and `<u1>`'s round (design §3.4: a
-// compaction is the only thing that leaves history out); it sent `<u0>` and `<a0>` again, the turn the first summary
-// stands for, and no summary.
 #[test]
 fn a_second_compaction_inside_the_first_ones_kept_turns_asks_about_the_first_summary_and_what_followed_it()
  {
@@ -655,9 +578,6 @@ fn a_second_compaction_inside_the_first_ones_kept_turns_asks_about_the_first_sum
     );
 }
 
-// The history the property shrank to (the counterexample as printed): a turn, a refused loop, a message, a compaction,
-// a note, and a turn with a loop whose result is unread. The note joins `<u5>` into one user run with it, so `<u5>`
-// opens no turn of its own and the second cut falls at `<u2>` again.
 #[test]
 fn the_second_summary_request_of_the_shrunk_counterexample_is_the_first_summary_and_the_round_after_it()
  {
@@ -702,8 +622,6 @@ fn the_second_summary_request_of_the_shrunk_counterexample_is_the_first_summary_
     );
 }
 
-/// What a compaction header written before the end line existed holds as its summary: the earlier mark, a blank line and
-/// the model's text, and nothing after (a journal is append-only, so such headers are still read).
 const SUMMARY_BEFORE_THE_END_LINE: &str = "[Summary of the earlier conversation. Those messages were left out to free context; \
 the messages after this one are kept as they were.]\n\n<old> The user asked about X.";
 

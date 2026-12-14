@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! A dropped run future, at every await it reaches (design §6.2's table, the drop column): the future is polled `k`
-//! times and dropped, for every `k` until the run ends on its own. After each drop the same handle's next call repairs
-//! the journal (a torn line cut, calls answered `not_run`) and runs; and a fresh open after a drop does the same.
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -17,7 +14,6 @@ use tongs_core::units::Bytes;
 
 use super::support::{Recording, Rig, Step, Tearing, drain, rig};
 
-/// A first answer with two calls, its follow-up, and plain answers for whatever runs after a drop.
 fn script() -> Vec<Step> {
     vec![
         Step::reply(&["Let me ", "look."]).calls(&[("c1", "read"), ("c2", "read")]),
@@ -28,10 +24,8 @@ fn script() -> Vec<Step> {
     ]
 }
 
-/// The awaits of one run of `script()` that return pending: a drop point each.
 const POINTS: usize = 11;
 
-/// What one drop left, as the repair that followed reported it.
 #[derive(Default)]
 struct Seen {
     cut: bool,
@@ -39,7 +33,6 @@ struct Seen {
     points: usize,
 }
 
-/// Polls a prompt `k` times and drops it; `true` when it ended on its own first.
 fn poll_then_drop(session: &Session, k: usize) -> bool {
     let mut cx = Context::from_waker(Waker::noop());
     let mut run = pin!(session.prompt(UserInput::typed("Fix it."), CancellationToken::new()));
@@ -52,7 +45,6 @@ fn poll_then_drop(session: &Session, k: usize) -> bool {
     false
 }
 
-/// The repair a stream's events report, if any.
 fn repaired(events: &[Event], seen: &mut Seen) -> bool {
     let mut any = false;
     for event in events {
@@ -79,13 +71,11 @@ async fn a_run_dropped_while_its_answer_streams_writes_nothing_and_resume_repeat
             UserInput::typed("Describe the sea."),
             CancellationToken::new()
         ));
-        // The delta streams, then the completion never ends: the run is Streaming when it is dropped.
         for _ in 0..8 {
             assert!(run.as_mut().poll(&mut cx).is_pending());
         }
         assert_eq!(rig.engine.live.load(Ordering::SeqCst), 1);
     }
-    // The connection closed with the future; nothing was written past the input.
     assert_eq!(rig.engine.live.load(Ordering::SeqCst), 0);
     assert_eq!(rig.engine.dropped.load(Ordering::SeqCst), 1);
     assert_eq!(
@@ -126,7 +116,6 @@ async fn a_run_that_writes_nothing_after_a_dropped_one_still_ends_with_the_journ
         "the dropped run wrote its input and was dropped before its closing sync: {dropped:?}"
     );
 
-    // A resume whose token has fired sends nothing and writes nothing of its own.
     let fired = CancellationToken::new();
     fired.cancel();
     let end = session.resume_run(fired).await.unwrap();
@@ -166,8 +155,6 @@ async fn a_run_that_writes_nothing_after_a_reopen_still_ends_with_the_journal_sy
         "the dropped run wrote its input and was dropped before its closing sync: {dropped:?}"
     );
 
-    // The handle is closed with the debt: the next one is another handle, which cannot see that the input was never
-    // synced, and a run that writes nothing still ends with its last entry durable.
     let id = session.id();
     drop(session);
     let session = rig.harness.open_session(&id).await.unwrap();
@@ -203,7 +190,6 @@ async fn a_dropped_run_is_repaired_by_the_same_handles_next_call() {
             seen.points = k - 1;
             break;
         }
-        // The engine's future went with the run: its connection is closed.
         assert_eq!(rig.engine.live.load(Ordering::SeqCst), 0, "k={k}");
 
         let end = session
@@ -214,7 +200,6 @@ async fn a_dropped_run_is_repaired_by_the_same_handles_next_call() {
         repaired(&drain(&mut events), &mut seen);
         rig.path_is_whole(session.id()).await;
 
-        // A fresh open after the repaired run finds nothing more to repair.
         let id = session.id();
         drop(session);
         let session = rig.harness.open_session(&id).await.unwrap();
@@ -224,8 +209,6 @@ async fn a_dropped_run_is_repaired_by_the_same_handles_next_call() {
             "k={k}"
         );
     }
-    // Every await of the run was a drop point: each append's middle (the input, the answer, the two results, the
-    // second answer, the final sync: 6) and each yield of the first stream (2 deltas, 2 calls) and the second (1).
     assert_eq!(seen.points, POINTS);
     assert!(seen.cut, "some drop tore a line, which the repair cut");
     assert!(
@@ -248,7 +231,6 @@ async fn a_dropped_run_is_repaired_by_the_next_open() {
         let session = rig.harness.open_session(&id).await.unwrap();
         let mut events = session.events();
         let first = drain(&mut events);
-        // A repair is the first event of the session's first reader.
         if repaired(&first, &mut seen) {
             assert!(
                 matches!(first.first(), Some(Event::JournalRepaired { .. })),
@@ -261,7 +243,6 @@ async fn a_dropped_run_is_repaired_by_the_next_open() {
             .await
             .unwrap_or_else(|error| panic!("k={k}: {error}"));
         assert_eq!(end.stop, Stop::EndTurn, "k={k}");
-        // The calls a repair answered are on the path the next request sent.
         for entry in rig.entries(id).await {
             if let EntryBody::Tool(tool) = &entry.body {
                 assert!(

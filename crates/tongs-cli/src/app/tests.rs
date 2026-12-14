@@ -1,6 +1,3 @@
-//! The command up to the network: what it prints and the exit code it gives for everything that can be refused before
-//! a server is asked anything. The runs against a server are in `tests/`.
-
 pub(crate) mod dir;
 
 use std::cell::Cell;
@@ -26,14 +23,12 @@ use crate::failure::Failure;
 use crate::printed::Stdout;
 use crate::state_dir::Os;
 
-/// What one command wrote.
 struct Ran {
     exit: Exit,
     out: String,
     err: String,
 }
 
-/// The process the tests run as: Linux's rules, and a holder that is the same on every run.
 fn process() -> Process {
     Process::new(
         Os::Unix,
@@ -54,7 +49,6 @@ fn run_with(line: &[OsString], vars: &[(&str, &str)]) -> Ran {
             .find(|(key, _)| *key == name)
             .map(|(_, value)| OsString::from(*value))
     };
-    // The command's current directory is a new empty folder, never the folder the test binary was started in.
     let folder = TempDir::new("run-here");
     let here = || Ok(folder.path().to_path_buf());
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -70,14 +64,11 @@ fn run(line: &str) -> Ran {
     run_with(&words(line), &[("HOME", "/home/test")])
 }
 
-/// `line` (split at blanks) run with `input` as its standard input and a new empty folder as its current directory;
-/// `extra` more arguments are added whole.
 fn run_input(line: &str, extra: &[&str], input: Input<'_>) -> Ran {
     let folder = TempDir::new("input-here");
     run_input_in(line, extra, input, &|| Ok(folder.path().to_path_buf()))
 }
 
-/// [`run_input`] with the current directory `here` gives.
 fn run_input_in(line: &str, extra: &[&str], input: Input<'_>, here: Here<'_>) -> Ran {
     let mut arguments = words(line);
     arguments.extend(extra.iter().map(OsString::from));
@@ -99,12 +90,10 @@ fn run_input_in(line: &str, extra: &[&str], input: Input<'_>, here: Here<'_>) ->
     }
 }
 
-/// A standard input that holds `bytes`.
 fn piped(bytes: &[u8]) -> Input<'_> {
     Input::Piped(Box::new(bytes))
 }
 
-/// A script file that is removed when it goes out of scope.
 struct ScriptFile(PathBuf);
 
 impl ScriptFile {
@@ -126,7 +115,7 @@ impl ScriptFile {
 
 impl Drop for ScriptFile {
     fn drop(&mut self) {
-        // A leftover file in the temp directory is harmless.
+        // WHY: a leftover file in the temp directory is harmless.
         fs::remove_file(&self.0).ok();
     }
 }
@@ -236,7 +225,6 @@ fn a_script_that_is_not_utf8_names_the_offset() {
 #[test]
 fn a_script_typo_names_the_file_the_line_and_what_to_type_before_the_network_is_touched() {
     let file = ScriptFile::new("# a comment\nuser hello\nusre again\n");
-    // The endpoint is a closed port: if the network were touched first, this would be `unavailable`.
     let ran = run(&format!(
         "run --endpoint http://127.0.0.1:9 --script {}",
         file.path()
@@ -360,7 +348,6 @@ fn no_state_dir_is_a_config_error_naming_the_variables_and_the_flag() {
     assert!(ran.err.contains("--state-dir DIR"), "{}", ran.err);
 }
 
-/// A script and a config file of `config` text, and the `run` line that reads both with the flags `more`.
 fn with_config(config: &str, more: &str) -> (ScriptFile, ScriptFile, Vec<OsString>) {
     let (script, file) = (ScriptFile::new("user hi\n"), ScriptFile::new(config));
     let line = words(&format!(
@@ -431,7 +418,6 @@ fn the_key_of_the_chosen_engine_is_read_and_a_missing_one_names_the_config_key()
 
 #[test]
 fn an_address_by_hand_does_not_ask_for_the_default_engines_key() {
-    // `--endpoint` is not reachable, so the run goes as far as the connection: past every check this file makes.
     let (_script, _file, line) = with_config(
         r#"{"default": "e", "engines": {"e": {"endpoint": "http://127.0.0.1:9", "key_env": "TONGS_TEST_KEY"}}}"#,
         "--endpoint http://127.0.0.1:9 --state-dir /nonexistent/state",
@@ -511,7 +497,6 @@ fn tongs_config_prints_to_stdout_and_exits_zero_with_no_file() {
     );
 }
 
-/// A closed port: a run that reached it would be `unavailable`, so a refusal before it was made before the network.
 const CLOSED: &str = "run --endpoint http://127.0.0.1:9";
 
 #[test]
@@ -545,7 +530,6 @@ fn a_piped_input_that_is_too_large_or_not_utf8_is_refused_by_name_before_the_net
 
 #[test]
 fn a_prompt_with_a_good_pipe_goes_on_to_the_network() {
-    // The folder is the test's own and holds no project file: what the prompt reads is what the test made.
     let folder = TempDir::new("prompt-pipe");
     for input in [Input::Terminal, piped(b""), piped(b"diff text")] {
         let ran = run_input_in(
@@ -562,8 +546,6 @@ fn a_prompt_with_a_good_pipe_goes_on_to_the_network() {
     }
 }
 
-/// `run --endpoint <closed port> --state-dir <none>` with `more`, in the folder `here` gives; the closed port makes a
-/// run that got past every refusal end in `connect`.
 fn run_closed(more: &[&str], here: Here<'_>) -> Ran {
     run_input_in(
         CLOSED,
@@ -575,10 +557,6 @@ fn run_closed(more: &[&str], here: Here<'_>) -> Ran {
 
 #[test]
 fn a_script_run_asks_for_the_current_directory_once_only_to_record_it_and_reads_nothing_from_it() {
-    // A script run does not read the project file (the first-hour review, 2026-12-10), so its request does not depend
-    // on the folder. Since 2026-12-10 (a session belongs to the folder it was started in) every run asks for the folder
-    // once, to record it in the session's header: a folder that holds a file a prompt would refuse, and a counter of the
-    // times the folder is asked for, show that it is asked for once a run and that nothing is read from it.
     let folder = TempDir::new("script-folder");
     folder.write(NAME, vec![b'a'; 40_000]);
     let asked = Cell::new(0_u32);
@@ -696,7 +674,6 @@ fn a_run_with_work_folder_asked_by_name_on_a_machine_that_cannot_enforce_does_no
         ),
         "{text}"
     );
-    // Nothing asked, or `off`, is no refusal and asks nothing of the machine or of the folder.
     for choice in [SandboxChoice::Default, SandboxChoice::Named(Sandbox::Off)] {
         sandbox_refusal(
             choice,
@@ -746,7 +723,6 @@ fn a_run_with_work_folder_asked_by_name_is_refused_by_a_place_of_tongs_s_own_ins
         ),
         "{text}"
     );
-    // The key unset: the place is no refusal, as a chat's commands run.
     sandbox_refusal(SandboxChoice::Default, || works.clone(), || kept.to_vec())
         .expect("nothing was asked for by name");
 }
@@ -754,11 +730,6 @@ fn a_run_with_work_folder_asked_by_name_is_refused_by_a_place_of_tongs_s_own_ins
 #[cfg(unix)]
 #[test]
 fn the_places_a_run_s_folder_holds_are_found_by_where_each_path_leads() {
-    // The places of tongs's own in the folder of a run, found as a chat finds them: a config file named by a relative
-    // path is taken from the folder, as the person typed it, and one named by an absolute path as it is, each by where
-    // it leads (links followed); a file outside the folder is no place of the folder's; the state directory is the
-    // flag's, and none when no flag and no variable names one. A place that cannot be placed, and a folder that cannot
-    // be read as a work folder, hold none: a run has no command to protect, and is not stopped for it.
     let folder = TempDir::new("run-kept");
     let file = folder.write("tongs.json", "{\n}\n");
     let leads = fs::canonicalize(&file).expect("the file's own path");
@@ -778,7 +749,6 @@ fn the_places_a_run_s_folder_holds_are_found_by_where_each_path_leads() {
     let other = elsewhere.write("tongs.json", "{\n}\n");
     assert!(kept(&other, None).is_empty(), "outside the folder");
 
-    // A directory that does not exist yet is kept as named below the folder it leads to.
     let state = folder.path().join("state");
     let leads = fs::canonicalize(folder.path()).expect("the folder's own path");
     assert_eq!(
@@ -804,14 +774,9 @@ fn the_places_a_run_s_folder_holds_are_found_by_where_each_path_leads() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_run_in_a_folder_that_holds_tongs_s_own_is_refused_when_work_folder_is_asked_by_name() {
-    // The whole command, one prompt each, on Linux where no engine keeps a place inside the work folder read-only: the
-    // config file in the folder and the state directory in it each end the run by name, with exit 78, before a script
-    // is read or a server is asked. With the key unset, or `off`, the same folder and files are no refusal: that run
-    // goes on to where the closed port ends it.
     let folder = TempDir::new("run-kept");
     let here = || Ok(folder.path().to_path_buf());
     let absolute = |name: &str| folder.path().join(name).to_string_lossy().into_owned();
-    // One prompt; the state directory is where a case puts it, and outside the folder when the case says nothing.
     let one_prompt = |more: &[&str]| run_input_in(CLOSED, more, Input::Terminal, &here);
     let elsewhere_state = ["-p", "hi", "--state-dir", "/nonexistent/state"];
     let refused = |line: &[&str]| {
@@ -865,7 +830,6 @@ fn a_run_in_a_folder_that_holds_tongs_s_own_is_refused_when_work_folder_is_asked
 
 #[test]
 fn the_pipe_is_never_read_when_the_run_is_a_script_or_has_no_endpoint() {
-    /// Fails the test if it is read at all.
     struct Untouched;
     impl std::io::Read for Untouched {
         fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {

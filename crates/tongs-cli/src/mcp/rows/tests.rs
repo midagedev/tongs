@@ -133,8 +133,6 @@ fn the_rows_of_a_name_clash_say_whose_tool_was_left_out_and_whose_name_it_was() 
 
 #[test]
 fn a_tool_name_a_journal_header_holds_is_cut_in_a_row_so_no_header_makes_a_row_of_any_size() {
-    // A header is a file on the person's disk: any name in it is shown, so any length of one must be bounded. The bound is
-    // `ListedText`'s: the head of at most 80 bytes of the name, with the count of what was cut.
     let long = format!("mcp__files__{}", "x".repeat(10_000));
     let servers = Servers::off(Off::NoMcp);
     let rows = unavailable(&servers, &[long, "mcp__files__short".to_owned()]);

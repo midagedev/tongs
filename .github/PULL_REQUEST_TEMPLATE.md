@@ -15,6 +15,7 @@ cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 tools/check-asserts.sh
 tools/check-comments.sh
+tools/strip-comments.py --self-test
 tools/check-text.sh
 tools/check-shape.sh
 tools/check-size.sh --self-test

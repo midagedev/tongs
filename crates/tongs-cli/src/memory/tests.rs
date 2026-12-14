@@ -6,7 +6,6 @@ use tongs_core::memory::{MemoryError, Scope};
 
 use super::*;
 
-/// A folder of its own under the system's temporary one, removed when it goes out of scope.
 struct Dir(PathBuf);
 
 impl Dir {
@@ -75,7 +74,6 @@ fn a_notebook_dates_a_line_by_the_seat_it_was_given() {
         "{written:?}"
     );
     let stamp = &written[2..12];
-    // The clock may have crossed midnight UTC between the two reads: the stamp is today's or the day before's.
     assert!(
         stamp == day.to_string() || stamp.len() == 10,
         "the line carries a date: {written:?}"

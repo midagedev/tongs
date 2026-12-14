@@ -1,11 +1,3 @@
-//! A named pipe, a socket or a device in the work folder: no file tool opens one to read it, so none waits for a writer
-//! that never comes. `grep` counts it, `list` and the overview say what it is, `read`, `edit` and `write` refuse it by name,
-//! and a `.gitignore` that is one has no rules and holds nothing up.
-//!
-//! Each call runs on a runtime of its own with a guard: a call stuck in `open(2)` on a pipe keeps its blocking thread, which
-//! a runtime's drop would wait for, so the guard gives the runtime up without waiting and lets the thread go with a writer
-//! that does not wait. A test that fails does so by naming the call that did not return, and never by hanging.
-
 use std::future::Future;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
@@ -18,12 +10,8 @@ use tongs_core::workfolder::WorkFolder;
 
 use crate::support::{TempDir, call, cx_over, make_pipe, toolbox};
 
-/// How long a call may run before it is called blocked: far longer than any call over a few local names.
 const GUARD: Duration = Duration::from_secs(20);
 
-/// What `future` gives, run to its end on a runtime of its own within [`GUARD`]. A call that does not return in time is
-/// reported by `what`, after the blocked reader of each of `pipes` was let through by a writer that does not wait (it
-/// finds no reader when nothing waits, and so does nothing).
 fn finished<T>(what: &str, pipes: &[&Path], future: impl Future<Output = T>) -> T {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -41,8 +29,6 @@ fn finished<T>(what: &str, pipes: &[&Path], future: impl Future<Output = T>) -> 
     })
 }
 
-/// A work folder holding `a.txt` (`alpha`), a named pipe called `pipe` and a socket called `sock`; the socket's listener is
-/// returned so the socket stays a socket.
 fn folder(test: &str) -> (TempDir, PathBuf, UnixListener) {
     let dir = TempDir::new(test);
     dir.file("a.txt", "alpha\n");
@@ -72,8 +58,6 @@ fn grep_goes_past_a_pipe_and_a_socket_and_counts_both_as_special() {
     );
 }
 
-/// `tool` called with `args` over a folder that holds a pipe and a socket: refused by the name `special_file`, and told to the
-/// model as what the path is.
 fn refused_as_special(test: &str, tool: &str, args: &serde_json::Value, what: &str) {
     let (dir, pipe, _socket) = folder(test);
     let toolbox = toolbox(cx_over(&[dir.path()]));
@@ -195,8 +179,6 @@ fn a_gitignore_that_is_a_pipe_has_no_rules_and_holds_nothing_up() {
     );
 }
 
-/// A `.git` that is a pipe or a socket is no gitfile: the protection places without reading it. Asked on a thread, so a
-/// regression fails by the guard (after the blocked reader is let through by a writer that does not wait).
 #[test]
 fn a_dot_git_that_is_a_pipe_is_no_gitfile_and_is_not_waited_for() {
     let dir = TempDir::new("sp_git");

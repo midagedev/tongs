@@ -1,23 +1,12 @@
-//! The pure half of the work-folder limit: path text as a model or a symlink wrote it, parsed under one of two styles,
-//! and compared by component. Nothing here reads a file system, so the Windows forms are tested on any host (design
-//! §7.4).
-
 use std::fmt;
 
-/// The path grammar a text is read under. A host reads its own; the other one exists so its forms are unit-tested
-/// everywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PathStyle {
-    /// `/` separates, a leading `/` roots, every other byte is part of a name.
     Posix,
-    /// `/` and `\` separate; drives, shares and the `\\?\` form root; many names are refused.
     Windows,
 }
 
 impl PathStyle {
-    /// Whether `name` is `wanted` under this style and `case`: the same name by the volume's letter-case rule, and under
-    /// the Windows style also an 8.3 short form NTFS gives a name that starts with a dot (`GIT~1`, or `GIT~2` where
-    /// another name held `GIT~1` first, for `.git`), which reaches the same directory.
     pub(crate) fn names(self, name: &str, wanted: &str, case: CaseRule) -> bool {
         if same_name(name, wanted, case) {
             return true;
@@ -30,7 +19,6 @@ impl PathStyle {
         }
     }
 
-    /// The style of the machine this build runs on.
     pub(crate) const HOST: Self = if cfg!(windows) {
         Self::Windows
     } else {
@@ -38,8 +26,6 @@ impl PathStyle {
     };
 }
 
-/// Whether `name` is `<STEM>~<N>` in any letter case, the 8.3 short name NTFS gives a long name whose base is `stem` (the
-/// leading dot of the long name is dropped), `N` being the smallest number another name in the directory does not hold.
 // PIN(2026-12-11): design value; the number is any digits, not only 1 (Microsoft's 8.3 name generation) [u]
 fn is_short_form(name: &str, stem: &str) -> bool {
     name.rsplit_once('~').is_some_and(|(base, number)| {
@@ -49,10 +35,8 @@ fn is_short_form(name: &str, stem: &str) -> bool {
     })
 }
 
-/// Whether two names that differ only in letter case are the same name on a volume.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CaseRule {
-    /// `Notes.txt` and `notes.txt` are two names.
     #[cfg_attr(
         all(windows, not(test)),
         expect(
@@ -61,36 +45,22 @@ pub(crate) enum CaseRule {
         )
     )]
     Sensitive,
-    /// They are one name (Windows volumes by default, macOS volumes by default).
     Insensitive,
 }
 
-/// Why a path text is refused before any file system is read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PathFault {
-    /// The text is empty.
     Empty,
-    /// The text holds a NUL byte.
     Nul,
-    /// The text holds a control character.
     ControlChar,
-    /// A `\\.\` device path or a `\\?\` path that names no drive or share.
     DeviceNamespace,
-    /// A `\\server` with no share, or a `\\?\UNC` form missing a part.
     BadShare,
-    /// `C:name`: relative to a per-process current directory on a drive, which no folder can answer for.
     DriveRelative,
-    /// A name Windows treats as a device (`NUL`, `COM1`, ...), with or without an extension.
     ReservedName,
-    /// A `name:stream` that opens an alternate data stream.
     AlternateStream,
-    /// A name with a character Windows refuses in names (`<>"|?*`).
     InvalidChar,
-    /// A name ending in a dot or a space, which Windows silently strips.
     TrailingDotOrSpace,
-    /// A `..` or `.` inside a `\\?\` path, where Windows takes it literally.
     VerbatimDots,
-    /// The path is not valid UTF-8.
     NotUtf8,
 }
 
@@ -113,21 +83,13 @@ impl fmt::Display for PathFault {
     }
 }
 
-/// What the first component of a path text says of a home folder. Only the text as the call wrote it can say: `./~` and `~`
-/// parse to the same components, and the first is a name in the work folder and the second is the home folder.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tilde<'a> {
-    /// The first component is not a `~` form (an anchor, `.`, `..` or a name that does not start with `~`): the text is
-    /// read as it is written.
     Absent,
-    /// The first component is exactly `~`: the home folder. `below` is the text after the separator that follows it.
     Home { below: &'a str },
-    /// The first component is `~` and more (`~name`, `~+`): another user's home folder, which is not expanded.
     Named,
 }
 
-/// Reads the first component of `text` under `style`. A leading separator roots the text, so its first component is empty
-/// and it is [`Tilde::Absent`]; `./~` is [`Tilde::Absent`] too, which is how a name that is really `~` is written.
 pub(crate) fn tilde(style: PathStyle, text: &str) -> Tilde<'_> {
     let separators: &[char] = match style {
         PathStyle::Posix => &['/'],
@@ -143,45 +105,31 @@ pub(crate) fn tilde(style: PathStyle, text: &str) -> Tilde<'_> {
     }
 }
 
-/// Where a path starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Anchor {
-    /// No anchor: relative to a base.
     Relative,
-    /// A Posix `/`.
     Root,
-    /// A Windows `\name`: the root of the base's drive or share.
     BaseRoot,
-    /// `C:\`; the letter is upper case.
     Drive(char),
-    /// `C:` and nothing rooting it: refused when it is joined to a base.
     DriveRelative(char),
-    /// `\\server\share\`.
     Share { server: String, share: String },
 }
 
-/// One component of a path.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Part {
-    /// A name.
     Name(String),
-    /// `..`.
     Up,
 }
 
-/// A parsed path: an anchor and its components, with `.` and empty components dropped and `..` kept as it was
-/// written, because collapsing it is only sound after the symlinks before it are resolved (`link/..`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Lexical {
     style: PathStyle,
     anchor: Anchor,
-    /// Written as `\\?\...`: rendered back that way, and equal to the plain form when compared.
     verbatim: bool,
     parts: Vec<Part>,
 }
 
 impl Lexical {
-    /// Reads `text` under `style`.
     pub(crate) fn parse(style: PathStyle, text: &str) -> Result<Self, PathFault> {
         if text.is_empty() {
             return Err(PathFault::Empty);
@@ -243,12 +191,10 @@ impl Lexical {
         })
     }
 
-    /// The style this path was read under.
     pub(crate) const fn style(&self) -> PathStyle {
         self.style
     }
 
-    /// Whether the anchor alone places the path (a root, a drive or a share).
     pub(crate) const fn is_absolute(&self) -> bool {
         matches!(
             self.anchor,
@@ -256,17 +202,14 @@ impl Lexical {
         )
     }
 
-    /// Whether the path has no anchor and so starts wherever it is joined.
     pub(crate) const fn is_relative(&self) -> bool {
         matches!(self.anchor, Anchor::Relative)
     }
 
-    /// The components, in order.
     pub(crate) fn parts(&self) -> &[Part] {
         &self.parts
     }
 
-    /// This path's anchor with no components: the place a walk starts.
     pub(crate) fn anchor_only(&self) -> Self {
         Self {
             parts: Vec::new(),
@@ -274,19 +217,16 @@ impl Lexical {
         }
     }
 
-    /// This path with `name` added at the end.
     pub(crate) fn pushed(&self, name: &str) -> Self {
         let mut next = self.clone();
         next.parts.push(Part::Name(name.to_owned()));
         next
     }
 
-    /// This path without its last component; an anchor alone has no parent, so it stays.
     pub(crate) fn pop(&mut self) {
         self.parts.pop();
     }
 
-    /// This path's anchor followed by `names`.
     pub(crate) fn with_names(&self, names: Vec<String>) -> Self {
         let mut next = self.anchor_only();
         next.parts = self
@@ -298,7 +238,6 @@ impl Lexical {
         next
     }
 
-    /// The same path with `parts` as its components.
     pub(crate) fn with_parts(&self, parts: Vec<Part>) -> Self {
         Self {
             parts,
@@ -306,8 +245,6 @@ impl Lexical {
         }
     }
 
-    /// Places this path under `base`, an absolute path: a relative path is joined, a `\name` takes the base's drive or
-    /// share, and an absolute one stays. `C:name` is refused.
     pub(crate) fn placed_under(&self, base: &Self) -> Result<Self, PathFault> {
         match &self.anchor {
             Anchor::Relative => {
@@ -324,7 +261,6 @@ impl Lexical {
         }
     }
 
-    /// The text of this path as its style writes it.
     pub(crate) fn render(&self) -> String {
         let separator = match self.style {
             PathStyle::Posix => "/",
@@ -356,8 +292,6 @@ impl Lexical {
         out
     }
 
-    /// Whether this path lies at or under `root`, comparing the anchors and then component by component. Both are
-    /// absolute and collapsed (no `..`); a path with a `..` is never within anything.
     pub(crate) fn is_within(&self, root: &Self, case: CaseRule) -> bool {
         if self.style != root.style || !same_anchor(&self.anchor, &root.anchor) {
             return false;
@@ -376,7 +310,6 @@ impl Lexical {
             })
     }
 
-    /// The names below `root`, for a path [`is_within`](Self::is_within) it.
     pub(crate) fn below(&self, root: &Self) -> Vec<String> {
         self.parts
             .iter()
@@ -389,7 +322,6 @@ impl Lexical {
     }
 }
 
-/// Splits a Windows text (separators already `\`) into its anchor, whether it was verbatim, and the rest.
 fn windows_anchor(text: &str) -> Result<(Anchor, bool, &str), PathFault> {
     if let Some(rest) = text.strip_prefix("\\\\?\\") {
         return verbatim_anchor(rest);
@@ -418,7 +350,6 @@ fn windows_anchor(text: &str) -> Result<(Anchor, bool, &str), PathFault> {
     })
 }
 
-/// The anchor of a `\\?\` path whose prefix is already cut: `C:\...` or `UNC\server\share\...`.
 fn verbatim_anchor(rest: &str) -> Result<(Anchor, bool, &str), PathFault> {
     if let Some(letter) = drive_letter(rest) {
         return match rest.get(2..).and_then(|after| after.strip_prefix('\\')) {
@@ -447,14 +378,12 @@ fn share_anchor(server: &str, share: &str) -> Anchor {
     }
 }
 
-/// The upper-cased letter of a leading `X:`.
 fn drive_letter(text: &str) -> Option<char> {
     let mut chars = text.chars();
     let letter = chars.next()?;
     (letter.is_ascii_alphabetic() && chars.next() == Some(':')).then(|| letter.to_ascii_uppercase())
 }
 
-/// Windows device names, checked on the part of a name before its first dot.
 const RESERVED_STEMS: [&str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"];
 
 fn check_windows_name(name: &str) -> Result<(), PathFault> {
@@ -504,7 +433,6 @@ fn same_anchor(left: &Anchor, right: &Anchor) -> bool {
     }
 }
 
-/// Whether two names are one under `case`.
 pub(crate) fn same_name(left: &str, right: &str, case: CaseRule) -> bool {
     match case {
         CaseRule::Sensitive => left == right,

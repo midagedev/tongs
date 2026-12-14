@@ -1,5 +1,3 @@
-//! The granted roots, the resolver that places a path under one of them, and the proof it was placed: `WorkPath`.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -10,56 +8,32 @@ use super::lexical::{CaseRule, Lexical, PathFault, PathStyle, Tilde, tilde};
 use super::walk::{Kind, Probe, ProbeError, WalkError, walk};
 use crate::entry::{Added, FolderPath};
 
-/// What a granted root lets the file tools do below it. A root is granted for reading and writing, or for reading only;
-/// the shell's sandbox is handed the same decision ([`WorkFolder::writable_roots`]), so the file tools and a confined
-/// command agree on which folders take a write.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
-    /// Read, list, search, write, edit and move.
     ReadWrite,
-    /// Read, list and search only: a write, an edit or a move into or out of it is refused by name.
     ReadOnly,
 }
 
-/// A path that was resolved, symlinks followed, and found under a granted root (R8). Only a [`WorkFolder`] makes one,
-/// so holding one is the proof; nothing downstream checks it again, except that a run re-resolves it
-/// ([`WorkFolder::recheck`]) because the disk may have changed since.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkPath {
-    /// The text the call wrote, kept so a later re-resolve starts from the same words.
     requested: String,
-    /// Where it led: absolute, no `..`, no link.
     resolved: Lexical,
-    /// The path as the operating system takes it.
     path: PathBuf,
-    /// Which granted root holds it, in the order the host granted them.
     root: usize,
-    /// The names below that root.
     below: Vec<String>,
-    /// How the model is shown it.
     shown: String,
-    /// The root that holds it, as text: what an "always" grant names.
     root_path: String,
-    /// Whether the volume of that root takes two names that differ in letter case as one.
     case: CaseRule,
-    /// What the root that holds it allows.
     access: Access,
 }
 
 impl WorkPath {
-    /// Whether the root that holds this path was granted for writing.
     #[must_use]
     pub fn is_writable(&self) -> bool {
         self.access == Access::ReadWrite
     }
 
-    /// Proof that a write below this path's root is allowed: the one check every tool that changes a file makes, at its
-    /// plan and again where it writes.
-    ///
-    /// # Errors
-    ///
-    /// [`WorkFolderError::ReadOnly`] when the root that holds it was granted for reading only.
     pub fn ensure_writable(&self) -> Result<(), WorkFolderError> {
         if self.is_writable() {
             Ok(())
@@ -71,103 +45,67 @@ impl WorkPath {
         }
     }
 
-    /// The resolved absolute path, to hand to the file system.
     #[must_use]
     pub fn as_path(&self) -> &Path {
         &self.path
     }
 
-    /// The text the call wrote.
     #[must_use]
     pub fn requested(&self) -> &str {
         &self.requested
     }
 
-    /// The path as the model is shown it: `/`-separated and relative to the root when one folder is granted, the
-    /// absolute path when several are (`.` is the root itself). A relative one whose first name starts with `~` is written
-    /// from `./` (`./~/x`), because `~/x` as a path is the home folder's: what is shown, sent back, leads to the same place.
     #[must_use]
     pub fn shown(&self) -> &str {
         &self.shown
     }
 
-    /// The granted root that holds this path, as an absolute path.
     #[must_use]
     pub fn root_path(&self) -> &str {
         &self.root_path
     }
 
-    /// Which granted root holds this path (its position in the order granted).
     #[must_use]
     pub const fn root_index(&self) -> usize {
         self.root
     }
 
-    /// Whether this is a granted root itself.
     #[must_use]
     pub fn is_root(&self) -> bool {
         self.below.is_empty()
     }
 
-    /// The names below the root, outermost first.
     #[must_use]
     pub fn below(&self) -> &[String] {
         &self.below
     }
 
-    /// The names below the root as text slices: what a [`Dir`] walk takes.
     pub(crate) fn names(&self) -> Vec<&str> {
         self.below.iter().map(String::as_str).collect()
     }
 
-    /// The names above the last one, and the last one; `None` for a root.
     pub(crate) fn split(&self) -> Option<(Vec<&str>, &str)> {
         let (last, above) = self.below.split_last()?;
         Some((above.iter().map(String::as_str).collect(), last.as_str()))
     }
 
-    /// The granted root that holds this path, held open: opened from `/` by its canonical path with no link followed.
-    /// Every use of this path starts here and walks [`names`](Self::names) below it, so none looks a string up again.
-    ///
-    /// # Errors
-    ///
-    /// The `open` that failed, and a link where the root's path had none ([`beneath::link_in_the_way`]).
     pub(crate) fn root_dir(&self) -> io::Result<Dir> {
         Dir::root(&self.root_path)
     }
 
-    /// The directory this path names, opened below its root with no link followed.
-    ///
-    /// # Errors
-    ///
-    /// The `open` that failed, [`io::ErrorKind::NotADirectory`] for a file.
     pub(crate) fn open_dir(&self) -> io::Result<Dir> {
         self.root_dir()?.dir(&self.names())
     }
 
-    /// What this path names, open read-only, opened below its root with no link followed: what is read through it is the
-    /// file that was opened, not a name looked up again. The answer says what came open ([`Opened`]): a regular file with
-    /// its length, a directory, or a named pipe, socket or device that was closed again unread (opening a pipe that has no
-    /// writer would wait for one, so it is opened without waiting and never read). This is how a host reads a file of a work
-    /// folder that a tool named (the card of an approval shows the file a call would change).
-    ///
-    /// # Errors
-    ///
-    /// The `open` that failed, and a link where the resolver found none (the path changed since it was resolved).
     pub fn open_file(&self) -> io::Result<Opened> {
         self.root_dir()?.open(&self.names())
     }
 
-    /// The last name, or `None` for a root.
     #[must_use]
     pub fn file_name(&self) -> Option<&str> {
         self.below.last().map(String::as_str)
     }
 
-    /// Whether a name below the root is `wanted`, by the letter-case rule of the volume that holds the root: on a volume
-    /// that ignores case `.GIT` is `.git`. On Windows volumes the short form NTFS gives a name that starts with a dot
-    /// (`GIT~1` for `.git`) is the same name too. The names are the ones the resolver left, symlinks followed, so a link
-    /// to a directory with that name is read as that name.
     #[must_use]
     pub fn has_name(&self, wanted: &str) -> bool {
         self.below
@@ -175,31 +113,21 @@ impl WorkPath {
             .any(|name| self.resolved.style().names(name, wanted, self.case))
     }
 
-    /// Whether this path is `other` or lies under it, compared by component after both were resolved (symlinks followed,
-    /// no `..`) and by the letter-case rule of this path's volume.
     #[must_use]
     pub fn is_at_or_under(&self, other: &Self) -> bool {
         self.resolved.is_within(&other.resolved, self.case)
     }
 }
 
-/// One granted root, resolved when the folder was made.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Root {
     canonical: Lexical,
     case: CaseRule,
     access: Access,
-    /// `canonical` as a journal records a session's folder: made once, by the checking constructor, so a folder that
-    /// is written reads back.
     folder: FolderPath,
 }
 
 impl Root {
-    /// A root at `canonical`, which is absolute with its links followed.
-    ///
-    /// # Errors
-    ///
-    /// [`RootFault::Unrecordable`] when the text `canonical` renders as is not a [`FolderPath`].
     fn new(canonical: Lexical, case: CaseRule, access: Access) -> Result<Self, RootFault> {
         let folder = FolderPath::new(canonical.render()).map_err(|_| RootFault::Unrecordable)?;
         Ok(Self {
@@ -210,47 +138,26 @@ impl Root {
         })
     }
 
-    /// Whether the two roots are the same place or one lies inside the other.
     fn overlaps(&self, other: &Self) -> bool {
         self.canonical.is_within(&other.canonical, other.case)
             || other.canonical.is_within(&self.canonical, self.case)
     }
 }
 
-/// Result of dynamically granting a directory read-only to an existing [`WorkFolder`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrantOutcome {
-    /// The directory is already covered by an existing granted root (for example, inside the work
-    /// folder or already granted earlier in the session).
     AlreadyCovered,
-    /// A new read-only root was added; `folder` holds the updated roots and `added` is the journal
-    /// record matching `--add-dir PATH:ro`.
-    Granted {
-        /// The updated work folder.
-        folder: WorkFolder,
-        /// The recorded added root.
-        added: Added,
-    },
+    Granted { folder: WorkFolder, added: Added },
 }
 
-/// The folders a session may touch, each resolved once: symlinks followed, so a root that is itself a link is the
-/// place it leads to. A limit, not a sandbox (design §7.4): it binds the file tools' paths, no process a command
-/// starts. The tools open a path below a root through `beneath::Dir`, so a change between the check and the
-/// use is a refusal and not a place outside.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkFolder {
     roots: Vec<Root>,
-    /// Optional ephemeral read-only root (such as the session's sandbox `$TMPDIR`): file tools can resolve and read
-    /// below it through [`beneath::Dir`], while [`WorkFolder::roots`] and [`WorkFolder::added`] stay limited to the
-    /// granted roots and single-root paths under `roots[0]` keep rendering as relative names.
     ephemeral: Option<Box<Root>>,
-    /// The home folder of the person who runs the host, which a path that starts with `~` means; none when the host gave
-    /// none ([`WorkFolder::with_home`]), and then such a path is `no_home`.
     home: Option<Lexical>,
 }
 
 impl WorkFolder {
-    /// A folder with no granted root: every path is `not_granted`.
     #[must_use]
     pub const fn none() -> Self {
         Self {
@@ -260,12 +167,6 @@ impl WorkFolder {
         }
     }
 
-    /// This folder with `home` as the home folder a path means when its first component is exactly `~` (`~` and `~/x`; a
-    /// name that is really `~` is `./~`). The path is placed under `home` and judged as any absolute path is: it is
-    /// refused as outside every root unless `home` is inside one. A `~name` (another user's home) is never expanded.
-    ///
-    /// `home` is the host's one answer, read where the host reads its environment (this crate reads none, R18). One that
-    /// is not an absolute path is no home: a `~` path is then `no_home`, never a place made up from it.
     #[must_use]
     pub fn with_home(self, home: &str) -> Self {
         let home = Lexical::parse(PathStyle::HOST, home)
@@ -274,13 +175,6 @@ impl WorkFolder {
         Self { home, ..self }
     }
 
-    /// Grants `roots`, each an existing directory named by an absolute path, all for reading and writing. The first is
-    /// where a relative path and a command start.
-    ///
-    /// # Errors
-    ///
-    /// [`WorkFolderError::BadRoot`] for a root that is relative, not UTF-8, missing, not a directory or unreadable, or
-    /// whose folder a journal could not record ([`RootFault::Unrecordable`]).
     pub fn new<I, P>(roots: I) -> Result<Self, WorkFolderError>
     where
         I: IntoIterator<Item = P>,
@@ -289,15 +183,6 @@ impl WorkFolder {
         Self::granting(roots.into_iter().map(|root| (root, Access::ReadWrite)))
     }
 
-    /// Grants `roots`, each an existing directory named by an absolute path with what it allows. The first is where a
-    /// relative path and a command start. A read-only root may not overlap another root, the same place or one inside the
-    /// other: a path would have two accesses, and the shell's sandbox, which is handed the writable roots, could not
-    /// tell them apart.
-    ///
-    /// # Errors
-    ///
-    /// What [`WorkFolder::new`] refuses, and [`WorkFolderError::BadRoot`] with [`RootFault::Overlaps`] for a read-only
-    /// root that overlaps another.
     pub fn granting<I, P>(roots: I) -> Result<Self, WorkFolderError>
     where
         I: IntoIterator<Item = (P, Access)>,
@@ -330,17 +215,6 @@ impl WorkFolder {
         })
     }
 
-    /// Grants `dir` for reading only on top of this folder's roots, preserving `home`.
-    ///
-    /// Returns [`GrantOutcome::AlreadyCovered`] when the canonical directory already lies inside
-    /// an existing granted root (for example a project skill inside the work folder, or a skill
-    /// already loaded earlier in the session). Returns [`WorkFolderError::BadRoot`] with
-    /// [`RootFault::Overlaps`] when an existing root lies inside `dir`.
-    ///
-    /// # Errors
-    ///
-    /// What [`WorkFolder::granting`] refuses for an unreadable, missing, non-directory, or
-    /// overlapping root.
     pub fn grant_read_only(&self, dir: &Path) -> Result<GrantOutcome, WorkFolderError> {
         let root = grant(&StdProbe, dir, Access::ReadOnly)?;
         if self
@@ -378,18 +252,12 @@ impl WorkFolder {
         })
     }
 
-    /// Attaches `dir` as an ephemeral read-only root (for example the session's sandbox temp folder `$TMPDIR`).
-    ///
-    /// Unlike [`grant_read_only`](Self::grant_read_only), an ephemeral root is not listed in [`roots`](Self::roots) or
-    /// [`added`](Self::added) and does not switch single-root relative display of paths under [`start`](Self::start) to
-    /// absolute paths. Returns `self` unchanged when `self` has no granted root, when `dir` is already covered by a
-    /// granted root, or when `dir` cannot be granted.
     #[must_use]
     pub fn with_ephemeral_read_only(self, dir: &Path) -> Self {
         if self.roots.is_empty() {
             return self;
         }
-        // R4 reason: the sandbox temp folder may not exist in unit tests with synthetic paths, or may already lie under
+        // WHY: the sandbox temp folder may not exist in unit tests with synthetic paths, or may already lie under
         // or overlap an existing root; leave `self` unchanged rather than failing context construction.
         let Ok(root) = grant(&StdProbe, dir, Access::ReadOnly) else {
             return self;
@@ -403,9 +271,6 @@ impl WorkFolder {
         }
     }
 
-    /// The roots the file tools and a confined command may write below, as text, in the order granted: the one answer
-    /// to which folders take a write, which the file tools ([`WorkPath::ensure_writable`]) and the shell's sandbox
-    /// ([`crate::tools::SandboxState::confine`]) both read.
     #[must_use]
     pub fn writable_roots(&self) -> Vec<String> {
         self.roots
@@ -415,8 +280,6 @@ impl WorkFolder {
             .collect()
     }
 
-    /// The roots after the first, with their access: what a session's journal records of the folders beyond the one it
-    /// started in, so a reopened session is granted the same ones ([`crate::entry::Folder`]).
     #[must_use]
     pub fn added(&self) -> Vec<Added> {
         self.roots
@@ -429,7 +292,6 @@ impl WorkFolder {
             .collect()
     }
 
-    /// The granted roots as text, in the order granted.
     #[must_use]
     pub fn roots(&self) -> Vec<String> {
         self.roots
@@ -438,28 +300,11 @@ impl WorkFolder {
             .collect()
     }
 
-    /// The folder a session made with this work folder is started in: the first granted root, where a relative path
-    /// and a command start; `None` when no root is granted. It is what a journal's first header records
-    /// ([`crate::entry::Folder`]).
     #[must_use]
     pub fn start(&self) -> Option<&FolderPath> {
         self.roots.first().map(|root| &root.folder)
     }
 
-    /// Places `requested` under a granted root.
-    ///
-    /// A relative path starts at the first root; one whose first component is `~` starts at the home folder
-    /// ([`with_home`](Self::with_home)). Symbolic links are followed, a `..` leaves from the place the links
-    /// led to, and a name that does not exist yet (a file about to be written) is kept as written below the nearest
-    /// directory that does. This reads the file system and so blocks for a few `lstat` calls.
-    ///
-    /// # Errors
-    ///
-    /// [`WorkFolderError::NotGranted`] with no root; [`WorkFolderError::BadPath`] and
-    /// [`WorkFolderError::BadLink`] for a form the limit refuses; [`WorkFolderError::NoHome`] for a `~` path when no home
-    /// folder is known and [`WorkFolderError::OtherHome`] for a `~name`; [`WorkFolderError::SymlinkLoop`],
-    /// [`WorkFolderError::NotADirectory`] and [`WorkFolderError::Unreadable`] from the walk; and
-    /// [`WorkFolderError::Outside`] when the place it leads to is under no root.
     pub fn resolve(&self, requested: &str) -> Result<WorkPath, WorkFolderError> {
         resolve_with_ephemeral(
             &StdProbe,
@@ -470,24 +315,12 @@ impl WorkFolder {
         )
     }
 
-    /// [`resolve`](Self::resolve) for a path a tool is about to change.
-    ///
-    /// # Errors
-    ///
-    /// Everything [`resolve`](Self::resolve) returns, and [`WorkFolderError::ReadOnly`] for a path under a root that was
-    /// granted for reading only.
     pub fn resolve_for_write(&self, requested: &str) -> Result<WorkPath, WorkFolderError> {
         let path = self.resolve(requested)?;
         path.ensure_writable()?;
         Ok(path)
     }
 
-    /// Resolves `planned`'s words again and finds it where it was: the run's second check.
-    ///
-    /// # Errors
-    ///
-    /// Everything [`resolve`](Self::resolve) returns, and [`WorkFolderError::Changed`] when the path now leads to
-    /// another place inside the folder than it did when planned.
     pub fn recheck(&self, planned: &WorkPath) -> Result<WorkPath, WorkFolderError> {
         let now = self.resolve(&planned.requested)?;
         if now.resolved == planned.resolved {
@@ -500,7 +333,6 @@ impl WorkFolder {
     }
 }
 
-/// Resolves a granted root: it must exist and be a directory; the place it leads to is what is kept.
 fn grant<P: Probe>(probe: &P, given: &Path, access: Access) -> Result<Root, WorkFolderError> {
     let bad = |why| WorkFolderError::BadRoot {
         root: given.to_string_lossy().into_owned(),
@@ -528,9 +360,6 @@ fn grant<P: Probe>(probe: &P, given: &Path, access: Access) -> Result<Root, Work
     Root::new(canonical, case, access).map_err(bad)
 }
 
-/// The resolver itself, over any `Probe`: the real disk in `WorkFolder::resolve`, a map of names in tests. It reads the
-/// first component `~` of a path as the folder `home` is, and refuses `~name` and a `~` with no `home`, by name; every other
-/// text is read as written. The one place a `~` is read, so no tool reads it for itself.
 fn resolve_with_ephemeral<P: Probe>(
     probe: &P,
     roots: &[Root],
@@ -553,8 +382,6 @@ fn resolve_with_ephemeral<P: Probe>(
     }
 }
 
-/// The text of `below` placed under `home`, whatever `below` holds: joined as text, so a `below` that is itself rooted
-/// (`~//etc`, `~/C:/x`) stays below `home` and is never read as a path of its own.
 fn under_home(home: &Lexical, below: &str) -> String {
     let separator = match home.style() {
         PathStyle::Posix => '/',
@@ -563,9 +390,6 @@ fn under_home(home: &Lexical, below: &str) -> String {
     format!("{}{separator}{below}", home.render())
 }
 
-/// Places the path that `requested` says, read from the text `read` (the same text, or `requested` with its `~` written
-/// out), under a granted root (or, read-only, under the optional ephemeral root). `requested` is what errors and the
-/// [`WorkPath`] keep, so the run resolves the same words.
 fn place<P: Probe>(
     probe: &P,
     roots: &[Root],
@@ -627,9 +451,6 @@ fn place<P: Probe>(
     })
 }
 
-/// The names below the only root as the model is shown them: `/`-separated, `.` for the root. A first name that starts with
-/// `~` gets a `./` before it, because `~/x` as a path means the home folder: what is shown is a path that, sent back, leads
-/// to the place shown.
 fn relative_shown(below: &[String]) -> String {
     let joined = below.join("/");
     match below.first() {
@@ -639,7 +460,6 @@ fn relative_shown(below: &[String]) -> String {
     }
 }
 
-/// The real disk, read with `lstat`, `readlink` and `realpath`.
 struct StdProbe;
 
 impl Probe for StdProbe {
@@ -674,9 +494,6 @@ impl Probe for StdProbe {
     }
 }
 
-/// Whether the volume holding `root` ignores letter case, found by asking: the same directory under the same name
-/// with its last cased name's letters swapped is the same file or it is not. Windows volumes are taken as ignoring
-/// case; a root with no letter in its names cannot be asked and is taken as sensitive.
 #[cfg(windows)]
 fn detect_case(_root: &Lexical) -> CaseRule {
     CaseRule::Insensitive
@@ -750,8 +567,6 @@ mod tests {
         place(probe, roots, None, requested, requested)
     }
 
-    /// A directory of its own under the system's temporary one, removed when dropped, so a test that fails halfway
-    /// leaves none behind.
     #[cfg(unix)]
     struct Scratch(PathBuf);
 
@@ -767,7 +582,6 @@ mod tests {
     #[cfg(unix)]
     impl Drop for Scratch {
         fn drop(&mut self) {
-            // A leftover directory under the temporary root is harmless; the test's verdict does not depend on it.
             if fs::remove_dir_all(&self.0).is_err() {}
         }
     }
@@ -1031,7 +845,6 @@ mod tests {
             ("NUL.txt", PathFault::ReservedName),
             ("dir\\com1", PathFault::ReservedName),
             ("name.", PathFault::TrailingDotOrSpace),
-            // Review F6, 2026-12-11: the forms Windows reads as `.git` are refused here, before any `.git` comparison.
             (".git.", PathFault::TrailingDotOrSpace),
             (".git ", PathFault::TrailingDotOrSpace),
             (".git::$INDEX_ALLOCATION", PathFault::AlternateStream),
@@ -1087,12 +900,9 @@ mod tests {
         );
     }
 
-    /// Asks the real volume whether it ignores case, by looking for the same directory under a swapped spelling, and
-    /// checks that the rule `grant` records for a root there says the same.
     #[cfg(unix)]
     #[test]
     fn the_case_rule_of_a_real_root_is_what_the_volume_says() {
-        // The directory name has letters of both cases once swapped; the system's temporary folder is a real volume.
         let probe = Scratch::new("tongs-case-probe");
         let real = fs::canonicalize(&probe.0).expect("resolve it");
         let swapped = real.with_file_name(
@@ -1160,8 +970,6 @@ mod tests {
         }
     }
 
-    /// The fake volume of the `~` tests: a work folder `/work/proj` with a folder `h` and a folder named `~` in it, a home
-    /// folder `/home/u` outside it, and `/home/link`, a home folder that is a link into the work folder.
     fn tilde_volume() -> Fake {
         Fake::sensitive(&[
             ("/work", Entry::Dir),
@@ -1379,7 +1187,6 @@ mod tests {
         }
     }
 
-    /// A folder as a journal records it, written and read once: the text a header holds.
     fn written_and_read(folder: &FolderPath) -> FolderPath {
         let text = serde_json::to_string(folder).expect("a folder path serializes");
         serde_json::from_str(&text).expect("what was written reads back")
@@ -1387,9 +1194,6 @@ mod tests {
 
     #[test]
     fn every_absolute_path_either_grammar_reads_renders_as_a_folder_path_that_reads_back() {
-        // The anchors of both grammars, with and without a drive, a share or a verbatim prefix, over tails of names,
-        // dots, parents, spaces and non-ASCII; the pure parser reads the Windows forms on any host, so they are held
-        // here whatever the host is. A tail the grammar refuses is not a root and is skipped by `parse`.
         let anchors = [
             "/",
             "//",
@@ -1436,9 +1240,6 @@ mod tests {
                 }
             }
         }
-        // Measured on 2026-12-10 (a run of this test with the count in the failure): 82 of the 264 texts are absolute
-        // under their grammar. A new anchor or tail changes it on purpose: the count is how a table that silently
-        // stopped reaching the forms (a parser that refuses them all) is seen.
         assert_eq!(
             absolute, 82,
             "the table reaches both grammars' absolute forms, not a handful"
@@ -1447,8 +1248,6 @@ mod tests {
 
     #[test]
     fn a_root_whose_rendered_text_would_not_read_back_is_refused_by_name() {
-        // A NUL in a component is the one way a parsed absolute path renders as no folder path; `parse` refuses a NUL
-        // in a whole text, so the component is put in by hand.
         let base = Lexical::parse(PathStyle::Posix, "/a").expect("parses");
         let broken = base.with_names(vec!["b\0c".to_owned()]);
         assert_eq!(

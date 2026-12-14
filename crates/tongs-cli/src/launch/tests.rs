@@ -1,7 +1,3 @@
-//! The environment hand-over: the pure parts on every system, the two images on Linux and macOS. The tests that change a
-//! process-wide fact (the dump rights, a closed descriptor) run in a process of their own, as an `#[ignore]`d test that
-//! its parent starts by name.
-
 use std::ffi::OsString;
 
 use super::*;
@@ -111,8 +107,6 @@ mod images {
         );
     }
 
-    /// The test binary started again for one `#[ignore]`d test, in a process whose dump rights and descriptors the test
-    /// may change.
     fn in_a_child(name: &str) {
         let program = std::env::current_exe().expect("the test binary's own path");
         let ran = Command::new(program)
@@ -164,8 +158,6 @@ mod images {
     #[test]
     #[ignore = "started by its parent test, in a process of its own"]
     fn a_large_environment_in_a_process_of_its_own() {
-        // Four values of 250,000 bytes: over a macOS pipe's 65,536 and a Linux pipe's default 65,536, and about the most one
-        // `exec` can carry on macOS (1 MiB).
         let vars: Vec<_> = ["A", "B", "C", "D"]
             .into_iter()
             .map(|name| pair(name, &name.to_lowercase().repeat(250_000)))
@@ -210,7 +202,6 @@ mod images {
 
     #[test]
     fn a_descriptor_that_is_not_the_carrier_is_refused_by_name() {
-        // Descriptor 0 is refused by the marker's rule; a regular file and a pipe are refused by their kind.
         let path = std::env::temp_dir().join(format!("tongs-launch-kind-{}", std::process::id()));
         std::fs::write(&path, b"x").expect("a file");
         let file = std::fs::File::open(&path).expect("open it");

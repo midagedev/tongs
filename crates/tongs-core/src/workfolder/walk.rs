@@ -1,34 +1,22 @@
-//! The physical walk: a path's symlinks followed one component at a time against a file system that a `Probe` answers
-//! for, so the same code runs on the real disk and, in tests, on a small map of names (design §7.4).
-
 use std::collections::VecDeque;
 use std::io;
 
 use super::lexical::{Lexical, Part, PathFault};
 
-/// Links followed before a walk gives up and calls the path a loop.
 // PIN(2026-12-09): design value; Linux follows at most 40 links in one lookup (`MAXSYMLINKS`) [u].
 pub(crate) const MAX_LINKS: usize = 40;
 
-/// What a name is, read without following it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// Nothing is there (a dangling symlink is a `Link`, not this).
     Missing,
-    /// A directory.
     Dir,
-    /// Anything that is neither a directory nor a link.
     File,
-    /// A symbolic link or, on Windows, a junction.
     Link,
 }
 
-/// A failure the file system reported while a path was read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProbeError {
-    /// The kind the operating system reported.
     pub(crate) kind: io::ErrorKind,
-    /// The path the failing call was made on.
     pub(crate) at: String,
 }
 
@@ -41,26 +29,17 @@ impl ProbeError {
     }
 }
 
-/// The file system a walk reads.
 pub(crate) trait Probe {
-    /// What `at` is, without following it (`lstat`).
     fn kind(&self, at: &Lexical) -> Result<Kind, ProbeError>;
-    /// Where the link at `at` points, as text.
     fn read_link(&self, at: &Lexical) -> Result<String, ProbeError>;
-    /// The existing directory `at` as the system itself spells it: real letter case, no links left.
     fn canonical(&self, at: &Lexical) -> Result<Lexical, ProbeError>;
 }
 
-/// Why a walk stopped.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum WalkError {
-    /// More than [`MAX_LINKS`] links in one path.
     Loop,
-    /// A name that is not a directory was used as one; the text is the path up to it.
     NotADirectory(String),
-    /// A symlink's target is a form the limit refuses.
     BadTarget { link: String, fault: PathFault },
-    /// The file system failed.
     Probe(ProbeError),
 }
 
@@ -70,12 +49,6 @@ impl From<ProbeError> for WalkError {
     }
 }
 
-/// Resolves `start`, an absolute path, to the place it names: every link before and inside it followed, `..` taken
-/// from the place the links led to, and the part that does not exist yet appended as the names it was written with.
-/// The result has no `..` and no existing link in it.
-///
-/// A name is looked at with `Probe::kind`, never with an "exists" test: a dangling link counts as there and is
-/// followed to wherever it points, which is how a link to a file outside a folder is caught before the file exists.
 pub(crate) fn walk<P: Probe>(probe: &P, start: &Lexical) -> Result<Lexical, WalkError> {
     let mut verified = start.anchor_only();
     let mut verified_is_dir = true;
@@ -126,8 +99,6 @@ pub(crate) fn walk<P: Probe>(probe: &P, start: &Lexical) -> Result<Lexical, Walk
                             link: next.render(),
                             fault,
                         })?;
-                // A relative target starts in the link's own directory, where the walk already stands; any other
-                // starts at its anchor.
                 let parts = if target.is_relative() {
                     target.parts()
                 } else {

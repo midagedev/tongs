@@ -1,5 +1,3 @@
-//! The help texts, checked against lists written here, not against the tables they are generated from.
-
 use std::str::FromStr;
 
 use tongs_core::facts::ReuseModel;
@@ -17,12 +15,10 @@ use crate::exit::Exit;
 
 mod docs;
 
-/// The design's exit table (design §11.2), and the documents that give an exit code beside its name.
 const DESIGN: &str = include_str!("../../../../docs/design.md");
 const README: &str = include_str!("../../../../README.md");
 const COMMANDS: &str = include_str!("../../../../docs/commands.md");
 const PERMISSIONS_DOC: &str = include_str!("../../../../docs/permissions.md");
-// 2026-12-12: the README's reference sections moved here, whole; each gives its exit codes beside their names as it did.
 const DOCTOR_DOC: &str = include_str!("../../../../docs/doctor.md");
 const SERVERS: &str = include_str!("../../../../docs/servers.md");
 const CHAT: &str = include_str!("../../../../docs/chat.md");
@@ -30,7 +26,6 @@ const RUN: &str = include_str!("../../../../docs/run.md");
 const MODEL_CONTEXT: &str = include_str!("../../../../docs/model-context.md");
 const CLI: &str = include_str!("../../../../docs/cli.md");
 
-/// What `tongs run --help` must name, written out by hand.
 const FLAGS: [&str; 14] = [
     "--endpoint URL",
     "--script FILE",
@@ -82,7 +77,6 @@ const EVENT_KINDS: [&str; 23] = [
     "lagged",
 ];
 
-/// Exit codes by number and name.
 const EXITS: [(u8, &str); 19] = [
     (0, "ok"),
     (64, "usage"),
@@ -97,7 +91,6 @@ const EXITS: [(u8, &str); 19] = [
     (77, "no_permission"),
     (78, "config"),
     (79, "incomplete"),
-    // 2026-12-11: the two codes of `tongs run PROMPT`.
     (80, "refused"),
     (81, "timed_out"),
     (129, "hung_up"),
@@ -144,7 +137,6 @@ fn run_help_names_every_flag_and_marks_none_as_required() {
         "the address may come from the environment or an engine, and the row says so: {endpoint}"
     );
     let script = row_of("--script FILE");
-    // 2026-12-11: a PROMPT word is a third way to say what to run, so the row says one of the three.
     assert!(
         script.contains("--prompt")
             && script.contains("PROMPT")
@@ -207,7 +199,6 @@ fn run_help_gives_the_outcome_line_columns_in_order_and_the_state_directory_rule
 
 #[test]
 fn every_reuse_form_the_help_prints_is_one_the_core_accepts() {
-    // A sample for each form; the form names themselves are the help's.
     let samples = [
         "live-append:8",
         "message-starts",
@@ -283,7 +274,6 @@ fn the_top_help_points_to_run_and_lists_the_exit_codes() {
     }
 }
 
-/// The config file's place and keys that `run`, `chat` and `config` must each print, written out by hand.
 const CONFIG_WORDS: [&str; 18] = [
     "--config FILE, else $TONGS_CONFIG",
     "$XDG_CONFIG_HOME/tongs/config.json",
@@ -379,8 +369,6 @@ fn the_top_help_lists_the_config_command() {
 
 #[test]
 fn the_top_help_s_usage_rows_name_only_flags_of_their_command_and_every_command_has_one() {
-    // The rows are a summary written by hand (`[flags]` stands for the rest), so each flag a row names is read against
-    // its command's table, and each command of the parser must have a row.
     let text = top("0.0.0");
     let commands = [
         ("chat", CHAT_FLAGS.as_slice()),
@@ -446,7 +434,6 @@ fn a_help_text_is_plain_text_a_terminal_can_wrap() {
 #[test]
 fn the_run_help_states_the_prompt_rules_with_the_limit_the_code_runs_on() {
     let text = run("0.0.0");
-    // The paragraph is word-wrapped, so each rule is looked for as words in order, not as one line.
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for rule in [
         "-p TEXT (--prompt TEXT) runs one user turn with no script file",
@@ -498,8 +485,6 @@ fn both_helps_state_the_project_file_rules_with_the_name_and_limit_the_code_runs
         }
     }
     let flat = |text: String| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): a script run never reads the file, so the help says that where it used
-    // to say the order of the file's text and a script's own `system` line.
     assert!(
         flat(run("0.0.0")).contains(
             "A script run (--script) never reads it: a script measures, so what it sends must not depend on the folder it is run from, and --no-project-file changes nothing for it; a script that wants a system text writes a `system` line"
@@ -599,8 +584,6 @@ fn the_chat_help_says_which_session_continue_goes_on_from() {
 #[test]
 fn the_chat_help_says_a_new_chat_starts_in_ask_and_a_session_opened_inside_it_keeps_the_chat_s_mode()
  {
-    // Review F3, 2026-12-11: "a new session starts in ask" was false: a session opened with Ctrl-O or `/new` inside a chat
-    // in `edits` goes on in `edits`; only a new chat starts in `ask`.
     let text = chat("0.0.0");
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for rule in [
@@ -653,17 +636,10 @@ fn a_paragraph_is_wrapped_at_the_width_without_trailing_blanks_and_ends_in_a_bla
     );
 }
 
-/// A string that is a place on a wire (an HTTP route, a JSON pointer) or on disk and not a command, though it starts with
-/// a slash. 2026-12-11: `tmp` is the folder the sandbox's session temp folder is made in when `$TMPDIR`
-/// names none (`chat/sandbox.rs`); the walk read its string as `/tmp`, a slash command no chat has.
 const NOT_COMMANDS: [&str; 4] = ["models", "props", "type", "tmp"];
 
 #[test]
 fn every_command_an_advice_names_exists_and_resume_is_named_as_the_directive_or_the_call() {
-    // 2026-12-11: a `tongs …` command line that an advice writes in backticks is read by the parser in
-    // `args::tests::the_advice_of_the_cli_s_refusals_names_only_commands_that_exist`, the one walk over these sources,
-    // which reads them with the same readers. What that walk does not look at is here: the slash commands an advice
-    // names, and the word "resume".
     let slash = tongs_tui::slash_words();
     let files = sources_of_the_crates();
     assert!(
@@ -675,7 +651,6 @@ fn every_command_an_advice_names_exists_and_resume_is_named_as_the_directive_or_
     for file in files {
         let source = std::fs::read_to_string(&file).unwrap_or_default();
         for text in literals(&source) {
-            // `/word` at the start of a word, not the middle of a path (`/v1/models`) or a file name.
             let bytes = text.as_bytes();
             for (at, _) in text.match_indices('/') {
                 let starts = at == 0
@@ -703,7 +678,6 @@ fn every_command_an_advice_names_exists_and_resume_is_named_as_the_directive_or_
                     file.display()
                 );
             }
-            // An advice is what follows the last ` — `.
             let Some((_, advice)) = text.rsplit_once(" — ") else {
                 continue;
             };
@@ -727,16 +701,10 @@ fn every_command_an_advice_names_exists_and_resume_is_named_as_the_directive_or_
     );
 }
 
-// ---- the hand-written paragraphs, held to the lists the code runs on (2026-12-12) -----
-// The flag rows, the directives, the events and the exit table are printed from tables, so they cannot drift; the
-// paragraphs and the usage blocks are written by hand, so each is read here against what the code does.
-
-/// A text as one line: a help's paragraphs are word-wrapped, so a rule is looked for in its words.
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The paragraph of `text` that opens with `start`, as one line.
 fn paragraph_starting(text: &str, start: &str) -> String {
     text.split("\n\n")
         .find(|part| part.starts_with(start))
@@ -744,14 +712,12 @@ fn paragraph_starting(text: &str, start: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The first row of a help's tables that opens with `word`.
 fn row_starting<'a>(text: &'a str, word: &str) -> &'a str {
     text.lines()
         .find(|line| line.trim_start().starts_with(word))
         .unwrap_or_default()
 }
 
-/// The usage block of a help: the lines from `usage:` to the first blank one.
 fn usage_block(text: &str) -> String {
     text.lines()
         .skip_while(|line| !line.starts_with("usage:"))
@@ -760,7 +726,6 @@ fn usage_block(text: &str) -> String {
         .join("\n")
 }
 
-/// The flags a usage block names: a `--long` word, or a one-letter `-x`.
 fn flag_words(usage: &str) -> Vec<String> {
     usage
         .split([' ', '[', ']', '|', '(', ')'])
@@ -769,7 +734,6 @@ fn flag_words(usage: &str) -> Vec<String> {
         .collect()
 }
 
-/// The help of the top command and of each command that takes flags, as `tongs` prints them.
 fn every_help() -> [(&'static str, String); 7] {
     [
         ("tongs --help", top("0.0.0")),
@@ -782,7 +746,6 @@ fn every_help() -> [(&'static str, String); 7] {
     ]
 }
 
-/// The signal an exit of a signal names in its meaning, as `SIGINT`.
 fn signal_of(exit: Exit) -> &'static str {
     let meaning = exit.meaning();
     let at = meaning.find("SIG").unwrap_or_else(|| {
@@ -798,7 +761,6 @@ fn signal_of(exit: Exit) -> &'static str {
     meaning.get(at..at + letters).unwrap_or_default()
 }
 
-/// The rows of the design's exit table (its columns are code, name and meaning), as `(code, name)`.
 fn design_exits() -> Vec<(u8, String)> {
     let header = "| code | name | meaning |";
     let Some((_, table)) = DESIGN.split_once(header) else {
@@ -817,7 +779,6 @@ fn design_exits() -> Vec<(u8, String)> {
         .collect()
 }
 
-/// Every exit code `text` gives with its name, as `80 (`refused`)`: the two as they stand beside each other.
 fn named_codes(text: &str) -> Vec<(u8, &str)> {
     let mut found = Vec::new();
     for line in text.lines() {
@@ -826,7 +787,6 @@ fn named_codes(text: &str) -> Vec<(u8, &str)> {
             let [code, named] = pair else {
                 continue;
             };
-            // A code and its name usually end a clause: `exit 81 (`timed_out`); for a signal ...`.
             let named = named.trim_end_matches([',', ';', ':', '.']);
             let Some(name) = named
                 .strip_prefix("(`")
@@ -843,7 +803,6 @@ fn named_codes(text: &str) -> Vec<(u8, &str)> {
     found
 }
 
-/// What `text` says against the code: the rules of `rules` it lacks, and the wrong ones of `wrong` it still says.
 fn disagreements<'a>(
     text: &str,
     rules: &[&'a str],
@@ -865,9 +824,6 @@ fn disagreements<'a>(
 
 #[test]
 fn the_run_help_names_every_signal_a_run_answers_in_its_paragraph_on_bounds() {
-    // The signals a run answers are the exits a signal ends a command with (`Exit::by_signal`: the list `signals`
-    // listens for), and each of them names its signal in its meaning. The exit table every help prints names them all
-    // too, so the paragraph that says what a signal does to a run is read on its own.
     let bounds = paragraph_starting(&run("0.0.0"), "bounds:");
     let mut rules: Vec<String> = Exit::ALL
         .into_iter()
@@ -967,8 +923,6 @@ fn an_exit_code_a_document_gives_beside_its_name_is_the_number_of_that_exit() {
 
 #[test]
 fn the_usage_block_of_each_help_names_every_flag_of_its_command_and_no_other() {
-    // The flag rows are printed from these tables; the usage block above them is written by hand. Every help is read
-    // before the assertion, so a red names each usage block that disagrees, not the first.
     let mut disagreeing = Vec::new();
     for (help, text, flags) in [
         ("tongs run --help", run("0.0.0"), RUN_FLAGS.as_slice()),
@@ -1027,9 +981,6 @@ fn the_usage_block_of_each_help_names_every_flag_of_its_command_and_no_other() {
 
 #[test]
 fn the_run_help_says_when_the_timeout_starts_and_what_comes_before_it() {
-    // `headless`: the deadline is armed right before the first request, after the engine's connect, the servers'
-    // start and the opening of the session, and it stays armed through the waits of retries (a wait is cut by it) and
-    // the compaction after the answer.
     let text = one_line(&run("0.0.0"));
     let (missing, still) = disagreements(
         &text,
@@ -1050,9 +1001,6 @@ fn the_run_help_says_when_the_timeout_starts_and_what_comes_before_it() {
 
 #[test]
 fn the_run_help_states_the_turn_limit_and_the_two_guards_as_the_code_applies_them() {
-    // The limits are `Limits`' defaults: a number written here would be a second list. 2026-12-12: the
-    // paragraph said a model that cannot finish "is looping" and that the repeat guard acted after a result was
-    // "given twice", though the guard counts identical calls only, under a limit of its own.
     let bounds = Limits::default();
     let text = one_line(&run("0.0.0"));
     let rules = [
@@ -1088,8 +1036,6 @@ fn the_run_help_states_the_turn_limit_and_the_two_guards_as_the_code_applies_the
 
 #[test]
 fn the_run_help_says_where_an_allow_rule_lets_a_call_run() {
-    // The gate's order (`ApprovalGate::judge_under`, design §7.3): a deny rule, plan mode and a protected place are
-    // decided before an allow rule is read.
     let text = one_line(&run("0.0.0"));
     let (missing, still) = disagreements(
         &text,
@@ -1110,8 +1056,6 @@ fn the_run_help_says_where_an_allow_rule_lets_a_call_run() {
 
 #[test]
 fn the_chat_help_states_the_order_a_call_is_decided_in_as_the_gate_decides_it() {
-    // `ApprovalGate::judge_under` (design §7.3): a protected place asks before an allow rule is read, whatever the
-    // rule says. The order sentence left that step out, so it read as an allow rule letting such a call run.
     let text = one_line(&chat("0.0.0"));
     let (missing, still) = disagreements(
         &text,
@@ -1132,8 +1076,6 @@ fn the_chat_help_states_the_order_a_call_is_decided_in_as_the_gate_decides_it() 
 
 #[test]
 fn the_json_flag_says_what_still_reaches_standard_error() {
-    // `headless`: under `--json` the rows and the summary line go, while a refusal's line, the `no sandbox` line and
-    // the lines about the MCP servers are written as ever.
     // RE-PIN(2026-12-12): the `shell_env_not_set` line joins them: a name given to `--shell-env` that is not set is said
     // on stderr in every output, as the sandbox's state is, so a program reading `--json` sees it too. The two phrases
     // below name it; the test failed on the old text before the help said it.
@@ -1168,10 +1110,6 @@ fn the_json_flag_says_what_still_reaches_standard_error() {
 
 #[test]
 fn the_run_help_says_every_way_a_turn_ends_in_the_line_and_where_a_refusal_line_stands() {
-    // `lines::end` writes `refused:` for a turn whose call the engine could not read. A refusal is written by `app`
-    // once `run` returns, after the lines the printer wrote as the events came (`app::run`, `player::play`): alone when
-    // nothing ran, after `run_failed` when a run failed, and after `run_ended` when what a run ended on is refused
-    // (`player::whole`, `PlayError::CancelNotReached`).
     let text = one_line(&run("0.0.0"));
     let (missing, _) = disagreements(
         &text,
@@ -1193,7 +1131,6 @@ fn the_run_help_says_every_way_a_turn_ends_in_the_line_and_where_a_refusal_line_
 
 #[test]
 fn the_sessions_help_says_that_a_session_which_asked_nothing_has_no_line() {
-    // `sessions::is_listed`: a session with no turn has nothing to go back to, so the list leaves it out.
     let text = sessions("0.0.0");
     assert!(
         text.contains("one that never asked anything is not listed"),
@@ -1203,9 +1140,6 @@ fn the_sessions_help_says_that_a_session_which_asked_nothing_has_no_line() {
 
 #[test]
 fn the_run_help_says_what_a_retry_shows_and_where_it_is_not_shown() {
-    // `Sink::rows` writes `rate limited · retry 2 of 5 in 4s` for the wait before a retry, in the default output only
-    // (`--json` has the `waiting` event, `--quiet` nothing), and the summary line adds the retries when there were any.
-    // The number of retries is the retry rule's default, which the help writes as a word.
     let retries = Limits::default().retries.after.len();
     assert_eq!(
         retries, 5,
@@ -1220,7 +1154,6 @@ fn the_run_help_says_what_a_retry_shows_and_where_it_is_not_shown() {
              five times; the row says why, which retry of five, and in how long)",
             "and the retries and the time they waited when there were any",
             "--quiet: only the final text (no retry row)",
-            // Added 2026-12-13: a stream that failed for load or went silent is retried too, its text dropped.
             "A stream that ended in an error naming a load, or went silent for --idle-timeout seconds after its first \
              piece, is sent again the same way, its text dropped",
         ],

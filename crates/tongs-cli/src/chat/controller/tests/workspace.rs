@@ -1,6 +1,3 @@
-//! The work folder's branch on the status line: told at start, told again when a turn changed it, and not told when
-//! nothing changed.
-
 use std::io;
 
 use tongs_core::entry::{CommandEnd, CommandEntry};
@@ -20,7 +17,6 @@ fn on(name: &str) -> Branch {
     Branch::At(name.to_owned())
 }
 
-/// A rig on a session whose work folder read as `workspace`.
 fn rig_in(workspace: Workspace) -> Rig {
     let mut rig = Rig::new();
     rig.chat.workspace(workspace);
@@ -29,7 +25,6 @@ fn rig_in(workspace: Workspace) -> Rig {
     rig
 }
 
-// The branch was read once at start; a checkout during the chat left the status line on the old name.
 #[test]
 fn a_branch_read_after_a_turn_replaces_the_one_on_the_status_line() {
     let mut rig = rig_in(read(on("main")));
@@ -93,8 +88,6 @@ fn a_chat_that_knows_nothing_of_its_folder_tells_the_ui_nothing() {
     assert!(!shown.contains("git:"), "{shown}");
 }
 
-// The branch is read once at start; what makes the status line follow a checkout is the controller asking for it again
-// when a turn ends, by a run or by a shell line.
 #[test]
 fn a_run_that_ends_and_a_shell_line_that_ends_each_ask_for_the_branch_once() {
     let mut rig = Rig::new();

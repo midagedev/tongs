@@ -1,15 +1,3 @@
-//! The session with one server as a type per state: [`Started`] (spawned, nothing sent), [`Initialized`] (the
-//! `initialize` handshake done), [`Listed`] (the tool list read), whose [`Ready`] is the only value a tool call can be
-//! made on. Each step consumes the one before, so a step out of order does not compile, and the connection under them
-//! is private to this module: nothing else in `mcp` can write a request.
-//!
-//! tongs speaks the handshake revisions of MCP ([`Revision`], 2024-11-05 to 2025-11-25). Revision 2026-07-28 dropped
-//! the handshake for per-request metadata and a `server/discover` probe, and a server that speaks only it rejects
-//! `initialize` with a JSON-RPC error. That refusal is [`McpError::RevisionUnspoken`] when it shows the revision: the
-//! error names the revisions the server speaks and none is one tongs speaks, or it is method-not-found (every
-//! revision before 2026-07-28 has `initialize`). A server that does not answer at all is told from a hung one by
-//! nothing tongs can read without speaking 2026-07-28, so it stays [`McpError::StartTimeout`].
-
 mod connection;
 
 use std::fmt;
@@ -33,37 +21,23 @@ use super::text::Capped;
 use crate::tools::{ToolError, ToolName};
 use crate::units::{Bytes, Millis};
 
-/// The most pages a tool list may have: a cursor that never ends is a protocol error, not a hang.
 // PIN(2026-12-10): design value; the tool bound (`MAX_TOOLS`) bounds what the pages hold, and this one bounds the pages
 // that hold none, so 100 is far more than 256 tools need.
 const MAX_PAGES: usize = 100;
 
-/// The first revision of MCP without the `initialize` handshake, which tongs does not speak yet
-/// (<https://modelcontextprotocol.io/specification/2026-07-28/changelog>: "Make MCP stateless: remove the
-/// `initialize`/`notifications/initialized` handshake").
 pub(super) const STATELESS: &str = "2026-07-28";
 
-/// A revision of MCP tongs speaks. Their tool messages are the same for what tongs reads (`tools/list` with
-/// `nextCursor`; `tools/call` with `content` and `isError`); 2025-03-26 lets a server send batches, which the reader
-/// takes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Revision {
-    /// 2025-11-25, the newest with the `initialize` handshake
-    /// (<https://modelcontextprotocol.io/specification/2025-11-25/basic/lifecycle>): the one tongs asks for.
     V2025_11_25,
-    /// 2025-06-18.
     V2025_06_18,
-    /// 2025-03-26.
     V2025_03_26,
-    /// 2024-11-05.
     V2024_11_05,
 }
 
 impl Revision {
-    /// The revision tongs asks for.
     pub const LATEST: Self = Self::V2025_11_25;
 
-    /// Every revision, newest first.
     pub const ALL: [Self; 4] = [
         Self::V2025_11_25,
         Self::V2025_06_18,
@@ -71,7 +45,6 @@ impl Revision {
         Self::V2024_11_05,
     ];
 
-    /// The revision's date, as MCP writes it.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -82,14 +55,12 @@ impl Revision {
         }
     }
 
-    /// The revision a server answered, if tongs speaks it.
     fn parse(text: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
             .find(|revision| revision.as_str() == text)
     }
 
-    /// Every revision's date, newest first, for a message a person reads.
     pub(super) fn list() -> String {
         Self::ALL.map(Self::as_str).join(", ")
     }
@@ -101,16 +72,12 @@ impl fmt::Display for Revision {
     }
 }
 
-/// What the server said about itself.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ServerInfo {
-    /// Its name, as it reports it.
     pub name: String,
-    /// Its version, as it reports it.
     pub version: String,
 }
 
-/// The parts of `initialize`'s result tongs reads.
 #[derive(Deserialize)]
 struct InitializeResult {
     #[serde(rename = "protocolVersion")]
@@ -127,16 +94,12 @@ struct ServerCapabilities {
     tools: Option<serde::de::IgnoredAny>,
 }
 
-/// Whether the server offers tools, as its capabilities say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ToolOffer {
-    /// It declared `tools`: the list is read.
     Tools,
-    /// It did not: the list is empty and `tools/list` is never sent.
     Nothing,
 }
 
-/// One page of `tools/list`.
 #[derive(Deserialize)]
 struct ToolsPage {
     tools: Vec<RemoteTool>,
@@ -144,20 +107,15 @@ struct ToolsPage {
     next_cursor: Option<Cursor>,
 }
 
-/// Which page of `tools/list` to ask for.
 enum Page {
-    /// The first: no cursor.
     First,
-    /// The one after the page that sent this cursor.
     After(Cursor),
 }
 
-/// A `tools/list` cursor, sent back as the server wrote it.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 struct Cursor(String);
 
-/// A tool's name as the server knows it: sent back in `tools/call` as it was listed.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 #[serde(transparent)]
 pub(super) struct RemoteName(String);
@@ -168,7 +126,6 @@ impl RemoteName {
     }
 }
 
-/// One tool as the server lists it: its name, its description and its parameter schema as the bytes it sent.
 #[derive(Debug, Deserialize)]
 pub(super) struct RemoteTool {
     pub(super) name: RemoteName,
@@ -178,12 +135,9 @@ pub(super) struct RemoteTool {
     pub(super) input_schema: Box<RawValue>,
 }
 
-/// A call's arguments: one JSON object on one line. JSON allows a line break only between tokens, where a space means
-/// the same, so the text is otherwise sent as the model wrote it (R24). Built only by [`parse`](Self::parse).
 pub(super) struct Arguments(String);
 
 impl Arguments {
-    /// The model's `text` for `tool` as arguments, or why it is not one JSON object.
     pub(super) fn parse(tool: &ToolName, text: &str) -> Result<Self, ToolError> {
         let bad = |detail: &str| ToolError::BadArguments {
             tool: tool.to_string(),
@@ -202,7 +156,6 @@ impl Arguments {
     }
 }
 
-/// A request tongs sends, with what its params are made of.
 enum Request<'a> {
     Initialize,
     ToolsList {
@@ -223,11 +176,8 @@ impl Request<'_> {
         }
     }
 
-    /// The params, JSON without a newline.
     fn params(&self) -> Vec<u8> {
         match self {
-            // The revision tongs asks for, no client capabilities (tongs offers neither sampling, roots nor
-            // elicitation), and its name and version.
             Self::Initialize => rpc::object(&[
                 ("protocolVersion", &rpc::string(Revision::LATEST.as_str())),
                 ("capabilities", b"{}"),
@@ -251,8 +201,6 @@ impl Request<'_> {
     }
 }
 
-/// The limits of a start: one deadline for every step, the token, the start timeout for messages, and the cap a
-/// server's refusal text is held to.
 pub(super) struct StartLimits<'a> {
     pub(super) deadline: Instant,
     pub(super) cancel: &'a CancellationToken,
@@ -260,21 +208,13 @@ pub(super) struct StartLimits<'a> {
     pub(super) output_cap: Bytes,
 }
 
-/// A spawned server nothing has been sent to.
 pub(super) struct Started(Connection);
 
 impl Started {
-    /// Starts the connection's tasks over `spawned`.
     pub(super) fn new(server: ServerName, spawned: Spawned) -> Self {
         Self(Connection::start(server, spawned))
     }
 
-    /// Runs the handshake: `initialize`, the revision checked, then `notifications/initialized`.
-    ///
-    /// # Cancel safety
-    ///
-    /// When the token fires or the deadline passes, `initialize` is withdrawn without `notifications/cancelled` (MCP
-    /// forbids cancelling it) and the connection is dropped, which kills the server's group. Dropped, the same.
     pub(super) async fn initialize(
         self,
         limits: &StartLimits<'_>,
@@ -315,7 +255,6 @@ impl Started {
     }
 }
 
-/// A server that answered the handshake.
 pub(super) struct Initialized {
     connection: Connection,
     revision: Revision,
@@ -324,11 +263,6 @@ pub(super) struct Initialized {
 }
 
 impl Initialized {
-    /// Reads every page of `tools/list`, in the server's order, when the server offers tools.
-    ///
-    /// # Cancel safety
-    ///
-    /// As [`Started::initialize`]; a page given up is cancelled at the server before the connection is dropped.
     pub(super) async fn list(self, limits: &StartLimits<'_>) -> Result<Listed, McpError> {
         let tools = match self.offer {
             ToolOffer::Tools => list_tools(&self.connection, limits).await?,
@@ -343,30 +277,17 @@ impl Initialized {
     }
 }
 
-/// A server whose tools are read: the end of the start.
 pub(super) struct Listed {
-    /// The server, ready for calls.
     pub(super) ready: Ready,
-    /// The revision both sides speak.
     pub(super) revision: Revision,
-    /// What it said about itself, if it did.
     pub(super) info: Option<ServerInfo>,
-    /// Its tools, in its order, each checked against the limits of a listed tool.
     pub(super) tools: Vec<Offered>,
 }
 
-/// A server whose tools are listed, shared by its handle and every tool of it. The server process lives while one
-/// of them does; the last drop kills its group.
 #[derive(Clone)]
 pub(super) struct Ready(Arc<Connection>);
 
 impl Ready {
-    /// Calls tool `name` with `arguments` and waits for the result until `deadline`.
-    ///
-    /// # Cancel safety
-    ///
-    /// When `cancel` fires or the deadline passes, the call is withdrawn with `notifications/cancelled` once its line
-    /// is out, and a late reply is ignored. Dropped, the same, with the reason "dropped".
     pub(super) async fn call(
         &self,
         name: &McpToolName,
@@ -379,40 +300,31 @@ impl Ready {
             .await
     }
 
-    /// The server's name.
     pub(super) fn server(&self) -> &ServerName {
         self.0.server()
     }
 
-    /// Whether the server still serves.
     pub(super) fn state(&self) -> ServerState {
         self.0.state()
     }
 
-    /// The last bytes the server wrote to stderr, as text.
     pub(super) fn stderr_tail(&self) -> String {
         self.0.stderr_tail()
     }
 
-    /// The connection's counters.
     pub(super) fn stats(&self) -> McpStats {
         self.0.stats()
     }
 
-    /// The first step of ending the server: see [`McpServer::close_input`](super::McpServer::close_input). How the
-    /// server stood after it.
     pub(super) async fn close_input(&self, grace: Duration) -> AfterClose {
         self.0.close_input(grace).await
     }
 
-    /// The last step, for a server that is not gone: see [`Lingering::end`](super::Lingering::end).
     pub(super) async fn end_group(&self, grace: Duration) {
         self.0.end_group(grace).await;
     }
 }
 
-/// Every page of `tools/list`, in the server's order, each tool checked as its page arrives ([`listing::offer`]). The
-/// list is never shortened: one that would pass [`MAX_TOOLS`] fails the start.
 async fn list_tools(
     connection: &Connection,
     limits: &StartLimits<'_>,
@@ -458,7 +370,6 @@ async fn list_tools(
     ))
 }
 
-/// Reads a result as `T`; one that does not read is a protocol error.
 fn read<'a, T: Deserialize<'a>>(
     connection: &Connection,
     answer: &'a RawValue,
@@ -480,7 +391,6 @@ fn protocol(connection: &Connection, detail: &str) -> McpError {
     }
 }
 
-/// A failed start request as the host reads it.
 fn start_error(
     connection: &Connection,
     error: CallError,
@@ -510,17 +420,13 @@ fn start_error(
     }
 }
 
-/// The `data` of MCP's unsupported-version error: the revisions the server speaks.
 #[derive(Deserialize)]
 struct Supported {
     supported: Vec<String>,
 }
 
-/// What a refused `initialize` shows of a server that speaks only revisions tongs does not: the revisions it names
-/// in `data.supported` when none is one tongs speaks, or no handshake at all when `initialize` is method-not-found.
-/// `None` when it shows neither (it names a revision tongs speaks, or nothing): a plain refusal.
 fn unspoken(refused: &RpcError) -> Option<Unspoken> {
-    // `data` is the server's own shape; anything but `{"supported": [...]}` names no revision.
+    // WHY: `data` is the server's own shape; anything but `{"supported": [...]}` names no revision.
     let named = refused
         .data
         .as_deref()
@@ -532,7 +438,6 @@ fn unspoken(refused: &RpcError) -> Option<Unspoken> {
             Some(Unspoken::Named(revisions))
         }
         None if refused.code == METHOD_NOT_FOUND => Some(Unspoken::NoHandshake),
-        // It names a revision tongs speaks, or shows nothing.
         Some(_) | None => None,
     }
 }

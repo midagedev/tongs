@@ -15,7 +15,6 @@ fn ms(milliseconds: u64) -> Duration {
     Duration::from_millis(milliseconds)
 }
 
-/// The bound a chat that was given no setting waits.
 fn default_bound() -> Duration {
     let KeyboardProbe::Within(bound) = KeyboardProbe::default() else {
         panic!("the default setting asks the terminal");
@@ -23,17 +22,12 @@ fn default_bound() -> Duration {
     bound.duration()
 }
 
-/// What a scripted terminal did to one question.
 struct Run {
     probed: Probed,
-    /// On the scripted clock, when the question ended.
     ended: Duration,
-    /// How many times the question waited.
     reads: usize,
 }
 
-/// Runs the question against a terminal that sends each of `script` (its bytes, and the millisecond it sends them at, on a
-/// clock that moves only when the question waits), with the bound `bound`.
 fn run(script: &[(u64, &[u8])], bound: Duration) -> Run {
     let base = Instant::now();
     let elapsed = Cell::new(Duration::ZERO);
@@ -70,8 +64,6 @@ fn run(script: &[(u64, &[u8])], bound: Duration) -> Run {
 const BOTH: &[u8] = b"\x1b[?0u\x1b[?62;c";
 const DEVICE: &[u8] = b"\x1b[?62;1;2;6;22c";
 
-// A terminal that answers after a slow link's round trip. The merge of the TUI work put the bound at 150 ms, where the
-// start before it waited up to 2 000 ms: an answer at 800 ms turned the keyboard protocol off with no word.
 #[test]
 fn an_answer_that_comes_after_a_slow_link_is_heard_under_the_default_bound() {
     let slow = run(&[(800, BOTH)], default_bound());
@@ -178,8 +170,6 @@ fn a_failing_read_is_the_questions_failure() {
     );
 }
 
-// The bound falls inside the answer: its first bytes are in, the rest follows within the tail, and the answer is the
-// terminal's, not the composer's.
 #[test]
 fn a_bound_that_falls_inside_the_answer_waits_a_little_for_the_rest() {
     let late = run(&[(995, b"\x1b[?62;"), (1040, b"1c")], ms(1_000));
@@ -226,7 +216,6 @@ fn a_bound_that_falls_between_two_sequences_waits_for_no_tail() {
     );
 }
 
-// What the parser does with an end that lands inside the answer, at every byte of it.
 #[test]
 fn a_deadline_in_the_middle_of_the_answer_leaves_no_typeahead() {
     let answer = b"\x1b[?1;2c";
@@ -260,7 +249,6 @@ fn a_deadline_in_the_middle_of_the_answer_leaves_no_typeahead() {
 
 #[test]
 fn the_parser_finds_the_answer_across_chunks_and_keeps_what_was_typed() {
-    // The flags and the device answer in one chunk.
     let mut parser = ProbeParser::default();
     assert_eq!(parser.feed(b"\x1b[?0u\x1b[?62;c"), ProbeStep::Done);
     assert_eq!(
@@ -271,12 +259,10 @@ fn the_parser_finds_the_answer_across_chunks_and_keeps_what_was_typed() {
         }
     );
 
-    // The device answer alone (a terminal without the protocol, such as Terminal.app).
     let mut parser = ProbeParser::default();
     assert_eq!(parser.feed(b"\x1b[?62;1;2;6;22c"), ProbeStep::Done);
     assert_eq!(parser.finish().heard, Heard::DeviceOnly);
 
-    // Byte by byte, with typeahead before the answer.
     let mut parser = ProbeParser::default();
     let mut step = ProbeStep::Continue;
     for &byte in b"abc\n\x1b[?1u\x1b[?64;c" {
@@ -291,12 +277,10 @@ fn the_parser_finds_the_answer_across_chunks_and_keeps_what_was_typed() {
         }
     );
 
-    // The flags without the device answer: the protocol, and the question is open.
     let mut parser = ProbeParser::default();
     assert_eq!(parser.feed(b"\x1b[?3u"), ProbeStep::Continue);
     assert_eq!(parser.finish().heard, Heard::Flags);
 
-    // A silent terminal: typeahead (UTF-8 and an arrow) survives to be decoded.
     let mut parser = ProbeParser::default();
     assert_eq!(parser.feed("한\x1b[A\n".as_bytes()), ProbeStep::Continue);
     let probed = parser.finish();
@@ -326,7 +310,6 @@ fn flags_after_the_device_answer_are_neither_the_protocol_nor_typed() {
     );
 }
 
-/// The keys of `bytes`, as the UI takes them.
 fn keys(bytes: &[u8]) -> Vec<Key> {
     decode_typeahead(bytes)
         .into_iter()
@@ -351,7 +334,6 @@ fn alt(ch: char) -> Key {
     }
 }
 
-// Alt with a letter is `ESC` and the letter: it was an `Esc` key and the letter typed.
 #[test]
 fn alt_with_a_letter_is_one_alt_key_and_not_an_escape_and_a_letter() {
     assert_eq!(keys(b"\x1bb"), vec![alt('b')]);
@@ -377,7 +359,6 @@ fn alt_with_a_letter_is_one_alt_key_and_not_an_escape_and_a_letter() {
     );
 }
 
-// A function key has no key of the UI's, and none of its bytes may become text.
 #[test]
 fn a_function_key_is_dropped_whole_and_none_of_its_bytes_are_typed() {
     for (what, bytes) in [
@@ -491,7 +472,6 @@ fn an_escape_is_the_escape_key_where_nothing_makes_it_the_start_of_a_sequence() 
     assert_eq!(keys(b"\x1b[1;"), Vec::<Key>::new());
 }
 
-/// What crossterm's reader would have made of the key `code` with `modifiers`, as the chat's input thread sends it.
 fn crossterm_key(code: TermKey, modifiers: KeyModifiers) -> Key {
     match super::super::convert(TermEvent::Key(KeyEvent::new(code, modifiers))) {
         Some(Msg::Key(key)) => key,
@@ -499,7 +479,6 @@ fn crossterm_key(code: TermKey, modifiers: KeyModifiers) -> Key {
     }
 }
 
-// The keys typed during the wait must be the ones the same keys are after it.
 #[test]
 fn the_keys_decoded_here_are_the_keys_crossterm_makes_of_the_same_presses() {
     for (bytes, code, modifiers) in [

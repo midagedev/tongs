@@ -1,16 +1,8 @@
-//! The truncation property: a write that was cut off by a limit leaves a prefix of a program that worked. The sources
-//! below are written here, in chunks whose structure is known: a wrapped chunk is an opener, a body and a closer, so
-//! every cut that falls in the body leaves something open and the scan must not call it clean; a cut after a whole
-//! chunk leaves a program that works and the scan must not report it.
-
 use super::*;
 use crate::tools::support::push_fmt;
 
-/// One top-level piece of a test source.
 enum Chunk {
-    /// A construct with nothing open at its end, taken whole.
     Plain(&'static str),
-    /// An opener, a body and a closer. A cut at the opener's end or in the body leaves the opener unclosed.
     Wrapped(&'static str, &'static str, &'static str),
 }
 
@@ -154,18 +146,13 @@ fn html() -> Vec<Chunk> {
     ]
 }
 
-/// What the cuts of one source came to.
 #[derive(Default, Debug)]
 struct Tally {
-    /// Cuts that leave something open.
     inside: usize,
-    /// Of those, the ones reported.
     found: usize,
-    /// Of those, the ones the scan declined to judge.
     unsure: usize,
 }
 
-/// Cuts the source `chunks` at every character boundary and checks the property; returns what the cuts came to.
 fn cut_everywhere(lang: Lang, chunks: &[Chunk]) -> Tally {
     let mut tally = Tally::default();
     let mut text = String::new();
@@ -224,8 +211,6 @@ fn a_cut_that_leaves_something_open_is_never_clean_and_a_whole_chunk_is_never_re
         inside += tally.inside;
         found += tally.found;
     }
-    // The cuts the scan declines are the ones inside a regular expression or a character literal, where the scan
-    // does not guess. Measured 2026-12-12: 1023 of 1038 cuts reported.
     assert!(
         found * 100 >= inside * 95,
         "{found} of {inside} cuts reported\n{report}"

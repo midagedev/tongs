@@ -1,10 +1,7 @@
-//! The order the signals are taken in, and that each one's exit is its own.
-
 use rustix::process::{Signal, getpid, kill_process};
 
 use super::*;
 
-/// The signals that are waiting, asked about in the order the rule asks: what `first_arrived` takes and what it asked.
 fn taken(waiting: &[Which]) -> (Option<Which>, Vec<Which>) {
     let mut asked = Vec::new();
     let first = first_arrived(|which| {
@@ -66,7 +63,6 @@ fn the_signals_after_the_one_taken_are_not_asked_so_they_stay_waiting() {
 #[tokio::test(flavor = "current_thread")]
 async fn each_real_signal_ends_a_wait_with_its_own_exit_and_one_that_arrived_before_the_wait_is_kept()
  {
-    // The four are listened for before any is raised, so none takes the process's default action.
     let mut signals = Signals::new().expect("listen for the four signals");
     for (signal, exit) in [
         (Signal::TERM, Exit::Terminated),
@@ -81,8 +77,6 @@ async fn each_real_signal_ends_a_wait_with_its_own_exit_and_one_that_arrived_bef
             "{signal:?} is the exit of its own"
         );
     }
-    // A signal that comes while nothing waits for one is kept for the next call, and a future that is ready first loses
-    // to it by rule.
     kill_process(getpid(), Signal::HUP).expect("signal this process");
     let waited = signals.or_exit(std::future::pending::<()>()).await;
     assert_eq!(waited, Err(Exit::HungUp), "the kept signal ends the wait");

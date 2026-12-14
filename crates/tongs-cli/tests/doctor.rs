@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! `tongs doctor` as the real binary runs it, against `tongs-fake`: what a person sees of an engine that can do everything
-//! and of the ones that cannot, the JSON object, what `--save` keeps and a run then reads, and the named states a server
-//! can be in before it answers (loading, busy, a refused key).
 
 #[expect(
     dead_code,
@@ -19,12 +16,10 @@ use tongs_fake::{
 
 use common::{DEADLINE, Ran, Res, Tmp, tongs};
 
-/// A call of the offered tool for `city`.
 fn weather(id: &str, city: &str) -> ToolCallReply {
     ToolCallReply::new(id, "get_weather", format!(r#"{{"city":"{city}"}}"#))
 }
 
-/// The answers to the plain, repeated and extended questions.
 fn texts() -> Vec<Reply> {
     vec![
         Reply::text("A keeper tends a lighthouse."),
@@ -33,21 +28,18 @@ fn texts() -> Vec<Reply> {
     ]
 }
 
-/// `replies` after the three text answers.
 fn then(last: Reply) -> Vec<Reply> {
     let mut replies = texts();
     replies.push(last);
     replies
 }
 
-/// The tool question answered with two calls in one turn.
 fn two_calls() -> Reply {
     Reply::Answer(
         Answer::tool_call(weather("call_1", "Paris")).with_call(weather("call_2", "Rome")),
     )
 }
 
-/// What llama-server declares in its captured document, as far as `tongs doctor` reads it.
 fn declares(parallel: bool) -> Declares {
     Declares {
         window: Some(16_384),
@@ -62,7 +54,6 @@ fn declares(parallel: bool) -> Declares {
     }
 }
 
-/// An engine that does everything `tongs doctor` asks about, and reads a prompt at 909 tokens a second.
 async fn full(replies: Vec<Reply>) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Slot)
         .props(PropsRoute::Sees)
@@ -73,7 +64,6 @@ async fn full(replies: Vec<Reply>) -> Res<FakeServer> {
         .await?)
 }
 
-/// `tongs doctor` against `url` with `more` flags, the state directory `state` and `vars` in the environment.
 async fn doctor_in(url: &str, state: &Tmp, more: &[&str], vars: &[(&str, &str)]) -> Res<Ran> {
     let state = state.path().join("state");
     let mut args: Vec<&OsStr> = vec![
@@ -87,12 +77,10 @@ async fn doctor_in(url: &str, state: &Tmp, more: &[&str], vars: &[(&str, &str)])
     tongs(DEADLINE, &args, vars).await
 }
 
-/// `tongs doctor` against `server`, with a state directory of its own.
 async fn doctor(server: &FakeServer, more: &[&str]) -> Res<Ran> {
     doctor_in(&server.url(), &Tmp::new()?, more, &[]).await
 }
 
-/// Fails unless every line of `text` fits 80 columns.
 fn fits(text: &str) {
     for line in text.lines() {
         assert!(
@@ -103,7 +91,6 @@ fn fits(text: &str) {
     }
 }
 
-/// The chat requests `server` saw, as the tokens it counted for each prompt and kept from its cache.
 fn counted(server: &FakeServer) -> Vec<(usize, usize)> {
     server
         .requests()
@@ -123,8 +110,6 @@ fn counted(server: &FakeServer) -> Vec<(usize, usize)> {
 // it says `not declared` and the entry line to write; the row asks no request. No line that was there changed or moved.
 // FAIL-first: the four goldens here fail with the row left out of the report (`doctor::report::text` without the chained
 // row), as the mutant run records.
-/// What `tongs doctor` printed for the engine that does everything (`full`, two calls in one turn), with the numbers the
-/// fake counted: the first prompt 256 tokens, 252 of them kept by the exact repeat, 271 of 289 by the extension.
 const FULL: &str = "server build b13129-79fb30779 · model tongs-fake · 1 slot · window 16384
 declares tools yes · parallel calls yes · images yes
 
@@ -153,15 +138,11 @@ nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
   rate 909 tokens a second as this engine's facts
 ";
 
-/// The documents that show the output of `FULL`: what they print is what the program printed, not a copy that drifts.
 const GUIDE: &str = include_str!("../../../docs/guide.md");
 const DOCTOR_DOC: &str = include_str!("../../../docs/doctor.md");
 
 #[test]
 fn the_doctor_doc_and_the_guide_show_what_doctor_prints_for_the_engine_that_does_everything() {
-    // 2026-12-12: the README's whole transcript moved to `docs/doctor.md`. 2026-12-13: the README no longer shows its
-    // rows either (it names `tongs doctor` and links `docs/doctor.md`), so these two documents hold every copy of the
-    // transcript.
     for (name, text) in [("docs/doctor.md", DOCTOR_DOC), ("docs/guide.md", GUIDE)] {
         assert!(
             text.contains(FULL),
@@ -179,7 +160,6 @@ async fn an_engine_that_does_everything_is_shown_row_by_row_with_the_numbers_it_
     assert_eq!(ran.stderr, "");
     assert_eq!(ran.stdout, FULL);
     fits(&ran.stdout);
-    // The numbers are the server's own count of what it was sent, not tongs's.
     let seen = counted(&server);
     assert_eq!(seen.len(), 4, "four chat requests, no more: {seen:?}");
     assert_eq!(
@@ -197,7 +177,6 @@ async fn an_engine_that_does_everything_is_shown_row_by_row_with_the_numbers_it_
     Ok(())
 }
 
-/// The engine whose model writes the call out as text.
 const TEXT_CALL: &str = "server build b13129-79fb30779 · model tongs-fake · 1 slot · window 16384
 declares tools yes · parallel calls no · images yes
 
@@ -254,8 +233,6 @@ async fn a_model_that_writes_its_call_as_text_is_named_and_the_exit_says_tools_d
     Ok(())
 }
 
-/// A thinking model's answer to the tool question when the limit cuts it: the call is named and its arguments are not
-/// begun (what a server sends of a call the limit fell inside), after reasoning that used the tokens.
 fn cut_call() -> Reply {
     Reply::Answer(
         Answer::tool_call(ToolCallReply::new("call_1", "get_weather", ""))
@@ -264,12 +241,10 @@ fn cut_call() -> Reply {
     )
 }
 
-/// The text of a report with its line breaks and the indents after them read as single spaces.
 fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The same cut with no call begun at all: the model was still reasoning.
 fn cut_thought() -> Reply {
     Reply::Answer(
         Answer::text("")
@@ -356,7 +331,6 @@ async fn the_json_says_a_cut_answer_was_not_checked_and_why() -> Res<()> {
     Ok(())
 }
 
-/// A plain answer the limit cut with the model still reasoning: no text.
 fn cut_thought_plain() -> Reply {
     Reply::Answer(
         Answer::text("")
@@ -406,8 +380,6 @@ async fn answers_the_limit_cut_before_any_text_still_show_a_rule_and_save_keeps_
     Ok(())
 }
 
-/// A hosted prompt cache: nothing under 100 tokens, then whole steps of 100, which is no rule a three-request run can
-/// read. The repeat reuses 200 of its 256 and the extension, with 282, has a floor above 200.
 async fn steps_of_a_hundred(replies: Vec<Reply>) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Slot)
         .props(PropsRoute::Sees)
@@ -606,7 +578,6 @@ async fn a_server_that_has_just_started_is_not_saved_at_the_rate_of_its_first_re
 
 // RE-PIN(2026-12-13, issue #23): `cached`, `speed` and `reuse` now say `not reported:` when the server's stream
 // reports no cached tokens or timings (only `/props` keys stay `not declared:`).
-/// The engine with no `/props`, no counts and a model that does call tools.
 const BARE: &str = "server not named · model tongs-fake · slots not declared · window not declared
 /props was not answered, so nothing is declared
 
@@ -656,7 +627,6 @@ async fn an_engine_that_declares_nothing_and_counts_nothing_costs_two_requests_a
     Ok(())
 }
 
-/// The engine that sends timings and no usage, with four slots and a template that says nothing of tools.
 const TIMINGS: &str = "server not named · model tongs-fake · 4 slots · window 8192
 declares nothing of its template or its sight
 
@@ -689,7 +659,6 @@ nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
   rate 120 tokens a second as this engine's facts
 ";
 
-/// An engine that sends `timings` and never `usage`, holds four slots and declares no template capability.
 async fn timings_only(replies: Vec<Reply>) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Slot)
         .counts(CountsMode::TimingsOnly)
@@ -866,7 +835,6 @@ async fn without_save_nothing_is_written_and_with_it_the_run_says_what_was_kept(
     Ok(())
 }
 
-/// The first-token limit the request of a `tongs run -p` announces, in milliseconds, with `state` as its state directory.
 async fn first_token_limit(state: &Tmp, url: &str) -> Res<Value> {
     let state = state.path().join("state");
     let args: Vec<&OsStr> = vec![
@@ -901,22 +869,17 @@ async fn after_save_a_request_is_limited_by_the_rate_the_run_measured_and_not_by
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     server.shutdown().await?;
 
-    // The same engine, a new server and one more answer: the next run on the same state directory.
     let server = full(vec![Reply::text("Hi.")]).await?;
     let limit = first_token_limit(&state, &server.url()).await?;
     let ms = limit
         .as_u64()
         .ok_or("the limit was derived, so it is a number")?;
-    // 30 s plus the request read cold at 909 tokens a second, times the margin of 4 a probed rate gets: this request
-    // read in 877 ms, so 33,508 ms (measured 2026-12-12). The band says "derived from the rate, not the transport's
-    // ceiling of 600 s"; the margin itself is held by the `run_api` test of the 60k-token prompt.
     assert!(
         (30_001..=35_000).contains(&ms),
         "30 s plus 4 times the read of the request at 909 tokens a second: {ms} ms"
     );
     server.shutdown().await?;
 
-    // Without the save, the same request has no derived limit.
     let unsaved = Tmp::new()?;
     let server = full(vec![Reply::text("Hi.")]).await?;
     let limit = first_token_limit(&unsaved, &server.url()).await?;
@@ -925,9 +888,6 @@ async fn after_save_a_request_is_limited_by_the_rate_the_run_measured_and_not_by
     Ok(())
 }
 
-// ---- reasoning_budget: the read, the fact `--save` keeps, and the run that reads it ----------------------------------------
-
-/// A server like [`full`] whose `/props` says `word` as its `reasoning_budget` (no such key for `None`).
 async fn budgeted(word: Option<&str>, replies: Vec<Reply>) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Slot)
         .props(PropsRoute::Sees)
@@ -941,7 +901,6 @@ async fn budgeted(word: Option<&str>, replies: Vec<Reply>) -> Res<FakeServer> {
         .await?)
 }
 
-/// `tongs run hello` against `url` in `state`, with `more` flags.
 async fn run_in(url: &str, state: &Tmp, more: &[&str]) -> Res<Ran> {
     let state = state.path().join("state");
     let mut args: Vec<&OsStr> = vec![
@@ -956,8 +915,6 @@ async fn run_in(url: &str, state: &Tmp, more: &[&str]) -> Res<Ran> {
     tongs(DEADLINE, &args, &[]).await
 }
 
-/// `tongs run hello` as [`run_in`], with the one request that asks a server whether it takes a thinking budget turned on, which
-/// the other runs of these tests leave off so that a scripted reply goes to the turn it was written for.
 async fn asking_in(url: &str, state: &Tmp, more: &[&str]) -> Res<Ran> {
     let state = state.path().join("state");
     let mut args: Vec<&OsStr> = vec![
@@ -972,7 +929,6 @@ async fn asking_in(url: &str, state: &Tmp, more: &[&str]) -> Res<Ran> {
     tongs(DEADLINE, &args, &[("TONGS_ASK_BUDGET", "on")]).await
 }
 
-/// How many POSTs `server` has seen.
 fn posts(server: &FakeServer) -> usize {
     server
         .requests()
@@ -981,7 +937,6 @@ fn posts(server: &FakeServer) -> usize {
         .count()
 }
 
-/// The `reasoning_budget` each chat request of `server` carried.
 fn budgets_of(server: &FakeServer) -> Res<Vec<Option<i64>>> {
     Ok(bodies(server)?
         .iter()
@@ -989,7 +944,6 @@ fn budgets_of(server: &FakeServer) -> Res<Vec<Option<i64>>> {
         .collect())
 }
 
-/// The rows of `stderr` that start with `name`.
 fn rows_named<'a>(stderr: &'a str, name: &str) -> Vec<&'a str> {
     stderr
         .lines()
@@ -997,7 +951,6 @@ fn rows_named<'a>(stderr: &'a str, name: &str) -> Vec<&'a str> {
         .collect()
 }
 
-/// The text of the one fact file under `state`, or `None` where there is none.
 fn fact_file(state: &Tmp) -> Res<Option<String>> {
     let dir = state.path().join("state").join("sessions").join("facts");
     if !dir.exists() {
@@ -1010,7 +963,6 @@ fn fact_file(state: &Tmp) -> Res<Option<String>> {
     Ok(Some(std::fs::read_to_string(file.path())?))
 }
 
-/// The bodies of the chat requests `server` saw.
 fn bodies(server: &FakeServer) -> Res<Vec<Value>> {
     server
         .requests()
@@ -1020,7 +972,6 @@ fn bodies(server: &FakeServer) -> Res<Vec<Value>> {
         .collect()
 }
 
-/// `text`'s words with single spaces: a row wrapped at 80 columns, as one line.
 fn joined(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -1153,7 +1104,6 @@ async fn after_save_a_run_on_an_entry_that_declares_nothing_takes_its_effort_as_
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     server.shutdown().await?;
 
-    // The same engine, a new server, the same state directory: no `effort_field` anywhere, and the kept fact says it.
     let server = budgeted(Some("request"), (0..3).map(|_| Reply::text("ok")).collect()).await?;
     let high = run_in(&server.url(), &state, &["--effort", "high"]).await?;
     assert_eq!(high.code, Some(0), "stderr: {}", high.stderr);
@@ -1289,8 +1239,6 @@ async fn an_entry_of_the_config_file_that_declares_no_field_takes_the_servers_de
     Ok(())
 }
 
-// 2026-12-13: a server that declares nothing of a budget is asked once, by the smallest legal request, whether it refuses the
-// field; the answer is kept for the engine, and a start that finds it asks nothing and carries no extra row.
 #[tokio::test]
 async fn a_start_by_an_endpoint_alone_asks_once_whether_the_field_is_refused_keeps_the_answer_and_asks_nothing_the_next_time()
 -> Res<()> {
@@ -1383,8 +1331,6 @@ async fn a_level_asked_on_a_first_start_is_carried_by_the_question_too_and_the_s
     Ok(())
 }
 
-// A refusal is a 400 or a 422: the server read the field and said no. It is kept, so it is not asked again, and what it
-// costs the person is one row, once.
 #[tokio::test]
 async fn a_server_that_refuses_the_field_is_sent_no_budget_and_the_refusal_is_said_once_and_kept()
 -> Res<()> {
@@ -1451,8 +1397,6 @@ async fn a_server_that_refuses_the_field_is_sent_no_budget_and_the_refusal_is_sa
     Ok(())
 }
 
-// Only a refusal of the field settles it. A server that answers 401 or 404 or 429 or 5xx said nothing of the field, and a
-// start that gets such an answer sends no budget, keeps nothing and asks again at its next start.
 #[tokio::test]
 async fn an_answer_that_says_nothing_of_the_field_sends_no_budget_keeps_nothing_and_is_asked_again()
 -> Res<()> {
@@ -1502,7 +1446,6 @@ async fn an_answer_that_says_nothing_of_the_field_sends_no_budget_keeps_nothing_
     Ok(())
 }
 
-// A hosted API has no `/props`; it is asked as any server is, once, and a refusal kept leaves its later starts quiet.
 #[tokio::test]
 async fn a_server_that_answers_no_props_is_asked_once_too_and_a_kept_refusal_leaves_a_clean_run_silent()
 -> Res<()> {
@@ -1539,8 +1482,6 @@ async fn a_server_that_answers_no_props_is_asked_once_too_and_a_kept_refusal_lea
     Ok(())
 }
 
-// `--effort off` sends no budget, so there is nothing to ask; an entry that names `effort_field` says how the server takes
-// one, so there is nothing to ask either; and `$TONGS_ASK_BUDGET=off` is the person's word that nothing is asked.
 #[tokio::test]
 async fn effort_off_an_entry_field_and_the_variable_each_stop_the_question() -> Res<()> {
     let server = budgeted(None, (0..4).map(|_| Reply::text("ok")).collect()).await?;
@@ -1635,16 +1576,12 @@ async fn an_effort_asked_where_the_question_is_off_is_refused_naming_why_and_the
     Ok(())
 }
 
-/// What `tongs doctor` asks of a server that declares nothing of a budget, besides its four questions: the one request a
-/// start makes, through the same function.
 fn then_asked(answer: Reply) -> Vec<Reply> {
     let mut replies = then(two_calls());
     replies.push(answer);
     replies
 }
 
-// 2026-12-13: the doctor asks the question a start asks, by the same function, and shows what it came to in the `budget` row;
-// the four questions are as many as they were.
 #[tokio::test]
 async fn the_doctor_asks_the_one_question_a_start_asks_shows_the_answer_and_save_keeps_it()
 -> Res<()> {
@@ -1700,7 +1637,6 @@ async fn the_doctor_asks_the_one_question_a_start_asks_shows_the_answer_and_save
     );
     server.shutdown().await?;
 
-    // A start now finds the fact and asks nothing.
     let server = budgeted(None, vec![Reply::text("ok")]).await?;
     let start = asking_in(&server.url(), &state, &[]).await?;
     assert_eq!(start.code, Some(0), "stderr: {}", start.stderr);
@@ -1785,7 +1721,6 @@ async fn a_refusal_the_doctor_sees_is_shown_with_its_status_and_save_undoes_a_re
     Ok(())
 }
 
-// What the doctor does not do: ask a server that declares a budget, or ask where `$TONGS_ASK_BUDGET` is off.
 #[tokio::test]
 async fn the_doctor_asks_nothing_of_a_server_that_declares_a_budget_or_where_asking_is_off()
 -> Res<()> {
@@ -1917,8 +1852,6 @@ async fn an_entry_that_declares_a_field_keeps_it_whatever_the_kept_fact_says() -
     Ok(())
 }
 
-// 2026-12-13 (#22): `tongs doctor` probes with the engine's configured `budget_field` and reports that field name as open
-// (`– budget unconfirmed`), never as a green pass (`✓`).
 #[tokio::test]
 async fn doctor_probes_with_the_engines_budget_field_and_reports_it_as_unconfirmed() -> Res<()> {
     let on = [("TONGS_ASK_BUDGET", "on")];
@@ -1958,9 +1891,6 @@ async fn doctor_probes_with_the_engines_budget_field_and_reports_it_as_unconfirm
     Ok(())
 }
 
-// 2026-12-13: an entry that names its window (`context`) and says its engine takes an effort as `reasoning_effort` (a hosted
-// API's): the doctor asks its four questions and no fifth about a thinking budget, since tongs never sends that engine
-// `reasoning_budget` and says no line of one, and it names the configured window, the server's own where there is one.
 #[tokio::test]
 async fn an_entry_that_names_its_window_and_a_field_other_than_a_budget_is_asked_nothing_of_a_budget()
 -> Res<()> {
@@ -2163,9 +2093,6 @@ async fn no_endpoint_is_refused_by_name_before_the_network() -> Res<()> {
     Ok(())
 }
 
-// 2026-12-13 (issue #23): Strata-shaped server (`whole`: exact repeat re-reads all tokens, extension reuses the held
-// prompt + answer) passes the reuse row in every count shape tongs reads (usage, timings, usage totals + timings,
-// usage-on-hit) and `--save` keeps `whole`.
 #[tokio::test]
 async fn a_whole_sequence_server_passes_doctor_reuse_and_saves_whole_in_each_count_shape() -> Res<()>
 {
@@ -2221,9 +2148,6 @@ async fn a_whole_sequence_server_passes_doctor_reuse_and_saves_whole_in_each_cou
     Ok(())
 }
 
-// 2026-12-13 (issue #23): when a server reports nothing about its cache (usage totals without cached_tokens, or no
-// counts at all), the reuse row says "not reported", never "failed"; a server that explicitly reports 0 cached on both
-// repeat and extension still fails as `no_reuse`.
 #[tokio::test]
 async fn doctor_reuse_row_says_not_reported_when_cache_is_unreported_and_fails_on_zero_reuse()
 -> Res<()> {
@@ -2267,8 +2191,6 @@ async fn doctor_reuse_row_says_not_reported_when_cache_is_unreported_and_fails_o
     Ok(())
 }
 
-// 2026-12-13 (issue #23): a cut tool answer reports "cut at the length limit, retry with ..." at the 2048-token limit,
-// never as the server failing tool calls.
 #[tokio::test]
 async fn doctor_tools_row_reports_cut_at_length_limit_with_retry_advice() -> Res<()> {
     let server = full(then(cut_thought())).await?;
@@ -2297,8 +2219,6 @@ async fn doctor_tools_row_reports_cut_at_length_limit_with_retry_advice() -> Res
     Ok(())
 }
 
-// 2026-12-13 (issue #27): a small declared window clamps the tool question's max_tokens below 2048 and names the cap
-// in the tools row and JSON; a 4096-token window leaves 2048 untouched.
 #[tokio::test]
 async fn doctor_clamps_the_tools_probe_answer_limit_to_a_small_declared_window() -> Res<()> {
     let small = FakeServer::builder(Profile::Slot)
@@ -2388,7 +2308,6 @@ async fn doctor_clamps_the_tools_probe_answer_limit_to_a_small_declared_window()
 #[tokio::test]
 async fn doctor_hosted_cache_measures_granular_rule_saves_fact_and_skips_when_already_known()
 -> Res<()> {
-    // 1. Hosted granular server without --hosted-cache: fails reuse as no_reuse and names --hosted-cache.
     let hosted_plain = FakeServer::builder(Profile::Hosted)
         .replies(then(Reply::tool_call(weather("call_1", "Paris"))))
         .start()
@@ -2409,7 +2328,6 @@ async fn doctor_hosted_cache_measures_granular_rule_saves_fact_and_skips_when_al
     );
     hosted_plain.shutdown().await?;
 
-    // 2. Hosted granular server WITH --hosted-cache --save: measures granular:1024:128 and saves the fact.
     let hosted_save = FakeServer::builder(Profile::Hosted)
         .replies(
             then(Reply::tool_call(weather("call_1", "Paris")))
@@ -2449,7 +2367,6 @@ async fn doctor_hosted_cache_measures_granular_rule_saves_fact_and_skips_when_al
     );
     hosted_save.shutdown().await?;
 
-    // 3. Hosted granular server WITH --hosted-cache --json: reports hosted_granular JSON shape.
     let hosted_json = FakeServer::builder(Profile::Hosted)
         .replies(
             then(Reply::tool_call(weather("call_1", "Paris")))
@@ -2479,7 +2396,6 @@ async fn doctor_hosted_cache_measures_granular_rule_saves_fact_and_skips_when_al
     );
     hosted_json.shutdown().await?;
 
-    // 4. Local live-append server WITH --hosted-cache: already measured in 4 requests, sends no extra requests.
     let slot = full(then(two_calls())).await?;
     let ran = doctor(&slot, &["--hosted-cache"]).await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
@@ -2495,7 +2411,6 @@ async fn doctor_hosted_cache_measures_granular_rule_saves_fact_and_skips_when_al
     );
     slot.shutdown().await?;
 
-    // 5. Non-caching server WITH --hosted-cache: reports hosted NoReuse cleanly and still exits 0 on passing tools.
     let plain = FakeServer::builder(Profile::Plain)
         .replies(
             then(Reply::tool_call(weather("call_1", "Paris")))

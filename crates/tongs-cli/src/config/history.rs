@@ -1,18 +1,11 @@
-//! The `history` setting: whether the chat keeps the prompts sent in a project's history file and reads the earlier ones
-//! back, so that Up and Ctrl-R reach past this chat.
-
-/// Whether the prompts sent are kept on the disk, in plain text, and read back by the next chat of the project.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum History {
-    /// Each prompt sent is appended to the project's history file, and the file is read when the chat starts.
     #[default]
     On,
-    /// Nothing is read and nothing is written: the history is this chat's alone and goes with it.
     Off,
 }
 
 impl History {
-    /// The setting a word names, when it names one.
     pub(crate) fn word(word: &str) -> Option<Self> {
         match word {
             "on" => Some(Self::On),
@@ -21,7 +14,6 @@ impl History {
         }
     }
 
-    /// The word of this setting: the inverse of [`History::word`].
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::On => "on",

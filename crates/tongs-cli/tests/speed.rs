@@ -1,13 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! The speed `tongs run` says, end to end through the real binary against the fake server, for the four ways a server
-//! reports it: per-second figures with their times (bloomery and `llama-server`), counts and times alone, `usage` alone,
-//! and no counts at all.
-//!
-//! What each test checks the figures against is the run's own reported counts (`tokens` in the result) and the times the
-//! fake was told to claim, never the code that makes the figure: tokens over time, worked out here. The wait for the first
-//! token is read off the machine's clock, so a test says only that it is there. A fake answers at once, so no clock-timed
-//! decode rate reaches 250 ms of span: `usage` alone and no counts leave the rate absent, as the rule says.
 
 #[expect(
     dead_code,
@@ -23,12 +15,9 @@ use tongs_fake::{CountsMode, FakeServer, Profile, Reply, Spoken, ToolCallReply};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
-/// The time the fake claims for reading the prompt it computed, in milliseconds.
 const PROMPT_MS: u32 = 500;
-/// The time the fake claims for writing the answer, in milliseconds.
 const PREDICTED_MS: u32 = 250;
 
-/// `tongs run FLAGS PROMPT` against `server` in a fresh work folder.
 async fn run(server: &FakeServer, flags: &[&str], prompt: &str) -> Res<Ran> {
     let tmp = Tmp::new()?;
     let work = tmp.path().join("work");
@@ -52,7 +41,6 @@ async fn run(server: &FakeServer, flags: &[&str], prompt: &str) -> Res<Ran> {
     .await
 }
 
-/// A fake of `profile` that reports its counts as `counts` and claims `spoken`, answering with `replies`.
 async fn fake(
     profile: Profile,
     counts: CountsMode,
@@ -67,18 +55,15 @@ async fn fake(
         .await?)
 }
 
-/// The `result` object of a `--json` run.
 fn result_of(ran: &Ran) -> Res<Value> {
     let last = ran.stdout.lines().last().ok_or("no lines")?;
     Ok(serde_json::from_str(last)?)
 }
 
-/// The summary line: the last line of stderr.
 fn summary_of(ran: &Ran) -> Res<&str> {
     ran.stderr.lines().last().ok_or_else(|| "no summary".into())
 }
 
-/// The `turn_ended` events of a `--json` run, in order.
 fn turn_ends(ran: &Ran) -> Vec<Value> {
     ran.stdout
         .lines()
@@ -87,7 +72,6 @@ fn turn_ends(ran: &Ran) -> Vec<Value> {
         .collect()
 }
 
-/// A count of a `tokens` or `usage` object.
 fn count(object: &Value, key: &str) -> Res<f64> {
     let n = object[key]
         .as_u64()
@@ -99,24 +83,18 @@ fn count(object: &Value, key: &str) -> Res<f64> {
     Ok(n as f64)
 }
 
-/// Whether `got` is `want` to the thousandth, the resolution the figure is kept in.
 fn same(got: &Value, want: f64) -> bool {
     got.as_f64().is_some_and(|got| (got - want).abs() < 0.001)
 }
 
-/// Tokens over `ms` milliseconds as tokens a second.
 fn per_second(tokens: f64, ms: u32) -> f64 {
     tokens * 1000.0 / f64::from(ms)
 }
 
-/// An answer of well over 32 tokens: its decode rate passes the floor.
 const LONG: &str = "alpha is the first letter of the file, and the file holds nothing else: no second line, no header, no trailing text, only that one word and the newline that ends it, as a plain note would.";
 
-/// A short answer, under the floor.
 const SHORT: &str = "alpha is the first letter of the file.";
 
-/// The figures of the result and the line, for a server that says both rates: from its own times, the engine's source.
-/// `answer` decides whether the decode rate is over enough tokens (`sample` is what it must say).
 async fn says_both(profile: Profile, spoken: Spoken, answer: &str, sample: bool) -> Res<()> {
     let server = fake(
         profile,
@@ -164,13 +142,11 @@ async fn says_both(profile: Profile, spoken: Spoken, answer: &str, sample: bool)
 #[tokio::test]
 async fn a_server_that_says_its_rates_gives_the_result_its_figures_as_the_server_said_them()
 -> Res<()> {
-    // bloomery's timings carry `prompt_per_second` and `predicted_per_second` beside the times.
     let rates = Spoken::Rates {
         prompt_ms: PROMPT_MS,
         predicted_ms: PREDICTED_MS,
     };
     says_both(Profile::Bloomery, rates, LONG, false).await?;
-    // The same server with a short answer: the rate is still there, marked a sample (the 32-token floor).
     says_both(Profile::Slot, rates, SHORT, true).await
 }
 
@@ -275,7 +251,6 @@ async fn the_summary_line_says_the_rates_beside_the_tokens_without_a_tilde_for_t
     let short = run(&server, &[], "what is in a.txt").await?;
     server.shutdown().await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
-    // A run whose sums are under a floor leaves that rate out of the line.
     let bare = summary_of(&short)?;
     assert!(
         bare.matches("tok/s").count() == 1 && bare.contains(" · pp "),
@@ -326,7 +301,6 @@ async fn a_run_of_two_requests_totals_its_tokens_over_its_time_and_each_event_ke
     let ends = turn_ends(&ran);
     assert_eq!(ends.len(), 2, "a tool call makes two requests");
     for end in &ends {
-        // Each request says its own: its tokens over the time the server claimed for them.
         assert!(
             same(
                 &end["speed"]["decode_tps"],
@@ -335,7 +309,6 @@ async fn a_run_of_two_requests_totals_its_tokens_over_its_time_and_each_event_ke
             "{end}"
         );
         assert_eq!(end["speed"]["decode_source"], "server", "{end}");
-        // Each request is a sample or not on its own counts: the floors are 32 completion and 100 computed tokens.
         let usage = &end["usage"];
         assert_eq!(
             end["speed"]["decode_sample"],
@@ -350,7 +323,6 @@ async fn a_run_of_two_requests_totals_its_tokens_over_its_time_and_each_event_ke
     }
     let result = result_of(&ran)?;
     let tokens = &result["tokens"];
-    // Over the whole run: every token written over both requests' time, not the first request's rate or a mean of rates.
     assert!(
         same(
             &result["speed"]["decode_tps"],
@@ -368,7 +340,6 @@ async fn a_run_of_two_requests_totals_its_tokens_over_its_time_and_each_event_ke
         "{}",
         result["speed"]
     );
-    // The run's rates are judged on the sums, not on each request: that is the one place a sample can become a rate.
     assert_eq!(
         result["speed"]["decode_sample"],
         count(tokens, "completion")? < 32.0,
@@ -384,7 +355,6 @@ async fn a_run_of_two_requests_totals_its_tokens_over_its_time_and_each_event_ke
     Ok(())
 }
 
-/// `tongs run` against `server` with the config file `text` (and `--json` when `json`).
 async fn run_with_config(server: &FakeServer, text: &str, json: bool) -> Res<Ran> {
     let tmp = Tmp::new()?;
     let file = tmp.path().join("config.json");
@@ -399,8 +369,6 @@ async fn run_with_config(server: &FakeServer, text: &str, json: bool) -> Res<Ran
 
 #[tokio::test]
 async fn show_speed_leaves_parts_out_of_the_summary_line_and_never_out_of_the_result() -> Res<()> {
-    // 2026-12-12: the line is a display; what a script reads is the result, and it carries every figure whatever the
-    // person chose to see.
     let server = fake(
         Profile::Bloomery,
         CountsMode::UsageAndTimings,
@@ -417,8 +385,6 @@ async fn show_speed_leaves_parts_out_of_the_summary_line_and_never_out_of_the_re
     let is_speed = |part: &String| {
         part.contains("tok/s") || part.starts_with("pp ") || part.starts_with("first token ")
     };
-    // The parts that are the same from one run to the next: the fake's slot reuses a prompt from the run before, and each
-    // run is a session of its own.
     let is_fixed = |part: &&String| {
         !is_speed(part) && !part.starts_with("tokens prompt") && !part.starts_with("session ")
     };

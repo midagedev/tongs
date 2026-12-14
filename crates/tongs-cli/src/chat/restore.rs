@@ -1,22 +1,3 @@
-//! A reopened session's transcript, replayed from its journal into the UI (design §11.4: resume is the same function
-//! over the journal). The active path is turned into the events a person would have seen: each typed prompt as a
-//! restored message, each run's answers as their deltas and request counts, each call as its row, and the run closed
-//! as it ended, so a restored run draws its one meter as the live one did.
-//!
-//! Time comes from the journal: every entry is played at its own instant (`at`, the clock seat's), counted from the
-//! session's first entry, so a call's row shows how long it really ran: from its `started` entry, or for a call that
-//! only read, from the entry before it. The live clock goes on from the last of these instants.
-//!
-//! A call a dead run left `started` was answered `interrupted` by the repair at open; its row closes as interrupted
-//! and a refusal row says its effect is unknown.
-//!
-//! The first request after a move (a `head` entry) gets its row under the meter again: what it re-read, from its own
-//! counts. The bound the screen quoted for the move is not drawn again, since it depended on what the engine held then.
-//!
-//! The todo list is drawn as it was committed: a `todo` call that set it is the list it set (the UI writes its row when
-//! the list changed), and a person's edit (a `todo` side entry) is its row after the entry it hangs off. A replay never
-//! draws a live checklist: a restored run is not one going now.
-
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -47,28 +28,16 @@ use super::map::{
 use super::todo;
 use crate::mcp::SessionTools;
 
-/// The transcript's messages, and the UI instant its last one was played at (the live clock starts after it).
 #[derive(Debug, Default)]
 pub(crate) struct Replay {
-    /// The messages, in order.
     pub(crate) messages: Vec<Msg>,
-    /// The instant of the last.
     pub(crate) end: Mono,
-    /// How the MCP tools of the session this transcript is of stand against the tools of this process: what its header
-    /// lists, for `/mcp`, when it was saved before; a session made now has every one of them.
     pub(crate) tools: SessionTools,
-    /// What the session's journal records of the mode it was left in ([`recorded_mode`]); [`Recorded::Never`] for a
-    /// session that never recorded one, and for a path replayed after a move.
     pub(crate) mode: Recorded,
-    /// The todo list as the journal holds it where these messages start: empty for a transcript played from its first
-    /// entry, and the list at the parting for the rows a move replays past it ([`super::tree::switched`]). The screen's
-    /// list is set to it before the messages play, and the rows set it as they were committed.
     pub(crate) todo: tongs_tui::TodoList,
 }
 
 impl Replay {
-    /// `rows`, each a sentence drawn as dim information after the transcript, as the opening's information rows are: the
-    /// chat's own words, never a journal entry and never sent.
     pub(crate) fn inform(&mut self, rows: impl IntoIterator<Item = String>) {
         self.messages.extend(
             rows.into_iter()
@@ -76,9 +45,6 @@ impl Replay {
         );
     }
 
-    /// `rows`, each in the refusal grammar `<name>: <what> — <next step>`, drawn after the transcript, as named rows the
-    /// person reads before the prompt. They are the chat's own words (an MCP tool this session lists is not here now),
-    /// never a journal entry and never sent.
     pub(crate) fn say(&mut self, rows: &[String]) {
         self.messages.extend(
             rows.iter()
@@ -87,44 +53,24 @@ impl Replay {
     }
 }
 
-/// A call of the answer being replayed.
 struct Call {
     id: CallId,
     tool: String,
-    /// What its row shows beside the tool: the command, or the path.
     detail: Option<String>,
-    /// For a `todo` call, the list its arguments set, when they make one.
     listed: Option<tongs_tui::TodoList>,
 }
 
-/// What a built-in tool's row shows beside its name, as the effect its plan makes says it for the live row: a command is
-/// a `Process`'s, a path is the one a `Read`, `Write` or `Move` names as the call wrote it (a move shows its source), a
-/// note is a `Memory`'s line. The replay has the recorded arguments and no plan, so this table says which argument each
-/// tool's row takes. It is a second owner beside the live row's (`Mapper::plan` reads the effects the plan made), held
-/// equal by `a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers`, which plans every tool the
-/// chat registers apart from the servers' and compares both rows: a tool added or changed without a row here fails it.
 enum Shows {
-    /// A call whose plan makes no effect: its row shows nothing beside the name (`tell`).
     Nothing,
-    /// `command`.
     Command,
-    /// `path`, with any requested `start_line`/`end_line` formatted via [`read_target`].
     Read,
-    /// `path`; a listing or a search with none (or a blank one) works from the folder, and says `.` as its plan does.
-    Path {
-        /// What a call that names no path says.
-        none: Option<&'static str>,
-    },
-    /// `from`: a move's source.
+    Path { none: Option<&'static str> },
     Source,
-    /// `text`: the note's line.
     Note,
-    /// `name`: the skill's name.
     Skill,
 }
 
 impl Shows {
-    /// What `tool`'s row shows; `None` for a tool this table does not know (a host's own).
     fn of(tool: &str) -> Option<Self> {
         match tool {
             "shell" => Some(Self::Command),
@@ -139,8 +85,6 @@ impl Shows {
         }
     }
 
-    /// The row's text from the call's `arguments`. A blank value is none, as the plan refuses it and a call whose plan was
-    /// refused has no row text live.
     fn view(&self, arguments: &Value) -> Option<String> {
         let field = |name: &str| {
             arguments
@@ -161,10 +105,6 @@ impl Shows {
     }
 }
 
-/// What a call's argument string says its row shows: for an MCP tool the arguments as the live row and the approval card
-/// show them ([`ShownArguments`], bounded, with the count of what it leaves out); for a built-in tool what its row takes
-/// ([`Shows`]); for a tool of the host's own the argument named `path` or `from`, which approximates the effect its plan
-/// makes live; `None` when it shows nothing. A view only; the arguments themselves are never rewritten (R24).
 pub(crate) fn call_view(tool: &str, arguments: &str) -> Option<String> {
     if is_mcp_tool(tool) {
         return Some(ShownArguments::new(arguments).to_string()).filter(|shown| !shown.is_empty());
@@ -178,19 +118,12 @@ pub(crate) fn call_view(tool: &str, arguments: &str) -> Option<String> {
     }
 }
 
-/// A move whose first request is not written yet, as the journal shows it.
 #[derive(Clone, Copy)]
 struct Open {
-    /// Its head is one the journal names for the first time: a new branch.
     new: bool,
-    /// A typed message opened the run after it.
     typed: bool,
 }
 
-/// The first request after each move, by its entry, with the move's word. A `head` entry moves the conversation, and
-/// the first request written after it, on whatever path, is that move's first. A head the journal names for the first
-/// time (`main` is named from the start) is a new branch: a branch when a typed message opens its run, a retry when
-/// none does; a head it named before is a switch. The live chat names its moves by the same facts.
 fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
     let mut named = HashSet::from([HeadName::main()]);
     let mut open: Option<Open> = None;
@@ -221,7 +154,6 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
                     firsts.insert(entry.id, what);
                 }
             }
-            // A `cut` carries a request already recorded by its `partial` entry: it is no request of its own.
             EntryBody::Header(_)
             | EntryBody::User(_)
             | EntryBody::Command(_)
@@ -241,9 +173,6 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
     firsts
 }
 
-/// `post_tool` result filters recorded as `HookEffect::ToolFiltered` side entries, keyed by `CallId`:
-/// `(display_hook_label, original_bytes)`. Keyed by `CallId` rather than parent `EntryId` because the side entry is
-/// appended before the `tool` entry so a crash between them never loses the original output.
 fn filtered_tools(tree: &Tree) -> HashMap<CallId, (String, usize)> {
     let mut map = HashMap::new();
     for entry in tree.resident_entries() {
@@ -264,8 +193,6 @@ fn filtered_tools(tree: &Tree) -> HashMap<CallId, (String, usize)> {
     map
 }
 
-/// `pre_tool` argument rewrites recorded as `HookEffect::ToolRewritten` side entries, keyed by `CallId`:
-/// `(display_hook_label, rewritten_arguments)`.
 fn rewritten_tools(tree: &Tree) -> HashMap<CallId, (String, String)> {
     let mut map = HashMap::new();
     for entry in tree.resident_entries() {
@@ -290,30 +217,20 @@ fn rewritten_tools(tree: &Tree) -> HashMap<CallId, (String, String)> {
     map
 }
 
-/// The replay being built.
 struct Player<'a> {
     tree: &'a Tree,
-    /// The first request after each move, and the move's word.
     firsts: HashMap<EntryId, MoveKind>,
-    /// `pre_tool` argument rewrites keyed by call id.
     rewritten: HashMap<CallId, (String, String)>,
-    /// `post_tool` result filters keyed by call id.
     filtered: HashMap<CallId, (String, usize)>,
-    /// The session's first instant, in the clock seat's milliseconds.
     origin: u64,
     out: Replay,
-    /// The calls of the last answer.
     calls: Vec<Call>,
-    /// The id the next row gets.
     next: u64,
-    /// The last entry's instant.
     last: Option<u64>,
-    /// A run is open on screen: its answers come until the next typed message or the transcript's end closes it.
     open: bool,
 }
 
 impl Player<'_> {
-    /// Moves the UI's clock to the journal instant `at`.
     fn at(&mut self, at: u64) {
         let mono = Mono(at.saturating_sub(self.origin));
         if mono > self.out.end {
@@ -326,7 +243,6 @@ impl Player<'_> {
         self.out.messages.push(Msg::Event(event));
     }
 
-    /// Opens a run on screen when none is: a restored one, which starts nothing (an edit in progress outlives it).
     fn run(&mut self) {
         if !self.open {
             self.open = true;
@@ -334,7 +250,6 @@ impl Player<'_> {
         }
     }
 
-    /// Closes the open run with `stop`.
     fn close(&mut self, stop: Stop) {
         if self.open {
             self.open = false;
@@ -342,13 +257,11 @@ impl Player<'_> {
         }
     }
 
-    /// Ends the open run with a refusal row (which ends it on screen).
     fn refuse(&mut self, event: UiEvent) {
         self.open = false;
         self.event(event);
     }
 
-    /// An answer's text and reasoning, and its request's counts.
     fn answer(&mut self, answer: &Answer, usage: &Usage, verdict: &Verdict) {
         self.run();
         if !answer.reasoning.is_empty() {
@@ -376,8 +289,6 @@ impl Player<'_> {
             .collect();
     }
 
-    /// When the call `call` of the answer `answer` began to run: its `started` entry's instant when it had an effect,
-    /// else the instant of the entry before its result.
     fn began(&self, answer: Option<EntryId>, call: &CallId) -> u64 {
         let started = answer.and_then(|answer| {
             self.tree
@@ -390,11 +301,8 @@ impl Player<'_> {
         started.or(self.last).unwrap_or(self.origin)
     }
 
-    /// A call's result: its row, opened where the call began and closed with its outcome; the time is the journal's,
-    /// for a call that ran.
     fn tool(&mut self, call_id: &CallId, result: &ToolResult, at: u64, answer: Option<EntryId>) {
         let call = self.calls.iter().find(|call| &call.id == call_id);
-        // A `todo` call that set the list is the list it set, as it was live.
         if let (Some(list), ToolResult::Output { .. }) =
             (call.and_then(|call| call.listed.clone()), result)
         {
@@ -487,10 +395,7 @@ impl Player<'_> {
                 .iter()
                 .map(|image| ui_image(&image.image()))
                 .collect(),
-            // 2026-12-13: before, a reopened row said nothing under it whatever its result; the reason is now read off
-            // the journal's result as the live run read it off the call's ([`reason_of`]).
             reason,
-            // The journal does not store the before-bytes or applied diff: a resumed session shows the edit row as today.
             change: None,
             read,
         });
@@ -508,7 +413,6 @@ impl Player<'_> {
         }
     }
 
-    /// One entry of the path.
     fn entry(&mut self, entry: &Arc<Entry>, answer: &mut Option<EntryId>) {
         let at = entry.at.get();
         match &entry.body {
@@ -541,8 +445,6 @@ impl Player<'_> {
                     None => self.close(Stop::Cancelled),
                 }
             }
-            // A cut answer is drawn as the cancelled one it repeats was, at the same place: it hangs off the same entry.
-            // The `partial` it carries is not drawn where a `cut` on the replayed path carries it ([`replay_entries`]).
             EntryBody::Cut(cut) => {
                 self.at(at);
                 self.answer(&cut.answer, &UNREPORTED, &Verdict::NotReported);
@@ -557,8 +459,6 @@ impl Player<'_> {
                     "tongs asked the model once more",
                 ));
             }
-            // An answer that held nothing: its meter, as an answer's, and the row that says what the run did next, where
-            // the journal holds it. It ends no turn: the request after it is the same turn's.
             EntryBody::Empty(empty) => {
                 self.at(at);
                 self.answer(&empty.answer, &empty.usage, &empty.verdict);
@@ -572,22 +472,16 @@ impl Player<'_> {
                 self.event(empty_row(empty.reask));
             }
             EntryBody::Tool(tool) => self.tool(&tool.call, &tool.result, at, *answer),
-            // A command the person ran: drawn as it was when it ended, between the turns around it.
             EntryBody::Command(command) => {
                 self.at(at);
                 self.close(Stop::Done);
                 self.event(shell_ran_event(command));
             }
-            // A note is one dim row where the journal holds it. The notes written before a prompt end the run before them,
-            // as a command does; the limit's note is in the middle of a run and ends nothing.
             EntryBody::Note(note) => {
                 self.at(at);
                 if note.note.precedes_prompt() {
                     self.close(Stop::Done);
                 }
-                // A message's row is its sender's text, which the note holds after the words it adds for the model; a note
-                // this build did not word is shown whole. The `empty` note has no row: its answer's row says what the run
-                // did next, as it did live, and the note's words are the model's.
                 let rows: Vec<UiEvent> = match &note.mail {
                     Some(mail) => match text_of(&note.text, &mail.from) {
                         Some(text) => vec![message_row(&mail.from, text)],
@@ -601,7 +495,6 @@ impl Player<'_> {
                     self.event(row);
                 }
             }
-            // A journaled hook output is replayed without ever re-running any hook.
             EntryBody::Hook(hook) => {
                 self.at(at);
                 if matches!(
@@ -615,11 +508,7 @@ impl Player<'_> {
                     self.event(UiEvent::Hooked { line, kind });
                 }
             }
-            // A compaction is drawn as it was live: the rule where it happened, with the counts its header kept. The
-            // turns it covered are read from the path, which the header does not count.
             EntryBody::Header(header) => {
-                // The whole path to the header, not the part being replayed: a switch replays only what parts from the old
-                // path, and the covered turns start at the last compaction before this one.
                 if let Why::Compaction(compaction) = &header.why
                     && let Some(covered) = self
                         .tree
@@ -647,9 +536,8 @@ impl Player<'_> {
         self.last = Some(at);
     }
 
-    /// A person's edit of the todo list, between runs: its row.
     fn edited(&mut self, edit: Edit<'_>) {
-        // A stored list this build's bounds no longer accept is no change, as the core reads it.
+        // WHY: a stored list this build's bounds no longer accept is no change, as the core reads it.
         let Some(list) = TodoList::from_items(&edit.todo.items)
             .ok()
             .as_ref()
@@ -667,14 +555,6 @@ impl Player<'_> {
     }
 }
 
-/// What a reopened call's row says under it, from the result the journal keeps: what the live row read off the result, as
-/// far as the journal holds it (2026-12-13: before, a reopened row said nothing, whatever its result). A failure says its
-/// refusal's first sentence, `<name>: <what>`, by the live row's own rule ([`reason_of_refusal`]; plan mode's row has
-/// nothing to add); the journal keeps the model's text after the name, so the name is put back first. A `shell` call that
-/// ended with anything but 0 says the sandbox's hint when the result carries one ([`Sandbox::hint_forms`]), else the last
-/// line the command wrote ([`last_output_line`]), matching [`tongs_core::tools::ShellReport::said`] live. Every other
-/// result says nothing: the row of a call that succeeded, never ran, was stopped or whose effect is unknown says all
-/// there is.
 fn reason_of(result: &ToolResult, tool: &str) -> Reason {
     match result {
         ToolResult::Error { name, message } => {
@@ -701,7 +581,6 @@ fn reason_of(result: &ToolResult, tool: &str) -> Reason {
     }
 }
 
-/// The sandbox whose denial hint appears on its own line in `text`, matching [`tongs_core::tools::ShellReport::render`].
 fn sandbox_hint_of(text: &str) -> Option<Sandbox> {
     Sandbox::ALL.into_iter().find(|&level| {
         level
@@ -710,10 +589,6 @@ fn sandbox_hint_of(text: &str) -> Option<Sandbox> {
     })
 }
 
-/// Whether `line` is one of the lines the `shell` tool writes around a command's own output in the result the journal
-/// keeps ([`tongs_core::tools::ShellReport::render`]): `(no output)`, the clamped-timeout note, the stopped-background
-/// note, the cap's cut, the incomplete-output notice, the non-UTF-8 notice, and the sandbox's hint. Matching only those
-/// specific `note: ` forms keeps a command's own `note: …` diagnostics (such as `rustc`) intact on replay.
 fn is_tool_line(line: &str) -> bool {
     const PREFIXES: [&str; 6] = [
         "(no output)",
@@ -729,11 +604,8 @@ fn is_tool_line(line: &str) -> bool {
             .is_some_and(|rest| rest.starts_with(STOPPED_BACKGROUND_NOTICE))
 }
 
-/// The last line of what `text`, a `shell` call's result as the journal keeps it, holds of the command's own output,
-/// trimmed; `None` when it keeps none. The first line is the exit's status ([`CommandEnd::status`]); a line the tool
-/// added ([`is_tool_line`]) is not the command's, wherever it stands.
 fn last_output_line(text: &str) -> Option<&str> {
-    // R4 reason: a result that does not lead with the status line is not one this build wrote; its whole text is read.
+    // WHY: a result that does not lead with the status line is not one this build wrote; its whole text is read.
     let output = match text.strip_prefix("exit_code: ") {
         Some(status) => status.split_once('\n').map_or("", |(_, output)| output),
         None => text,
@@ -744,8 +616,6 @@ fn last_output_line(text: &str) -> Option<&str> {
         .rfind(|line| !line.is_empty() && !is_tool_line(line))
 }
 
-/// The event that draws a command the person ran, as a journal's `command` entry says it ended. The output is what the
-/// journal holds, which is what the model read.
 pub(crate) fn shell_ran_event(command: &CommandEntry) -> UiEvent {
     UiEvent::ShellRan {
         command: command.command.clone(),
@@ -761,14 +631,11 @@ pub(crate) fn shell_ran_event(command: &CommandEntry) -> UiEvent {
     }
 }
 
-/// The counts of a request no count came for.
 const UNREPORTED: Usage = Usage {
     reused: Reused::NotReported,
     completion: None,
 };
 
-/// The refusal row of an answer that did not finish, as a journal's `partial` entry names its end; `None` for a
-/// cancel, which is the person's own act and closes the run with the calm stop mark instead.
 pub(crate) fn partial_end(ended: &Ended) -> Option<UiEvent> {
     let (reason, next_step) = match ended {
         Ended::Cancelled => return None,
@@ -806,16 +673,12 @@ pub(crate) fn partial_end(ended: &Ended) -> Option<UiEvent> {
     })
 }
 
-/// The messages that put `tree`'s active path on screen (see [`replay_entries`]).
 pub(crate) fn replay(tree: &Tree) -> Replay {
     let mut replay = replay_entries(tree, &tree.path());
     replay.mode = recorded_mode(tree);
     replay
 }
 
-/// The messages that put `path`, a run of one path's entries, on screen: each entry, then the off-path entries that
-/// hang off it (a cancelled or cut answer, an answer tongs could not use), in the order they were written; they never
-/// render to the model, but the person saw them. The clock starts at 0 at the first entry.
 pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
     let origin = path.first().map_or(0, |entry| entry.at.get());
     let mut player = Player {
@@ -830,7 +693,6 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         last: None,
         open: false,
     };
-    // The `partial` entries a `cut` of this path carries: the cut draws them, at the same place.
     let carried: HashSet<EntryId> = path
         .iter()
         .filter_map(|entry| {
@@ -858,8 +720,6 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         }
     }
     player.close(Stop::Done);
-    // Replayed turns are drawn as they ended: the replay ends past its last entry by the longest animation the UI
-    // starts, so the live clock starts after it and the last meter is final, not filling from zero.
     if !player.out.messages.is_empty() {
         let settled = Mono(player.out.end.0.saturating_add(SETTLE_MS));
         player.out.messages.push(Msg::Tick { at: settled });

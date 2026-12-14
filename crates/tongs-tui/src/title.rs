@@ -1,38 +1,19 @@
-//! The terminal's window (or tab) title: what the chat names itself, and the bytes that set and give it back.
-//!
-//! The text is pure ([`text`]): `tongs · <name>`, with a mark in front while the chat needs a glance (`● ` a run is
-//! working, `? ` a card waits for the person). Whatever the name holds (a prompt is the person's, a folder is the
-//! disk's), no control character, escape or bidirectional override reaches the terminal inside it: the title is written
-//! between `ESC ] 2 ;` and `ESC \` (the string terminator), and a prompt must never be able to end it and start a sequence of its own.
-//!
-//! OSC 2 sets the window title and leaves the icon name alone; OSC 0 sets both, which terminals that have no icon name
-//! (xterm.js, kitty, iTerm2, Terminal.app, tmux) treat the same, so the narrower one is written. The terminal's own
-//! title is saved with `CSI 22 ; 2 t` before the first write and put back with `CSI 23 ; 2 t` ([`PUSH`], [`POP`]).
-
 use crate::width::{display_width, is_invisible_format, is_terminal_hazard, prefix_within};
 
-/// Saves the terminal's window title on its stack.
 pub const PUSH: &[u8] = b"\x1b[22;2t";
-/// Puts back the title [`PUSH`] saved.
 pub const POP: &[u8] = b"\x1b[23;2t";
 
-/// The most columns of the session's name in the title: a tab is narrow, and the front of a name says what it is.
 // PIN(2026-12-13): design value; the tab bars of the terminals in use show 30 to 60 columns.
 pub const NAME_COLUMNS: u16 = 48;
 
-/// What the chat asks of the person's eyes right now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Attention {
-    /// Nothing is running.
     Idle,
-    /// A run is working.
     Working,
-    /// A tool call waits for the person's decision.
     Asking,
 }
 
 impl Attention {
-    /// The mark in front of the title.
     const fn mark(self) -> &'static str {
         match self {
             Attention::Idle => "",
@@ -42,8 +23,6 @@ impl Attention {
     }
 }
 
-/// `text` as one line a title can carry: a control character or a bidirectional override is a space, an invisible format
-/// character is dropped, and runs of white space are one space, trimmed.
 fn one_line(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut gap = false;
@@ -64,7 +43,6 @@ fn one_line(text: &str) -> String {
     out
 }
 
-/// `name` cut to [`NAME_COLUMNS`] columns, a cut one ending in `…`.
 fn cut(name: &str) -> String {
     if display_width(name) <= NAME_COLUMNS {
         return name.to_owned();
@@ -74,8 +52,6 @@ fn cut(name: &str) -> String {
     out
 }
 
-/// The title: `tongs · <session name>` when the session has one, else `tongs · <folder>`, and `tongs` when the chat has
-/// neither; the mark of `attention` in front. `folder` is the work folder's last component.
 #[must_use]
 pub fn text(folder: &str, session: Option<&str>, attention: Attention) -> String {
     let session = session.map(one_line).filter(|name| !name.is_empty());
@@ -92,7 +68,6 @@ pub fn text(folder: &str, session: Option<&str>, attention: Attention) -> String
     }
 }
 
-/// The last component of a folder as the header writes it (`~/src/parser` is `parser`, `~` is `~`, `/` is `/`).
 #[must_use]
 pub fn folder_name(folder: &str) -> &str {
     let trimmed = folder.trim_end_matches('/');
@@ -102,9 +77,6 @@ pub fn folder_name(folder: &str) -> &str {
     }
 }
 
-/// The bytes that set the title to `title` (OSC 2 ended by the string terminator `ESC \`, not BEL: a BEL is the bell
-/// to anything that reads the bytes, and the chat's own bell notice counts them). Control characters are dropped here too, so no caller
-/// can write an escape through it.
 #[must_use]
 pub fn set(title: &str) -> Vec<u8> {
     let mut out = b"\x1b]2;".to_vec();
@@ -119,8 +91,6 @@ pub fn set(title: &str) -> Vec<u8> {
     out
 }
 
-/// Whether the terminal's title is saved after it was written `written`: the last of [`PUSH`] and [`POP`] in it names
-/// it, and `saved` stands when it holds neither.
 #[must_use]
 pub fn saved_after(saved: bool, written: &[u8]) -> bool {
     written

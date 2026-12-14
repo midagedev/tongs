@@ -1,66 +1,39 @@
-//! The clock's reading of one request as its stream goes: a value built delta by delta, consumed once at the end.
-//!
-//! The phases are [`Timing`]'s variants, and each owns exactly the instants that exist in it (R40): a request that was
-//! sent has no first delta yet, so there is no `first` to be read before it. The clock is the seat the run passes in and
-//! reads once per delta (R18, R42); nothing here reads one.
-
 use crate::units::{Millis, UnixMillis};
 
-/// Where a request's stream stands, on the clock seat.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Timing {
-    /// The request was sent at `at`; no delta has come.
     Sent {
-        /// When it was sent.
         at: UnixMillis,
     },
-    /// Deltas are arriving.
     Streaming {
-        /// When the request was sent.
         sent: UnixMillis,
-        /// When the first delta came.
         first: UnixMillis,
-        /// When the latest delta came (the first, until another does).
         last: UnixMillis,
     },
 }
 
-/// What one delta was to the stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arrival {
-    /// The first of the answer, `waited` after the request was sent.
-    First {
-        /// How long after the request was sent.
-        waited: Millis,
-    },
-    /// A later one.
+    First { waited: Millis },
     Later,
 }
 
-/// What the clock saw of a finished request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Observed {
-    /// From the request sent to the first delta; absent when none came.
     pub(crate) first_token: Option<Millis>,
-    /// From the first delta to the last; absent when none came (zero when exactly one did).
     pub(crate) span: Option<Millis>,
-    /// From the request sent to the end.
     pub(crate) wall: Millis,
 }
 
-/// The milliseconds from `from` to `to`; zero when the clock stepped back between them (the wall clock can, and a span
-/// is never negative).
 fn since(from: UnixMillis, to: UnixMillis) -> Millis {
     Millis::new(to.get().saturating_sub(from.get()))
 }
 
 impl Timing {
-    /// A request sent at `at`.
     pub(crate) const fn sent(at: UnixMillis) -> Self {
         Self::Sent { at }
     }
 
-    /// A delta arrived at `now`: the next phase, and whether it was the first.
     pub(crate) fn arrive(self, now: UnixMillis) -> (Self, Arrival) {
         match self {
             Self::Sent { at } => (
@@ -84,7 +57,6 @@ impl Timing {
         }
     }
 
-    /// The request ended at `now`: what the clock saw, consuming the timing.
     pub(crate) fn end(self, now: UnixMillis) -> Observed {
         match self {
             Self::Sent { at } => Observed {

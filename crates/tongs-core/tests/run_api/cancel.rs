@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! Cancellation by token, state by state (design §6.2's table, the token column), and what the next open and the
-//! next call see.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -35,8 +33,6 @@ async fn rendering_a_fired_token_sends_nothing_and_resume_sends_the_input() {
     assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
 }
 
-/// Runs `step` and fires the token once `ready` matches an event; returns the session's id and its events. The run's
-/// last write is synced.
 async fn cancel_when(
     step: Step,
     ready: fn(&Event) -> bool,
@@ -121,7 +117,6 @@ async fn streaming_a_fired_token_journals_what_arrived_and_the_next_open_adds_no
     ));
     assert_eq!(rig.engine.live.load(Ordering::SeqCst), 0);
 
-    // The next open finds nothing to repair, and resume sends the same list again.
     rig.engine.push(vec![Step::reply(&["The sea is wide."])]);
     let session = rig.harness.open_session(&id).await.unwrap();
     let mut events = session.events();
@@ -158,13 +153,6 @@ async fn a_retry_wait_cut_by_the_token_sends_nothing_more() {
     ));
 }
 
-/// The three orders of a retry's wait and the run's token (design §6.2, §6.3), one test each:
-///
-/// 1. the token first: the wait is cut and nothing is sent (`a_retry_wait_cut_by_the_token_sends_nothing_more`);
-/// 2. the wait ends and the token has fired by then, whichever of the two a poll saw first: the token wins by rule and
-///    nothing is sent (this test);
-/// 3. the wait ends first and the token fires while the retried request waits: that request was sent, so a `partial`
-///    is written for it (`a_retried_request_the_token_cuts_once_it_was_sent_journals_a_partial_for_it`).
 #[tokio::test]
 async fn a_retry_wait_that_ends_as_the_token_fires_sends_nothing_more() {
     let cancel = CancellationToken::new();
@@ -206,7 +194,6 @@ async fn a_retry_wait_that_ends_as_the_token_fires_sends_nothing_more() {
         })
     ));
 
-    // The cancelled run left the input as the path's end: resume sends the same list, once.
     let end = session.resume_run(CancellationToken::new()).await.unwrap();
     assert_eq!((end.stop, end.turns), (Stop::EndTurn, 1));
     let seen = rig.engine.seen();
@@ -230,7 +217,6 @@ async fn a_retried_request_the_token_cuts_once_it_was_sent_journals_a_partial_fo
         let (session, cancel) = (session.clone(), cancel.clone());
         async move { session.prompt(typed("Hi."), cancel).await }
     });
-    // The wait elapsed on the timer seat and the request went again: its announcement is the second.
     within(async {
         let mut announced = 0;
         while announced < 2 {
@@ -268,7 +254,6 @@ async fn a_retried_request_the_token_cuts_once_it_was_sent_journals_a_partial_fo
 #[tokio::test]
 async fn deciding_a_fired_token_writes_the_answer_and_cancels_its_calls() {
     let token = CancellationToken::new();
-    // Appends: the user entry, then the assistant entry (the second): the token fires as it lands.
     let store = Recording::new();
     store.fire_on(2, token.clone());
     let rig = rig()
@@ -293,12 +278,10 @@ async fn deciding_a_fired_token_writes_the_answer_and_cancels_its_calls() {
     assert_eq!(end.last, entries[4]);
     rig.path_is_whole(session.id()).await;
 
-    // The answer, its cancelled results, then the run's sync: its last write is synced.
     let appends = store.appends();
     assert_eq!(appends.len(), 5);
     assert_eq!(appends.last(), Some(&(0, Durability::Synced)));
 
-    // The next open adds nothing.
     let id = session.id();
     drop(session);
     let session = rig.harness.open_session(&id).await.unwrap();

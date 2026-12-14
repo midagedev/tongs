@@ -1,15 +1,4 @@
 #![cfg(test)]
-//! The live gate (design §15.4): the M0 script against a real server, by the real binary. It is `#[ignore]`d and
-//! closed unless the person who runs it opens it, so `cargo test` never reaches an engine:
-//!
-//! ```text
-//! TONGS_LIVE=1 TONGS_ENDPOINT=http://127.0.0.1:8080 cargo test -p tongs-cli --test live -- --ignored m0 --nocapture
-//! ```
-//!
-//! Without both variables the test fails by name (`live_gate_closed`) before it starts anything. `TONGS_MODEL` names
-//! the model when the server serves several, `TONGS_REUSE` is a `--reuse` fact (without one every line with counts is
-//! `no_floor`, as design §4.3 says of M0's live runs) and `TONGS_EXCLUSIVE=1` adds `--exclusive`. The test prints the
-//! five outcome lines and checks their shape, not their numbers: a live model's counts are its own.
 
 mod common;
 
@@ -18,21 +7,16 @@ use std::time::Duration;
 
 use common::{DEADLINE, Res, Tmp, script, tongs};
 
-/// How long the live run may take. Five model turns on a slow machine are minutes; a hang is not.
 // PIN(2026-12-09): ten minutes covers five turns of a large local model; the first live run sets it.
 const LIVE_DEADLINE: Duration = DEADLINE.saturating_mul(10);
 
-/// The values the gate reads from the environment.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct Gate {
-    /// `TONGS_LIVE`.
     live: Option<String>,
-    /// `TONGS_ENDPOINT`.
     endpoint: Option<String>,
 }
 
 impl Gate {
-    /// The endpoint to run against, or the refusal that names the gate and how to open it.
     fn open(&self) -> Result<&str, String> {
         let live = self.live.as_deref() == Some("1");
         match (
@@ -60,7 +44,6 @@ impl Gate {
     }
 }
 
-/// An environment variable, `None` when unset or not UTF-8. This and nothing else here reads the environment.
 #[expect(
     clippy::disallowed_methods,
     reason = "R18: the one place this live test reads the environment"

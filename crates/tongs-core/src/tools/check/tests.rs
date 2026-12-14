@@ -1,6 +1,3 @@
-//! The pieces of the check that are values: how a parser's output is read, how a file's findings move from one check to
-//! the next, how the note is put in words, the record and the table.
-
 use super::finding::{Finding, Findings, Problem};
 use super::history::{self, Open, Reported, Verdict, advance};
 use super::note::{self, BYTES, MARKER, SHOWN};
@@ -9,12 +6,8 @@ use super::record::{By, CheckRecord, Concluded, ContentDigest, SkipWhy, last_che
 use super::table::{CheckTable, Dialect, TableError};
 use crate::tools::support::push_fmt;
 
-// ---- the parsers' words ----
-
-/// Output of `node --check` (Node 24) on `a.js`, whose line 2 is `  if (x > 0 }`.
 const NODE_SYNTAX: &str = "/work/a.js:2\n  if (x > 0 }\n            ^\n\nSyntaxError: Unexpected token '}'\n    at wrapSafe (node:internal/modules/cjs/loader:1787:18)\n    at checkSyntax (node:internal/main/check_syntax:76:3)\n\nNode.js v24.16.0\n";
 
-/// Output of a Python 3.14 `compile` of `a.py`, whose line 1 is `x = foo(1,`.
 const PYTHON_SYNTAX: &str = "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n    import sys; compile(open(sys.argv[1], 'rb').read(), sys.argv[1], 'exec')\n                ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"a.py\", line 1\n    x = foo(1,\n           ^\nSyntaxError: '(' was never closed\n";
 
 fn found(line: Option<usize>, message: &str) -> Parsed {
@@ -158,8 +151,6 @@ fn an_exit_of_zero_passes_and_a_failure_in_words_the_dialect_does_not_read_is_no
         "nothing printed"
     );
 }
-
-// ---- how findings move from one check to the next ----
 
 fn finding_at(opener: char, line: usize, text: &str) -> Finding {
     let lines: Vec<&str> = text.lines().collect();
@@ -335,8 +326,6 @@ fn a_program_found_missing_is_remembered_and_a_number_is_never_given_twice() {
     assert_ne!(one, two, "each script written out has a name of its own");
 }
 
-// ---- the note ----
-
 fn open_note(path: &str, by: &By, new: Vec<Finding>, open: usize, held: u32) -> Option<String> {
     note::render(path, by, &Reported::Open { new, open, held })
 }
@@ -474,8 +463,6 @@ fn every_line_the_program_starts_is_found_by_the_marker() {
     assert_eq!(MARKER, "note: check ", "the words a prompt may match on");
 }
 
-// ---- the record ----
-
 fn record(path: &str, bytes: &[u8]) -> CheckRecord {
     CheckRecord {
         path: path.to_owned(),
@@ -537,8 +524,6 @@ fn a_record_reads_back_as_it_was_written() {
         "a field it does not know is refused by name"
     );
 }
-
-// ---- the table ----
 
 #[test]
 fn the_built_in_rows_only_parse_and_the_default_table_has_none() {

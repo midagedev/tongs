@@ -1,31 +1,19 @@
-//! C, C++, Java and Go: line and block comments, strings, raw strings and text blocks, character literals, and brackets.
-//!
-//! C and C++ add the preprocessor: a directive's own line holds no bracket the scan counts (`#define BEGIN {` is legal),
-//! `#error` and `#warning` lines are skipped whole (they hold apostrophes), and a file whose bracket trouble could come
-//! from a conditional that splits a bracket across `#else` is unsure. A `'` is a character literal, or the separator of a
-//! number (`1'000`); anything else after a `'` makes the scan unsure.
-
 use super::{Brackets, Cursor, Problem, Scanned, is_ident_char, is_ident_start};
 use crate::tools::check::finding::{Region, Until};
 use crate::tools::check::lang::Lang;
 
-/// The longest escape a character literal holds after its backslash and escaped character (`\U0001f600`).
 const ESCAPE_TAIL: usize = 10;
 
-/// The longest delimiter a C++ raw string has.
 const RAW_DELIMITER: usize = 16;
 
 struct Lexer<'a> {
     cur: Cursor<'a>,
     lang: Lang,
     brackets: Brackets,
-    /// Inside a preprocessor directive's logical line.
     directive: bool,
-    /// An `#else` or `#elif` was seen.
     conditional: bool,
 }
 
-/// Scans C, C++, Java or Go source.
 pub(super) fn scan(lang: Lang, text: &str) -> Scanned {
     let mut lexer = Lexer {
         cur: Cursor::new(text),
@@ -51,7 +39,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// One character; `Some` when the scan is over.
     fn step(&mut self, c: char) -> Option<Scanned> {
         match c {
             '\n' => {
@@ -105,7 +92,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// A bracket problem that a conditional may explain is not sure.
     fn settle(&self, problem: Problem) -> Scanned {
         if self.conditional {
             Scanned::Unsure
@@ -114,7 +100,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// The word after a `#` that starts a line.
     fn directive_start(&mut self) -> Option<Scanned> {
         self.cur.take_while(|c| c == ' ' || c == '\t');
         let name = self.cur.take_while(char::is_alphabetic);
@@ -136,7 +121,6 @@ impl Lexer<'_> {
         None
     }
 
-    /// Takes the rest of a directive's logical line: its line and the lines a backslash joins to it.
     fn skip_logical_line(&mut self) {
         loop {
             self.cur.skip_line();
@@ -148,7 +132,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// A number: digits, letters, dots and, in C++, `'` between two of them.
     fn number(&mut self) {
         loop {
             self.cur.take_while(|c| is_ident_char(c) || c == '.');
@@ -162,7 +145,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// A word: an identifier, or the prefix of a C++ raw string.
     fn word(&mut self, first: char) -> Option<Scanned> {
         let mut word = String::from(first);
         word.push_str(self.cur.take_while(is_ident_char));
@@ -176,7 +158,6 @@ impl Lexer<'_> {
         None
     }
 
-    /// The rest of a C++ raw string after `R"`: `delimiter(` … `)delimiter"`.
     fn raw_string(&mut self) -> Option<Scanned> {
         let line = self.cur.line();
         let delimiter = self
@@ -197,7 +178,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// The rest of a Go raw string after its backquote: no escapes, any lines.
     fn go_raw(&mut self) -> Option<Scanned> {
         let line = self.cur.line();
         if self.cur.skip_through("`") {
@@ -211,7 +191,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// The rest of a string after its `"`: a Java text block, or a string that ends on its line.
     fn string(&mut self) -> Option<Scanned> {
         let line = self.cur.line();
         if self.lang == Lang::Java && self.cur.starts_with("\"\"") {
@@ -248,7 +227,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// The rest of a Java text block after its opening `"""`.
     fn text_block(&mut self, line: usize) -> Option<Scanned> {
         loop {
             match self.cur.bump() {
@@ -268,7 +246,6 @@ impl Lexer<'_> {
         }
     }
 
-    /// The rest of a character literal after its `'`.
     fn char_literal(&mut self) -> Option<Scanned> {
         if self.cur.eat('\\') {
             self.cur.bump();

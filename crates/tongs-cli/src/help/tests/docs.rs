@@ -1,8 +1,3 @@
-//! The documents say what the parser and the config tables say. Every command, flag and exit code a document names is
-//! one the program has, and every command, flag and config key the program has is a row of the tables of `docs/cli.md`
-//! and `docs/config.md`. The slash commands are held the same way, by the table in `tongs-tui`'s `slash` module (its
-//! tests read `docs/chat.md` and `docs/commands.md`).
-
 use crate::args::{
     CHAT_FLAGS, COMPLETIONS_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS,
     SEND_FLAGS, SESSIONS_FLAGS, Verb,
@@ -20,7 +15,6 @@ const MCP: &str = include_str!("../../../../../docs/mcp.md");
 const FEATURES: &str = include_str!("../../../../../docs/features.md");
 const CONFIG_DOC: &str = include_str!("../../../../../docs/config.md");
 const SIZE: &str = include_str!("../../../../../docs/size.md");
-// 2026-12-12: the README's reference sections moved to these files, whole; each is held to the parser as the README was.
 const DOCTOR_DOC: &str = include_str!("../../../../../docs/doctor.md");
 const SERVERS: &str = include_str!("../../../../../docs/servers.md");
 const CHAT: &str = include_str!("../../../../../docs/chat.md");
@@ -29,17 +23,10 @@ const MODEL_CONTEXT: &str = include_str!("../../../../../docs/model-context.md")
 const CLI: &str = include_str!("../../../../../docs/cli.md");
 const SESSIONS: &str = include_str!("../../../../../docs/sessions.md");
 const COMPARED: &str = include_str!("../../../../../docs/compared.md");
-// 2026-12-13: the benchmark document names the command lines each run used; they are held to the parser too.
 const BENCHMARKS: &str = include_str!("../../../../../docs/benchmarks.md");
-// 2026-12-13: the README's install lines (archives, checksums, signatures, building) now live only here; they are held
-// to the parser as the README's were.
 const INSTALL: &str = include_str!("../../../../../docs/install.md");
 const HOOKS_DOC: &str = include_str!("../../../../../docs/hooks.md");
 
-/// Every document that says what the program does, with whether its prose is about tongs alone: a document that is not
-/// (the contract's `cargo` lines) has its `tongs …` lines held to the parser and its other `--flags` left alone.
-/// `docs/design.md` and `docs/ideas.md` are not here: they say what is planned or was designed, and name commands that
-/// are not built (`tongs acp`).
 const DOCS: [(&str, &str, bool); 21] = [
     ("README.md", README, true),
     ("AGENTS.md", AGENTS, false),
@@ -64,7 +51,6 @@ const DOCS: [(&str, &str, bool); 21] = [
     ("docs/install.md", INSTALL, true),
 ];
 
-/// The flags the documents name that no tongs command has, each with whose it is.
 const FOREIGN: [(&str, &str); 21] = [
     (
         "--no-reasoning-preserve",
@@ -74,7 +60,6 @@ const FOREIGN: [(&str, &str); 21] = [
         "--root",
         "the example MCP server's own flag, in `docs/config.md`'s config file",
     ),
-    // 2026-12-13: the install and build lines left the README for `docs/install.md`, which now names these flags.
     ("--release", "cargo's, in `docs/install.md`'s build lines"),
     ("--locked", "cargo's, in `docs/install.md`'s build lines"),
     (
@@ -85,7 +70,6 @@ const FOREIGN: [(&str, &str); 21] = [
         "--tag",
         "cargo install's, in `docs/install.md`'s build lines",
     ),
-    // 2026-12-13: the changelog names the launch flag of the browser's graphics request.
     (
         "--use-angle",
         "the browser's, in the changelog's entry on the graphics card",
@@ -150,7 +134,6 @@ const VERBS: [Verb; 8] = [
     Verb::Completions,
 ];
 
-/// The flags of a command, in the table `--help` is written from. No wildcard: a new command is a compile error here.
 fn flags_of(verb: Verb) -> &'static [Flag] {
     match verb {
         Verb::Run => &RUN_FLAGS,
@@ -164,7 +147,6 @@ fn flags_of(verb: Verb) -> &'static [Flag] {
     }
 }
 
-/// A flag as `--help` and the README's tables write it: `-p, --prompt TEXT`.
 fn label(flag: &Flag) -> String {
     let names = match flag.short {
         Some(short) => format!("{short}, {}", flag.name),
@@ -176,9 +158,6 @@ fn label(flag: &Flag) -> String {
     }
 }
 
-/// The code of a document: each line inside a fence, and each backtick span of a line of prose that is a command line
-/// (it starts with `tongs `, after an optional `$ `, or runs it after a pipe). A span that only has the word in it
-/// (`protected: tongs state`, a card's words) is not one.
 fn code(text: &str) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut fence: Option<&str> = None;
@@ -219,8 +198,6 @@ fn code(text: &str) -> Vec<String> {
     chunks
 }
 
-/// The words after each `tongs ` of a chunk of code, up to the next `tongs ` or a shell comment. A `tongs ` that ends
-/// a longer word (`ctx-tongs `) is not one.
 fn invocations(chunk: &str) -> Vec<Vec<&str>> {
     let starts: Vec<usize> = chunk
         .match_indices("tongs ")
@@ -248,12 +225,10 @@ fn invocations(chunk: &str) -> Vec<Vec<&str>> {
         .collect()
 }
 
-/// A word of a command line without the brackets, quotes and punctuation of the prose or the usage line round it.
 fn bare(word: &str) -> &str {
     word.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
 }
 
-/// The `--long` flags written in a line, without any `=value`.
 fn long_flags(line: &str) -> Vec<String> {
     let bytes = line.as_bytes();
     let mut flags = Vec::new();
@@ -299,13 +274,9 @@ fn every_tongs_command_a_document_runs_is_one_the_parser_has_with_flags_it_takes
                     continue;
                 }
                 if !first.starts_with(|c: char| c.is_ascii_lowercase()) {
-                    // `tongs 0.1.0 (…)` is the version line, not a command.
                     continue;
                 }
                 if words.first().is_some_and(|word| word.ends_with(':')) {
-                    // 2026-12-12: `tongs will:` is the heading `tongs doctor` prints over what it will do, which a
-                    // transcript holds in a fence; a command word is never followed by a colon, so such a line is
-                    // output. Every other word after `tongs` is still checked against the parser.
                     continue;
                 }
                 if first == "help" {
@@ -322,7 +293,6 @@ fn every_tongs_command_a_document_runs_is_one_the_parser_has_with_flags_it_takes
                 seen += 1;
                 let flags = flags_of(*verb);
                 if *verb == Verb::Sessions {
-                    // `list` is the listing's word; `export` is followed by the session's id, then the flags.
                     if let Err(wrong) =
                         sessions_words(words.iter().skip(1).map(|word| bare(word)), flags)
                     {
@@ -359,8 +329,6 @@ fn every_tongs_command_a_document_runs_is_one_the_parser_has_with_flags_it_takes
     );
 }
 
-/// Whether the words after `tongs sessions` are ones the parser takes: nothing or `list`, then flags; or `export`, one
-/// session id, then the flags, each followed by its value when it takes one. What is wrong is said for the panic.
 fn sessions_words<'a>(words: impl Iterator<Item = &'a str>, flags: &[Flag]) -> Result<(), String> {
     let mut export = false;
     let mut ids = 0;
@@ -396,7 +364,6 @@ fn sessions_words<'a>(words: impl Iterator<Item = &'a str>, flags: &[Flag]) -> R
                 ));
             }
         } else if word == "list" || word.is_empty() {
-            // The listing's word, or a word the prose wrapped in punctuation.
         } else if word == "export" {
             export = true;
         } else {
@@ -451,7 +418,6 @@ fn every_long_flag_a_document_names_is_a_flag_of_tongs_or_says_whose_it_is() {
     }
 }
 
-/// The first cells of the table rows under a heading, without their backticks, up to the next heading.
 fn rows_under(text: &str, heading: &str) -> Option<Vec<String>> {
     let mut lines = text.lines().skip_while(|line| *line != heading);
     lines.next()?;
@@ -465,7 +431,6 @@ fn rows_under(text: &str, heading: &str) -> Option<Vec<String>> {
     )
 }
 
-/// Checks that `rows` are exactly `want`, each once.
 fn same_rows(what: &str, mut rows: Vec<String>, mut want: Vec<String>) {
     rows.sort();
     want.sort();
@@ -571,16 +536,11 @@ fn an_exit_code_a_document_gives_is_one_tongs_ends_with() {
     );
 }
 
-/// What a flag stands for in the config file.
 enum Link {
-    /// A choice that lasts: the key of the file it is written as.
     Key(&'static str),
-    /// A task or a choice made each time, belonging to the commands that have the flag, and why.
     PerCommand(&'static str),
 }
 
-/// Every flag of every command, each classified once. A flag added to a table without a row here is red, and so is a row
-/// no table has any more: a persistent choice has a key (and a row in `docs/config.md`), or it says why it has none.
 const FLAGS: &[(&str, Link)] = &[
     ("--endpoint", Link::Key("engines.NAME.endpoint")),
     ("--engine", Link::Key("default")),
@@ -589,7 +549,6 @@ const FLAGS: &[(&str, Link)] = &[
     ("--exclusive", Link::Key("engines.NAME.exclusive")),
     ("--key-env", Link::Key("engines.NAME.key_env")),
     ("--system", Link::Key("system")),
-    // 2026-12-13: the reply language is a choice that lasts, so its key is `language`.
     ("--language", Link::Key("language")),
     ("--theme", Link::Key("theme")),
     ("--reduced-motion", Link::Key("reduced_motion")),
@@ -686,7 +645,6 @@ const FLAGS: &[(&str, Link)] = &[
             "an action of `tongs doctor`: whether what it measured is kept, each time",
         ),
     ),
-    // 2026-12-14: the probe of a hosted prompt cache's rule is asked for each time a server is checked.
     (
         "--hosted-cache",
         Link::PerCommand(
@@ -713,7 +671,6 @@ const FLAGS: &[(&str, Link)] = &[
     ),
 ];
 
-/// The first two cells of the rows of the table under `heading`, without backticks.
 fn pairs_under(text: &str, heading: &str) -> Option<Vec<(String, String)>> {
     let mut lines = text.lines().skip_while(|line| *line != heading);
     lines.next()?;
@@ -733,8 +690,6 @@ fn pairs_under(text: &str, heading: &str) -> Option<Vec<(String, String)>> {
     )
 }
 
-/// Whether `path` is a key of the config file as a flag's row names it: a top-level key, a `show` key, a `permissions`
-/// key, or an engine's key written with the placeholder `NAME`.
 fn is_key_path(path: &str) -> bool {
     if let Some(key) = path.strip_prefix("engines.NAME.") {
         return ENGINE.names().contains(&key);
@@ -844,8 +799,6 @@ fn every_key_of_the_config_file_has_a_row_in_the_config_doc() {
     }
 }
 
-// 2026-12-13: the README's "Make it yours" example left the README; this example holds every key it had, with the same
-// values, so the checks it had are these.
 #[test]
 fn the_config_doc_s_example_file_is_one_the_parser_takes() {
     let start = CONFIG_DOC.find("```json\n").map(|at| at + 8);
@@ -864,8 +817,6 @@ fn the_config_doc_s_example_file_is_one_the_parser_takes() {
     assert_eq!(file.show.len(), 3, "the example sets three show keys");
 }
 
-// 2026-12-12: the budgets and the default the documents give are the table's and the code's own words, so a level moved in
-// the table is a red line here until every document says it.
 #[test]
 fn the_documents_say_the_budget_table_and_the_default_the_code_holds() {
     use crate::config::Resolved;
@@ -882,8 +833,6 @@ fn the_documents_say_the_budget_table_and_the_default_the_code_holds() {
     .ok()
     .and_then(|settled| settled.default_line())
     .unwrap_or_else(|| panic!("a budget engine with no effort has a default line"));
-    // 2026-12-13: the README no longer gives the table (it says only that a budget is sent, and points to
-    // `docs/servers.md`); every document that gives it is still held here.
     for (name, text) in [
         ("CHANGELOG.md", CHANGELOG),
         ("docs/commands.md", COMMANDS),
@@ -918,7 +867,6 @@ fn the_documents_say_the_budget_table_and_the_default_the_code_holds() {
             "`tongs {verb:?} --help` names the way: {}",
             flag.about
         );
-        // `tongs run --effort` says it is `tongs chat --effort`, which gives the table.
         assert!(
             !gives_table || flag.about.contains(&words),
             "`tongs {verb:?} --help` gives the table `{words}`: {}",

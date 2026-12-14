@@ -1,6 +1,3 @@
-//! The three tasks that own the server's pipes: the writer owns its stdin, the reader its stdout and the process, the
-//! drain its stderr. They move the connection's state only through [`Shared`]'s transitions.
-
 use std::fs::File;
 use std::io::{self, Read};
 use std::process::ExitStatus;
@@ -16,7 +13,6 @@ use super::{EXIT_WAIT, Link, MAX_MESSAGE, Outgoing, STDERR_TAIL, Settled, Shared
 use crate::mcp::error::{McpError, ServerExit};
 use crate::mcp::rpc::{self, Incoming, PeerNotice};
 
-/// Writes queued lines to the server's input in order, until the queue closes or asks to close the input.
 pub(super) async fn write_loop(
     shared: Arc<Shared>,
     mut stdin: ChildStdin,
@@ -31,9 +27,7 @@ pub(super) async fn write_loop(
             Err(error) => Err(error),
         };
         if written.is_err() {
-            // The server stopped reading. If it exited, the reader names how; give it the time to.
             if timeout(EXIT_WAIT, shared.until_gone()).await.is_err() {
-                // The reason that stays is the link's own; this one only closes an open link.
                 shared.close(McpError::Exited {
                     server: shared.server.clone(),
                     how: ServerExit::InputClosed,
@@ -46,8 +40,6 @@ pub(super) async fn write_loop(
     }
 }
 
-/// Keeps the last [`STDERR_TAIL`] bytes of the server's stderr, reading it to the end so the server never blocks on
-/// a full pipe. Nothing of it reaches the terminal.
 pub(super) async fn drain_stderr(shared: Arc<Shared>, mut stderr: ChildStderr) {
     let mut chunk = vec![0_u8; 8 * 1024];
     while let Ok(count @ 1..) = stderr.read(&mut chunk).await {
@@ -58,9 +50,6 @@ pub(super) async fn drain_stderr(shared: Arc<Shared>, mut stderr: ChildStderr) {
     }
 }
 
-/// Reads the server's messages until its output ends or it breaks the protocol, then records the death with how the
-/// process ended and the tail of its stderr. While the link is closing the process is waited for beside the output, so
-/// that a shutdown sees its exit at once when something the server started holds the output open.
 pub(super) async fn read_loop(
     shared: Arc<Shared>,
     stdout: ChildStdout,
@@ -86,7 +75,6 @@ pub(super) async fn read_loop(
                 Ok(Ok(status)) => exit_of(status),
                 Ok(Err(_)) | Err(_) => ServerExit::OutputClosed,
             };
-            // The leader is waited for: what is left of its group goes now, and the group is released.
             shared.kill();
             drain.finish_within(EXIT_WAIT).await;
             McpError::Exited {
@@ -97,21 +85,15 @@ pub(super) async fn read_loop(
         }
     };
     shared.gone(death);
-    // Reap a process that was killed above; one that exited was reaped by the wait.
+    // WHY: reap a process that was killed above; one that exited was reaped by the wait.
     timeout(EXIT_WAIT, child.wait()).await.ok();
 }
 
-/// How the server's output ended.
 enum Ended {
-    /// It closed.
     OutputClosed,
-    /// A line broke the protocol: what it was.
     Broke(String),
 }
 
-/// Reads the server's lines until its output ends or it breaks the protocol. From the moment the link closes the
-/// process is waited for beside the output: when it exits while the output stays open, the first step of a shutdown is
-/// over at once ([`Shared::exited`]) and the reader goes on reading to the end of that output.
 async fn read_messages(
     shared: &Shared,
     stdout: ChildStdout,
@@ -130,13 +112,10 @@ async fn read_messages(
     loop {
         let mut taken = (&mut reader).take(limit);
         let seen = tokio::select! {
-            // The output first: when a process exits, the end of its output is already there to be read, and a server
-            // that is gone ends as `Gone`, never as one whose output is held.
             biased;
             read = taken.read_until(b'\n', &mut line) => Seen::Read(read),
             () = &mut closing, if watch == Watch::Open => Seen::LinkClosed,
             waited = child.wait(), if watch == Watch::Closing => Seen::Waited(waited),
-            // Reached only when the read above left the reader waiting.
             () = std::future::ready(()), if watch == Watch::Exited => Seen::Waiting,
         };
         let turn = match seen {
@@ -144,7 +123,6 @@ async fn read_messages(
             Seen::LinkClosed => Turn::Watched(watch.closing()),
             Seen::Waited(waited) => {
                 if waited.is_ok() {
-                    // It was waited for: a group of its own with no process left is never signalled again.
                     shared.leader_waited_for();
                 }
                 Turn::Watched(watch.waited(&waited))
@@ -159,44 +137,28 @@ async fn read_messages(
     }
 }
 
-/// What one turn of the reader left.
 enum Turn {
-    /// The output ended, or the protocol broke: how.
     Over(Ended),
-    /// A line was handled; the reader goes on as it was.
     Line,
-    /// The reader waits for something else from now on.
     Watched(Watch),
 }
 
-/// What woke the reader this turn.
 enum Seen {
-    /// A read of the output ended.
     Read(io::Result<usize>),
-    /// The link stopped being open.
     LinkClosed,
-    /// The wait for the process ended, as it did.
     Waited(io::Result<ExitStatus>),
-    /// The reader waits for the output, and the process is known to be gone.
     Waiting,
 }
 
-/// What the reader waits for beside the server's output.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Watch {
-    /// The link is open: only the output. A process that exits while its output stays open is not noticed, since a
-    /// server may leave its output to a helper and exit while the helper goes on answering through it.
     Open,
-    /// The link is closing: the process is waited for too.
     Closing,
-    /// The process was waited for and its output is still open: at the next wait for it, the kernel is asked which it is.
     Exited,
-    /// Only the output: the first step was told the process is gone, or the process could not be waited for.
     Output,
 }
 
 impl Watch {
-    /// The link is closing: the process is waited for from here. (The reader sees that once.)
     fn closing(self) -> Self {
         match self {
             Self::Open => Self::Closing,
@@ -204,18 +166,14 @@ impl Watch {
         }
     }
 
-    /// The wait for the process ended as `waited`. One that failed asks nothing more of the process: as while the link
-    /// was open, only its output ends the wait.
     fn waited(self, waited: &io::Result<ExitStatus>) -> Self {
         match (self, waited) {
             (Self::Closing, Ok(_)) => Self::Exited,
             (Self::Closing, Err(_)) => Self::Output,
-            // Only a closing reader waits for the process.
             (Self::Open | Self::Exited | Self::Output, _) => self,
         }
     }
 
-    /// From now on only the output is waited for.
     fn output_only(self) -> Self {
         match self {
             Self::Exited => Self::Output,
@@ -224,7 +182,6 @@ impl Watch {
     }
 }
 
-/// What a completed read of the output means: its end, a line, or a read that failed.
 fn line_read(
     shared: &Shared,
     line: &mut Vec<u8>,
@@ -232,7 +189,6 @@ fn line_read(
     answers: &mpsc::Sender<Outgoing>,
 ) -> Turn {
     match read {
-        // A line the server wrote without its newline is handled as at any end.
         Ok(0) => Turn::Over(line_at_end(shared, line, answers)),
         Ok(_) => take_line(shared, line, answers).map_or(Turn::Line, Turn::Over),
         Err(error) => Turn::Over(Ended::Broke(format!(
@@ -242,13 +198,10 @@ fn line_read(
     }
 }
 
-/// The end of the output is here: the line being read, if any, is handled as at any end.
 fn line_at_end(shared: &Shared, line: &mut Vec<u8>, answers: &mpsc::Sender<Outgoing>) -> Ended {
     take_line(shared, line, answers).unwrap_or(Ended::OutputClosed)
 }
 
-/// Handles the line read: over the message bound it breaks the protocol, else it is dispatched. The line is forgotten
-/// after, so a read that another wait cut short goes on from where it was.
 fn take_line(
     shared: &Shared,
     line: &mut Vec<u8>,
@@ -261,9 +214,6 @@ fn take_line(
     broke.map(Ended::Broke)
 }
 
-/// The reader waits for the output and the process is gone: the kernel is asked, through the second handle of the pipe,
-/// what that wait is for. The reader's own handle reports through the runtime's driver, which may not have noticed the
-/// end the kernel already made; the second handle reads the pipe as it is.
 async fn asked(
     shared: &Shared,
     probe: &File,
@@ -278,37 +228,26 @@ async fn asked(
             Turn::Watched(watch.output_only())
         }
         Ok(Peek::Byte(byte)) => {
-            // The reader's buffer is empty at a wait, so the byte is the next of the line being read.
             let turn = if byte == b'\n' {
                 line_read(shared, line, Ok(1), answers)
             } else {
                 line.push(byte);
                 Turn::Line
             };
-            // Let the reader's own read take what follows: one byte a turn is slow, and a task that never returns to the
-            // runtime holds back the writer and the drain.
             tokio::task::yield_now().await;
             turn
         }
-        // Nothing more is asked of this handle. The reader's own read of the same pipe fails the same way, and names
-        // the kind; until then the output ends the wait, as it would have without the question.
         Err(_) => Turn::Watched(watch.output_only()),
     }
 }
 
-/// What the second handle says of the server's output.
 #[derive(Debug)]
 enum Peek {
-    /// Nothing holds the output open any more: its end is here.
     Ended,
-    /// Something holds it open and has written nothing more.
     Held,
-    /// A byte is waiting: the output goes on.
     Byte(u8),
 }
 
-/// Asks the kernel, without waiting, what is at the end of the server's output. Called only at a wait of the reader,
-/// when its buffer is empty: a byte this takes is the next of the stream and is given to the reader's line.
 fn peek(probe: &File) -> io::Result<Peek> {
     loop {
         let mut byte = [0_u8];
@@ -318,9 +257,7 @@ fn peek(probe: &File) -> io::Result<Peek> {
                 let [byte] = byte;
                 Peek::Byte(byte)
             }
-            // The pipe is non-blocking, as the reader's own handle: no byte and no end means a process holds it open.
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => Peek::Held,
-            // A signal cut the question short: that is no answer, so the question is put again.
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
             Err(error) => return Err(error),
         };
@@ -328,7 +265,6 @@ fn peek(probe: &File) -> io::Result<Peek> {
     }
 }
 
-/// How an exit status reads.
 fn exit_of(status: std::process::ExitStatus) -> ServerExit {
     #[cfg(unix)]
     {
@@ -342,8 +278,6 @@ fn exit_of(status: std::process::ExitStatus) -> ServerExit {
         .map_or(ServerExit::OutputClosed, ServerExit::Code)
 }
 
-/// Handles one line: replies go to their requests, requests from the server are answered, `list_changed` is
-/// counted. The `Err` ends the connection as a protocol error.
 fn dispatch(shared: &Shared, line: &[u8], answers: &mpsc::Sender<Outgoing>) -> Result<(), String> {
     let line = line.strip_suffix(b"\n").unwrap_or(line);
     let line = line.strip_suffix(b"\r").unwrap_or(line);
@@ -361,7 +295,6 @@ fn dispatch(shared: &Shared, line: &[u8], answers: &mpsc::Sender<Outgoing>) -> R
                 shared.reply(id, settled)?;
             }
             Incoming::Request { id, request } => {
-                // Never awaited here: a reader that waits on the writer can deadlock with a server that waits on us.
                 if answers
                     .try_send(Outgoing::Line(rpc::answer(id, request)))
                     .is_err()
@@ -392,7 +325,6 @@ mod tests {
 
     use super::{Peek, peek};
 
-    /// How long the end of a pipe may take to come after its last writer is gone: a hang's bound, never a speed.
     // PIN(2026-12-12): the kernel closes a process's end of a pipe before the process can be waited for, so the end
     // is there at once. Another thread of this binary may fork while the pipe is being made, and until that child
     // execs it holds a copy of the writing end: under a load of 100 that outlasted a kill and a wait in 20 of 120
@@ -400,14 +332,12 @@ mod tests {
     // a process to be reaped: five seconds.
     const ENDED_WITHIN: Duration = Duration::from_secs(5);
 
-    /// A second handle of the pipe `fd` reads, as the server's is made: the same open file, by another descriptor.
     fn second(fd: BorrowedFd<'_>) -> File {
         fd.try_clone_to_owned()
             .map(File::from)
             .expect("a second handle")
     }
 
-    /// Waits up to [`ENDED_WITHIN`] for the end of the pipe `probe` reads, which no process this test started holds.
     async fn ended(probe: &File) {
         let until = Instant::now() + ENDED_WITHIN;
         loop {
@@ -450,8 +380,6 @@ mod tests {
 
     #[tokio::test]
     async fn an_output_a_process_holds_open_ends_once_the_process_was_waited_for() {
-        // A process that holds its stdout open and writes nothing: its pipe is non-blocking, as the pipes of a server
-        // the client starts are.
         let mut child = Command::new("/bin/sleep")
             .arg("30")
             .stdout(Stdio::piped())

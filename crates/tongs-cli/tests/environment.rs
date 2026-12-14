@@ -1,12 +1,4 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
-//! What a command of the model can learn of the environment `tongs` was started with, through the real binary against
-//! the fake server (SECURITY.md, "The environment"). The model's `shell` command gets a cleared environment, but its
-//! parent is `tongs`, and a process of the same user can read its parent's own environment through the operating
-//! system: `/proc/PID/environ` on Linux, `sysctl(KERN_PROCARGS2)` (what `ps eww` shows) on macOS. So `tongs` starts
-//! itself a second time with a small environment and keeps the rest in memory (`launch`).
-//!
-//! The commands the fake model sends are this file's own, run in a temporary work folder with `--sandbox off` (a `ps` of
-//! another process is refused by the macOS profile, and the point here is the environment, not the sandbox).
 
 #[expect(
     dead_code,
@@ -24,22 +16,15 @@ use tongs_fake::{Answer, FakeServer, Profile, Reply, ToolCallReply};
 
 use common::{DEADLINE, Res, Tmp};
 
-/// The exit code of a refused setting, `sysexits.h`'s `EX_CONFIG`.
 const CONFIG: i32 = 78;
-/// The exit code of a failure inside, `EX_SOFTWARE`.
 const INTERNAL: i32 = 70;
 
-/// What a run of the binary left behind.
 struct Run {
-    /// The exit code.
     code: Option<i32>,
-    /// The standard error.
     stderr: String,
-    /// The process id the binary was started as.
     pid: u32,
 }
 
-/// A work folder and a state directory in a temporary folder.
 struct Rig {
     tmp: Tmp,
 }
@@ -51,7 +36,6 @@ impl Rig {
         Ok(Self { tmp })
     }
 
-    /// `tongs run --mode all --sandbox off FLAGS PROMPT` against `url`, with `vars` added to its environment.
     async fn run(&self, url: &str, flags: &[&str], vars: &[(&str, &str)]) -> Res<Run> {
         let state = self.tmp.path().join("state");
         let mut command = Command::new(common::binary());
@@ -84,8 +68,6 @@ impl Rig {
     }
 }
 
-/// A fake server that answers `command` as a `shell` call and then says `done`, and refuses a request that does not
-/// carry `Authorization: Bearer <key>` when a key is given.
 async fn fake(command: &str, key: Option<&str>) -> Res<FakeServer> {
     let arguments = json!({"command": command, "timeout_s": 30}).to_string();
     let replies = vec![
@@ -99,7 +81,6 @@ async fn fake(command: &str, key: Option<&str>) -> Res<FakeServer> {
     Ok(builder.start().await?)
 }
 
-/// What the model read as the result of its call: the last `tool` message of the second chat request.
 fn tool_result(server: &FakeServer) -> Res<String> {
     let chats: Vec<_> = server
         .requests()
@@ -122,7 +103,6 @@ fn tool_result(server: &FakeServer) -> Res<String> {
         .to_owned())
 }
 
-/// The value of the line `name=` in `text`, or none.
 fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     text.lines().find_map(|line| {
         line.strip_prefix(name)
@@ -130,8 +110,6 @@ fn field<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     })
 }
 
-/// What the command reads of its parent: the pid, its parent's pid, and the environment as the system shows it (Linux:
-/// `/proc/PID/environ`; macOS: `ps eww`), the owner of its `environ` file and its name.
 const PROBE: &str = r#"echo "ppid=$PPID"
 if [ -r /proc/$PPID/status ]; then
   echo "grandparent=$(sed -n 's/^PPid:[[:space:]]*//p' /proc/$PPID/status)"
@@ -146,7 +124,6 @@ else
   ps eww -p $PPID 2>&1
 fi"#;
 
-/// Every descriptor above the standard streams that a shell has open, a line each with its kind and where it points.
 const FDS: &str = r#"echo "--fds"
 n=3
 while [ "$n" -le 63 ]; do
@@ -162,9 +139,6 @@ while [ "$n" -le 63 ]; do
   n=$((n + 1))
 done"#;
 
-/// The descriptor the environment came on, found by what names it and not by where it sits: on Linux a memory file whose
-/// name is `tongs` (no other descriptor of a command points to one), on macOS the number the second start's marker
-/// `TONGS_LAUNCH` holds, which `ps eww` shows. A line `handover-fd=` means it is open in the command.
 const HANDOVER: &str = r#"echo "--handover"
 if [ -d /proc/self/fd ]; then
   for f in /proc/self/fd/*; do
@@ -179,7 +153,6 @@ else
 fi
 echo "--end""#;
 
-/// The text between the line `from` and the line `to` of `text`, or none.
 fn section<'a>(text: &'a str, from: &str, to: &str) -> Option<&'a str> {
     text.split_once(from)?
         .1
@@ -187,8 +160,6 @@ fn section<'a>(text: &'a str, from: &str, to: &str) -> Option<&'a str> {
         .map(|(inside, _)| inside)
 }
 
-/// The descriptor a line of `FDS` is about and what it is (`open-fd=12 kind=socket`): where it points is left out, a
-/// socket or a pipe of the runner and one of the program have different names.
 fn descriptor_key(line: &str) -> String {
     line.split_whitespace()
         .take(2)
@@ -196,15 +167,12 @@ fn descriptor_key(line: &str) -> String {
         .join(" ")
 }
 
-/// The descriptor lines of `FDS` in `text`.
 fn descriptors(text: &str) -> Vec<&str> {
     text.lines()
         .filter(|line| line.starts_with("open-fd="))
         .collect()
 }
 
-/// What a plain `sh` started the way this test starts the binary has open above the standard streams: the descriptors the
-/// runner and this process hand every child they start, which no program of ours can be asked to close.
 async fn handed_to_every_child() -> Res<String> {
     let child = Command::new("/bin/sh")
         .arg("-c")
@@ -228,7 +196,6 @@ async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_st
         format!("sk-probe-key-{}", std::process::id()),
         format!("canary-probe-value-{}", std::process::id()),
     );
-    // The server refuses a request without the key, so a run that ends well is the proof that the key still works.
     let probe = format!("{PROBE}\n{FDS}\n{HANDOVER}");
     let server = fake(&probe, Some(&key)).await?;
     let ran = rig
@@ -263,8 +230,6 @@ async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_st
         .and_then(|(_, rest)| rest.split_once("--fds"))
         .map(|(environ, _)| environ)
         .ok_or("the probe's environment section")?;
-    // The read must have been tried on something real: either the system showed the environment, and it holds the marker
-    // of the second start and nothing else of ours, or (Linux, a user who is not root) it refused to show it.
     let shown = environ.contains("TONGS_LAUNCH=");
     let refused =
         environ.contains("Permission denied") || environ.contains("Operation not permitted");
@@ -273,9 +238,6 @@ async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_st
             shown || refused,
             "the read either shows the small environment or is refused, and was neither: {environ}"
         );
-        // A process that is not dumpable keeps the same user out of its /proc files, whose owner becomes root. Root itself
-        // may get past that (it does on the machine this was written on even without CAP_SYS_PTRACE), so only a user who
-        // is not root is held to being refused.
         if field(&seen, "uid") != Some("0") {
             assert!(
                 refused && !shown,
@@ -298,7 +260,6 @@ async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_st
             "`ps eww` showed the second start's environment (the control for the canary being absent): {environ}"
         );
     }
-    // exec, not spawn: the command's parent is the process the test started, whose own parent is this test.
     assert_eq!(
         field(&seen, "ppid"),
         Some(ran.pid.to_string().as_str()),
@@ -320,8 +281,6 @@ async fn a_command_of_the_model_cannot_read_the_key_or_any_variable_tongs_was_st
         !handover.contains("handover-fd="),
         "the descriptor the environment came on is closed before a command is started: {seen}"
     );
-    // Nothing else of the program's is handed to a command either: what the command has beyond the standard streams is
-    // what a shell started by this test has too (what the runner passes down), or the run names it here.
     let control = handed_to_every_child().await?;
     let known: Vec<String> = descriptors(&control)
         .into_iter()

@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! The tree through the run API (design §3.3, §6.1): a retry and an edit branch, a switch goes back, a run goes on
-//! from the head now active; the refusals; busy; a head move dropped while it writes; the view of an open session.
 
 use std::pin::pin;
 use std::sync::Arc;
@@ -65,8 +63,6 @@ async fn a_retry_branches_at_the_question_and_sends_the_same_list_again() {
         Kind::User,
         "a retry branches at the entry the answer's request ended at"
     );
-    // The list [system, q1] is the first request's whole list: its prompt is known, and live-append:1 keeps all but
-    // the last token of it.
     let expected = Price::Floor {
         prompt: Tokens::new(30),
         floor: Tokens::new(29),
@@ -212,10 +208,6 @@ async fn an_edit_branches_before_the_prompt_and_a_switch_goes_back_to_main() {
         seen[3].messages, 6,
         "back on main the run goes on from A2: [system, q1, A1, q2, A2, q3]"
     );
-    // Pricing the whole tree in one walk agrees with pricing each place alone. The edited question's list is the
-    // edit's request again; it does not hold the last request's list (main's, six messages), so the walk reads that
-    // list from the one projection of main's path it made: the first request's [system, q1] is shared by both, and
-    // live-append:1 backs its 30 tokens.
     let edited = rig.entries(session.id()).await.iter().find_map(|entry| {
         let EntryBody::User(user) = &entry.body else {
             return None;
@@ -261,7 +253,6 @@ async fn an_edit_branches_before_the_prompt_and_a_switch_goes_back_to_main() {
         "one HeadSwitched, from the edit back to main's answer"
     );
 
-    // A switch to the active head writes nothing and says nothing.
     let before = rig.entries(session.id()).await.len();
     let mut quiet = session.events();
     drain(&mut quiet);
@@ -380,13 +371,10 @@ async fn a_head_move_while_a_run_is_on_is_busy() {
     session.branch(root, head("x")).await.unwrap();
 }
 
-/// A call that arrives while a run's closing sync is in flight is [`SessionError::Busy`] or [`RunError::Busy`], by
-/// the door's rule: the run holds the state until its end, the sync included.
 #[tokio::test]
 async fn a_call_while_the_run_syncs_its_last_write_is_busy_and_a_dropped_sync_leaves_the_session_usable()
  {
     let store = Stalling::new();
-    // A text run writes the input, writes the answer and syncs: the third append from now is that sync.
     store.stall_on(3);
     let rig = rig()
         .store(Arc::clone(&store) as Arc<dyn Store>)
@@ -432,8 +420,6 @@ async fn a_call_while_the_run_syncs_its_last_write_is_busy_and_a_dropped_sync_le
         "a read meets the run in its sync"
     );
 
-    // The future is dropped inside the sync, which writes no line: the lines are whole and the session is the next
-    // call's again.
     run.abort();
     assert!(run.await.unwrap_err().is_cancelled());
     assert_eq!(
@@ -445,7 +431,6 @@ async fn a_call_while_the_run_syncs_its_last_write_is_busy_and_a_dropped_sync_le
     assert_eq!(end.stop, Stop::EndTurn);
 }
 
-/// A read and a call after one another leave the state free each time (design §6.1).
 #[tokio::test]
 async fn a_read_then_a_call_then_a_read_find_the_state_free() {
     let rig = rig().build(vec![Step::reply(&["A."]), Step::reply(&["B."])]);
@@ -459,8 +444,6 @@ async fn a_read_then_a_call_then_a_read_find_the_state_free() {
     assert_eq!(session.tree().await.unwrap().nodes().len(), 5);
 }
 
-/// A call that meets reads on other threads goes after the copy it met, by the order of the tries, and so is never
-/// found busy by a read: only a call that holds the state makes the other busy.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_that_meets_reads_on_other_threads_waits_for_them_and_is_never_busy() {
     const PROMPTS: usize = 100;
@@ -474,7 +457,6 @@ async fn a_call_that_meets_reads_on_other_threads_waits_for_them_and_is_never_bu
             std::thread::spawn(move || {
                 let mut reads = 0_u32;
                 while !stop.load(Ordering::Acquire) {
-                    // A read that meets the call is busy, which is the call's right; one that meets a read waits.
                     if session.snapshot().is_ok() {
                         reads += 1;
                     }
@@ -531,7 +513,6 @@ async fn a_branch_dropped_while_its_head_entry_is_written_is_cut_and_the_next_ca
     let question = rig.entries(session.id()).await[1].id;
     let before = rig.store.read(&session.id()).await.unwrap();
 
-    // Poll until the first half of the head line is on the store, then drop: a torn line.
     let mut cx = Context::from_waker(Waker::noop());
     {
         let mut branch = pin!(session.branch(question, head("b")));

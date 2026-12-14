@@ -1,5 +1,3 @@
-//! The connect's bound: the one the whole run shares, not the transport's ceiling.
-
 use tongs_core::engine::openai::{Endpoint, OpenAiConfig};
 
 use super::*;

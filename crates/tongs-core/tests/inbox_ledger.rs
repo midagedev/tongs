@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! What a session's journal says of every inbox it was attached to (`Ledger`, design §7.8): the fold of the three
-//! records that place a position, on a tree written by hand, so each reading of a record is its own case.
 
 use std::sync::Arc;
 
@@ -22,7 +20,6 @@ fn at(offset: u64) -> Offset {
     Offset::new(offset)
 }
 
-/// The records `steps` make, one after the other on the path, under a header.
 fn tree_of(steps: &[Step]) -> Tree {
     let ids = SeqIds::new();
     let clock = FixedClock::new(UnixMillis::new(1_765_000_000_000));
@@ -64,7 +61,6 @@ fn tree_of(steps: &[Step]) -> Tree {
                 },
             }),
         };
-        // A message is a note on the path; an `inbox` record is a side entry, which nothing hangs off.
         let on_path = matches!(step, Step::Message(_));
         let entry = Entry {
             id: ids.entry(),
@@ -80,13 +76,9 @@ fn tree_of(steps: &[Step]) -> Tree {
     tree
 }
 
-/// A record of the journal that places a position.
 enum Step {
-    /// The session is attached to the file called `.0`, reading from `.1`.
     Attached(&'static str, u64),
-    /// A message note whose line ends at `.0`.
     Message(u64),
-    /// A refused line that ends at `.0`.
     Refused(u64),
 }
 

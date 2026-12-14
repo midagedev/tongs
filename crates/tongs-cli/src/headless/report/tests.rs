@@ -1,5 +1,3 @@
-//! The exit table, the `result` object and the summary line of a headless run.
-
 use std::num::NonZeroU64;
 
 use serde_json::{Value, json};
@@ -18,10 +16,8 @@ use crate::player::Incomplete;
 
 const SECONDS: NonZeroU64 = NonZeroU64::MIN;
 
-/// A whole answer.
 const WHOLE: Result<(), Incomplete> = Ok(());
 
-/// A run cut by `--max-turns`.
 const CUT: Result<(), Incomplete> = Err(Incomplete::Stopped(Stop::TurnLimit));
 
 #[test]
@@ -29,13 +25,10 @@ fn the_exit_is_read_off_one_table_in_the_order_of_what_outranks_what() {
     let signal = Some(Cause::Signal(Exit::Terminated));
     let timeout = Some(Cause::Timeout(SECONDS));
     let table = [
-        // A signal outranks everything, even a whole answer with refusals.
         (signal, WHOLE, 0, Exit::Terminated),
         (signal, CUT, 3, Exit::Terminated),
-        // The timeout outranks what the cut run would have been.
         (timeout, WHOLE, 2, Exit::TimedOut),
         (timeout, CUT, 0, Exit::TimedOut),
-        // No outside cause: the bound the run reached, then the refusals, then nothing.
         (None, CUT, 0, Exit::Incomplete),
         (None, CUT, 4, Exit::Incomplete),
         (None, WHOLE, 1, Exit::Refused),
@@ -279,7 +272,6 @@ fn a_compaction_that_failed_is_in_the_result_and_not_in_the_exit() {
     assert_eq!(result["compaction"]["outcome"], "done");
 }
 
-/// The state `choice` settles to on a machine that answers `probe`, as the chat settles its own.
 fn settled(choice: SandboxChoice, probe: &Probe) -> SandboxState {
     SandboxState::resolve(choice, probe, None, &[])
 }
@@ -326,7 +318,6 @@ fn the_run_reads_what_holds_its_commands_off_the_one_state_the_chat_settles_and_
 #[test]
 fn a_run_with_no_tools_asks_nothing_of_the_machine_and_its_result_says_no_sandbox_was_in_question()
 {
-    // `--no-tools` holds no command, so not even a refusal of the level can end the run.
     let cannot = Probe::unavailable(Unavailable::NoLandlock);
     let by_name = settled(SandboxChoice::Named(Sandbox::WorkFolder), &cannot);
     assert_eq!(Sandboxing::of(true, &by_name), Ok(Sandboxing::NoTools));
@@ -369,7 +360,6 @@ fn the_result_says_the_state_and_for_a_run_that_went_on_unconfined_the_name_of_w
     );
 }
 
-/// A tally of one answered request that measured every figure of the speed.
 fn tally_with_a_measured_request() -> crate::headless::tally::Tally {
     let speed: tongs_core::speed::Speed = serde_json::from_str(
         r#"{"first_token":412,"decode":{"clock":{"tokens":400,"milli_per_second":142300}},"prompt":{"tokens":900,"milli_per_second":2113000},"wall":4000}"#,

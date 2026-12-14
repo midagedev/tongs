@@ -1,6 +1,3 @@
-//! The MCP client against a fake server: a POSIX `sh` script (`tests/mcp/fake-server.sh`, which the CLI's tests start as
-//! well) that answers tongs's lines by pattern, keeps a transcript of every line it reads, and has one scripted behaviour
-//! per tool name or per `FAKE_START` mode. No network and no package runner; the commands it runs are literals.
 #![cfg(test)]
 #![cfg(unix)]
 
@@ -25,14 +22,11 @@ use tongs_core::tools::{
 use tongs_core::units::{Bytes, Millis};
 use tongs_core::workfolder::WorkFolder;
 
-/// How a test reads the numbers the fake writes to files: whole, or waited for.
 #[path = "../../../tests/mcp/numbers.rs"]
 mod numbers;
 
-/// The fake server. `$1` is the transcript's path; `$1.pid` gets its pid, `$1.child` a grandchild's.
 const FAKE: &str = include_str!("../../../tests/mcp/fake-server.sh");
 
-/// A test's directory: the transcript and the pid files live here.
 struct Rig {
     dir: PathBuf,
 }
@@ -50,7 +44,6 @@ impl Rig {
         self.dir.join("transcript")
     }
 
-    /// The lines the fake read, in order.
     fn transcript(&self) -> Vec<String> {
         fs::read_to_string(self.log())
             .unwrap_or_default()
@@ -59,7 +52,6 @@ impl Rig {
             .collect()
     }
 
-    /// The pid the fake wrote to `$1.<suffix>`, waited for until it holds a whole number.
     fn pid(&self, suffix: &str) -> Pid {
         let file = self.dir.join(format!("transcript.{suffix}"));
         let number = numbers::number_in(&file, || std::thread::sleep(Duration::from_millis(5)))
@@ -67,13 +59,11 @@ impl Rig {
         Pid::from_raw(number)
     }
 
-    /// The pid the fake has written to `$1.<suffix>`, if it has, whole.
     fn written_pid(&self, suffix: &str) -> Option<Pid> {
         let number = numbers::try_number(&self.dir.join(format!("transcript.{suffix}")))?;
         Some(Pid::from_raw(number))
     }
 
-    /// The fake with `env` set, the default limits shortened for a test.
     fn spec(&self, env: &[(&str, &str)]) -> ServerSpec {
         let env: BTreeMap<String, String> = env
             .iter()
@@ -100,7 +90,6 @@ impl Drop for Rig {
     }
 }
 
-/// The variables a test passes as the host's allow-list.
 fn inherited() -> ShellEnv {
     ShellEnv::new([("KEEP", "yes")])
 }
@@ -149,7 +138,6 @@ fn tool(server: &McpServer, name: &str) -> Arc<dyn Tool> {
         .unwrap_or_else(|| panic!("{full} is registered"))
 }
 
-/// Plans and runs one call the way the loop does.
 async fn call_with(
     rig: &Rig,
     tool: &Arc<dyn Tool>,
@@ -165,14 +153,11 @@ async fn call(rig: &Rig, server: &McpServer, name: &str) -> Result<ToolOutput, T
     call_with(rig, &tool(server, name), "{}", &CancellationToken::new()).await
 }
 
-/// The id of the `tools/call` the fake read for tool `name`, read from its transcript: a test never assumes how many
-/// requests came before.
 fn call_id(rig: &Rig, name: &str) -> u64 {
     read_call_id(rig, name)
         .unwrap_or_else(|| panic!("the fake read a call of {name}: {:?}", rig.transcript()))
 }
 
-/// The id of the call of `name` the fake has read, if it has read one.
 fn read_call_id(rig: &Rig, name: &str) -> Option<u64> {
     rig.transcript().iter().find_map(|line| {
         let message: serde_json::Value = serde_json::from_str(line).ok()?;
@@ -181,11 +166,8 @@ fn read_call_id(rig: &Rig, name: &str) -> Option<u64> {
     })
 }
 
-/// The longest a test waits for a thing another process does, named when it passes: a hang, never a speed.
 const FAKE_GUARD: Duration = Duration::from_secs(60);
 
-/// Resolves once the fake has written its pid to `$1.<suffix>`: it is running, whatever the load of the machine. A test
-/// that cancels a start waits for it, so the cancel meets a start that is under way and not one that has not begun.
 async fn fake_started(rig: &Rig, suffix: &str) {
     let seen = tokio::time::timeout(FAKE_GUARD, async {
         while rig.written_pid(suffix).is_none() {
@@ -196,8 +178,6 @@ async fn fake_started(rig: &Rig, suffix: &str) {
     assert!(seen.is_ok(), "the fake never wrote its {suffix} pid");
 }
 
-/// Resolves once the fake has read a call of `name`, which is the point a cancel or a drop is about: the server has the
-/// call, whatever the load of the machine. The fake is another process, so its reading is seen in its transcript.
 async fn fake_read(rig: &Rig, name: &str) {
     let seen = tokio::time::timeout(FAKE_GUARD, async {
         while read_call_id(rig, name).is_none() {
@@ -208,14 +188,12 @@ async fn fake_read(rig: &Rig, name: &str) {
     assert!(seen.is_ok(), "the fake never read a call of {name}");
 }
 
-/// The `notifications/cancelled` line for request `id` with `reason`.
 fn cancelled(id: u64, reason: &str) -> String {
     format!(
         r#"{{"jsonrpc":"2.0","method":"notifications/cancelled","params":{{"requestId":{id},"reason":"{reason}"}}}}"#
     )
 }
 
-/// Whether process `pid` is gone, waiting up to five seconds for it to be reaped.
 async fn gone(pid: Pid) -> bool {
     for _ in 0..500 {
         if kill(pid, None).is_err() {
@@ -440,7 +418,6 @@ async fn every_call_asks_and_always_covers_that_one_tool() {
     );
 }
 
-/// What the gate said of a call, as the words of the decision table below.
 fn said(judgment: Judgment) -> String {
     match judgment {
         Judgment::Ask(_) => "asks".to_owned(),
@@ -459,7 +436,6 @@ fn said(judgment: Judgment) -> String {
     }
 }
 
-/// A gate over a refusing approver (the table never asks it) holding the rules `allow` and `deny` say.
 fn gate_with(allow: &[&str], deny: &[&str]) -> ApprovalGate {
     let texts = |list: &[&str]| {
         list.iter()
@@ -471,7 +447,6 @@ fn gate_with(allow: &[&str], deny: &[&str]) -> ApprovalGate {
         .with_rules(Arc::new(rules))
 }
 
-/// The words the gate says of `plan` under ask, edits, plan and all, in that order.
 fn under_every_mode(gate: &ApprovalGate, plan: &Plan) -> Vec<String> {
     [
         ApprovalMode::Ask,
@@ -486,9 +461,6 @@ fn under_every_mode(gate: &ApprovalGate, plan: &Plan) -> Vec<String> {
 
 #[tokio::test]
 async fn an_mcp_call_is_judged_by_the_one_gate_under_every_mode_and_every_rule() {
-    // The plans are the real tools' own, made as the loop makes them: nothing here writes the effect by hand, so a tool
-    // whose effect stopped counting as beyond a read (plan mode would let it through) or stopped asking (`edits` would
-    // let it through) is caught on the tool the loop calls.
     let rig = Rig::new("modes");
     let server = start(&rig, &[]).await;
     let cx = rig.cx();
@@ -499,14 +471,11 @@ async fn an_mcp_call_is_judged_by_the_one_gate_under_every_mode_and_every_rule()
         "an MCP call is more than a read: what the server does with it is out of tongs's sight"
     );
 
-    // No rule: the person is asked in `ask` and `edits` (a server's tool is no file write), plan mode refuses it before
-    // anyone is asked, and `all` lets it through, saying it was the mode.
     let none = gate_with(&[], &[]);
     let table = ["asks", "asks", "plan mode", "allowed by mode all"];
     assert_eq!(under_every_mode(&none, &echo), table);
     assert_eq!(under_every_mode(&none, &fail), table);
 
-    // A rule for another tool or another server decides nothing here.
     let other = gate_with(
         &["mcp__elsewhere__*", "mcp__fake__fail"],
         &["mcp__elsewhere__echo"],
@@ -517,8 +486,6 @@ async fn an_mcp_call_is_judged_by_the_one_gate_under_every_mode_and_every_rule()
         "rules for other tools"
     );
 
-    // An allow rule by name, and by server: the rule answers in `ask`, `edits` and `all`, and plan mode, which is above
-    // an allow rule, still refuses it.
     for rule in ["mcp__fake__echo", "mcp__fake__*"] {
         let allowing = gate_with(&[rule], &[]);
         let by_rule = format!("allowed by {rule}");
@@ -546,7 +513,6 @@ async fn an_mcp_call_is_judged_by_the_one_gate_under_every_mode_and_every_rule()
         "a rule for a server allows every tool of it"
     );
 
-    // A deny rule, by name and by server: every mode, plan and all included, and nobody is asked.
     for rule in ["mcp__fake__echo", "mcp__fake__*"] {
         let denying = gate_with(&[], &[rule]);
         let denied = format!("denied by {rule}");
@@ -562,7 +528,6 @@ async fn an_mcp_call_is_judged_by_the_one_gate_under_every_mode_and_every_rule()
         table,
         "a rule that denies one tool leaves its server's others to the mode"
     );
-    // Both an allow and a deny rule match: the deny rule is above.
     let both = gate_with(&["mcp__fake__*"], &["mcp__fake__echo"]);
     assert_eq!(
         under_every_mode(&both, &echo),
@@ -597,8 +562,6 @@ async fn an_always_for_an_mcp_tool_answers_in_ask_and_edits_and_plan_mode_still_
         ),
         "the person allowed echo always"
     );
-    // The grant covers that tool of that server (a call of the same tool with other arguments), under the modes that
-    // leave the policy's question to it; plan mode is above a grant, and `all` never reaches it.
     assert_eq!(
         under_every_mode(&gate, &echo),
         ["granted", "granted", "plan mode", "allowed by mode all"]
@@ -676,7 +639,6 @@ async fn a_start_can_be_cancelled_and_leaves_nothing_running() {
     let rig = Rig::new("cancel_start");
     let spec = rig.spec(&[("FAKE_START", "slow")]);
     let cancel = CancellationToken::new();
-    // The cancel comes once the fake is running its slow start, not after a time.
     let env = inherited();
     let (error, ()) = tokio::join!(connect(&spec, &env, &cancel), async {
         fake_started(&rig, "child").await;
@@ -698,7 +660,6 @@ async fn a_cancelled_call_is_cancelled_at_the_server_and_the_server_lives_on() {
     let rig = Rig::new("cancel_call");
     let server = start(&rig, &[]).await;
     let cancel = CancellationToken::new();
-    // The cancel comes once the server has read the call, not after a time.
     let slow = tool(&server, "slow");
     let (result, ()) = tokio::join!(call_with(&rig, &slow, "{}", &cancel), async {
         fake_read(&rig, "slow").await;
@@ -752,9 +713,6 @@ async fn a_reply_after_the_timeout_is_ignored_and_the_server_lives_on() {
     let server = connect(&spec, &inherited(), &CancellationToken::new())
         .await
         .expect("the fake starts");
-    // The fake answers `hold` only when `release` is called, so its reply comes after the timeout, however long the
-    // timeout took to fire: the test says when, and it says so once the call has failed.
-    // The guard only turns a call timeout that never fires into a red test instead of a hang; it decides nothing.
     let held = tokio::time::timeout(FAKE_GUARD, call(&rig, &server, "hold"))
         .await
         .expect("the call ends at its own timeout, which a regression that never fires it would hang past");
@@ -767,8 +725,6 @@ async fn a_reply_after_the_timeout_is_ignored_and_the_server_lives_on() {
         .await
         .expect("release answers");
     assert_eq!(released.text(), "released", "the fake was told to answer");
-    // The fake answered `release` and then the timed-out call, in that order on its one pipe; this call's reply comes
-    // after both, so the late reply has been read when it returns.
     call(&rig, &server, "echo")
         .await
         .expect("the late reply, which comes first, did not end the connection");
@@ -785,7 +741,6 @@ async fn a_dropped_call_is_cancelled_at_the_server() {
     let server = start(&rig, &[]).await;
     let slow = tool(&server, "slow");
     let cancel = CancellationToken::new();
-    // The call is dropped once the server has read it, still running, and not after a time.
     let ended = tokio::select! {
         ended = call_with(&rig, &slow, "{}", &cancel) => Some(ended),
         () = fake_read(&rig, "slow") => None,
@@ -1105,7 +1060,6 @@ async fn dropping_the_server_and_its_tools_kills_the_whole_group() {
     assert!(gone(grandchild).await, "the last drop killed the group");
 }
 
-/// A spec whose only tool page is `tools`, a comma-joined list of tool objects the test wrote to a file.
 fn listing(rig: &Rig, tools: &str) -> ServerSpec {
     let path = rig.dir.join("list");
     fs::write(&path, tools).expect("write the tool list");
@@ -1115,7 +1069,6 @@ fn listing(rig: &Rig, tools: &str) -> ServerSpec {
     ])
 }
 
-/// A spec whose tool list is two pages, each a comma-joined list of tool objects the test wrote to a file.
 fn listing_pages(rig: &Rig, first: &str, second: &str) -> ServerSpec {
     let (one, two) = (rig.dir.join("list"), rig.dir.join("list2"));
     fs::write(&one, first).expect("write the first page");
@@ -1127,14 +1080,12 @@ fn listing_pages(rig: &Rig, first: &str, second: &str) -> ServerSpec {
     ])
 }
 
-/// A tool object with the smallest usable schema.
 fn plain_tool(name: &str) -> String {
     format!(r#"{{"name":"{name}","inputSchema":{{"type":"object"}}}}"#)
 }
 
 #[tokio::test]
 async fn a_list_of_exactly_the_tool_bound_registers_and_one_more_fails_the_start_by_name() {
-    // MAX_TOOLS (listing.rs) is 256 [PIN].
     let rig = Rig::new("tool_bound");
     let distinct = |count: usize| {
         (0..count)
@@ -1182,7 +1133,6 @@ async fn a_list_of_exactly_the_tool_bound_registers_and_one_more_fails_the_start
 #[tokio::test]
 async fn the_tool_bound_counts_across_pages_and_counts_the_tools_that_are_skipped() {
     let rig = Rig::new("tool_bound_pages");
-    // The first page: 200 tools, half of them with a name that is not a tool name, so tongs skips them.
     let first: Vec<String> = (0..200)
         .map(|n| {
             plain_tool(&if n % 2 == 0 {
@@ -1248,7 +1198,6 @@ async fn a_duplicate_among_the_most_tools_a_server_may_list_is_found() {
 
 #[tokio::test]
 async fn a_description_or_schema_over_its_bound_skips_that_tool_by_name_and_the_rest_register() {
-    // MAX_DESCRIPTION is 8 KiB and MAX_SCHEMA 32 KiB (listing.rs) [PIN].
     let rig = Rig::new("tool_sizes");
     let described = |name: &str, bytes: usize| {
         format!(
@@ -1317,7 +1266,6 @@ async fn a_description_or_schema_over_its_bound_skips_that_tool_by_name_and_the_
 
 #[tokio::test]
 async fn a_tool_list_with_a_new_cursor_every_page_stops_at_the_page_bound_by_name() {
-    // MAX_PAGES (protocol.rs) is 100 [PIN].
     let rig = Rig::new("pages");
     let error = start_failure(&rig.spec(&[("FAKE_START", "pages")])).await;
     assert!(
@@ -1332,9 +1280,7 @@ async fn a_tool_list_with_a_new_cursor_every_page_stops_at_the_page_bound_by_nam
     assert_eq!(asked, 100, "tongs asked for 100 pages and not for a 101st");
 }
 
-/// Starts the fake, makes `tool` send a message over the line bound, and checks how it ended.
 async fn an_over_long_message_ends_the_server(test: &str, tool_name: &str) {
-    // MAX_MESSAGE (connection.rs) is 16 MiB [PIN].
     let rig = Rig::new(test);
     let server = start(&rig, &[]).await;
     let started = Instant::now();
@@ -1370,7 +1316,6 @@ async fn output_with_no_newline_ends_at_the_message_bound_not_in_memory() {
 
 #[tokio::test]
 async fn a_server_request_with_an_id_over_the_bound_is_a_protocol_error() {
-    // MAX_PEER_ID (rpc.rs) is 256 [PIN]; the fake's id is 300 characters and its quotes.
     let rig = Rig::new("big_id");
     let server = start(&rig, &[]).await;
     let error = mcp_error(call(&rig, &server, "bigid").await);
@@ -1429,8 +1374,6 @@ async fn a_server_that_reads_nothing_is_still_here_after_the_first_step_and_the_
 #[tokio::test]
 async fn a_shutdown_waits_the_spec_s_grace_at_each_step_and_two_seconds_is_the_default() {
     let rig = Rig::new("shutdown-grace");
-    // A grace longer than the default's, so only a shutdown that reads it can take this long: a lower bound, which a
-    // slow machine cannot break.
     let spec = rig
         .spec(&[("FAKE_START", "deaf")])
         .with_shutdown_grace(Millis::new(2_500));
@@ -1463,7 +1406,6 @@ async fn a_server_that_reads_nothing_leaves_a_call_to_its_deadline_and_a_shutdow
         .await
         .expect("the fake reads until it has answered the tool list");
     let pid = rig.pid("pid");
-    // A pipe holds tens of kilobytes; a megabyte of arguments cannot be written to a server that reads nothing.
     let arguments = format!(r#"{{"pad":"{}"}}"#, "p".repeat(1024 * 1024));
     let started = Instant::now();
     let error = mcp_error(
@@ -1484,8 +1426,6 @@ async fn a_server_that_reads_nothing_leaves_a_call_to_its_deadline_and_a_shutdow
         "and not later: {:?}",
         started.elapsed()
     );
-    // The fake ignores SIGTERM too, so shutdown waits out the grace for the closed input and the grace for the
-    // terminate (two seconds each, server.rs) and then kills.
     let started = Instant::now();
     server.shutdown().await;
     assert!(

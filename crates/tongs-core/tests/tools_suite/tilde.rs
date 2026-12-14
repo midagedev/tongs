@@ -1,7 +1,3 @@
-//! A path whose first component is `~` is the person's home folder, read by the work-folder resolver and by no tool on its
-//! own: it is judged like any absolute path, and is never a folder named `~` in the work folder. Every home here is a
-//! temporary directory handed to the folder; no test reads or touches the real one.
-
 use std::fs;
 
 use serde_json::json;
@@ -10,7 +6,6 @@ use tongs_core::workfolder::{Access, WorkFolder, WorkFolderError};
 
 use crate::support::{TempDir, call, cx_of, toolbox};
 
-/// `proj` is the work folder and `home` is the person's home folder, a sibling of it that holds `secret.txt`.
 fn rig(test: &str) -> (TempDir, WorkFolder) {
     let dir = TempDir::new(test);
     dir.dir("proj");
@@ -112,7 +107,6 @@ async fn a_tilde_path_is_inside_when_the_home_folder_is_the_work_folder_or_insid
     dir.dir("home/proj");
     let home = dir.join("home");
     let home_text = home.to_str().expect("utf-8");
-    // The home folder is the work folder.
     let equal = WorkFolder::new([&home])
         .expect("grant home")
         .with_home(home_text);
@@ -140,7 +134,6 @@ async fn a_tilde_path_is_inside_when_the_home_folder_is_the_work_folder_or_insid
         listed.contains("a/") && listed.contains("proj/"),
         "{listed}"
     );
-    // The home folder is inside the work folder.
     let wide = WorkFolder::new([dir.path()])
         .expect("grant the parent")
         .with_home(home_text);

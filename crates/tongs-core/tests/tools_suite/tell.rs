@@ -1,8 +1,3 @@
-//! `tell` as the loop meets it (design §7.9): the spec the model reads, a plan that lists no effect so no mode asks, the
-//! line one call writes to the outbox, and the bounds that refuse a call by name.
-//!
-//! The expected texts and lines are written out here, never read from the code under test.
-
 use std::fs;
 use std::sync::Arc;
 
@@ -20,7 +15,6 @@ use crate::support::{TempDir, cx_over};
 
 const DESCRIPTION: &str = "Tell the program or person that started this run something now, before the run ends: progress they must know, a question that blocks you, or your final report line. It is one line to them, never an answer to the user in this conversation. Say it in a few plain sentences.";
 
-/// The host's stamp: the instant as text, so the test reads a fixed line.
 fn stamp(at: UnixMillis) -> String {
     format!("t{}", at.get())
 }
@@ -38,7 +32,6 @@ fn site(turn: u32, earlier: u32) -> CallSite {
     }
 }
 
-/// A toolbox over a work folder in `dir` with the built-in tools and `tell` writing to `dir/out.jsonl`.
 fn toolbox(dir: &TempDir, approver: Arc<dyn Approver>) -> (Toolbox, Arc<ModeSeat>) {
     let work = dir.dir("work");
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("the built-ins");
@@ -100,7 +93,6 @@ fn tell_follows_the_built_in_tools_with_the_description_the_model_reads() {
 #[test]
 fn a_call_plans_no_effect_so_no_mode_asks_about_it() {
     let dir = TempDir::new("tell_modes");
-    // An approver that refuses everything: a call that reached it would be rejected, and none does.
     let (toolbox, _) = toolbox(&dir, Arc::new(DenyAll::new("no")));
     let prepared = toolbox
         .prepare("tell", &json!({"text": "halfway"}).to_string())

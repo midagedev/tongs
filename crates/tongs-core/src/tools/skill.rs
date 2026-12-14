@@ -1,7 +1,3 @@
-//! The `skill` tool: loads a named skill's `SKILL.md` instructions (with YAML front matter
-//! stripped), lists any companion files in the skill's folder, and requests a read-only grant of
-//! that folder for the rest of the session.
-
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,10 +18,8 @@ use crate::skills::frontmatter;
 use crate::skills::{SKILL_FILE, SKILL_FILE_LIMIT, SkillCatalog, SkillError};
 use crate::workfolder::beneath::{Dir, Kind, Opened};
 
-/// The registered tool name.
 pub const SKILL_TOOL_NAME: &str = "skill";
 
-/// Tool description sent to the model (under 60 words).
 // PIN(2026-12-13): design value from the skills specification: must stay under 60 words so tool
 // definitions stay compact in the prompt prefix.
 pub const SKILL_TOOL_DESCRIPTION: &str = "Load the full instructions for a named skill from the Skills list and grant read-only access to companion files in its folder. Call this before starting a task that matches a skill's description.";
@@ -42,11 +36,9 @@ const SKILL_SCHEMA: &str = r#"{
   "additionalProperties": false
 }"#;
 
-/// Maximum companion files listed when a skill folder holds extra files.
 // PIN(2026-12-13): design value: keeps tool output bounded on large skill directories.
 const MAX_COMPANION_FILES: usize = 200;
 
-/// Maximum directory depth walked for companion files inside a skill folder.
 // PIN(2026-12-13): design value: covers typical scripts/references trees while bounding recursion.
 const MAX_COMPANION_DEPTH: usize = 16;
 
@@ -56,18 +48,12 @@ struct SkillArgs {
     name: String,
 }
 
-/// Loads a skill's `SKILL.md` body and lists companion files in its directory.
 pub struct SkillTool {
     spec: ToolSpec,
     catalog: Arc<SkillCatalog>,
 }
 
 impl SkillTool {
-    /// Builds the `skill` tool backed by `catalog`.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadToolName`] or [`ToolError::BadSchema`] if the built-in spec is invalid.
     pub fn new(catalog: Arc<SkillCatalog>) -> Result<Self, ToolError> {
         let spec = ToolSpec::new(SKILL_TOOL_NAME, SKILL_TOOL_DESCRIPTION, SKILL_SCHEMA)?;
         Ok(Self { spec, catalog })
@@ -88,12 +74,6 @@ impl Tool for SkillTool {
         ))
     }
 
-    /// Reads the named skill's `SKILL.md` body and companion file list on a blocking thread.
-    ///
-    /// # Cancel safety
-    ///
-    /// Read-only. When `cancel` fires or the future is dropped, the blocking walk stops at its
-    /// next check and no folder grant is applied.
     fn run<'a>(
         &'a self,
         plan: Plan,
@@ -124,7 +104,6 @@ impl Tool for SkillTool {
     }
 }
 
-/// Reads `SKILL.md` (stripping front matter) and walks companion files through `beneath::Dir`.
 fn read_skill(name: &str, dir: &Path, stop: &Stop) -> Result<String, ToolError> {
     stop.check()?;
     let unreadable = |detail: String| {
@@ -187,7 +166,6 @@ fn read_skill(name: &str, dir: &Path, stop: &Stop) -> Result<String, ToolError> 
     Ok(out)
 }
 
-/// Recursively collects regular companion files inside a skill folder without following symlinks.
 fn walk_companions(
     dir: &Dir,
     prefix: &Path,
@@ -305,7 +283,6 @@ mod tests {
             Toolbox::builtin_registry(crate::tools::SchemaSubset::BLOOMERY).expect("builtin");
         registry.register(tool).expect("register skill");
 
-        // DenyAll approver guarantees the test fails if `skill` ever asks for approval.
         for mode in [
             ApprovalMode::Ask,
             ApprovalMode::Edits,
@@ -351,7 +328,6 @@ mod tests {
             );
         }
 
-        // Unknown skill name returns a refusal listing the known names.
         let gate = ApprovalGate::new(
             Arc::new(DenyAll::new("skill must not ask")),
             ApprovalPolicy::default(),

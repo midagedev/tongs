@@ -1,7 +1,3 @@
-//! The stop check (design §6.2) through the run loop: a scripted engine writes a page and ends its turn, and the harness
-//! opens the page in a fake browser (`tongs_fake::browser`, this test binary started again with the pipe) before it
-//! accepts the end. The fake reads the page: a page with `fake:throws` in it throws, any other draws without an error.
-
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,20 +16,15 @@ use tongs_fake::browser::{SCENE_VAR, Scene};
 
 use super::support::{ALL_TOOLS, Rig, Step, TempDir, drain, rig, toolset};
 
-/// A page with nothing wrong.
 const CLEAN: &str = "<!doctype html><title>World</title><p>A world.</p>";
 
-/// A page the fake throws on.
 const THROWS: &str = "<!doctype html><title>World</title><p>A world.</p><!-- fake:throws -->";
 
-/// A page the fake draws and never pictures: no error, and no frame reaches the screen in the look's time.
 const SLOW: &str = "<!doctype html><title>World</title><p>A world.</p><!-- fake:slow -->";
 
-/// A page the fake throws on and never pictures.
 const THROWS_AND_SLOW: &str =
     "<!doctype html><title>World</title><p>A world.</p><!-- fake:throws fake:slow -->";
 
-/// The fake browser: does nothing unless a test of this file started it with a scene.
 #[test]
 #[ignore = "the fake browser the stop check's tests start as a process; run by the harness it does nothing"]
 #[expect(
@@ -47,15 +38,12 @@ fn fake_browser() {
     }
 }
 
-/// A folder for the work, one for the browser's profiles, and the program that starts the fake.
 struct Place {
     work: TempDir,
     profiles: Profiles,
     fake: PathBuf,
 }
 
-/// The browser's profiles folder, in the system's temp folder: a profile must leave room for the browser's socket below
-/// it (`page_profile` names one too deep), and the target folder the other test folders are in is too deep for that.
 struct Profiles {
     path: PathBuf,
 }
@@ -112,12 +100,10 @@ impl Place {
         Browsers::Found(Browser::chromium(self.fake.clone()))
     }
 
-    /// The built-in tools with `browsers`, the check as `check` says, and the session in `mode`.
     fn tools(&self, browsers: Browsers, check: PageCheck, mode: ApprovalMode) -> Toolset {
         self.tools_waiting(browsers, check, mode, Duration::from_secs(8))
     }
 
-    /// [`Place::tools`] with `shot` as how long a picture is waited for: a page the fake never pictures costs all of it.
     // PIN(2026-12-13): test value: 8 s is the product's bound (`Waits::default`), left for every page the fake pictures
     // at once; a test of a page it never pictures passes a short one.
     fn tools_waiting(
@@ -139,7 +125,6 @@ impl Place {
         toolset(Arc::new(AllowAll))
             .shell(ShellConfig {
                 env: ShellEnv::new([("PATH", "/usr/bin:/bin"), (SCENE_VAR, "page")]),
-                // As a session runs: the machine's sandbox where it has one, with a temp folder the profile goes in.
                 ..ShellConfig::under(SandboxState::resolve(
                     SandboxChoice::Default,
                     &Probe::detect(),
@@ -164,7 +149,6 @@ impl Place {
     }
 }
 
-/// A call that writes `content` to `world.html`.
 fn write(id: &'static str, content: &str) -> Step {
     Step::reply(&[]).call(
         id,
@@ -173,14 +157,11 @@ fn write(id: &'static str, content: &str) -> Step {
     )
 }
 
-/// What one prompt came to: the run's end, every check it made, the check notes in its journal, and how many requests
-/// the engine answered.
 struct Ran {
     stop: Stop,
     checks: Vec<StopCheck>,
     notes: Vec<String>,
     requests: usize,
-    /// The text of the run's last entry when it is an answer: what a host reads as the final answer.
     answer: Option<String>,
 }
 

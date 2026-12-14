@@ -1,9 +1,3 @@
-//! The JavaScript `page` runs in the browser. Nothing of it reads or changes what the page shows.
-
-/// Added to every document before its own scripts: wraps `requestAnimationFrame` so each frame the page draws is told
-/// through the binding (`a` at its first request, `f` per frame), and tells the title and the visible text's length at
-/// the load event (`l{…}`). The binding call is a message out of the page, never a wait, so a page whose main thread is
-/// busy holds up none of the look's steps.
 pub(super) const INJECTED: &str = r"(() => {
   const send = globalThis.__tongs_page;
   if (typeof send !== 'function') return;
@@ -21,13 +15,11 @@ pub(super) const INJECTED: &str = r"(() => {
   });
 })();";
 
-/// The title and the visible text's length, at the end of the look.
 pub(super) const SAID: &str = r"(() => {
   const body = document.body;
   return {title: document.title, text: body ? body.innerText.trim().length : 0};
 })()";
 
-/// The WebGL renderer's name, asked of a blank page; `null` when the browser has no WebGL.
 pub(super) const RENDERER: &str = r"(() => {
   try {
     const canvas = document.createElement('canvas');
@@ -40,8 +32,6 @@ pub(super) const RENDERER: &str = r"(() => {
   }
 })()";
 
-/// The expression that reads a png (base64) on a blank page: its size, how many colours it holds with each channel read
-/// to 4 bits, the most common of them, and the share of pixels, in thousandths, that are another colour.
 #[must_use]
 pub(super) fn pixels(base64: &str) -> String {
     format!(

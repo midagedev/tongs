@@ -1,8 +1,4 @@
 #![cfg(test)]
-//! The M0 script (design §15.3) through the run API, once per reuse model with the matching configured fact: the
-//! five model turns are `no_floor`, `met`, `not_reported` (cancelled after three deltas), `met` (the resume, an exact
-//! repeat) and `met`. Then its variants: the resume below its floor (`missed` exclusive, `unknown` shared, `displaced`
-//! named), no fact (`no_floor` wherever counts came), and a reopen mid-script that gives the same verdicts.
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::events::Event;
@@ -14,7 +10,6 @@ use super::support::{Rig, RigBuilder, Step, cancel_after, drain, event_verdicts,
 
 const SYSTEM: &str = "You are terse. Answer in one sentence.";
 
-/// The script's engine side: one step a model turn. `resume_cached` is what the engine reports reused on the resume.
 fn steps(resume_cached: u64, cache_refused: Option<&'static str>) -> Vec<Step> {
     let mut resume = Step::reply(&["The sea is wide, deep and cold."]).usage(77, resume_cached);
     if let Some(why) = cache_refused {
@@ -36,8 +31,6 @@ async fn prompt(session: &Session, text: &str) {
         .unwrap();
 }
 
-/// The script, with the session closed and opened again before the `resume` line when `reopen`; returns the rig and
-/// every turn's verdict as the events give them.
 async fn script(builder: RigBuilder, steps: Vec<Step>, reopen: bool) -> (Rig, Vec<Event>) {
     let rig = builder.build(steps);
     let mut session = rig
@@ -102,7 +95,6 @@ async fn the_m0_script_is_no_floor_met_not_reported_met_met_under_every_model() 
             [None, Some(second), None, Some(resume), Some(last)],
             "{model}"
         );
-        // The resume sent the cancelled list again, byte for byte.
         let seen = rig.engine.seen();
         assert_eq!(seen.len(), 5);
         assert_eq!(seen[3].digest, seen[2].digest, "{model}");

@@ -1,6 +1,3 @@
-//! The pieces of the player that need no session: the delta count behind `cancel N` and what the printer writes for
-//! an event. The whole player, against a server, is in `tests/`.
-
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
@@ -13,7 +10,6 @@ use tongs_core::units::Tokens;
 use super::{Lines, PlayError, Printer, Tally};
 use crate::printed::Stdout;
 
-// What the printer writes on standard error for an event of every kind, with the text a terminal must not get as it came.
 mod events_escape;
 
 fn text(piece: &str) -> Event {
@@ -43,13 +39,10 @@ fn turn_ended() -> Event {
     }
 }
 
-/// Plays `events` through a printer of a script (outcome lines on stdout) and returns what it wrote to stdout and
-/// stderr.
 fn print(show: bool, events: bool, list: &[Event]) -> (Result<(), PlayError>, String, String) {
     print_lines(Lines::Stdout, show, events, list)
 }
 
-/// [`print`] with the outcome lines on `lines`.
 fn print_lines(
     lines: Lines,
     show: bool,

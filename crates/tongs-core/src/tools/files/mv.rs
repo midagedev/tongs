@@ -1,5 +1,3 @@
-//! `move`: rename a file or a directory inside the work folder.
-
 use std::io;
 
 use serde::Deserialize;
@@ -26,17 +24,11 @@ struct Args {
     to: String,
 }
 
-/// The `move` tool.
 pub struct MoveTool {
     spec: ToolSpec,
 }
 
 impl MoveTool {
-    /// The tool with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new() -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(builtin_name("move")?.as_str(), DESCRIPTION, SCHEMA)?,
@@ -67,10 +59,6 @@ impl Tool for MoveTool {
         ))
     }
 
-    /// # Cancel safety
-    ///
-    /// A token or a drop before the rename leaves both paths as they were. The rename itself is one system call that
-    /// completes whole; folders created above the destination before it stay.
     fn run<'a>(
         &'a self,
         plan: Plan,
@@ -86,7 +74,6 @@ impl Tool for MoveTool {
             blocking(cancel, move |stop| {
                 let from = work.recheck(&from)?;
                 let to = work.recheck(&to)?;
-                // The plan refused a read-only root already; the place that renames asks again.
                 from.ensure_writable()?;
                 to.ensure_writable()?;
                 let (Some((from_above, from_name)), Some((to_above, to_name))) =
@@ -96,9 +83,6 @@ impl Tool for MoveTool {
                         path: from.shown().to_owned(),
                     });
                 };
-                // Both folders are held open below their roots, no link followed, and the rename is made between
-                // them: no step looks a path up again after the plan, so a folder swapped for a link meanwhile is a
-                // refusal and never a move to or from a place outside.
                 let from_dir = from
                     .root_dir()
                     .and_then(|root| root.dir(&from_above))

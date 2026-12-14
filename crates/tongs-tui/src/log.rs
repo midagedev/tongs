@@ -1,15 +1,9 @@
-//! A recorded session: one [`Msg`] per line of JSON. Replaying a log through [`crate::Ui`] gives the same bytes every
-//! time, which is how the UI is tested without a terminal and demonstrated without an engine.
-
 use crate::msg::Msg;
 use std::fmt;
 
-/// A log that could not be read or written.
 #[derive(Debug)]
 pub struct LogError {
-    /// The 1-based line, or 0 for a whole-log error.
     pub line: usize,
-    /// What was wrong.
     pub message: String,
 }
 
@@ -21,11 +15,6 @@ impl fmt::Display for LogError {
 
 impl std::error::Error for LogError {}
 
-/// Writes messages as a log.
-///
-/// # Errors
-///
-/// Fails when a message cannot be serialised.
 pub fn encode(msgs: &[Msg]) -> Result<String, LogError> {
     let mut out = String::new();
     for (index, msg) in msgs.iter().enumerate() {
@@ -39,11 +28,6 @@ pub fn encode(msgs: &[Msg]) -> Result<String, LogError> {
     Ok(out)
 }
 
-/// Reads a log. Blank lines are skipped; anything else that is not a message is an error naming its line.
-///
-/// # Errors
-///
-/// Fails on the first line that is not a valid message.
 pub fn decode(log: &str) -> Result<Vec<Msg>, LogError> {
     let mut msgs = Vec::new();
     for (index, line) in log.lines().enumerate() {

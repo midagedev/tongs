@@ -1,38 +1,3 @@
-//! The config file's text read into typed values (design §11.2).
-//!
-//! The text is read to a JSON value (a key given twice is refused, [`super::json`]) and walked by hand, so every
-//! refusal names the key as a person wrote it (`engines.zai.endpoint`) and never quotes a value: the file may hold
-//! something private. The one exception is a rule of `permissions`, which a refusal shows (cut to one line) with the
-//! column of its fault: a rule is a policy a person wrote to be read back, and the position is what finds the typo. A key that is not listed for its place is refused by name, never ignored.
-//!
-//! ```json
-//! {
-//!   "default": "local",
-//!   "engines": { "local": { "endpoint": "http://127.0.0.1:8080", "reuse": "live-append:1", "exclusive": true } },
-//!   "mcpServers": { "files": { "command": "some-mcp-server", "args": ["--root", "."], "env": { "TOKEN": "x" } } },
-//!   "permissions": { "allow": ["read", "shell(git status)", "shell(cargo test *)"], "deny": ["shell(rm *)", "mcp__files__*"] },
-//!   "system": "default",
-//!   "language": "Korean",
-//!   "theme": "dark",
-//!   "reduced_motion": false,
-//!   "notify": "bell",
-//!   "keyboard_probe": 1000,
-//!   "history": "on",
-//!   "memory": "on",
-//!   "page_check": "on",
-//!   "browser": "/usr/bin/chromium",
-//!   "browser_gpu": "on",
-//!   "ask_budget": "on",
-//!   "sandbox": "work-folder",
-//!   "max_turns": 40,
-//!   "timeout": 600,
-//!   "idle_timeout": 300,
-//!   "show": { "speed": ["decode", "first_token"], "meter": false },
-//!   "checks": { "lua": ["luac", "-p"], "sh": [] },
-//!   "stop_checks": [ { "name": "build", "command": "cargo check", "when": "**/*.rs" } ]
-//! }
-//! ```
-
 use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -70,29 +35,24 @@ use super::todo::{TodoListing, TodoNudge};
 use crate::language::Language;
 use crate::system;
 
-/// The keys a place in the file may hold with what each is, and what the place is called in a refusal. The table also
-/// writes `--help`, so a key exists in the parser and in the help text or in neither.
+const BYTE_ORDER_MARK: char = '\u{feff}';
+
 #[derive(Debug)]
 pub(crate) struct Shape {
-    /// The place, as a noun phrase.
     pub(crate) of: &'static str,
-    /// Each key with what it says, in the order a refusal and `--help` list them.
     pub(crate) keys: &'static [(&'static str, &'static str)],
 }
 
 impl Shape {
-    /// Whether `name` is one of the keys.
     pub(crate) fn has(&self, name: &str) -> bool {
         self.keys.iter().any(|(key, _)| *key == name)
     }
 
-    /// The keys' names.
     pub(crate) fn names(&self) -> Vec<&'static str> {
         self.keys.iter().map(|(key, _)| *key).collect()
     }
 }
 
-/// The file's top level.
 pub(crate) const TOP: Shape = Shape {
     of: "the file",
     keys: &[
@@ -227,13 +187,11 @@ pub(crate) const TOP: Shape = Shape {
     ],
 };
 
-/// The `show` object: one key for each choice of [`ShowKey`], written as the table says.
 pub(crate) const SHOW: Shape = Shape {
     of: "show",
     keys: ShowKey::TABLE,
 };
 
-/// The `permissions` object.
 pub(crate) const PERMISSIONS: Shape = Shape {
     of: "permissions",
     keys: &[
@@ -252,11 +210,8 @@ pub(crate) const PERMISSIONS: Shape = Shape {
     ],
 };
 
-/// The keys of an engine entry: one row per key, generating both [`EngineKey`] and [`ENGINE`] so the parser,
-/// `--help`, `docs/config.md`, and `tongs config get|set|unset` all read one table.
 macro_rules! engine_keys {
     ($($variant:ident: $word:literal, $about:literal;)+) => {
-        /// One key of an engine's entry under `engines.NAME`, one variant per row of [`ENGINE`].
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum EngineKey {
             $($variant,)+
@@ -265,23 +220,19 @@ macro_rules! engine_keys {
         const ENGINE_KEYS: usize = [$($word),+].len();
 
         impl EngineKey {
-            /// Every key of an engine, in the order [`ENGINE`] lists them.
             pub(crate) const ALL: [Self; ENGINE_KEYS] = [$(Self::$variant),+];
 
-            /// The word the key is written with in an engine's entry.
             pub(crate) const fn word(self) -> &'static str {
                 match self {
                     $(Self::$variant => $word,)+
                 }
             }
 
-            /// The key `word` names, when it names one.
             pub(crate) fn parse(word: &str) -> Option<Self> {
                 Self::ALL.into_iter().find(|key| key.word() == word)
             }
         }
 
-        /// One entry of `engines`.
         pub(crate) const ENGINE: Shape = Shape {
             of: "an engine",
             keys: &[$(($word, $about)),+],
@@ -306,7 +257,6 @@ engine_keys! {
     Vision: "vision", "true when the server takes images, false when it does not (then no image is sent to it); a server that declares it (llama-server and bloomery do, at /props) is believed over true, and false here wins over its declaration; with none, no image is sent and the read tool says how to set this";
 }
 
-/// The `effort_budgets` object of an engine: one key for each level, in the order of the levels.
 pub(crate) const EFFORT_BUDGETS: Shape = Shape {
     of: "effort_budgets",
     keys: &[
@@ -321,7 +271,6 @@ pub(crate) const EFFORT_BUDGETS: Shape = Shape {
     ],
 };
 
-/// One entry of `mcpServers`: the fields other harnesses' MCP configs use for a server tongs starts.
 pub(crate) const MCP_SERVER: Shape = Shape {
     of: "an MCP server",
     keys: &[
@@ -334,26 +283,16 @@ pub(crate) const MCP_SERVER: Shape = Shape {
     ],
 };
 
-/// The longest name.
 // PIN(2026-12-10): design value; a name is typed after `--engine` and is one word in a `tongs config` line.
 const NAME_LEN: usize = 64;
 
-/// Why a name is refused, as a refusal finishes the sentence `<key> …`.
 const NAME_RULE: &str = "is not a name: use 1 to 64 letters, digits, `-` or `_`";
 
-/// The longest name of an MCP server.
 // PIN(2026-12-10): lead's rule; the name becomes part of a tool name, so it has no `-` and stays short.
 const SERVER_NAME_LEN: usize = 32;
 
-/// Why a server's name is refused, as a refusal finishes the sentence `<key> …`.
 const SERVER_NAME_RULE: &str = "is not a server name: use 1 to 32 lowercase letters, digits or `_` (a name becomes part of a tool name, so no `-`)";
 
-/// `text` as the name of an MCP server: 1 to 32 of `a`-`z`, `0`-`9` and `_`. The rule is written here and nowhere
-/// else, so the core's server-name type can take its place.
-///
-/// # Errors
-///
-/// The rule, as a refusal finishes its sentence.
 fn mcp_server_name(text: &str) -> Result<String, &'static str> {
     let fits = (1..=SERVER_NAME_LEN).contains(&text.chars().count())
         && text
@@ -366,16 +305,10 @@ fn mcp_server_name(text: &str) -> Result<String, &'static str> {
     }
 }
 
-/// What an engine is called: 1 to 64 letters, digits, `-` or `_`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Name(String);
 
 impl Name {
-    /// `text` as a name.
-    ///
-    /// # Errors
-    ///
-    /// What is wrong with `text`, as a refusal finishes its sentence.
     pub(crate) fn new(text: &str) -> Result<Self, &'static str> {
         let fits = (1..=NAME_LEN).contains(&text.chars().count())
             && text
@@ -388,7 +321,6 @@ impl Name {
         }
     }
 
-    /// The name as typed.
     pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
@@ -406,44 +338,24 @@ impl fmt::Display for Name {
     }
 }
 
-/// One entry of `engines`: the fields `--endpoint`, `--model`, `--reuse`, `--exclusive` and `--key-env` give, and the
-/// four the file alone gives: the context window, when to compact, whether reasoning goes back and whether the server
-/// takes images.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Engine {
     pub(crate) endpoint: Option<String>,
     pub(crate) model: Option<String>,
     pub(crate) reuse: Option<String>,
     pub(crate) exclusive: bool,
-    /// The variable that holds the bearer key; the key itself is never in the file.
     pub(crate) key_env: Option<String>,
-    /// The server's context window in tokens, as the file says it; no engine reports it on the wire the harness reads, so
-    /// it is never guessed.
     pub(crate) context: Option<u64>,
-    /// When the chat compacts on its own, as the file says it; `None` when the file says nothing.
     pub(crate) compact_at: Option<CompactAt>,
-    /// Whether reasoning goes back to the server, as the file says it; `None` when the file says nothing, which is
-    /// `send`.
     pub(crate) reasoning: Option<ReasoningRule>,
-    /// Whether the server takes images, as the file says it; `None` when the file says nothing. The session decides its
-    /// sight from this and from what the server declares.
     pub(crate) vision: Option<bool>,
-    /// This engine's own `effort`, as the file says it.
     pub(crate) effort: Option<Effort>,
-    /// How the engine takes an effort, as the file declares it.
     pub(crate) effort_field: Option<EffortField>,
-    /// The levels of `reasoning_effort` the engine is declared to take, in the order the file lists them; none when it
-    /// lists none.
     pub(crate) effort_levels: Vec<ReasoningEffort>,
-    /// The tokens each level asks for when the engine takes a thinking budget: the file's `effort_budgets`
-    /// merged over the defaults and checked as a whole; `None` when the entry gives none.
     pub(crate) effort_budgets: Option<Budgets>,
-    /// The JSON field name that carries a thinking budget on the wire when not the default (`reasoning_budget`).
     pub(crate) budget_field: Option<BudgetField>,
 }
 
-/// `budgets` as `level=tokens` pairs, comma-separated, lowest level first: the form `tongs config` and `tongs config
-/// get engines.NAME.effort_budgets` print and `tongs config set` takes back.
 pub(crate) fn budget_pairs(budgets: Budgets) -> String {
     ReasoningEffort::ALL
         .iter()
@@ -453,7 +365,6 @@ pub(crate) fn budget_pairs(budgets: Budgets) -> String {
 }
 
 impl Engine {
-    /// The printed value of `key` on this engine and whether the entry itself sets it (rather than a default holding).
     pub(crate) fn value(&self, key: EngineKey) -> (String, bool) {
         let optional = |text: Option<&str>| {
             text.map_or_else(|| ("-".to_owned(), false), |value| (value.to_owned(), true))
@@ -519,7 +430,6 @@ impl Engine {
         }
     }
 
-    /// The printed value of `effort_budgets.<level>` on this engine and whether the entry's `effort_budgets` table sets it.
     pub(crate) fn budget_value(&self, level: ReasoningEffort) -> (String, bool) {
         match self.effort_budgets {
             Some(budgets) => (budgets.of(level).wire().to_string(), true),
@@ -533,17 +443,12 @@ impl Engine {
     }
 }
 
-/// The largest context window the file may name, in tokens: a typo's guard (a count with an extra digit), not a claim
-/// about any server.
 // PIN(2026-12-11): design value; a whole number of tokens a person types, far above any window a server offers today.
 pub(crate) const CONTEXT_MAX: u64 = 1_000_000_000;
 
-/// What an engine's `compact_at` says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CompactAt {
-    /// Compact between turns once the last request's prompt is at least this share of the window.
     Percent(Percent),
-    /// Never on its own: only `/compact` compacts.
     Off,
 }
 
@@ -554,10 +459,8 @@ impl Default for CompactAt {
 }
 
 impl CompactAt {
-    /// The share the chat compacts at when the file says nothing: [`Percent::DEFAULT`].
     pub(crate) const DEFAULT: Self = Self::Percent(Percent::DEFAULT);
 
-    /// The words the setting is printed and read as: the percent as a number, or `off`.
     pub(crate) fn words(self) -> String {
         match self {
             Self::Percent(percent) => percent.get().to_string(),
@@ -566,7 +469,6 @@ impl CompactAt {
     }
 }
 
-/// The `hooks` object: lifecycle event names mapped to arrays of hooks.
 pub(crate) const HOOKS: Shape = Shape {
     of: "hooks",
     keys: &[
@@ -605,7 +507,6 @@ pub(crate) const HOOKS: Shape = Shape {
     ],
 };
 
-/// One entry of a `hooks.<event>` array, written as the table says.
 pub(crate) const HOOK: Shape = Shape {
     of: "a hook",
     keys: &[
@@ -632,19 +533,14 @@ pub(crate) const HOOK: Shape = Shape {
     ],
 };
 
-/// What the config file's `hooks` key says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum HooksConfig {
-    /// Key omitted in the file (zero hooks).
     #[default]
     Absent,
-    /// Explicitly disabled via `"hooks": "off"`.
     Off,
-    /// Configured hooks in lifecycle-event and config array order.
     Enabled(Vec<HookSpec>),
 }
 
-/// A row of `stop_checks`, written as the table says.
 pub(crate) const STOP_CHECK: Shape = Shape {
     of: "a stop check",
     keys: &[
@@ -667,20 +563,15 @@ pub(crate) const STOP_CHECK: Shape = Shape {
     ],
 };
 
-/// One entry of `mcpServers`, as `tongs-core`'s MCP client is handed it (`crate::mcp`).
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct McpServer {
-    /// Checked by [`mcp_server_name`].
     pub(crate) name: String,
-    /// The program to start.
     pub(crate) command: String,
     pub(crate) args: Vec<String>,
-    /// The variables the program is started with, by name.
     pub(crate) env: Vec<(String, String)>,
 }
 
 impl fmt::Debug for McpServer {
-    /// The names of the variables and not their values: a server's `env` is where its token goes.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let names: Vec<&str> = self.env.iter().map(|(name, _)| name.as_str()).collect();
         f.debug_struct("McpServer")
@@ -692,8 +583,6 @@ impl fmt::Debug for McpServer {
     }
 }
 
-/// What the file's top-level keys that are one fixed word and have no flag say: `memory`, `overview`, `todo`,
-/// `ask_budget` and `browser_gpu` (`on` or `off`) and `todo_nudge` (`off` or `once`); `None` where the file says nothing.
 struct Switches {
     memory: Option<Memory>,
     skills: Option<Skills>,
@@ -704,91 +593,49 @@ struct Switches {
     browser_gpu: Option<BrowserGpu>,
 }
 
-/// The file's values.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct File {
-    /// The engine used when none is named and no server is given by hand.
     pub(crate) default: Option<Name>,
     pub(crate) engines: BTreeMap<Name, Engine>,
-    /// Sorted by name.
     pub(crate) mcp_servers: Vec<McpServer>,
-    /// The allow and deny rules, parsed; none when the file says nothing.
     pub(crate) rules: Rules,
-    /// The globs of `permissions.frozen`, each as written; none when the file says nothing.
     pub(crate) frozen: Vec<String>,
-    /// The `system` setting; `None` when the file says nothing, which is the default text.
     pub(crate) system: Option<system::Source>,
-    /// The `language` setting; `None` when the file says nothing, which adds no sentence to the system text.
     pub(crate) language: Option<Language>,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
-    /// How the chat calls the person back; `None` when the file says nothing, which is the bell.
     pub(crate) notify: Option<Notify>,
-    /// How the chat asks its terminal about the keyboard protocol; `None` when the file says nothing, which is
-    /// [`KeyboardProbe::DEFAULT`].
     pub(crate) keyboard_probe: Option<KeyboardProbe>,
-    /// Whether the chat keeps the prompts sent; `None` when the file says nothing, which is on.
     pub(crate) history: Option<History>,
-    /// Whether sessions read and save notes; `None` when the file says nothing, which is on.
     pub(crate) memory: Option<Memory>,
-    /// Whether sessions load Agent Skills; `None` when the file says nothing, which is on.
     pub(crate) skills: Option<Skills>,
-    /// Whether a new session's place note shows the work folder's top level; `None` when the file says nothing, which is
-    /// on.
     pub(crate) overview: Option<Overview>,
-    /// Whether a new session lists the `todo` tool; `None` when the file says nothing, which is on.
     pub(crate) todo: Option<TodoListing>,
-    /// Whether a run the model ends with todo items left asks it once more; `None` when the file says nothing, which is
-    /// off.
     pub(crate) todo_nudge: Option<TodoNudge>,
-    /// Whether the harness opens changed pages before a turn ends; `None` when the file says nothing, which is on.
     pub(crate) page_check: Option<PageCheck>,
-    /// The browser program pages open in, as the file wrote it; `None` when it says nothing, and tongs looks for one.
     pub(crate) browser: Option<String>,
-    /// Whether a start may ask its server whether it takes a thinking budget; `None` when the file says nothing, which is on.
     pub(crate) ask_budget: Option<AskBudget>,
-    /// Whether the page tool's browser is asked for the graphics card; `None` when the file says nothing, which is the
-    /// default (`browser_gpu::DEFAULT`).
     pub(crate) browser_gpu: Option<BrowserGpu>,
-    /// How far the model's shell commands are confined; `None` when the file says nothing, which is on where the machine
-    /// can enforce it.
     pub(crate) sandbox: Option<Sandbox>,
-    /// The most model turns of `tongs run PROMPT`, as the file says it; `None` when it says nothing.
     pub(crate) max_turns: Option<NonZeroU32>,
-    /// The bound of `tongs run PROMPT` in seconds, as the file says it; `None` when it says nothing.
     pub(crate) timeout: Option<NonZeroU64>,
-    /// How long a stream that began may say nothing, in seconds, as the file says it; `None` when it says nothing.
     pub(crate) idle_timeout: Option<NonZeroU64>,
-    /// The choices of `show` the file makes, each with the words it wrote it as, in the order [`ShowKey::ALL`] lists them;
-    /// a key the file does not make is not here and keeps its default.
     pub(crate) show: Vec<(ShowKey, String)>,
-    /// The names of the variables `shell` and the MCP servers are given besides the default ones; none when the file says
-    /// nothing.
     pub(crate) shell_env: Vec<String>,
-    /// The `effort` every engine without its own is asked for; none when the file says nothing.
     pub(crate) effort: Option<Effort>,
-    /// The folders granted beside the work folder; none when the file says nothing.
     pub(crate) add_dirs: Vec<AddDir>,
-    /// The parsers the file adds to the built-in ones, or takes away; none when the file says nothing.
     pub(crate) checks: CheckTable,
-    /// The checks the harness runs before it accepts the end of a turn (design §7.10); none when the file says nothing.
     pub(crate) stop_checks: StopChecks,
-    /// User-configured lifecycle hooks; absent when the file says nothing.
     pub(crate) hooks: HooksConfig,
-    /// Per-folder trust decisions for repository hook files, keyed by canonical folder path.
     pub(crate) trusted_project_hooks: BTreeMap<String, TrustedProjectHook>,
 }
 
-/// One persisted trust decision for a repository's hooks file under `trusted_project_hooks`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct TrustedProjectHook {
-    /// Lowercase 64-character hex SHA-256 digest of the hooks file at decision time.
     pub(crate) sha256: String,
-    /// Whether the person trusted (`true`) or declined (`false`) this file hash.
     pub(crate) trusted: bool,
 }
 
-/// Normalizes a 64-character ASCII hex SHA-256 digest to lowercase; returns `None` if malformed.
 pub(crate) fn normalize_sha256(raw: &str) -> Option<String> {
     if raw.len() == 64 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         Some(raw.to_ascii_lowercase())
@@ -797,7 +644,6 @@ pub(crate) fn normalize_sha256(raw: &str) -> Option<String> {
     }
 }
 
-/// One entry of `trusted_project_hooks`.
 const TRUSTED_PROJECT_HOOK: Shape = Shape {
     of: "a trusted_project_hooks entry",
     keys: &[
@@ -813,16 +659,8 @@ const TRUSTED_PROJECT_HOOK: Shape = Shape {
 };
 
 impl File {
-    /// The values of the file `path` that holds `text`.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Json`] for text that is not one JSON object's worth, a repeated key included; then, in the order
-    /// `engines`, `default`, `mcpServers`, `permissions`, `system`, `language`, `theme`, `reduced_motion`, `notify`, `keyboard_probe`, `history`, `memory`, `overview`, `todo`, `todo_nudge`, `ask_budget`, `browser_gpu`, `sandbox`, `max_turns`, `timeout`, `show`, `shell_env`, `effort`, `add_dirs`, `checks`, the first key that is unknown, of the wrong
-    /// type or with an unusable value, and a `default` that names no engine.
     pub(crate) fn parse(text: &str, path: &Path) -> Result<Self, Error> {
-        // A byte order mark is what some Windows editors put before UTF-8 text.
-        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let text = text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text);
         let value = json::parse(text).map_err(|error| Error::Json {
             path: path.to_path_buf(),
             error,
@@ -831,7 +669,6 @@ impl File {
     }
 }
 
-/// A key's place in the file as a person writes it: `engines.zai.endpoint`, `mcpServers.files.args[1]`.
 #[derive(Clone, Debug)]
 struct Key(String);
 
@@ -853,7 +690,6 @@ impl Key {
     }
 }
 
-/// What kind of value `value` is, as a refusal says it.
 const fn kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
@@ -865,7 +701,6 @@ const fn kind(value: &Value) -> &'static str {
     }
 }
 
-/// Walks a [`Value`] for the file at `path`.
 struct Reader<'a> {
     path: &'a Path,
 }
@@ -888,7 +723,6 @@ impl Reader<'_> {
         }
     }
 
-    /// The object at `key` whose keys are all in `shape`.
     fn object<'v>(
         &self,
         value: &'v Value,
@@ -906,7 +740,6 @@ impl Reader<'_> {
         }
     }
 
-    /// The object at `key`, whatever its keys.
     fn members<'v>(&self, value: &'v Value, key: &Key) -> Result<&'v Map<String, Value>, Error> {
         let Value::Object(map) = value else {
             return Err(self.wrong(key, "an object", value));
@@ -914,7 +747,6 @@ impl Reader<'_> {
         Ok(map)
     }
 
-    /// A string that is not empty and holds no control character, so it is one line wherever it is shown.
     fn text(&self, value: &Value, key: &Key) -> Result<String, Error> {
         let Value::String(text) = value else {
             return Err(self.wrong(key, "a string", value));
@@ -928,7 +760,6 @@ impl Reader<'_> {
         Ok(text.clone())
     }
 
-    /// Any string: what a program is handed is not tongs's to judge.
     fn argument(&self, value: &Value, key: &Key) -> Result<String, Error> {
         let Value::String(text) = value else {
             return Err(self.wrong(key, "a string", value));
@@ -943,9 +774,6 @@ impl Reader<'_> {
         Ok(*flag)
     }
 
-    /// The string at `name` of `map`, when there is one.
-    /// The top-level `name`, `on` or `off` as `word` reads it; `None` when the file says nothing. Another word is refused
-    /// by key path.
     fn on_off<T>(
         &self,
         map: &Map<String, Value>,
@@ -956,8 +784,6 @@ impl Reader<'_> {
         self.worded(map, name, parent, word, "is not on or off")
     }
 
-    /// The string at top-level `name` as `word` reads it; `None` when the file says nothing, and a word `word` does not
-    /// read refused by key path with `not`.
     fn worded<T>(
         &self,
         map: &Map<String, Value>,
@@ -982,7 +808,6 @@ impl Reader<'_> {
             .transpose()
     }
 
-    /// The members of the object at `key`, each under a name that `rule` accepts.
     fn named<'v, N>(
         &self,
         value: &'v Value,
@@ -1181,7 +1006,6 @@ impl Reader<'_> {
         Ok(out)
     }
 
-    /// Reads an optional string key and parses it with `parse`, returning `why` when it fails.
     fn optional_word<T>(
         &self,
         map: &Map<String, Value>,
@@ -1195,8 +1019,6 @@ impl Reader<'_> {
             .transpose()
     }
 
-    /// The two keys that decide the system text: `system` (a choice of text, not empty) and `language` (the reply language:
-    /// one line of 1 to 40 characters, no control character).
     fn system_text(
         &self,
         map: &Map<String, Value>,
@@ -1219,8 +1041,6 @@ impl Reader<'_> {
         Ok((system, language))
     }
 
-    /// The top-level keys that are one fixed word and have no flag to keep them apart ([`Switches`]); `None` where the
-    /// file says nothing.
     fn switches(&self, map: &Map<String, Value>, root_key: &Key) -> Result<Switches, Error> {
         Ok(Switches {
             memory: self.on_off(map, "memory", root_key, Memory::word)?,
@@ -1239,7 +1059,6 @@ impl Reader<'_> {
         })
     }
 
-    /// The keys of the page tool and the page check: `page_check` (on or off) and `browser` (a path, not empty).
     fn page(
         &self,
         map: &Map<String, Value>,
@@ -1259,7 +1078,6 @@ impl Reader<'_> {
         Ok((page_check, browser))
     }
 
-    /// A whole number of at least 1, made into `T` by `make` (which refuses 0), or the refusal that names the key.
     fn count<T>(
         &self,
         value: &Value,
@@ -1275,8 +1093,6 @@ impl Reader<'_> {
             .ok_or_else(|| self.bad(key, "is not a whole number of 1 or more"))
     }
 
-    /// The choices of the `show` object at `key`, each as the words the setting is written with. The types are checked
-    /// here; whether the words are a value of the choice is [`Show::set`]'s to say, the one place that knows.
     fn show(&self, value: &Value, key: &Key) -> Result<Vec<(ShowKey, String)>, Error> {
         let map = self.object(value, key, &SHOW)?;
         let mut made = Vec::new();
@@ -1294,9 +1110,6 @@ impl Reader<'_> {
         Ok(made)
     }
 
-    /// The words a `show` member is written with: a boolean for a row, a word for `thinking` (or the boolean an older
-    /// file wrote), and for `speed` a string or an array of strings (joined by commas, which is how a list is typed in
-    /// the chat). A string is `all` or `off`: a list is never a string.
     fn show_words(&self, choice: ShowKey, value: &Value, key: &Key) -> Result<String, Error> {
         match (choice.form(), value) {
             (Form::Parts, Value::String(word)) if matches!(word.as_str(), "all" | "off") => {
@@ -1320,7 +1133,6 @@ impl Reader<'_> {
             (Form::Parts, other) => {
                 Err(self.wrong(key, "a string or an array of strings", other))
             }
-            // `thinking` is a word, or the boolean an older file wrote: `Show::set` reads `true` as `line`.
             (Form::Row | Form::Thinking, Value::Bool(flag)) => Ok(flag.to_string()),
             (Form::Row, other) => Err(self.wrong(key, "true or false", other)),
             (Form::Thinking, Value::String(word)) => Ok(word.clone()),
@@ -1328,13 +1140,9 @@ impl Reader<'_> {
         }
     }
 
-    /// The rules and frozen globs of the `permissions` object at `key`: every item a string, then each rule parsed against
-    /// the built-in tools' names (this host has no tool of its own), the first that does not parse named by its place
-    /// (`permissions.allow[2]`), and each glob checked by the core's pattern parser the same way (`permissions.frozen[1]`).
     fn permissions(&self, value: &Value, key: &Key) -> Result<(Rules, Vec<String>), Error> {
         let map = self.object(value, key, &PERMISSIONS)?;
         let list = |name: &str| match map.get(name) {
-            // Any string: the rule's own parser judges it, so an empty one is its refusal, at its column.
             Some(value) => self.arguments(value, &key.child(name)),
             None => Ok(Vec::new()),
         };
@@ -1405,7 +1213,6 @@ impl Reader<'_> {
             .transpose()?;
         let budget_mode =
             effort_field.or_else(|| budget_field.as_ref().map(|_| EffortField::ReasoningBudget));
-        // A share of a window nobody named is a setting that does nothing: refused by name, never quietly ignored.
         if let (Some(CompactAt::Percent(_)), None) = (compact_at, context) {
             return Err(self.bad(
                 &key.child("compact_at"),
@@ -1449,22 +1256,18 @@ impl Reader<'_> {
         })
     }
 
-    /// An effort: one of the words `off`, `low`, `medium`, `high`, `xhigh` and `max`.
     fn effort(&self, value: &Value, key: &Key) -> Result<Effort, Error> {
         let word = self.text(value, key)?;
         Effort::from_word(&word)
             .ok_or_else(|| self.bad(key, "is not off, low, medium, high, xhigh or max"))
     }
 
-    /// A level of reasoning effort: one of the words `low`, `medium`, `high`, `xhigh` and `max`.
     fn level(&self, value: &Value, key: &Key) -> Result<ReasoningEffort, Error> {
         let word = self.text(value, key)?;
         ReasoningEffort::from_word(&word)
             .ok_or_else(|| self.bad(key, "is not low, medium, high, xhigh or max"))
     }
 
-    /// How an engine takes an effort: one of the words `reasoning_effort`, `thinking`, `template_kwargs` and
-    /// `reasoning_budget`.
     fn effort_field(&self, value: &Value, key: &Key) -> Result<EffortField, Error> {
         let word = self.text(value, key)?;
         EffortField::from_word(&word).ok_or_else(|| {
@@ -1475,8 +1278,6 @@ impl Reader<'_> {
         })
     }
 
-    /// The JSON field name that carries a thinking budget on the wire: accepted when `effort_field` is
-    /// `reasoning_budget` or omitted, and refused by name when `effort_field` names another mechanism.
     fn budget_field(
         &self,
         value: &Value,
@@ -1510,9 +1311,6 @@ impl Reader<'_> {
         })
     }
 
-    /// The tokens each level asks for, as an engine whose `effort_field` is `field` is given them: the levels written, over
-    /// the defaults, and the whole table checked. A setting that does nothing is refused by name: a table for an engine
-    /// that does not take `reasoning_budget` is never read.
     fn effort_budgets(
         &self,
         value: &Value,
@@ -1539,7 +1337,6 @@ impl Reader<'_> {
         })
     }
 
-    /// A budget of thinking: a whole number of tokens from 0 to 4294967295, or -1 for no cap.
     fn budget(&self, value: &Value, key: &Key) -> Result<ReasoningBudget, Error> {
         let Value::Number(number) = value else {
             return Err(self.wrong(key, "a whole number", value));
@@ -1555,7 +1352,6 @@ impl Reader<'_> {
             })
     }
 
-    /// An array of levels, each named by its place when it is not one.
     fn effort_levels(&self, value: &Value, key: &Key) -> Result<Vec<ReasoningEffort>, Error> {
         let Value::Array(items) = value else {
             return Err(self.wrong(key, "an array", value));
@@ -1567,13 +1363,11 @@ impl Reader<'_> {
             .collect()
     }
 
-    /// Whether reasoning goes back: the word `send` or `drop`.
     fn reasoning(&self, value: &Value, key: &Key) -> Result<ReasoningRule, Error> {
         let word = self.text(value, key)?;
         ReasoningRule::from_word(&word).ok_or_else(|| self.bad(key, "is not send or drop"))
     }
 
-    /// A context window: a whole number of tokens from 1 to [`CONTEXT_MAX`].
     fn context(&self, value: &Value, key: &Key) -> Result<u64, Error> {
         let Value::Number(number) = value else {
             return Err(self.wrong(key, "a whole number", value));
@@ -1586,7 +1380,6 @@ impl Reader<'_> {
         }
     }
 
-    /// When to compact: a whole number of percent from 1 to 99, or the word `off`.
     fn compact_at(&self, value: &Value, key: &Key) -> Result<CompactAt, Error> {
         const RULE: &str =
             "is not a whole number from 1 to 99 (percent of the context), or \"off\"";
@@ -1607,8 +1400,6 @@ impl Reader<'_> {
         }
     }
 
-    /// How the start asks the terminal about the keyboard protocol: a whole number of milliseconds from 1 to
-    /// [`Bound::MAX`], or the word `off`; `None` where the file says nothing.
     fn keyboard_probe(
         &self,
         map: &Map<String, Value>,
@@ -1633,7 +1424,6 @@ impl Reader<'_> {
     }
 
     fn mcp_servers(&self, value: &Value, key: &Key) -> Result<Vec<McpServer>, Error> {
-        // Sorted by name, whatever order the file lists them in.
         let servers: BTreeMap<String, McpServer> = self
             .named(value, key, mcp_server_name)?
             .into_iter()
@@ -1669,7 +1459,6 @@ impl Reader<'_> {
         })
     }
 
-    /// An array of folders, each `PATH` or `PATH:ro`, the first that names nothing named by its place (`add_dirs[1]`).
     fn add_dirs(&self, value: &Value, key: &Key) -> Result<Vec<AddDir>, Error> {
         let Value::Array(items) = value else {
             return Err(self.wrong(key, "an array", value));
@@ -1690,8 +1479,6 @@ impl Reader<'_> {
             .collect()
     }
 
-    /// The `checks` object: each member an extension and the command that parses files of it, whose last word the file's
-    /// path follows; an empty command takes a built-in row away. A refusal names the member.
     fn checks(&self, value: &Value, key: &Key) -> Result<CheckTable, Error> {
         let mut table = CheckTable::default();
         for (extension, member) in self.members(value, key)? {
@@ -1712,8 +1499,6 @@ impl Reader<'_> {
         Ok(table)
     }
 
-    /// The `stop_checks` array: each row a check the stop check runs before a turn ends. The rules are the table's
-    /// (`StopChecks::with`); a refusal names the row's key.
     fn stop_checks(&self, value: &Value, key: &Key) -> Result<StopChecks, Error> {
         let Value::Array(items) = value else {
             return Err(self.wrong(key, "an array", value));
@@ -1751,7 +1536,6 @@ impl Reader<'_> {
         Ok(checks)
     }
 
-    /// The `hooks` setting: `"off"` or an object mapping canonical [`HookEvent`] names to arrays of hook specs.
     fn hooks(&self, value: &Value, key: &Key) -> Result<HooksConfig, Error> {
         match value {
             Value::String(word) if word == "off" => return Ok(HooksConfig::Off),
@@ -1786,7 +1570,6 @@ impl Reader<'_> {
         Ok(HooksConfig::Enabled(specs))
     }
 
-    /// One hook object under `hooks.<event>[<index>]`.
     fn hook_spec(
         &self,
         event: HookEvent,
@@ -1863,8 +1646,6 @@ impl Reader<'_> {
         })
     }
 
-    /// The names of an array of environment variables: every item a string that is a variable name, the first that is not
-    /// named by its place (`shell_env[1]`).
     fn env_names(&self, value: &Value, key: &Key) -> Result<Vec<String>, Error> {
         let Value::Array(items) = value else {
             return Err(self.wrong(key, "an array", value));
@@ -1897,7 +1678,6 @@ impl Reader<'_> {
             .collect()
     }
 
-    /// The variables of a server's `env`, sorted by name.
     fn variables(&self, value: &Value, key: &Key) -> Result<Vec<(String, String)>, Error> {
         self.members(value, key)?
             .iter()
@@ -1912,7 +1692,6 @@ impl Reader<'_> {
     }
 }
 
-/// The key of a stop check's row that a refusal of the row is about.
 fn stop_check_key(error: &StopCheckError) -> &'static str {
     match error {
         StopCheckError::Name { .. } | StopCheckError::Twice { .. } => "name",
@@ -1922,7 +1701,6 @@ fn stop_check_key(error: &StopCheckError) -> &'static str {
     }
 }
 
-/// What is wrong with a row of stop checks, as its key's refusal says it.
 fn stop_check_why(error: &StopCheckError) -> &'static str {
     match error {
         StopCheckError::Name { .. } => {
@@ -1944,7 +1722,6 @@ fn stop_check_why(error: &StopCheckError) -> &'static str {
     }
 }
 
-/// Maps a core [`HookConfigError`] to the hook field name and refusal message.
 fn hook_spec_error(error: &HookConfigError) -> (&'static str, &'static str) {
     match error {
         HookConfigError::BadName { .. } => (

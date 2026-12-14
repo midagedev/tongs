@@ -1,15 +1,8 @@
 #![cfg(test)]
-//! Docs that state what tongs has or does, checked against what they count or what the code is tested to do.
-//!
-//! `docs/features.md` is the work list: a row says `yes` in the commit that builds the feature, and its count line is
-//! counted from the rows, never kept by hand. `docs/design.md` lists what the projection merges into one user message
-//! (D12); the code's own test for each item of the list is `tongs-core`'s `tests/run_api/command.rs` and
-//! `tests/run_api/compaction.rs`.
 
 const FEATURES: &str = include_str!("../../../docs/features.md");
 const DESIGN: &str = include_str!("../../../docs/design.md");
 
-/// The cells of each row of features.md's table, outside its header and its rule.
 fn feature_rows() -> Vec<Vec<String>> {
     FEATURES
         .lines()
@@ -24,8 +17,6 @@ fn feature_rows() -> Vec<Vec<String>> {
         .collect()
 }
 
-/// How many rows say `status` in the column that says what tongs has (`yes`, `partial`, `in progress` or `no`, then
-/// anything in parentheses).
 fn rows_saying(rows: &[Vec<String>], status: &str) -> usize {
     rows.iter()
         .filter(|row| {

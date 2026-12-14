@@ -1,11 +1,8 @@
-//! The rule grammar, the faults and their columns, and the operator rule (never an allow match, always a deny match).
-
 use proptest::prelude::*;
 
 use super::*;
 use crate::mcp::McpToolName;
 
-/// The word list a rule's source parses to, for a shell rule.
 fn shell_pattern(rule: &Rule) -> &Pattern {
     match &rule.shape {
         Shape::Shell(pattern) => pattern,
@@ -13,13 +10,11 @@ fn shell_pattern(rule: &Rule) -> &Pattern {
     }
 }
 
-/// Whether the allow rule `text` admits `command`.
 fn allows(text: &str, command: &str) -> bool {
     let rule = Rule::allow(text, &BUILTIN).expect("the rule parses");
     Rule::allowed_command(shell_pattern(&rule), command)
 }
 
-/// Whether the deny rule `text` catches `command`.
 fn denies(text: &str, command: &str) -> bool {
     let rule = Rule::deny(text, &BUILTIN).expect("the rule parses");
     Rule::denied_command(shell_pattern(&rule), command)
@@ -68,7 +63,6 @@ fn a_tool_the_host_registered_is_a_rule_only_when_the_host_names_it_as_known() {
 
 #[test]
 fn the_faults_name_themselves_and_the_column_where_they_are() {
-    // (rule, deny?, name, column counting from 1)
     let table: [(&str, Sense, &str, usize); 17] = [
         ("", Sense::Allow, "rule_empty", 1),
         (" read", Sense::Allow, "rule_padded", 1),
@@ -181,7 +175,6 @@ fn an_mcp_wildcard_matches_the_server_and_a_server_with_double_underscores_does_
     assert!(!tool.matches(&mcp_plan("srv", "other")));
     assert!(wild.matches(&mcp_plan("srv", "lookup")));
     assert!(wild.matches(&mcp_plan("srv", "other")));
-    // `mcp__srv__x__y` is the tool `y` of server `srv__x`, never a tool of `srv`.
     assert!(!wild.matches(&mcp_plan("srv__x", "y")));
     assert!(
         Rule::allow("mcp__srv__x__*", &BUILTIN)
@@ -190,14 +183,11 @@ fn an_mcp_wildcard_matches_the_server_and_a_server_with_double_underscores_does_
     );
 }
 
-/// The shell inputs the security review tabled (2026-12-11): a command, the rule, whether the allow rule matches. `A1` is
-/// `shell(git status *)`, `A2` is `shell(git status)`.
 #[test]
 fn the_reviews_table_of_shell_inputs_against_the_allow_rules() {
     const A1: &str = "shell(git status *)";
     const A2: &str = "shell(git status)";
     let table: &[(&str, &str, bool)] = &[
-        // An operator anywhere: it asks.
         ("git status; rm -rf x", A1, false),
         ("git status && x", A1, false),
         ("git status || x", A1, false),
@@ -222,7 +212,6 @@ fn the_reviews_table_of_shell_inputs_against_the_allow_rules() {
         ("{ git status; }", A1, false),
         ("{ git status }", A1, false),
         ("( git status )", A1, false),
-        // The first word is not the program: it asks.
         ("FOO=bar git status", A1, false),
         ("PATH=/tmp git status", A1, false),
         ("LD_PRELOAD=x git status", A1, false),
@@ -235,11 +224,9 @@ fn the_reviews_table_of_shell_inputs_against_the_allow_rules() {
         ("xargs git status", A1, false),
         ("eval git status", A1, false),
         ("git -c core.pager=x status", A1, false),
-        // Quoting and escaping change the word `sh` reads: it asks.
         ("g'i't status", A2, false),
         ("\"git\" status", A2, false),
         ("\\git status", A2, false),
-        // `sh` splits at the ASCII space alone: a word that holds another blank is one word, and it asks.
         ("git\u{a0}status", A2, false),
         ("git\u{2003}status", A2, false),
         ("git\u{3000}status", A2, false),
@@ -247,13 +234,11 @@ fn the_reviews_table_of_shell_inputs_against_the_allow_rules() {
         ("git\u{85}status", A2, false),
         ("git status\u{a0}", A1, false),
         ("git status \u{a0}--short", A1, false),
-        // A character that is not what it looks like: it asks, even in the part of the command the pattern leaves open.
         ("git status \u{200b}x", A1, false),
         ("git status \u{202e}x", A1, false),
         ("git status \u{feff}", A1, false),
         ("git status \u{2066}x", A1, false),
         ("git status \u{e0041}", A1, false),
-        // What the grammar allows: the arguments of an open pattern are anything plain, and a closed one is its words.
         ("git status --output=/etc/x", A1, true),
         ("git status *", A1, true),
         ("git status ~", A1, true),
@@ -277,7 +262,6 @@ fn the_reviews_table_of_shell_inputs_against_the_allow_rules() {
     }
 }
 
-/// The same table for the deny rule `shell(rm *)`: what it catches, and what it over-approximates.
 #[test]
 fn the_reviews_table_of_shell_inputs_against_the_deny_rule() {
     for command in [
@@ -288,7 +272,6 @@ fn the_reviews_table_of_shell_inputs_against_the_deny_rule() {
         "\\rm x",
         "echo\nrm x",
         "rm\u{a0}-rf",
-        // A backslash inside a word is removed by `sh`: `r\m` is `rm`.
         "r\\m x",
         "r\\m -rf /",
         "echo ok; r\\m x",
@@ -307,8 +290,6 @@ fn the_reviews_table_of_shell_inputs_against_the_deny_rule() {
     }
 }
 
-/// The ways round a deny rule that `docs/permissions.md` names. A deny rule is best effort and no sandbox: the test pins
-/// that these are not caught, so a change that catches one also changes the page.
 #[test]
 fn the_ways_round_a_deny_rule_are_the_documented_ones() {
     for command in [
@@ -338,9 +319,6 @@ fn the_ways_round_a_deny_rule_are_the_documented_ones() {
 proptest! {
     #![proptest_config(ProptestConfig { cases: 512, failure_persistence: None, ..ProptestConfig::default() })]
 
-    /// A command with an operator, a control character or a line break anywhere never matches an allow rule, whatever
-    /// the pattern: it asks. The generated command is words that fit the pattern with one operator put in a random
-    /// place, so a fitting command would match without it.
     #[test]
     fn an_operator_anywhere_in_a_command_never_matches_an_allow_rule(
         words in proptest::collection::vec("[a-z]{1,6}", 1..4),
@@ -362,7 +340,6 @@ proptest! {
                 "{pattern} must not allow {command:?}"
             );
         }
-        // The same command is seen by a deny rule on its first word (when the operator did not cut that word).
         if at >= words[0].len() {
             prop_assert!(
                 denies(&format!("shell({} *)", words[0]), &command),
@@ -371,8 +348,6 @@ proptest! {
         }
     }
 
-    /// A command with none of them, words that fit the pattern, matches an allow rule: the property above is not
-    /// satisfied by a matcher that never matches.
     #[test]
     fn a_clean_command_that_fits_an_allow_rule_matches_it(
         words in proptest::collection::vec("[a-z0-9-]{1,6}", 1..4),

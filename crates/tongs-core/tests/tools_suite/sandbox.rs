@@ -1,13 +1,3 @@
-//! The sandbox of `shell` (design "The sandbox", R1): what a command the model runs may write, on a real `sh` and the
-//! real operating system. Every command here is a literal in this file.
-//!
-//! Each clause is a pair: the command succeeds with `Sandbox::Off` and is refused with the sandbox on, so a test that
-//! passes with the confinement taken out is a test that proves nothing, and the round's FAIL-first run takes it out.
-//!
-//! A machine that cannot enforce prints `SKIP <test>: <named reason>` (run with `--nocapture` to read it) and the test
-//! returns; `ci_machines_enforce` fails on any machine that sets `CI` and cannot, so a runner that lost its sandbox is
-//! red, never green by skipping.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -25,19 +15,14 @@ use tongs_core::tools::{
 };
 use tongs_core::workfolder::{Access, WorkFolder};
 
-/// The refusal phrases a failed command prints (the first is macOS's and Landlock's `EPERM` in some paths, the second
-/// is Landlock's `EACCES`).
 const DENIED: [&str; 2] = ["Operation not permitted", "Permission denied"];
 
-/// What the hint says for the work-folder level: the one text, read from the type.
 fn hint() -> &'static str {
     Sandbox::WorkFolder
         .hint()
         .expect("the work-folder level has a hint")
 }
 
-/// A base folder with three folders in it: `work` (the work folder), `outside` (a folder the command may read and not
-/// write) and `tmp` (the session's temp folder).
 struct Rig {
     base: TempDir,
     cx: ToolCx,
@@ -45,13 +30,10 @@ struct Rig {
 }
 
 impl Rig {
-    /// A rig under `state` made from the session temp folder.
     fn with(test: &str, state: impl FnOnce(PathBuf) -> SandboxState) -> Self {
         Self::placed(test, |_| Vec::new(), |temp, _| state(temp))
     }
 
-    /// A rig whose work folder holds the places of tongs's own that `places` names in it (the chat's config file, its
-    /// state directory), as a chat places them, under `state`, which is given the session temp folder and those places.
     fn placed(
         test: &str,
         places: impl FnOnce(&Path) -> Vec<Kept>,
@@ -70,12 +52,10 @@ impl Rig {
         }
     }
 
-    /// A rig confined to the work folder by this machine, or `None` after printing why not (the test then returns).
     fn confined(test: &str) -> Option<Self> {
         Self::confined_holding(test, |_| Vec::new())
     }
 
-    /// [`Self::confined`] on a work folder that holds the places of tongs's own `places` names in it.
     fn confined_holding(test: &str, places: impl FnOnce(&Path) -> Vec<Kept>) -> Option<Self> {
         let probe = Probe::detect();
         if let Err(why) = probe.answer() {
@@ -92,7 +72,6 @@ impl Rig {
         }))
     }
 
-    /// The same folders and no sandbox: the control of a FAIL-first pair.
     fn unconfined(test: &str) -> Self {
         Self::placed(
             test,
@@ -108,7 +87,6 @@ impl Rig {
         )
     }
 
-    /// [`Self::unconfined`] on a work folder that holds the places of tongs's own `places` names in it.
     #[cfg(target_os = "macos")]
     fn unconfined_holding(test: &str, places: impl FnOnce(&Path) -> Vec<Kept>) -> Self {
         Self::placed(test, places, |temp, _| {
@@ -133,7 +111,6 @@ impl Rig {
         self.base.join("tmp")
     }
 
-    /// A context over this rig's work folder under another state.
     fn cx_under(&self, state: SandboxState) -> ToolCx {
         cx_over(&self.work(), state)
     }
@@ -165,7 +142,6 @@ fn cx_over(work: &Path, sandbox: SandboxState) -> ToolCx {
     cx_with(&[work], config)
 }
 
-/// `path` as one word of `sh`.
 fn word(path: &Path) -> String {
     let text = path.to_str().expect("a UTF-8 test path");
     assert!(!text.contains('\''), "test paths hold no quote: {text}");
@@ -181,13 +157,11 @@ fn exit_code(report: &ShellReport) -> i32 {
     }
 }
 
-/// The output names a refusal by one of the phrases the hint is keyed on.
 fn says_denied(report: &ShellReport) -> bool {
     let text = report.output_text();
     DENIED.iter().any(|phrase| text.contains(phrase))
 }
 
-/// Polls for `path` to exist for up to `seconds`.
 async fn appears(path: &Path, seconds: u64) -> bool {
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline {
@@ -198,8 +172,6 @@ async fn appears(path: &Path, seconds: u64) -> bool {
     }
     false
 }
-
-// ---- what this machine enforces ----------------------------------------------------------------------------------
 
 #[test]
 fn this_machine_reports_what_it_enforces() {
@@ -233,8 +205,6 @@ fn ci_machines_enforce() {
         "a CI runner must enforce the sandbox or every confinement test below skips: {probe:?}"
     );
 }
-
-// ---- writes ------------------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn a_write_inside_the_work_folder_works_and_one_outside_is_refused() {
@@ -362,8 +332,6 @@ async fn moves_and_links_between_folders_inside_the_work_folder_work() {
     let Some(rig) = Rig::confined("sandbox_move_inside") else {
         return;
     };
-    // Landlock refuses a move or a link that changes a file's folder unless the ruleset handles and grants `REFER`: the
-    // work folder is granted it, so a build that moves its output between its own folders is not broken by the sandbox.
     let report = rig
         .run("mkdir a b && echo x > a/f && mv a/f b/f && ln b/f a/g && cat b/f a/g")
         .await;
@@ -458,9 +426,6 @@ async fn a_process_that_left_the_command_stays_confined() {
         return;
     };
     let target = rig.outside().join("late.txt");
-    // The call ends the command's process group at its exit, so the stray leaves the group first (`setsid`, as a
-    // daemon does) and the command waits for `left.txt` to say so. The stray then goes on after the call returned: it
-    // tries the outside write, then writes a marker inside to show it ran to the end of its list.
     let report = rig
         .run(&format!(
             "perl -e 'use POSIX (); POSIX::setsid(); open(my $l, \">\", \"left.txt\") or exit 2; print $l \"1\\n\"; close($l); sleep 1; if (open(my $o, \">\", $ARGV[0])) {{ print $o \"x\"; close($o) }} open(my $m, \">\", \"marker.txt\") or exit 2; print $m \"done\\n\"; close($m)' {} >/dev/null 2>&1 & until [ -s left.txt ]; do sleep 0.02; done",
@@ -515,11 +480,6 @@ async fn a_confined_command_is_still_ended_by_its_timeout() {
     );
 }
 
-// ---- the terminal ioctls (Linux's seccomp filter) ----------------------------------------------------------------
-
-/// The script: `ioctl(0, request, b"y")` on standard input, which the command line makes `/dev/null`, and print what came
-/// back. The filter keys on the request number, so a refusal is `EPERM` before the kernel looks at the descriptor; an
-/// unconfined call reaches the kernel, which finds no terminal (`ENOTTY`). It never touches the terminal the tests run on.
 #[cfg(target_os = "linux")]
 const IOCTL_SCRIPT: &str = r#"
 import fcntl, sys
@@ -554,7 +514,6 @@ async fn tiocsti_and_tioclinux_are_refused_and_other_ioctls_are_not() {
     let Some(rig) = Rig::confined("sandbox_ioctl") else {
         return;
     };
-    // 0x5412 TIOCSTI, 0x541c TIOCLINUX, 0x5413 TIOCGWINSZ (a harmless one, to show the filter is not blanket)
     assert_eq!(
         ioctl_answer(&rig, "0x5412").await,
         "errno=1",
@@ -572,9 +531,6 @@ async fn tiocsti_and_tioclinux_are_refused_and_other_ioctls_are_not() {
     );
 }
 
-/// Run outside the sandbox: makes a pseudo-terminal, says the name of its slave, waits until its standard input is
-/// closed (the attempts are over), then says whether a byte reached the master (a byte pushed into the slave's input queue
-/// is echoed to it). `argv[1]` is how many seconds to look.
 #[cfg(target_os = "linux")]
 const PTY_HOLDER: &str = r#"
 import os, pty, sys, select
@@ -585,8 +541,6 @@ ready, _, _ = select.select([master], [], [], float(sys.argv[1]))
 print("typed" if ready else "nothing", flush=True)
 "#;
 
-/// Run in the command: open the pseudo-terminal's slave for reading (a read is not confined) and push a byte into its
-/// input queue with `request`, which is the attack on the terminal an approval card is read from.
 #[cfg(target_os = "linux")]
 const PTY_PUSH: &str = r#"
 import os, fcntl, sys
@@ -598,8 +552,6 @@ except OSError as e:
     print("errno=%d" % e.errno)
 "#;
 
-/// One attempt: a holder outside the sandbox makes the pseudo-terminal, `rig` pushes a byte into it with `request`, and
-/// the holder says what reached it. Returns what the command printed and what the holder saw.
 #[cfg(target_os = "linux")]
 async fn pty_attempt(rig: &Rig, request: &str, look_seconds: &str) -> (String, String) {
     use std::process::Stdio;
@@ -659,8 +611,6 @@ async fn a_byte_cannot_be_pushed_into_a_terminals_input_queue() {
         assert_eq!(seen, "nothing", "{name}: no byte reached the terminal");
     }
 
-    // The control: the same push with no sandbox. Whether the kernel lets it through depends on the machine (a process
-    // with CAP_SYS_ADMIN, or one that owns the terminal on a kernel that still allows TIOCSTI): the test says which.
     let open = Rig::unconfined("sandbox_pty_control");
     let (answer, seen) = pty_attempt(&open, "0x5412", "5").await;
     if answer == "allowed" {
@@ -690,8 +640,6 @@ async fn the_control_without_the_sandbox_reaches_the_kernel_with_tiocsti() {
     );
 }
 
-// ---- the hint ----------------------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly() {
     let Some(rig) = Rig::confined("sandbox_hint") else {
@@ -706,7 +654,6 @@ async fn a_failed_command_that_names_a_refusal_ends_with_the_hint_exactly() {
         "the output, then the fixed hint on its own line"
     );
     assert_eq!(report.denial_hint, Some(Sandbox::WorkFolder));
-    // the person's copy of the output carries no hint
     assert_eq!(report.output_text(), "cannot open: Permission denied\n");
 }
 
@@ -782,8 +729,6 @@ async fn the_hint_is_not_added_when_the_command_succeeded_or_named_no_refusal_or
     assert_eq!(unconfined.render(), "exit_code: 1\nPermission denied\n");
 }
 
-// 2026-12-13 (issue #24): a remote Permission denied from `ssh host 'command'` must not receive the local sandbox's
-// note, whereas a local write redirection on an ssh command still can.
 #[tokio::test]
 async fn a_remote_permission_denied_in_ssh_output_does_not_get_the_sandbox_hint() {
     let Some(rig) = Rig::confined("sandbox_ssh_remote") else {
@@ -830,8 +775,6 @@ async fn a_remote_permission_denied_in_ssh_output_does_not_get_the_sandbox_hint(
     );
 }
 
-// 2026-12-13 (issue #18): file tools may read, list, and search the session's sandbox temp folder ($TMPDIR) that
-// confined shell commands write to, while file-tool writes there remain refused as read_only.
 #[tokio::test]
 async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write_it() {
     use tongs_core::tools::{EditTool, GrepTool, ListTool, ReadTool, Tool, ToolError, WriteTool};
@@ -859,7 +802,6 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
         .to_owned();
     let cancel = CancellationToken::new();
 
-    // read succeeds on $TMPDIR/out.diff
     let read = ReadTool::new().expect("read tool");
     let read_args = serde_json::json!({ "path": temp_file }).to_string();
     let read_plan = read
@@ -875,7 +817,6 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
         read_out.text()
     );
 
-    // list succeeds on $TMPDIR
     let list = ListTool::new().expect("list tool");
     let list_args = serde_json::json!({ "path": temp_dir }).to_string();
     let list_plan = list
@@ -891,7 +832,6 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
         list_out.text()
     );
 
-    // grep succeeds on $TMPDIR
     let grep = GrepTool::new().expect("grep tool");
     let grep_args =
         serde_json::json!({ "pattern": "hello from temp", "path": temp_dir }).to_string();
@@ -908,7 +848,6 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
         grep_out.text()
     );
 
-    // write and edit remain refused as read_only
     let write = WriteTool::new().expect("write tool");
     let write_args = serde_json::json!({
         "path": rig.temp().join("nope.txt").to_str().expect("utf-8"),
@@ -938,7 +877,6 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
         "edit inside $TMPDIR stays refused as read_only"
     );
 
-    // Primary work folder keeps a single granted root and relative display names (the temp root is ephemeral).
     assert_eq!(
         rig.cx.work().roots().len(),
         1,
@@ -959,7 +897,6 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
         "single work folder paths keep relative display names when sandbox temp is attached"
     );
 
-    // WorkFolder::none() still refuses $TMPDIR with NotGranted (temp never becomes root 0).
     let none_cx = ToolCx::new(WorkFolder::none(), Arc::new(LocalExecutor::new(TEST_GRACE)))
         .with_shell(rig.cx.shell().clone());
     assert!(
@@ -973,17 +910,12 @@ async fn file_tools_can_read_list_and_grep_the_session_temp_folder_but_not_write
 
 #[test]
 fn the_tools_description_and_schema_do_not_mention_the_sandbox() {
-    // The request prefix stays what it was: the golden requests under tests/golden pin it byte for byte
-    // (`cargo test -p tongs-cli --test prefix`); this keeps the words from creeping into the tool's own spec.
     let tool = ShellTool::for_model().expect("the built-in spec is valid");
     let spec = tool.spec();
     let text = format!("{}\n{:?}", spec.description(), spec.schema());
     assert!(!text.to_lowercase().contains("sandbox"), "{text}");
 }
 
-// ---- the states a machine can leave ------------------------------------------------------------------------------
-
-/// Every reason a machine can give for not enforcing, as a probe value.
 fn every_reason() -> Vec<Unavailable> {
     vec![
         Unavailable::NoLandlock,
@@ -1055,7 +987,6 @@ async fn work_folder_asked_by_name_and_no_engine_runs_nothing_and_returns_the_na
             error.for_model()
         );
 
-        // a plan made under another state, run here: execute refuses too and starts nothing
         let off = rig.cx_under(SandboxState::Off);
         let plan = rig.tool.plan(&args, &off).expect("plans under off");
         let cancel = CancellationToken::new();
@@ -1087,10 +1018,6 @@ async fn the_persons_own_command_is_never_confined() {
     );
 }
 
-// ---- the places of tongs's own in the work folder ----------------------------------------------------------------
-
-/// The config file (`tongs.json`) and the state directory (`state`) of the chat in its work folder, placed as a chat
-/// places them ([`Protected::new`]), so a confined command could otherwise write the allow rules and the journals.
 fn tongs_own(work: &Path) -> Vec<Kept> {
     fs::create_dir_all(work.join("state")).expect("the state directory");
     let folder = WorkFolder::new([work]).expect("the work folder");
@@ -1103,7 +1030,6 @@ fn tongs_own(work: &Path) -> Vec<Kept> {
     Kept::of(&protected)
 }
 
-/// Only the state directory of the chat in its work folder.
 fn tongs_state(work: &Path) -> Vec<Kept> {
     fs::create_dir_all(work.join("state")).expect("the state directory");
     let folder = WorkFolder::new([work]).expect("the work folder");
@@ -1111,10 +1037,6 @@ fn tongs_state(work: &Path) -> Vec<Kept> {
     Kept::of(&protected)
 }
 
-/// Linux: Landlock grants a whole folder and cannot keep a place of tongs's own read-only inside it, so a config file
-/// in the work folder makes the sandbox unavailable by name. With nothing asked the commands run, unconfined, and the
-/// state says so; with `work-folder` asked for by name no command runs and the call returns the named error. The probe is
-/// a machine that could enforce, so the place alone is what makes the difference.
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_config_file_in_the_work_folder_makes_the_sandbox_unavailable_and_the_two_choices_part() {
@@ -1194,7 +1116,6 @@ async fn a_config_file_in_the_work_folder_makes_the_sandbox_unavailable_and_the_
         assert!(!named.work().join(made).exists(), "{made}: nothing ran");
     }
 
-    // the state directory alone is named as itself
     let journal = Rig::placed("sandbox_kept_state", tongs_state, |temp, kept| {
         SandboxState::resolve(SandboxChoice::Default, &engine, Some(temp), kept)
     });
@@ -1206,8 +1127,6 @@ async fn a_config_file_in_the_work_folder_makes_the_sandbox_unavailable_and_the_
     );
 }
 
-/// macOS: the profile carves the places out of the allowance, so the sandbox stays on and a command writes the folder
-/// around them and neither of them, in place or by a rename onto or away from them.
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn the_config_file_and_the_state_directory_in_the_work_folder_are_read_only_to_a_command() {
@@ -1259,7 +1178,6 @@ async fn the_config_file_and_the_state_directory_in_the_work_folder_are_read_onl
     assert_eq!(exit_code(&beside), 0, "{}", beside.render());
     assert_eq!(beside.output_text(), "ok\n");
 
-    // the control: the same writes with the sandbox off land
     let open = Rig::unconfined_holding("sandbox_kept_control", tongs_own);
     let report = open
         .run("echo mine > tongs.json; echo x > state/late.txt; mv state moved-state")
@@ -1300,7 +1218,6 @@ async fn the_work_folder_may_be_removed_and_made_again_between_commands() {
     };
     let first = rig.run("echo a > a.txt").await;
     assert_eq!(exit_code(&first), 0, "{}", first.render());
-    // the rules are built per command, so a folder made again is the folder the next command is granted
     let work = rig.work();
     fs::remove_dir_all(&work).expect("remove the work folder");
     fs::create_dir(&work).expect("make it again");
@@ -1309,9 +1226,6 @@ async fn the_work_folder_may_be_removed_and_made_again_between_commands() {
     assert!(rig.work().join("b.txt").exists());
 }
 
-/// The thread trap: the restriction goes on a thread made for the command, never on one the host goes on using. After
-/// confined commands ran, the thread the test runs on and a blocking-pool thread (which tokio reuses) still write outside
-/// the work folder.
 #[tokio::test]
 async fn the_host_is_not_restricted_by_the_commands_it_confined() {
     let Some(rig) = Rig::confined("sandbox_host") else {
@@ -1334,7 +1248,6 @@ async fn the_host_is_not_restricted_by_the_commands_it_confined() {
     }
 }
 
-/// Starts a confined command and drops the call before it is answered: nothing may be left running.
 #[tokio::test]
 async fn a_dropped_call_leaves_no_process_behind() {
     let Some(rig) = Rig::confined("sandbox_dropped") else {
@@ -1368,7 +1281,6 @@ async fn a_dropped_call_leaves_no_process_behind() {
     panic!("process {pid} outlived the dropped call");
 }
 
-/// Whether process `pid` still runs; a zombie nobody has collected yet is not running.
 fn running(pid: i32) -> bool {
     if kill(Pid::from_raw(pid), None).is_err() {
         return false;
@@ -1384,15 +1296,11 @@ fn running(pid: i32) -> bool {
     !state.is_empty() && !state.starts_with('Z')
 }
 
-// ---- the cost of confinement (a measurement, not a check) --------------------------------------------------------
-
-/// The `p`-th percentile (0 to 100) of sorted `samples`, by the nearest rank.
 fn percentile(samples: &[Duration], p: usize) -> Duration {
     let rank = (samples.len() * p).div_ceil(100).max(1);
     samples[rank.min(samples.len()) - 1]
 }
 
-/// What the `loadavg` of this machine says, when it has one.
 fn load() -> String {
     fs::read_to_string("/proc/loadavg").map_or_else(
         |_| "unavailable".to_owned(),
@@ -1405,9 +1313,6 @@ fn load() -> String {
     )
 }
 
-/// 200 `true` commands each way, interleaved (the order swaps every round so neither way always runs first), timed from
-/// the plan's execution to its report. Run it on a quiet machine:
-/// `cargo test -p tongs-core --test tools_suite measure_the_per_command_cost -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "a measurement for a quiet machine, not a check"]
 async fn measure_the_per_command_cost_of_confinement() {
@@ -1421,7 +1326,6 @@ async fn measure_the_per_command_cost_of_confinement() {
     let cancel = CancellationToken::new();
     let mut confined = Vec::with_capacity(ROUNDS);
     let mut loose = Vec::with_capacity(ROUNDS);
-    // warm both ways once: the page cache, the first thread, the first spawn
     for cx in [&rig.cx, &off] {
         rig.tool.execute(&plan, cx, &cancel).await.expect("runs");
     }
@@ -1466,8 +1370,6 @@ async fn measure_the_per_command_cost_of_confinement() {
         ms(percentile(&confined, 90)) - ms(percentile(&loose, 90))
     );
 
-    // The same, one level down: the executor alone, split into the start (until `spawn` returns the running command)
-    // and the rest (until its exit is read), with no tool around it.
     let executor = LocalExecutor::new(TEST_GRACE);
     let cwd = rig.cx.work().resolve(".").expect("the root");
     let confine = rig

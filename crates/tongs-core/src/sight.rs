@@ -1,28 +1,7 @@
-//! Sight: whether an engine takes images (the vision design §d).
-//!
-//! One value, [`Sight`], decided when a session starts or opens, from two inputs: the host's configuration of the
-//! engine (`vision`, optional) and what the server declared of itself ([`Declared`], read from `/props`
-//! `modalities.vision`). [`Sight::decide`] is the one function that reads the two, a total match over their cases, so a
-//! case added to either breaks the build there. The table it implements:
-//!
-//! | configured | declared | sight |
-//! |---|---|---|
-//! | `false` | anything | [`Sight::Blind`] by the configuration |
-//! | `true` or none | `false` | [`Sight::Blind`] by the server's declaration: the run it declared has no encoder, whatever the host hoped |
-//! | `true` or none | `true` | [`Sight::Sees`] by the declaration |
-//! | `true` | none | [`Sight::Sees`] by the configuration |
-//! | none | none | [`Sight::Unknown`]: no image is sent, and the reason says how to set the key |
-//!
-//! A tool that returns an image needs the proof that the engine takes one: [`Sight::sees`] hands out a [`Sees`], which
-//! only [`Sight::decide`] can make, and [`crate::tools::ToolOutput::with_images`] takes it. Code that would give a blind
-//! engine an image does not compile.
-
 use std::fmt;
 
-/// The route a server declared something of itself at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// `/props`, `modalities.vision`: what `llama-server` and bloomery declare.
     Props,
 }
 
@@ -34,24 +13,15 @@ impl fmt::Display for Route {
     }
 }
 
-/// What a server declared of taking images, and the route it said so at.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Declared {
-    /// Whether the server takes images.
     pub vision: bool,
-    /// The route the declaration was read from.
     pub route: Route,
 }
 
-/// Where a verdict on sight came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SightSource {
-    /// The server declared it.
-    Declared {
-        /// The route it was declared at.
-        route: Route,
-    },
-    /// The host's configuration says it (the CLI's `vision` key of an engine).
+    Declared { route: Route },
     Configured,
 }
 
@@ -64,36 +34,26 @@ impl fmt::Display for SightSource {
     }
 }
 
-/// The proof that the engine takes images. Only [`Sight::decide`] makes one (its source field is private), so a value
-/// that holds one was made by a decision that said the engine sees.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sees {
-    /// Where the decision came from.
     source: SightSource,
 }
 
 impl Sees {
-    /// Where the decision that the engine sees came from.
     #[must_use]
     pub const fn source(self) -> SightSource {
         self.source
     }
 }
 
-/// Whether the session's engine takes images, and why that is so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sight {
-    /// It does.
     Sees(Sees),
-    /// It does not.
     Blind(SightSource),
-    /// Nothing says either way: no image is sent.
     Unknown,
 }
 
 impl Sight {
-    /// The sight of an engine whose configuration says `configured` and whose server declared `declared` (the table in
-    /// the module's doc).
     #[must_use]
     pub const fn decide(configured: Option<bool>, declared: Option<Declared>) -> Self {
         match (configured, declared) {
@@ -121,7 +81,6 @@ impl Sight {
         }
     }
 
-    /// The proof that the engine sees, when it does.
     #[must_use]
     pub const fn sees(self) -> Option<Sees> {
         match self {
@@ -130,8 +89,6 @@ impl Sight {
         }
     }
 
-    /// The reason, as a refusal says it in parentheses: `vision false, declared by /props`, `vision false,
-    /// configured`, or what is missing when nothing says.
     #[must_use]
     pub fn why(self) -> String {
         match self {
@@ -143,8 +100,6 @@ impl Sight {
         }
     }
 
-    /// What to do about it, as a refusal's next step says it: for an engine that does not see, the way on without
-    /// images; for one that is not known, how to say it sees.
     #[must_use]
     pub const fn next_step(self) -> &'static str {
         match self {

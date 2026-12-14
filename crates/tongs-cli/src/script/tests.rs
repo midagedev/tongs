@@ -1,19 +1,14 @@
-//! The script format: the worked example of design §15.3, every directive, and one test a named error with its line.
-
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use super::{Input, Place, Run, Script, ScriptError, ScriptLine, parse as parse_file};
 
-/// The file the test scripts are said to be of.
 const FILE: &str = "s.txt";
 
-/// `text` read as the script file [`FILE`].
 fn parse(text: &str) -> Result<Script, ScriptError> {
     parse_file(Path::new(FILE), text)
 }
 
-/// The place of a run on line `number` of [`FILE`], with `cancel_after` deltas named before it.
 fn line(number: usize, cancel_after: Option<u32>) -> Place {
     Place::Line(Box::new(ScriptLine {
         script: PathBuf::from(FILE),
@@ -40,7 +35,6 @@ fn user(number: usize, text: &str, cancel_after: Option<u32>) -> Run {
     }
 }
 
-/// The error a script gives, which the test expects.
 fn refused(text: &str) -> ScriptError {
     match parse(text) {
         Err(error) => error,
@@ -344,7 +338,6 @@ fn every_directive_in_the_table_parses_and_every_parsed_word_is_in_the_table() {
 #[test]
 fn a_prompt_is_a_script_of_one_run_that_comes_from_the_prompt_and_asks_nothing_of_the_file_format()
 {
-    // The text is the user's turn as it is: a `#`, a backslash and a directive word in it mean nothing.
     let text = "# not a comment\nuser \\n system x";
     let script = Script::prompt(text.to_owned(), Some("House rules.".to_owned()));
     assert_eq!(

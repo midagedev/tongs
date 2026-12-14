@@ -1,7 +1,3 @@
-//! The bytes a terminal is told: escape sequences as small functions over a byte vector.
-//!
-//! Nothing here does I/O. The presenter builds a frame's bytes with these and hands them to the runtime in one piece.
-
 use crate::style::{Color, Style};
 
 pub(crate) const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
@@ -15,38 +11,23 @@ pub(crate) const ERASE_LINE_END: &[u8] = b"\x1b[K";
 pub(crate) const ERASE_ALL: &[u8] = b"\x1b[2J";
 pub(crate) const RESET: &[u8] = b"\x1b[0m";
 
-/// Push the kitty keyboard protocol's first level ("disambiguate escape codes"): the terminal then tells Shift+Enter
-/// from Enter (`CSI 13;2u`), and Esc, Alt and Ctrl chords from the bytes they share with each other.
 pub(crate) const KEYS_PUSH: &[u8] = b"\x1b[>1u";
-/// Pop one level the protocol was pushed by [`KEYS_PUSH`].
 pub(crate) const KEYS_POP: &[u8] = b"\x1b[<1u";
-/// A line break the terminal will not mistake for a continuation of the row the cursor was on, then everything below
-/// it erased: the next text starts on a clean row under whatever was drawn above.
 const FRESH_LINE: &[u8] = b"\r\n\x1b[J";
 
-/// How the terminal reports keys to the chat; the runtime asks the terminal once, when it takes it, and holds the
-/// answer for as long as it holds the terminal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Keys {
-    /// The terminal's own encoding: Shift+Enter arrives as Enter, so the chat's new-line keys are Alt-Enter and
-    /// Ctrl-J. Nothing is sent to the terminal for it.
     Legacy,
-    /// The kitty keyboard protocol's first level is on: [`setup`] pushed it and [`teardown`] pops it, and Shift+Enter
-    /// arrives as itself.
     Disambiguated,
 }
 
-/// How the keys that add a line are named for one encoding of keys.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Newline {
-    /// Every key that adds a line, as the help names them.
     pub help: &'static str,
-    /// The one key the hint row under the composer names, in the glyphs the hint row uses.
     pub hint: &'static str,
 }
 
 impl Keys {
-    /// The keys that add a line under this encoding: only what works is named.
     #[must_use]
     pub const fn newline(self) -> Newline {
         match self {
@@ -62,20 +43,14 @@ impl Keys {
     }
 }
 
-/// Which screen of the terminal the UI is drawing on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Surface {
-    /// The main screen: the inline region and the scrollback.
     #[default]
     Main,
-    /// The alternate screen, which an overlay fills.
     Alternate,
 }
 
 impl Surface {
-    /// The screen the terminal is on after it was written `written`: the one the last switch in it names, or this one
-    /// when it holds none. The presenter is the only writer of the switches, and a frame is written whole, so a
-    /// switch is never split between two writes.
     #[must_use]
     pub fn after(self, written: &[u8]) -> Surface {
         written
@@ -93,7 +68,6 @@ impl Surface {
             .unwrap_or(self)
     }
 
-    /// The bytes that bring the terminal back to the main screen from this one: nothing when it is there already.
     #[must_use]
     pub const fn leave(self) -> &'static [u8] {
         match self {
@@ -103,15 +77,11 @@ impl Surface {
     }
 }
 
-/// The bytes that move to a clean row below what the UI drew: for a host that has to print text of its own after a
-/// failure, when the UI's own end bytes are not to be had.
 #[must_use]
 pub fn fresh_line() -> &'static [u8] {
     FRESH_LINE
 }
 
-/// The bytes that put the terminal in the modes the UI needs: bracketed paste and focus reports, and, when the
-/// terminal speaks it, the keyboard protocol's first level.
 #[must_use]
 pub fn setup(keys: Keys) -> Vec<u8> {
     let mut out = b"\x1b[?2004h\x1b[?1004h".to_vec();
@@ -122,9 +92,6 @@ pub fn setup(keys: Keys) -> Vec<u8> {
     out
 }
 
-/// The bytes that undo [`setup`] and leave the terminal usable: the keyboard level popped if `keys` pushed it, modes
-/// off, cursor shown, attributes reset. The pop is first, as the last mode on is the first off. It pops the screen
-/// the terminal is on, so a host that may be on the alternate screen writes [`Surface::leave`] before it.
 #[must_use]
 pub fn teardown(keys: Keys) -> Vec<u8> {
     let mut out = Vec::new();
@@ -136,11 +103,6 @@ pub fn teardown(keys: Keys) -> Vec<u8> {
     out
 }
 
-/// The bytes that take back a terminal from a program that was ended without a chance to clean up (a signal killed it, or
-/// how it ended is unknown): the alternate screen left, mouse reporting, application cursor keys and the application
-/// keypad off, then the modes [`teardown`] undoes without a keyboard level (bracketed paste, focus reports, the cursor
-/// shown, attributes reset). A host writes it once before it sets its own modes again. What it cannot undo is a keyboard
-/// level the program pushed itself: the terminal's stack is the program's to pop.
 #[must_use]
 pub fn scrub() -> &'static [u8] {
     b"\x1b[?1049l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?1l\x1b>\x1b[?1004l\x1b[?2004l\x1b[?25h\x1b[0m"
@@ -172,21 +134,18 @@ fn csi(out: &mut Vec<u8>, n: u16, final_byte: u8) {
     out.push(final_byte);
 }
 
-/// Cursor up `n` rows (clamped by the terminal at the top).
 pub(crate) fn up(out: &mut Vec<u8>, n: u16) {
     if n > 0 {
         csi(out, n, b'A');
     }
 }
 
-/// Cursor down `n` rows (clamped by the terminal at the bottom).
 pub(crate) fn down(out: &mut Vec<u8>, n: u16) {
     if n > 0 {
         csi(out, n, b'B');
     }
 }
 
-/// Cursor to a column, counted from 0.
 pub(crate) fn column(out: &mut Vec<u8>, col: u16) {
     if col == 0 {
         out.push(b'\r');
@@ -195,7 +154,6 @@ pub(crate) fn column(out: &mut Vec<u8>, col: u16) {
     }
 }
 
-/// Cursor to a row and a column on the whole screen, counted from 0.
 pub(crate) fn position(out: &mut Vec<u8>, row: u16, col: u16) {
     out.extend_from_slice(b"\x1b[");
     number(out, row.saturating_add(1));
@@ -204,7 +162,6 @@ pub(crate) fn position(out: &mut Vec<u8>, row: u16, col: u16) {
     out.push(b'H');
 }
 
-/// Sets the style from scratch: reset, then attributes, foreground, and (when set) background.
 pub(crate) fn sgr(out: &mut Vec<u8>, style: Style) {
     if style == Style::DEFAULT {
         out.extend_from_slice(RESET);
@@ -278,12 +235,8 @@ pub(crate) fn sgr(out: &mut Vec<u8>, style: Style) {
     out.push(b'm');
 }
 
-/// The longest URI emitted inside an OSC 8 hyperlink sequence.
 const MAX_HREF_BYTES: usize = 2048;
 
-/// Whether `url` is safe to place in an OSC 8 hyperlink sequence: an allowed scheme (`http://`, `https://`,
-/// `file://`, `mailto:`), bounded length, and no control character or white space (blocking ESC, BEL, C1 ST, and
-/// line breaks).
 #[must_use]
 pub(crate) fn safe_href(url: &str) -> bool {
     if url.is_empty() || url.len() > MAX_HREF_BYTES {
@@ -296,14 +249,12 @@ pub(crate) fn safe_href(url: &str) -> bool {
     allowed && url.chars().all(|c| !c.is_control() && !c.is_whitespace())
 }
 
-/// Opens an OSC 8 hyperlink (`ESC ] 8 ; ; URL ESC \`). Callers validate with [`safe_href`] first.
 pub(crate) fn osc8_open(out: &mut Vec<u8>, url: &str) {
     out.extend_from_slice(b"\x1b]8;;");
     out.extend_from_slice(url.as_bytes());
     out.extend_from_slice(b"\x1b\\");
 }
 
-/// Closes the active OSC 8 hyperlink (`ESC ] 8 ; ; ESC \`).
 pub(crate) fn osc8_close(out: &mut Vec<u8>) {
     out.extend_from_slice(b"\x1b]8;;\x1b\\");
 }
@@ -329,8 +280,6 @@ fn base64(data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The OSC 52 sequence that puts `text` on the system clipboard (it works over SSH). The payload is base64, so no
-/// byte of `text` can end the sequence early.
 #[must_use]
 pub fn copy_to_clipboard(text: &str) -> Vec<u8> {
     let mut out = b"\x1b]52;c;".to_vec();

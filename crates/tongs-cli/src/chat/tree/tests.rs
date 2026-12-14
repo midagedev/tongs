@@ -1,6 +1,3 @@
-//! The overlay's tree, a switch's replay, and the resume card, read from real sessions: two turns run through the
-//! harness against the fake server (no tools), with and without a reuse fact.
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -25,13 +22,12 @@ use super::{
     shown,
 };
 
-/// A directory of its own under the system's temporary one, removed at the end.
 struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("tongs-tree-{name}-{}", std::process::id()));
-        // R4 reason: a directory left by an earlier run of this test is replaced.
+        // WHY: a directory left by an earlier run of this test is replaced.
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -40,13 +36,11 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        // R4 reason: a leftover directory in the temp directory is harmless.
+        // WHY: a leftover directory in the temp directory is harmless.
         fs::remove_dir_all(&self.0).ok();
     }
 }
 
-/// A session of two turns ("one" → "First.", "two" → "Second.") against a slot-model fake that answers `more` after
-/// them; `reuse` is the reuse fact the harness is given.
 async fn two_turns(dir: &Dir, reuse: Option<&str>, more: &[&str]) -> (Session, FakeServer) {
     let (session, fake) = no_turns(dir, reuse, more).await;
     for text in ["one", "two"] {
@@ -58,7 +52,6 @@ async fn two_turns(dir: &Dir, reuse: Option<&str>, more: &[&str]) -> (Session, F
     (session, fake)
 }
 
-/// A session just made, against the same fake: the header and nothing else.
 async fn no_turns(dir: &Dir, reuse: Option<&str>, more: &[&str]) -> (Session, FakeServer) {
     let replies = ["First.", "Second."]
         .iter()
@@ -223,8 +216,6 @@ fn a_price_with_no_floor_is_the_whole_prompt_at_most_and_one_not_known_is_unknow
             prompt: CoreTokens::new(40),
             time: None,
         }),
-        // 2026-12-11: the price also says what the engine keeps, and with no floor that is nothing (the same
-        // zero `kept` gives the resume card).
         Price {
             reread: Some(tongs_tui::Tokens(40)),
             kept: Some(tongs_tui::Tokens(0)),
@@ -307,7 +298,6 @@ async fn a_move_replays_the_path_it_went_to_past_the_parting_and_a_branch_back_r
         .collect();
     assert_eq!(sent, ["two"], "main's turn past the parting is replayed");
 
-    // A branch onto the other path, at b1's answer, from main's tip: b1's turn past the parting is replayed.
     let b1_tip = view.tree().head(&b1).unwrap();
     let from = view.tree().head(view.active());
     session
@@ -395,11 +385,11 @@ fn the_tongs_hold_warm_where_the_engine_keeps_the_session_and_nothing_known_is_u
         reread: CoreTokens::new(reread),
         time: None,
     };
-    // Written before the run: the floor covering the whole prompt leaves nothing to read (warm) while the engine still
-    // holds the session; once it holds another's request the floor is gone and all of the prompt is read (cold); no count
-    // is no fact (unknown), whoever holds the engine.
-    // RE-PIN 2026-12-11: a tail above the floor is warm too, with the tail named by the card: the engine
-    // keeps 26 of the 36 tokens, and "cold" was said only of nothing kept. FAIL-first: this row read Cold before the fix.
+    // RE-PIN(2026-12-11): Written before the run: the floor covering the whole prompt leaves nothing to read (warm)
+    // while the engine still holds the session; once it holds another's request the floor is gone and all of the prompt
+    // is read (cold); no count is no fact (unknown), whoever holds the engine. A tail above the floor is warm too, with
+    // the tail named by the card: the engine keeps 26 of the 36 tokens, and "cold" was said only of nothing kept.
+    // FAIL-first: this row read Cold before the fix.
     for (what, price, engine_holds, expected) in [
         ("whole prompt cached", Some(floor(36, 0)), true, Held::Warm),
         (
@@ -430,13 +420,13 @@ fn the_tongs_hold_warm_where_the_engine_keeps_the_session_and_nothing_known_is_u
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
-    // Measured on the slot fake at the start of this round: the tip of a two-turn session re-reads its answer, so with
-    // the reuse fact the card's price is a count above zero; with no reuse fact the core reports no count (unknown).
-    // Another session's request in the engine takes the floor away: cold, and still unknown.
-    // RE-PIN 2026-12-11: the held tail is warm, not cold. The engine keeps the session (the floor is above
-    // zero) and re-reads a tail the slack and the answer's own tokens make non-zero; "warm" was only ever true of zero,
-    // which a live-append:SLACK server (SLACK 1 or more) never gives. Derived: the floor is min(cached, prompt - slack),
-    // above zero whenever the last request cached anything. FAIL-first: the first row read Cold before the fix.
+    // RE-PIN(2026-12-11): Measured on the slot fake at the start of this round: the tip of a two-turn session re-reads
+    // its answer, so with the reuse fact the card's price is a count above zero; with no reuse fact the core reports no
+    // count (unknown). Another session's request in the engine takes the floor away: cold, and still unknown. The held
+    // tail is warm, not cold. The engine keeps the session (the floor is above zero) and re-reads a tail the slack and
+    // the answer's own tokens make non-zero; "warm" was only ever true of zero, which a live-append:SLACK server (SLACK
+    // 1 or more) never gives. Derived: the floor is min(cached, prompt - slack), above zero whenever the last request
+    // cached anything. FAIL-first: the first row read Cold before the fix.
     for (name, reuse, engine_holds, expected) in [
         ("held-tail", Some("live-append:1"), true, Held::Warm),
         (
@@ -452,7 +442,6 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
         let (session, _fake) = two_turns(&dir, reuse, &[]).await;
         let view = session.tree().await.unwrap();
         let mut prices = session.prices().await.unwrap();
-        // The refresh's own rule for a session the engine no longer holds.
         if !engine_holds {
             for (_, price) in &mut prices {
                 *price = elsewhere(*price);
@@ -493,11 +482,6 @@ async fn the_opening_picture_holds_what_the_resume_card_says_of_the_engine() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reopened_session_of_no_turns_has_a_picture_and_a_card_that_read_one_price() {
-    // Review F8 of the clock round (2026-12-10, tongs71): `reopened_held` answers `Held::Empty` for a session whose
-    // active head names no entry, and the card would then say "unknown" beside it. That session cannot be reopened:
-    // the core's tree starts with `main` at its header and a head entry only moves a head, so the active head always
-    // names an entry. What can be reopened is the nearest session, one of no turns (a chat quit before its first
-    // message), and for it the picture and the card read the one price of its header.
     for (name, reuse, engine_holds) in [
         ("none-held", Some("live-append:1"), true),
         ("none-elsewhere", Some("live-append:1"), false),
@@ -539,7 +523,6 @@ async fn a_reopened_session_of_no_turns_has_a_picture_and_a_card_that_read_one_p
     }
 }
 
-/// The prompt and the completion the engine counted for the last answer on the view's active path.
 fn last_counts(view: &tongs_core::tree::TreeView) -> (u64, u64) {
     let path = view.tree().path();
     let answer = path
@@ -573,8 +556,6 @@ async fn the_context_in_use_is_the_last_requests_prompt_alone_and_nothing_after_
         &dir,
         Some("live-append:1"),
         &[
-            // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "The summary."
-            // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
             "The summary of the talk: two turns were answered and nothing is open.",
             "Third.",
         ],

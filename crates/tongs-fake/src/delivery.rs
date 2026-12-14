@@ -1,5 +1,3 @@
-//! What a scripted reply delivers and how that becomes an HTTP response.
-
 use bytes::Bytes;
 use hyper::header::{ALLOW, CACHE_CONTROL, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use hyper::{Response, StatusCode};
@@ -14,20 +12,14 @@ use crate::script::{ErrorObject, RetryAfter};
 use crate::state::Tap;
 use crate::wire::{self, Meta};
 
-/// How an answer ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Ending {
-    /// The answer is sent whole, with its finish chunk and `[DONE]`.
     Finish,
-    /// The answer's pieces are sent and then the connection is dropped.
     Cut,
-    /// The answer's pieces are sent and then nothing more.
     Stall,
-    /// The answer's pieces are sent and then an `error` event ends the body.
     StreamError(ErrorObject),
 }
 
-/// The 200 response for `request`: a JSON body or a server-sent event stream, ending as `ending` says.
 pub(crate) fn answer_response(
     request: &ChatRequest,
     meta: &Meta,
@@ -42,7 +34,6 @@ pub(crate) fn answer_response(
         )
     } else {
         match ending {
-            // A server fails a request that is not a stream with a status, not an event.
             Ending::StreamError(error) => {
                 let error = ApiError::scripted(StatusCode::INTERNAL_SERVER_ERROR, error, None);
                 return Ok(error_response(&error, meta.dialect, tap));
@@ -93,7 +84,6 @@ fn stream_body(
             ScriptedBody::chunked(frames, tap)
         }
         Ending::Finish => {
-            // `usage` rides in a chunk of its own, when the request asked for it; `timings` ride in the last chunk.
             let usage_chunk = meta.counts.has_usage() && include_usage;
             frames.push(Segment::new(
                 wire::stream_finish(meta, answer, usage_chunk)?,
@@ -124,7 +114,6 @@ fn json_body(
     })
 }
 
-/// The response of an error: its status, its JSON body in `dialect`'s shape, and the headers a refusal carries.
 pub(crate) fn error_response(
     error: &ApiError,
     dialect: Dialect,
@@ -132,7 +121,6 @@ pub(crate) fn error_response(
 ) -> Response<ScriptedBody> {
     let retry_after = match error.retry_after.map(RetryAfter::header).transpose() {
         Ok(value) => value,
-        // A header the script could not have written is the fake's own failure, said by name (and carrying no header).
         Err(source) => return error_response(&ApiError::bad_header(&source), dialect, tap),
     };
     json_response(
@@ -151,7 +139,6 @@ pub(crate) fn error_response(
     )
 }
 
-/// A 200 response with a JSON body that nothing about the answer rides on: `GET /v1/models`, `GET /health`.
 pub(crate) fn json_ok(body: Bytes, dialect: Dialect, tap: Tap) -> Response<ScriptedBody> {
     json_response(StatusCode::OK, body, dialect, tap, |_| {})
 }

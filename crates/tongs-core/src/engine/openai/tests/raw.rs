@@ -1,6 +1,3 @@
-//! A raw HTTP/1.1 server for the tests a fake cannot serve: it lets the test write any bytes, split anywhere, with any
-//! pause, and see what the client sent and when it left.
-
 use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
@@ -12,10 +9,8 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::timeout;
 
-/// A request as it arrived.
 #[derive(Clone, Debug)]
 pub(super) struct Request {
-    /// The request line and the headers, as text, with their line ends.
     pub(super) head: String,
     pub(super) body: Vec<u8>,
 }
@@ -25,7 +20,6 @@ impl Request {
         self.head.lines().next().unwrap_or_default()
     }
 
-    /// The value of a header, by name, case-insensitively.
     pub(super) fn header(&self, name: &str) -> Option<String> {
         self.head.lines().skip(1).find_map(|line| {
             let (key, value) = line.split_once(':')?;
@@ -36,14 +30,12 @@ impl Request {
     }
 }
 
-/// One accepted connection, as the server side sees it.
 pub(super) struct Conn {
     stream: TcpStream,
     pending: Vec<u8>,
 }
 
 impl Conn {
-    /// Reads the next request, or `None` when the client closed the connection before sending one.
     pub(super) async fn request(&mut self) -> io::Result<Option<Request>> {
         loop {
             if let Some(end) = self.pending.windows(4).position(|w| w == b"\r\n\r\n") {
@@ -80,29 +72,24 @@ impl Conn {
         Ok(read)
     }
 
-    /// Writes bytes as they are, and flushes.
     pub(super) async fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
         self.stream.write_all(bytes).await?;
         self.stream.flush().await
     }
 
-    /// The head of a streaming 200 answer with a chunked body.
     pub(super) async fn start_stream(&mut self) -> io::Result<()> {
         self.send(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n").await
     }
 
-    /// One HTTP chunk of the body: a TCP segment boundary of the test's choosing, inside an event or between two.
     pub(super) async fn chunk(&mut self, payload: &str) -> io::Result<()> {
         self.send(format!("{:x}\r\n{payload}\r\n", payload.len()).as_bytes())
             .await
     }
 
-    /// The closing chunk: the body is complete and the connection stays open for another request.
     pub(super) async fn end_chunks(&mut self) -> io::Result<()> {
         self.send(b"0\r\n\r\n").await
     }
 
-    /// A whole answer with a `Content-Length` body.
     pub(super) async fn respond(
         &mut self,
         status_line: &str,
@@ -123,7 +110,6 @@ impl Conn {
         self.send(&bytes).await
     }
 
-    /// Whether the client closes its end within `limit`: a read that returns 0 bytes, or fails.
     pub(super) async fn client_left_within(&mut self, limit: Duration) -> bool {
         let mut buffer = [0_u8; 1024];
         timeout(limit, async {
@@ -138,21 +124,18 @@ impl Conn {
         .is_ok()
     }
 
-    /// Closes the connection now, with nothing more written: to a client reading a chunked body, a cut.
     pub(super) async fn hang_up(mut self) {
-        // The peer may be gone already; either way the connection is over.
+        // WHY: the peer may be gone already; either way the connection is over.
         self.stream.shutdown().await.ok();
     }
 }
 
-/// A listener on loopback whose accept loop is one task, owned here and aborted with the server.
 pub(super) struct RawServer {
     addr: SocketAddr,
     accept: JoinHandle<()>,
 }
 
 impl RawServer {
-    /// Serves each accepted connection with `handler(index, connection)`, `index` counting connections from 0.
     pub(super) async fn start<F, Fut>(handler: F) -> io::Result<Self>
     where
         F: Fn(usize, Conn) -> Fut + Send + Sync + 'static,
@@ -187,7 +170,6 @@ impl RawServer {
 
 impl Drop for RawServer {
     fn drop(&mut self) {
-        // The connections are the accept task's JoinSet, which aborts them when the task goes.
         self.accept.abort();
     }
 }

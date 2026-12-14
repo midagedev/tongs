@@ -31,7 +31,6 @@ fn text_that_does_not_start_with_a_slash_is_a_message_as_typed() {
     }
 }
 
-/// The name of `command`: the inverse of [`Command::build`], on every variant.
 fn name_of(command: &Command) -> Name {
     match command {
         Command::Help => Name::Help,
@@ -302,10 +301,9 @@ fn a_bare_slash_offers_every_command_and_letters_offer_those_they_start() {
         Some(Offer::Names(Name::ALL.to_vec())),
         "a slash alone lists what can follow it"
     );
-    // 2026-12-12: `/stats` was added to the table, so `/s` starts two names (`sessions` and `stats`); `/se` is the one
-    // that starts `/sessions` alone, as `/s` did before. RE-PIN(2026-12-12): `/set` was added, so `/s` starts three names and
-    // `/se` starts two (`sessions` and `set`); `/ses` is the one that starts `/sessions` alone. FAIL-first: with `/set` out of
-    // the table the earlier lines come back.
+    // RE-PIN(2026-12-12): `/set` was added, so `/s` starts three names and `/se` starts two (`sessions` and `set`);
+    // `/ses` is the one that starts `/sessions` alone. FAIL-first: with `/set` out of the table the earlier lines come
+    // back.
     // RE-PIN(2026-12-13): `/skills` joined the table, so `/s` starts four names (`sessions`, `skills`, `stats`, `set`).
     assert_eq!(
         offer("/s"),
@@ -368,10 +366,6 @@ fn an_offer_with_no_name_that_starts_it_is_the_nearest_or_nothing() {
 
 #[test]
 fn a_near_name_is_offered_from_three_letters_and_never_from_one_or_two() {
-    // 2026-12-11: `/e` left this list: `/edit` is a command, so `/e` starts a name and offers it (the limit below is on
-    // guesses, not on prefixes). `/x` is the one letter that starts no command that took its place. 2026-12-12:
-    // `/me` left it the same way, for `/memory`; `/mx` takes its place: two letters, near `/mcp` and `/mode`, that start no
-    // command.
     for typed in ["/x", "/w", "/mx", "/hx", "/zz"] {
         assert_eq!(
             offer(typed),
@@ -389,7 +383,6 @@ fn a_near_name_is_offered_from_three_letters_and_never_from_one_or_two() {
         Some(Offer::Names(vec![Name::New])),
         "two letters that start a name still offer it: the limit is on guesses, not on prefixes"
     );
-    // The refusal after Enter has the whole word and keeps suggesting, as it did.
     assert_eq!(
         classify("/w"),
         Line::Unknown {
@@ -407,8 +400,6 @@ fn a_near_name_is_offered_from_three_letters_and_never_from_one_or_two() {
 
 #[test]
 fn tab_writes_out_exactly_one_name_and_only_that() {
-    // 2026-12-12: `/stats` was added to the table, so `/s` starts two names and Tab has no one to choose; `/se` is the one
-    // that starts `/sessions` alone, as `/s` did before.
     assert_eq!(
         completed("/s"),
         None,
@@ -425,11 +416,6 @@ fn tab_writes_out_exactly_one_name_and_only_that() {
         Some("/sessions"),
         "one name starts with ses"
     );
-    // 2026-12-11: `/mcp` was added to the table, so `/m` starts two names and Tab has no one to choose; `/mo` is the
-    // one that starts `/model` alone, as `/m` did before. 2026-12-11 (permission modes): `/mode` was added, so `/m` starts
-    // three names and `/mo` starts two (`model` and `mode`); `/model`, written out, is the one that still completes, to
-    // `/model ` with the space an argument follows after. FAIL-first: with `/mode` out of the table these two lines of
-    // the earlier pin come back.
     assert_eq!(
         completed("/m"),
         None,
@@ -509,12 +495,9 @@ fn the_table_is_well_formed() {
     }
 }
 
-// 2026-12-12: the README's table of the commands moved, whole, to `docs/chat.md`.
 const CHAT_DOC: &str = include_str!("../../../../docs/chat.md");
 const COMMANDS_DOC: &str = include_str!("../../../../docs/commands.md");
 
-/// The command rows of the markdown tables in `text`: the cells of each row whose first cell is a command in code
-/// (`/help`), without the backticks.
 fn command_rows(text: &str) -> Vec<Vec<String>> {
     text.lines()
         .filter(|line| line.trim_start().starts_with("| `/"))
@@ -528,8 +511,6 @@ fn command_rows(text: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Checks that `file`'s command rows are the table's: every command has its row with the cells `cells` gives, and no
-/// row names a command the table lacks.
 fn check_rows(file: &str, text: &str, cells: impl Fn(Name) -> Vec<String>) {
     let rows = command_rows(text);
     for name in Name::ALL {
@@ -569,9 +550,6 @@ fn the_commands_doc_lists_every_command_with_its_help_and_what_it_asks_of_the_ch
     });
 }
 
-/// Texts the composer can hold, for the escape's property: every string over a small alphabet up to a length (so no
-/// case is one a person thought of), and the line rule's parts put together (a prefix of slashes or space, a word of the
-/// table or not, an argument or none, a line break or none).
 fn texts() -> Vec<String> {
     let alphabet = ['/', '!', 'a', '1', ' ', '\n'];
     let mut all = vec![String::new()];
@@ -674,8 +652,6 @@ fn the_one_message_the_escape_cannot_write_is_one_the_composer_never_makes() {
             continue;
         }
         if text.starts_with('!') {
-            // The other class: a `!` first is a shell line whatever follows. What goes back is the message with the one
-            // space that makes it a message, never the text that would run.
             assert_eq!(
                 escaped(text),
                 format!(" {text}"),
@@ -726,12 +702,12 @@ fn the_status_line_stands_beside_every_form_of_the_list_and_the_list_is_what_is_
             .map(|form| form.beside_status)
             .collect::<Vec<_>>()
     );
-    // 2026-12-11, re-pinned: the pins of this test before it (49, then 55, and `beside_status` true only for the whole list
-    // and the list less its last name) pinned a width and a count, not the property that matters: that the completion row
-    // costs the status line nothing. The 55 was the list less `/quit` after `/mcp` joined the table; beside the 29-cell
-    // status line it needs 55 + 29 + 2 = 86 columns, so on 80 the rule gave the status line a shorter form and the model
-    // name vanished while the person typed `/`; the earlier re-pin from 49 to 55 only made the test agree. The property is
-    // `view::tests::the_completion_row_never_costs_the_status_line_any_of_its_text`.
+    // RE-PIN(2026-12-11): the pins of this test before it (49, then 55, and `beside_status` true only for the whole
+    // list and the list less its last name) pinned a width and a count, not the property that matters: that the
+    // completion row costs the status line nothing. The 55 was the list less `/quit` after `/mcp` joined the table;
+    // beside the 29-cell status line it needs 55 + 29 + 2 = 86 columns, so on 80 the rule gave the status line a
+    // shorter form and the model name vanished while the person typed `/`; the earlier re-pin from 49 to 55 only made
+    // the test agree. The property is `view::tests::the_completion_row_never_costs_the_status_line_any_of_its_text`.
     // The widths below are still read here (one form for each count, longest first), and only that they shrink.
     let widths: Vec<u16> = forms.iter().map(|form| form.line.width()).collect();
     assert!(
@@ -824,9 +800,6 @@ fn the_hint_row_offers_a_shell_line_for_a_bang_first_and_nothing_for_a_space_bef
         Some(Offer::Shell),
         "blanks before the command"
     );
-    // 2026-12-11 (review finding): the hint says what Enter does, so it is shown only for a draft Enter would
-    // run as a command. `!` alone and a draft of several lines are refused by name on Enter and run nothing; they were
-    // offered "runs as a command" while they were typed.
     assert_eq!(offer("!"), None, "a bare ! names no command");
     assert_eq!(offer("!  "), None, "nor does a ! with blanks only");
     assert_eq!(
@@ -876,7 +849,6 @@ fn skill_slash_invocation_supports_optional_text_hyphens_escape_and_builtin_prec
             text: Some("check tests/skills.rs".to_owned()),
         }
     );
-    // Built-in command always wins on a clash with a skill of the same name.
     assert_eq!(
         classify_with("/help", &skills),
         Line::Command(Command::Help),
@@ -890,7 +862,6 @@ fn skill_slash_invocation_supports_optional_text_hyphens_escape_and_builtin_prec
         },
         "built-in /help still wins with extra text"
     );
-    // Double slash escapes a skill name back to a plain message.
     assert_eq!(
         classify_with("//lint-fix", &skills),
         message("/lint-fix"),

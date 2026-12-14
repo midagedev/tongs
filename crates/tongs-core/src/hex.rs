@@ -1,8 +1,3 @@
-//! Fixed-size byte values written as lowercase hex: entry and session ids (16 bytes) and prefix digests (32 bytes).
-//! One macro defines each type so the three share one text rule: exactly two lowercase hex digits a byte, nothing
-//! else, in the journal, in a directory name and in an error message alike.
-
-/// Writes `bytes` as lowercase hex into `out`, which must be twice as long; a shorter `out` keeps the first digits.
 pub(crate) fn encode_into(bytes: &[u8], out: &mut [u8]) {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     for (byte, pair) in bytes.iter().zip(out.chunks_exact_mut(2)) {
@@ -16,8 +11,6 @@ pub(crate) fn encode_into(bytes: &[u8], out: &mut [u8]) {
     }
 }
 
-/// Reads exactly `2 * N` lowercase hex digits into `N` bytes; anything else (another length, an uppercase digit, a
-/// sign, whitespace) is `None`.
 pub(crate) fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {
     let digits = text.as_bytes();
     if digits.len() != 2 * N {
@@ -31,7 +24,6 @@ pub(crate) fn decode<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(bytes)
 }
 
-/// The value of one lowercase hex digit.
 fn value(digit: u8) -> Option<u8> {
     match digit {
         b'0'..=b'9' => Some(digit - b'0'),
@@ -40,8 +32,6 @@ fn value(digit: u8) -> Option<u8> {
     }
 }
 
-/// Defines a `[u8; $len]` newtype written as `2 * $len` lowercase hex digits: `Display`, `Debug`, `FromStr` (failing
-/// with [`crate::ids::ParseIdError`]) and serde as a JSON string.
 macro_rules! hex_type {
     ($(#[$doc:meta])* $name:ident, $len:literal, $what:literal) => {
         $(#[$doc])*
@@ -49,13 +39,11 @@ macro_rules! hex_type {
         pub struct $name([u8; $len]);
 
         impl $name {
-            /// The value with these bytes.
             #[must_use]
             pub const fn from_bytes(bytes: [u8; $len]) -> Self {
                 Self(bytes)
             }
 
-            /// The bytes, most significant first (the order the hex text is written in).
             #[must_use]
             pub const fn to_bytes(self) -> [u8; $len] {
                 self.0
@@ -66,7 +54,7 @@ macro_rules! hex_type {
             fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
                 let mut text = [0u8; 2 * $len];
                 $crate::hex::encode_into(&self.0, &mut text);
-                // Every byte written is an ASCII hex digit, so the text is UTF-8; the fallback is never taken.
+                // WHY: every byte written is an ASCII hex digit, so the text is UTF-8; the fallback is never taken.
                 f.write_str(::std::str::from_utf8(&text).unwrap_or_default())
             }
         }

@@ -1,30 +1,16 @@
-//! What the screen shows of what happens: the person's choices of which rows and parts are drawn.
-//!
-//! A choice here removes a row or a part of a row and nothing else. Nothing a person must see to be safe is a choice: a
-//! refusal, an error, an approval, the sandbox state, a wait before a retry, and a reuse verdict that fell below its
-//! floor are drawn whatever is set. The values are types, read once where the chat starts and told to the UI by
-//! [`crate::UiEvent::ShowIs`]; a log without that event replays with the defaults, which draw everything.
-//!
-//! The words a choice is written with (`speed`, `off`, `decode,prompt`) are parsed here and nowhere else: the config
-//! file, `tongs config set` and the chat's `/set` all hand their text to [`Show::set`].
-
 use serde::{Deserialize, Serialize};
 
 use crate::event::UiVerdict;
 
-/// Whether one kind of row is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Row {
-    /// Drawn (the default).
     #[default]
     Shown,
-    /// Not drawn.
     Hidden,
 }
 
 impl Row {
-    /// The words a row's setting is written and printed with: `true` for drawn, `false` for not.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -33,7 +19,6 @@ impl Row {
         }
     }
 
-    /// The setting a word names, when it names one.
     fn parse(text: &str) -> Option<Row> {
         match text {
             "true" => Some(Row::Shown),
@@ -43,23 +28,17 @@ impl Row {
     }
 }
 
-/// One part of the speed the end-of-turn line says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Part {
-    /// The rate the model wrote at.
     Decode,
-    /// The rate the engine read the prompt at.
     Prompt,
-    /// The wait for the first token.
     FirstToken,
 }
 
 impl Part {
-    /// Every part, in the order the line says them.
     pub const ALL: [Part; 3] = [Part::Decode, Part::Prompt, Part::FirstToken];
 
-    /// The word a part is written with.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -69,14 +48,11 @@ impl Part {
         }
     }
 
-    /// The part a word names, when it names one.
     fn parse(word: &str) -> Option<Part> {
         Part::ALL.into_iter().find(|part| part.word() == word)
     }
 }
 
-/// Which parts of the speed figures are said on the end-of-turn line and in `tongs run`'s summary: a set of [`Part`]s.
-/// `/stats` and `--json` say every part whatever this holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "Vec<Part>", into = "Vec<Part>")]
 pub struct SpeedParts {
@@ -86,7 +62,6 @@ pub struct SpeedParts {
 }
 
 impl Default for SpeedParts {
-    /// Every part (the default).
     fn default() -> Self {
         Self::ALL
     }
@@ -108,21 +83,18 @@ impl From<SpeedParts> for Vec<Part> {
 }
 
 impl SpeedParts {
-    /// Every part.
     pub const ALL: SpeedParts = SpeedParts {
         decode: true,
         prompt: true,
         first_token: true,
     };
 
-    /// No part: the line says its time alone.
     pub const NONE: SpeedParts = SpeedParts {
         decode: false,
         prompt: false,
         first_token: false,
     };
 
-    /// The set of `parts`, a part named twice counting once.
     #[must_use]
     pub fn of(parts: &[Part]) -> SpeedParts {
         SpeedParts {
@@ -132,7 +104,6 @@ impl SpeedParts {
         }
     }
 
-    /// Whether `part` is in the set.
     #[must_use]
     pub const fn has(self, part: Part) -> bool {
         match part {
@@ -142,7 +113,6 @@ impl SpeedParts {
         }
     }
 
-    /// The words the set is printed with: `all`, `off`, or its parts joined by commas in the order the line says them.
     #[must_use]
     pub fn words(self) -> String {
         if self == Self::ALL {
@@ -159,8 +129,6 @@ impl SpeedParts {
         }
     }
 
-    /// The set `text` names: `all`, `off`, or parts joined by commas. A part named twice, an empty part and any other
-    /// word are refused (`None`).
     fn parse(text: &str) -> Option<SpeedParts> {
         match text {
             "all" => Some(Self::ALL),
@@ -180,21 +148,15 @@ impl SpeedParts {
     }
 }
 
-/// How the model's reasoning is drawn ([`ShowKey::Thinking`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Thinking {
-    /// One row for a thought: the line being written while it runs, and its first line once it has ended.
     Line,
-    /// Whole: its text in rows under a head row while it runs, and all of it in the scrollback, under `thought for 3s`,
-    /// once it has ended.
     #[default]
     Full,
-    /// Not at all.
     Off,
 }
 
 impl Thinking {
-    /// The word the value is written with.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -204,8 +166,6 @@ impl Thinking {
         }
     }
 
-    /// The value a word names, when it names one. `true` and `false` are `line` and `off`: the words a file written
-    /// before `full` existed says, which must keep working.
     fn parse(text: &str) -> Option<Thinking> {
         match text {
             "line" | "true" => Some(Thinking::Line),
@@ -215,7 +175,6 @@ impl Thinking {
         }
     }
 
-    /// The next value of the cycle `/thinking` walks, `line → full → off → line`.
     #[must_use]
     pub const fn next(self) -> Thinking {
         match self {
@@ -226,20 +185,14 @@ impl Thinking {
     }
 }
 
-/// How a choice's value is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Form {
-    /// A set of the speed's parts: `all`, `off` or a list (only `speed` has it).
     Parts,
-    /// A row or a drawing shown or not: `true` or `false`.
     Row,
-    /// How the model's reasoning is drawn: `line`, `full` or `off`, or `true` and `false` for `line` and `off` (only
-    /// `thinking` has it).
     Thinking,
 }
 
 impl Form {
-    /// What a value of this form must be, as a refusal finishes its sentence `<key> ...`.
     #[must_use]
     pub const fn rule(self) -> &'static str {
         match self {
@@ -250,34 +203,23 @@ impl Form {
     }
 }
 
-/// The table of the choices: every choice is one row, and a row that lacks a field does not compile. The columns are the
-/// variant, the word the choice is written with in `show` and typed after `/set`, how its value is written ([`Form`]) and
-/// what it does, as the help and the docs say it. A choice that shows or hides one more row is one more row here, and
-/// nowhere else in this file: its storage, its words, its refusal, its listing and the `show` table of the config file
-/// all come from the rows.
 macro_rules! choices {
     ($($variant:ident: $word:literal, $form:ident, $about:literal;)+) => {
-        /// A choice of [`Show`], by the word it is written with: one variant per row of the table.
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(rename_all = "snake_case")]
         pub enum ShowKey {
             $(
-                #[doc = concat!("The choice written `", $word, "`.")]
                 $variant,
             )+
         }
 
-        /// How many choices there are.
         const CHOICES: usize = [$($word),+].len();
 
         impl ShowKey {
-            /// Every choice, in the order they are listed.
             pub const ALL: [ShowKey; CHOICES] = [$(ShowKey::$variant),+];
 
-            /// Each choice's word and what it does, as the config file's `show` table lists them.
             pub const TABLE: &'static [(&'static str, &'static str)] = &[$(($word, $about)),+];
 
-            /// The word the choice is written with.
             #[must_use]
             pub const fn word(self) -> &'static str {
                 match self {
@@ -285,7 +227,6 @@ macro_rules! choices {
                 }
             }
 
-            /// The key of the config file that holds the choice: `show.` and its word.
             #[must_use]
             pub const fn path(self) -> &'static str {
                 match self {
@@ -293,7 +234,6 @@ macro_rules! choices {
                 }
             }
 
-            /// What the choice does, as the help and the docs say it.
             #[must_use]
             pub const fn about(self) -> &'static str {
                 match self {
@@ -301,7 +241,6 @@ macro_rules! choices {
                 }
             }
 
-            /// How the choice's value is written.
             #[must_use]
             pub const fn form(self) -> Form {
                 match self {
@@ -336,26 +275,21 @@ choices! {
 }
 
 impl ShowKey {
-    /// The choice a word names, when it names one.
     #[must_use]
     pub fn parse(word: &str) -> Option<ShowKey> {
         ShowKey::ALL.into_iter().find(|key| key.word() == word)
     }
 
-    /// What a value of this choice must be, as a refusal finishes its sentence `<key> ...`.
     #[must_use]
     pub const fn rule(self) -> &'static str {
         self.form().rule()
     }
 
-    /// The choice's place among the hidden rows: one bit.
     const fn bit(self) -> u32 {
         1 << self as u32
     }
 }
 
-/// The rows that are not drawn: a set of the choices whose [`Form`] is [`Form::Row`] that were set to `false`, and
-/// `thinking` when it is `off`. It is written as the list of their words, so a log says which.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "Vec<ShowKey>", into = "Vec<ShowKey>")]
 struct Hidden(u32);
@@ -375,8 +309,6 @@ impl From<Hidden> for Vec<ShowKey> {
     }
 }
 
-/// Whether a flag is set: a `show` that draws the reasoning whole writes no `whole` figure, so a log made before the
-/// value existed and one written with it are the same bytes.
 #[expect(
     clippy::trivially_copy_pass_by_ref,
     reason = "serde's skip_serializing_if takes the field by reference"
@@ -385,26 +317,19 @@ fn is_true(flag: &bool) -> bool {
     *flag
 }
 
-/// What the screen shows, as the person chose it. The default is everything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Show {
-    /// Which speed parts the end-of-turn line says.
     pub speed: SpeedParts,
-    /// Whether the model's reasoning is drawn whole ([`Thinking::Full`]); `line` clears it, and `off` is the row's bit
-    /// in `hidden`. A log without the figure reads as whole, the default.
     #[serde(default = "whole_by_default", skip_serializing_if = "is_true")]
     whole: bool,
-    /// The rows set to `false`.
     hidden: Hidden,
 }
 
-/// A log without the figure was written when the reasoning was shown whole, the default.
 fn whole_by_default() -> bool {
     true
 }
 
 impl Default for Show {
-    /// Everything, the reasoning whole.
     fn default() -> Self {
         Self {
             speed: SpeedParts::default(),
@@ -415,9 +340,6 @@ impl Default for Show {
 }
 
 impl Show {
-    /// Whether the row or drawing `key` names is drawn. `speed` is no row: it is always `Shown` here, and
-    /// [`Show::speed`] says what it holds. `thinking` is `Hidden` when it is `off`, and [`Show::thinking`] says which
-    /// of the others it is.
     #[must_use]
     pub const fn row(self, key: ShowKey) -> Row {
         if self.hidden.0 & key.bit() != 0 {
@@ -427,7 +349,6 @@ impl Show {
         }
     }
 
-    /// How the model's reasoning is drawn.
     #[must_use]
     pub const fn thinking(self) -> Thinking {
         if self.hidden.0 & ShowKey::Thinking.bit() != 0 {
@@ -439,18 +360,12 @@ impl Show {
         }
     }
 
-    /// This choice with `thinking` moved one step of the cycle `/thinking` walks (`Thinking::next`).
     #[must_use]
     pub fn thinking_cycled(self) -> Show {
         let next = self.thinking().next();
         self.set(ShowKey::Thinking, next.word()).unwrap_or(self)
     }
 
-    /// This choice with `key` set as `text` says.
-    ///
-    /// # Errors
-    ///
-    /// [`ShowKey::rule`]'s reason, as a refusal finishes its sentence, when `text` is not a value of `key`.
     pub fn set(mut self, key: ShowKey, text: &str) -> Result<Show, &'static str> {
         let refused = key.rule();
         match key.form() {
@@ -477,7 +392,6 @@ impl Show {
         Ok(self)
     }
 
-    /// The words `key` is printed with.
     #[must_use]
     pub fn value(self, key: ShowKey) -> String {
         match key.form() {
@@ -487,9 +401,6 @@ impl Show {
         }
     }
 
-    /// Whether the meter row of a turn whose reuse compared as `verdict` is drawn: always when the meter is shown, and a
-    /// verdict of `missed` (the reuse fell below the floor the engine promised, with no cause named) is drawn even when it
-    /// is not, because hiding it would hide a failure.
     #[must_use]
     pub fn draws_meter(self, verdict: Option<&UiVerdict>) -> bool {
         self.row(ShowKey::Meter) == Row::Shown || matches!(verdict, Some(UiVerdict::Missed))
@@ -599,7 +510,7 @@ mod tests {
                 "`{bad}` is none of the words thinking takes"
             );
         }
-        // The cycle, and that it changes nothing else.
+        // WHY: the cycle, and that it changes nothing else.
         let line = Show::default()
             .set(ShowKey::Meter, "false")
             .unwrap_or_default()
@@ -620,7 +531,7 @@ mod tests {
 
     #[test]
     fn a_log_without_the_figure_reads_whole_and_one_that_hid_the_thought_still_hides_it() {
-        // A log without the figure is the default; one that hid the thought by its old word still hides it.
+        // WHY: a log without the figure is the default; one that hid the thought by its old word still hides it.
         let old_hidden: Show = serde_json::from_str(
             r#"{"speed":["decode","prompt","first_token"],"hidden":["thinking"]}"#,
         )

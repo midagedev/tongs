@@ -1,33 +1,18 @@
-//! The two names an MCP tool is known by: its server's ([`ServerName`]) and its own on that server ([`McpToolName`]).
-//! Each is checked once by its constructor (R8); together they make the tool name tongs registers,
-//! `mcp__<server>__<tool>`, and the approval key an "always" answer covers.
-
 use std::fmt;
 
 use super::error::McpError;
 use super::text::ListedText;
 use crate::tools::ToolName;
 
-/// What every registered MCP tool's name begins with: `mcp__<server>__<tool>`.
 pub const PREFIX: &str = "mcp__";
 
-/// The longest server name: `mcp__<server>__<tool>` must still leave room for a tool's name inside the 64 bytes a tool
-/// name may have.
 // PIN(2026-12-10): design value; 32 bytes of server name leave 25 for the tool's own name.
 const MAX_SERVER_NAME: usize = 32;
 
-/// A server's name: 1 to 32 lowercase ASCII letters, digits and underscores. It becomes part of every tool name the
-/// server brings (`mcp__<server>__<tool>`), so it follows the tool-name rule's characters: a `-` would make every one of
-/// its tools unregistrable.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ServerName(String);
 
 impl ServerName {
-    /// Checks `name`.
-    ///
-    /// # Errors
-    ///
-    /// [`McpError::BadServerName`] for any other text.
     pub fn new(name: &str) -> Result<Self, McpError> {
         let fits = !name.is_empty()
             && name.len() <= MAX_SERVER_NAME
@@ -43,7 +28,6 @@ impl ServerName {
         }
     }
 
-    /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -56,19 +40,10 @@ impl fmt::Display for ServerName {
     }
 }
 
-/// A tool's own name on its server, one tongs registers: not empty, and `mcp__<server>__<name>` is a tool name
-/// (lowercase letters, digits and underscores, 64 bytes at most). It is the text the server listed, sent back in
-/// `tools/call` as it was.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct McpToolName(String);
 
 impl McpToolName {
-    /// Checks `name` as a tool of `server`.
-    ///
-    /// # Errors
-    ///
-    /// [`McpError::BadToolName`] when `name` is empty or `mcp__<server>__<name>` is not a tool name (a capital, a `-`,
-    /// a `.`, or too long with the server's name).
     pub fn new(server: &ServerName, name: &str) -> Result<Self, McpError> {
         if !name.is_empty() && ToolName::new(&registered(server, name)).is_ok() {
             Ok(Self(name.to_owned()))
@@ -80,7 +55,6 @@ impl McpToolName {
         }
     }
 
-    /// The name as text, as the server listed it.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -93,13 +67,10 @@ impl fmt::Display for McpToolName {
     }
 }
 
-/// The name tongs registers tool `tool` of `server` under.
 pub(super) fn registered(server: &ServerName, tool: &str) -> String {
     format!("{PREFIX}{server}__{tool}")
 }
 
-/// Whether `name` is one tongs registers for an MCP server's tool (`mcp__<server>__<tool>`), as against a tool of the
-/// harness itself: no built-in tool's name begins this way, so the answer needs no list of either.
 #[must_use]
 pub fn is_mcp_tool(name: &str) -> bool {
     name.starts_with(PREFIX)
@@ -161,7 +132,6 @@ mod tests {
     fn a_tool_name_is_checked_with_its_server_so_the_registered_name_always_fits() {
         let short = ServerName::new("s").unwrap();
         let long = ServerName::new(&"s".repeat(32)).unwrap();
-        // 64 bytes in all: `mcp__` (5) + `s` (1) + `__` (2) + 56.
         let widest = "t".repeat(56);
         assert!(
             McpToolName::new(&short, &widest).is_ok(),

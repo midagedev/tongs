@@ -1,9 +1,3 @@
-//! End-to-end integration tests for lifecycle hooks inside `Harness` and `Session`:
-//! all 7 events, replay without re-running hooks, unused byte-identity, `pre_tool` monotonicity
-//! (cannot widen deny rules or plan mode; forces `Ask` with no `always_key` even in mode `all`),
-//! multi-call `post_tool` ordering, `stop` bound (`STOP_RETURNS_MAX`), failure isolation, and
-//! in-process host `Hooks` trait implementation with zero child processes.
-
 use std::sync::{Arc, Mutex};
 
 use serde_json::json;
@@ -30,7 +24,6 @@ use tongs_core::workfolder::WorkFolder;
 
 use super::support::{Step, TempDir, drain, rig, tool_spec, toolset};
 
-/// An approver that records every `ApprovalRequest` it sees and answers `AllowOnce`.
 #[derive(Default)]
 struct RecordingApprover {
     requests: Mutex<Vec<ApprovalRequest>>,
@@ -50,8 +43,6 @@ impl Approver for RecordingApprover {
     }
 }
 
-/// An in-process `Hooks` host implementation (zero child processes) that logs every event it
-/// receives and returns scripted verdicts.
 #[derive(Default)]
 struct ScriptedHooks {
     log: Mutex<Vec<String>>,
@@ -234,8 +225,6 @@ async fn unused_hooks_produce_byte_identical_requests_and_journal_to_no_hooks() 
         assert_eq!(a.body, b.body);
     }
 
-    // Compare against an independent pre-hooks golden fixture built directly from wire::render
-    // (zero hook code-path involvement) and verify zero `hook` or `hook_effect` journal lines exist.
     assert!(
         entries_none
             .iter()
@@ -364,9 +353,6 @@ async fn pre_tool_cannot_widen_and_forces_ask_without_always_even_in_mode_all() 
         .rules(rules);
 
     let hooks = Arc::new(ScriptedHooks::default());
-    // Call 1: shell("echo hi") -> mode All + allow rule, hook returns Ask -> must call Approver with no always_key
-    // Call 2: shell("echo denied") -> mode All + allow rule, hook returns Deny -> must bar with DeniedByHook
-    // Call 3: shell("rm foo") -> deny rule, hook returns Pass -> MUST remain DeniedByRule
     *hooks.pre_tool.lock().unwrap() = vec![
         HookReport {
             verdict: PreToolVerdict::Ask {
@@ -408,13 +394,11 @@ async fn pre_tool_cannot_widen_and_forces_ask_without_always_even_in_mode_all() 
         .unwrap();
     assert_eq!(end.stop, Stop::EndTurn);
 
-    // Approver saw ONLY c1, with empty always_key and hook_ask set.
     let asked = approver.requests.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
     assert!(asked[0].always_key().is_empty());
     assert_eq!(asked[0].hook_ask(), Some(("review", Some("confirm echo"))));
 
-    // Inspect journal Tool entries.
     let entries = r.entries(session.id()).await;
     let res = |id: &str| {
         entries
@@ -509,7 +493,6 @@ async fn multi_call_post_tool_defers_hook_entries_after_all_tool_entries() {
         "all Tool entries must come before deferred PostTool Hook entries: {kinds:?}"
     );
 
-    // Second request carries both hook notes.
     let reqs = r.engine.seen();
     let second_body = std::str::from_utf8(&reqs[1].body).unwrap();
     assert!(second_body.contains("checked a.txt"));
@@ -520,7 +503,6 @@ async fn multi_call_post_tool_defers_hook_entries_after_all_tool_entries() {
 async fn stop_hook_continues_up_to_bound_then_stops_with_stop_bound_reached() {
     let dir = TempDir::new("hooks-stop-bound");
     let hooks = Arc::new(ScriptedHooks::default());
-    // 3 Continue verdicts -> first 2 continue, 3rd hits STOP_RETURNS_MAX (2) and stops.
     *hooks.stop.lock().unwrap() = (1..=3)
         .map(|n| HookReport {
             verdict: StopVerdict::Continue {
@@ -675,13 +657,11 @@ async fn pre_compact_session_start_replay_and_session_end_full_lifecycle() {
         .unwrap();
     assert_eq!(compacted.stop, Stop::Compacted);
 
-    // Summary request (3rd request) includes pre_compact instruction, NOT the failed hook output.
     let reqs = r.engine.seen();
     let summary_body = std::str::from_utf8(&reqs[2].body).unwrap();
     assert!(summary_body.contains("Preserve all API decisions verbatim."));
     assert!(!summary_body.contains("flaky-compact"));
 
-    // End session: runs session_end, emits failure visibly, never mutates journal.
     let entries_before_end = r.entries(session.id()).await.len();
     session
         .end_session(SessionEndReason::Exit, CancellationToken::new())
@@ -707,15 +687,12 @@ async fn pre_compact_session_start_replay_and_session_end_full_lifecycle() {
         }
     )));
 
-    // Verify lifecycle call log order:
     let calls = hooks.calls();
     assert!(calls.contains(&"session_start:new".to_owned()));
     assert!(calls.contains(&"pre_compact:manual".to_owned()));
     assert!(calls.contains(&"session_start:compact".to_owned()));
     assert!(calls.contains(&"session_end:exit".to_owned()));
 
-    // REPLAY INVARIANT: reopen session in a fresh Harness with hooks configured.
-    // Zero hooks may run on open/replay, and projection request bytes must match!
     let session_id = session.id();
     let orig_entries = r.entries(session_id).await;
     drop(events);
@@ -745,8 +722,6 @@ async fn pre_compact_session_start_replay_and_session_end_full_lifecycle() {
     let reopened_body = summary_request_body(r2.entries(reopened.id()).await);
     assert_eq!(orig_body, reopened_body);
 
-    // Only when the next prompt runs does `session_start:continue` fire (after `user_prompt` passes so a blocked
-    // prompt writes nothing to the journal).
     reopened
         .prompt(UserInput::typed("turn three"), CancellationToken::new())
         .await
@@ -888,7 +863,6 @@ async fn notify_approval_runs_detached_without_delaying_turn_and_reports_timeout
         .unwrap(),
     );
 
-    // Approver that immediately approves the write call; if `notify` blocked `ask()`, the turn would take >= 500ms.
     let r = rig()
         .tools(Arc::new(AllowAll))
         .hooks(hooks as Arc<dyn Hooks>)
@@ -915,7 +889,6 @@ async fn notify_approval_runs_detached_without_delaying_turn_and_reports_timeout
         "detached notify hook with 500ms timeout must NOT delay turn (took {turn_elapsed:?})"
     );
 
-    // Wait up to 2 s for the detached slow notify hook to hit its 500 ms timeout and report hook_timeout.
     let mut saw_timeout = false;
     let deadline = Instant::now() + Duration::from_secs(2);
     while Instant::now() < deadline {
@@ -979,11 +952,9 @@ async fn answer_only_phase_runs_user_prompt_once_and_does_not_bounce_stop_hook()
         .tools(Arc::new(AllowAll))
         .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
         .build(vec![
-            // Phase 1: bounced twice (STOP_RETURNS_MAX = 2), then accepted on the 3rd reply.
             Step::reply(&["draft 1"]),
             Step::reply(&["draft 2"]),
             Step::reply(&["not json yet"]),
-            // Phase 2 (`answer_only` repair): single turn, tool_choice: "none", must not bounce.
             Step::reply(&[r#"{"ok":true}"#]),
         ]);
     let session = r.harness.new_session(tool_spec(&dir)).await.unwrap();
@@ -1048,7 +1019,6 @@ async fn answer_only_phase_runs_user_prompt_once_and_does_not_bounce_stop_hook()
     );
 }
 
-/// An approver that records every `ApprovalRequest` and rejects it so frozen files stay untouched.
 #[derive(Default)]
 struct RejectingApprover {
     requests: Mutex<Vec<ApprovalRequest>>,
@@ -1076,30 +1046,24 @@ fn frozen_hook_verdicts() -> Vec<HookReport<PreToolVerdict>> {
         failures: Vec::new(),
     };
     vec![
-        // 1) Positive control: carved-out writable file + Pass.
         report(PreToolVerdict::Pass),
-        // 2) Frozen file + Pass (JSON "allow" maps to Pass).
         report(PreToolVerdict::Pass),
-        // 3) Frozen file + Ask.
         report(PreToolVerdict::Ask {
             hook: "review".into(),
             origin: HookOrigin::User,
             reason: Some("double check".into()),
         }),
-        // 4) Frozen file + Deny (stricter refusal wins without asking).
         report(PreToolVerdict::Deny {
             hook: "policy".into(),
             origin: HookOrigin::User,
             reason: "blocked by hook".into(),
         }),
-        // 5) Rewrite (ask: None) redirecting writable carve-out into frozen path.
         report(PreToolVerdict::Rewrite {
             hook: "rw".into(),
             origin: HookOrigin::User,
             arguments: json!({"path": "tests/spec.rs", "content": "rewritten"}).to_string(),
             ask: None,
         }),
-        // 6) Rewrite + Ask redirecting writable file into frozen path.
         report(PreToolVerdict::Rewrite {
             hook: "rw-ask".into(),
             origin: HookOrigin::User,
@@ -1110,7 +1074,6 @@ fn frozen_hook_verdicts() -> Vec<HookReport<PreToolVerdict>> {
                 Some("confirm rewrite".into()),
             )),
         }),
-        // 7) Rewrite redirecting `move` source to a frozen file.
         report(PreToolVerdict::Rewrite {
             hook: "rw-move".into(),
             origin: HookOrigin::User,

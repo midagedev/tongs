@@ -1,21 +1,4 @@
 #![cfg(test)]
-//! The summary request and its second ask, byte for byte (design §8, "The second ask"): a session that lists a tool is
-//! asked for a summary, answers with a call, and is asked once more. The two request bodies the server read are
-//! `tests/golden/compaction/01.request.json` (the first ask) and `02.request.json` (the second):
-//!
-//! - the first ask is what an ordinary request's bytes are, with the instruction for its last message: nothing about it
-//!   changed with the second ask's rule;
-//! - the second ask is the first with one line after the instruction and `"tool_choice":"none"` among the request's own
-//!   fields, and not a byte else, so the server's cache of the first holds.
-//!
-//! A change to those bytes fails the comparison. The goldens are request bodies, outside the digest (design §3.2), so
-//! no wire version moves with them, and a re-record is:
-//!
-//! ```text
-//! TONGS_RECORD=1 cargo test -p tongs-core --test summary_retry
-//! ```
-//!
-//! Re-recording is refused when `CI` is set.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -38,14 +21,11 @@ use tongs_fake::{FakeServer, Profile, RecordedRequest, Reply, ToolCallReply};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// The line the second ask appends after a call (`compaction::AGAIN_CALLED`, private there).
 const ASK_AGAIN_CALLED: &str = "Answer with the summary as text; call no tool.";
 
-/// A summary a request can be answered with.
 const SUMMARY: &str =
     "The user asked about alpha, beta and gamma, and each was answered in one word.";
 
-/// A test-only tool the summary request lists and the model calls in vain: it is never run.
 struct Look {
     spec: ToolSpec,
 }
@@ -92,7 +72,6 @@ fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// A server in bloomery's dialect that answers `replies` in order.
 async fn serve(replies: impl IntoIterator<Item = Reply>) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Bloomery)
         .replies(replies)
@@ -100,7 +79,6 @@ async fn serve(replies: impl IntoIterator<Item = Reply>) -> Res<FakeServer> {
         .await?)
 }
 
-/// A harness over a memory store, with `look` as its one tool.
 async fn harness(server: &FakeServer) -> Res<Harness> {
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
     let id = engine.id().clone();
@@ -122,7 +100,6 @@ async fn harness(server: &FakeServer) -> Res<Harness> {
     )?)
 }
 
-/// The chat requests the server was sent, in order.
 fn chats(server: &FakeServer) -> Vec<RecordedRequest> {
     server
         .requests()
@@ -131,7 +108,6 @@ fn chats(server: &FakeServer) -> Vec<RecordedRequest> {
         .collect()
 }
 
-/// Whether the environment variable `name` is set to something. This and nothing else here reads the environment.
 #[expect(
     clippy::disallowed_methods,
     reason = "R18: the one place this test reads the environment"
@@ -140,7 +116,6 @@ fn flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
-/// Compares `body` with the golden file `name`, or writes it when `TONGS_RECORD` is set (refused when `CI` is).
 fn golden(name: &str, body: &str) {
     let path = root().join("tests/golden/compaction").join(name);
     match (flag("TONGS_RECORD"), flag("CI")) {
@@ -166,7 +141,6 @@ fn golden(name: &str, body: &str) {
     }
 }
 
-/// The body's messages.
 fn messages(body: &str) -> Vec<Value> {
     let mut value: Value = serde_json::from_str(body).unwrap();
     serde_json::from_value(value["messages"].take()).expect("a body with a list of messages")
@@ -178,7 +152,6 @@ async fn the_second_ask_after_a_call_is_the_first_with_one_line_and_tool_choice_
         Reply::text("alpha is one."),
         Reply::text("beta is two."),
         Reply::text("gamma is three."),
-        // The summary request is answered with a call to the one tool it lists.
         Reply::tool_call(ToolCallReply::new("c1", "look", r#"{"what":"alpha"}"#)),
         Reply::text(SUMMARY),
     ])
@@ -214,8 +187,6 @@ async fn the_second_ask_after_a_call_is_the_first_with_one_line_and_tool_choice_
     golden("01.request.json", first);
     golden("02.request.json", second);
 
-    // The relation the two goldens hold, stated: everything but the request's last message and its one new field is the
-    // first ask's own.
     let (first_messages, second_messages) = (messages(first), messages(second));
     let (last_first, before_first) = first_messages.split_last().expect("messages");
     let (last_second, before_second) = second_messages.split_last().expect("messages");

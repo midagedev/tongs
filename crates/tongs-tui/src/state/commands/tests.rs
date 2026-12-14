@@ -7,7 +7,6 @@ use crate::state::tests::{
 };
 use crate::state::{State, reduce};
 
-/// A state whose header is drawn (so `/model` has a model and an engine to name), its opening rows read.
 fn opened_state(cols: u16, rows: u16) -> State {
     let mut s = state(cols, rows);
     event(
@@ -23,7 +22,6 @@ fn opened_state(cols: u16, rows: u16) -> State {
     s
 }
 
-/// Types `line` and presses Enter.
 fn run_line(s: &mut State, line: &str) -> Vec<Effect> {
     type_text(s, line);
     enter(s)
@@ -145,7 +143,6 @@ fn sessions_and_tree_are_what_their_keys_are() {
         !by_command.tree_open(),
         "the UI opens nothing by itself: the host's decision comes first"
     );
-    // The host lets the key through when it has a tree to open.
     reduce(&mut by_command, Msg::Key(Key::ctrl('t')));
     assert!(
         by_command.tree_open() && by_key.tree_open(),
@@ -253,7 +250,6 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
         },
     );
     run_line(&mut s, "/model");
-    // With several engines the answer is a menu; Esc puts it in the transcript, whole.
     press(&mut s, KeyCode::Esc);
     assert!(
         committed(&mut s)
@@ -264,7 +260,6 @@ fn model_names_what_serves_the_chat_and_the_engines_only_when_there_are_several(
     );
 }
 
-/// Engines as the host writes them.
 fn engines(names: &[&str]) -> Vec<Engine> {
     names
         .iter()
@@ -274,7 +269,6 @@ fn engines(names: &[&str]) -> Vec<Engine> {
         .collect()
 }
 
-/// `/model NAME` on a state that knows the engines `fast` and `local` and is on `local`.
 fn switching_state() -> State {
     let mut s = opened_state(140, 24);
     event(
@@ -325,7 +319,6 @@ fn model_with_the_name_of_an_engine_of_the_config_asks_the_host_to_switch_and_th
         "one row says where the chat stands: {rows:?}"
     );
     run_line(&mut s, "/model");
-    // With several engines the answer is a menu; Esc puts it in the transcript, whole.
     press(&mut s, KeyCode::Esc);
     let rows = committed(&mut s);
     assert!(
@@ -406,7 +399,6 @@ fn escape_during_the_connection_stops_it_and_what_was_typed_meanwhile_goes_after
 
 #[test]
 fn model_with_a_word_that_is_no_engine_of_the_config_never_prints_a_command_for_it() {
-    // A model's name, not an engine's: the command would start nothing.
     let mut s = opened_state(140, 24);
     event(
         &mut s,
@@ -628,7 +620,6 @@ fn a_session_that_opens_in_place_of_this_one_leaves_nothing_of_the_last_on_the_s
     );
 }
 
-/// The hint row: the last row of the screen.
 fn hint_row(s: &State) -> String {
     screen(s).0.last().cloned().unwrap_or_default()
 }
@@ -668,7 +659,6 @@ fn one_name_the_letters_start_is_named_with_its_help_and_the_tab_that_writes_it(
 #[test]
 fn tab_adds_the_space_an_argument_follows_after() {
     let mut s = opened_state(100, 24);
-    // 2026-12-11: `/mode` shares the start of `/model`, so the name is written out in full before Tab adds the space.
     type_text(&mut s, "/model");
     tab(&mut s);
     assert_eq!(
@@ -720,12 +710,12 @@ fn the_names_are_cut_whole_with_an_ellipsis_inside_a_narrow_row() {
         row.chars().count() <= 40 && row.contains('…'),
         "the row says it is cut and stays inside the width: {row:?}"
     );
-    // 2026-12-11, re-pinned: this pinned `  /help  /sessions  /tree  /new  …` (four names, 34 cells) and a row that ended
-    // in the `…`, which was the list taking the columns of the status line's model name: the status line stood beside the
+    // RE-PIN(2026-12-11): this pinned ` /help /sessions /tree /new …` (four names, 34 cells) and a row that ended in
+    // the `…`, which was the list taking the columns of the status line's model name: the status line stood beside the
     // list only when it was whole or less one name, so at 40 columns the model name was dropped for one more command.
-    // The list is what is cut now and the status line is whole (`qwen-27b`, 8 cells): a form of the list and its two-cell
-    // gap must fit beside it, so 34 + 2 + 8 = 44 > 40 refuses the four names and 28 + 2 + 8 = 38 <= 40 takes three and the
-    // `…`. The names are still cut whole from the end, never mid-word.
+    // The list is what is cut now and the status line is whole (`qwen-27b`, 8 cells): a form of the list and its
+    // two-cell gap must fit beside it, so 34 + 2 + 8 = 44 > 40 refuses the four names and 28 + 2 + 8 = 38 <= 40 takes
+    // three and the `…`. The names are still cut whole from the end, never mid-word.
     assert!(
         row.starts_with("  /help  /sessions  /tree  …") && row.trim_end().ends_with("qwen-27b"),
         "names are cut whole from the end, never mid-word, and the model name stays: {row:?}"
@@ -834,12 +824,10 @@ fn a_command_beside_a_running_turn_is_offered_too() {
     );
 }
 
-/// Presses `code`.
 fn press(s: &mut State, code: KeyCode) -> Vec<Effect> {
     reduce(s, Msg::Key(Key::plain(code)))
 }
 
-/// A state with the config's engines named and, when `running`, a turn running.
 fn refusing_state(running: bool) -> State {
     let mut s = opened_state(100, 24);
     event(
@@ -859,18 +847,14 @@ fn refusing_state(running: bool) -> State {
 #[test]
 fn a_refused_line_stays_in_the_composer_exactly_as_typed_with_the_caret_at_its_end() {
     for (line, running) in [
-        // Unknown: the second sentence is the person's.
         ("/src is where the parser lives, please read it", false),
         ("/sesions", false),
         ("/", false),
-        // Malformed.
         ("/help me debug this parser", false),
         ("/new src/a.rs", false),
         ("/model a b", false),
-        // A command that cannot run now.
         ("/new", true),
         ("/sessions", true),
-        // `/model NAME`: an engine of the config, and a word that is none.
         ("/model fast", true),
         ("/model qwen3-14b", false),
     ] {
@@ -955,8 +939,6 @@ fn a_refused_line_given_back_is_run_by_enter_once_the_refusal_no_longer_holds() 
 
 #[test]
 fn a_near_name_is_offered_only_from_three_letters_and_the_refusal_after_enter_still_suggests() {
-    // 2026-12-11: `/e` left this list (it starts `/edit` now, which the row offers); `/x` replaces it. 2026-12-12:
-    // `/me` left it for `/memory`; `/mx` replaces it.
     for text in ["/x", "/w", "/mx", "/hx"] {
         let mut s = opened_state(100, 24);
         type_text(&mut s, text);
@@ -981,7 +963,6 @@ fn a_near_name_is_offered_only_from_three_letters_and_the_refusal_after_enter_st
     );
 }
 
-/// A state whose active turn's message is `prompt`, with the tree read.
 fn state_whose_last_message_is(prompt: &str) -> State {
     let mut s = opened_state(80, 24);
     let mut tree = tree_with_prompts();
@@ -1175,11 +1156,8 @@ fn an_edit_a_turn_ends_leaves_a_text_that_needed_no_escape_as_it_is() {
     );
 }
 
-/// The rows `/model` just committed, as text.
 fn model_answer(s: &mut State) -> Vec<String> {
     run_line(s, "/model");
-    // With several engines the answer is a menu; Esc puts it in the transcript, whole (with one it is there already, and
-    // Esc on an empty composer does nothing).
     press(s, KeyCode::Esc);
     committed(s)
 }
@@ -1275,7 +1253,6 @@ fn slash_skills_and_skill_invocation_work_in_state() {
         },
     );
 
-    // `/skills` asks the host for the catalog.
     type_text(&mut s, "/skills");
     assert_eq!(enter(&mut s), [Effect::ListSkills]);
 
@@ -1299,7 +1276,6 @@ fn slash_skills_and_skill_invocation_work_in_state() {
         "/skills draws the loaded skills: {shown}"
     );
 
-    // `/<name> [text]` sends a user message asking the model to use the skill.
     type_text(&mut s, "/commit fix typo in docs");
     assert_eq!(
         enter(&mut s),
@@ -1308,7 +1284,6 @@ fn slash_skills_and_skill_invocation_work_in_state() {
         }]
     );
 
-    // Finish the turn so the next skill invocation starts immediately.
     event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
 
     type_text(&mut s, "/commit");
@@ -1319,13 +1294,10 @@ fn slash_skills_and_skill_invocation_work_in_state() {
         }]
     );
 
-    // Built-in `/help` still wins over a skill named `help`.
     event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
     type_text(&mut s, "/help");
     assert_eq!(enter(&mut s), [], "built-in /help wins and submits nothing");
 
-    // An escaped skill name (`//commit`) queued during a turn comes back escaped when the turn is
-    // stopped, so pressing Enter again sends `/commit` as a plain message, not the skill.
     event(&mut s, UiEvent::TurnStarted);
     type_text(&mut s, "//commit");
     assert_eq!(enter(&mut s), [], "queued during running turn");

@@ -1,13 +1,9 @@
-//! Approvers a test or a CLI flag can use: allow everything, deny everything, and a scripted list of answers that also
-//! records what it was asked.
-
 use std::collections::VecDeque;
 use std::sync::{Mutex, PoisonError};
 
 use super::{ApprovalError, ApprovalRequest, Approver, Decision};
 use crate::tools::seam::BoxFuture;
 
-/// Allows every request (the CLI's `--allow-all`; the session's first `policy` entry records it).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AllowAll;
 
@@ -24,14 +20,12 @@ impl Approver for AllowAll {
     }
 }
 
-/// Rejects every request with a fixed reason.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DenyAll {
     why: String,
 }
 
 impl DenyAll {
-    /// A denier that gives `why` for every request.
     #[must_use]
     pub fn new(why: &str) -> Self {
         Self {
@@ -54,8 +48,6 @@ impl Approver for DenyAll {
     }
 }
 
-/// Answers from a list, one answer per request in order, and keeps every request it was asked. An empty list is a
-/// transport error by name, never a panic.
 #[derive(Debug)]
 pub struct Scripted {
     answers: Mutex<VecDeque<Result<Decision, ApprovalError>>>,
@@ -63,7 +55,6 @@ pub struct Scripted {
 }
 
 impl Scripted {
-    /// A scripted approver that answers with `answers`, first to last.
     #[must_use]
     pub fn new(answers: Vec<Result<Decision, ApprovalError>>) -> Self {
         Self {
@@ -72,7 +63,6 @@ impl Scripted {
         }
     }
 
-    /// Every request asked so far, in order.
     #[must_use]
     pub fn asked(&self) -> Vec<ApprovalRequest> {
         self.asked

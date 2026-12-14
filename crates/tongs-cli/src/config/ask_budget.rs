@@ -1,19 +1,11 @@
-//! The `ask_budget` setting: whether a start may ask its server once whether it takes a thinking budget (design §4.2, `effort`).
-
-/// Whether the one request that asks a server whether it refuses `reasoning_budget` may be made.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum AskBudget {
-    /// A start whose entry declares no `effort_field`, whose server declares no budget and for whose engine no fact is kept
-    /// makes the one request, before its first turn, and keeps what it came to.
     #[default]
     On,
-    /// No such request is made: nothing is sent to find out, and a start sends a budget only where something already says the
-    /// server takes one.
     Off,
 }
 
 impl AskBudget {
-    /// The setting a word names, when it names one.
     pub(crate) fn word(word: &str) -> Option<Self> {
         match word {
             "on" => Some(Self::On),
@@ -22,7 +14,6 @@ impl AskBudget {
         }
     }
 
-    /// The word of this setting: the inverse of [`AskBudget::word`].
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::On => "on",
@@ -30,7 +21,6 @@ impl AskBudget {
         }
     }
 
-    /// Whether the request may be made.
     pub(crate) const fn may_ask(self) -> bool {
         matches!(self, Self::On)
     }

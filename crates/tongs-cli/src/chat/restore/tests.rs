@@ -1,6 +1,3 @@
-//! The replay of a real journal: a session run through the harness against the fake server (a `write` the approver
-//! allows, in a temporary work folder; no command is run), read back and drawn.
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -35,7 +32,6 @@ use crate::chat::map::{Now, Running};
 use crate::chat::tests::journals::{Dir, harness, harness_seeing, stored};
 use crate::chat::tests::screen::Screen;
 
-/// Runs "write a note" in a new session: the model writes `note.txt`, then answers.
 async fn written(dir: &Path) -> (SessionId, Arc<DirStore>, FakeServer) {
     let fake = FakeServer::builder(Profile::Slot)
         .replies([
@@ -65,12 +61,10 @@ async fn written(dir: &Path) -> (SessionId, Arc<DirStore>, FakeServer) {
     (session.id(), store, fake)
 }
 
-/// Draws `tree`'s replay on an 80×24 terminal and returns the text.
 fn drawn(tree: &tongs_core::tree::Tree) -> String {
     drawn_in(tree, Motion::Reduced)
 }
 
-/// [`drawn`] with `motion`: the first frame after the replay.
 fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
     let replay = replay(tree);
     let mut chat = Controller::new(Config {
@@ -109,7 +103,6 @@ fn drawn_in(tree: &tongs_core::tree::Tree, motion: Motion) -> String {
     screen.text()
 }
 
-/// A harness over a directory of journals whose tools are the built-in ones and `todo`, allowed without asking.
 async fn todo_harness(dir: &Path, fake: &FakeServer) -> (Harness, Arc<DirStore>) {
     use tongs_core::engine::Engine as _;
     use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
@@ -141,8 +134,6 @@ async fn todo_harness(dir: &Path, fake: &FakeServer) -> (Harness, Arc<DirStore>)
     (harness, store)
 }
 
-/// A reopened session shows the todo rows it committed (the call's row, the person's edit) and holds the list of its
-/// path; the live region starts empty: a restored run is not one going now.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_reopened_session_shows_the_todo_rows_it_committed_and_draws_no_live_checklist() {
     use tongs_core::todo::{Number, TodoEdit};
@@ -207,7 +198,6 @@ async fn a_reopened_session_shows_the_todo_rows_it_committed_and_draws_no_live_c
         (1, 1),
         "the call that set the list is one row, the person's edit is one: {events:?}"
     );
-    // Drawn as the chat draws a session whose process lists the tool (`todo` on in its config).
     let mut chat = Controller::new(Config {
         cols: 80,
         rows: 24,
@@ -251,7 +241,6 @@ async fn a_reopened_session_shows_the_todo_rows_it_committed_and_draws_no_live_c
         text.contains("todo: done \"fix the bound\""),
         "the edit's row as it was committed: {text}"
     );
-    // The live region starts empty: a restored run is not one going now, so the checklist's rows are not on screen.
     for live in ["  ✓ 1 done", "  ● fix the bound", "  · run the tests"] {
         assert!(
             !text.contains(live),
@@ -332,10 +321,6 @@ async fn a_replayed_meter_is_drawn_at_its_final_value_never_filling_from_zero() 
     );
 }
 
-/// Fires `cancel` once the run that is on has streamed `text`, all of it: the gate is the answer arriving, as the
-/// session's events say it, and no length of time. A stalled reply (`Reply::stall`) sends its text and holds the stream
-/// open, so the run is then waiting for more and the partial entry it leaves holds exactly `text`: the text is added to
-/// the answer before its event is sent, and the token is read at the run's next await.
 fn cancel_once_streamed(
     mut events: EventStream,
     text: &'static str,
@@ -345,7 +330,6 @@ fn cancel_once_streamed(
         let mut streamed = String::new();
         while let Some(event) = events.next().await {
             if let Event::RunStarted { .. } = event {
-                // Each run starts the count again: the events of the runs before it are read first.
                 streamed.clear();
             } else if let Event::TextDelta { text: piece } = event {
                 streamed.push_str(&piece);
@@ -358,7 +342,6 @@ fn cancel_once_streamed(
     })
 }
 
-/// The UI events of `tree`'s replay.
 fn events_of(tree: &tongs_core::tree::Tree) -> Vec<UiEvent> {
     replay(tree)
         .messages
@@ -413,7 +396,6 @@ async fn a_journal_of_three_runs_replays_each_closed_once_as_it_ended() {
     let tree = Journal::view(&*store, session.id()).await.unwrap();
     let events = events_of(&tree);
 
-    // Each run is closed once, before the next message: as live, never two runs open at once.
     let mut open = false;
     let mut ends = Vec::new();
     for event in &events {
@@ -476,8 +458,6 @@ async fn a_stopped_answer_the_next_message_carried_replays_once_where_it_was_dra
         "the second message carried the stopped answer"
     );
 
-    // Predicted from the journal: the story's message, its text once (the cut draws it; the partial it repeats is
-    // skipped), the stop, then the second message and its answer.
     let drawn: Vec<String> = events_of(&tree)
         .iter()
         .filter_map(|event| {
@@ -605,8 +585,6 @@ async fn a_note_in_a_journal_replays_as_the_dim_row_where_the_journal_holds_it()
     );
 }
 
-/// The `ToolFinished` rows of `events`, each with the name it failed by (`None` for one that did not fail) and whether its
-/// row says `name: …` under it.
 fn failed_rows(events: &[UiEvent]) -> Vec<(Option<&str>, bool)> {
     events
         .iter()
@@ -907,8 +885,6 @@ async fn a_reopened_check_note_is_drawn_as_wrapped_check_rows_not_one_cut_note_r
     );
 }
 
-/// The rows an empty answer can draw, from `events` in order: its own row, and the dim row of its note, which is not
-/// drawn.
 fn empty_rows(events: &[UiEvent]) -> Vec<&UiEvent> {
     events
         .iter()
@@ -940,7 +916,6 @@ async fn an_empty_answer_a_run_asked_again_replays_as_the_rows_it_drew_live_once
         .prompt(UserInput::typed("hello"), CancellationToken::new())
         .await
         .unwrap();
-    // What the chat drew as the run went: every core event through the mapper, as the controller does.
     let mut mapper = crate::chat::map::Mapper::new(None);
     let mut drawn_live = Vec::new();
     while let Some(event) = live.try_next() {
@@ -994,8 +969,6 @@ fn an_unfinished_answer_in_a_journal_names_how_it_ended() {
 async fn a_call_a_dead_run_left_started_shows_as_interrupted() {
     let dir = Dir::new("dead");
     let (id, written_store, fake) = written(&dir.0).await;
-    // The run dies after the `started` line: what follows it never reached the disk. The shortened journal is stored in
-    // a directory no `Session` has locked (`journals::stored`), so the open below is the first lock there is.
     let journal = written_store.read(&id).await.unwrap();
     let text = std::str::from_utf8(&journal).unwrap();
     let cut = text.find(r#""kind":"started""#).unwrap();
@@ -1045,8 +1018,6 @@ async fn a_session_whose_run_is_alive_is_not_listed_as_left_behind() {
         };
         line(only, *lock, &viewpoint)
     };
-    // The run that wrote the call is alive: it holds the session's lock, and its call has no result yet because it is
-    // running, which is how every effectful call looks for as long as it runs.
     let alive = store.lock(&id).await.unwrap();
     let running = text_of(&read_held(&root, Holder::fixed(2)).await.unwrap());
     assert!(
@@ -1054,7 +1025,6 @@ async fn a_session_whose_run_is_alive_is_not_listed_as_left_behind() {
         "a live session's running call is not one a run left behind: {running}"
     );
     drop(alive);
-    // The run is dead: nobody holds the lock, and the call began and has no result, as a repair at the next open says.
     let dead = text_of(&read_held(&root, Holder::fixed(2)).await.unwrap());
     assert!(
         dead.ends_with("(a call was running when its run ended)"),
@@ -1090,13 +1060,11 @@ fn an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed() {
 
     use crate::chat::tests::fixtures::tool;
 
-    // The arguments as the model sent them: spaced, with a hidden character and past the bound.
     let arguments = format!(
         "{{\n  \"query\": \"a  b\",\n  \"note\": \"\u{202e}x\",\n  \"text\": \"{}\"\n}}",
         "y".repeat(5_000)
     );
     let registered = "mcp__docs__search";
-    // The live row: the events the engine gives, mapped as the chat maps them.
     let mut mapper = crate::chat::map::Mapper::new(None);
     let server = ServerName::new("docs").unwrap();
     let own = McpToolName::new(&server, "search").unwrap();
@@ -1150,8 +1118,6 @@ fn an_mcp_calls_row_in_a_reopened_session_shows_the_text_the_live_row_showed() {
     );
 }
 
-/// The text a call's row shows when the mapper is told the call streamed `arguments`, was planned with `effects` and
-/// started: `None` for a row with no detail.
 fn live_row(
     tool_name: &str,
     arguments: &str,
@@ -1196,10 +1162,6 @@ fn live_row(
     command.clone()
 }
 
-/// A reopened session's row for a call is the live row's. Every tool the chat registers apart from the servers' (the
-/// built-in ones with the chat's check table, the two memory ones and `tell`) is planned by the core's registry in a real
-/// work folder, the mapper draws the live row from the effects that plan made, and `call_view` draws the replayed row from
-/// the arguments alone. The calls are the shapes a model sends: a path, no path, a blank path, a note, a move.
 #[test]
 fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers() {
     use tongs_core::memory::{Day, Notebook, Places};
@@ -1301,7 +1263,6 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
         }
         covered.push(name);
     }
-    // A tool the registry holds and no call above plans is a tool whose row this test does not compare.
     for spec in registry.specs() {
         assert!(
             covered.contains(&spec.name().as_str()),
@@ -1311,7 +1272,6 @@ fn a_reopened_calls_row_is_the_live_rows_text_for_every_tool_the_chat_registers(
     }
 }
 
-/// The answer text of each request entry `firsts` names, with the move's word, in journal order.
 fn named_firsts(tree: &tongs_core::tree::Tree) -> Vec<(String, MoveKind)> {
     let firsts = firsts(tree);
     tree.resident_entries()
@@ -1328,7 +1288,6 @@ fn named_firsts(tree: &tongs_core::tree::Tree) -> Vec<(String, MoveKind)> {
         .collect()
 }
 
-/// The move rows a replay of `path` sends, with the counts of the request each follows.
 fn move_reads(tree: &tongs_core::tree::Tree, path: &[Arc<Entry>]) -> Vec<UiEvent> {
     replay_entries(tree, path)
         .messages
@@ -1366,13 +1325,10 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
     ask("one").await.unwrap();
     let first = session.tree().await.unwrap().tree().active_entry();
     ask("two").await.unwrap();
-    // An edit: a new head before the second turn's message, and a message on it.
     session.branch(first, name("b1")).await.unwrap();
     ask("two again").await.unwrap();
-    // A switch back, and a turn on it.
     session.switch(&HeadName::main()).await.unwrap();
     ask("three").await.unwrap();
-    // A retry of that turn: a new head where its request ended, and the request again.
     let third = session.tree().await.unwrap().tree().active_entry();
     let at = session
         .tree()
@@ -1383,7 +1339,6 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
         .unwrap();
     session.branch(at, name("b2")).await.unwrap();
     session.resume_run(CancellationToken::new()).await.unwrap();
-    // A switch whose first request is cancelled before its counts, then a turn that is no move's first.
     session.switch(&HeadName::main()).await.unwrap();
     let cancel = CancellationToken::new();
     let stopper = cancel_once_streamed(session.events(), "Once upon", cancel.clone());
@@ -1406,7 +1361,6 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
         "each move's first request, by the move's word; the cancelled one pays its move, so \"Fourth.\" is none"
     );
 
-    // Main's path holds the switch's first request: its row, from its own counts, with no bound.
     let reread = |text: &str| {
         tree.resident_entries().find_map(|entry| {
             if let EntryBody::Assistant(assistant) = &entry.body
@@ -1444,15 +1398,12 @@ async fn the_first_request_after_each_move_replays_its_own_count_by_the_move_s_w
     );
 }
 
-/// Three turns, a compaction, and a fourth turn: the journal a compacted chat leaves.
 async fn compacted(dir: &Dir) -> tongs_core::tree::Tree {
     let fake = FakeServer::builder(Profile::Slot)
         .replies([
             Reply::text("First."),
             Reply::text("Second."),
             Reply::text("Third."),
-            // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "The summary."
-            // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
             Reply::text("The summary of the talk: two turns were answered and nothing is open."),
             Reply::text("Fourth."),
         ])
@@ -1525,8 +1476,6 @@ async fn a_compaction_replays_as_the_rule_where_it_happened_with_the_counts_its_
     );
 }
 
-/// Two answered turns, a third the engine refused as too long (the path ends in the person's message), and a compaction
-/// that keeps it: the journal a `context_full` followed by `/compact` leaves.
 async fn compacted_unfinished(dir: &Dir) -> tongs_core::tree::Tree {
     let fake = FakeServer::builder(Profile::Slot)
         .replies([
@@ -1540,8 +1489,6 @@ async fn compacted_unfinished(dir: &Dir) -> tongs_core::tree::Tree {
                 ),
                 retry_after: None,
             },
-            // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "The summary."
-            // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
             Reply::text("The summary of the talk: two turns were answered and nothing is open."),
         ])
         .start()
@@ -1626,7 +1573,6 @@ async fn a_switch_replaying_only_the_tail_still_counts_the_turns_a_compaction_co
     );
 }
 
-/// The cards a run's events become: `ToolFinished` rows of the live mapping, in order.
 fn finished_images(events: &[UiEvent]) -> Vec<Vec<UiImage>> {
     events
         .iter()
@@ -1667,7 +1613,6 @@ async fn a_reopened_session_with_a_picture_shows_the_card_it_showed_and_sends_th
         .prompt(UserInput::typed("what is in it"), CancellationToken::new())
         .await
         .unwrap();
-    // The live card: the run's events, mapped as the chat maps them.
     let mut mapper = crate::chat::map::Mapper::new(None);
     let now = Now {
         mono: Mono(10_000),
@@ -1692,7 +1637,6 @@ async fn a_reopened_session_with_a_picture_shows_the_card_it_showed_and_sends_th
         "the live row of the read carries the file's format, size and bytes"
     );
 
-    // The reopened session's card: replayed from the journal.
     let harness = harness_seeing(&dir.0, &fake, 2).await;
     let session = harness.open_session_with(&id, work()).await.unwrap();
     let tree = Journal::view(&DirStore::new(dir.0.join("sessions"), Holder::fixed(3)), id)
@@ -1714,7 +1658,6 @@ async fn a_reopened_session_with_a_picture_shows_the_card_it_showed_and_sends_th
         "one line of file, format, size and bytes, and no picture:\n{text}"
     );
 
-    // And it sends what it sent.
     session
         .prompt(UserInput::typed("and now"), CancellationToken::new())
         .await
@@ -1831,8 +1774,6 @@ async fn a_reopened_read_row_matches_the_live_row_for_ranged_open_and_cut_reads(
     );
 }
 
-/// Plays `replay` into a fresh `Controller`, returns the transcript screen text, then presses `Ctrl-X` and returns
-/// the `/inspect` overlay text.
 fn draw_replay_and_inspect(id: SessionId, replay: super::Replay) -> (String, String) {
     use tongs_tui::Key;
 
@@ -1992,7 +1933,6 @@ async fn reopening_a_compacted_shed_session_replays_pre_compaction_transcript_an
     fake.shutdown().await.unwrap();
 }
 
-/// In-process hooks exercising added context, rewrite, filter + post feedback, deny, and stop return.
 struct AllHookCases {
     stops: std::sync::atomic::AtomicU32,
 }
@@ -2106,7 +2046,6 @@ impl tongs_core::hooks::Hooks for AllHookCases {
     }
 }
 
-/// Renders committed hook/tool rows from a UI event sequence at 120x30 with normalized tool timing.
 fn render_hook_rows(events: &[UiEvent]) -> Vec<String> {
     let mut s = tongs_tui::State::new(Config {
         cols: 120,
@@ -2324,8 +2263,6 @@ async fn plain_stdout_user_prompt_renders_identical_cleaned_row_to_json_context(
         )
     };
 
-    // Both hooks emit the exact same payload containing ANSI ESC, BEL, and U+202E bidi override:
-    // one as plain non-JSON stdout, the other wrapped in JSON `{"context": "..."}`.
     let (plain_live, plain_reopened) = run_case(
         "plain-stdout-row",
         "printf 'branch\\033[31m\\007\\342\\200\\256main\\nsecond line\\n'",

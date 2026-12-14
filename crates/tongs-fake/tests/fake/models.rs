@@ -1,6 +1,3 @@
-//! `GET /v1/models`: the list by default, and the two answers of a server that has none, so a client's handling of a
-//! hosted API without a model list is tested against a server that really answers so.
-
 use serde_json::Value;
 use tongs_fake::{FakeServer, ModelsRoute, Profile};
 

@@ -1,6 +1,3 @@
-//! The registry: fixed order, schema checks at registration and at call time, the constrainable flag, and a host's own
-//! tool registered beside the built-in ones.
-
 use std::sync::Arc;
 
 use serde_json::json;
@@ -12,7 +9,6 @@ use tongs_core::tools::{
 
 use crate::support::{TempDir, cx_over, toolbox};
 
-/// A host tool: one string argument, a `Host` effect, a fixed answer.
 struct Echo {
     spec: ToolSpec,
 }

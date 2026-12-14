@@ -1,7 +1,3 @@
-//! Gleed against the design sheet: the sheet's text for the character is embedded below, and every state of it is
-//! read back from the cells the module draws, so a changed glyph, a changed ink or a pose the sheet does not hold fails
-//! by name.
-
 use super::*;
 use crate::art::Ink;
 use crate::status::{TICK_MS, tick_of};
@@ -11,14 +7,6 @@ use crate::width::display_width;
 use std::collections::BTreeSet;
 use unicode_width::UnicodeWidthChar;
 
-/// The design sheet's section for Gleed, as the sheet gives it (glyph rows, then the ink rows beside them, cell for
-/// cell). `e` ember glyph, `E` ember reverse (the cell filled with ember, the glyph cut out), `f` the
-/// terminal's foreground, `F` foreground reverse, a blank is nothing drawn.
-///
-/// 2026-12-11, the vision verdict on the header: the idle eyes, row 3 columns 4 and 5, are `▗▗` cut out of
-/// the ember (`E`) where they were `▛▛` drawn in it (`e`), and the three working frames share that row and changed with
-/// it; the failed tip, row 1 column 3, gained `▝` in the foreground, so that row starts `▝▖`. The sheet was changed
-/// with these cells.
 const SHEET: &str = r"== A Gleed: a single teardrop ember
 -- idle
    |    ▗▘   |   |    ee   |
@@ -56,11 +44,8 @@ const SHEET: &str = r"== A Gleed: a single teardrop ember
    | ▟ ╺╺▙   |   | fFFFf   |
    | ▜   ▛   |   | fFFFf   |";
 
-/// Columns of the character's box: the sheet's frame, nine wide.
 const COLS: usize = 9;
 
-/// The three working frames of the sheet's loop (`0 1 0 2`, 320 ms a frame). Nothing draws them yet; they are held
-/// against the sheet here and move to `gleed.rs` with the animation that plays them.
 static WORKING_0: Art<ROWS> = Art::new(
     ["    ▗▘   ", "  ▗▟ ▐   ", " ▟ ▗▗▙   ", " ▜   ▛   "],
     ["    ee   ", "  eeEE   ", " eEEEe   ", " eEEEe   "],
@@ -78,7 +63,6 @@ fn palette() -> Palette {
     Palette::new(Theme::Dark, Depth::TrueColor)
 }
 
-/// Every state of the sheet with the cells the module draws for it.
 fn states() -> [(&'static str, &'static Art<ROWS>); 7] {
     [
         ("idle", Pose::Idle.art()),
@@ -91,14 +75,12 @@ fn states() -> [(&'static str, &'static Art<ROWS>); 7] {
     ]
 }
 
-/// One state of the sheet: its name and its rows.
 struct Sheeted {
     name: String,
     glyphs: Vec<String>,
     inks: Vec<String>,
 }
 
-/// A row of the sheet, `   |<glyphs>|   |<inks>|`.
 fn sheet_row(line: &str) -> Option<(&str, &str)> {
     let rest = line.strip_prefix("   |")?;
     let (glyphs, rest) = rest.split_once('|')?;
@@ -124,8 +106,6 @@ fn sheet() -> Vec<Sheeted> {
     out
 }
 
-/// The sheet's letter for what a cell shows in the dark true-colour palette; the colours of the other depths are read
-/// in the opening's own tests.
 fn letter_of((glyph, style): (char, Style), palette: Palette) -> char {
     let ember = palette.heat(EMBER_HEAT);
     let cut = |style: Style| style.add(Attrs::REVERSE);
@@ -144,7 +124,6 @@ fn letter_of((glyph, style): (char, Style), palette: Palette) -> char {
     }
 }
 
-/// The cells of `art` as a screen holds them, read back as the sheet writes them: glyph rows and ink rows.
 fn rendered(art: &Art<ROWS>, palette: Palette) -> (Vec<String>, Vec<String>) {
     let mut cells = [[(' ', Style::DEFAULT); COLS]; ROWS];
     for drawn in art.drawn() {
@@ -241,8 +220,6 @@ fn only_the_lit_columns_are_drawn_and_the_idle_pose_reaches_the_last_of_them() {
 
 #[test]
 fn gleed_draws_only_glyphs_that_are_one_cell_wide_in_every_terminal() {
-    // `▖▗▘▝▚▞▙▛▜▟` U+2596..U+259F and `▐` U+2590 (`EastAsianWidth-18.0.0.txt` lines 1158 and 1160, N), `╺╸` U+2578 and
-    // U+257A (line 1156, N), `░` U+2591 (line 1158, N).
     let narrow: BTreeSet<char> = "▖▗▘▝▚▞▙▛▜▟▐░╸╺ ".chars().collect();
     for (name, art) in states() {
         for glyph in art.glyphs.iter().flat_map(|row| row.chars()) {
@@ -260,9 +237,6 @@ fn gleed_draws_only_glyphs_that_are_one_cell_wide_in_every_terminal() {
 
 #[test]
 fn the_opening_paints_each_pose_as_the_sheet_has_it_from_the_second_row_and_column() {
-    // The opening's rows 1 to 4 and columns from 1 hold the sheet's four rows, glyph for glyph and ink for ink, as the
-    // screen has them: the placement and the inks of `cards::splash`, not only the statics behind it. The place is
-    // written here again, not read from `cards`, so moving Gleed fails by name.
     const AT: (usize, usize) = (1, 1);
     let sheeted = sheet();
     for (held, name) in [
@@ -296,8 +270,6 @@ fn the_opening_paints_each_pose_as_the_sheet_has_it_from_the_second_row_and_colu
             let read: Vec<(char, char)> = (0..COLS)
                 .map(|col| {
                     let cell = at(AT.0 + index, AT.1 + col);
-                    // A blank that is not filled draws nothing, whatever ink the row around it is in (the row of text
-                    // under the wordmark pads its blanks in its own).
                     let drawn_blank = cell.0 == ' ' && cell.1.attrs.contains(Attrs::REVERSE);
                     let letter = if cell.0 == ' ' && !drawn_blank {
                         ' '
@@ -333,11 +305,6 @@ fn every_held_has_its_own_pose() {
     );
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The eyes at the left of the status rule (2026-12-12).
-
-/// The eyes of a pose as the opening draws them: the two cells of its third row right of the notch (the sheet's
-/// row 3, columns 4 and 5), where every pose keeps its eyes.
 fn pose_eyes(pose: Pose) -> String {
     pose.art()
         .glyphs
@@ -349,7 +316,6 @@ fn pose_eyes(pose: Pose) -> String {
         .collect()
 }
 
-/// How many cells two rows of two differ in.
 fn cells_apart(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     assert_eq!(
@@ -370,7 +336,6 @@ fn every() -> [Eyes; 5] {
     ]
 }
 
-/// The cells of `line`: one `(glyph, style)` for each.
 fn cells_of(line: &Line) -> Vec<(char, Style)> {
     line.spans()
         .iter()
@@ -380,10 +345,10 @@ fn cells_of(line: &Line) -> Vec<(char, Style)> {
 
 #[test]
 fn while_the_machine_works_the_eyes_wink_four_frames_a_step_apart_in_one_cell() {
-    // 2026-12-12: re-pinned. The frames were `▗▗ ▐▗ ▐▐ ▗▐`, a bar that grew to the full height of the row and shrank,
-    // read as a level meter, and its third frame was the waiting eyes. They are the idle eyes winking: the open eye
-    // `▗` and the shut eye `╺` of the opening, the left one shut and open again, then the right one. A step still
-    // changes one cell, the step back to the first frame included. FAIL-first: red against the old frames.
+    // RE-PIN(2026-12-12): The frames were `▗▗ ▐▗ ▐▐ ▗▐`, a bar that grew to the full height of the row and shrank, read
+    // as a level meter, and its third frame was the waiting eyes. They are the idle eyes winking: the open eye `▗` and
+    // the shut eye `╺` of the opening, the left one shut and open again, then the right one. A step still changes one
+    // cell, the step back to the first frame included. FAIL-first: red against the old frames.
     let cycle = ["▗▗", "╺▗", "▗▗", "▗╺"];
     let frame = |tick: u64| Eyes::Working.text(Mono(tick * TICK_MS), Motion::Full);
     for tick in 0..16u64 {
@@ -406,8 +371,6 @@ fn while_the_machine_works_the_eyes_wink_four_frames_a_step_apart_in_one_cell() 
             "step {step}, `{from}` to `{to}`: exactly one cell changes, the step back to the first frame included"
         );
     }
-    // The cost of the wink: the loop's first and third frames are the open eyes the idle state draws too, so a
-    // frozen frame in two cannot be told from idle; the other two are no still state's.
     let idle = pose_eyes(Pose::Idle);
     assert_eq!(
         cycle.iter().filter(|frame| **frame == idle).count(),
@@ -419,7 +382,6 @@ fn while_the_machine_works_the_eyes_wink_four_frames_a_step_apart_in_one_cell() 
         3,
         "and the other two frames are each their own: {cycle:?}"
     );
-    // The frame is a function of the clock alone, read from the same tick as the ember.
     for now in [0, 319, 320, 640, 960, 1_279, 1_280, 60_000] {
         let tick = tick_of(Mono(now));
         assert_eq!(
@@ -432,7 +394,6 @@ fn while_the_machine_works_the_eyes_wink_four_frames_a_step_apart_in_one_cell() 
 
 #[test]
 fn every_still_state_is_the_eyes_of_the_pose_the_opening_gives_that_meaning() {
-    // Said in cells: open, narrowed to slits, shut.
     for (eyes, pose, cells, why) in [
         (Eyes::Idle, Pose::Idle, "▗▗", "open"),
         (Eyes::Waiting, Pose::Waiting, "▐▐", "narrowed to slits"),
@@ -492,9 +453,6 @@ fn the_wink_is_drawn_with_the_open_eye_and_the_shut_eye_and_nothing_else() {
 
 #[test]
 fn no_frame_of_the_working_loop_is_the_waiting_eyes_or_the_shut_ones() {
-    // With no colour the cells are all that tells a working turn from a waiting one: a frame of the loop that was the
-    // waiting eyes put `▐▐waiting: first token` and `▐▐waiting: approval` behind the same cells. The shut eyes are the
-    // failed and done states'. The idle eyes are not named here: two frames of the wink are them, by design.
     let waiting = Eyes::Waiting.text(Mono(0), Motion::Full);
     let shut = Eyes::Failed.text(Mono(0), Motion::Full);
     assert_eq!(waiting, pose_eyes(Pose::Waiting), "the cells compared");
@@ -516,8 +474,6 @@ fn no_frame_of_the_working_loop_is_the_waiting_eyes_or_the_shut_ones() {
 
 #[test]
 fn the_lead_is_the_eyes_and_one_space_three_cells() {
-    // Before words the eyes stand a cell apart from them: their glyphs fill the right half of their cell, so a letter
-    // right after would touch. FAIL-first: red against a lead of the eyes alone.
     for eyes in every() {
         for motion in [Motion::Full, Motion::Reduced] {
             for tick in [0u64, 3, 4, 9, 12] {

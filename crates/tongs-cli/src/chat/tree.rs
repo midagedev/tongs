@@ -1,20 +1,3 @@
-//! The conversation tree as the chat shows it: the core's [`TreeView`] and its prices made into the UI's
-//! [`TreeSnapshot`], what each node's keys do, what a move puts on screen, and the resume card.
-//!
-//! - **Nodes.** A UI node is a turn: the place its run ended, where the conversation can stand. The overlay lists the
-//!   root and each entry whose turn goes on in none of its path children: a turn's last answer, or the call or the
-//!   message a stopped run ended at. The entries inside a turn (its message, the answers that called tools, the
-//!   calls) are left out; a listed node hangs off its nearest listed ancestor, so its parent is the turn before it.
-//! - **Words.** A node's label is its turn's message (the root's is its own), and its prompt is the turn's typed
-//!   messages whole, which an edit sends again in their place.
-//! - **Keys.** Enter goes to the node: a switch when a head names it, else a new head at it. `e` edits its turn's
-//!   prompt: a new head at the entry before the turn's messages, and the edited text sent there. `r` on an answer
-//!   retries it: a new head where its request ended, and the request sent again.
-//! - **Prices.** Each node carries what a move to it would read again, an upper bound (the engine may keep more than
-//!   the reuse fact backs); a price the core does not know is shown as unknown, never as a number ([`ui_price`]), and
-//!   its node stays listed and reachable. Once this chat has sent the engine another session's request, the floors
-//!   the journal backs are gone ([`elsewhere`]).
-
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -32,60 +15,33 @@ use super::restore::{Replay, replay_entries};
 use super::todo;
 use crate::speed::ledger_of;
 
-/// Where Enter on a node goes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
-    /// Make this head the active one: the node is its entry.
     Switch(HeadName),
-    /// Make a new head at the entry and stand there: the next message continues from it.
     Branch(EntryId),
 }
 
-/// What a node's keys do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Choice {
-    /// Enter.
     pub(crate) target: Target,
-    /// `e`: where an edit of the turn's prompt branches; `None` for a node with no typed message (the root).
     pub(crate) edit: Option<EntryId>,
-    /// `r`: where a retry of the node's answer branches, and the turn the new branch starts after (the fork rule
-    /// names it): the one before the node's, as for an edit, since the new answer is a turn beside the old one;
-    /// `None` for a node that is not an answer.
     pub(crate) retry: Option<(EntryId, u32)>,
 }
 
-/// The tree as the overlay shows it, and what its nodes do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Shown {
-    /// What the UI draws.
     pub(crate) snapshot: TreeSnapshot,
-    /// What each node does.
     pub(crate) choices: BTreeMap<NodeId, Choice>,
-    /// The name the next new head takes.
     pub(crate) unused: Option<HeadName>,
 }
 
-/// The active head moved: what the event said, kept until the move's job returns.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Moved {
-    /// A new head at `at` (`Event::Branched`).
-    Branched {
-        /// What the next request on it reads again.
-        price: Price,
-        /// The tip of the path on screen before the move; `None` before the tree was first read.
-        from: Option<EntryId>,
-    },
-    /// Another head is active (`Event::HeadSwitched`).
-    Switched {
-        /// The head that was active.
-        from: HeadName,
-        /// The head now active.
-        head: HeadName,
-    },
+    Branched { price: Price, from: Option<EntryId> },
+    Switched { from: HeadName, head: HeadName },
 }
 
 impl Moved {
-    /// The move `event` announces, made from the path whose tip is `from`; `None` for any other event.
     pub(crate) fn of(event: &Event, from: Option<EntryId>) -> Option<Self> {
         if let Event::Branched { price, .. } = event {
             Some(Self::Branched {
@@ -103,35 +59,19 @@ impl Moved {
     }
 }
 
-/// A refresh's result: the overlay's tree, what a switch puts on screen, the resume card, and the status line's
-/// facts.
 #[derive(Debug, Default)]
 pub(crate) struct Refreshed {
-    /// The overlay's tree.
     pub(crate) shown: Shown,
-    /// The entries of the path a move went to, past where it parts from the old one, played as on a reopen.
     pub(crate) replay: Option<Replay>,
-    /// The tip of the active path: where the next move starts from.
     pub(crate) tip: Option<EntryId>,
-    /// The resume card, when it was asked for.
     pub(crate) card: Option<UiEvent>,
-    /// The session's title; empty until it has one.
     pub(crate) title: String,
-    /// The last request's prompt on the active path, as the engine counted it ([`last_prompt`]); `None` where none did.
     pub(crate) used: Option<Tokens>,
-    /// The images the next request on the active path carries, and how many of them no counted answer follows
-    /// ([`path_images`]).
     pub(crate) images: PathImages,
-    /// The answered requests of the active path with what each measured, for `/stats` (`None` on a light live refresh
-    /// that did not hydrate shed entries, leaving the controller's live ledger intact).
     pub(crate) speeds: Option<Ledger>,
-    /// Whether `shown` covers only the active live window because older entries remain shed; opening `/tree` then
-    /// triggers a full hydrated refresh on demand.
     pub(crate) shed: bool,
 }
 
-/// A refresh's result from the tree read and its prices, both of one snapshot (pure; the runtime works it out off the
-/// loop's thread).
 pub(crate) fn refreshed(
     view: &TreeView,
     prices: &[(EntryId, Price)],
@@ -152,8 +92,6 @@ pub(crate) fn refreshed(
     }
 }
 
-/// A bounded, in-memory refresh built purely from `snapshot`'s live projection window without hydrating shed entries
-/// or walking full-tree switch prices: used after normal turns while `/tree` is closed.
 pub(crate) fn live_refreshed(snapshot: &Snapshot) -> Refreshed {
     let tree = snapshot.live_tree();
     let projected = tree.active_projected();
@@ -171,19 +109,13 @@ pub(crate) fn live_refreshed(snapshot: &Snapshot) -> Refreshed {
     }
 }
 
-/// The images on a path, for the meter and the policy.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct PathImages {
-    /// The images the next request carries: those of the entries it sends (the kept turn and what follows the last
-    /// compaction, or the whole path with none).
     pub(crate) sent: usize,
-    /// Of those, the ones after the last answer that reported a count: the engine has not counted their tokens yet.
     pub(crate) uncounted: usize,
 }
 
 impl PathImages {
-    /// The tally after `added` more images were returned by a call of the run on screen: the request that follows
-    /// carries them, and no count holds them.
     pub(crate) const fn grown(self, added: usize) -> Self {
         Self {
             sent: self.sent.saturating_add(added),
@@ -191,7 +123,6 @@ impl PathImages {
         }
     }
 
-    /// The tally once a request's answer reported its count: it held every image sent before it.
     pub(crate) const fn counted(self) -> Self {
         Self {
             sent: self.sent,
@@ -200,7 +131,6 @@ impl PathImages {
     }
 }
 
-/// How many images a `user` or `tool` entry holds.
 fn images_of(entry: &Entry) -> usize {
     match &entry.body {
         EntryBody::User(user) => usize::from(user.image.is_some()),
@@ -225,11 +155,7 @@ fn images_of(entry: &Entry) -> usize {
     }
 }
 
-/// The images of the request a path sends next: those of the entries the projection sends (from the kept turn of the
-/// last compaction, or all), and of them the ones no answer that reported a count follows. Pure, from the path alone.
 pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
-    // The entries a request carries: with a compaction, from the first of its kept turn to the end (the entries between the
-    // kept turn and the header are sent, the header stands for the rest).
     let sent_from = path
         .iter()
         .enumerate()
@@ -267,9 +193,6 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
         .skip(sent_from)
         .map(|entry| images_of(entry))
         .sum();
-    // Walking back from the tip, the images stand uncounted until an answer that reported a count: it held every image
-    // before it. With none before the last compaction's header (or the path's start), no request has counted what is
-    // sent now, so all of it stands uncounted.
     let mut after = 0;
     let mut counted = false;
     for entry in path.iter().rev() {
@@ -309,11 +232,6 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
     }
 }
 
-/// The prompt of the last request on `path` (root first), as the engine counted it: the nearest answer back from the tip
-/// that reported one. Never the prompt and the completion together (a template may leave an answer's reasoning out of the
-/// next request, so their sum would count tokens that are not sent), and never an estimate: `None` when the last answer
-/// reported no count, when the path has no answer, and when a compaction comes first walking back from the tip, since what
-/// is sent now is the summary and the kept turn, not what that request read.
 pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
     path.iter().rev().find_map(|entry| match &entry.body {
         EntryBody::Assistant(answer) => Some(match answer.usage.reused {
@@ -344,9 +262,6 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
     })?
 }
 
-/// The UI's price of a move: what it reads again at most (all of the prompt with no floor), what the engine keeps (the
-/// floor, none with no floor), and the re-read in seconds when the engine's rate is a fact; unknown (`reread: None`) for
-/// a price the core does not know (`not_reported`, `unknown`, `image_unavailable`).
 pub(crate) fn ui_price(price: &Price) -> TreePrice {
     let (reread, kept, time) = match price {
         Price::Floor {
@@ -367,9 +282,6 @@ pub(crate) fn ui_price(price: &Price) -> TreePrice {
     }
 }
 
-/// `price` once the engine holds another session's request (this chat sent it one since): the journal's floor is
-/// gone, so all of the prompt may be read again. The time is dropped with the floor (it was the floor's re-read);
-/// a price with no floor or no count stays as it is.
 pub(crate) const fn elsewhere(price: Price) -> Price {
     match price {
         Price::Floor { prompt, .. } => Price::NoFloor { prompt, time: None },
@@ -380,23 +292,10 @@ pub(crate) const fn elsewhere(price: Price) -> Price {
     }
 }
 
-/// Whether the engine may still hold what the journal of `session` says: the chat sent it no other session's request.
-/// `sent` is the session whose request the chat sent the engine last, if any; with none sent, every session is held. The
-/// one place that says so: the opening picture's Gleed, the resume card after it and the session list's prices all
-/// read it, so they cannot disagree about one session.
 pub(crate) fn held_by_engine(sent: Option<SessionId>, session: Option<SessionId>) -> bool {
     sent.is_none_or(|sent| Some(sent) == session)
 }
 
-/// What the opening picture says of a session just reopened: the price of the next request on its active head,
-/// as the session list reads a card's and the resume card says it ([`Held::of`] over [`ui_price`]), with the floor
-/// gone ([`elsewhere`]) unless the engine still holds this session's ([`held_by_engine`]). A session with no head has
-/// nothing to hold; one whose price the core does not know holds something of unknown heat. A new session is
-/// [`Held::Empty`], which needs no read.
-///
-/// # Errors
-///
-/// [`SessionError::Busy`] while a run is on, which a session just opened has none of.
 pub(crate) async fn reopened_held(
     session: &Session,
     engine_holds: bool,
@@ -409,8 +308,6 @@ pub(crate) async fn reopened_held(
     Ok(held_by_price(price, engine_holds))
 }
 
-/// What the opening picture says of a reopened session whose next request is priced `price`: the price as the resume card reads
-/// it, with the floor gone unless the engine still holds this session's (`engine_holds`); no price at all is unknown.
 pub(crate) fn held_by_price(price: Option<Price>, engine_holds: bool) -> Held {
     price.map_or(Held::Unknown, |price| {
         let price = if engine_holds {
@@ -422,7 +319,6 @@ pub(crate) fn held_by_price(price: Option<Price>, engine_holds: bool) -> Held {
     })
 }
 
-/// What the engine keeps warm for a move: the floor, or none with no floor; `None` when the core does not know.
 pub(crate) fn kept(price: &Price) -> Option<Tokens> {
     match price {
         Price::Floor { floor, .. } => Some(Tokens(floor.get())),
@@ -431,17 +327,14 @@ pub(crate) fn kept(price: &Price) -> Option<Tokens> {
     }
 }
 
-/// Whole seconds, rounded up: a wait of 300 ms is "~ 1 s", never "~ 0 s".
 fn seconds(time: Millis) -> u32 {
     u32::try_from(time.get().div_ceil(1000)).unwrap_or(u32::MAX)
 }
 
-/// The node's id in the UI: its place in the view's nodes, which a journal only appends to.
 fn node_id(index: usize) -> NodeId {
     NodeId(u64::try_from(index).unwrap_or(u64::MAX))
 }
 
-/// The text of a typed user message; `None` for any other entry.
 fn typed(tree: &Tree, id: EntryId) -> Option<&str> {
     if let EntryBody::User(user) = &tree.get(id)?.body
         && user.origin == Origin::Typed
@@ -452,16 +345,10 @@ fn typed(tree: &Tree, id: EntryId) -> Option<&str> {
     }
 }
 
-/// Whether the overlay lists `node`, given whether a path child goes on in its turn: a header, or an entry its turn
-/// ends at.
 const fn listed(node: &Node, continued: bool) -> bool {
     match node.kind {
         Kind::Header => true,
-        // A cut answer is listed as an answer is: the turn it ends, a place to write on from.
         Kind::User | Kind::Command | Kind::Cut | Kind::Assistant | Kind::Tool => !continued,
-        // A context note is tongs's, not a step a person took: the overlay and its breadcrumb skip it, as they skip a
-        // `partial`. It stays in the journal and as the dim row of the transcript. A head that is a note (a run that
-        // stopped before its request) is shown at the nearest listed entry above it.
         Kind::Note
         | Kind::Hook
         | Kind::Partial
@@ -478,7 +365,6 @@ const fn listed(node: &Node, continued: bool) -> bool {
     }
 }
 
-/// The nearest ancestor of `node` that is not a note: its parent, or the parent's parent when that is a note, and so on.
 fn above_notes<'a>(node: &Node, by_id: &BTreeMap<EntryId, &'a Node>) -> Option<&'a Node> {
     let mut at = node.parent;
     while let Some(parent) = at.and_then(|id| by_id.get(&id).copied()) {
@@ -490,7 +376,6 @@ fn above_notes<'a>(node: &Node, by_id: &BTreeMap<EntryId, &'a Node>) -> Option<&
     None
 }
 
-/// A turn's typed messages, oldest first, walked up from `from` while the turn lasts.
 fn turn_messages(
     view: &TreeView,
     from: EntryId,
@@ -515,8 +400,6 @@ fn turn_messages(
     messages
 }
 
-/// The overlay's tree: the listed nodes, each under its nearest listed ancestor, every one with its price (unknown
-/// where the core does not know it), and the active node: the active head's entry, or its nearest listed ancestor.
 pub(crate) fn shown(view: &TreeView, prices: &[(EntryId, Price)]) -> Shown {
     let tree = view.tree();
     let nodes = view.nodes();
@@ -526,8 +409,6 @@ pub(crate) fn shown(view: &TreeView, prices: &[(EntryId, Price)]) -> Shown {
         .iter()
         .map(|node| (node.id, (node.parent, node.turn)))
         .collect();
-    // The entries a path child goes on from in the same turn. A note is no step (see [`listed`]), so a child that follows
-    // one goes on from the entry above the note, and a note itself goes on from nothing.
     let by_id: BTreeMap<EntryId, &Node> = nodes.iter().map(|node| (node.id, node)).collect();
     let continued: std::collections::BTreeSet<EntryId> = nodes
         .iter()
@@ -541,7 +422,6 @@ pub(crate) fn shown(view: &TreeView, prices: &[(EntryId, Price)]) -> Shown {
         unused: tree.unused_head(),
         ..Shown::default()
     };
-    // The nearest listed ancestor-or-self of each entry.
     let mut kept: BTreeMap<EntryId, NodeId> = BTreeMap::new();
     for (index, node) in nodes.iter().enumerate() {
         let up = node.parent.and_then(|parent| kept.get(&parent).copied());
@@ -602,8 +482,6 @@ pub(crate) fn shown(view: &TreeView, prices: &[(EntryId, Price)]) -> Shown {
     shown
 }
 
-/// A bounded [`Shown`] covering only the active path's live projection window (`projected`), using the same [`NodeId`]
-/// numbering as [`shown`] so the status bar breadcrumb steps cleanly without keeping the full history in `TreeModel`.
 fn live_shown(tree: &Tree, projected: &[Arc<Entry>]) -> Shown {
     let mut shown = Shown {
         unused: tree.unused_head(),
@@ -719,7 +597,6 @@ fn live_shown(tree: &Tree, projected: &[Arc<Entry>]) -> Shown {
     shown
 }
 
-/// Total tokens reported on an assistant entry for a live-window node.
 fn live_tokens(entry: &Entry) -> Option<Tokens> {
     match &entry.body {
         EntryBody::Assistant(assistant) => {
@@ -751,7 +628,6 @@ fn live_tokens(entry: &Entry) -> Option<Tokens> {
     }
 }
 
-/// First non-blank line of `text`, capped to 120 characters for breadcrumb labels.
 fn short_line(text: &str) -> String {
     let first = text
         .lines()
@@ -769,7 +645,6 @@ fn short_line(text: &str) -> String {
     }
 }
 
-/// Short label for a live-window entry when no typed user prompt opened its turn.
 fn live_label(entry: &Entry) -> String {
     match &entry.body {
         EntryBody::Header(header) => match &header.why {
@@ -823,7 +698,6 @@ fn live_label(entry: &Entry) -> String {
     }
 }
 
-/// The last entry two paths share.
 fn parting(old: &[EntryId], new: &[EntryId]) -> Option<EntryId> {
     old.iter()
         .zip(new)
@@ -832,9 +706,6 @@ fn parting(old: &[EntryId], new: &[EntryId]) -> Option<EntryId> {
         .map(|(a, _)| *a)
 }
 
-/// What a move puts on screen after the UI's switch line, read from the tree after it: the new path's entries past
-/// where it parts from the old one. A branch back along the path on screen has none (the path is the old one cut
-/// short); a branch onto another path has that path's turns, as a switch does. `None` when the old path is not known.
 pub(crate) fn switched(view: &TreeView, moved: &Moved) -> Option<Replay> {
     let old: Vec<EntryId> = match moved {
         Moved::Switched { from, .. } => view.head_path(from)?,
@@ -854,14 +725,10 @@ pub(crate) fn switched(view: &TreeView, moved: &Moved) -> Option<Replay> {
         .map_or(0, |at| at + 1);
     let (shared, past) = new.split_at(parted.min(new.len()));
     let mut replay = replay_entries(view.tree(), past);
-    // The rows past the parting start from the list the journal holds there, which the screen's own may not be: the
-    // old path may have changed the list after the parting.
     replay.todo = todo::now_list(view.tree(), shared);
     Some(replay)
 }
 
-/// The resume card of a reopened session: its turns, and what the next request on the active head keeps warm and
-/// reads again, each unknown where the core does not know it.
 pub(crate) fn resume_card(view: &TreeView, prices: &[(EntryId, Price)]) -> UiEvent {
     let price = view.tree().head(view.active()).and_then(|tip| {
         prices

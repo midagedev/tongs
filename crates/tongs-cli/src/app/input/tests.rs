@@ -1,5 +1,3 @@
-//! The prompt of `tongs run -p`: what the typed text and the standard input make together, and what is refused.
-
 use std::io::{self, Read};
 
 use super::{Error, Input, Prompt, STDIN_LIMIT};
@@ -9,7 +7,6 @@ fn limit() -> usize {
     usize::try_from(STDIN_LIMIT).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// A standard input that holds `bytes`.
 fn piped(bytes: &[u8]) -> Input<'_> {
     Input::Piped(Box::new(bytes))
 }
@@ -27,7 +24,6 @@ fn refused(typed: &str, input: Input<'_>) -> Error {
     }
 }
 
-/// A standard input that counts the bytes read from it.
 struct Counting<'a> {
     rest: &'a [u8],
     read: &'a std::cell::Cell<usize>,
@@ -83,7 +79,6 @@ fn an_empty_typed_text_makes_the_pipe_the_prompt_alone() {
 
 #[test]
 fn a_terminal_is_never_read() {
-    // The `Terminal` variant holds no stream at all: there is nothing to read, so the typed text is all there is.
     assert_eq!(text("x", Input::Terminal), "x");
     assert!(matches!(refused("", Input::Terminal), Error::Empty));
 }
@@ -105,7 +100,6 @@ fn the_limit_is_exact_and_a_longer_input_is_refused_after_one_byte_past_it() {
     );
     let over = vec![b'a'; limit() + 1];
     assert!(matches!(refused("q", piped(&over)), Error::TooLarge));
-    // A runaway pipe is not read to its end: the read stops one byte past the limit.
     let read = std::cell::Cell::new(0);
     let endless = vec![b'a'; limit() * 4];
     let input = Input::Piped(Box::new(Counting {

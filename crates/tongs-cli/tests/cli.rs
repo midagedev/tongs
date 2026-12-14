@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! The command line as the real binary runs it: what a person sees when they type nothing, a wrong flag, a wrong URL,
-//! a dead port, a model the server does not serve or a typo in the script. Each refusal is one line that says what is
-//! wrong and what to type next, and ends the process with the exit code `--help` names for it.
 
 mod common;
 
@@ -12,20 +9,17 @@ use tongs_fake::{Answer, DeadPort, FakeServer, Reply, StatusCode};
 
 use common::{DEADLINE, Ran, Res, Tmp, tongs, tongs_with};
 
-/// `tongs` with `words` as the arguments.
 async fn run(words: &[&str]) -> Res<Ran> {
     let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
     tongs(DEADLINE, &args, &[]).await
 }
 
-/// Writes `text` to a file of `tmp` and returns its path.
 fn write(tmp: &Tmp, name: &str, text: &str) -> Res<std::path::PathBuf> {
     let path = tmp.path().join(name);
     std::fs::write(&path, text)?;
     Ok(path)
 }
 
-/// `tongs run` against `endpoint` with a script of `text`, a state directory of its own and `more` flags after them.
 async fn run_script(endpoint: &str, text: &str, more: &[&str]) -> Res<Ran> {
     let tmp = Tmp::new()?;
     let script = write(&tmp, "s.txt", text)?;
@@ -43,7 +37,6 @@ async fn run_script(endpoint: &str, text: &str, more: &[&str]) -> Res<Ran> {
     tongs(DEADLINE, &args, &[]).await
 }
 
-/// The one refusal line `ran` printed: nothing on stdout, one line on stderr, `tongs: <name>: ... — <next step>`.
 fn refusal(ran: &Ran, code: i32, name: &str) -> String {
     assert_eq!(ran.code, Some(code), "exit code; stderr: {}", ran.stderr);
     assert_eq!(ran.stdout, "", "a refusal prints nothing to stdout");
@@ -75,7 +68,6 @@ async fn version_prints_the_crate_version_and_exits_zero() -> Res<()> {
     let rest = line
         .strip_prefix(&format!("tongs {version}"))
         .ok_or_else(|| format!("the line starts `tongs {version}`: {line:?}"))?;
-    // A build that names its commit adds ` (<commit> <target>)` and nothing else; one that cannot is the bare version.
     if !rest.is_empty() {
         let (commit, target) = rest
             .strip_prefix(" (")
@@ -99,7 +91,6 @@ async fn version_prints_the_crate_version_and_exits_zero() -> Res<()> {
             "the target is a triple: {target:?}"
         );
     }
-    // The line is what `build.rs` named for this very build.
     let expected = match (
         option_env!("TONGS_BUILD_COMMIT"),
         option_env!("TONGS_BUILD_TARGET"),
@@ -111,8 +102,6 @@ async fn version_prints_the_crate_version_and_exits_zero() -> Res<()> {
     Ok(())
 }
 
-/// What a run leaves on disk is the owner's alone (mode bits, not access: the machine may be root): the state directory
-/// and its `sessions/` directory 0700 when the command makes them, each session directory 0700, its journal and lock 0600.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_sessions_a_run_leaves_are_the_owners_alone() -> Res<()> {
@@ -193,7 +182,6 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
     ] {
         assert!(text.contains(flag), "`tongs run --help` lacks {flag}");
     }
-    // Every exit code the binary can give is named in the text, and the names and the numbers are all different.
     let named: Vec<(u8, &str)> = text
         .lines()
         .skip_while(|line| !line.starts_with("exit codes"))
@@ -203,10 +191,6 @@ async fn help_is_complete_on_stdout_and_exits_zero() -> Res<()> {
             Some((words.next()?.parse().ok()?, words.next()?))
         })
         .collect();
-    // 2026-12-11: 17, not 16. SIGQUIT while the editor is out ends the chat with 131 (`quit`), as SIGTERM ends it with 143:
-    // the 16 codes the table had plus that one (`Exit::ALL` and the table in `exit/tests.rs` say the same).
-    // 2026-12-11: 19, not 17. The headless `tongs run PROMPT` has two cases no code named: a whole answer with a call
-    // refused (80, `refused`) and `--timeout` run out (81, `timed_out`); `Exit::ALL` and `exit/tests.rs` say the same.
     assert_eq!(named.len(), 19, "{named:?}");
     assert_eq!(
         named
@@ -264,7 +248,6 @@ async fn chat_refuses_by_name_before_it_takes_the_terminal() -> Res<()> {
         words
     };
     refusal(&run(&chat(&[])).await?, 64, "no_endpoint");
-    // Held until the end of the test: a port nobody listens on that no other test can take.
     let dead = DeadPort::bind()?;
     let endpoint = dead.url();
     let with = |more: &[&'static str]| {
@@ -291,17 +274,13 @@ async fn chat_refuses_by_name_before_it_takes_the_terminal() -> Res<()> {
         "bad_root",
     );
     assert!(text.contains("--work /no/such/folder/here"), "{text}");
-    // The test's standard input and output are pipes: the terminal check comes before the server is asked.
     refusal(&run(&with(&[])).await?, 78, "not_a_terminal");
     Ok(())
 }
 
 #[tokio::test]
 async fn typing_nothing_says_what_to_type() -> Res<()> {
-    // The test's standard input and output are pipes, so `tongs` alone is the named refusal, not a chat.
     let text = refusal(&run(&[]).await?, 64, "no_command");
-    // 2026-12-11: on a terminal `tongs` alone is `tongs chat`; where it is not one the
-    // refusal names the two ways to go on, `tongs run PROMPT` and `tongs chat`, in place of the flags of the scripted run.
     assert!(
         text.contains("`tongs run PROMPT`")
             && text.contains("`tongs chat`")
@@ -419,7 +398,6 @@ async fn a_port_nobody_listens_on_says_the_server_is_not_there() -> Res<()> {
 
 #[tokio::test]
 async fn the_repositorys_m0_script_is_a_script_the_binary_accepts() -> Res<()> {
-    // The script is read whole before the server is asked, so a refusal that is `connect` means the script parsed.
     let dead = DeadPort::bind()?;
     let url = dead.url();
     let state = Tmp::new()?;
@@ -616,7 +594,6 @@ async fn a_key_variable_that_is_not_set_is_refused_before_any_connection() -> Re
     Ok(())
 }
 
-/// The lines a script's runs printed before the one that failed, and the refusal that ended the command.
 fn ended_short(ran: &Ran, line: &str, name: &str) {
     assert_eq!(
         ran.code,
@@ -710,10 +687,6 @@ async fn with_events_a_refusal_is_the_last_stderr_line_after_the_run_failed_even
     Ok(())
 }
 
-// The config file (design §11.2): the binary reads it from the place a flag, a variable or the platform names, chooses
-// an engine from it, and refuses it by name before the server is asked.
-
-/// A temporary folder with a config file of `text` in it, and a script, a state directory and a home of its own.
 struct Setup {
     tmp: Tmp,
 }
@@ -730,7 +703,6 @@ impl Setup {
         self.tmp.path().join(name).display().to_string()
     }
 
-    /// `tongs run` of the script with `more` flags after the script and the state directory, and `vars`.
     async fn run(&self, more: &[&str], vars: &[(&str, &str)]) -> Res<Ran> {
         let (script, state) = (self.path("s.txt"), self.path("state"));
         let fixed = ["run", "--script", &script, "--state-dir", &state];
@@ -740,10 +712,8 @@ impl Setup {
     }
 }
 
-/// The models of the config tests' servers.
 const MODELS: [&str; 2] = ["cfg-model", "other-model"];
 
-/// A fake server that serves `MODELS` and answers `n` requests.
 async fn serving(n: usize) -> Res<FakeServer> {
     let replies = (0..n).map(|_| Reply::text("ok"));
     Ok(FakeServer::builder(tongs_fake::Profile::Slot)
@@ -753,7 +723,6 @@ async fn serving(n: usize) -> Res<FakeServer> {
         .await?)
 }
 
-/// The model the one chat request of `server` asked for.
 fn model_asked(server: &FakeServer) -> Res<String> {
     let request = server
         .requests()
@@ -764,7 +733,6 @@ fn model_asked(server: &FakeServer) -> Res<String> {
     Ok(body["model"].as_str().ok_or("no model")?.to_owned())
 }
 
-/// A config file of two engines for the server at `url`.
 fn two_engines(url: &str, extra: &str) -> String {
     format!(
         r#"{{"default": "first", "engines": {{
@@ -789,8 +757,6 @@ async fn the_default_engine_of_the_config_file_serves_a_run_with_no_flags() -> R
     Ok(())
 }
 
-/// What the second request of two prompts, whose first answer carried reasoning, sent back of that answer: its
-/// `reasoning_content`, `None` when the assistant message has none.
 async fn reasoning_sent_back(engine_extra: &str) -> Res<Option<String>> {
     let replies = (0..2).map(|_| Reply::Answer(Answer::text("ok").with_reasoning("hmm")));
     let server = FakeServer::builder(tongs_fake::Profile::Slot)
@@ -897,7 +863,6 @@ async fn with_no_config_file_a_run_is_what_it_was() -> Res<()> {
         .await?;
     let setup = Setup::new("{}")?;
     let home = setup.path("home");
-    // `home` holds no `.config/tongs/config.json`: the platform's place names a file that is not there.
     let ran = setup
         .run(&["--endpoint", &server.url()], &[("HOME", &home)])
         .await?;
@@ -912,7 +877,6 @@ async fn the_config_file_is_found_by_the_variable_then_the_xdg_folder_then_the_h
 -> Res<()> {
     let server = serving(3).await?;
     let setup = Setup::new(&two_engines(&server.url(), ""))?;
-    // Three places, each naming a different model: the first one that is set wins.
     let place = |model: &str, folder: &str| -> Res<()> {
         let dir = setup.tmp.path().join(folder);
         std::fs::create_dir_all(&dir)?;
@@ -970,8 +934,6 @@ async fn the_config_file_is_found_by_the_variable_then_the_xdg_folder_then_the_h
 
 #[tokio::test]
 async fn an_address_given_by_hand_leaves_the_default_engines_key_at_home() -> Res<()> {
-    // The default engine's key variable is not set: if the engine rode along to the address given, the run would be
-    // refused for it.
     let server = serving(3).await?;
     let setup = Setup::new(
         r#"{"default": "keyed", "engines": {"keyed": {"endpoint": "http://127.0.0.1:1", "model": "cfg-model", "key_env": "TONGS_NO_SUCH_KEY_VARIABLE"}}}"#,
@@ -1004,7 +966,6 @@ async fn an_address_given_by_hand_leaves_the_default_engines_key_at_home() -> Re
         "by $TONGS_ENDPOINT: {}",
         by_variable.stderr
     );
-    // Naming the engine as well asks for its key.
     let named = setup
         .run(
             &["--config", &config, "--engine", "keyed", "--endpoint", &url],
@@ -1057,7 +1018,6 @@ async fn a_run_reads_the_endpoint_variable_as_a_chat_does_and_still_asks_for_an_
         .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     server.shutdown().await?;
-    // Nothing gives the address, with a file that holds an engine without one, or with no file.
     let setup = Setup::new(r#"{"engines": {"e": {"model": "m"}}, "default": "e"}"#)?;
     let ran = setup.run(&["--config", &setup.path("c.json")], &[]).await?;
     let text = refusal(&ran, 64, "missing_flag");
@@ -1176,7 +1136,6 @@ async fn a_config_that_is_wrong_is_refused_by_name_before_the_server_is_asked() 
     Ok(())
 }
 
-/// What `tongs config` prints for the file of the test below, less the four lines of the machine it runs on.
 // RE-PIN(2026-12-12): the report gains the `KEY_source` line of each setting that had none (model, context, compact_at,
 // reasoning, vision, theme, notify, history, memory), and the lines of `max_turns`, `timeout` and `show.*`, each with its
 // source: the same lines the unit test of `tongs config` pins in src/config/command/tests.rs. No line that was there
@@ -1334,7 +1293,6 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
         }"#,
     )?;
     let config = setup.path("c.json");
-    // Its last line is the current folder's project file: run in the setup's folder, which holds none.
     let folder = std::fs::canonicalize(setup.tmp.path())?;
     let project = folder.join("AGENTS.md").display().to_string();
     let ran = tongs_with(
@@ -1344,8 +1302,6 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
             OsStr::new("--config"),
             OsStr::new(&config),
         ],
-        // The spawner turns the one request about a thinking budget off for every run; empty is `$TONGS_ASK_BUDGET` not given,
-        // so that the report shows the default.
         &[("TONGS_ASK_BUDGET", "")],
         common::Setup {
             dir: Some(&folder),
@@ -1355,9 +1311,6 @@ async fn tongs_config_prints_the_resolved_settings_as_key_value_lines() -> Res<(
     .await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert_eq!(ran.stderr, "");
-    // The machine lines say what the machine the test runs on can enforce and which browser it has: each must be there, and
-    // is set aside from the comparison (the unit tests in src/config/command/tests.rs hold their exact words under probe
-    // values and a fixed search).
     // RE-PIN(2026-12-13): `browser_gpu` and `browser_gpu_source` join the golden after `browser_source` (the machine lines
     // `browser_found*` sit between them in the report and are set aside): the key is new, off until the file or
     // `$TONGS_BROWSER_GPU` says otherwise, no line moved. FAIL-first, observed: red with the lines written and the golden
@@ -1626,7 +1579,6 @@ async fn a_chat_takes_its_server_and_its_look_from_the_config_file_before_it_ask
         Setup::new(r#"{"default": "e", "engines": {"e": {"endpoint": "http://127.0.0.1:1"}}}"#)?;
     let state = setup.path("state");
     let config = setup.path("c.json");
-    // With the endpoint from the file the chat gets as far as the terminal check (piped here), which is last.
     let ran = tongs(
         DEADLINE,
         &[
@@ -1640,7 +1592,6 @@ async fn a_chat_takes_its_server_and_its_look_from_the_config_file_before_it_ask
     )
     .await?;
     refusal(&ran, 78, "not_a_terminal");
-    // Without it: no_endpoint, which now names the config file's way too.
     let ran = tongs(
         DEADLINE,
         &[
@@ -1653,7 +1604,6 @@ async fn a_chat_takes_its_server_and_its_look_from_the_config_file_before_it_ask
     .await?;
     let line = refusal(&ran, 64, "no_endpoint");
     assert!(line.contains("--engine NAME"), "{line}");
-    // A theme the file names that is no theme is refused by its key.
     let bad = Setup::new(r#"{"theme": "pink"}"#)?;
     let ran = tongs(
         DEADLINE,
@@ -1693,7 +1643,6 @@ async fn a_named_engine_is_asked_at_its_own_address_and_an_exported_variable_get
         (true, 0),
         "the engine's address was asked, the exported one never"
     );
-    // Typed for this run, `--endpoint` does override the engine's address.
     let typed = setup
         .run(
             &[
@@ -1712,7 +1661,6 @@ async fn a_named_engine_is_asked_at_its_own_address_and_an_exported_variable_get
         !exported.requests().is_empty(),
         "the typed address was asked"
     );
-    // Without `--engine` the exported variable is the server, and no engine is chosen.
     let before = exported.requests().len();
     let bare = setup
         .run(&["--config", &config, "--model", "cfg-model"], &vars)
@@ -1722,7 +1670,6 @@ async fn a_named_engine_is_asked_at_its_own_address_and_an_exported_variable_get
         exported.requests().len() > before,
         "the variable is the server"
     );
-    // `tongs config` says so in one line.
     let shown = tongs(
         DEADLINE,
         &[
@@ -1751,8 +1698,6 @@ async fn a_named_engine_is_asked_at_its_own_address_and_an_exported_variable_get
 #[tokio::test]
 async fn the_commands_that_draw_nothing_work_on_a_dumb_terminal_and_with_no_term_at_all() -> Res<()>
 {
-    // `tongs chat` refuses a `TERM` that cannot move the cursor; `tongs run -p` and `tongs config` draw no region, so
-    // they have no use for the terminal's facts and must not read them.
     let terms = [
         (Some("dumb"), "TERM=dumb"),
         (Some(""), "TERM is empty"),
@@ -1798,7 +1743,6 @@ async fn the_commands_that_draw_nothing_work_on_a_dumb_terminal_and_with_no_term
 
 #[tokio::test]
 async fn a_run_starts_no_mcp_server_and_lists_no_tool_whatever_the_config_file_lists() -> Res<()> {
-    // `tongs run` has no tools yet: a server it started would cost a process and prompt for tools the model can never call.
     let server = serving(1).await?;
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/mcp/fake-server.sh")
@@ -1831,8 +1775,6 @@ async fn a_run_starts_no_mcp_server_and_lists_no_tool_whatever_the_config_file_l
     Ok(())
 }
 
-// ---- `tongs memory` -------------------------------------------------------------------
-
 mod memory {
     use super::*;
     use std::path::{Path, PathBuf};
@@ -1840,7 +1782,6 @@ mod memory {
     use super::common::Setup;
     use tongs_core::store::HistoryKey;
 
-    /// A work folder and a state directory side by side in a temporary folder.
     struct Place {
         tmp: Tmp,
     }
@@ -1860,7 +1801,6 @@ mod memory {
             self.tmp.path().join("state")
         }
 
-        /// This work folder's notes file: named by the key of its prompt history, the SHA-256 of the folder's own path.
         fn folder_file(&self) -> Res<PathBuf> {
             let work = std::fs::canonicalize(self.work())?;
             let key = HistoryKey::of_folder(&work.display().to_string());
@@ -1875,7 +1815,6 @@ mod memory {
             self.state().join("memory").join("user.md")
         }
 
-        /// `tongs memory ARGS` in the work folder, with `vars` added and no editor named unless `vars` names one.
         async fn run(&self, args: &[&str], vars: &[(&str, &str)]) -> Res<Ran> {
             let state = self.state().display().to_string();
             let mut words: Vec<&str> = vec!["memory", "--state-dir", &state];
@@ -1903,7 +1842,6 @@ mod memory {
         Ok(())
     }
 
-    /// An editor that appends `line` to the file it is given, as a script file of the folder, made executable.
     fn editor_writing(place: &Place, name: &str, line: &str) -> Res<String> {
         use std::os::unix::fs::PermissionsExt;
         let path = place.tmp.path().join(name);
@@ -2026,7 +1964,6 @@ mod memory {
             "- from editor\n",
             "EDITOR when VISUAL is empty, and --user is the file for every folder"
         );
-        // The editor's words are split as a shell's, and no shell runs: a program and an argument, then the file.
         let script = editor_writing(&place, "args.sh", "- through sh")?;
         let with_words = format!("/bin/sh {script}");
         let ran = place.run(&["--edit"], &[("EDITOR", &with_words)]).await?;
@@ -2047,7 +1984,6 @@ mod memory {
             .await?;
         let said = refusal(&ran, 78, "editor_failed");
         assert!(said.contains("could not be started"), "{said}");
-        // 2026-12-12: named without a folder, because `false` is /bin/false on Linux and /usr/bin/false on macOS.
         let ran = place.run(&["--edit"], &[("EDITOR", "false")]).await?;
         let said = refusal(&ran, 78, "editor_failed");
         assert!(

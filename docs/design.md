@@ -1019,7 +1019,14 @@ received. Each clause has a test, on fixed commands in a temporary directory:
   limits (2026-12-13: the default, 120 s, and the longest, 600 s, written once as the constants `ShellConfig` starts
   from, so the words cannot drift; a host that sets others still gets results that name the real ones) and that a process
   a command leaves running is ended with it, so a longer job is split into steps that each finish in time; it never
-  tells a model to leave a job running to poll it, since nothing outlives the call. **What the command left is said**
+  tells a model to leave a job running to poll it, since nothing outlives the call. **Accepted risk, a group id that
+  names another group**: `killpg` names a group by number, and a number is safe while one member of the group lives
+  (POSIX forbids giving a new process an id that is still a live group's); once the last member is gone, a late signal
+  reaches a stranger only if the number was handed out again, the stranger leads a group of its own, and the signal is sent
+  after that, a wrap of the whole id space (32 768 ids by default on Linux) inside the short window between the last
+  member's end and the kill (every 10 ms poll finds a member alive or sees `ESRCH`/`EPERM` and disarms the group). The harm
+  is one `SIGKILL` to a group of the same user. Closing it fully needs the leader kept unreaped until the group is empty
+  (`waitid` with `WNOWAIT`) or a pidfd, and std and tokio offer neither without `unsafe`. **What the command left is said**
   (2026-12-13, issue #19): a command that ended on its own with a process it started still in its group ends its result
   with one line that says it was stopped, with no pid, and names the two ways to get the job done: the foreground, or a
   job started in a session of its own by a command that ends only once it has left the group. Until then the result was
@@ -1752,6 +1759,11 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
 - **Inline main, full-screen overlays.** The conversation stays in the terminal's scrollback (native selection, copy
   and search keep working); the tree, the approval diff and the session list are overlays on the alternate screen.
   Mouse capture is off outside overlays.
+- **A committed line is never touched again.** A streaming message becomes final in pieces: a block ends at a blank
+  line outside a fence, and one that outgrows the live region is cut where the rest renders the same, never inside an
+  inline span. Streamed in any chunking, the rows written to the scrollback equal the rows of the finished text rendered
+  at once, and a test asserts it after every delta. A marker whose closer has not arrived (`**`, a backtick) is hidden
+  from the tail and its row is not committed before it closes, so raw markup never flashes.
 - **What only tongs shows.** A reuse meter on every turn (reused against re-read tokens, with the verdict's name as
   the cause); a branch as a visible fork rule in the transcript; the tree as a breadcrumb at every width and an overlay
   where each node carries the price of switching to it (tokens to re-read; seconds once the engine's rate is a fact);
@@ -1872,8 +1884,13 @@ a slow first token, malformed calls; counts as `usage`, as `timings` only, or no
 records each request's body and each answer's bytes, and stamps both ends (§12). A request whose client disconnects
 mid-stream leaves the prompt and the deltas sent as the held sequence. Profiles: `plain` (no reuse, `cached_tokens`
 0), `slot` (one held sequence, counts in `usage` and `timings`), `hosted` (`Granular`, counts in `usage` only),
-`bloomery` (`slot` with bloomery's in-stream error shape and `timings.cache_refused`; M3: the cache routes). It
-follows every library rule (R2, R16).
+`bloomery` (`slot` with bloomery's in-stream error shape and `timings.cache_refused`; M3: the cache routes). `slot` and
+`bloomery` are checked against real servers: `tests/shapes` holds what bloomery 0.4.6 and `llama-server`
+(llama.cpp `b13129`) answered to the same requests, and `tests/fake/shapes.rs` replays them on the fake and compares
+structurally (keys, kinds, event order, the protocol's constants, the relations of the cache counts), naming every
+difference it accepts; `plain` and `hosted` are the fake's own choices, unverified. A body the captured servers refuse
+(not JSON, no `messages`, a wrong type) is a 400 in their shape and uses no reply. It follows every library rule (R2,
+R16).
 
 ### 15.2 The prefix test (from M0)
 

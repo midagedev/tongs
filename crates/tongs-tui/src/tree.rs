@@ -1,20 +1,3 @@
-//! The conversation tree: a model of the core's snapshot, the breadcrumb of the active path, and the overlay that shows
-//! every node with its size and the price of moving to it.
-//!
-//! ```text
-//! tongs · tree                                   ↑↓ move  ⏎ switch  e edit  esc close
-//!
-//!   ● start                                                1.2k  warm
-//!   ├─● fix parser                                         4.8k  warm
-//!   │ ├─◉ add test                                         8.8k  here
-//!   │ └─○ use a table                                      7.1k  re-read up to 2.3k ~ 1 s
-//! ▸ └─○ try nom                                            3.0k  re-read up to 14k ~ 6 s
-//!
-//! ⏎ switches to turn 2 · try nom · re-reads up to 14k tokens ~ 6 s
-//! ```
-//!
-//! The path from the root to where the conversation is runs hot (ember); the rest of the tree is cold iron.
-
 use crate::buffer::Buffer;
 use crate::event::{Cost, NodeId, Price, Tail, Tokens, TreeNode, TreeSnapshot};
 use crate::fuzzy::{FilterStep, ListFilter, match_score, push_highlighted};
@@ -26,37 +9,24 @@ use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width};
 use std::collections::BTreeMap;
 
-/// One displayed row of the tree, with its static display strings derived once when a snapshot arrives so each frame
-/// of the overlay allocates almost nothing.
 #[derive(Debug)]
 struct TreeRow {
     node: usize,
     guides: String,
-    /// The guides' width: each guide character is one column, so this is their count, kept to spare a frame the
-    /// grapheme walk over a deep row's guides.
     guides_width: u16,
-    /// The guides before the final two-character connector (used directly when the guides fit `w / 2`).
     trunk: String,
-    /// The final connector (`├─` / `└─`, or empty for a root).
     branch: String,
-    /// The node's label, already cleaned.
     label: String,
-    /// The formatted token column text.
     tokens: String,
-    /// The width of `tokens`.
     tokens_width: u16,
-    /// The formatted price text and its role.
     price_text: String,
     price_role: Role,
     on_path: bool,
 }
 
-/// Where the overlay's selection is, by row. It follows the active node until the person moves it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Selection {
-    /// On the active node's row, and it moves with it when a new snapshot arrives.
     Active(usize),
-    /// On a row the person chose; a new snapshot keeps it on that node.
     Chosen(usize),
 }
 
@@ -74,29 +44,19 @@ impl Selection {
     }
 }
 
-/// The tree and the overlay's selection. What the screen needs from the snapshot (the rows in display order, the
-/// active path's labels, the column widths) is derived once when a snapshot arrives, never per frame: a frame draws
-/// only the rows in view, and the breadcrumb only the labels that fit.
 #[derive(Debug, Default)]
 pub(crate) struct TreeModel {
     snapshot: TreeSnapshot,
     selection: Selection,
     rows: Vec<TreeRow>,
-    /// The breadcrumb: the active path's labels, root first, cleaned, with their widths.
     crumbs: Crumbs,
-    /// The widths of the size and price columns.
     columns: (u16, u16),
-    /// Explicit `/` live fuzzy filter state machine (`Off` when browsing normally).
     filter: ListFilter,
 }
 
-/// The breadcrumb's labels, and where they come from.
 #[derive(Debug)]
 enum Crumbs {
-    /// The snapshot's active path.
     Snapshot(Vec<(String, u16)>),
-    /// Ahead of the snapshot: the branch an edit sent (see [`TreeModel::follow_edit`]). The next snapshot replaces
-    /// them, and is no move of its own.
     Ahead(Vec<(String, u16)>),
 }
 
@@ -114,7 +74,6 @@ impl Crumbs {
     }
 }
 
-/// A label as the breadcrumb holds it: cleaned, with its width.
 fn crumb(label: &str) -> (String, u16) {
     let label = clean(label);
     let width = display_width(&label);
@@ -136,8 +95,6 @@ impl TreeModel {
         self.snapshot.nodes.is_empty()
     }
 
-    /// Takes a new snapshot. A selection the person moved stays on its node when that is still there; one they have
-    /// not moved follows the active node, so a tree opened before a run's refresh arrives is not left on the old turn.
     pub(crate) fn set(&mut self, snapshot: TreeSnapshot) {
         let keep = self.selected_id();
         self.snapshot = snapshot;
@@ -165,9 +122,6 @@ impl TreeModel {
         self.snapshot.nodes.get(row.node).map(|node| node.id)
     }
 
-    /// The breadcrumb follows an edit sent as a branch before the tree after it is read (the run holds the session):
-    /// the path to the edited node's parent, then the edited message's first line, as the core labels a turn. The
-    /// snapshot read after the run replaces it. Nothing happens for a node the tree does not hold.
     pub(crate) fn follow_edit(&mut self, node: NodeId, text: &str) {
         let Some(edited) = self.node(node) else {
             return;
@@ -189,7 +143,6 @@ impl TreeModel {
         self.crumbs = Crumbs::Ahead(crumbs);
     }
 
-    /// Whether the breadcrumb went ahead of the snapshot ([`TreeModel::follow_edit`]).
     pub(crate) const fn is_ahead(&self) -> bool {
         match self.crumbs {
             Crumbs::Ahead(_) => true,
@@ -197,7 +150,6 @@ impl TreeModel {
         }
     }
 
-    /// The nodes from the root to `id`.
     fn path_to(&self, id: NodeId) -> Vec<&TreeNode> {
         let by_id: BTreeMap<NodeId, &TreeNode> = self
             .snapshot
@@ -218,7 +170,6 @@ impl TreeModel {
         path
     }
 
-    /// The tree in display order: children after their parent, with the guide characters of each row.
     fn derive_rows(&self) -> Vec<TreeRow> {
         let nodes = &self.snapshot.nodes;
         let ids: BTreeMap<NodeId, usize> = nodes
@@ -291,7 +242,6 @@ impl TreeModel {
         self.rows.get(row_idx).and_then(|row| self.id_of(row))
     }
 
-    /// The selected node, if the person moved the selection to it; `None` while it follows the active node.
     pub(crate) fn chosen_id(&self) -> Option<NodeId> {
         if self.filter.is_on() {
             return self.selected_id();
@@ -302,23 +252,19 @@ impl TreeModel {
         }
     }
 
-    /// Opens the overlay with the selection on the active node and any prior filter cleared.
     pub(crate) fn select_active(&mut self) {
         self.filter.reset();
         self.selection = self.on_active();
     }
 
-    /// Whether the `/` fuzzy filter bar is currently open in the tree overlay.
     pub(crate) const fn is_filtering(&self) -> bool {
         self.filter.is_on()
     }
 
-    /// Opens the `/` fuzzy filter bar.
     pub(crate) fn start_filter(&mut self) {
         self.filter.start(self.rows.len(), self.selection.row());
     }
 
-    /// Appends a character to the `/` filter query.
     pub(crate) fn filter_push(&mut self, c: char) {
         let rows = &self.rows;
         let nodes = &self.snapshot.nodes;
@@ -328,7 +274,6 @@ impl TreeModel {
         });
     }
 
-    /// Removes the last character from the `/` filter query.
     pub(crate) fn filter_pop(&mut self) {
         let rows = &self.rows;
         let nodes = &self.snapshot.nodes;
@@ -338,7 +283,6 @@ impl TreeModel {
         });
     }
 
-    /// Closes the `/` filter bar, keeping selection on the currently highlighted match when one exists.
     pub(crate) fn clear_filter(&mut self) {
         if let Some(row_idx) = self.filter.close() {
             self.selection = Selection::Chosen(row_idx);
@@ -361,12 +305,10 @@ impl TreeModel {
         }
     }
 
-    /// The selection on the active node's row, to follow it.
     fn on_active(&self) -> Selection {
         Selection::Active(self.row_of(self.snapshot.active).unwrap_or(0))
     }
 
-    /// The row that shows the node `id`.
     fn row_of(&self, id: NodeId) -> Option<usize> {
         self.rows.iter().position(|row| self.id_of(row) == Some(id))
     }
@@ -384,7 +326,6 @@ impl TreeModel {
         });
     }
 
-    /// The node the overlay's selection is on.
     pub(crate) fn selected_node(&self) -> Option<&TreeNode> {
         let row_idx = self.active_row_index()?;
         self.rows
@@ -392,31 +333,25 @@ impl TreeModel {
             .and_then(|row| self.snapshot.nodes.get(row.node))
     }
 
-    /// A node's parent, when it is in the snapshot.
     pub(crate) fn parent_of(&self, node: &TreeNode) -> Option<&TreeNode> {
         let parent = node.parent?;
         self.snapshot.nodes.iter().find(|other| other.id == parent)
     }
 
-    /// A node of the snapshot, by id.
     pub(crate) fn node(&self, id: NodeId) -> Option<&TreeNode> {
         self.snapshot.nodes.iter().find(|node| node.id == id)
     }
 
-    /// The node the conversation is at.
     pub(crate) fn active(&self) -> NodeId {
         self.snapshot.active
     }
 
-    /// The path as one line that fits: `a › b › c`, the leftmost segments dropped for `…` as the width shrinks. The
-    /// active end is the ember, or `heat` while it glows after a move.
     pub(crate) fn breadcrumb(&self, width: u16, palette: Palette, heat: Option<u8>) -> Line {
         let end = heat.map_or_else(|| palette.style(Role::Accent), |level| palette.heat(level));
         let crumbs = self.crumbs.labels();
         let Some((active, _)) = crumbs.last() else {
             return Line::new();
         };
-        // The width with the labels from `from` on: the separators, and the elision mark when the root is cut.
         let mut need = crumbs.iter().map(|(_, w)| usize::from(*w)).sum::<usize>()
             + 3 * crumbs.len().saturating_sub(1);
         let mut from = None;
@@ -450,8 +385,6 @@ impl TreeModel {
         line
     }
 
-    /// One row of the overlay: the selection mark, the guides (hot on the path), the node, its size and its price,
-    /// the last two in right-aligned columns.
     fn row_line(
         &self,
         row: &TreeRow,
@@ -557,8 +490,6 @@ impl TreeModel {
         line
     }
 
-    /// Draws the overlay over the whole buffer: a title, the tree with the selected row in view, and the selected move
-    /// in words on the last row.
     pub(crate) fn draw(&self, buf: &mut Buffer, palette: Palette) {
         let (w, h) = (buf.width(), buf.height());
         if h == 0 || w == 0 {
@@ -621,16 +552,12 @@ impl TreeModel {
         };
 
         if self.rows.is_empty() && list_top < h {
-            // No tree is read yet: the host reads it after the session opens, and the overlay says it is read. Enter
-            // closes it, with nowhere to go.
             let reading = Line::styled("reading the tree…", palette.style(Role::Dim));
             buf.put_line(0, list_top, &reading.truncated(w), w);
         } else if active_filter.is_some_and(|a| a.hits().is_empty()) && list_top < h {
             let empty = Line::styled("  no matching turn", palette.style(Role::Dim));
             buf.put_line(0, list_top, &empty.truncated(w), w);
         }
-        // The rows the list holds are the layout owner's: the selected row is always among them, and a line says how many
-        // rows are hidden above and below.
         let columns = self.columns;
         let shown = span(visible_len, cursor, usize::from(list_h), Cell::LINE);
         let listed = lines(shown, palette, |vis_idx| {
@@ -664,7 +591,6 @@ impl TreeModel {
         }
     }
 
-    /// The selected move in words, in the longest form that fits `width`: the label and the price's words go first.
     fn detail(&self, node: &TreeNode, width: u16, palette: Palette) -> Line {
         let dim = palette.style(Role::Dim);
         if node.id == self.snapshot.active {
@@ -729,15 +655,10 @@ impl TreeModel {
     }
 }
 
-/// The tokens column's words: the count, or `?` when no count covers the node.
 fn tokens_text(tokens: Option<Tokens>) -> String {
     tokens.map_or_else(|| "?".to_owned(), format_tokens)
 }
 
-/// The price column's words and role: `here`, `warm`, `warm, re-read up to 1.0k`, `re-read up to 6.2k`,
-/// `re-read up to 6.2k ~ 3 s`, or `re-read ?` when the core has no reuse fact for the node (it stays in the tree,
-/// reachable; the footer says "price unknown"). The cold colour is for a price the engine reads again more than it
-/// keeps, as the session list says it ([`Price::cost`]).
 fn price_text(price: Price, active: bool) -> (String, Role) {
     if active {
         return ("here".to_owned(), Role::Hot);
@@ -942,7 +863,6 @@ mod tests {
         );
         assert_eq!(footer(30), "⏎ turn 3 · re-reads up to 6.2k");
     }
-    /// The prices the engine can report for a node: every reread count against every kept count, and the sentinel zero.
     fn price_grid() -> Vec<Price> {
         let mut grid = Vec::new();
         for reread in [None, Some(0), Some(1_000), Some(5_000)] {
@@ -978,8 +898,6 @@ mod tests {
             let mut moved = node(9, Some(1), "elsewhere", 9, 0);
             moved.price = price;
             let footer = model.detail(&moved, 120, palette()).plain();
-            // The words of a warm engine, as the session list's footer has them: it holds the session, or keeps it and
-            // reads a tail; a cold one says only what it reads again.
             let said_warm = ["warm", "holds it", "keeps it"]
                 .iter()
                 .any(|word| footer.contains(word));

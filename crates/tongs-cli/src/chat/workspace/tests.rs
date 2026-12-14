@@ -3,14 +3,13 @@ use std::path::{Path, PathBuf};
 
 use super::*;
 
-/// A directory of its own under the system's temporary one, removed at the end.
 struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Self {
         let dir =
             std::env::temp_dir().join(format!("tongs-workspace-{name}-{}", std::process::id()));
-        // R4 reason: a directory left by an earlier run of this test is replaced.
+        // WHY: a directory left by an earlier run of this test is replaced.
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).expect("a scratch directory");
         Self(dir)
@@ -20,7 +19,6 @@ impl Dir {
         &self.0
     }
 
-    /// A repository's `.git` folder with `head` as its `HEAD`.
     fn repository(&self, head: &str) {
         let git = self.0.join(".git");
         fs::create_dir_all(&git).expect("a .git folder");
@@ -30,7 +28,7 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        // R4 reason: a leftover directory in the temp directory is harmless.
+        // WHY: a leftover directory in the temp directory is harmless.
         fs::remove_dir_all(&self.0).ok();
     }
 }
@@ -53,7 +51,6 @@ fn parse_git_head_reads_branches_and_detached_shas() {
     assert_eq!(parse_git_head("not-a-sha"), None);
 }
 
-// The branch was read once at start and then kept: a checkout made during the chat left the status line on the old name.
 #[tokio::test]
 async fn the_branch_read_again_is_the_one_the_head_names_now() {
     let repo = Dir::new("checkout");
@@ -115,7 +112,6 @@ async fn a_linked_worktree_whose_git_is_a_file_reads_the_head_it_names() {
     );
 }
 
-// A head that is there and cannot be used is told apart from no repository: the read error was swallowed into `None`.
 #[tokio::test]
 async fn a_head_that_cannot_be_used_is_unreadable_and_no_repository_is_not() {
     let junk = Dir::new("junk");

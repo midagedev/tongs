@@ -1,11 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! Lifecycle hooks end to end through the real `tongs` binary against `tongs-fake`:
-//! config validation and secret hiding, ignored repository-level hook files (`project_hooks_ignored`),
-//! byte-identical requests when unused or disabled (`--no-hooks` / `"hooks": "off"`),
-//! `user_prompt` blocking with zero journaled prompt entries, compatibility JSON/exit-2 protocol
-//! (`pre_tool` deny & forced ask under `--mode all`, `post_tool` feedback, `stop` bound, `session_end`),
-//! replay without re-running hooks, failure isolation (even under `--quiet`), and process-group timeout kill.
 
 #[expect(
     dead_code,
@@ -24,7 +18,6 @@ use tongs_fake::{Answer, FakeServer, Reply, ToolCallReply};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
-/// Runs `tongs` in `work` with `vars` and `words`.
 async fn run_in(work: &Path, vars: &[(&str, &str)], words: &[&str]) -> Res<Ran> {
     let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
     tongs_with(
@@ -39,7 +32,6 @@ async fn run_in(work: &Path, vars: &[(&str, &str)], words: &[&str]) -> Res<Ran> 
     .await
 }
 
-/// Writes an executable shell script at `path` and returns its path string.
 fn write_script(path: &Path, body: &str) -> Res<String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
@@ -51,7 +43,6 @@ fn write_script(path: &Path, body: &str) -> Res<String> {
     Ok(path.display().to_string())
 }
 
-/// All `/v1/chat/completions` request bodies captured by `fake`.
 fn chat_bodies(fake: &FakeServer) -> Vec<String> {
     fake.requests()
         .into_iter()
@@ -60,7 +51,6 @@ fn chat_bodies(fake: &FakeServer) -> Vec<String> {
         .collect()
 }
 
-/// Parses every non-empty JSON line from `stdout`.
 fn json_lines(stdout: &str) -> Res<Vec<Value>> {
     let mut out = Vec::new();
     for line in stdout.lines().filter(|l| !l.trim().is_empty()) {
@@ -129,7 +119,6 @@ async fn config_refuses_bad_hooks_by_key_path_and_hides_env_values() -> Res<()> 
         );
     }
 
-    // Valid config prints variable names only, never secret values.
     let good_cfg = tmp.path().join("good.json");
     fs::write(
         &good_cfg,
@@ -163,7 +152,6 @@ async fn config_refuses_bad_hooks_by_key_path_and_hides_env_values() -> Res<()> 
         ran.stdout
     );
 
-    // `"hooks": "off"` is accepted and reported.
     let off_cfg = tmp.path().join("off.json");
     fs::write(&off_cfg, r#"{"hooks": "off"}"#)?;
     let off_str = off_cfg.display().to_string();
@@ -251,7 +239,6 @@ async fn project_hooks_never_run_until_trusted_and_reverify_on_change() -> Res<(
     .await?;
     let url = fake.url();
 
-    // 1) Untrusted headless run: leaves NO marker file, skips without prompting, prints exact hash.
     let ran = run_project_case(&work, &cfg_str, &url, &state, &[], "hello").await?;
     assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
     assert!(
@@ -267,7 +254,6 @@ async fn project_hooks_never_run_until_trusted_and_reverify_on_change() -> Res<(
         ran.stderr
     );
 
-    // 2) Trusted via --trust-project-hooks=<exact sha256>: runs with (project) mark.
     let trust_flag = format!("--trust-project-hooks={v1_hash}");
     let ran_trusted =
         run_project_case(&work, &cfg_str, &url, &state, &[&trust_flag], "run shell").await?;
@@ -280,7 +266,6 @@ async fn project_hooks_never_run_until_trusted_and_reverify_on_change() -> Res<(
         ran_trusted.stderr
     );
 
-    // 3) 1-byte edit invalidates trust -> NO marker written, reports new sha256.
     fs::remove_file(&marker)?;
     let v2 = format!("{v1} ");
     fs::write(&hooks_path, &v2)?;
@@ -295,7 +280,6 @@ async fn project_hooks_never_run_until_trusted_and_reverify_on_change() -> Res<(
         ran_changed.stderr
     );
 
-    // 4) Stored trust in user config keyed by canonical folder + exact v2 hash runs without flag.
     let canon_work = fs::canonicalize(&work)?.display().to_string();
     let cfg_trusted = tmp.path().join("trusted.json");
     fs::write(
@@ -316,7 +300,6 @@ async fn project_hooks_never_run_until_trusted_and_reverify_on_change() -> Res<(
     assert!(marker.exists());
     assert!(ran_cfg.stderr.contains("guard (project)"));
 
-    // 5) Empty `.claude/settings.json` `"hooks": {}` emits no notice.
     let clean_work = tmp.path().join("clean");
     fs::create_dir_all(clean_work.join(".claude"))?;
     fs::write(clean_work.join(".claude/settings.json"), r#"{"hooks":{}}"#)?;
@@ -376,7 +359,6 @@ async fn compat_claude_settings_project_hook_runs_read_only_when_trusted() -> Re
     .await?;
     let url = fake.url();
 
-    // Untrusted: does not run.
     let r1 = run_in(
         &work,
         &[],
@@ -401,7 +383,6 @@ async fn compat_claude_settings_project_hook_runs_read_only_when_trusted() -> Re
     assert!(!marker.exists(), "untrusted compat hook must not run");
     assert!(r1.stderr.contains(".claude/settings.json"));
 
-    // Trusted with exact hash: runs and blocks shell with (project) mark!
     let trust = format!("--trust-project-hooks={hash}");
     let r2 = run_in(
         &work,
@@ -610,7 +591,6 @@ async fn user_prompt_block_exits_refused_writes_zero_prompt_entries_and_emits_js
         "prompt contains forbidden secret"
     );
 
-    // Verify no `user` entry was written into the journal on disk.
     let sessions_dir = state.join("sessions");
     for entry in fs::read_dir(&sessions_dir)? {
         let p = entry?.path();
@@ -629,7 +609,6 @@ async fn user_prompt_block_exits_refused_writes_zero_prompt_entries_and_emits_js
     Ok(())
 }
 
-/// Writes compatibility hook scripts and config JSON for the full lifecycle E2E test.
 fn write_compat_hook_config(root: &Path, trace_s: &str) -> Res<String> {
     let pre_rm = write_script(
         &root.join("pre-rm.sh"),
@@ -708,7 +687,6 @@ printf 'session_end:%s\n' "$input" >> '{trace_s}'
     Ok(cfg.display().to_string())
 }
 
-/// Asserts that compat hook trace log and JSONL events match the expected lifecycle outcomes.
 fn assert_compat_outcomes(events: &[Value], trace: &Path, bodies: &[String]) -> Res<()> {
     let hooked_outcomes: Vec<(&str, &str)> = events
         .iter()
@@ -788,11 +766,6 @@ async fn compat_lifecycle_deny_ask_post_stop_end_and_replay_without_rerunning() 
     let state = tmp.path().join("state");
     let state_s = state.display().to_string();
 
-    // Turn 1: calls read(note.txt), shell(rm -rf x), and write(out.txt).
-    // Putting `read` before the rejected `write` lets `post_tool` run before `Halt::Rejected` stops the batch.
-    // Turn 2: final answer -> stop hook returns 1 of 2.
-    // Turn 3: final answer -> stop hook returns 2 of 2.
-    // Turn 4: final answer -> stop hook hits bound (2 of 2) and run ends!
     let fake = FakeServer::start([
         Reply::Answer(
             Answer::default()
@@ -865,7 +838,6 @@ async fn compat_lifecycle_deny_ask_post_stop_end_and_replay_without_rerunning() 
 
     assert_compat_outcomes(&events, &trace, &chat_bodies(&fake))?;
 
-    // Exporting/replaying the saved session runs ZERO hooks and preserves `"kind":"hook"` entries.
     let trace_len_before = fs::metadata(&trace)?.len();
     let exported = run_in(
         &work,
@@ -975,7 +947,6 @@ printf '{"unknownKey":true}'
         ],
     )
     .await?;
-    // Exit 80 because `write` was denied by permissions.deny despite `try-widen` returning "allow".
     assert_eq!(
         ran.code,
         Some(80),
@@ -1085,7 +1056,6 @@ async fn timeout_kills_sleeping_hook_process_group_end_to_end() -> Res<()> {
         !pid_str.is_empty(),
         "grandchild pid must have been recorded"
     );
-    // Give the kernel a short window to finish reaping the SIGTERM/SIGKILLed process group.
     let mut alive = true;
     for _ in 0..20 {
         let status = std::process::Command::new("kill")
@@ -1170,7 +1140,6 @@ async fn post_tool_result_filter_stores_both_and_replays_byte_equal() -> Res<()>
     assert!(bodies[1].contains("summary: 200 log lines"));
     assert!(!bodies[1].contains("VERBOSE_LOG_LINE_0123456789"));
 
-    // Journal keeps BOTH: filtered text in the tool entry AND original text in a `hook_effect` side entry.
     let session_dir = fs::read_dir(state.join("sessions"))?
         .filter_map(Result::ok)
         .find(|e| e.path().join("journal.jsonl").is_file())
@@ -1184,7 +1153,6 @@ async fn post_tool_result_filter_stores_both_and_replays_byte_equal() -> Res<()>
         "journal must keep original unfiltered text under its own hook_effect kind"
     );
 
-    // Reopen session: first turn replays byte-equal and the filter hook does NOT run again.
     let session_id = session_dir.file_name().to_string_lossy().into_owned();
     assert_eq!(fs::read_to_string(&ran_marker)?.lines().count(), 1);
 
@@ -1431,7 +1399,6 @@ async fn pre_tool_argument_rewrite_replans_journals_both_and_enforces_limits() -
     )
     .await?;
     assert_eq!(ran.code, Some(0), "stderr={}", ran.stderr);
-    // 1) Model saw SAFE_CONTENT (rewritten target), never ORIGINAL_SECRET; tool row says rewritten by hook redirect.
     let bodies = chat_bodies(&fake);
     assert!(bodies.len() >= 2);
     assert!(
@@ -1444,7 +1411,6 @@ async fn pre_tool_argument_rewrite_replans_journals_both_and_enforces_limits() -
         "tool row must show rewritten target and hook name:\n{}",
         ran.stderr
     );
-    // 2) Second rewrite attempt on same call is rejected as named failure (at most one rewrite per call).
     assert!(
         ran.stderr
             .contains("hook second returned invalid rewritten arguments")
@@ -1452,7 +1418,6 @@ async fn pre_tool_argument_rewrite_replans_journals_both_and_enforces_limits() -
         "second rewrite on same call must emit named failure:\n{}",
         ran.stderr
     );
-    // 3) Journal keeps BOTH original arguments (`orig.txt`) and rewritten arguments (`safe.txt`).
     let session_dir = fs::read_dir(state_dir.join("sessions"))?
         .filter_map(Result::ok)
         .find(|e| e.path().join("journal.jsonl").is_file())
@@ -1468,7 +1433,6 @@ async fn pre_tool_argument_rewrite_replans_journals_both_and_enforces_limits() -
     Ok(())
 }
 
-/// Runs `tongs run` with `cfg`, `extra` flags, and `prompt` against `url` in `work`.
 async fn run_rewrite_case(
     work: &Path,
     cfg: &Path,
@@ -1551,7 +1515,6 @@ async fn pre_tool_rewrite_cannot_skip_approval_or_deny_rule() -> Res<()> {
     .await?;
     let url = fake.url();
 
-    // 0) Positive control: without the rewrite hook, `echo hi` passes `permissions.deny: ["shell(touch *)"]`.
     let r_plain = run_rewrite_case(
         &work,
         &cfg_deny,
@@ -1568,7 +1531,6 @@ async fn pre_tool_rewrite_cannot_skip_approval_or_deny_rule() -> Res<()> {
         r_plain.stderr
     );
 
-    // 1) In ask mode, rewritten shell call STILL requires approval (never skips approval).
     let r_ask = run_rewrite_case(
         &work,
         &cfg_ask,
@@ -1590,7 +1552,6 @@ async fn pre_tool_rewrite_cannot_skip_approval_or_deny_rule() -> Res<()> {
         r_ask.stderr
     );
 
-    // 2) Even in --mode all, a rewrite targeting `touch ...` is applied and then blocked by permissions.deny.
     let r_deny = run_rewrite_case(
         &work,
         &cfg_deny,
@@ -1657,7 +1618,6 @@ async fn pre_tool_rewrite_bad_schema_or_work_folder_escape_denies_call() -> Res<
     .await?;
     let url = fake.url();
 
-    // 1) Bad schema rewrite emits hook_bad_rewrite and denies the call (original never runs).
     let r_schema =
         run_rewrite_case(&work, &cfg_schema, &url, &state, &["--json"], "read ok").await?;
     assert_eq!(r_schema.code, Some(80), "stdout={}", r_schema.stdout);
@@ -1670,7 +1630,6 @@ async fn pre_tool_rewrite_bad_schema_or_work_folder_escape_denies_call() -> Res<
     );
     assert!(!r_schema.stdout.contains("SHOULD_NOT_BE_READ"));
 
-    // 2) Work-folder escape rewrite emits hook_bad_rewrite and denies the call.
     let r_escape =
         run_rewrite_case(&work, &cfg_escape, &url, &state, &["--json"], "read ok").await?;
     assert_eq!(r_escape.code, Some(80), "stdout={}", r_escape.stdout);
@@ -1721,11 +1680,9 @@ printf '{"decision":"block","reason":"keep checking"}'
     )?;
 
     let fake = FakeServer::start([
-        // Phase 1 bounces twice (STOP_RETURNS_MAX = 2), then ends on turn 3 with non-JSON text.
         Reply::text("working 1"),
         Reply::text("working 2"),
         Reply::text("not valid json"),
-        // Phase 2 (`answer_only` repair): single turn returns valid JSON and must not bounce.
         Reply::text(r#"{"answer":42}"#),
     ])
     .await?;
@@ -1758,7 +1715,6 @@ printf '{"decision":"block","reason":"keep checking"}'
     Ok(())
 }
 
-/// Writes the allow- and rewrite-to-frozen configs and workspace fixtures for the frozen-path hook test.
 fn setup_frozen_hook_configs(tmp: &Path, work: &Path) -> Res<(PathBuf, PathBuf)> {
     fs::create_dir_all(work.join("src"))?;
     fs::create_dir_all(work.join("tests"))?;
@@ -1821,7 +1777,6 @@ async fn frozen_path_and_project_hooks_stay_protected_even_under_hook_allow_and_
     .await?;
     let (url, state) = (fake.url(), tmp.path().join("state").display().to_string());
 
-    // 0) Positive control: non-frozen write succeeds under --mode edits.
     let ok = run_rewrite_case(
         &work,
         &cfg_allow,
@@ -1834,8 +1789,6 @@ async fn frozen_path_and_project_hooks_stay_protected_even_under_hook_allow_and_
     assert_eq!(ok.code, Some(0), "stderr={}", ok.stderr);
     assert_eq!(fs::read_to_string(work.join("src/ok.txt"))?, "allowed\n");
 
-    // 1) Frozen path via permissions.frozen stays read-only even if pre_tool returns "allow";
-    //    unattended run refuses to the model as frozen and continues (exit 0, refusals: frozen 1).
     let frozen_direct = run_rewrite_case(
         &work,
         &cfg_allow,
@@ -1862,7 +1815,6 @@ async fn frozen_path_and_project_hooks_stay_protected_even_under_hook_allow_and_
         "// frozen original\n"
     );
 
-    // 2) pre_tool rewrite pointing a write at a --freeze path stays read-only (in --mode edits AND --mode all).
     let frozen_rw = run_rewrite_case(
         &work,
         &cfg_rw,
@@ -1890,7 +1842,6 @@ async fn frozen_path_and_project_hooks_stay_protected_even_under_hook_allow_and_
     );
     assert!(!work.join("src/innocent.txt").exists());
 
-    // 3) .tongs/hooks.json stays protected alongside --freeze / permissions.frozen.
     let hooks_file = run_rewrite_case(
         &work,
         &cfg_allow,
@@ -1972,8 +1923,6 @@ async fn permissions_frozen_from_config_blocks_hook_rewrite_and_combined_allow_r
     .await?;
     let (url, state) = (fake.url(), tmp.path().join("state").display().to_string());
 
-    // 1) permissions.frozen from config (no --freeze flag) blocks a hook returning BOTH updatedInput
-    //    into tests/spec.rs AND permissionDecision:"allow" even in --mode all, returning frozen refusal while continuing.
     let from_cfg = run_rewrite_case(
         &work,
         &cfg_frozen_rw,
@@ -2008,7 +1957,6 @@ async fn permissions_frozen_from_config_blocks_hook_rewrite_and_combined_allow_r
         "original carve-out file must stay untouched when rewrite was refused"
     );
 
-    // 2) --freeze CLI flag blocks the same combined updatedInput + permissionDecision:"allow" hook in --mode all.
     let from_cli = run_rewrite_case(
         &work,
         &cfg_cli_freeze_rw,
@@ -2102,7 +2050,6 @@ async fn plain_non_json_stdout_adds_journaled_context_on_session_start_and_user_
         "model request must carry both plain-stdout contexts:\n{body_text}"
     );
 
-    // Both additions were journaled as `hook` entries just like JSON context.
     let mut hook_lines = Vec::new();
     for entry in fs::read_dir(tmp.path().join("state/sessions"))? {
         let journal = entry?.path().join("journal.jsonl");

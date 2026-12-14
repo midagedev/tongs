@@ -1,72 +1,34 @@
-//! Allow and deny rules: what a person pins in the config so a call is let through or refused without asking
-//! (design §7.3).
-//!
-//! A rule is text parsed into a type once, when the config loads; a bad rule is a [`RuleError`] with its text and the
-//! column of the fault. The grammar is small on purpose, with no regex:
-//!
-//! - `read`, `write`, `edit`, `move`, `list`, `grep`, `shell`, or the name of a tool the host registered: a tool by
-//!   name, one the host named as known when it parsed the rule (a typo is an error, not a rule that never matches);
-//! - `mcp__server__tool`: one tool of an MCP server, by its registered name; `mcp__server__*`: every tool of that
-//!   server;
-//! - `shell(program)`, `shell(program arg)`: a command whose words are exactly these words;
-//!   `shell(program arg *)`: a command that starts with these words (a literal prefix) and then has anything. The `*`
-//!   is only ever the last word. `shell(*)` is any command.
-//!
-//! A rule matches text. It is not a sandbox: a command can say the same thing in other words (`env`, a script, a
-//! different path), so a deny rule narrows what the model can do by accident, not what a command can reach.
-//!
-//! **A command with an operator never matches an allow rule.** `;`, `&`, `|`, `<`, `>`, a backtick, `$`, `(`, `)`, a
-//! backslash, a line break or any control character anywhere in the command (a quoted one too) makes
-//! [`Rule::matches`] say no for an allow rule, so the call asks. So does any Unicode whitespace but the ASCII space and
-//! any character that is not what it looks like (a zero-width or bidirectional-control character): `sh` splits words at
-//! the ASCII space alone, and an allow rule reads words the way `sh` does, so `git\u{a0}status` is one word, not two.
-//! A deny rule reads the other way, over-approximating on purpose: it matches when any part of the command between
-//! operators starts with the pattern, so `echo x; rm -rf build` is denied by `shell(rm *)`, words are split at any
-//! Unicode whitespace, and a backslash inside a word is removable (`r\m x` is `rm x`).
-
 use std::fmt;
 
 use super::name::ToolName;
 use super::plan::{Effect, Plan};
 use crate::mcp::{PREFIX as MCP_PREFIX, ServerName, hidden, is_mcp_tool};
 
-/// The built-in tools' names, in the order the toolbox registers them: the words a bare rule may use, with the names of
-/// the host's own tools.
 pub const BUILTIN: [&str; 8] = [
     "read", "list", "grep", "write", "edit", "move", "shell", "page",
 ];
 
-/// Every built-in tool name a `pre_tool` or `post_tool` hook matcher may name directly, including the optional host
-/// tools (`remember`, `forget`, `todo`, `tell`, `skill`).
 pub const HOOK_TOOLS: [&str; 13] = [
     "read", "list", "grep", "write", "edit", "move", "shell", "page", "remember", "forget", "todo",
     "tell", "skill",
 ];
 
-/// The most characters a rule's text has.
 // PIN(2026-12-11): a rule is a name or a short command pattern; 200 holds any sensible one and bounds what the config
 // error, the refusal and the journal repeat.
 pub const RULE_MAX_CHARS: usize = 200;
 
-/// How many characters of a rule an error shows.
 // PIN(2026-12-11): one line of an error; the rest is cut with an ellipsis.
 const SHOWN_CHARS: usize = 60;
 
-/// The characters that make a command more than one program's words: a command containing one never matches an allow
-/// rule, and splits the command for a deny rule.
 const OPERATORS: [char; 10] = [';', '&', '|', '<', '>', '`', '$', '(', ')', '\\'];
 
-/// Which way a rule reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Sense {
-    /// The call runs without asking.
     Allow,
-    /// The call does not run.
     Deny,
 }
 
 impl Sense {
-    /// The word a config file keys the list by: `allow` or `deny`.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -76,18 +38,13 @@ impl Sense {
     }
 }
 
-/// What a rule matches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Shape {
-    /// A tool by its registered name.
     Tool(ToolName),
-    /// Every tool of an MCP server.
     Server(ServerName),
-    /// A `shell` call whose command fits the pattern.
     Shell(Pattern),
 }
 
-/// A command pattern: the words, and whether anything may follow them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pattern {
     words: Vec<String>,
@@ -95,7 +52,6 @@ struct Pattern {
 }
 
 impl Pattern {
-    /// Whether `command`'s words fit: equal to the pattern's words, or starting with them when the pattern is open.
     fn fits(&self, command: &[&str]) -> bool {
         if self.open {
             command.len() >= self.words.len()
@@ -115,18 +71,13 @@ impl Pattern {
     }
 }
 
-/// What a rule is about, for a host that checks its rules against the tools it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Subject<'a> {
-    /// A tool by its registered name: a built-in's, a host's or `mcp__server__tool`.
     Tool(&'a ToolName),
-    /// Every tool of an MCP server (`mcp__server__*`).
     Server(&'a ServerName),
-    /// The commands of the `shell` tool that fit a pattern: it matches whatever command the model writes.
     Command,
 }
 
-/// One parsed rule.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Rule {
     source: String,
@@ -134,7 +85,6 @@ pub struct Rule {
     shape: Shape,
 }
 
-/// What is wrong with a rule's text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Fault {
     Empty,
@@ -152,7 +102,6 @@ enum Fault {
     OperatorInPattern,
 }
 
-/// A rule's text that does not parse: the rule as written (cut and escaped for one line) and the column of the fault.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuleError {
     fault: Fault,
@@ -185,7 +134,6 @@ impl RuleError {
         }
     }
 
-    /// The stable name, the first word of its text.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self.fault {
@@ -205,13 +153,11 @@ impl RuleError {
         }
     }
 
-    /// The column, counting characters from 1, where the fault is.
     #[must_use]
     pub const fn column(&self) -> usize {
         self.column
     }
 
-    /// The rule as written, escaped and cut for one line.
     #[must_use]
     pub fn shown(&self) -> &str {
         &self.shown
@@ -276,7 +222,6 @@ impl RuleError {
     }
 }
 
-/// `text` escaped for one line and cut to [`SHOWN_CHARS`] characters.
 fn shown(text: &str) -> String {
     let escaped = format!("{text:?}");
     if escaped.chars().count() <= SHOWN_CHARS {
@@ -287,7 +232,6 @@ fn shown(text: &str) -> String {
     cut
 }
 
-/// The column of the first character of `text` that a tool name does not allow.
 fn first_bad_char(text: &str) -> usize {
     text.chars()
         .enumerate()
@@ -295,17 +239,12 @@ fn first_bad_char(text: &str) -> usize {
         .map_or(0, |(at, _)| at)
 }
 
-/// What a [`ToolMatcher`] matches: any tool (`*`), or one [`Shape`] from the permission-rule grammar.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum MatcherShape {
-    /// Any tool call (`*`).
     Any,
-    /// One parsed permission-rule shape.
     Rule(Shape),
 }
 
-/// A tool matcher for `pre_tool` and `post_tool` hooks: the same grammar as [`Rule`] plus `*` for every tool,
-/// parsed by the same parser (one grammar, not a copy).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolMatcher {
     source: String,
@@ -313,7 +252,6 @@ pub struct ToolMatcher {
 }
 
 impl ToolMatcher {
-    /// A matcher that matches every tool (`*`).
     #[must_use]
     pub fn any() -> Self {
         Self {
@@ -322,11 +260,6 @@ impl ToolMatcher {
         }
     }
 
-    /// Parses a tool matcher using the same grammar as [`Rule`], allowing `*` for any tool and bare `shell`.
-    ///
-    /// # Errors
-    ///
-    /// A [`RuleError`] naming the fault and its column.
     pub fn parse(text: &str, known: &[&str]) -> Result<Self, RuleError> {
         check_rule_text(text)?;
         let shape = if text == "*" {
@@ -340,16 +273,11 @@ impl ToolMatcher {
         })
     }
 
-    /// The matcher text as written.
     #[must_use]
     pub fn source(&self) -> &str {
         &self.source
     }
 
-    /// Whether this matcher matches `plan`.
-    ///
-    /// For `shell(...)` patterns this uses the same over-approximating split as deny rules so a compound command such as
-    /// `echo x; rm -rf build` still triggers a `shell(rm *)` hook.
     #[must_use]
     pub fn matches(&self, plan: &Plan) -> bool {
         match &self.shape {
@@ -365,7 +293,6 @@ impl fmt::Display for ToolMatcher {
     }
 }
 
-/// Validates non-emptiness, length bound, and outer padding shared by [`Rule`] and [`ToolMatcher`].
 fn check_rule_text(text: &str) -> Result<(), RuleError> {
     let fail = |fault, at| RuleError::new(fault, text, at);
     let chars = text.chars().count();
@@ -384,8 +311,6 @@ fn check_rule_text(text: &str) -> Result<(), RuleError> {
     Ok(())
 }
 
-/// Parses one [`Shape`] (tool name, `mcp__server__tool`, `mcp__server__*`, or `shell(words)`), shared by [`Rule`] and
-/// [`ToolMatcher`].
 fn parse_shape(text: &str, allow_bare_shell: bool, known: &[&str]) -> Result<Shape, RuleError> {
     let unknown = || Fault::UnknownTool {
         known: known.join(", "),
@@ -402,7 +327,6 @@ fn parse_shape(text: &str, allow_bare_shell: bool, known: &[&str]) -> Result<Sha
     }
 }
 
-/// Evaluates `shape` against `plan` under `sense` (strict for allow, over-approximating for deny and hook matchers).
 fn shape_matches(shape: &Shape, sense: Sense, plan: &Plan) -> bool {
     match shape {
         Shape::Tool(name) => plan.tool() == name,
@@ -416,7 +340,6 @@ fn shape_matches(shape: &Shape, sense: Sense, plan: &Plan) -> bool {
     }
 }
 
-/// Whether the commands `effects` start fit `pattern` under `sense`.
 fn admits_commands(sense: Sense, pattern: &Pattern, effects: &[Effect]) -> bool {
     let commands: Vec<&str> = effects
         .iter()
@@ -447,20 +370,10 @@ fn admits_commands(sense: Sense, pattern: &Pattern, effects: &[Effect]) -> bool 
 }
 
 impl Rule {
-    /// Parses an allow rule; a bare tool name must be one of `known`.
-    ///
-    /// # Errors
-    ///
-    /// A [`RuleError`] naming the fault and its column.
     pub fn allow(text: &str, known: &[&str]) -> Result<Self, RuleError> {
         Self::parse(text, Sense::Allow, known)
     }
 
-    /// Parses a deny rule; a bare tool name must be one of `known`.
-    ///
-    /// # Errors
-    ///
-    /// A [`RuleError`] naming the fault and its column.
     pub fn deny(text: &str, known: &[&str]) -> Result<Self, RuleError> {
         Self::parse(text, Sense::Deny, known)
     }
@@ -475,7 +388,6 @@ impl Rule {
         })
     }
 
-    /// `mcp__server__tool` or `mcp__server__*`.
     fn mcp(text: &str) -> Result<Shape, RuleError> {
         let fail = |at| RuleError::new(Fault::BadMcpName, text, at);
         if let Some(server) = text
@@ -491,7 +403,6 @@ impl Rule {
             .map_err(|_| fail(first_bad_char(text)))
     }
 
-    /// `shell(words)` where `tool` is the text before the `(` and `rest` the text after it.
     fn shell_pattern(
         text: &str,
         tool: &str,
@@ -563,20 +474,16 @@ impl Rule {
         }))
     }
 
-    /// The rule's text as it was written.
     #[must_use]
     pub fn source(&self) -> &str {
         &self.source
     }
 
-    /// The rule's text for a line a person reads: escaped (`{:?}`, so a control character is visible as an escape) and cut
-    /// to `SHOWN_CHARS` characters with an ellipsis.
     #[must_use]
     pub fn shown(&self) -> String {
         shown(&self.source)
     }
 
-    /// What the rule is about: a tool, a server's tools, or the commands of `shell`.
     #[must_use]
     pub const fn subject(&self) -> Subject<'_> {
         match &self.shape {
@@ -586,29 +493,20 @@ impl Rule {
         }
     }
 
-    /// Which way the rule reads.
     #[must_use]
     pub const fn sense(&self) -> Sense {
         self.sense
     }
 
-    /// Whether the rule matches `plan`. An allow rule for a command needs the whole command to fit and to hold no
-    /// operator; a deny rule for a command needs any part of the command between operators to fit.
     #[must_use]
     pub fn matches(&self, plan: &Plan) -> bool {
         shape_matches(&self.shape, self.sense, plan)
     }
 
-    /// An allow rule's reading of one command, the way `sh` reads it: nothing in it but plain words (no operator, no
-    /// control character, no whitespace but the ASCII space, no character that is not what it looks like), split at the
-    /// ASCII space, and the words fit.
     fn allowed_command(pattern: &Pattern, command: &str) -> bool {
         !has_operator(command) && pattern.fits(&words_of(command))
     }
 
-    /// A deny rule's reading of one command: any part between operators fits, read two ways. As written, a backslash
-    /// is an operator that ends a part (`\rm x` has the part `rm x`). With every backslash removed, as `sh` removes one
-    /// inside a word (`r\m x` runs `rm x`). Either reading denying is a denial; a deny rule over-approximates.
     fn denied_command(pattern: &Pattern, command: &str) -> bool {
         let fits = |text: &str| {
             text.split(|c: char| OPERATORS.contains(&c) || c.is_control())
@@ -624,39 +522,27 @@ impl fmt::Display for Rule {
     }
 }
 
-/// Whether `command` holds, anywhere and a quoted one too, what an allow rule does not read: an operator, a control
-/// character (a tab and a line break among them), whitespace that is not the ASCII space (`sh` does not split words
-/// there, so a rule must not either), or a character that is not what it looks like ([`hidden`]).
 fn has_operator(command: &str) -> bool {
     command.chars().any(|c| {
         OPERATORS.contains(&c) || c.is_control() || (c != ' ' && c.is_whitespace()) || hidden(c)
     })
 }
 
-/// The words of `command` as `sh` splits them: at the ASCII space. [`has_operator`] has already turned away every
-/// other blank, so what is left is runs of other characters.
 fn words_of(command: &str) -> Vec<&str> {
     command.split(' ').filter(|word| !word.is_empty()).collect()
 }
 
-/// The words of one part of a command for a deny rule: split at any Unicode whitespace, which over-approximates `sh`'s
-/// ASCII space, so `rm\u{a0}-rf` is read as `rm -rf`.
 fn denied_words(part: &str) -> Vec<&str> {
     part.split_whitespace().collect()
 }
 
-/// The rule of a list that did not parse.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BadRule {
-    /// Which list it is in.
     pub sense: Sense,
-    /// Its place in that list, from 0.
     pub index: usize,
-    /// What is wrong.
     pub error: RuleError,
 }
 
-/// The rules a session was given: the allow list and the deny list, each in the order written.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Rules {
     allow: Vec<Rule>,
@@ -664,7 +550,6 @@ pub struct Rules {
 }
 
 impl Rules {
-    /// No rules.
     #[must_use]
     pub const fn none() -> Self {
         Self {
@@ -673,12 +558,6 @@ impl Rules {
         }
     }
 
-    /// The two lists, each of rules parsed with its own sense.
-    ///
-    /// # Errors
-    ///
-    /// A [`BadRule`] for the first rule in `allow`, then `deny`, that does not parse. A bare tool name must be one of
-    /// `known`.
     pub fn parse(allow: &[String], deny: &[String], known: &[&str]) -> Result<Self, BadRule> {
         let parse_all = |texts: &[String], sense| {
             texts
@@ -699,7 +578,6 @@ impl Rules {
         })
     }
 
-    /// The rules of `sense`, in the order written.
     #[must_use]
     pub fn of(&self, sense: Sense) -> &[Rule] {
         match sense {
@@ -708,19 +586,16 @@ impl Rules {
         }
     }
 
-    /// Whether there are no rules.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.allow.is_empty() && self.deny.is_empty()
     }
 
-    /// The first deny rule that matches `plan`.
     #[must_use]
     pub fn denying(&self, plan: &Plan) -> Option<&Rule> {
         self.deny.iter().find(|rule| rule.matches(plan))
     }
 
-    /// The first allow rule that matches `plan`.
     #[must_use]
     pub fn allowing(&self, plan: &Plan) -> Option<&Rule> {
         self.allow.iter().find(|rule| rule.matches(plan))

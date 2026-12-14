@@ -7,7 +7,7 @@
 #   R35  every dependency declared with its own version has a comment above it that starts with its name and names a
 #        licence (the one-line reason follows it), in the workspace table and in a crate's own tables alike;
 #   AGENTS.md  `[profile.release]` keeps `panic = "unwind"`, and every tools/check-*.sh runs with `--self-test` in the
-#        justfile and in CI, so a check that exists is a check that runs.
+#        justfile and in CI (tools/strip-comments.py too), so a check that exists is a check that runs.
 #
 #   tools/check-shape.sh [ROOT]      check ROOT (default: the repository); exit 0 clean, 1 on a finding, 2 on misuse
 #   tools/check-shape.sh --self-test plant each kind of finding in a scratch tree and see the check fail on it
@@ -63,7 +63,8 @@ scan() {
     awk '/^\[profile[.]release\]/ { s = 1; next } /^\[/ { s = 0 } s && /^panic[ \t]*=[ \t]*"unwind"/ { ok = 1 } END { exit !ok }' Cargo.toml ||
         echo 'Cargo.toml:1: AGENTS: [profile.release] is not panic = "unwind" — dropped guards end child process groups and remove temporary files'
     awk "$DEPS" Cargo.toml crates/*/Cargo.toml
-    for f in tools/check-*.sh; do
+    for f in tools/check-*.sh tools/strip-comments.py; do
+        [ -e "$f" ] || continue
         for w in justfile .github/workflows/ci.yml; do
             grep -qF -- "$f --self-test" "$w" || echo "$w:1: AGENTS: $f --self-test does not run here — every check script runs in just check and in CI"
         done
@@ -108,8 +109,9 @@ workspace = true
 TOML
     printf '#![forbid(unsafe_code)]\n' >"$d/crates/a/src/lib.rs"
     printf '#!/bin/sh\n' >"$d/tools/check-x.sh"
-    printf 'check:\n    tools/check-x.sh --self-test\n' >"$d/justfile"
-    printf 'jobs:\n  x:\n    steps:\n      - run: tools/check-x.sh --self-test\n' >"$d/.github/workflows/ci.yml"
+    printf '#!/usr/bin/env python3\n' >"$d/tools/strip-comments.py"
+    printf 'check:\n    tools/check-x.sh --self-test\n    tools/strip-comments.py --self-test\n' >"$d/justfile"
+    printf 'jobs:\n  x:\n    steps:\n      - run: tools/check-x.sh --self-test\n      - run: tools/strip-comments.py --self-test\n' >"$d/.github/workflows/ci.yml"
 }
 
 # Plants each kind of finding in a copy of a clean tree and checks the scan names the file and the rule.
@@ -140,6 +142,8 @@ self_test() {
         "crates/a/Cargo.toml|R35|s/^# unicode-width,.*\$/# a width table./" \
         "crates/a/Cargo.toml|R35|s/^serde.workspace = true\$/serde = { version = \"1\" }/" \
         ".github/workflows/ci.yml|AGENTS|s/--self-test//" \
+        ".github/workflows/ci.yml|AGENTS|s/strip-comments\\.py --self-test/strip-comments.py/" \
+        "justfile|AGENTS|s/strip-comments\\.py --self-test/strip-comments.py/" \
         "justfile|AGENTS|s/--self-test//"; do
         file=${plant%%|*}
         spec=${plant#*|}

@@ -1,8 +1,5 @@
-//! The rule for an answer that held nothing ([`Answer::held_nothing`]), over every field it reads.
-
 use super::{Answer, Call, CallId, FINISH_STOP, ToolName};
 
-/// An answer of `text` that ended with `finish`.
 fn answer(text: &str, finish: Option<&str>) -> Answer {
     Answer {
         text: text.to_owned(),

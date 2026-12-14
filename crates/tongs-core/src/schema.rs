@@ -1,16 +1,3 @@
-//! Structured final output JSON Schema parsing, extraction and validation (`docs/features.md`, `docs/ideas.md`).
-//!
-//! Used by `tongs run --output-schema FILE` in a two-phase flow (*Beyond the Model* pattern):
-//!
-//! 1. The model runs its normal tool-using turns completely unconstrained so tool calls and reasoning are never
-//!    degraded by output-grammar constraints.
-//! 2. Once the turn finishes, the harness extracts JSON from the final answer ([`extract_json_value`]) and validates
-//!    it against the caller's [`JsonSchema`]. If validation fails, [`JsonSchema::repair_prompt`] formats the exact
-//!    violations for one bounded repair turn; if the answer still fails, the run exits with a named `schema_mismatch`
-//!    error.
-//!
-//! Implemented directly over `serde_json::Value` with zero external schema-validator dependencies (R35, R43).
-
 use std::collections::BTreeSet;
 use std::fmt;
 
@@ -20,33 +7,26 @@ use crate::sort;
 use crate::tools::push_fmt;
 use crate::units::Bytes;
 
-/// Maximum accepted JSON Schema file size (256 KiB).
 // PIN(2026-12-14): design bound; 256 KiB is orders of magnitude larger than any output schema while preventing
 // pathological inputs from bloating prompt repair turns or memory. [d]
 pub const MAX_SCHEMA_BYTES: Bytes = Bytes::new(256 * 1024);
 
-/// Maximum schema AST nesting depth accepted at parse time.
 // PIN(2026-12-14): design bound; prevents stack overflow on deeply nested schemas. [d]
 const MAX_SCHEMA_DEPTH: usize = 32;
 
-/// Maximum recursive evaluation depth (including local `$ref` hops) during validation.
 // PIN(2026-12-14): design bound; prevents infinite loops on recursive `$ref` chains. [d]
 const MAX_EVAL_DEPTH: usize = 64;
 
-/// Maximum number of violations collected from a single validation pass.
 // PIN(2026-12-14): design bound; bounds worst-case output on large invalid arrays/objects. [d]
 const MAX_VIOLATIONS: usize = 32;
 
-/// Maximum violations included in a repair turn prompt.
 // PIN(2026-12-14): design bound; 16 concrete diagnostics are actionable without flooding the model's context. [d]
 const MAX_REPAIR_VIOLATIONS: usize = 16;
 
-/// Valid JSON Schema primitive type names.
 const TYPE_NAMES: [&str; 7] = [
     "object", "array", "string", "integer", "number", "boolean", "null",
 ];
 
-/// Metadata and annotation keywords permitted in JSON Schema documents without enforcing additional value constraints.
 const METADATA_KEYWORDS: [&str; 10] = [
     "$schema",
     "$id",
@@ -60,45 +40,25 @@ const METADATA_KEYWORDS: [&str; 10] = [
     "deprecated",
 ];
 
-/// Named failures when reading or validating a JSON Schema document (R3).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum SchemaError {
-    /// The schema text exceeded [`MAX_SCHEMA_BYTES`].
     #[error(
         "schema_too_large: output schema is {bytes}, past the {limit} limit — simplify or shorten the schema file"
     )]
-    TooLarge {
-        /// Actual byte length of the schema text.
-        bytes: Bytes,
-        /// The active limit.
-        limit: Bytes,
-    },
+    TooLarge { bytes: Bytes, limit: Bytes },
 
-    /// The schema text was not valid JSON.
     #[error(
         "bad_output_schema: not valid JSON ({detail}) — fix the JSON syntax in the schema file"
     )]
-    InvalidJson {
-        /// Parser diagnostic.
-        detail: String,
-    },
+    InvalidJson { detail: String },
 
-    /// A JSON Schema keyword was malformed, unsupported, or nested too deeply.
     #[error("bad_output_schema: at `{pointer}`: {detail} — fix the JSON Schema document")]
-    InvalidSchema {
-        /// JSON Pointer inside the schema document (`""` for the root).
-        pointer: String,
-        /// Why the schema was rejected.
-        detail: String,
-    },
+    InvalidSchema { pointer: String, detail: String },
 }
 
-/// One concrete rule violation found while validating a JSON value against a [`JsonSchema`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SchemaViolation {
-    /// RFC 6901 JSON Pointer to the failing value (`""` for the root value).
     pub pointer: String,
-    /// Deterministic explanation of which constraint failed.
     pub detail: String,
 }
 
@@ -112,40 +72,27 @@ impl fmt::Display for SchemaViolation {
     }
 }
 
-/// Named failures when extracting a JSON value from an assistant's final answer text (R3).
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ExtractError {
-    /// The final answer contained no non-whitespace characters.
     #[error("empty_output: final answer was empty — emit a JSON value matching the schema")]
     Empty,
 
-    /// Neither the full answer nor a single fenced code block parsed as valid JSON.
     #[error(
         "invalid_json_output: final answer is not valid JSON ({detail}) — emit a single valid JSON value"
     )]
-    InvalidJson {
-        /// Parser diagnostic.
-        detail: String,
-    },
+    InvalidJson { detail: String },
 
-    /// The answer contained multiple fenced JSON code blocks and was not itself raw JSON.
     #[error(
         "ambiguous_json_output: final answer contained {count} fenced JSON blocks — emit a single JSON value"
     )]
-    MultipleJsonBlocks {
-        /// Number of candidate fenced JSON blocks found.
-        count: usize,
-    },
+    MultipleJsonBlocks { count: usize },
 }
 
-/// Failure returned by [`JsonSchema::validate_text`].
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OutputValidationError {
-    /// No unambiguous JSON value could be extracted from the text.
     #[error(transparent)]
     Extract(#[from] ExtractError),
 
-    /// A JSON value was extracted, but it violated one or more schema rules.
     #[error(
         "schema_mismatch: {} — return valid JSON matching every constraint in the schema",
         format_violations(.0)
@@ -154,8 +101,6 @@ pub enum OutputValidationError {
 }
 
 impl OutputValidationError {
-    /// The `<what>` diagnostic without the leading error name or trailing next step, for callers that supply their own
-    /// envelope (such as `Incomplete::SchemaMismatch`).
     #[must_use]
     pub fn summary(&self) -> String {
         match self {
@@ -179,7 +124,6 @@ fn format_violations(violations: &[SchemaViolation]) -> String {
     }
 }
 
-/// A parsed and structurally checked JSON Schema for final-output validation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JsonSchema {
     text: String,
@@ -187,18 +131,6 @@ pub struct JsonSchema {
 }
 
 impl JsonSchema {
-    /// Parses and structurally validates a JSON Schema document.
-    ///
-    /// Accepts boolean schemas (`true`/`false`) and JSON Schema object documents using core draft-07 / 2020-12
-    /// validation keywords (`type`, `enum`, `const`, `properties`, `required`, `additionalProperties`, `minProperties`,
-    /// `maxProperties`, `items`, `minItems`, `maxItems`, `uniqueItems`, `minLength`, `maxLength`, `minimum`, `maximum`,
-    /// `exclusiveMinimum`, `exclusiveMaximum`, `allOf`, `anyOf`, `oneOf`, `not`, and local `$ref` into `#/$defs/...` or
-    /// `#/definitions/...`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`SchemaError`] when the input exceeds [`MAX_SCHEMA_BYTES`], is not valid JSON, or contains a malformed
-    /// schema keyword or unresolvable local `$ref`.
     pub fn parse(text: &str) -> Result<Self, SchemaError> {
         let len = Bytes::of_len(text.len());
         if len > MAX_SCHEMA_BYTES {
@@ -217,17 +149,11 @@ impl JsonSchema {
         })
     }
 
-    /// The exact schema text passed to [`Self::parse`].
     #[must_use]
     pub fn text(&self) -> &str {
         &self.text
     }
 
-    /// Validates a parsed JSON value against this schema.
-    ///
-    /// # Errors
-    ///
-    /// Returns a non-empty, deterministically ordered list of [`SchemaViolation`]s when `value` does not conform.
     pub fn validate(&self, value: &Value) -> Result<(), Vec<SchemaViolation>> {
         let mut violations = Vec::new();
         let mut ref_stack = Vec::new();
@@ -247,12 +173,6 @@ impl JsonSchema {
         }
     }
 
-    /// Extracts a JSON value from `text` and validates it against this schema.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`OutputValidationError::Extract`] if no unambiguous JSON value is found, or
-    /// [`OutputValidationError::Violations`] if the value fails schema validation.
     pub fn validate_text(&self, text: &str) -> Result<Value, OutputValidationError> {
         let value = extract_json_value(text)?;
         self.validate(&value)
@@ -260,7 +180,6 @@ impl JsonSchema {
         Ok(value)
     }
 
-    /// Builds the deterministic prompt for one repair turn after [`Self::validate_text`] fails.
     #[must_use]
     pub fn repair_prompt(&self, error: &OutputValidationError) -> String {
         let mut out = String::from(
@@ -296,15 +215,6 @@ impl JsonSchema {
     }
 }
 
-/// Extracts one JSON value from assistant output text.
-///
-/// First attempts to parse the trimmed text directly as JSON. If that fails, looks for fenced code blocks
-/// (preferring blocks tagged `json` or untagged blocks that parse as JSON).
-///
-/// # Errors
-///
-/// Returns [`ExtractError::Empty`] on blank text, [`ExtractError::MultipleJsonBlocks`] if more than one fenced JSON
-/// block is present, or [`ExtractError::InvalidJson`] if no valid JSON value can be parsed.
 pub fn extract_json_value(text: &str) -> Result<Value, ExtractError> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
@@ -356,7 +266,6 @@ struct FencedBlock<'a> {
     body: String,
 }
 
-/// Extracts top-level backtick-fenced code blocks (3 or more backticks) from Markdown text.
 fn fenced_blocks(text: &str) -> Vec<FencedBlock<'_>> {
     let mut blocks = Vec::new();
     let mut active: Option<(&str, usize)> = None;

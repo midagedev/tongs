@@ -1,5 +1,3 @@
-//! The command line: every accepted shape and every refusal, with the text a person reads.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -31,7 +29,6 @@ fn run(line: &str) -> Result<RunArgs, ArgError> {
     }
 }
 
-/// `tongs run PROMPT` as the command line reads it.
 fn agent(line: &str) -> Result<Agent, ArgError> {
     match parse(&words(line), Attached::Elsewhere) {
         Ok(Command::Agent(agent)) => Ok(*agent),
@@ -108,7 +105,6 @@ fn flags_may_come_in_any_order() {
 
 #[test]
 fn the_flag_table_and_the_parser_agree() {
-    // Independent of the table: the flags the design names.
     let named: Vec<&str> = RUN_FLAGS.iter().map(|flag| flag.name).collect();
     assert_eq!(
         named,
@@ -126,18 +122,13 @@ fn the_flag_table_and_the_parser_agree() {
             "--show",
             "--events",
             "--no-project-file",
-            // 2026-12-12: `--system SETTING`, for both kinds of run but a script.
             "--system",
-            // 2026-12-13: the reply language, listed after the system text it is a sentence of.
             "--language",
-            // 2026-12-11: the flags of `tongs run PROMPT`, in the order `--help` lists them.
             "--mode",
             "--max-turns",
             "--timeout",
-            // 2026-12-13: the idle limit of a stream, beside the run's own `--timeout`.
             "--idle-timeout",
             "--json",
-            // 2026-12-12: how `--json` writes streamed text, beside the flag it modifies.
             "--json-deltas",
             "--quiet",
             "--work",
@@ -146,24 +137,16 @@ fn the_flag_table_and_the_parser_agree() {
             "--continue",
             "--no-tools",
             "--no-mcp",
-            // 2026-12-12: the memory switch of `tongs run PROMPT`, beside the other switch of what is listed.
             "--no-memory",
-            // 2026-12-13: Agent Skills switch, beside `--no-memory`.
             "--no-skills",
             "--no-page-check",
-            // 2026-12-14: lifecycle hooks switch and repository-hook trust hash.
             "--no-hooks",
             "--trust-project-hooks",
-            // 2026-12-12: the inbox and the outbox of `tongs run PROMPT`, in the order `--help` lists them.
             "--inbox",
             "--outbox",
             "--output-schema",
-            // 2026-12-11: the sandbox level, the one flag a prompt run took from the chat's table.
             "--sandbox",
-            // 2026-12-12: the variables the shell is handed by name, repeatable, beside the sandbox that confines it.
             "--shell-env",
-            // 2026-12-12: the reasoning effort the requests ask for, and the folders the file tools reach beside the work
-            // folder: both of a run with a prompt, after the flags that place its tools.
             "--effort",
             "--add-dir",
             "--freeze"
@@ -181,7 +164,6 @@ fn the_flag_table_and_the_parser_agree() {
             "--show",
             "--events",
             "--no-project-file",
-            // 2026-12-11: the switches of `tongs run PROMPT`.
             "--json",
             "--quiet",
             "--here",
@@ -189,11 +171,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--no-tools",
             "--no-mcp",
             "--no-memory",
-            // 2026-12-13: Agent Skills off for this run.
             "--no-skills",
-            // 2026-12-12: the page check before a turn ends, off for this run.
             "--no-page-check",
-            // 2026-12-14: lifecycle hooks off for this run.
             "--no-hooks"
         ]
     );
@@ -228,8 +207,6 @@ fn a_one_letter_form_is_a_dash_and_one_letter_and_belongs_to_one_flag_of_a_comma
     }
     assert_eq!(
         shorts,
-        // 2026-12-11: `tongs run PROMPT` continues a session as the chat does, so `-c` is
-        // run's too, with the same word.
         [
             ("run", "--prompt", "-p"),
             ("run", "--continue", "-c"),
@@ -284,8 +261,6 @@ fn a_run_with_neither_script_nor_prompt_names_both_flags_and_what_standard_input
 
 #[test]
 fn a_run_without_an_endpoint_is_read_and_the_refusal_is_made_where_the_settings_are_known() {
-    // The environment or an engine of the config file may give the address, so the parser cannot refuse it; the
-    // refusal `missing_flag: --endpoint is required` is `missing_endpoint`'s, made by the command (`app`'s tests).
     let args = run("run --script s.txt").unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(args.endpoint, None);
     let error = missing_endpoint();
@@ -339,10 +314,6 @@ fn a_switch_with_a_value_a_repeated_flag_and_an_unknown_flag_are_refused() {
 #[test]
 fn one_word_that_is_not_a_flag_is_the_prompt_and_a_second_one_points_to_quoting_and_the_other_ways()
 {
-    // 2026-12-11: `tongs run PROMPT` is the chat's tool loop with no terminal, so the one word that is not a flag is its
-    // prompt, and a bare dash reads it from standard input. Both were `unexpected_argument` while `tongs run` had no tools
-    // (the test was `a_prompt_where_a_flag_belongs_points_to_the_prompt_flag_and_the_script`); what is still refused is a
-    // second word, an unquoted sentence, and the next step names the quoting and the other two ways.
     let said = |line: &str| match agent(line) {
         Ok(agent) => agent.said,
         Err(error) => panic!("{line}: {error}"),
@@ -376,9 +347,6 @@ fn one_word_that_is_not_a_flag_is_the_prompt_and_a_second_one_points_to_quoting_
 fn no_arguments_and_an_unknown_command_say_what_to_type() {
     let none = parse(&[], Attached::Elsewhere).unwrap_err();
     assert_eq!(none, ArgError::NoCommand);
-    // 2026-12-11: this text is re-pinned. `tongs` alone is the chat on a terminal, so the
-    // refusal is for the caller with none, and it names the two ways to go on, `tongs run PROMPT` and `tongs chat`, in
-    // place of the flags of the scripted run it named before.
     assert_eq!(
         none.to_string(),
         "no_command: no command was given — type `tongs run PROMPT` to run one prompt with nobody to ask, `tongs chat` for a chat in a terminal (`tongs` alone starts it there), or `tongs --help`"
@@ -668,22 +636,17 @@ fn every_chat_flag_is_read() {
             "--work",
             "--no-tools",
             "--no-mcp",
-            // 2026-12-12: the memory switch, beside the other switch of what is listed.
             "--no-memory",
-            // 2026-12-13: Agent Skills switch, beside `--no-memory`.
             "--no-skills",
             "--no-page-check",
-            // 2026-12-14: lifecycle hooks switch and repository-hook trust hash.
             "--no-hooks",
             "--trust-project-hooks",
             "--allow-all",
             "--no-project-file",
             "--system",
-            // 2026-12-13: the reply language, listed after the system text it is a sentence of.
             "--language",
             "--theme",
             "--reduced-motion",
-            // 2026-12-12: the inbox and the outbox, as `tongs run PROMPT` has them.
             "--inbox",
             "--outbox",
             "--sandbox",
@@ -754,7 +717,6 @@ fn memory(line: &str) -> Result<MemoryArgs, ArgError> {
     }
 }
 
-// 2026-12-12: `tongs memory` and the switch that turns memory off.
 #[test]
 fn memory_shows_the_files_and_edit_with_or_without_user_opens_one_and_user_alone_needs_edit() {
     assert_eq!(memory("memory"), Ok(MemoryArgs::default()));
@@ -987,7 +949,6 @@ fn config_takes_flags_only_and_names_the_word_it_refused() {
     assert!(error.to_string().contains("--engine"), "{error}");
 }
 
-/// `tongs doctor` as the command line reads it.
 fn doctor(line: &str) -> Result<DoctorArgs, ArgError> {
     match parse(&words(line), Attached::Elsewhere) {
         Ok(Command::Doctor(args)) => Ok(args),
@@ -996,8 +957,6 @@ fn doctor(line: &str) -> Result<DoctorArgs, ArgError> {
     }
 }
 
-// 2026-12-14: `--hosted-cache` is a switch of `tongs doctor`, off unless given: the four questions stay the four questions,
-// and the granular probe is asked for by name.
 #[test]
 fn hosted_cache_is_a_switch_of_doctor_off_by_default_and_a_switch_still() {
     let plain = doctor("doctor --endpoint http://h:1").unwrap_or_else(|error| panic!("{error}"));
@@ -1069,13 +1028,11 @@ fn engine_and_config_are_read_by_run_and_chat_and_a_missing_value_names_the_flag
     assert!(chat("chat --engine").is_err());
 }
 
-/// The arguments after `tongs`, each one word as given (a prompt has spaces in it).
 fn parse_words(words: &[&str]) -> Result<Command, ArgError> {
     let line: Vec<OsString> = words.iter().map(OsString::from).collect();
     parse(&line, Attached::Elsewhere)
 }
 
-/// The source of the run `words` ask for.
 fn source_of(words: &[&str]) -> Result<RunSource, ArgError> {
     let command = parse_words(words)?;
     let Command::Run(args) = command else {
@@ -1197,8 +1154,6 @@ fn a_one_letter_form_belongs_to_its_own_command() {
         }),
         "the prompt is run's"
     );
-    // 2026-12-11: continuing is a flag of `run PROMPT` as well; next to a script it has
-    // no prompt to continue with, and says so by name.
     assert_eq!(
         parse_words(&["run", "--script", "s.txt", "-c"]),
         Err(ArgError::NeedsPrompt { flag: "--continue" }),
@@ -1217,7 +1172,6 @@ fn a_one_letter_form_belongs_to_its_own_command() {
 #[test]
 fn no_project_file_is_a_switch_of_run_and_chat_a_prompt_and_a_chat_read_it_by_default_and_a_script_never_does()
  {
-    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): a script run holds no choice about the file, and never reads it.
     let project = |words: &[&str]| match parse_words(words) {
         Ok(Command::Run(RunArgs {
             source: RunSource::Prompt { project, .. },
@@ -1318,7 +1272,6 @@ fn here_opens_a_session_of_another_folder_on_purpose_and_only_with_a_session() {
         },
         "without it a session of another folder is refused where the chat starts"
     );
-    // Every way `--here` meets a flag that excludes the session it needs, both spellings of `--continue`, both orders.
     for (line, first, second) in [
         ("chat --here -c", "--continue", "--here"),
         ("chat -c --here", "--continue", "--here"),
@@ -1333,7 +1286,6 @@ fn here_opens_a_session_of_another_folder_on_purpose_and_only_with_a_session() {
             "{line}"
         );
     }
-    // Alone it names what it needs; beside a session that is already refused for another pair, that pair is the one named.
     assert_eq!(
         chat("chat --here"),
         Err(ArgError::NeedsFlag {
@@ -1412,8 +1364,6 @@ fn no_mcp_is_a_switch_of_chat_and_of_a_prompt_run_and_the_servers_start_by_defau
         parse_words(&["chat", "--no-mcp=1"]).is_err(),
         "a switch takes no value: a `--no-mcp=0` is not read as `on`"
     );
-    // 2026-12-11: was `UnknownFlag`, "`tongs run` has no tools, so it starts no server and has no flag to turn them
-    // off". A `tongs run PROMPT` has tools and the flag; a `-p` run still has none, and the flag is refused by its name.
     assert_eq!(
         parse_words(&["run", "-p", "x", "--no-mcp"]),
         Err(ArgError::NeedsPrompt { flag: "--no-mcp" }),
@@ -1610,7 +1560,6 @@ fn the_sandbox_word_of_a_prompt_run_reaches_the_settings_as_the_chats_does_and_i
         (Some("off"), Some("off")),
         "the word is the same one in the same place of the settings' flags"
     );
-    // The shape is checked here, the word where it is used: a word that is no level is parsed all the same.
     let odd = agent(&format!("{PROMPT} --sandbox nope")).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(odd.sandbox.as_deref(), Some("nope"));
     assert_eq!(
@@ -1651,7 +1600,6 @@ fn a_flag_only_a_prompt_run_has_is_refused_by_name_on_a_script_or_a_p_run() {
 
 #[test]
 fn every_flag_of_run_is_for_both_kinds_of_run_or_named_for_one() {
-    // A flag of the table that neither list names is for every kind of run: this is the whole of those.
     let both: Vec<&str> = RUN_FLAGS
         .iter()
         .map(|flag| flag.name)
@@ -1677,8 +1625,6 @@ fn every_flag_of_run_is_for_both_kinds_of_run_or_named_for_one() {
     );
 }
 
-// ---- the bare form, `tongs help COMMAND`, and the advice the refusal texts give -----------------------
-
 #[test]
 fn tongs_alone_is_the_chat_with_the_defaults_on_a_terminal_and_the_named_refusal_anywhere_else() {
     let chat = parse(&[], Attached::Terminal);
@@ -1696,7 +1642,6 @@ fn tongs_alone_is_the_chat_with_the_defaults_on_a_terminal_and_the_named_refusal
         Err(ArgError::NoCommand),
         "a pipe or a script: there is nobody to draw the chat for"
     );
-    // What is typed after the first word is the same whether a person is there or not.
     for line in ["run -p hi --endpoint http://h", "sessions", "chat -c"] {
         assert_eq!(
             parse(&words(line), Attached::Terminal),
@@ -1757,7 +1702,6 @@ fn help_with_a_command_names_that_commands_help_and_a_wrong_or_extra_word_is_ref
 
 #[test]
 fn every_command_the_texts_name_is_one_the_parser_reads() {
-    // The table is the one list: each of its words parses as a command, and the refusal's sentence lists them all.
     for verb in Verb::ALL {
         let parsed = parse(
             &words(&format!("{} --help", verb.word())),
@@ -1774,10 +1718,6 @@ fn every_command_the_texts_name_is_one_the_parser_reads() {
     }
 }
 
-/// The command line every `` `tongs WORD …` `` of `text` names as a next step: what follows `tongs`, up to the first
-/// flag, a placeholder (`COMMAND`, `PROMPT`: all capitals) or the end of what is typed, at most two words, and then each
-/// flag the rest of the piece writes, one after another and without their values. A `{}` or `{name}` where the command goes
-/// stands for each command in turn.
 fn advised_commands(text: &str) -> Vec<Vec<String>> {
     let mut found = Vec::new();
     for piece in text.split('`').skip(1).step_by(2) {
@@ -1805,7 +1745,6 @@ fn advised_commands(text: &str) -> Vec<Vec<String>> {
             .filter(|word| word.starts_with('-'))
             .map(|word| word.split_once('=').map_or(word, |(flag, _)| flag))
             .collect();
-        // A `{}` or `{name}` where the command goes stands for each command in turn.
         let commands: Vec<&str> = if command.starts_with('{') {
             Verb::ALL.iter().map(|verb| verb.word()).collect()
         } else {
@@ -1821,8 +1760,6 @@ fn advised_commands(text: &str) -> Vec<Vec<String>> {
     found
 }
 
-/// Whether a person can type `words` after `tongs`: the parser does not take its first word for no command, does not
-/// refuse a later one as an argument the command has no place for, and does not refuse a flag it writes by name.
 fn typed_after_tongs(words: &[String]) -> bool {
     let line: Vec<OsString> = words.iter().map(OsString::from).collect();
     !matches!(
@@ -1833,7 +1770,6 @@ fn typed_after_tongs(words: &[String]) -> bool {
     )
 }
 
-/// Every `.rs` file under `dir` that is not test code: not in a `tests` folder, not a `tests.rs`.
 pub(crate) fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
@@ -1852,7 +1788,6 @@ pub(crate) fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The `.rs` files of `tongs-cli` and of `tongs-core` that are not test code ([`sources`]): the words the walks read.
 pub(crate) fn sources_of_the_crates() -> Vec<PathBuf> {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut found = Vec::new();
@@ -1861,8 +1796,6 @@ pub(crate) fn sources_of_the_crates() -> Vec<PathBuf> {
     found
 }
 
-/// The text of every string literal in `source` (escapes left as written, a `\` line continuation joined), skipping
-/// comment lines and everything from a file's `#[cfg(test)] mod tests`.
 pub(crate) fn literals(source: &str) -> Vec<String> {
     let live = source
         .split_once("#[cfg(test)]\nmod tests")
@@ -1883,7 +1816,6 @@ pub(crate) fn literals(source: &str) -> Vec<String> {
             match c {
                 '"' => break,
                 '\\' => match chars.next() {
-                    // A continuation: the line break and the next line's indent are not part of the text.
                     Some('\n') => {
                         while chars.peek().is_some_and(|c| c.is_whitespace()) {
                             chars.next();
@@ -1905,10 +1837,6 @@ pub(crate) fn literals(source: &str) -> Vec<String> {
 
 #[test]
 fn the_advice_of_the_cli_s_refusals_names_only_commands_that_exist() {
-    // 2026-12-11: the walk that was missing. Two refusals of the core sent a person to `tongs sessions show`,
-    // a command that was never there. A small walk, for the texts this crate owns or shows: the parser's refusals that
-    // name a way on, the core's lock refusals the CLI prints, and the five help texts, each read for the `tongs ...` it
-    // sends a person to.
     let mut texts: Vec<String> = vec![
         ArgError::NoCommand.to_string(),
         ArgError::UnknownCommand {
@@ -1965,8 +1893,6 @@ fn the_advice_of_the_cli_s_refusals_names_only_commands_that_exist() {
         "the walk found {named} commands: the texts or the walk changed so that it reads nothing"
     );
 
-    // 2026-12-11: the sources' own words too: every string literal of the two crates that is not test code, read by
-    // the same rules.
     let files = sources_of_the_crates();
     assert!(
         files.len() > 100,
@@ -2225,7 +2151,6 @@ fn freeze_may_be_given_more_than_once_takes_a_glob_and_goes_only_with_a_prompt_o
     );
 }
 
-/// `tongs send` with the words given, one argument each.
 fn send(words: &[&str]) -> Result<SendArgs, ArgError> {
     let mut line = vec!["send"];
     line.extend_from_slice(words);
@@ -2328,10 +2253,8 @@ fn send_refuses_what_it_cannot_do_by_name() {
     }
 }
 
-/// A session id as the parser writes one: 32 lowercase hex digits.
 const SESSION: &str = "0123456789abcdef0123456789abcdef";
 
-/// `tongs sessions ...` as the command line reads it.
 fn sessions(line: &str) -> Result<SessionsArgs, ArgError> {
     match parse(&words(line), Attached::Elsewhere) {
         Ok(Command::Sessions(args)) => Ok(args),
@@ -2340,7 +2263,6 @@ fn sessions(line: &str) -> Result<SessionsArgs, ArgError> {
     }
 }
 
-/// `tongs sessions export ID` with `format`, `head` and `state_dir` as given.
 fn exported(format: ExportFormat, head: Option<&str>, state_dir: Option<PathBuf>) -> SessionsArgs {
     let id = SESSION
         .parse()
@@ -2553,13 +2475,11 @@ fn inbox_and_outbox_are_read_by_the_run_and_the_chat_and_an_outbox_needs_tools()
     );
 }
 
-/// The command a list of arguments is, one argument each, so a value may hold a space or a line break.
 fn parsed(list: &[&str]) -> Result<Command, ArgError> {
     let list: Vec<OsString> = list.iter().map(OsString::from).collect();
     parse(&list, Attached::Elsewhere)
 }
 
-// 2026-12-13: `--language NAME`, a new flag of `tongs chat` and `tongs run PROMPT`.
 #[test]
 fn language_is_read_by_the_chat_and_the_prompt_run_and_is_none_without_the_flag() {
     let Ok(Command::Chat(chatted)) = parsed(&["chat", "--language", "Brazilian Portuguese"]) else {

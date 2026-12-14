@@ -1,28 +1,16 @@
-//! Text a server chooses, bounded before anything keeps or shows it. [`Capped`] is a call's text under the call's output
-//! cap (a result's text, a refusal's message, a result that cannot be read); [`ListedText`] is the head of a name the
-//! server listed that is not a tool name. Each is built only by its bounding constructor (R41), so a variant that
-//! holds one cannot hold more than its bound, and a text the model reads through [`McpError::for_model`] cannot be
-//! megabytes.
-//!
-//! [`McpError::for_model`]: super::McpError::for_model
-
 use std::fmt;
 
 use crate::tools::Capture;
 use crate::units::Bytes;
 
-/// How many bytes of a listed name an error keeps.
 // PIN(2026-12-10): design value; enough to recognise a name by its start, short enough for one terminal line, and
 // longer than any name a tool name could be (64 bytes), so a name that is merely misspelt is kept whole.
 const LISTED_TEXT_BYTES: usize = 80;
 
-/// Text under the call's output cap: past it the head and the tail stay and the bytes between are counted, as `shell`
-/// does with its output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Capped(String);
 
 impl Capped {
-    /// `text` under `cap` bytes.
     #[must_use]
     pub fn new(text: &str, cap: Bytes) -> Self {
         let mut capture = Capture::new(usize::try_from(cap.get()).unwrap_or(usize::MAX));
@@ -38,7 +26,6 @@ impl Capped {
         ))
     }
 
-    /// The text, within its cap.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -57,19 +44,15 @@ impl fmt::Display for Capped {
     }
 }
 
-/// The head of a name a server listed that is not a tool name: at most 80 bytes, and past them a count of the bytes
-/// left out, so an error that names it cannot carry what the server sent whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ListedText(String);
 
 impl ListedText {
-    /// The head of `name`.
     #[must_use]
     pub fn new(name: &str) -> Self {
         Self(head_and_count(name, LISTED_TEXT_BYTES))
     }
 
-    /// The text, within its bound.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -82,8 +65,6 @@ impl fmt::Display for ListedText {
     }
 }
 
-/// `text` whole when it has at most `max` bytes; past them its first `max` bytes (cut on a character boundary) and
-/// `… N more bytes`, N being what was left out. A cut is never silent.
 pub(super) fn head_and_count(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_owned();
@@ -95,8 +76,6 @@ pub(super) fn head_and_count(text: &str, max: usize) -> String {
     with_count(text.get(..end).unwrap_or_default(), text.len() - end)
 }
 
-/// `head` whole when nothing was left out of it; else `head`, `… N more bytes` and the `left_out` count of them. The one
-/// place that words the count, for a text cut in one piece ([`head_and_count`]) and one that was cut as it arrived.
 pub(super) fn with_count(head: &str, left_out: usize) -> String {
     if left_out == 0 {
         head.to_owned()
@@ -152,7 +131,6 @@ mod tests {
 
     #[test]
     fn a_cut_never_falls_inside_a_character() {
-        // 'é' is two bytes: the bound falls between them, so the head ends one byte early.
         let text = format!("{}é{}", "a".repeat(LISTED_TEXT_BYTES - 1), "b".repeat(10));
         assert_eq!(
             ListedText::new(&text).as_str(),

@@ -1,14 +1,9 @@
 use super::*;
 
-/// Two sentences of prose: 51 characters other than white space, so more than the rule's forty.
 const PROSE: &str = "The user asked for a parser. It reads files and the tests pass.";
 
-/// The shape of the first of the two markup answers a record of 36 text answers to summary requests held: one tagged
-/// call of a read tool, laid out on lines (the record's path is replaced by a neutral one, so no task is in the tree;
-/// the tags and the layout are as they were).
 const READ_CALL: &str = "<tool_call>\n<function=read>\n<parameter=path>\n/work/notes.txt\n</parameter>\n</function>\n</tool_call>";
 
-/// The shape of the second: a write call with two parameters (neutral values, the record's layout).
 const WRITE_CALL: &str = "<tool_call>\n<function=write>\n<parameter=path>\n/work/notes.txt\n</parameter>\n<parameter=content>\nK7Q2M9\n</parameter>\n</function>\n</tool_call>";
 
 #[test]
@@ -29,7 +24,6 @@ fn each_form_alone_is_marked_and_so_is_one_that_is_never_closed() {
         "<function=read><parameter=path>a.txt</parameter></function>",
         "<|tool_call|>{\"name\":\"read\"}<|/tool_call|>",
         "[TOOL_CALL]{\"name\":\"read\"}[/TOOL_CALL]",
-        // An unclosed block runs to the end of the text.
         "<tool_call>\n<function=read>\n<parameter=path>\nsrc/lib.rs",
         "<function=read>\n<parameter=path>\nsrc/lib.rs",
         "<|tool_call|>{\"name\":\"read\"}",
@@ -79,7 +73,6 @@ fn prose_that_quotes_a_tag_inside_a_longer_answer_is_a_summary() {
         None,
         "a quoted block is removed and the prose around it is what counts"
     );
-    // A tag that is never closed takes the rest of the text with it, so what stands before it must be a summary alone.
     let unclosed = format!("{PROSE} The model once wrote a <tool_call> tag as text.");
     assert_eq!(
         not_a_summary(&unclosed),
@@ -121,7 +114,6 @@ fn the_rule_at_the_boundary_of_forty() {
         }),
         "thirty-nine are not, and the refusal says how many"
     );
-    // White space is not counted, whatever kind and however much.
     let spaced = format!(" \n\t{} \u{3000}\n{}\n  ", "a".repeat(20), "a".repeat(19));
     assert_eq!(
         not_a_summary(&spaced),
@@ -170,7 +162,6 @@ fn an_empty_text_is_short_with_no_characters() {
 
 #[test]
 fn an_opening_that_is_no_block_is_text() {
-    // `<function=` with no name, or with a name the `>` does not close, is no block; the later real block is found.
     let text = format!("{PROSE} <function=> and <function=read and <function=ok> x </function>");
     assert_eq!(
         not_a_summary(&text),
@@ -189,16 +180,12 @@ fn an_opening_that_is_no_block_is_text() {
 
 #[test]
 fn the_first_block_is_the_one_that_starts_earliest() {
-    // A function block inside a tagged call is part of the call: the tagged call's closing ends the block.
     let nested = format!("{PROSE}\n{READ_CALL}\n{PROSE}");
     assert_eq!(
         not_a_summary(&nested),
         None,
         "the whole call is removed, and the two paragraphs around it are what is left"
     );
-    // The earlier opening wins even when a closing of another form follows, and what follows the block is long enough
-    // to be a summary alone: taken from the tagged opening, the bracketed one would stand before the block as text, the
-    // text would not open with a block, and more than forty characters would be left.
     let mixed = format!("[TOOL_CALL]x<tool_call>y</tool_call>z[/TOOL_CALL] {PROSE} {PROSE}");
     assert_eq!(
         not_a_summary(&mixed),

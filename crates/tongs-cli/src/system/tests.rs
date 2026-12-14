@@ -8,8 +8,6 @@ use crate::app::project::{Name, Presence, Project};
 use crate::args::ProjectFile;
 use crate::language::{self, Language};
 
-/// The digest a pin below holds: the prefix chain's root over the text's bytes as the header (a SHA-256 with the chain's
-/// domain tag), so a byte moved anywhere in a text moves it.
 fn digest(text: &str) -> String {
     PrefixDigest::root(WireVersion::V1, text.as_bytes()).to_string()
 }
@@ -53,8 +51,6 @@ fn the_built_in_texts_are_the_ones_pinned_by_length_and_digest() {
     );
 }
 
-/// `docs/model-context.md` and the guide's `tongs config --system` example, the two places the docs give the built-in text's
-/// size.
 const MODEL_CONTEXT_DOC: &str = include_str!("../../../../docs/model-context.md");
 const GUIDE_DOC: &str = include_str!("../../../../docs/guide.md");
 
@@ -119,8 +115,6 @@ fn the_row_a_run_says_names_a_language_that_is_not_sent_and_says_nothing_of_one_
     );
 }
 
-/// What a reply language of the longest value adds to a built-in text as sent: its sentence with `language::MAX_CHARS`
-/// one-byte characters, less the default sentence it replaces. The ceilings below count it.
 fn language_adds() -> usize {
     sentence(&"x".repeat(language::MAX_CHARS)).len() - DEFAULT_SENTENCE.len()
 }
@@ -182,7 +176,6 @@ fn the_built_in_texts_end_in_a_newline_and_hold_no_carriage_return() {
     }
 }
 
-/// A scratch folder of its own, so tests that run side by side never share one.
 fn folder(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -194,21 +187,18 @@ fn folder(name: &str) -> PathBuf {
     dir
 }
 
-/// The project file of a folder whose `AGENTS.md` holds `text`, as a new session reads it.
 fn found(text: &str) -> Project {
     let dir = folder("project");
     std::fs::write(dir.join("AGENTS.md"), text).unwrap();
     Project::read(ProjectFile::Read, &dir).unwrap()
 }
 
-/// The project file of a folder whose only project file is a `CLAUDE.md` holding `text`.
 fn found_claude(text: &str) -> Project {
     let dir = folder("claude");
     std::fs::write(dir.join("CLAUDE.md"), text).unwrap();
     Project::read(ProjectFile::Read, &dir).unwrap()
 }
 
-/// A project file that is not there.
 fn absent() -> Project {
     let dir = folder("absent");
     let project = Project::read(ProjectFile::Read, &dir).unwrap();
@@ -220,7 +210,6 @@ fn parts(source: &Source, project: Project) -> Parts {
     Parts::new(Base::read(source).unwrap(), project, None)
 }
 
-/// [`parts`] with the reply language `written` set.
 fn parts_in(source: &Source, project: Project, written: &str) -> Parts {
     Parts::new(
         Base::read(source).unwrap(),
@@ -229,7 +218,6 @@ fn parts_in(source: &Source, project: Project, written: &str) -> Parts {
     )
 }
 
-/// The sentence a language of `written` says, as the model reads it.
 fn sentence(written: &str) -> String {
     Language::parse(written).unwrap().sentence()
 }
@@ -346,8 +334,6 @@ fn the_project_file_follows_the_default_text_after_the_heading_exactly_as_writte
 
 #[test]
 fn the_agents_md_heading_is_the_bytes_every_session_with_one_has_had() {
-    // The bytes of a request must not move for a session whose folder holds an AGENTS.md: the heading is pinned as the
-    // literal it has always been, and the text is the chosen text, the heading and the file, as before CLAUDE.md was read.
     assert_eq!(
         project_join(Name::Agents),
         "\n\n# Project instructions (from AGENTS.md)\n\n"
@@ -390,7 +376,6 @@ fn a_claude_md_follows_the_chosen_text_under_a_heading_that_names_it() {
         [project_join(Name::Claude).len(), "Use spaces.\n".len()],
         "the heading's length is the CLAUDE.md heading's"
     );
-    // With `system` set to none the file alone is the text, under no heading: the same for either name.
     assert_eq!(
         Parts::new(Base::Nothing, found_claude("Use spaces.\n"), None).text(Listing::Tools),
         Some("Use spaces.\n".to_owned())
@@ -586,8 +571,6 @@ fn the_word_settings_read_no_file() {
     );
 }
 
-// ---- the reply language -----------------------------------------------------------------------------------------------
-
 #[test]
 fn both_built_in_texts_say_the_default_sentence_once_and_the_outbox_paragraph_none() {
     for (name, text) in [
@@ -676,7 +659,6 @@ fn a_language_leaves_the_project_file_and_its_heading_where_they_were() {
 fn a_file_of_the_persons_own_is_not_edited_and_gets_the_sentence_as_its_last_line() {
     let dir = folder("language-file");
     let path = dir.join("mine.md");
-    // The file even says the default sentence: it is the person's words, and stays.
     let own = format!("Be a pirate. {DEFAULT_SENTENCE}\n\n");
     std::fs::write(&path, &own).unwrap();
     let source = Source::File(path);

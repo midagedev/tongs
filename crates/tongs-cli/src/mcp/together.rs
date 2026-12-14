@@ -1,13 +1,7 @@
-//! Futures run at the same time on the task that awaits them, their answers in the order they were given.
-
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
 use std::task::Poll;
 
-/// Awaits every future of `futures` together and returns their outputs in the order of the futures, whatever order they
-/// finished in (R42: what the answer is does not depend on which finished first). Nothing is spawned: the futures are
-/// polled by the task that awaits this, so dropping it drops them all, and a start dropped part way is a start whose
-/// servers are ended.
 pub(super) async fn together<T, F>(futures: Vec<F>) -> Vec<T>
 where
     F: Future<Output = T>,
@@ -32,7 +26,6 @@ where
         }
     })
     .await;
-    // Every future finished, so every slot holds its answer; a slot that does not is dropped, not guessed.
     done.into_iter().flatten().collect()
 }
 
@@ -46,7 +39,6 @@ mod tests {
 
     use super::together;
 
-    /// A future that is ready only after it has been polled `polls` times.
     struct After {
         polls: u32,
         seen: u32,

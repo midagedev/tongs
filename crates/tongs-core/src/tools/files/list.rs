@@ -1,6 +1,3 @@
-//! `list`: the entries of a directory, to a depth; and the work folder's overview the first context note carries
-//! ([`overview`]), the same walk and the same lines at the top level.
-
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -22,7 +19,6 @@ const DESCRIPTION: &str = "List the files and folders in a folder, in name order
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"path":{"type":"string","description":"The folder to list. Default: the work folder."},"depth":{"type":"integer","description":"How many levels to list, 1 to 4. Default 1."}},"additionalProperties":false}"#;
 
-/// The deepest listing a call may ask for.
 // PIN(2026-12-09): design value; four levels already reach the entry limit in most trees.
 const MAX_DEPTH: usize = 4;
 
@@ -33,17 +29,11 @@ struct Args {
     depth: Option<usize>,
 }
 
-/// The `list` tool.
 pub struct ListTool {
     spec: ToolSpec,
 }
 
 impl ListTool {
-    /// The tool with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new() -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(builtin_name("list")?.as_str(), DESCRIPTION, SCHEMA)?,
@@ -70,7 +60,6 @@ impl Tool for ListTool {
     fn plan(&self, arguments: &str, cx: &ToolCx) -> Result<Plan, ToolError> {
         let args: Args = parse_args(self.spec.name(), arguments)?;
         depth_of(&args, self.spec.name().as_str())?;
-        // An empty path is the default too: some models send "" for an argument they leave out.
         let asked = args.path.as_deref().filter(|path| !path.trim().is_empty());
         let path = cx.work().resolve(asked.unwrap_or("."))?;
         Ok(Plan::new(
@@ -97,7 +86,6 @@ impl Tool for ListTool {
             let max_entries = cx.files().list_entries;
             blocking(cancel, move |stop| {
                 let dir = work.recheck(&planned)?;
-                // Held open below its root with no link followed; a file in its place is `NotADirectory`.
                 let held = dir
                     .open_dir()
                     .map_err(|error| io_error("list", &dir, &error))?;
@@ -148,37 +136,23 @@ impl Tool for ListTool {
     }
 }
 
-/// The line `list` writes for `found`: folders marked with a trailing `/`, files with their size, links, pipes, sockets and
-/// devices said.
 fn line_of(found: Found) -> String {
     match found.kind {
         Kind::Dir => format!("{}/", found.rel),
         Kind::File(Size::Bytes(bytes)) => format!("{} ({bytes} bytes)", found.rel),
-        // `list` reads every size, so this is not reached; the name alone says no size was read.
         Kind::File(Size::Unread) => found.rel,
         Kind::Link => format!("{} (symbolic link)", found.rel),
         Kind::Special(what) => format!("{} ({what})", found.rel),
     }
 }
 
-/// The most entries the overview shows.
 // PIN(2026-12-13): design value: a few dozen lines, enough for the top level of most projects.
 const OVERVIEW_ENTRIES: usize = 40;
-/// The most bytes the overview's entry lines take, line breaks included.
 // PIN(2026-12-13): design value, about 1 KB, sent in every request of the session [d: some 250 tokens at 4 bytes a token].
 const OVERVIEW_BYTES: usize = 1024;
-/// The longest name the overview shows, in bytes; a longer one is counted, not cut, since a cut name names nothing.
 // PIN(2026-12-13): design value.
 const OVERVIEW_NAME: usize = 80;
 
-/// The work folder's top level for the first context note (design §7.6, the `place` row): the lines `list` writes, by
-/// the same walk with the same ignore rules, in name order, at most 40 lines and 1024 bytes of them, then how many
-/// entries are beyond that. A name with a control character, which could break the note's lines, or longer than 80
-/// bytes is not shown and is counted. `None` for a folder with nothing to show.
-///
-/// # Errors
-///
-/// The [`ToolError`] of a work folder that cannot be read, as `list`'s.
 pub async fn overview(work: &WorkFolder) -> Result<Option<String>, ToolError> {
     let work = work.clone();
     blocking(&CancellationToken::new(), move |stop| {

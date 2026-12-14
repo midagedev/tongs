@@ -1,6 +1,3 @@
-//! The scripted failures: a cut stream, an error in the stream, HTTP errors, a stall, and the refusals the fake makes
-//! itself.
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -16,8 +13,6 @@ use crate::support::{
     Connection, IO_LIMIT, Res, assistant, call, chat, cost, field, request, request_text, start,
     streaming, text, unit, usage, user,
 };
-
-// ---- a cut ----
 
 #[tokio::test]
 async fn a_cut_stream_ends_without_done_and_without_the_closing_chunk() -> Res<()> {
@@ -55,8 +50,8 @@ async fn a_cut_stream_ends_without_done_and_without_the_closing_chunk() -> Res<(
     Ok(server.shutdown().await?)
 }
 
-/// RE-PIN(2026-12-09): the first fake counted a resend as holding all of the prompt (8 of 8). Design §4.3 step 3: an
-/// exact repeat re-reads its last token (`LiveAppend`, slack 1: min(8, 8 - 1) = 7), so the resend is (8, 7).
+// RE-PIN(2026-12-09): the first fake counted a resend as holding all of the prompt (8 of 8). Design §4.3 step 3: an
+// exact repeat re-reads its last token (`LiveAppend`, slack 1: min(8, 8 - 1) = 7), so the resend is (8, 7).
 #[tokio::test]
 async fn a_cut_request_is_remembered_so_a_resend_holds_its_prompt() -> Res<()> {
     let server = start([Reply::cut("partial answer"), Reply::text("whole answer")]).await?;
@@ -95,10 +90,6 @@ async fn a_cut_non_stream_body_is_shorter_than_its_content_length() -> Res<()> {
     Ok(server.shutdown().await?)
 }
 
-// ---- an error in the stream ----
-
-/// Design §4.1: bloomery sends an `error` event in place of the rest, and no `[DONE]`. The body ends cleanly, unlike a
-/// cut, so a client can tell an engine error from a dropped connection.
 #[tokio::test]
 async fn a_stream_error_is_an_error_event_then_a_clean_end_with_no_done() -> Res<()> {
     let error = ErrorObject::new("server_error", "tool-call markup: unreadable")
@@ -167,7 +158,6 @@ async fn a_stream_error_is_an_error_event_then_a_clean_end_with_no_done() -> Res
         "the pieces before the error were sent"
     );
 
-    // The deltas sent are what the server holds.
     let held = cost(&unit("user", "hi")) + cost(&unit("assistant", "partial text"));
     let next = chat(
         server.addr(),
@@ -183,8 +173,6 @@ async fn a_stream_error_is_an_error_event_then_a_clean_end_with_no_done() -> Res
     Ok(server.shutdown().await?)
 }
 
-/// A request that does not stream has no events to put an error in: a server answers it with a status. The prompt was
-/// read, so it is counted and held, but no piece of the answer was sent.
 #[tokio::test]
 async fn a_stream_error_for_a_request_that_does_not_stream_is_a_500_with_the_error() -> Res<()> {
     let error = ErrorObject::new("server_error", "boom");
@@ -206,7 +194,6 @@ async fn a_stream_error_for_a_request_that_does_not_stream_is_a_500_with_the_err
     Ok(server.shutdown().await?)
 }
 
-/// A stalled reply to a request that does not stream sends the head, with its `Content-Length`, and no body.
 #[tokio::test]
 async fn a_stalled_reply_to_a_request_that_does_not_stream_sends_the_head_and_no_body() -> Res<()> {
     let server = start([Reply::stall(Answer::text("never sent"))]).await?;
@@ -240,8 +227,6 @@ async fn a_stalled_reply_to_a_request_that_does_not_stream_sends_the_head_and_no
     );
     Ok(())
 }
-
-// ---- HTTP errors ----
 
 #[tokio::test]
 async fn an_http_error_carries_its_type_code_message_and_retry_after() -> Res<()> {
@@ -315,8 +300,6 @@ async fn an_http_error_carries_its_type_code_message_and_retry_after() -> Res<()
     Ok(server.shutdown().await?)
 }
 
-/// A `Retry-After` given as an instant is the HTTP-date in the preferred form, the one a server writes for it (RFC 9110,
-/// section 5.6.7): the same bytes a client's reader has to read back.
 #[tokio::test]
 async fn a_retry_after_given_as_an_instant_is_the_preferred_http_date() -> Res<()> {
     let at = |seconds: u64| Reply::Error {
@@ -341,8 +324,6 @@ async fn a_retry_after_given_as_an_instant_is_the_preferred_http_date() -> Res<(
     Ok(server.shutdown().await?)
 }
 
-/// A `Retry-After` past what a header holds is a long wait and not an overflow in the connection's task (where a panic
-/// would be swallowed and the client would see a dropped connection).
 #[tokio::test]
 async fn an_absurd_retry_after_is_saturated_not_an_overflow() -> Res<()> {
     let server = start([Reply::Error {
@@ -381,7 +362,6 @@ async fn a_scripted_error_is_recorded_without_counts_and_changes_nothing_held() 
         0,
         "a request the server failed before reading holds nothing: a resend finds no prefix"
     );
-    // An error between two requests leaves the held sequence as it was.
     let refused = chat(
         server.addr(),
         &request(&[user("hi"), assistant("a"), user("more")]),
@@ -420,8 +400,6 @@ async fn a_scripted_error_is_recorded_without_counts_and_changes_nothing_held() 
     Ok(server.shutdown().await?)
 }
 
-// ---- what the fake refuses itself ----
-
 #[tokio::test]
 async fn a_request_past_the_script_is_a_named_500_not_an_invented_reply() -> Res<()> {
     let server = start([]).await?;
@@ -439,9 +417,9 @@ async fn a_request_past_the_script_is_a_named_500_not_an_invented_reply() -> Res
     Ok(server.shutdown().await?)
 }
 
-/// RE-PIN(2026-12-09): the first fake served one route, so its 404 case was `POST /v1/models`. Design §15.1 serves
-/// `GET /v1/models`: that path is a 405 now (see `the_model_list_names_the_configured_models_and_uses_no_reply`), and
-/// the 404 case is a path the fake does not serve at all.
+// RE-PIN(2026-12-09): the first fake served one route, so its 404 case was `POST /v1/models`. Design §15.1 serves
+// `GET /v1/models`: that path is a 405 now (see `the_model_list_names_the_configured_models_and_uses_no_reply`), and
+// the 404 case is a path the fake does not serve at all.
 #[tokio::test]
 async fn other_routes_and_bad_bodies_are_named_refusals_that_use_no_reply() -> Res<()> {
     let server = start([Reply::text("first reply")]).await?;
@@ -533,8 +511,6 @@ async fn a_reuse_model_the_fake_cannot_run_is_refused_at_start_by_name() -> Res<
     Ok(())
 }
 
-/// Whether the server ended `stream`: a read that finds the end of the connection or a reset, within the guard. A
-/// connection this test holds is the evidence, so no other test's server on a reused port can change the outcome.
 async fn ended_by_the_server(stream: &mut TcpStream) -> Res<bool> {
     let mut byte = [0_u8; 1];
     Ok(match timeout(IO_LIMIT, stream.read(&mut byte)).await? {
@@ -543,8 +519,8 @@ async fn ended_by_the_server(stream: &mut TcpStream) -> Res<bool> {
     })
 }
 
-/// RE-PIN(2026-12-09): this probed the port with `connect` after the drop, which another test's server can answer when
-/// the system hands it the same port. The test holds a connection instead: stopping the server ends it.
+// RE-PIN(2026-12-09): this probed the port with `connect` after the drop, which another test's server can answer when
+// the system hands it the same port. The test holds a connection instead: stopping the server ends it.
 #[tokio::test]
 async fn dropping_the_server_ends_its_connections() -> Res<()> {
     let server = start([]).await?;

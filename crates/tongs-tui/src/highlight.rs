@@ -1,45 +1,25 @@
-//! Zero-dependency, single-pass syntax highlighter for fenced code blocks.
-//!
-//! Operates line-by-line with a small [`HlState`] carried across lines so multi-line block comments and multi-line
-//! strings highlight identically whether rendered in one shot or committed incrementally while streaming. Emits slices
-//! of the input line paired with semantic [`Role`]s (never [`Role::Faint`] on words), allocating no per-token strings.
-
 use std::num::NonZeroU8;
 
 use crate::style::Role;
 
-/// The language of a fenced code block, parsed from its opening info string.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Lang {
-    /// Rust.
     Rust,
-    /// JavaScript / TypeScript / JSX / TSX.
     Js,
-    /// Python.
     Python,
-    /// Go.
     Go,
-    /// C, C++, Java, C#, Swift, Kotlin, Zig.
     CFamily,
-    /// POSIX shell / Bash / Zsh / Fish.
     Shell,
-    /// JSON / JSONC.
     Json,
-    /// TOML / YAML / INI.
     Config,
-    /// SQL.
     Sql,
-    /// HTML / XML / SVG / CSS.
     Markup,
-    /// Unified diff / patch.
     Diff,
-    /// Unknown or unlabelled code block: rendered in [`Role::Code`].
     #[default]
     Plain,
 }
 
 impl Lang {
-    /// Recognises a fence info string (taking its first word, ASCII lowercased, before `,` or whitespace).
     pub(crate) fn from_info(info: &str) -> Lang {
         let token = info
             .trim()
@@ -63,7 +43,6 @@ impl Lang {
         }
     }
 
-    /// The short display tag shown in a fenced block's header when non-empty.
     pub(crate) fn label(info: &str) -> Option<&str> {
         let token = info
             .trim()
@@ -130,25 +109,17 @@ impl Lang {
     }
 }
 
-/// Multi-line lexical state carried from one line of a code block to the next.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum HlState {
-    /// Outside any multi-line comment or string.
     #[default]
     Normal,
-    /// Inside `/* ... */` (depth >= 1 for Rust nested comments, 1 otherwise; 0 is unrepresentable).
     BlockComment(NonZeroU8),
-    /// Inside a backtick template/raw string (JS/Go/Shell).
     Backtick,
-    /// Inside Python `"""..."""`.
     TripleDouble,
-    /// Inside Python `'''...'''`.
     TripleSingle,
-    /// Inside HTML/XML `<!-- ... -->`.
     HtmlComment,
 }
 
-// Sorted ASCII tables for O(log N) binary search and minimal binary footprint.
 const RUST_KW: &[&str] = &[
     "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
     "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
@@ -409,7 +380,6 @@ const SQL_KW: &[&str] = &[
     "with",
 ];
 
-/// Accumulates adjacent same-role slices of one line without pointer arithmetic or extra strings.
 struct Runs<'a> {
     line: &'a str,
     out: Vec<(&'a str, Role)>,
@@ -452,8 +422,6 @@ impl<'a> Runs<'a> {
     }
 }
 
-/// Highlights one already-cleaned code line in `lang`, starting from `state`. Returns merged `(slice, Role)` runs
-/// covering `line` verbatim and the [`HlState`] at the end of the line.
 pub(crate) fn highlight_line(
     line: &str,
     lang: Lang,
@@ -736,7 +704,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
 
         let b = bytes.get(i).copied().unwrap_or(0);
 
-        // Line comments: `//`, `#`, `--`
         if (lang.has_c_comments() && b == b'/' && bytes.get(i + 1) == Some(&b'/'))
             || (lang.has_hash_comments() && b == b'#')
             || (lang == Lang::Sql && b == b'-' && bytes.get(i + 1) == Some(&b'-'))
@@ -745,7 +712,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             break;
         }
 
-        // Block comments: `/* ... */`
         if lang.has_block_comments() && b == b'/' && bytes.get(i + 1) == Some(&b'*') {
             state = HlState::BlockComment(NonZeroU8::MIN);
             runs.push(i, i + 2, Role::Comment);
@@ -753,14 +719,12 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             continue;
         }
 
-        // Rust attributes `#[...]` / `#![...]`
         if let Some(end) = scan_rust_attr(line, lang, i) {
             runs.push(i, end, Role::Type);
             i = end;
             continue;
         }
 
-        // Python triple-quoted strings
         if let Some((end, next)) = scan_py_triple(line, lang, i) {
             runs.push(i, end, Role::String);
             i = end;
@@ -768,7 +732,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             continue;
         }
 
-        // Backtick strings (JS template literal, Go raw string, Shell command substitution)
         if lang.has_backtick_strings() && b == b'`' {
             runs.push(i, i + 1, Role::String);
             i += 1;
@@ -776,7 +739,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             continue;
         }
 
-        // Double-quoted strings
         if b == b'"' {
             let end = scan_quoted(bytes, i, b'"');
             runs.push(i, end, Role::String);
@@ -784,7 +746,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             continue;
         }
 
-        // Single-quoted strings / char literals / Rust lifetimes
         if b == b'\'' {
             if lang == Lang::Rust {
                 if let Some(end) = scan_rust_char(bytes, i) {
@@ -809,7 +770,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             }
         }
 
-        // Shell variables `$FOO`, `${FOO}`
         if lang == Lang::Shell && b == b'$' {
             let end = scan_shell_var(bytes, i);
             if end > i + 1 {
@@ -819,7 +779,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             }
         }
 
-        // Numeric literals
         if b.is_ascii_digit() {
             let end = scan_number(bytes, i);
             runs.push(i, end, Role::Number);
@@ -827,7 +786,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             continue;
         }
 
-        // Identifiers, keywords, types, functions, macros
         if b.is_ascii_alphabetic() || b == b'_' {
             let end = scan_ident(bytes, i);
             let word = line.get(i..end).unwrap_or("");
@@ -839,7 +797,6 @@ fn highlight_code(line: &str, lang: Lang, mut state: HlState) -> (Vec<(&str, Rol
             continue;
         }
 
-        // Python decorator `@name`
         if lang == Lang::Python
             && b == b'@'
             && bytes.get(i + 1).is_some_and(u8::is_ascii_alphabetic)
@@ -993,7 +950,6 @@ fn classify_ident(word: &str, lang: Lang, is_macro: bool, bytes: &[u8], after: u
     if bytes.get(look) == Some(&b'(') {
         return Role::Function;
     }
-    // Generic function declaration or turbofish call: `parse<'a>(...)` / `collect::<Vec<_>>()`.
     if bytes.get(look) == Some(&b'<')
         || (bytes.get(look) == Some(&b':')
             && bytes.get(look + 1) == Some(&b':')

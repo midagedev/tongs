@@ -1,11 +1,8 @@
-//! The config file's place on each platform, with an environment the test writes.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::{Named, NoPlace, Os, Place, resolve};
 
-/// An environment of `pairs`.
 fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
     move |name| {
         pairs

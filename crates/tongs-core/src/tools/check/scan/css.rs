@@ -1,9 +1,6 @@
-//! CSS: block comments, strings that end on their line, `url(` with an unquoted address, and brackets.
-
 use super::{Brackets, Cursor, Problem, Scanned, is_ident_char};
 use crate::tools::check::finding::{Region, Until};
 
-/// Scans a style sheet.
 pub(super) fn scan(text: &str) -> Scanned {
     let mut cur = Cursor::new(text);
     let mut brackets = Brackets::default();
@@ -51,7 +48,6 @@ pub(super) fn scan(text: &str) -> Scanned {
     brackets.finish()
 }
 
-/// The rest of a string in `quote`, which a line break ends.
 fn string(cur: &mut Cursor<'_>, quote: char) -> Option<Scanned> {
     let line = cur.line();
     loop {
@@ -83,7 +79,6 @@ fn string(cur: &mut Cursor<'_>, quote: char) -> Option<Scanned> {
     }
 }
 
-/// Whether the `(` just taken follows the word `url`.
 fn after_url(cur: &Cursor<'_>) -> bool {
     let done = cur.text_before_last();
     let Some(head) = done.len().checked_sub(3).and_then(|at| done.get(at..)) else {

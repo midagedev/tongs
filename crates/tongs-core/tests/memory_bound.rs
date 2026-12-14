@@ -1,9 +1,4 @@
 #![cfg(test)]
-//! Memory bound benchmark and verification for long sessions (tongs241).
-//!
-//! Builds a 2,000-turn session with a compaction every 20 turns and realistic entry bodies (a tool result of a few KB,
-//! an answer of a few hundred bytes, realistic system + tool specs in headers) and reports the heap held total and
-//! per turn, split by entry kind.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt::Write as _;
@@ -57,7 +52,6 @@ fn bench_engine() -> EngineId {
 const TURNS: usize = 2_000;
 const COMPACT_EVERY: usize = 20;
 
-/// Realistic system prompt (~3 KB) and tool specs JSON (~10 KB), matching a typical coding chat header.
 fn header_parts() -> (String, ToolSpecs) {
     let mut system = String::with_capacity(3_072);
     system.push_str(
@@ -92,7 +86,6 @@ fn header_parts() -> (String, ToolSpecs) {
     (system, tools)
 }
 
-/// Realistic ~3.5 KB tool output unique per turn.
 fn tool_output(turn: usize) -> String {
     let mut out = String::with_capacity(3_600);
     writeln!(out, "// file: crates/sample/src/module_{turn:04}.rs").expect("write header");
@@ -107,7 +100,6 @@ fn tool_output(turn: usize) -> String {
     out
 }
 
-/// Realistic ~380 B assistant answer text unique per turn.
 fn answer_text(turn: usize) -> String {
     format!(
         "Checked module_{turn:04}.rs: the parser skips the trailing line because `take_while` stops before the \
@@ -117,7 +109,6 @@ fn answer_text(turn: usize) -> String {
     )
 }
 
-/// Realistic ~1.2 KB compaction summary.
 fn summary_text(compaction_idx: usize, turn: usize) -> String {
     let mut body = String::with_capacity(1_200);
     writeln!(
@@ -145,9 +136,7 @@ fn u64_as_f64(n: u64) -> f64 {
     f64::from(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// Owned heap bytes held by one `Entry` (its `Arc` inner allocation + nested Strings/Vecs/Boxes).
 fn entry_heap_bytes(entry: &Entry) -> usize {
-    // ArcInner holds two atomic refcounts (16 B) + Entry inline size.
     let mut total = 16 + size_of::<Entry>();
     let str_bytes = |s: &String| s.capacity();
     let sent_bytes = |s: &Sent| {
@@ -622,10 +611,6 @@ async fn bench_2000_turns_heap_by_kind() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-// ---------------------------------------------------------------------------
-// Integration tests for shedding, on-demand reload, byte identity, and errors
-// ---------------------------------------------------------------------------
-
 struct TempDir(PathBuf);
 
 impl TempDir {
@@ -651,7 +636,6 @@ impl Drop for TempDir {
     }
 }
 
-/// Counting wrapper around `DirStore` so tests verify targeted `read_ranges` vs whole-journal `read`.
 struct CountingDirStore {
     inner: DirStore,
     full_reads: AtomicUsize,
@@ -862,7 +846,6 @@ impl Engine for ScriptedEngine {
     }
 }
 
-/// Reads the full un-shed path on disk from `journal.jsonl` and computes the reference `ChatRequest`.
 async fn reference_request_from_disk(
     store: &dyn Store,
     session: SessionId,
@@ -876,7 +859,6 @@ async fn reference_request_from_disk(
         .expect("build reference request")
 }
 
-/// Builds a `Toolset` with built-in tools + `todo`.
 fn toolset_with(approver: Arc<dyn tongs_core::tools::Approver>) -> Toolset {
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("builtin registry");
     registry
@@ -889,7 +871,6 @@ fn toolset_with(approver: Arc<dyn tongs_core::tools::Approver>) -> Toolset {
     )
 }
 
-/// Checks that `req` sent to the scripted engine matches `Projection::new` over the un-shed disk path before the last entry.
 async fn assert_request_matches_disk(
     store: &dyn Store,
     sid: SessionId,
@@ -917,8 +898,6 @@ async fn verify_price_branch_switch_and_reopen(
 ) {
     let sid = session.id();
 
-    // Session::price on a SHED pre-compaction entry uses targeted range reads (ZERO whole-journal reads)
-    // and matches Session::prices().
     let (full_before, range_before) = store.counts();
     let targeted_price = session
         .price(turn1_answer)
@@ -942,7 +921,6 @@ async fn verify_price_branch_switch_and_reopen(
         .expect("turn1_answer listed in prices");
     assert_eq!(targeted_price, listed_price);
 
-    // Full Session::tree reloads all turns and labels despite shedding.
     let view = session.tree().await.expect("full tree view");
     assert!(view.tree().is_hydrated());
     assert_eq!(view.tree().shed_len(), 0);
@@ -959,7 +937,6 @@ async fn verify_price_branch_switch_and_reopen(
         "shed turn 1 answer reloads in full TreeView"
     );
 
-    // Branch to the SHED pre-compaction entry (turn1_answer) and prompt on the branch.
     session
         .branch(turn1_answer, HeadName::new("old").expect("head name"))
         .await
@@ -990,7 +967,6 @@ async fn verify_price_branch_switch_and_reopen(
     )
     .await;
 
-    // Switch back to compacted `main` and prompt again.
     session
         .switch(&HeadName::new("main").expect("main"))
         .await
@@ -1009,7 +985,6 @@ async fn verify_price_branch_switch_and_reopen(
     )
     .await;
 
-    // Drop and reopen the session: reopened session immediately sheds inactive entries and sends identical bytes.
     drop(session);
     verify_reopen_shed_session(sid, store_dir, work, ids).await;
 }
@@ -1427,7 +1402,6 @@ async fn missing_truncated_edited_or_shed_entries_return_named_errors() {
     let journal_file = store_dir.join(sid.to_string()).join("journal.jsonl");
     let original = std::fs::read(&journal_file).expect("read journal.jsonl");
 
-    // 1. In-place same-length valid JSON edit of the shed Turn 1 user line -> ReloadCause::Changed
     let mut edited = original.clone();
     let needle = b"ALPHA_MARKER";
     let pos = edited
@@ -1462,7 +1436,6 @@ async fn missing_truncated_edited_or_shed_entries_return_named_errors() {
         "failed branch writes nothing to the journal"
     );
 
-    // 2. Truncated journal -> ReloadCause::Missing
     std::fs::write(&journal_file, &original[..20]).expect("truncate");
     assert_session_unavailable(
         &session.tree().await.expect_err("trunc tree"),
@@ -1476,14 +1449,12 @@ async fn missing_truncated_edited_or_shed_entries_return_named_errors() {
         &ReloadCause::Missing,
     );
 
-    // 3. Deleted journal file -> ReloadCause::Missing
     std::fs::remove_file(&journal_file).expect("remove");
     assert_session_unavailable(
         &session.tree().await.expect_err("missing"),
         &ReloadCause::Missing,
     );
 
-    // 4. Restore original bytes -> reload succeeds again cleanly.
     std::fs::write(&journal_file, &original).expect("restore");
     let recovered = session.tree().await.expect("tree succeeds once restored");
     assert!(
@@ -1567,7 +1538,6 @@ async fn journal_bytes_are_byte_identical_across_compaction_branch_and_reopen() 
     let journal_file = store_dir.join(sid.to_string()).join("journal.jsonl");
     let before_reopen = std::fs::read(&journal_file).expect("read journal before reopen");
 
-    // Every line parses as v1 Entry and re-serializes to the exact same bytes (no format change).
     let mut reserialized = Vec::with_capacity(before_reopen.len());
     for (idx, line) in before_reopen.split(|&b| b == b'\n').enumerate() {
         if line.is_empty() {
@@ -1581,7 +1551,6 @@ async fn journal_bytes_are_byte_identical_across_compaction_branch_and_reopen() 
         "journal file bytes are byte-identical to standard v1 Entry serialization"
     );
 
-    // Reopening and appending one more turn preserves every byte of `before_reopen` as an exact prefix.
     drop(session);
     drop(harness);
 
@@ -1625,7 +1594,6 @@ fn noop_waker() -> Waker {
     Waker::from(Arc::new(NoopWake))
 }
 
-/// Polls `fut` once and drops it immediately to verify cancel safety (R17).
 fn poll_once_and_drop<F: Future>(fut: F) {
     let mut fut = Box::pin(fut);
     let waker = noop_waker();
@@ -1690,7 +1658,6 @@ async fn async_reload_methods_are_cancel_safe() {
     let snap = session.snapshot().expect("snap");
     assert!(!snap.is_hydrated());
 
-    // Poll once and drop each public async reload future on Snapshot and Session.
     poll_once_and_drop(snap.hydrate());
     poll_once_and_drop(snap.tree());
     poll_once_and_drop(snap.price(shed_target));
@@ -1699,7 +1666,6 @@ async fn async_reload_methods_are_cancel_safe() {
     poll_once_and_drop(session.price(shed_target));
     poll_once_and_drop(session.prices());
 
-    // Every call still succeeds cleanly afterwards and journal bytes are untouched.
     let hydrated = snap.hydrate().await.expect("hydrate after drop");
     assert_eq!(
         hydrated.tree().expect("tree").nodes().len(),
@@ -1708,7 +1674,6 @@ async fn async_reload_methods_are_cancel_safe() {
     assert!(session.price(shed_target).await.expect("price").is_some());
     assert!(!session.prices().await.expect("prices").is_empty());
 
-    // Also test Journal::reload_entry and Journal::hydrate_tree cancel safety directly.
     drop(session);
     drop(harness);
     let store2: Arc<dyn Store> = Arc::new(DirStore::new(store_dir, Holder::fixed(2)));

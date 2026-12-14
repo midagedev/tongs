@@ -1,6 +1,3 @@
-//! Done-ok writes and edits commit their row with `+a −r` size and up to 8 indented diff rows (without the card
-//! bracket), plus a single dim cut row when more lines exist.
-
 use super::super::*;
 use super::{committed, enter, event, state, type_text};
 
@@ -54,7 +51,6 @@ fn an_all_mode_edit_commits_its_row_then_at_most_8_diff_rows_and_the_cut_row() {
         Some("✓ edit src/parse.rs +11  11 ms"),
         "row carries +11 size from the event: {lines:?}"
     );
-    // 1 tool row + 8 diff rows + 1 cut row = 10 rows total.
     assert_eq!(
         lines.len(),
         10,

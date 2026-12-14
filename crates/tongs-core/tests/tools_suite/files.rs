@@ -1,5 +1,3 @@
-//! The file tools on a temporary directory: `read`, `list`, `grep`, `write`, `edit` and `move`.
-
 use std::fs;
 use std::sync::Arc;
 
@@ -13,7 +11,6 @@ use tongs_core::workfolder::WorkFolder;
 
 use crate::support::{TEST_GRACE, TempDir, call, cx_over, shell_config, toolbox};
 
-/// A toolbox over `dir` with `limits` instead of the defaults.
 fn limited(dir: &TempDir, limits: FileLimits) -> Toolbox {
     let work = WorkFolder::new([dir.path()]).expect("grant the folder");
     let cx = tongs_core::tools::ToolCx::new(work, Arc::new(LocalExecutor::new(TEST_GRACE)))
@@ -30,8 +27,6 @@ fn limited(dir: &TempDir, limits: FileLimits) -> Toolbox {
 fn error_text(result: Result<String, ToolError>) -> String {
     result.expect_err("the call fails").for_model()
 }
-
-// ---- read -----------------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn read_returns_a_file_with_a_header_and_no_line_numbers() {
@@ -216,8 +211,6 @@ async fn read_refuses_what_it_cannot_show_by_name() {
     }
 }
 
-// ---- list -----------------------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn list_sorts_by_name_marks_folders_and_never_shows_dot_git() {
     let dir = TempDir::new("list_basic");
@@ -347,8 +340,6 @@ async fn list_refuses_a_file_and_a_bad_depth_by_name() {
         "{text}"
     );
 }
-
-// ---- grep -----------------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn grep_lists_matching_lines_in_path_order() {
@@ -483,11 +474,10 @@ async fn grep_skips_binary_ignored_and_linked_files_and_counts_them() {
     );
 }
 
-/// A socket among the files: it cannot be read by anyone, so it is counted in the footer, by a state of its own, and the
-/// rest is searched. PIN(2026-12-13): this test's socket was counted as `1 file that could not be read`; a socket, a named
-/// pipe and a device are `special files` now, which `grep` never opens (a pipe with no writer waits for one). The red line
-/// before the re-pin: `a file that cannot be opened is counted in the footer, not dropped: ... [skipped: 1 special file
-/// (named pipe, socket or device)]`. The footer for a file that could not be read is held by the test below.
+// PIN(2026-12-13): this test's socket was counted as `1 file that could not be read`; a socket, a named pipe and a
+// device are `special files` now, which `grep` never opens (a pipe with no writer waits for one). The red line before
+// the re-pin: `a file that cannot be opened is counted in the footer, not dropped: ... [skipped: 1 special file (named
+// pipe, socket or device)]`. The footer for a file that could not be read is held by the test below.
 #[cfg(unix)]
 #[tokio::test]
 async fn grep_counts_a_socket_as_a_special_file_and_searches_the_rest() {
@@ -518,8 +508,6 @@ async fn grep_counts_a_socket_as_a_special_file_and_searches_the_rest() {
     );
 }
 
-/// A file the walk hands over that cannot be opened for reading (no mode bits): counted as one that could not be read, and
-/// the rest is searched. A user who can read it anyway (root) cannot make the case, and the test says so by name.
 #[cfg(unix)]
 #[tokio::test]
 async fn grep_says_how_many_files_it_could_not_read_and_searches_the_rest() {
@@ -566,14 +554,13 @@ async fn grep_stops_at_its_match_limit_and_cuts_long_lines() {
     let text = call(&toolbox, "grep", &json!({"pattern": "hit"}))
         .await
         .expect("searches");
-    // RE-PIN 2026-12-11: the footer used to say `stopped after 4 matches`; it now says how many lines match in
-    // all. Derivation: `many.txt` holds 10 lines with `hit` and `long.txt` one, so 11 match and the list shows 4. The
-    // four listed lines are as they were.
-    // RE-PIN 2026-12-13, issue #20: a long line used to be its first `grep_line_bytes` bytes and `…`
-    // (`long.txt:1: hit zzzzzz…`), so a match past the cut was not shown at all. It is now a window around the first
-    // match that says how much was left out on each side. The line is `hit ` and 50 `z`: 54 characters, of which the
-    // first 10 are shown and 44 left out. The red line before the re-pin:
-    // `left: "…long.txt:1: hit zzzzzz…\n…"`, `right: "…long.txt:1: hit zzzzzz …[44 chars]\n…"`.
+    // RE-PIN(2026-12-11): the footer used to say `stopped after 4 matches`; it now says how many lines match in all.
+    // Derivation: `many.txt` holds 10 lines with `hit` and `long.txt` one, so 11 match and the list shows 4. The four
+    // listed lines are as they were. RE-PIN 2026-12-13, issue #20: a long line used to be its first `grep_line_bytes`
+    // bytes and `…` (`long.txt:1: hit zzzzzz…`), so a match past the cut was not shown at all. It is now a window
+    // around the first match that says how much was left out on each side. The line is `hit ` and 50 `z`: 54
+    // characters, of which the first 10 are shown and 44 left out. The red line before the re-pin: `left: "…long.txt:1:
+    // hit zzzzzz…\n…"`, `right: "…long.txt:1: hit zzzzzz …[44 chars]\n…"`.
     assert_eq!(
         text,
         "4 matches in 2 files for \"hit\" in .\nlong.txt:1: hit zzzzzz …[44 chars]\nmany.txt:1: hit\nmany.txt:2: hit\nmany.txt:3: hit\n[4 of 11 matches shown; narrow the pattern or the path to see the rest]",
@@ -581,9 +568,6 @@ async fn grep_stops_at_its_match_limit_and_cuts_long_lines() {
     );
 }
 
-/// Issue #20: 60 matched lines of over 1,000 characters each came back as their first 300 bytes, none of them holding
-/// the match. A line wider than `grep_line_bytes` is now a window of at most that many bytes around the first match,
-/// with what was left out on each side counted in characters.
 #[tokio::test]
 async fn grep_cuts_a_long_matched_line_to_a_window_around_its_first_match() {
     let dir = TempDir::new("grep_window");
@@ -601,9 +585,6 @@ async fn grep_cuts_a_long_matched_line_to_a_window_around_its_first_match() {
             ..FileLimits::default()
         },
     );
-    // Derivation, cap 20 and a match of 6: 14 bytes are free, 7 for each side. `mid`: 7 before the match and 7 after
-    // it. `start`: nothing before it, so all 14 go after. `end`: 7 before it, nothing after. `short` is 10 bytes, under
-    // the cap: the line as it is, byte for byte.
     assert_eq!(
         call(&toolbox, "grep", &json!({"pattern": "NEEDLE"}))
             .await
@@ -613,8 +594,6 @@ async fn grep_cuts_a_long_matched_line_to_a_window_around_its_first_match() {
     );
 }
 
-/// The cut falls on the start of a character, never inside one, and counts what it left out in characters. The first
-/// line lost the match altogether before the change: its first 20 bytes were `가가가가가NEEDL…`.
 #[tokio::test]
 async fn grep_cuts_a_long_line_on_character_boundaries_and_counts_characters() {
     let dir = TempDir::new("grep_window_utf8");
@@ -634,10 +613,6 @@ async fn grep_cuts_a_long_line_on_character_boundaries_and_counts_characters() {
             ..FileLimits::default()
         },
     );
-    // Derivation, each Hangul character 3 bytes. Line 1: the match is at bytes 15-21; 7 bytes of room on the left
-    // would begin inside the third `가`, so the window begins at the next start, byte 9, and runs to byte 27: 3
-    // characters left out before and 8 after. Line 2: the match is at bytes 30-36 and the window begins at byte 24,
-    // two characters before it; nothing follows it.
     assert_eq!(
         call(&toolbox, "grep", &json!({"pattern": "NEEDLE"}))
             .await
@@ -702,9 +677,6 @@ async fn grep_counting_stops_at_its_bound_and_names_it() {
 
 #[tokio::test]
 async fn grep_keeps_the_regex_features_a_size_cut_would_switch_off() {
-    // docs/size.md keeps `unicode-case`, `unicode-gencat`, `unicode-perl`, and `unicode-script` (dropping only
-    // `unicode-age`, `unicode-bool`, and `unicode-segment`); these patterns pin every kept class so a future feature
-    // cut cannot drop them unnoticed.
     let dir = TempDir::new("grep_features");
     dir.file(
         "t.txt",
@@ -727,8 +699,6 @@ async fn grep_keeps_the_regex_features_a_size_cut_would_switch_off() {
         );
     }
 }
-
-// ---- write ----------------------------------------------------------------------------------------------------
 
 fn only_name(dir: &std::path::Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
@@ -865,7 +835,6 @@ async fn write_failures_leave_the_original_and_a_cancelled_write_changes_nothing
     );
 }
 
-/// Puts a folder's permissions back when dropped, so a failing test still lets its directory be removed.
 #[cfg(unix)]
 struct Restore(std::path::PathBuf);
 
@@ -929,8 +898,6 @@ async fn write_refuses_content_over_its_limit_before_any_approval() {
     assert_eq!(error.name(), "content_too_large", "named at the plan");
     assert!(!dir.join("big.txt").exists(), "nothing was written");
 }
-
-// ---- edit -----------------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn edit_replaces_one_exact_match() {
@@ -1106,8 +1073,6 @@ async fn edit_no_match_says_where_old_text_first_differs_from_the_file() {
         "{bounded}"
     );
 }
-
-// ---- move -----------------------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn move_renames_creates_folders_and_never_overwrites() {

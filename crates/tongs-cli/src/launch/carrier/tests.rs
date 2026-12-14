@@ -4,7 +4,6 @@ use rustix::io::{Errno, read};
 
 use super::*;
 
-/// What `fd` holds, read to the end of the file or the stream through the descriptor itself.
 fn drained(fd: &OwnedFd) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut chunk = [0_u8; 16 * 1024];
@@ -18,7 +17,6 @@ fn drained(fd: &OwnedFd) -> Vec<u8> {
     }
 }
 
-/// `len` bytes that are not all alike, so a cut or a repeated block shows.
 fn bytes_of(len: usize) -> Vec<u8> {
     (0..len)
         .map(|at| u8::try_from(at.wrapping_mul(7) % 251).unwrap_or(0))
@@ -27,8 +25,6 @@ fn bytes_of(len: usize) -> Vec<u8> {
 
 #[test]
 fn a_socket_pair_carries_a_handoff_whole_and_then_the_end_of_the_stream() {
-    // Within what any system's socket buffers take: Linux clamps them at its own limit, which is why the carrier of
-    // Linux is another object.
     for len in [0, 1, 4096, 100_000] {
         let payload = bytes_of(len);
         let reader = socket::make(&payload).expect("the pair holds it");
@@ -39,8 +35,6 @@ fn a_socket_pair_carries_a_handoff_whole_and_then_the_end_of_the_stream() {
 
 #[test]
 fn a_socket_pair_that_cannot_hold_the_handoff_refuses_by_name_and_sends_nothing() {
-    // Larger than any system's buffer limit (macOS 8 MiB [m], Linux 208 KiB by default): either the buffers cannot be
-    // sized or the write takes less than the whole, and neither is a handoff that was cut and sent.
     let refused = socket::make(&vec![b'x'; 64 * 1024 * 1024]);
     assert!(
         matches!(
@@ -64,7 +58,6 @@ mod memory_file {
 
     use super::*;
 
-    /// The same file opened again by name, as the second image does, and read from its start.
     fn reopened(fd: &OwnedFd) -> Vec<u8> {
         std::fs::read(format!("/dev/fd/{}", fd.as_raw_fd())).expect("open it again by name")
     }

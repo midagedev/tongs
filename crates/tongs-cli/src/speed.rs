@@ -1,7 +1,3 @@
-//! Speed in the CLI's words: the core's figures ([`tongs_core::speed`]) as the numbers the UI says, as the JSON the headless
-//! run writes, and as the `/stats` card; and the speed ledger of a journal's path, which a reopened session shows as the
-//! session that ran it did.
-
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -13,7 +9,6 @@ use tongs_tui::{
     DecodeRate, Figures, RateSource, StatsCard, StatsRequest, StatsSession, Tokens as UiTokens,
 };
 
-/// The figures the UI says, from the parts the core measured.
 fn figures(
     decode: Option<Decode>,
     prompt: Option<Prefill>,
@@ -34,19 +29,14 @@ fn figures(
     }
 }
 
-/// The figures of a run's totals: the decode and prompt totals and the first request's wait.
 pub(crate) fn totals_figures(totals: &Totals) -> Figures {
     figures(totals.decode(), totals.prompt(), totals.first_token())
 }
 
-/// Whether `figures` says anything: a run no request of which was measured sends the UI nothing.
 pub(crate) const fn is_measured(figures: &Figures) -> bool {
     figures.decode.is_some() || figures.prompt_milli.is_some() || figures.first_token_ms.is_some()
 }
 
-/// The `speed` object of the `result` and of each request's `turn_ended` event: the rates in tokens a second with their
-/// sources, whether each is a `sample` (over fewer tokens than the floor: the value stays, marked), and the wait for the
-/// first token in milliseconds. A figure that was not measured is `null`, never zero, and so is its `sample`.
 pub(crate) fn json(
     decode: Option<Decode>,
     prompt: Option<Prefill>,
@@ -63,24 +53,20 @@ pub(crate) fn json(
     })
 }
 
-/// The `speed` of one request, as its `turn_ended` event writes it; `null` for a turn that measured none.
 pub(crate) fn request_json(speed: Option<&Speed>) -> Value {
     speed.map_or(Value::Null, |speed| {
         json(speed.decode, speed.prompt, speed.first_token)
     })
 }
 
-/// The `speed` of a run, as the `result` writes it: the totals of its requests.
 pub(crate) fn totals_json(totals: &Totals) -> Value {
     json(totals.decode(), totals.prompt(), totals.first_token())
 }
 
-/// A count as the UI's.
 const fn ui(tokens: Tokens) -> UiTokens {
     UiTokens(tokens.get())
 }
 
-/// What a request's counts say of the prompt it read: the tokens reused, and the ones computed (`prompt − cached`).
 fn reuse(usage: &Usage) -> (Option<Tokens>, Option<Tokens>) {
     match usage.reused {
         Reused::Reported { prompt, cached } => (Some(cached), prompt.checked_sub(cached)),
@@ -88,7 +74,6 @@ fn reuse(usage: &Usage) -> (Option<Tokens>, Option<Tokens>) {
     }
 }
 
-/// The `/stats` card: a row each request of the newest run, and the session's requests added up.
 pub(crate) fn card(ledger: &Ledger) -> StatsCard {
     let last_run = ledger
         .last_run()
@@ -126,16 +111,12 @@ pub(crate) fn card(ledger: &Ledger) -> StatsCard {
     }
 }
 
-/// The requests of a path that carry a speed, in order, each with the run it belongs to: a run is the entries from one
-/// typed prompt to the next, so the requests after its tool calls are its own. A request written before speed was kept
-/// has none and is not in the ledger: nothing is made up for it.
 pub(crate) fn ledger_of(path: &[Arc<Entry>]) -> Ledger {
     let mut ledger = Ledger::new();
     let mut run: u32 = 0;
     let mut user_side = false;
     for entry in path {
         match &entry.body {
-            // A prompt of several parts is several entries, consecutive: one run.
             EntryBody::User(_) => {
                 if !user_side {
                     run = run.saturating_add(1);

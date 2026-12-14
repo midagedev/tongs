@@ -1,12 +1,8 @@
-//! The terminal's title through the controller: what is written at the start, on a state or name change and never per
-//! token, what a prompt cannot write through it, and that `show.title` off writes none of it.
-
 use super::*;
 use crate::chat::controller::Entry;
 use tongs_tui::title::{POP, PUSH};
 use tongs_tui::{Show, ShowKey};
 
-/// What the next frame writes, as bytes (the rig's `draw` feeds them to a screen and keeps none).
 fn frame(rig: &mut Rig) -> Vec<u8> {
     rig.now += FRAME_MS + 1;
     rig.chat.clock(Mono(rig.now));

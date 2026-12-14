@@ -1,7 +1,3 @@
-//! The prefix model: one held sequence, what each reuse model makes of it, the echo, and a client that leaves a stream.
-//!
-//! Every expected number is derived in the test from hand-written renders (`unit`, `cost`), never read from the fake.
-
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -19,14 +15,9 @@ fn tokens(count: usize) -> Tokens {
     Tokens::new(count)
 }
 
-// ---- one held sequence ----
-
-/// Design §4.3 and §15.1: the slot holds the last prompt and its answer, so each extension holds all of the last
-/// request and the answer it got (the echo is exact).
-///
-/// RE-PIN(2026-12-09): the first fake held the last prompt only, so an extension was cached up to the prompt; §15.1
-/// holds "the last prompt and its answer's unit", so the answer's tokens are cached too. Derived: the extension's
-/// cached count is the sum of the hand-rendered units of the prompt and of the answer.
+// RE-PIN(2026-12-09): the first fake held the last prompt only, so an extension was cached up to the prompt; §15.1
+// holds "the last prompt and its answer's unit", so the answer's tokens are cached too. Derived: the extension's
+// cached count is the sum of the hand-rendered units of the prompt and of the answer.
 #[tokio::test]
 async fn a_request_extending_the_last_holds_its_prompt_and_its_answer() -> Res<()> {
     let server = start([Reply::text("a"), Reply::text("b"), Reply::text("c")]).await?;
@@ -63,11 +54,8 @@ async fn a_request_extending_the_last_holds_its_prompt_and_its_answer() -> Res<(
     Ok(server.shutdown().await?)
 }
 
-/// Design §15.1 replaces "the longest match over all earlier prompts" with one held sequence. A prompt the server read
-/// two requests ago is not held any more.
-///
-/// RE-PIN(2026-12-09): the first fake kept every earlier prompt and the longest match won; §15.1 holds one sequence.
-/// Derived: the third request replaces the sequence, so the fourth, an exact copy of the second, finds nothing.
+// RE-PIN(2026-12-09): the first fake kept every earlier prompt and the longest match won; §15.1 holds one sequence.
+// Derived: the third request replaces the sequence, so the fourth, an exact copy of the second, finds nothing.
 #[tokio::test]
 async fn only_the_last_prompt_is_held_not_every_earlier_one() -> Res<()> {
     let server = start([
@@ -87,7 +75,6 @@ async fn only_the_last_prompt_is_held_not_every_earlier_one() -> Res<()> {
             vec![sys.clone(), user("one")],
             long.clone(),
             other,
-            // The second request's list again: with every earlier prompt remembered it would be fully held.
             long.clone(),
             {
                 let mut next = long;
@@ -130,7 +117,6 @@ async fn a_changed_tool_list_is_a_changed_header_and_holds_nothing() -> Res<()> 
         answers.push(usage(&chat(server.addr(), &body).await?.json()?)?);
     }
 
-    // The header unit is the render of the tools, written before the first message.
     let header = cost(
         r#"{"tools":[{"function":{"name":"read","parameters":{"type":"object"}},"type":"function"}]}"#,
     );
@@ -144,8 +130,6 @@ async fn a_changed_tool_list_is_a_changed_header_and_holds_nothing() -> Res<()> 
     Ok(server.shutdown().await?)
 }
 
-/// Design §15.1: the header unit holds `tools` and `chat_template_kwargs`. A template setting that changes is a change
-/// of the header, which a template renders first, so nothing after it is shared.
 #[tokio::test]
 async fn a_changed_template_setting_is_a_changed_header_too() -> Res<()> {
     let server = start([Reply::text("a"), Reply::text("b"), Reply::text("c")]).await?;
@@ -165,7 +149,6 @@ async fn a_changed_template_setting_is_a_changed_header_too() -> Res<()> {
         cached.push(usage(&chat(server.addr(), &sent).await?.json()?)?.1);
     }
 
-    // Both fields are in the header, `chat_template_kwargs` before `tools`.
     let header = cost(
         r#"{"chat_template_kwargs":{"enable_thinking":true},"tools":[{"function":{"name":"read","parameters":{"type":"object"}},"type":"function"}]}"#,
     );
@@ -210,9 +193,6 @@ async fn key_order_and_whitespace_do_not_change_a_prefix() -> Res<()> {
     Ok(server.shutdown().await?)
 }
 
-// ---- the reuse models, through the wire ----
-
-/// The tokens the second request of a fresh server reports cached, with `model` as its reuse.
 async fn second_cached(model: Option<ReuseModel>, second: Vec<Value>, echo: Echo) -> Res<usize> {
     let server = start_as(
         Profile::Slot,
@@ -232,8 +212,6 @@ async fn second_cached(model: Option<ReuseModel>, second: Vec<Value>, echo: Echo
     Ok(*cached)
 }
 
-/// A repeat of `[hi]` (8 tokens) holds 8 shared tokens; an extension by the answer `a` (9 tokens) and `more` (8) holds
-/// 17 of 25. Each row is design §4.3 step 3 worked by hand: (model, repeat, extension).
 #[tokio::test]
 async fn each_reuse_model_counts_an_exact_repeat_and_an_extension() -> Res<()> {
     let live = |slack| ReuseModel::LiveAppend {
@@ -252,18 +230,18 @@ async fn each_reuse_model_counts_an_exact_repeat_and_an_extension() -> Res<()> {
         grid: Grid::MessageStarts,
     };
     let table: [(Option<ReuseModel>, usize, usize); 12] = [
-        (None, 0, 0),                     // nothing is reused
-        (Some(live(1)), 7, 17),           // min(8, 8 - 1); min(17, 25 - 1)
-        (Some(live(3)), 5, 17),           // min(8, 8 - 3); min(17, 25 - 3)
-        (Some(live(8)), 0, 17),           // a slack as long as the prompt; min(17, 25 - 8)
-        (Some(live(9)), 0, 16),           // 8 - 9 stops at 0; min(17, 25 - 9)
-        (Some(starts), 7, 17),            // min(c, P - 1) on both
-        (Some(doubling(2)), 4, 16),       // 2, 4 fit under 7; 2, 4, 8, 16 fit under 17
-        (Some(doubling(8)), 0, 16),       // 8 does not fit under 7; 8, 16 fit under 17
-        (Some(ReuseModel::Whole), 0, 17), // a repeat lacks the answer; an extension holds it all
-        (Some(granular(4, 3)), 7, 16),    // 4 + 3 * floor(4 / 3); 4 + 3 * floor(13 / 3)
-        (Some(granular(9, 3)), 0, 15),    // 8 < 9; 9 + 3 * floor(8 / 3)
-        (Some(granular(17, 5)), 0, 17),   // 8 < 17; 17 + 5 * floor(0 / 5)
+        (None, 0, 0),
+        (Some(live(1)), 7, 17),
+        (Some(live(3)), 5, 17),
+        (Some(live(8)), 0, 17),
+        (Some(live(9)), 0, 16),
+        (Some(starts), 7, 17),
+        (Some(doubling(2)), 4, 16),
+        (Some(doubling(8)), 0, 16),
+        (Some(ReuseModel::Whole), 0, 17),
+        (Some(granular(4, 3)), 7, 16),
+        (Some(granular(9, 3)), 0, 15),
+        (Some(granular(17, 5)), 0, 17),
     ];
     let extension = vec![user("hi"), assistant("a"), user("more")];
     for (model, repeat, extended) in table {
@@ -281,7 +259,6 @@ async fn each_reuse_model_counts_an_exact_repeat_and_an_extension() -> Res<()> {
     Ok(())
 }
 
-/// A request that holds the prompt but not the answer the server gave reuses the prompt, unless the cache is whole.
 #[tokio::test]
 async fn a_request_that_diverges_inside_the_held_sequence_reuses_only_what_it_shares() -> Res<()> {
     let other_answer = vec![user("hi"), assistant("z"), user("more")];
@@ -303,10 +280,8 @@ async fn a_request_that_diverges_inside_the_held_sequence_reuses_only_what_it_sh
     Ok(())
 }
 
-/// The profiles' counting, with their own default models and counts.
 #[tokio::test]
 async fn each_profile_counts_as_the_engine_it_imitates() -> Res<()> {
-    // Plain: nothing is reused and only `usage` is reported.
     let plain = start_as(
         Profile::Plain,
         |builder| builder,
@@ -326,9 +301,9 @@ async fn each_profile_counts_as_the_engine_it_imitates() -> Res<()> {
     );
     plain.shutdown().await?;
 
-    // Slot and bloomery: one held sequence, usage and timings. RE-PIN(2026-12-09): both used to re-read 1 token of an
-    // exact repeat. The captures say `llama-server` re-reads 4 (steps 12, 21, 31: 66 of 70, 192 of 196, 34 of 38 cached)
-    // and bloomery 1 (steps 12, 31: 69 of 70, 37 of 38). The prompt here is 8 tokens, so the repeat caches 4 and 7.
+    // RE-PIN(2026-12-09): both used to re-read 1 token of an exact repeat. The captures say `llama-server` re-reads 4
+    // (steps 12, 21, 31: 66 of 70, 192 of 196, 34 of 38 cached) and bloomery 1 (steps 12, 31: 69 of 70, 37 of 38). The
+    // prompt here is 8 tokens, so the repeat caches 4 and 7.
     for (profile, cached) in [(Profile::Slot, 4), (Profile::Bloomery, 7)] {
         let slot = start_as(
             profile,
@@ -355,8 +330,6 @@ async fn each_profile_counts_as_the_engine_it_imitates() -> Res<()> {
         slot.shutdown().await?;
     }
 
-    // Hosted: 1,024 tokens, then steps of 128. A prompt of 5,000 characters renders as 5,028 bytes, 1,257 tokens, and
-    // an exact repeat holds 1,024 + 128 * floor(233 / 128) = 1,152 of them. Only `usage` is reported.
     let hosted = start_as(
         Profile::Hosted,
         |builder| builder,
@@ -384,13 +357,9 @@ async fn each_profile_counts_as_the_engine_it_imitates() -> Res<()> {
     Ok(hosted.shutdown().await?)
 }
 
-// ---- a client that leaves a stream ----
-
-/// Design §15.1: "a request whose client disconnects mid-stream leaves the prompt and the deltas sent as the held
-/// sequence". `Reply::stall` sends its pieces and goes silent, so the pieces sent are known.
 #[tokio::test]
 async fn a_client_that_leaves_a_stalled_stream_leaves_the_prompt_and_the_deltas_sent() -> Res<()> {
-    let text = "0123456789abcdefghij"; // 20 characters: deltas of 8, 8 and 4
+    let text = "0123456789abcdefghij";
     let server = start([Reply::stall(text), Reply::text("next")]).await?;
     let mut live = Live::open(server.addr(), &streaming(&[user("hi")], true)).await?;
     let events = live.events(4).await?;
@@ -414,7 +383,6 @@ async fn a_client_that_leaves_a_stalled_stream_leaves_the_prompt_and_the_deltas_
     );
     drop(live);
 
-    // The client is gone. The server holds the prompt and the answer as far as it was sent.
     let held = cost(&unit("user", "hi")) + cost(&unit("assistant", text));
     let second = chat(
         server.addr(),
@@ -430,8 +398,6 @@ async fn a_client_that_leaves_a_stalled_stream_leaves_the_prompt_and_the_deltas_
     Ok(server.shutdown().await?)
 }
 
-/// The resume of the m0 script (design §15.3): after a cancel the client sends the same list again. The held answer is
-/// the deltas sent, which the repeat does not hold, so a slot re-reads its last token and a whole cache nothing.
 #[tokio::test]
 async fn a_repeat_after_a_cancel_follows_the_model_and_does_not_hold_the_partial_answer() -> Res<()>
 {
@@ -459,8 +425,6 @@ async fn a_repeat_after_a_cancel_follows_the_model_and_does_not_hold_the_partial
     Ok(())
 }
 
-/// A stalled answer with nothing sent leaves no answer unit; a finished empty answer leaves one. A whole cache tells
-/// them apart on an exact repeat.
 #[tokio::test]
 async fn a_finished_empty_answer_is_held_and_a_stalled_empty_one_is_not() -> Res<()> {
     let server = start_as(
@@ -470,7 +434,7 @@ async fn a_finished_empty_answer_is_held_and_a_stalled_empty_one_is_not() -> Res
     )
     .await?;
     let mut live = Live::open(server.addr(), &streaming(&[user("hi")], true)).await?;
-    live.events(1).await?; // the role event: nothing of the answer was sent
+    live.events(1).await?;
     let repeat = chat(server.addr(), &request(&[user("hi")])).await?.json()?;
     // RE-PIN(2026-12-09): 8 of 8 before. A `Whole` cache serves a request that holds everything, and every request
     // re-reads its last token (design §4.3 step 1), so the exact repeat caches 7.
@@ -481,7 +445,6 @@ async fn a_finished_empty_answer_is_held_and_a_stalled_empty_one_is_not() -> Res
     );
     drop(live);
 
-    // The repeat's own answer is finished and empty: its unit {"content":"","role":"assistant"} is held now.
     let again = chat(server.addr(), &request(&[user("hi")])).await?;
     assert_eq!(
         usage(&again.json()?)?.1,
@@ -529,8 +492,6 @@ async fn displace_drops_what_is_held_and_the_next_request_holds_again() -> Res<(
     Ok(server.shutdown().await?)
 }
 
-// ---- the echo ----
-
 #[tokio::test]
 async fn short_by_takes_tokens_off_a_shared_answer_and_never_off_the_prompt() -> Res<()> {
     let extension = vec![user("hi"), assistant("a"), user("more")];
@@ -562,8 +523,6 @@ async fn short_by_takes_tokens_off_a_shared_answer_and_never_off_the_prompt() ->
     Ok(())
 }
 
-/// Design §4.3: a template that drops past runs' reasoning re-renders a whole run. Only assistant messages before the
-/// request's last user message lose their reasoning, in the prompt that is counted and in the sequence that is held.
 #[tokio::test]
 async fn dropped_past_reasoning_stops_reuse_at_the_first_reasoning_message_of_an_earlier_run()
 -> Res<()> {
@@ -585,7 +544,6 @@ async fn dropped_past_reasoning_stops_reuse_at_the_first_reasoning_message_of_an
     for (past, second, third) in [
         (
             PastReasoning::Rendered,
-            // R2 extends R1 by its answer and the tool result; R3 extends R2 by its answer and a user message.
             (go + with_reasoning, go + with_reasoning + tool),
             (
                 go + with_reasoning + tool + done,
@@ -594,8 +552,6 @@ async fn dropped_past_reasoning_stops_reuse_at_the_first_reasoning_message_of_an
         ),
         (
             PastReasoning::Dropped,
-            // R2 is the same run: the answer keeps its reasoning. R3 starts a new run: the earlier answer renders
-            // without it, which is not what the server holds, so reuse stops after the first message.
             (go + with_reasoning, go + with_reasoning + tool),
             (go, go + without_reasoning + tool + done + next),
         ),
@@ -639,10 +595,6 @@ async fn dropped_past_reasoning_stops_reuse_at_the_first_reasoning_message_of_an
     Ok(())
 }
 
-// ---- the m0 script on the fake ----
-
-/// The five requests shaped like design §15.3's m0 script, with the cancelled turn a stalled stream and the resume its exact
-/// repeat: the counts the fake records for each, under a slot and under a whole cache, and with a displacement.
 #[tokio::test]
 async fn the_m0_script_walks_as_the_design_says() -> Res<()> {
     let sys = system("You are terse. Answer in one sentence.");
@@ -677,7 +629,6 @@ async fn the_m0_script_walks_as_the_design_says() -> Res<()> {
     let u4 = cost(&unit("user", "Thank you."));
     let p3 = s + u1 + a1 + u2 + a2 + u3;
 
-    // (model, displace before the resume, cached of the five requests)
     let slot = ReuseModel::LiveAppend { slack: tokens(1) };
     let rows = [
         (
@@ -733,7 +684,6 @@ async fn the_m0_script_walks_as_the_design_says() -> Res<()> {
             cached, expected,
             "{model:?}, displaced {displace}: the cached tokens of the five requests; the cancelled third holds the second's whole answer"
         );
-        // The cancelled third request is counted and recorded though its client saw no counts.
         assert_eq!(
             prompts.get(2),
             Some(&p3),

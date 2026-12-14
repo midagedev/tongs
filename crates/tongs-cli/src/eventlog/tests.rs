@@ -1,5 +1,3 @@
-//! The event log: every kind named, every line one JSON object with a sorted `event` first-class key.
-
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -27,7 +25,6 @@ use tongs_core::workfolder::{WorkFolder, WorkPath};
 
 use super::{EVENTS, json, kind, line, session_line};
 
-/// A path under a work folder granted at the temporary directory, shown as `name`.
 fn work_path(name: &str) -> WorkPath {
     WorkFolder::new([std::env::temp_dir()])
         .unwrap()
@@ -35,7 +32,6 @@ fn work_path(name: &str) -> WorkPath {
         .unwrap()
 }
 
-/// The request a write of `a.txt` makes under the default policy.
 fn request() -> Arc<ApprovalRequest> {
     let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
     let plan = Plan::new(
@@ -49,7 +45,6 @@ fn request() -> Arc<ApprovalRequest> {
     Arc::new(request)
 }
 
-/// A head made at entry 5 by head entry 6.
 fn branched(price: Price) -> Event {
     Event::Branched {
         head: HeadName::new("try-1").unwrap(),
@@ -59,7 +54,6 @@ fn branched(price: Price) -> Event {
     }
 }
 
-/// The move from `main` to that head, by head entry 7.
 fn switched(price: Price) -> Event {
     Event::HeadSwitched {
         from: HeadName::new("main").unwrap(),
@@ -70,7 +64,6 @@ fn switched(price: Price) -> Event {
     }
 }
 
-/// The end of turn 1: answered, with the counts the engine reported and a verdict that met its floor.
 fn turn_ended() -> Event {
     Event::TurnEnded {
         turn: 1,
@@ -95,7 +88,6 @@ fn turn_ended() -> Event {
     }
 }
 
-/// A message delivered from the inbox.
 fn received() -> Event {
     Event::Received {
         entry: EntryId::from_bytes([3; 16]),
@@ -105,7 +97,6 @@ fn received() -> Event {
     }
 }
 
-/// A line of the inbox refused by name.
 fn refused() -> Event {
     Event::InboxRefused {
         offset: Offset::new(57),
@@ -116,7 +107,6 @@ fn refused() -> Event {
     }
 }
 
-/// A line the model's `tell` call wrote to the outbox in `turn`.
 fn posted(turn: u32) -> Event {
     Event::Posted {
         call: CallId::new("c2"),
@@ -125,7 +115,6 @@ fn posted(turn: u32) -> Event {
     }
 }
 
-/// One event of every variant of the core's [`Event`].
 #[expect(
     clippy::too_many_lines,
     reason = "one event of each variant, in the table's order: it grows with the enum (2026-12-13: `compaction_stopped`)"
@@ -279,7 +268,6 @@ fn one_of_each() -> Vec<Event> {
 fn every_event_has_a_kind_in_the_table_and_the_table_has_no_other() {
     let events = one_of_each();
     let kinds: Vec<&str> = events.iter().map(kind).collect();
-    // The session line is the command's own, not an event of the core.
     let table: Vec<&str> = EVENTS
         .iter()
         .map(|(name, _)| *name)
@@ -386,7 +374,6 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
-    // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
     let expect: [(&str, &[&str]); 31] = [
         ("run_started", &["engine", "event", "how"]),
         ("noted", &["entry", "event", "note", "text"]),
@@ -398,8 +385,6 @@ fn the_documented_fields_are_the_fields_a_line_has() {
         ("thought_delta", &["event", "text"]),
         ("call_start", &["event", "id", "index", "name"]),
         ("call_args", &["event", "index", "piece"]),
-        // 2026-12-12: `speed` joined the line (the request's own figures, null when none was measured), documented in the
-        // same change as its row in `EVENTS`; the keys that were there are all still pinned.
         (
             "turn_ended",
             &[
@@ -813,7 +798,6 @@ fn every_answer_and_allowance_has_its_own_kind() {
         });
         assert_eq!(value["allowance"]["kind"], name, "{value}");
     }
-    // The two new kinds carry what let the call through, so a reader of the event log can see why nobody was asked.
     let started = |allowance| {
         json(&Event::CallStarted {
             call: CallId::new("c1"),

@@ -1,14 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! Black-box E2E contracts protecting the size-and-speed refactoring rounds.
-//!
-//! These tests drive the standalone `tongs` executable (`common::binary()`, which honours `TONGS_TEST_BIN` so the
-//! release binary is exercised without dev-dependency feature unification) against `FakeServer`:
-//!
-//! - `grep`: Unicode regex properties (`\p{Hangul}`, `\w`), case-insensitive and literal modes, nested/negated
-//!   `.gitignore` rules, skip counts (binary, non-UTF-8, symlinks, ignored), and deterministic byte-sorted output order;
-//! - `chat` PTY: macOS NFD Hangul input normalized to NFC on the wire, plus markdown rendering (headings, inline code,
-//!   HTML entities, fenced Rust code blocks, tables, nested lists) and clean terminal teardown.
 
 #[expect(
     dead_code,
@@ -37,7 +28,6 @@ use tongs_fake::{FakeServer, Reply, ToolCallReply};
 
 use common::{DEADLINE, Res, Setup, Tmp, binary, tongs_with};
 
-/// Extracts the tool message content sent back to the fake server after a single tool call.
 fn first_tool_output(server: &FakeServer) -> Res<String> {
     let chats: Vec<_> = server
         .requests()
@@ -63,7 +53,6 @@ fn first_tool_output(server: &FakeServer) -> Res<String> {
         .to_owned())
 }
 
-/// Runs `tongs run` in `work` with `state` against `url`, answering one `grep` call.
 async fn run_grep(work: &Path, state: &Path, args: Value) -> Res<String> {
     let server = FakeServer::start(vec![
         Reply::tool_call(ToolCallReply {
@@ -106,7 +95,6 @@ async fn run_grep(work: &Path, state: &Path, args: Value) -> Res<String> {
     first_tool_output(&server)
 }
 
-/// Builds a multi-directory tree exercising gitignore negation, nesting, Unicode, symlinks, binary and non-UTF-8 files.
 fn plant_grep_tree(work: &Path) -> Res<()> {
     fs::create_dir_all(work.join(".git"))?;
     fs::write(
@@ -162,8 +150,6 @@ async fn grep_unicode_gitignore_skips_and_deterministic_order_hold_on_release_bi
     fs::create_dir_all(&work)?;
     plant_grep_tree(&work)?;
 
-    // 1. Unicode script property `\p{Hangul}+` must work even without dev-dependency feature unification,
-    //    return matches in strict byte-sorted path order, honour gitignore negation/nesting, and count skips.
     let out = run_grep(
         &work,
         &tmp.path().join("state-1"),
@@ -205,7 +191,6 @@ async fn grep_unicode_gitignore_skips_and_deterministic_order_hold_on_release_bi
         "footer must count drop.log, ignored_dir, b/sub/local.tmp, partial/skip.rs:\n{out}"
     );
 
-    // 2. Glob + case-insensitive + Unicode word class `\w+`.
     let out = run_grep(
         &work,
         &tmp.path().join("state-2"),
@@ -222,7 +207,6 @@ async fn grep_unicode_gitignore_skips_and_deterministic_order_hold_on_release_bi
         "glob *.rs must exclude a/one.txt and match b/sub/two.rs case-insensitively:\n{out}"
     );
 
-    // 3. Literal mode with regex metacharacters.
     let out = run_grep(
         &work,
         &tmp.path().join("state-3"),
@@ -245,7 +229,6 @@ async fn grep_keeps_b1_unicode_classes_and_cargo_toml_pins_features() -> Res<()>
     let tmp = Tmp::new()?;
     let work = tmp.path().join("work");
     fs::create_dir_all(&work)?;
-    // Every kept Unicode regex class (`\w`, `\d`, `\s`, `\b`, `(?i)`, `\p{L}`, `\p{Hangul}`) works in the binary.
     fs::write(
         work.join("unicode_classes.txt"),
         "alpha_7 beta\n12 34\nFooBar\ncafé 99\n한글_끝\n",
@@ -272,7 +255,6 @@ async fn grep_keeps_b1_unicode_classes_and_cargo_toml_pins_features() -> Res<()>
         );
     }
 
-    // Pin Cargo.toml B1 regex features so a future change cannot silently re-enable `"unicode"` or drop a kept class.
     let core_toml =
         fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../tongs-core/Cargo.toml"))?;
     let regex_line = core_toml
@@ -310,8 +292,6 @@ async fn grep_keeps_b1_unicode_classes_and_cargo_toml_pins_features() -> Res<()>
 #[tokio::test]
 #[ignore = "standalone binary (cargo test --workspace unifies tongs-core dev-dep proptest -> regex-syntax/unicode); run via `cargo test -p tongs-cli --test diet_contracts -- --ignored` or with TONGS_TEST_BIN=target/release/tongs (also runs in CI via tests/smoke.rs)"]
 async fn grep_dropped_unicode_classes_fail_by_name_as_bad_pattern() -> Res<()> {
-    // Option B1 omits `unicode-age`, `unicode-bool`, and `unicode-segment` from `regex` (`docs/size.md`).
-    // Patterns using those classes must fail explicitly as `bad_pattern`, never silently return "no matches".
     let tmp = Tmp::new()?;
     let work = tmp.path().join("work");
     fs::create_dir_all(&work)?;
@@ -388,7 +368,6 @@ async fn grep_across_many_directories_returns_exact_byte_sorted_order() -> Res<(
     Ok(())
 }
 
-/// Minimal PTY session for black-box `tongs chat` verification.
 struct PtyChat {
     child: Child,
     master: File,
@@ -569,7 +548,6 @@ fn chat_pty_normalizes_nfd_hangul_and_renders_markdown_constructs() -> Res<()> {
     let tmp = Tmp::new()?;
     let mut chat = PtyChat::start(&server.url(), tmp.path())?;
 
-    // Wait for the initial synchronized frame, then answer the keyboard probe with plain DA1 so start-up completes fast.
     chat.drain_until("keyboard probe", |_, raw| {
         raw.windows(b"\x1b[c".len()).any(|w| w == b"\x1b[c")
     })?;
@@ -579,7 +557,6 @@ fn chat_pty_normalizes_nfd_hangul_and_renders_markdown_constructs() -> Res<()> {
             .any(|w| w == b"\x1b[?2026h")
     })?;
 
-    // Send macOS NFD Hangul for "한글" followed by Enter.
     let nfd_hangul = "\u{1112}\u{1161}\u{11ab}\u{1100}\u{1173}\u{11af}";
     chat.write_all(nfd_hangul.as_bytes())?;
     chat.write_all(b"\r")?;
@@ -593,7 +570,6 @@ fn chat_pty_normalizes_nfd_hangul_and_renders_markdown_constructs() -> Res<()> {
             && text.contains("inner item")
     })?;
 
-    // Quit cleanly with Ctrl-D and verify terminal teardown.
     chat.write_all(b"\x04")?;
     let (code, cooked, raw) = chat.finish()?;
     assert_eq!(code, Some(0), "tongs chat must exit 0 on Ctrl-D");
@@ -604,7 +580,6 @@ fn chat_pty_normalizes_nfd_hangul_and_renders_markdown_constructs() -> Res<()> {
         "teardown escape sequence must be written before exit"
     );
 
-    // Verify the request sent over the wire received NFC-normalized "한글".
     let chat_req = server
         .requests()
         .into_iter()
@@ -623,8 +598,6 @@ fn chat_pty_normalizes_nfd_hangul_and_renders_markdown_constructs() -> Res<()> {
     Ok(())
 }
 
-/// Waits up to 3 seconds for the Unix process `pid` to disappear (`kill(pid, 0)` returns `ESRCH`),
-/// yielding to the tokio runtime between polls so its orphan reaper collects killed children.
 async fn wait_pid_gone(pid: u32) -> bool {
     let Some(raw) = i32::try_from(pid)
         .ok()
@@ -644,7 +617,6 @@ async fn wait_pid_gone(pid: u32) -> bool {
     }
 }
 
-/// Reads a single decimal PID from `path`, polling up to 3 seconds for the child process to write it.
 async fn wait_pid_file(path: &Path) -> Res<u32> {
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
@@ -678,8 +650,6 @@ fn release_profile_keeps_panic_unwind_and_release_binary_carries_unwind_tables()
 
     let bin = binary();
     let bytes = fs::read(&bin)?;
-    // Check the LSDA landing-pad section (`.gcc_except_table` / `__gcc_except_tab`), which is only emitted when
-    // unwinding is enabled; `.eh_frame` / `__unwind_info` are also present under `panic = "abort"`.
     #[cfg(target_os = "linux")]
     let marker: &[u8] = b".gcc_except_table";
     #[cfg(target_os = "macos")]
@@ -763,7 +733,6 @@ async fn panic_unwind_kills_shell_and_mcp_child_groups_and_removes_temp_folder()
             .await
             .expect("connect fake mcp server");
 
-        // Confirm all four child processes are up before triggering the panic.
         let _shell_pid = wait_pid_file(&shell_pid_t).await.expect("shell pid");
         let _shell_child = wait_pid_file(&shell_child_t).await.expect("shell child");
         let _mcp_pid = wait_pid_file(&mcp_log_t.with_extension("log.pid"))

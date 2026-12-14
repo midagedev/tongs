@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! Journal format v1, frozen (design §3): one golden line a kind (and a line for each shape of a kind's enums), written
-//! byte for byte and read back to the same entry; then every way a line can fail to be v1, each by its name; then the
-//! `<name>: <what> — <next step>` shape of every error's text (R3, design §12).
 
 use tongs_core::digest::PrefixDigest;
 use tongs_core::engine::{Answer, Call, CallId, EngineId, ModelName, ServerError, ToolName};
@@ -81,7 +78,6 @@ fn tool(result: ToolResult) -> EntryBody {
     })
 }
 
-/// The image the golden lines name: a 74-byte PNG of 8×6 pixels under a made-up hash.
 fn red() -> ImageRef {
     ImageRef {
         sha256: BlobHash::from_bytes([0xcd; 32]),
@@ -92,8 +88,6 @@ fn red() -> ImageRef {
     }
 }
 
-/// Every kind, and every shape of the enums inside one, with its line as format v1 writes it.
-/// A `command` entry that ran `make test`.
 fn command(ended: CommandEnd, output: &str) -> EntryBody {
     EntryBody::Command(CommandEntry {
         command: "make test".into(),
@@ -119,7 +113,6 @@ fn goldens() -> Vec<(Entry, &'static str)> {
     .concat()
 }
 
-/// The first header and a compaction header.
 fn header_goldens() -> Vec<(Entry, &'static str)> {
     let header = HeaderEntry {
         system: "You are terse.".into(),
@@ -164,13 +157,10 @@ fn header_goldens() -> Vec<(Entry, &'static str)> {
             r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","tools":[{"type":"function","function":{"name":"read"}}],"settings":{"enable_thinking":false},"wire":{"version":1,"reasoning":"send"},"why":"start"}"#,
         ),
         (
-            // The folder follows `why`, and a header that records none is the line v1 always wrote, byte for byte.
             entry(1, None, EntryBody::Header(started_in)),
             r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","wire":{"version":1,"reasoning":"send"},"why":"start","folder":"/work/a"}"#,
         ),
         (
-            // 2026-12-12: a session that was granted folders beside its own records them in an `added` field after
-            // `folder`, which stays its text; a header with none is the line above, byte for byte.
             entry(
                 1,
                 None,
@@ -204,8 +194,6 @@ fn header_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// A user entry, an assistant entry with a call, and a tool entry of each result shape (the shell command a person ran
-/// has its own, [`command_goldens`]).
 fn turn_goldens() -> Vec<(Entry, &'static str)> {
     let calls = Answer {
         text: String::new(),
@@ -315,7 +303,6 @@ fn turn_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// A tool entry of a checked write: the record of the check rides at the top level of the line, beside the result.
 fn check_goldens() -> Vec<(Entry, &'static str)> {
     vec![(
         entry(
@@ -340,7 +327,6 @@ fn check_goldens() -> Vec<(Entry, &'static str)> {
     )]
 }
 
-/// The assistant line of a request that measured its speed: one more top-level field, written only when there is one.
 fn speed_goldens() -> Vec<(Entry, &'static str)> {
     vec![(
         entry(
@@ -375,7 +361,6 @@ fn speed_goldens() -> Vec<(Entry, &'static str)> {
     )]
 }
 
-/// A command a person ran, of each way it ended.
 fn command_goldens() -> Vec<(Entry, &'static str)> {
     vec![
         (
@@ -406,7 +391,6 @@ fn command_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// The answer a person stopped, carried: written before the entry of the prompt that follows the stop.
 fn cut_goldens() -> Vec<(Entry, &'static str)> {
     vec![
         (
@@ -488,8 +472,6 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
             r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"note","note":"empty","text":"Context from tongs, not from the user: your last answer held neither text nor a tool call. Call a tool, or answer in text."}"#,
         ),
         (
-            // 2026-12-13: the time limit's note. A build older than this kind reads the line as damaged (`NoteKind` is closed,
-            // as the `weather` case below shows), and no journal without a limit holds one.
             entry(
                 10,
                 Some(7),
@@ -503,7 +485,6 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// `hook` and `hook_effect` entries: user/project hooks, stop return counter, result filter, and argument rewrite.
 fn hook_goldens() -> Vec<(Entry, &'static str)> {
     vec![
         (
@@ -588,8 +569,6 @@ fn hook_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// The off-path kinds: a partial answer of two endings, a refused request and an answer that held nothing, which the run
-/// asked again after or ended on.
 fn off_path_goldens() -> Vec<(Entry, &'static str)> {
     let arrived = Answer {
         text: "The sea".into(),
@@ -695,7 +674,6 @@ fn off_path_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// The side kinds: a head, a started mark, two facts and two policy events.
 fn side_goldens() -> Vec<(Entry, &'static str)> {
     vec![
         (
@@ -749,9 +727,6 @@ fn side_goldens() -> Vec<(Entry, &'static str)> {
             ),
             r#"{"v":1,"id":"00000000000000000000000000000007","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"fact","engine":{"backend":"bloomery-cuda","served_model":"qwen","fingerprint":"unknown"},"capability":"render_probe","value":true,"source":{"probed":{"requests":4,"server_version":"0.4.6"}}}"#,
         ),
-        // 2026-12-11: the entry's name is an enum (`named` with the config's name, or `addressed` for a chat
-        // started with an address alone), not a string that can be empty. The first form of this entry (`"name":"fast"`)
-        // was never released and is not read.
         (
             entry(
                 7,
@@ -818,7 +793,6 @@ fn side_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// The `inbox` side kind: a file attached at a position, and a line refused.
 fn inbox_goldens() -> Vec<(Entry, &'static str)> {
     vec![
         (
@@ -851,7 +825,6 @@ fn inbox_goldens() -> Vec<(Entry, &'static str)> {
     ]
 }
 
-/// The `todo` side kind: the person's four changes, each with the whole list after it.
 fn todo_goldens() -> Vec<(Entry, &'static str)> {
     let items = || {
         vec![
@@ -945,7 +918,6 @@ fn every_kind_writes_its_golden_line_and_reads_back() {
     }
 }
 
-/// An `assistant` entry whose response named `model`.
 fn assistant_naming(model: Option<&str>) -> Entry {
     entry(
         9,
@@ -966,9 +938,6 @@ fn assistant_naming(model: Option<&str>) -> Entry {
     )
 }
 
-// 2026-12-12: `model` is an optional field of the `assistant` entry (design §3): the model the response's chunks named.
-// A line with none is the line every earlier build wrote; a line with one names it last, and a build that does not know
-// the key refuses the line by name, which is the rule for any later field.
 #[test]
 fn an_assistant_entry_names_the_model_the_response_named_only_when_one_did() {
     let line = |entry: &Entry| {
@@ -1000,7 +969,6 @@ fn an_assistant_entry_names_the_model_the_response_named_only_when_one_did() {
     );
 }
 
-/// The header golden line with `extra` spliced in before its closing brace.
 fn header_with(extra: &str) -> String {
     let (line, _) = goldens().swap_remove(0);
     let mut written = Vec::new();
@@ -1048,9 +1016,6 @@ fn unknown_and_reserved_kinds_are_refused_by_name() {
     }
 }
 
-/// A `note` is an entry kind of its own because of what an older build does with it: a kind it does not have is named
-/// (`unknown_kind … upgrade tongs`), while a new `origin` on a `user` line, the other way a note could have been
-/// written, reads as a damaged line (`malformed … restore it from a copy`).
 #[test]
 fn a_note_is_a_kind_so_an_older_build_names_it_where_a_new_origin_would_read_as_damage() {
     let common = r#""v":1,"id":"00000000000000000000000000000001","parent":null,"at":1"#;
@@ -1097,8 +1062,6 @@ fn a_note_is_a_kind_so_an_older_build_names_it_where_a_new_origin_would_read_as_
     );
 }
 
-/// A `message` note holds its `mail` and no other note does: the reader and the writer refuse the other combinations by
-/// the same rule, so a journal cannot say a message came from nowhere or that a place note came from someone.
 #[test]
 fn a_message_note_holds_its_mail_and_no_other_note_does() {
     let common = r#""v":1,"id":"00000000000000000000000000000001","parent":null,"at":1"#;
@@ -1149,7 +1112,6 @@ fn an_undeclared_top_level_field_is_refused_by_its_name() {
     );
 }
 
-/// The golden line at `golden_at` with `extra` spliced in before its closing brace.
 fn line_with(golden_at: usize, extra: &str) -> String {
     let (_, golden) = &goldens()[golden_at];
     format!("{},{extra}}}", golden.strip_suffix('}').unwrap())
@@ -1169,8 +1131,6 @@ fn images_are_top_level_fields_so_an_older_build_names_them_unknown() {
         .position(|(entry, golden)| entry.kind() == Kind::User && golden.contains(r#""image""#))
         .unwrap();
 
-    // What an older build reads: its tool kind declares `call` and `result`, its user kind `text` and `origin`. The new
-    // fields are not among them, so each is the by-name refusal and not a damaged line.
     assert_eq!(
         read(&line_with(user_at, r#""images":[]"#)),
         Err(FormatError::UnknownField {
@@ -1190,8 +1150,6 @@ fn images_are_top_level_fields_so_an_older_build_names_them_unknown() {
         "`image` on a tool line is an unknown field of that kind, named"
     );
 
-    // The same images one level down, inside `result.output`, are what an older build would call malformed: the reason
-    // they are not written there.
     let nested = r#"{"v":1,"id":"00000000000000000000000000000004","parent":"00000000000000000000000000000003","at":1765000000000,"kind":"tool","call":"c1","result":{"output":{"text":"ok","images":[]}}}"#;
     assert!(
         matches!(read(nested), Err(FormatError::Malformed { .. })),
@@ -1199,16 +1157,6 @@ fn images_are_top_level_fields_so_an_older_build_names_them_unknown() {
     );
 }
 
-/// The top-level fields the build before images (`9eae2c2`) read in a line, by kind, for the two kinds images touched:
-/// its `UserEntry` is `text` and `origin`, its `ToolEntry` `call` and `result`, behind `v`, `id`, `parent`, `at` and `kind`;
-/// and, since 2026-12-12, for the header, whose fields were `system`, `tools`, `settings`, `wire`, `why` and `folder` before
-/// the folders granted beside the first (`added`) were recorded.
-/// A test cannot run that build, so this is its list, copied from its `declared_fields` sources, and a line of this build
-/// is judged by it; the review ran the real build once on a session with a picture and got the same two refusals.
-///
-/// 2026-12-12: the assistant kind joins, with the fields it had before `speed` (`answer`, `request`, `usage`,
-/// `verdict`); a line with a speed adds that one top-level field, which the build before refuses by name as it refuses a
-/// picture, and a line with none is written as before.
 const PREVIOUS_FIELDS: [(Kind, &[&str]); 4] = [
     (Kind::User, &["text", "origin"]),
     (Kind::Tool, &["call", "result"]),
@@ -1219,7 +1167,6 @@ const PREVIOUS_FIELDS: [(Kind, &[&str]); 4] = [
     ),
 ];
 
-/// The fields of every line.
 const COMMON_FIELDS: [&str; 5] = ["v", "id", "parent", "at", "kind"];
 
 #[test]
@@ -1268,8 +1215,6 @@ fn every_line_of_this_build_is_read_by_the_previous_reader_or_refused_by_name_fo
                 .then_some("speed")
                 .into_iter()
                 .collect(),
-            // 2026-12-12: folders granted beside the work folder are the optional field `added`, which the previous
-            // build refuses by name like the picture fields: the one new top-level field, and `folder` keeps its type.
             EntryBody::Header(header) => (!header.folder.added().is_empty())
                 .then_some("added")
                 .into_iter()
@@ -1350,8 +1295,6 @@ fn a_line_whose_images_cannot_be_what_it_says_is_malformed() {
     );
 }
 
-/// 2026-12-12: the record of a check is a top-level field of the tool line, on the terms of `images`: an output holds it,
-/// no other result does, and one written inside the result is damage, not an unknown field.
 #[test]
 fn a_check_belongs_to_an_output_at_the_top_level_and_nowhere_else() {
     let at = goldens()
@@ -1457,9 +1400,6 @@ fn a_folder_belongs_to_the_first_header_only_and_an_unrecorded_one_writes_no_fie
         read(&without).is_ok(),
         "the same header without the folder reads: only the folder was refused"
     );
-    // An unrecorded folder is the absent field, not a value that fails to write: the entry writes, and the line holds
-    // no `folder`. (`Folder` itself has no `Serialize`: the rule lives on the header's field, so there is no value of
-    // the type whose writing can fail.)
     let unrecorded = entry(
         1,
         None,
@@ -1483,10 +1423,6 @@ fn a_folder_belongs_to_the_first_header_only_and_an_unrecorded_one_writes_no_fie
     );
 }
 
-/// The review's F4 class: the rule that a folder is recorded on a session's first header only was the reader's alone, so
-/// the writer wrote a later header with a folder and the same build refused the line when it read it back. Writer and
-/// reader keep it through one rule (`entry_rule`): the writer refuses the entry with the words the reader refuses the
-/// line with, and writes nothing; the first header, which has no parent, writes with its folder.
 #[test]
 fn the_writer_refuses_a_folder_on_a_later_header_by_the_rule_the_reader_refuses_it_by() {
     let header = |n: u128, parent: Option<u128>| {
@@ -1522,7 +1458,6 @@ fn the_writer_refuses_a_folder_on_a_later_header_by_the_rule_the_reader_refuses_
         out.is_empty(),
         "nothing was written for the refused entry: {out:?}"
     );
-    // The line the writer would have written, as the reader's golden spells it: the reader refuses it with the same rule.
     let line = r#"{"v":1,"id":"00000000000000000000000000000009","parent":"00000000000000000000000000000008","at":1765000000000,"kind":"header","system":"","wire":{"version":1,"reasoning":"send"},"why":"tools","folder":"/work/a"}"#;
     match read(line) {
         Err(FormatError::Malformed { detail, .. }) => assert_eq!(
@@ -1533,7 +1468,6 @@ fn the_writer_refuses_a_folder_on_a_later_header_by_the_rule_the_reader_refuses_
     }
 }
 
-/// Whether `text` has the shape `<name>: <what> — <next step>`, `name` in snake case.
 fn named(text: &str) -> bool {
     let Some((name, rest)) = text.split_once(": ") else {
         return false;

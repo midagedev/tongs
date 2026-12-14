@@ -1,7 +1,3 @@
-//! The mapping from the wire client's words to the engine contract's, one to one: each wire error, the answer, the counts
-//! and the deltas. The match in `convert::error` names every wire variant and has no arm for the rest, so a variant added
-//! to the wire layer stops the build there; this table proves what each one becomes and what it carries.
-
 use super::{answer, completion, error};
 use crate::engine::openai as wire;
 use crate::engine::{self, Delta, EngineError, ModelName, RetryAfter, Sink as _};
@@ -9,8 +5,6 @@ use crate::outcome::{Reused, Usage};
 use crate::speed::{Pace, Prefill, Rate, Told};
 use crate::units::{Millis, Tokens};
 
-/// An answer with every part filled: text, reasoning, two calls (one with arguments that are not canonical JSON) and a
-/// finish reason.
 fn arrived() -> wire::Answer {
     wire::Answer {
         text: "It is 4.".to_owned(),
@@ -31,7 +25,6 @@ fn arrived() -> wire::Answer {
     }
 }
 
-/// The same answer in the engine contract's types.
 fn expected() -> engine::Answer {
     engine::Answer {
         text: "It is 4.".to_owned(),
@@ -68,7 +61,6 @@ fn engine_server_error() -> engine::ServerError {
     }
 }
 
-/// Every wire error, once, with every field distinct.
 fn every_wire_error() -> Vec<wire::OpenAiError> {
     vec![
         wire::OpenAiError::Connect {
@@ -98,7 +90,6 @@ fn every_wire_error() -> Vec<wire::OpenAiError> {
     ]
 }
 
-/// The wire variant's name; a variant added to the wire layer stops the build here until it is named.
 fn wire_name(failure: &wire::OpenAiError) -> &'static str {
     match failure {
         wire::OpenAiError::Connect { .. } => "Connect",
@@ -110,14 +101,12 @@ fn wire_name(failure: &wire::OpenAiError) -> &'static str {
     }
 }
 
-/// The engine variant's name, the same way.
 fn engine_name(failure: &EngineError) -> &'static str {
     match failure {
         EngineError::Connect { .. } => "Connect",
         EngineError::Http { .. } => "Http",
         EngineError::StreamError { .. } => "StreamError",
         EngineError::StreamCut { .. } => "StreamCut",
-        // The run makes these two, from the token and from the idle limit: the wire layer has no twin for either.
         EngineError::StreamStalled { .. } => "StreamStalled",
         EngineError::FirstTokenTimeout { .. } => "FirstTokenTimeout",
         EngineError::Cancelled { .. } => "Cancelled",
@@ -257,7 +246,6 @@ fn counts_and_the_refusal_note_arrive_with_the_answer() {
     assert_eq!(bare.cache_refused, None);
 }
 
-/// What an engine sink saw, one line a delta.
 #[derive(Default)]
 struct Lines(Vec<String>);
 
@@ -276,8 +264,6 @@ impl engine::Sink for Lines {
     }
 }
 
-/// Added 2026-12-13: what the connection says reaches the run's sink as it is said, so the run's idle limit hears a server
-/// that sends comments and keep-alive lines. FAIL-first: the relay kept it from the sink (the default no-op).
 #[test]
 fn the_connection_speaking_reaches_the_sink_between_the_deltas() {
     use wire::Sink as _;
@@ -314,7 +300,6 @@ fn every_delta_kind_reaches_the_sink_in_order_and_unchanged() {
             "args 3 {\"a\""
         ]
     );
-    // The relay only borrows: the sink is still the caller's.
     lines.delta(Delta::Text("after"));
     assert_eq!(lines.0.len(), 5);
 }
@@ -361,7 +346,6 @@ fn the_servers_own_rates_are_the_figures_and_times_alone_make_them_when_the_rate
         },
         "a server that sent its rates: those are the figures"
     );
-    // 18 tokens in 0.120119 s is 149.851 a second; 5 in 0.076323 s is 65.511.
     let derived = told_of(
         figures(18, Some(120_119), None),
         figures(5, Some(76_323), None),

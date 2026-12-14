@@ -1,7 +1,3 @@
-//! The help texts, written from the tables the rest of the crate runs on: the flags of [`crate::args`], the directives
-//! of [`crate::script`], the events of [`crate::eventlog`] and the exit codes of [`crate::exit`]. A flag, a directive, an
-//! event or a code that exists is in the text; there is no second list to forget.
-
 use std::fmt::Write as _;
 
 use crate::app::input::STDIN_LIMIT;
@@ -24,7 +20,6 @@ use tongs_core::memory::{FILE_MAX, LINE_MAX};
 use tongs_core::outbox::{PER_RUN, TEXT_MAX};
 use tongs_core::run::Limits;
 
-/// The `--reuse` forms and what each says about the server: the grammar of `tongs_core::facts::ReuseModel`.
 pub(crate) const REUSE_FORMS: [(&str, &str); 5] = [
     (
         "live-append:SLACK",
@@ -45,14 +40,8 @@ pub(crate) const REUSE_FORMS: [(&str, &str); 5] = [
     ),
 ];
 
-/// Which form each server of the two measured wants, said under the forms: on both a request's
-/// verdict was `met` with it. What `--exclusive` changes is the verdict of a request below its
-/// floor (`missed`, or `displaced` when the engine named a cause; never `unknown`); with no
-/// `--reuse`, a request that reports counts is `no_floor` and one that reports none `not_reported`
-/// (`outcome::floor`).
 const REUSE_SERVERS: &str = "llama-server and bloomery-serve both want --reuse live-append:1 with --exclusive (a request below its\nfloor is then never unknown); another server wants the form its documentation says, and with none given a request\nthat reports counts is no_floor.\n";
 
-/// The columns of the outcome line, as `--help` explains them.
 const LINE_FIELDS: [(&str, &str); 6] = [
     ("turn", "the line's number in the session, from 1"),
     (
@@ -74,7 +63,6 @@ const LINE_FIELDS: [(&str, &str); 6] = [
     ),
 ];
 
-/// Writes a two-column list: each name padded to the longest.
 fn columns(out: &mut String, indent: &str, rows: &[(String, String)]) {
     let width = rows
         .iter()
@@ -82,7 +70,6 @@ fn columns(out: &mut String, indent: &str, rows: &[(String, String)]) {
         .max()
         .unwrap_or(0);
     for (name, text) in rows {
-        // Writing to a `String` cannot fail.
         writeln!(out, "{indent}{name:<width$}  {text}").ok();
     }
 }
@@ -103,7 +90,6 @@ fn exit_codes(out: &mut String) {
     columns(out, "  ", &rows);
 }
 
-/// The flags of a command as two columns, with `-h, --help` last; a flag with a one-letter form is written `-p, --prompt`.
 fn flag_rows(out: &mut String, flags: &[Flag]) {
     let mut rows: Vec<(String, String)> = flags
         .iter()
@@ -123,8 +109,6 @@ fn flag_rows(out: &mut String, flags: &[Flag]) {
     columns(out, "  ", &rows);
 }
 
-/// The config file's place and keys, and the rule that combines it with the flags and the environment. The keys come
-/// from the tables the parser runs on.
 fn config_file(out: &mut String) {
     out.push_str("config file (JSON; no file is no config): --config FILE, else $TONGS_CONFIG, else $XDG_CONFIG_HOME/tongs/config.json\n");
     out.push_str("or $HOME/.config/tongs/config.json on Linux, macOS and the BSDs, %APPDATA%\\tongs\\config.json on Windows. A file named\n");
@@ -157,9 +141,7 @@ fn config_file(out: &mut String) {
     out.push_str("speaks the kitty keyboard protocol, and off asks nothing.\n\n");
 }
 
-/// The keys of one place in the config file as two columns.
 fn shape_rows(out: &mut String, shape: &Shape) {
-    // Writing to a `String` cannot fail.
     writeln!(out, "\nkeys of {}:", shape.of).ok();
     let rows: Vec<(String, String)> = shape
         .keys
@@ -169,10 +151,8 @@ fn shape_rows(out: &mut String, shape: &Shape) {
     columns(out, "  ", &rows);
 }
 
-/// The width the paragraphs are wrapped at.
 const WIDTH: usize = 118;
 
-/// Writes `text` word-wrapped to [`WIDTH`] columns, then a blank line.
 fn paragraph(out: &mut String, text: &str) {
     let mut line = String::new();
     for word in text.split_whitespace() {
@@ -190,16 +170,12 @@ fn paragraph(out: &mut String, text: &str) {
     out.push_str("\n\n");
 }
 
-/// Which command's help the project-file rules are written into: they differ in where the work folder is and in what
-/// else may give a system text.
 #[derive(Clone, Copy)]
 enum Commands {
     Run,
     Chat,
 }
 
-/// The rules of the system text and of the notes, from the constants the code runs on: what is in a new session's header,
-/// how to see it, change it and switch it off, and what is said to the model beside it.
 fn system_text(out: &mut String, command: Commands) {
     let limit = system::FILE_LIMIT;
     let (who, script) = match command {
@@ -231,7 +207,6 @@ fn system_text(out: &mut String, command: Commands) {
     );
 }
 
-/// The rules of `--inbox` and `--outbox`, from the constants the code runs on.
 fn mail_rules(out: &mut String, command: Commands) {
     let (who, reader, shown) = match command {
         Commands::Run => (
@@ -259,7 +234,6 @@ fn mail_rules(out: &mut String, command: Commands) {
     );
 }
 
-/// The project file's rules, from the constants the code runs on.
 fn project_file(out: &mut String, command: Commands) {
     let (name, fallback, limit) = (project::NAME, project::FALLBACK, project::LIMIT);
     let heading = system::PROJECT_JOIN.trim();
@@ -284,7 +258,6 @@ fn project_file(out: &mut String, command: Commands) {
     );
 }
 
-/// `tongs --help`.
 pub(crate) fn top(version: &str) -> String {
     let mut out = format!(
         "tongs {version}: an agent harness for OpenAI-compatible servers: a terminal chat, or a script run one outcome line a model turn\n\n"
@@ -344,7 +317,6 @@ pub(crate) fn top(version: &str) -> String {
     out
 }
 
-/// `tongs run --help`.
 pub(crate) fn run(version: &str) -> String {
     let mut out = format!(
         "tongs {version} run: run a prompt with the chat's tools and nobody to ask, or a script or one prompt with no tools, against an OpenAI-compatible server\n\n"
@@ -419,7 +391,6 @@ pub(crate) fn run(version: &str) -> String {
     out
 }
 
-/// The help of `tongs run PROMPT`: what it is, who answers an ask, what bounds it, what it prints and what it exits with.
 fn agent_run(out: &mut String) {
     paragraph(
         out,
@@ -466,7 +437,6 @@ fn agent_run(out: &mut String) {
     );
 }
 
-/// `tongs chat --help`.
 pub(crate) fn chat(version: &str) -> String {
     let mut out = format!(
         "tongs {version} chat: talk with a model in this terminal; the transcript stays in the terminal's scrollback\n\n"
@@ -527,7 +497,6 @@ pub(crate) fn chat(version: &str) -> String {
     out
 }
 
-/// `tongs sessions --help`.
 pub(crate) fn sessions(version: &str) -> String {
     let mut out = format!(
         "tongs {version} sessions: the sessions in the state directory, read without their locks (one may be open in a chat), listed one line each or written out as a document
@@ -578,7 +547,6 @@ session's lock and nothing is written to the journal, so a session a chat has op
     out
 }
 
-/// `tongs memory --help`.
 pub(crate) fn memory(version: &str) -> String {
     let mut out = format!(
         "tongs {version} memory: what earlier sessions saved for later ones, in plain text files you own\n\n"
@@ -606,7 +574,6 @@ pub(crate) fn memory(version: &str) -> String {
     out
 }
 
-/// `tongs send --help`.
 pub(crate) fn send(version: &str) -> String {
     let mut out = format!(
         "tongs {version} send: append one message to the inbox of a run or a chat, as one line written whole\n\n"
@@ -636,7 +603,6 @@ pub(crate) fn send(version: &str) -> String {
     out
 }
 
-/// `tongs completions --help`.
 pub(crate) fn completions(version: &str) -> String {
     let mut out = format!(
         "tongs {version} completions: print a shell completion script for bash, zsh or fish\n\n"
@@ -653,7 +619,6 @@ pub(crate) fn completions(version: &str) -> String {
     out
 }
 
-/// `tongs config --help`.
 pub(crate) fn config(version: &str) -> String {
     let mut out = format!(
         "tongs {version} config: the config file, and the settings a command would run with\n\n"
@@ -676,7 +641,6 @@ pub(crate) fn config(version: &str) -> String {
     out
 }
 
-/// `tongs doctor --help`.
 pub(crate) fn doctor(version: &str) -> String {
     let mut out = format!(
         "tongs {version} doctor: ask a server what it can do, in at most four small requests, and say what tongs will do about each gap\n\n"

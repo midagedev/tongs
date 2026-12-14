@@ -1,6 +1,3 @@
-//! The leftovers of the UI's earlier rounds: `/model` before a header, the history after a returned queue, the keys a
-//! host holding keys back counts as changing the text.
-
 use super::super::*;
 use super::{committed, delta, enter, event, state, type_text};
 use crate::composer::KeyUse;
@@ -50,8 +47,6 @@ fn model_after_a_header_is_used_and_leaves_the_composer() {
 
 #[test]
 fn a_queue_given_back_does_not_put_the_unsent_draft_in_the_history() {
-    // A turn runs; one message is queued behind it; the person has an unsent draft when the turn is stopped. Both go back
-    // to the composer, and the history holds only what was sent or queued: the draft was never used.
     let mut s = state(60, 12);
     type_text(&mut s, "go");
     enter(&mut s);

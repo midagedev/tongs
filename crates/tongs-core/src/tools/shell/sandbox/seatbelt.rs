@@ -1,17 +1,8 @@
-//! The macOS profile, as text: a pure function of the folders the command may write, so Linux CI tests it too and the
-//! one function that writes a path into it ([`quote`]) is tested without a Mac.
-//!
-//! The profile is the one measured on macOS 26 (docs/design.md "The sandbox"): deny everything, then allow what a
-//! command needs to run (processes, reads, the few Mach services a toolchain asks), the network (not confined in R1),
-//! and writes in the folders given. It is passed on the command line (`sandbox-exec -p`), so nothing is written to a
-//! file and nothing outlives the command.
-
 use std::io;
 use std::path::Path;
 
 use super::{Kept, SandboxError};
 
-/// The profile up to the writes: what a command needs to start and read, and nothing that writes.
 // PIN(2026-12-11): measured on macOS 26 with `sandbox-exec`: each line is one the probe battery needed
 // or one the design's appendix B names; the Mach names are the two that user lookups and TLS trust evaluation asked for
 // (`curl` over https fails with exit 60 without `com.apple.TrustEvaluationAgent`).
@@ -28,35 +19,17 @@ const HEAD: &str = "(version 1)
 (allow network*)
 ";
 
-/// The writes that are not a folder: the null device, and the descriptors a command already holds (`> /dev/stderr`). A
-/// descriptor opened read-only cannot be reopened for writing through `/dev/fd` (measured).
 const DEVICES: &str =
     "(allow file-write-data (require-all (path \"/dev/null\") (vnode-type CHARACTER-DEVICE)))
 (allow file-write-data (regex #\"^/dev/fd/[0-9]+$\"))
 ";
 
-/// A folder of the work folder's roots, and whether a repository of its own lives in it (a `.git` directory).
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Root<'a> {
-    /// The folder, with its links resolved.
     pub(super) path: &'a Path,
-    /// Whether `path/.git` is a directory: its hooks and its config are then read-only to a command.
     pub(super) has_git: bool,
 }
 
-/// The profile that lets a command write below `roots` and `temp` and nowhere else, except that the hooks and the config of
-/// a repository at the top of a root are read-only (the hook runs the next time you commit, `core.fsmonitor` runs a
-/// program on `git status`), and so are the places of tongs's own in a root (`kept`: its config file, which holds the
-/// allow rules, and its state directory, whose journals hold the "always" grants). The denials come after the allows: the
-/// last rule that matches wins. A root with no `.git` has none, so `git init` there still works. A repository further down
-/// is not protected.
-///
-/// A kept place is denied by its path (a file by its name, a directory by its name and everything below it), so a write
-/// that ends at that path is refused however it was reached: in place, a rename onto it, a link made at it.
-///
-/// # Errors
-///
-/// [`SandboxError::Apply`] when a folder cannot be written into the profile ([`quote`]).
 pub(super) fn profile(
     roots: &[Root<'_>],
     temp: Option<&Path>,
@@ -78,7 +51,6 @@ pub(super) fn profile(
         text.push_str("))\n");
     }
     for place in kept {
-        // A file is denied by its name alone and a directory by its name and what is below it.
         let (by, path) = match place {
             Kept::Config(path) => ("literal", path),
             Kept::State(path) => ("subpath", path),
@@ -92,14 +64,6 @@ pub(super) fn profile(
     Ok(text)
 }
 
-/// `path` as a profile string literal: in double quotes, with the backslash, the double quote, the newline, the return and
-/// the tab written as escapes, so a folder name cannot end its literal and add rules of its own. This is the only place a
-/// path goes into a profile. A path that is not UTF-8, or holds another control character, is refused: the profile has
-/// no measured spelling for it.
-///
-/// # Errors
-///
-/// [`SandboxError::Apply`] for such a path.
 pub(super) fn quote(path: &Path) -> Result<String, SandboxError> {
     let refused = |op| SandboxError::Apply {
         op,
@@ -177,11 +141,9 @@ mod tests {
 
     #[test]
     fn a_backslash_before_a_quote_is_two_escapes_not_one() {
-        // `\"` in a path must not read back as an escaped quote: the backslash is escaped first and the quote after it.
         assert_eq!(quote(Path::new("a\\\"b")).as_deref(), Ok("\"a\\\\\\\"b\""));
     }
 
-    /// A root with no repository of its own.
     fn plain(path: &str) -> Root<'_> {
         Root {
             path: Path::new(path),
@@ -298,7 +260,7 @@ mod tests {
             ],
             "a file by its name, a directory by its name and what is below it, and nothing else:\n{text}"
         );
-        // The root's allow is the first write rule and the denials are the last, so a denial wins where both match.
+        // WHY: the root's allow is the first write rule and the denials are the last, so a denial wins where both match.
         let first_allow = writes
             .iter()
             .position(|line| line.starts_with("(allow "))
@@ -326,7 +288,6 @@ mod tests {
         let text = profile(&[with_git], Some(Path::new("/t")), &kept).unwrap_or_default();
         let open = text.matches('(').count();
         let close = text.matches(')').count();
-        // the regex literal holds one `(`-free body and the paths none, so the counts are the profile's own
         assert_eq!(open, close, "{text}");
     }
 }

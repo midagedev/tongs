@@ -28,7 +28,6 @@ fn a_newline_and_an_escape_are_written_out_so_the_text_is_one_inert_line() {
 
 #[test]
 fn a_bidirectional_override_is_written_out_as_the_ui_cleans_it() {
-    // The same predicate decides here and in the UI's text cleaning, so the two cannot disagree on a character.
     for hazard in ['\u{202a}', '\u{202e}', '\u{2066}', '\u{2069}'] {
         let text = format!("/work/gnp{hazard}fdp.exe");
         let shown = inert(&text);
@@ -157,10 +156,6 @@ fn a_powershell_argument_that_is_not_a_plain_word_is_a_single_quoted_literal() {
     }
 }
 
-/// The text a `PowerShell` single-quoted string literal `word` reads as, by the language's rule: the characters between
-/// the opening quote and the closing one are literal, and two of the same single-quote character in a row are one; a
-/// single-quote character that is not doubled closes the literal, and nothing may follow it. `None` when `word` is not
-/// one literal.
 fn powershell_literal(word: &str) -> Option<String> {
     let mut chars = word.strip_prefix('\'')?.chars().peekable();
     let mut text = String::new();
@@ -224,12 +219,9 @@ fn a_powershell_literal_that_is_cut_short_or_followed_by_more_is_not_one_literal
     }
 }
 
-/// The names of the shells a printed POSIX word is typed into, tried where they are present.
 #[cfg(unix)]
 const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "ksh", "mksh", "dash"];
 
-/// Whether `shell` reads `$'…'` (`Some(true)`), runs but does not (`Some(false)`, as `dash` does), or is not on this
-/// machine (`None`).
 #[cfg(unix)]
 fn reads_dollar_quotes(shell: &str) -> Option<bool> {
     match std::process::Command::new(shell)
@@ -243,7 +235,6 @@ fn reads_dollar_quotes(shell: &str) -> Option<bool> {
     }
 }
 
-/// What `shell` hands to a program as the word printed for `text`: the proof a printed command works.
 #[cfg(unix)]
 fn read_back_by(shell: &str, text: &str) -> Vec<u8> {
     let word = argument(text, Shell::Posix);
@@ -260,7 +251,6 @@ fn read_back_by(shell: &str, text: &str) -> Vec<u8> {
     output.stdout
 }
 
-/// The texts a quoted word has to read back as, in a shell that has no `$'…'`: nothing in them is a control character.
 #[cfg(unix)]
 const PLAIN_ROWS: [&str; 8] = [
     "/work/plain",
@@ -273,8 +263,6 @@ const PLAIN_ROWS: [&str; 8] = [
     "/work/\u{d55c}\u{ae00} \u{c4}",
 ];
 
-/// The texts that need `$'…'`: a control character or an override in each, some followed by a hex digit and some by a
-/// quote, since an escape that took the digit after it for its own would show there.
 #[cfg(unix)]
 const CONTROL_ROWS: [&str; 10] = [
     "/work/a\nb",
@@ -378,4 +366,25 @@ fn a_json_line_on_standard_error_is_written_out_on_every_stream_and_reads_back_t
         matches!(stderr_json_line("{}"), Cow::Borrowed(_)),
         "a line with nothing to write out is not copied"
     );
+}
+
+struct Gone;
+
+impl io::Write for Gone {
+    fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_best_effort_line_is_written_when_it_can_be_and_is_dropped_quietly_when_standard_error_is_gone()
+{
+    let mut said: Vec<u8> = Vec::new();
+    best_effort_line(&mut said, "tongs: a word");
+    assert_eq!(said, b"tongs: a word\n", "the line is written with its end");
+    best_effort_line(&mut Gone, "tongs: a word that nobody hears");
 }

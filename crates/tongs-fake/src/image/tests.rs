@@ -2,7 +2,6 @@ use super::*;
 
 #[test]
 fn the_rfc_4648_vectors_decode_as_the_rfc_writes_them() {
-    // RFC 4648 §10 (the file's own copy of the vectors, not tongs-core's).
     for (text, bytes) in [
         ("", &b""[..]),
         ("Zg==", b"f"),
@@ -28,7 +27,6 @@ fn the_last_two_symbols_and_every_byte_value_decode() {
         "62 and 63 are '+' and '/'"
     );
     let all: Vec<u8> = (0..=255).collect();
-    // The standard encoding of the bytes 0 to 255, from an encoder outside this repository (Python's base64).
     let text = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==";
     assert_eq!(
         decode(text).as_deref(),

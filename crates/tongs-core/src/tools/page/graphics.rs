@@ -1,9 +1,3 @@
-//! Whether the browser is asked to draw WebGL on the machine's graphics card, and what a run has found of it. A browser
-//! with no GPU draws every frame in software, which on a machine with a card costs seconds of CPU time per look and
-//! shows a frame count that is the machine's and not the page's. The look asks for the card once per run (Linux); where
-//! the browser draws in software anyway, or does not start with the request, the look is the software look it was, and
-//! the run remembers it, so no later look asks again.
-
 #[cfg(any(target_os = "linux", test))]
 use std::path::Component;
 use std::path::{Path, PathBuf};
@@ -14,8 +8,6 @@ use super::PageError;
 use super::look::Looked;
 use super::report::{Card, NotUsed, Rendering};
 
-/// The browser's request for the card: ANGLE on the system's EGL, which is the card where the machine has an EGL driver
-/// for it, and the browser's own software rasteriser where it has none.
 // PIN(2026-12-13): [m: one aarch64 Linux machine with an NVIDIA GPU and its EGL and Vulkan drivers, Chrome 160's headless
 // shell, three Three.js pages, 3 looks each] `--use-angle=gl-egl` drew on the card (renderer "ANGLE (NVIDIA Corporation,
 // NVIDIA GB10/PCIe, OpenGL ES 3.2)"), 241 frames in the window against 1 to 5 in software, 3.3 to 4.3 CPU-s against
@@ -26,15 +18,8 @@ use super::report::{Card, NotUsed, Rendering};
 // left SwiftShader. With no EGL driver for the card, `--use-angle=gl-egl` drew in SwiftShader as the look did without it.
 pub(super) const CARD_FLAG: &str = "--use-angle=gl-egl";
 
-/// The folder of the device nodes.
 pub(super) const DEV: &str = "/dev/";
 
-/// The graphics device nodes a browser asked for the card may open for writing under a confining sandbox, each as the one
-/// file it is, read from `folder` (the host's `/dev`) as the look starts: the nodes of its `dri` folder (`dri/card0`,
-/// `dri/renderD128`: every vendor's open driver) and the proprietary NVIDIA driver's (`nvidiactl`, `nvidia0`,
-/// `nvidia-uvm`, `nvidia-modeset`). A folder, a link and a file that is no device node are never listed, so no folder is
-/// opened and nothing below a listed path can be made, removed or renamed. A machine with no card lists none; empty off
-/// Linux.
 // PIN(2026-12-13): [m: one aarch64 Linux machine with an NVIDIA GPU, a Landlock sandbox that lets a browser write only its
 // profile and `/dev/null`, three looks] with no node granted the look drew in SwiftShader (16 to 18 CPU-s and 4 to 5
 // frames on the two light pages); with `--sandbox off` the same request drew on the card (3.2 CPU-s, 240 frames).
@@ -42,7 +27,7 @@ pub(super) const DEV: &str = "/dev/";
 pub(super) fn devices(folder: &Path) -> Vec<PathBuf> {
     use std::os::unix::fs::FileTypeExt as _;
 
-    // R4 reason: a device folder that cannot be read, or an entry whose type cannot be read, lists no node: the browser is
+    // WHY: a device folder that cannot be read, or an entry whose type cannot be read, lists no node: the browser is
     // then not asked for the card and the report says no node was found (`graphics:`).
     let Ok(entries) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -69,15 +54,11 @@ pub(super) fn devices(folder: &Path) -> Vec<PathBuf> {
     nodes(folder, found)
 }
 
-/// The graphics device nodes are none off Linux.
 #[cfg(not(target_os = "linux"))]
 pub(super) fn devices(_folder: &Path) -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// The paths below `folder` that [`devices`] lists among `found` (each path relative to it, with whether it is a device
-/// node), in a fixed order: a node of the proprietary driver directly in it (`nvidia…`) and a node directly in its `dri`
-/// folder.
 #[cfg(any(target_os = "linux", test))]
 pub(super) fn nodes(
     folder: &Path,
@@ -100,21 +81,13 @@ pub(super) fn nodes(
     nodes
 }
 
-/// What a look does about the card, from the seat's setting, what the run found, whether the sandbox confines the browser
-/// and the device nodes `scan` finds (called only for a look that would ask).
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Plan {
-    /// Whether the browser is asked for the card.
     pub(super) asks: bool,
-    /// The nodes the confined browser may open: those found when it asks, none otherwise.
     pub(super) devices: Vec<PathBuf>,
-    /// What the report says before the look: not asked, or asked for and no node to reach it by.
     pub(super) card: Card,
 }
 
-/// A look asks only where the setting is on and the run has not found software, and under a confining sandbox only where a
-/// node was found to reach the card by: with none, the browser would draw in software whatever it is asked, so it is not
-/// asked, the report says why, and the run keeps to software.
 pub(super) fn plan(
     graphics: Graphics,
     found: Found,
@@ -143,37 +116,26 @@ pub(super) fn plan(
     }
 }
 
-/// Whether a look asks the browser for the machine's graphics card (the config key `browser_gpu`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Graphics {
-    /// It does, on Linux; the first look of a run decides, and a browser that draws in software, or does not start with
-    /// the request, is not asked again in that run.
     Card,
-    /// It does not: the browser draws as it does with no request, on the card only where it chooses one itself.
     #[default]
     Software,
 }
 
 impl Graphics {
-    /// Whether a look asks, given what the run has found: only where the browser takes the request (Linux), and not
-    /// after the run found it draws in software.
     pub(super) const fn asks(self, found: Found) -> bool {
         cfg!(target_os = "linux") && matches!(self, Self::Card) && !matches!(found, Found::Software)
     }
 }
 
-/// What a run has found of the card.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Found {
-    /// No look has asked.
     Untried,
-    /// A look asked and the browser drew on a card.
     Card,
-    /// A look asked and the browser drew in software, or did not start with the request.
     Software,
 }
 
-/// [`Found`], shared by the looks of one run: the seat is cloned for each, and the clones read and write one value.
 #[derive(Clone, Debug)]
 pub(super) struct Memory(Arc<AtomicU8>);
 
@@ -208,19 +170,12 @@ impl PartialEq for Memory {
 
 impl Eq for Memory {}
 
-/// What a look that asked for the card came to.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Judged {
-    /// The look stands, and this is what the run found.
     Stands(Found, Card),
-    /// The browser could not be used with the request: look again without it, for this reason.
     Again(NotUsed),
 }
 
-/// What the look that asked for the card came to: it stands when the browser started and drew, on the card or in
-/// software; it is run again without the request when the browser did not answer with it, crashed with it, or had no
-/// WebGL with it (a machine whose EGL driver has no device to draw on). An error
-/// that is not the browser's answer (a profile that cannot be made, a cancel) stands, and nothing is found.
 pub(super) fn judge(looked: &Result<Looked, PageError>) -> Judged {
     match looked {
         Ok(looked) if looked.report.crashed => Judged::Again(NotUsed::Crashed),

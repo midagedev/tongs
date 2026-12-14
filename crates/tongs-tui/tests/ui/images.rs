@@ -1,13 +1,7 @@
-//! What a person reads of an image: the card of a `read` that returned one (file, format, size in pixels and of the file,
-//! on one line, no picture), the status line's count of the images the context figure does not hold, and the refusal of an
-//! engine that takes none. The snapshots (`tool_image`, `tool_blind_image`) pin the whole screen at four sizes; these are
-//! the sentences.
-
 use super::scenes::{tool_blind_image, tool_image};
 use super::snapshots::play_with;
 use tongs_tui::Motion;
 
-/// The scene's text, scrollback and screen, at `cols` × `rows`.
 fn text(msgs: &[tongs_tui::Msg], cols: u16, rows: u16) -> String {
     play_with(msgs, cols, rows, Motion::Full)
         .term
@@ -48,7 +42,6 @@ fn the_status_line_says_how_many_images_the_figure_does_not_count_and_who_counts
 
 #[test]
 fn an_engine_that_takes_no_images_is_a_failed_row_with_the_file_the_reason_and_a_way_on() {
-    // The rows wrap at the screen's width: what is read is the words, whatever the line breaks do.
     let screen = text(&tool_blind_image(), 100, 30)
         .split_whitespace()
         .collect::<Vec<_>>()

@@ -1,6 +1,3 @@
-//! The reading of a history file's bytes, the key, and the lock's exclusivity and sharing. The writes are in
-//! `tests/history.rs`.
-
 use std::fs::{self, OpenOptions, TryLockError};
 use std::path::PathBuf;
 
@@ -99,11 +96,9 @@ fn the_key_is_the_sha256_of_the_folder_in_hex_and_differs_by_folder() {
 
 #[test]
 fn a_tail_read_covers_at_most_two_files_worth() {
-    // The bound that keeps a file grown by hand from being read whole: two bounds, so a full file is read entire.
     assert_eq!(READ_MAX, 2 * FILE_MAX);
 }
 
-/// A folder of the test's own, removed when it drops.
 struct Scratch(PathBuf);
 
 impl Scratch {
@@ -123,10 +118,6 @@ impl Drop for Scratch {
 
 #[test]
 fn the_append_lock_is_exclusive_while_held_and_free_once_dropped() {
-    // The rotation (look at the size, move the file aside) is only safe for one writer at a time: two that both saw a
-    // full file would both move it, and the second move would replace the first's older file with a nearly empty one.
-    // A race to show that is not deterministic, so what is pinned is the lock itself: a second holder is refused
-    // while the first holds it, and is let in when it lets go.
     let scratch = Scratch::new("lock");
     let files = Files::of(&scratch.0, &HistoryKey::of_folder("/work/a"));
     fs::create_dir_all(&files.dir).expect("the history folder");
@@ -196,7 +187,6 @@ fn a_read_of_a_project_never_written_makes_no_lock_file_and_finds_nothing() {
 #[cfg(unix)]
 #[test]
 fn a_read_whose_lock_cannot_be_taken_is_an_error_naming_the_file_not_a_read_without_it() {
-    // The lock file is a link to itself: opening it fails for every user, a superuser included.
     let scratch = Scratch::new("loop");
     let files = Files::of(&scratch.0, &HistoryKey::of_folder("/work/loop"));
     fs::create_dir_all(&files.dir).expect("the history folder");

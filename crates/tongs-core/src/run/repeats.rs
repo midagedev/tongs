@@ -1,38 +1,21 @@
-//! The repeat rule (design §6.2): after [`super::Limits::repeats`] identical results of one identical call in a row,
-//! the call is not run again and the model is told once; the next identical call ends the run.
-//!
-//! "In a row" runs across the run's calls in order, turns included; a call with another name or other argument
-//! bytes, or another result, starts the count again. A failed or rejected call counts like one that ran (design
-//! §6.4): its result is its named error.
-
 use crate::engine::Call;
 use crate::entry::ToolResult;
 
-/// What the rule says about the next call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Check {
-    /// Run it.
     Run,
-    /// Do not run it; tell the model.
     Block,
-    /// The model was told and called it again: end the run.
     Stop,
 }
 
-/// The last call of the run and how many times in a row it gave its result.
 struct Last {
-    /// The tool's name, as the model wrote it.
     tool: String,
-    /// The arguments, as received.
     arguments: String,
-    /// The result each of those times.
     result: ToolResult,
-    /// How many times in a row.
     count: u32,
 }
 
 impl Last {
-    /// `call`'s first result in a row: `result`.
     fn first(call: &Call, result: &ToolResult) -> Self {
         Self {
             tool: call.name.as_str().to_owned(),
@@ -42,17 +25,14 @@ impl Last {
         }
     }
 
-    /// Whether `call` is this one: the same name and the same argument bytes.
     fn is(&self, call: &Call) -> bool {
         self.tool == call.name.as_str() && self.arguments == call.arguments
     }
 
-    /// Whether `call` giving `result` goes on this streak: the same call with the same result.
     fn goes_on(&self, call: &Call, result: &ToolResult) -> bool {
         self.is(call) && self.result == *result
     }
 
-    /// The streak one result longer.
     fn again(self) -> Self {
         Self {
             count: self.count.saturating_add(1),
@@ -61,27 +41,13 @@ impl Last {
     }
 }
 
-/// The streak of identical results the run is in, one state at a time.
-///
-/// ```text
-/// None --a call ran--> Going --the same call ran, the same result--> Going (count + 1)
-///                        |  ^--another call, or another result, ran------------------+
-///                        +--the same call after `limit` results in a row: Block--> Blocked --the same call: Stop
-///                                                                                    +--another call ran--> Going
-/// ```
 enum Streak {
-    /// No call has run yet.
     None,
-    /// `Last` gave its result `count` times in a row.
     Going(Last),
-    /// `Last` gave its result `limit` times in a row, was blocked once and the model told: the same call once more
-    /// ends the run.
     Blocked(Last),
 }
 
 impl Streak {
-    /// The streak after `check` of `call` under `limit`, and what the rule says: a call that reached the limit is
-    /// blocked once, which moves the streak to `Blocked`, and stops the run when it comes again.
     fn check(self, call: &Call, limit: u32) -> (Self, Check) {
         match self {
             Self::Going(last) if limit > 0 && last.count >= limit && last.is(call) => {
@@ -94,9 +60,6 @@ impl Streak {
         }
     }
 
-    /// The streak after `call` gave `result`: one longer when it is the same call with the same result, else a new
-    /// one. A call that ran ends a blocked streak (the blocked call itself is stopped before it runs, so it is another
-    /// call that ran), and a blocked streak has no count to lengthen.
     fn record(self, call: &Call, result: &ToolResult) -> Self {
         match self {
             Self::Going(last) if last.goes_on(call, result) => Self::Going(last.again()),
@@ -107,16 +70,12 @@ impl Streak {
     }
 }
 
-/// The rule's state over one run.
 pub(crate) struct Repeats {
-    /// Identical results in a row before a call is blocked.
     limit: u32,
-    /// The streak the run is in.
     streak: Streak,
 }
 
 impl Repeats {
-    /// A rule with `limit`; a limit of 0 blocks nothing.
     pub(crate) const fn new(limit: u32) -> Self {
         Self {
             limit,
@@ -124,13 +83,10 @@ impl Repeats {
         }
     }
 
-    /// The identical results in a row the rule lets pass before it blocks a call.
     pub(crate) const fn limit(&self) -> u32 {
         self.limit
     }
 
-    /// What to do with `call`. [`Check::Block`] is given once per streak: the caller tells the model, and the same
-    /// call once more is [`Check::Stop`].
     pub(crate) fn check(&mut self, call: &Call) -> Check {
         let (streak, check) =
             std::mem::replace(&mut self.streak, Streak::None).check(call, self.limit);
@@ -138,7 +94,6 @@ impl Repeats {
         check
     }
 
-    /// `call` gave `result`.
     pub(crate) fn record(&mut self, call: &Call, result: &ToolResult) {
         self.streak = std::mem::replace(&mut self.streak, Streak::None).record(call, result);
     }
@@ -181,7 +136,6 @@ mod tests {
         );
     }
 
-    /// A result of `text` that holds one image, named by its hash: the bytes are never compared, so a hash is a name.
     fn with_image(text: &str, hash: u8) -> ToolResult {
         use crate::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
         use crate::units::Bytes;
@@ -281,8 +235,6 @@ mod tests {
         rule.record(&read, &output("x"));
         rule.record(&read, &output("x"));
         assert_eq!(rule.check(&read), Check::Block, "two results in a row");
-        // The rule never lets the blocked call run, so this is not a case a run reaches; the streak it ends is the
-        // block, and the new one begins at one, under the limit.
         rule.record(&read, &output("x"));
         assert_eq!(
             rule.check(&read),

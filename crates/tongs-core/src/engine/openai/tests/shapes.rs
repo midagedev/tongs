@@ -1,10 +1,3 @@
-//! The captured responses of two real servers (`tests/shapes`, README there), read from disk: what the wire client must
-//! make of bytes a server really sent. Nothing here reaches a server.
-//!
-//! The expected counts are the output of `tools/live/shapes.sh counts tests/shapes/bloomery tests/shapes/llama
-//! tests/shapes/bloomery-inkling2` (a jq program over the same files, not this crate's reader), copied into [`COUNTS`].
-//! The 35 rows are every chat step the three sets hold that answered 200.
-
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
@@ -13,14 +6,8 @@ use super::super::stream::{Input, Machine};
 use super::super::{Completion, Reused, ServerError, Tokens};
 use super::support::{Recorder, Res};
 
-/// The sets, by directory name under `tests/shapes`.
 pub(in crate::engine::openai) const SETS: [&str; 3] = ["bloomery", "llama", "bloomery-inkling2"];
 
-/// A captured file, by set and name.
-///
-/// # Errors
-///
-/// The path and the cause, when the file cannot be read.
 pub(in crate::engine::openai) fn read(set: &str, file: &str) -> Res<Vec<u8>> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/shapes")
@@ -29,8 +16,6 @@ pub(in crate::engine::openai) fn read(set: &str, file: &str) -> Res<Vec<u8>> {
     std::fs::read(&path).map_err(|cause| format!("{}: {cause}", path.display()).into())
 }
 
-/// One row of `shapes.sh counts`: the set, the step, `usage.prompt_tokens`, `usage.prompt_tokens_details.cached_tokens`,
-/// `timings.prompt_n`, `timings.cache_n`.
 type Row = (&'static str, &'static str, u64, u64, u64, u64);
 
 #[rustfmt::skip]
@@ -72,7 +57,6 @@ const COUNTS: [Row; 35] = [
     ("bloomery-inkling2", "67-chat-after-load", 56, 0, 56, 0),
 ];
 
-/// The events of a captured body as JSON values: a stream's `data:` lines, or the one document a non-streamed answer is.
 fn values(body: &[u8]) -> Res<Vec<Value>> {
     let text = std::str::from_utf8(body)?;
     if !text.starts_with("data: ") {
@@ -85,8 +69,6 @@ fn values(body: &[u8]) -> Res<Vec<Value>> {
         .collect()
 }
 
-/// A captured answer as the bytes of a stream: its events, then `[DONE]`. A non-streamed answer is one event; its
-/// `usage`, `timings` and `finish_reason` are where a stream's last event holds them.
 fn as_stream(values: &[Value]) -> Vec<u8> {
     let mut stream = Vec::new();
     for value in values {
@@ -98,7 +80,6 @@ fn as_stream(values: &[Value]) -> Vec<u8> {
     stream
 }
 
-/// Runs the wire client's stream reader over `bytes` and returns the completion it ends with.
 fn decode(bytes: &[u8]) -> Res<(Completion, Recorder)> {
     let mut machine = Machine::default();
     let mut recorder = Recorder::default();
@@ -109,7 +90,6 @@ fn decode(bytes: &[u8]) -> Res<(Completion, Recorder)> {
     Ok((done, recorder))
 }
 
-/// What the stream reader must report for a row, from the table's `usage` columns.
 fn reported(prompt: u64, cached: u64) -> Reused {
     Reused::Reported {
         prompt: Tokens::new(prompt),
@@ -117,7 +97,6 @@ fn reported(prompt: u64, cached: u64) -> Reused {
     }
 }
 
-/// `values` with `key` removed from every event that has it.
 fn without(values: &[Value], key: &str) -> Vec<Value> {
     values
         .iter()
@@ -131,7 +110,6 @@ fn without(values: &[Value], key: &str) -> Vec<Value> {
         .collect()
 }
 
-/// The last `path` an event holds, as a count: what an oracle that does not go through the stream reader says.
 fn last_count(values: &[Value], pointer: &str) -> Option<u64> {
     values
         .iter()
@@ -227,7 +205,6 @@ fn without_usage_or_timings_the_counts_are_none() -> Res<()> {
     Ok(())
 }
 
-/// The captured stream of `step` in `set`, decoded.
 fn streamed(set: &str, step: &str) -> Res<(Completion, Recorder)> {
     let body = read(set, &format!("{step}.body"))?;
     assert!(
@@ -313,7 +290,6 @@ fn the_non_streamed_tool_call_and_thinking_captures_hold_what_their_names_say() 
     Ok(())
 }
 
-/// The status a `.headers` file's first line names.
 fn status_of(set: &str, step: &str) -> Res<u16> {
     let headers = String::from_utf8(read(set, &format!("{step}.headers"))?)?;
     let line = headers.lines().next().ok_or("an empty headers file")?;
@@ -326,7 +302,6 @@ fn status_of(set: &str, step: &str) -> Res<u16> {
 
 #[test]
 fn every_chat_error_capture_is_read_as_the_servers_error() -> Res<()> {
-    // (set, step, status, type, code, a word the message holds)
     let rows: [(&str, &str, u16, &str, &str, &str); 9] = [
         (
             "bloomery",

@@ -1,14 +1,4 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
-//! What `tongs run -p` and `tongs run --script` write on standard error with `--events`: one JSON object a line, whose
-//! strings hold what the model, a server and the person wrote. JSON escapes the C0 controls and nothing else, so DEL, the
-//! C1 controls and the bidirectional overrides would reach a terminal that reads standard error as themselves, and act
-//! there: U+009B is an 8-bit CSI and U+009D an 8-bit OSC. Every line is written out, on a pipe as on a terminal (a
-//! pseudo-terminal the test reads the end of), and still parses as the text that went in.
-//!
-//! A run of either kind has no tools, but a tool call in the answer is still streamed and answered as a slip, so the call
-//! kinds that need neither a planned call nor an approver are here too. The kinds only a session with tools, an inbox or
-//! an outbox can send (`call_planned`, `approval_*`, `call_started`, `posted`, `received`, `inbox_refused`) and the notes
-//! are held in `src/player/tests/`, at the writer.
 
 #[expect(
     dead_code,
@@ -33,9 +23,6 @@ use tongs_fake::{Answer, ErrorObject, FakeServer, Profile, Reply, StatusCode, To
 
 use common::{DEADLINE, Res, Tmp};
 
-/// One character of each class, with how JSON writes it when it is written out: the C0 controls, which `serde_json`
-/// escapes on every stream (ESC, BEL, CR, the line feed and the tab), and what it leaves raw: DEL, the C1 controls and a
-/// bidirectional override and isolate.
 const CLASSES: [(&str, char, &str); 10] = [
     ("ESC", '\u{1b}', "\\u001b"),
     ("BEL", '\u{7}', "\\u0007"),
@@ -49,18 +36,12 @@ const CLASSES: [(&str, char, &str); 10] = [
     ("isolate", '\u{2067}', "\\u2067"),
 ];
 
-/// What the model answers: each class once, in the sequences they come in. An erase of the screen, a window title, an
-/// OSC 52 (the clipboard), a carriage return that starts the line again, a C1 colour, a C1 title, and the line feed and
-/// the tab an answer is made of.
 const ANSWER: &str = "a\u{1b}[2Jb\u{7}c\u{1b}]0;title\u{7}d\re\u{1b}]52;c;ZXZpbA==\u{7}f\tg\nh\u{7f}i\u{9b}31mj\u{9d}8;;title\u{7}k\u{202e}l\u{2067}m";
 
-/// What it reasons before the answer: a C1 erase, DEL, an override and an isolate.
 const THOUGHT: &str = "p\u{9b}2Jq\u{7f}r\u{202e}s\u{2067}t";
 
-/// The name of the model a server serves and says answered, as a router or a swap names one.
 const MODEL: &str = "other\u{9b}-7b\u{202e}";
 
-/// What a run wrote: how it ended and its two streams, as bytes.
 #[derive(Debug)]
 struct Written {
     code: Option<i32>,
@@ -68,8 +49,6 @@ struct Written {
     stderr: Vec<u8>,
 }
 
-/// `tongs run` against `url` with `--events`, its journals under `state`, run in `work`, with the variables the binary
-/// reads cleared. The streams are the test's to wire.
 fn tongs(url: &str, state: &Path, work: &Path) -> Command {
     let mut command = Command::new(common::binary());
     command
@@ -92,22 +71,18 @@ fn tongs(url: &str, state: &Path, work: &Path) -> Command {
     command
 }
 
-/// [`tongs`] for `tongs run -p TEXT`.
 fn prompt(url: &str, state: &Path, work: &Path, text: &str) -> Command {
     let mut command = tongs(url, state, work);
     command.args(["-p", text]);
     command
 }
 
-/// [`tongs`] for `tongs run --script FILE`.
 fn script(url: &str, state: &Path, work: &Path, path: &Path) -> Command {
     let mut command = tongs(url, state, work);
     command.arg("--script").arg(path);
     command
 }
 
-/// A folder the run works in, and a state directory beside it whose name holds a character JSON leaves raw: the log's
-/// first line names that directory.
 fn places() -> Res<(Tmp, PathBuf, PathBuf)> {
     let tmp = Tmp::new()?;
     let state = tmp.path().join("state\u{9b}");
@@ -116,14 +91,12 @@ fn places() -> Res<(Tmp, PathBuf, PathBuf)> {
     Ok((tmp, state, work))
 }
 
-/// A script file of `text` under `tmp`.
 fn script_file(tmp: &Tmp, text: &str) -> Res<PathBuf> {
     let path = tmp.path().join("s.txt");
     fs::write(&path, text)?;
     Ok(path)
 }
 
-/// Runs `command` with a pipe on each stream.
 async fn piped(command: &mut Command) -> Res<Written> {
     let out = timeout(
         DEADLINE,
@@ -141,7 +114,6 @@ async fn piped(command: &mut Command) -> Res<Written> {
     })
 }
 
-/// The lines of a log that are events.
 fn logged(stream: &str) -> Vec<&str> {
     stream
         .lines()
@@ -149,7 +121,6 @@ fn logged(stream: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The lines of a log that are not events: the outcome line of a prompt run, and the refusal that ends a failed run.
 fn plain(stream: &str) -> Vec<&str> {
     stream
         .lines()
@@ -157,7 +128,6 @@ fn plain(stream: &str) -> Vec<&str> {
         .collect()
 }
 
-/// The event lines of a log, parsed: each is one JSON object, or the test stops here.
 fn events(stream: &str) -> Res<Vec<Value>> {
     logged(stream)
         .iter()
@@ -165,7 +135,6 @@ fn events(stream: &str) -> Res<Vec<Value>> {
         .collect()
 }
 
-/// The `field` of every event of `kind`, joined as it streamed.
 fn text_of(events: &[Value], kind: &str, field: &str) -> String {
     events
         .iter()
@@ -174,13 +143,10 @@ fn text_of(events: &[Value], kind: &str, field: &str) -> String {
         .collect()
 }
 
-/// The one event of `kind`, when the log has it.
 fn one<'a>(events: &'a [Value], kind: &str) -> Option<&'a Value> {
     events.iter().find(|event| event["event"] == kind)
 }
 
-/// What a stream holds of each class: how many times a character is on it as itself, and how many times JSON's way of
-/// writing it is. A line feed ends a line, so it is not counted as itself.
 fn classes_on(stream: &str) -> String {
     CLASSES
         .iter()
@@ -199,7 +165,6 @@ fn classes_on(stream: &str) -> String {
         .join("; ")
 }
 
-/// The classes a stream holds as itself (a line feed excluded), and its first line that holds one.
 fn raw_on(stream: &str) -> (Vec<&'static str>, String) {
     let classes = CLASSES
         .iter()
@@ -217,7 +182,6 @@ fn raw_on(stream: &str) -> (Vec<&'static str>, String) {
     (classes, first)
 }
 
-/// What the log of the prompt run holds, on a pipe or on a terminal.
 fn prompt_log(stream: &str, state: &Path) -> Res<()> {
     assert_eq!(
         plain(stream).len(),
@@ -273,7 +237,6 @@ fn prompt_log(stream: &str, state: &Path) -> Res<()> {
     Ok(())
 }
 
-/// The server that answers [`ANSWER`] after reasoning [`THOUGHT`].
 async fn answering() -> Res<FakeServer> {
     FakeServer::builder(Profile::Slot)
         .replies([Reply::Answer(Answer::text(ANSWER).with_reasoning(THOUGHT))])
@@ -307,7 +270,6 @@ async fn a_terminal_that_reads_the_events_of_a_prompt_run_gets_no_character_it_a
     let server = answering().await?;
     let bytes = on_a_terminal(prompt(&server.url(), &state, &work, "hello")).await?;
     server.shutdown().await?;
-    // The terminal's own line discipline turns each line feed into a carriage return and a line feed; that is not the run.
     let shown = String::from_utf8(bytes)?.replace("\r\n", "\n");
     prompt_log(&shown, &state)
 }
@@ -467,7 +429,6 @@ async fn the_end_of_a_turn_and_a_run_s_refusal_write_out_what_the_server_sent_in
         ANSWER,
         "the text that arrived before the error is whole"
     );
-    // The refusal's line is plain text, not an event line: this test holds the event lines.
     let logged = logged(&stderr).join("\n");
     let (raw, first) = raw_on(&logged);
     assert!(
@@ -478,16 +439,12 @@ async fn the_end_of_a_turn_and_a_run_s_refusal_write_out_what_the_server_sent_in
     Ok(())
 }
 
-/// What reading a terminal's master came to.
 #[derive(PartialEq, Eq)]
 enum Terminal {
-    /// The read would wait: the terminal holds nothing more now, and a slave is still open.
     Open,
-    /// The last slave is closed, and everything the terminal held has been read.
     Closed,
 }
 
-/// Reads from `master` what its terminal holds now into `bytes`.
 fn read_what_is_there(master: &mut File, bytes: &mut Vec<u8>) -> std::io::Result<Terminal> {
     let mut chunk = [0_u8; 4096];
     loop {
@@ -503,9 +460,6 @@ fn read_what_is_there(master: &mut File, bytes: &mut Vec<u8>) -> std::io::Result
     }
 }
 
-/// Runs `command` with standard error on a pseudo-terminal the test reads the end of (standard output is nowhere), and
-/// returns what the terminal got. The terminal's own line discipline turns each line feed into a carriage return and a
-/// line feed; the caller undoes that.
 async fn on_a_terminal(mut command: Command) -> Res<Vec<u8>> {
     let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY)?;
     fcntl_setfd(&master, FdFlags::CLOEXEC)?;
@@ -514,9 +468,6 @@ async fn on_a_terminal(mut command: Command) -> Res<Vec<u8>> {
     fcntl_setfl(&master, OFlags::NONBLOCK)?;
     let name = PathBuf::from(ptsname(&master, Vec::new())?.to_str()?);
     let slave = OpenOptions::new().read(true).write(true).open(&name)?;
-    // As `tests/escapes.rs` keeps its slave: [m: macOS 27.2.1, 2026-12-12] a terminal there drops what has not been read
-    // when its last slave is closed, and holds 1024 bytes while nobody reads, so a run that writes more waits on the
-    // reader. The master is read while the run lives, and what the terminal holds is read before the copy is let go.
     let kept = slave.try_clone()?;
     let mut child = command
         .stdout(Stdio::null())
@@ -535,7 +486,6 @@ async fn on_a_terminal(mut command: Command) -> Res<Vec<u8>> {
         };
         read_what_is_there(&mut master, &mut bytes)?;
         drop(kept);
-        // The end of the read is the terminal saying it is closed: EIO on Linux (after the bytes it still holds), 0 on macOS.
         while read_what_is_there(&mut master, &mut bytes)? == Terminal::Open {
             sleep(Duration::from_millis(5)).await;
         }

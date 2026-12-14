@@ -1,17 +1,4 @@
 #![cfg(test)]
-//! Images on the wire (the vision design §b): where a tool's images go in a request, how a user entry's image is
-//! rendered, and what a path whose image cannot be had does.
-//!
-//! The expected bytes are written out here, the base64 of the fixtures from a standard encoder (Python's `base64`), so a
-//! mistake in tongs's own encoder or in the order of the parts cannot agree with itself:
-//!
-//! - a tool message carries text only; the images of one assistant turn's calls follow its last tool message, once, as the
-//!   first parts of a user message, each after its stored label, and a typed user entry after them joins that message;
-//! - a run of texts only is the string it always was, and a run with an image is an array of parts: the texts between two
-//!   images joined by a blank line into one text part, one `image_url` part an image, no `detail`;
-//! - the projection built entry by entry is the one built from scratch, and its digest is the chain over the bytes sent;
-//! - an image whose bytes cannot be had refuses a path built for sending, and a path opened from a journal still opens
-//!   and is not sent.
 
 mod common;
 
@@ -30,9 +17,7 @@ use tongs_core::image::{
 use tongs_core::projection::{Projection, ProjectionError};
 use tongs_core::wire::RequestFields;
 
-/// `px_red_8x6.png` as a standard encoder writes it.
 const RED_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAAEUlEQVR42mM4ISeHFTEMpAQAaYgwwRlqPfwAAAAASUVORK5CYII=";
-/// `px_green_6x8.png` as a standard encoder writes it.
 const GREEN_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAYAAAAICAIAAABVpBlvAAAAEUlEQVR42mOQW2CDhhgGgxAA5jsu4YrzJtkAAAAASUVORK5CYII=";
 
 fn fixture(name: &str) -> CheckedImage {
@@ -43,7 +28,6 @@ fn fixture(name: &str) -> CheckedImage {
     CheckedImage::check(bytes, &ImageLimits::default()).unwrap()
 }
 
-/// The two fixtures, held.
 fn source(images: &[&CheckedImage]) -> ImageSource {
     let mut source = ImageSource::new();
     for image in images {
@@ -52,7 +36,6 @@ fn source(images: &[&CheckedImage]) -> ImageSource {
     source
 }
 
-/// A tool entry whose output holds `images`, each under its label.
 fn tool_with(call: &str, text: &str, images: &[(&str, &CheckedImage)]) -> EntryBody {
     EntryBody::Tool(ToolEntry {
         call: CallId::new(call),
@@ -68,7 +51,6 @@ fn tool_with(call: &str, text: &str, images: &[(&str, &CheckedImage)]) -> EntryB
     })
 }
 
-/// An attachment: a user entry whose text is the label of its image.
 fn attachment(label: &str, image: &CheckedImage) -> EntryBody {
     EntryBody::User(UserEntry {
         text: label.into(),
@@ -81,7 +63,6 @@ fn fields() -> RequestFields {
     RequestFields::model(ModelName::new("m"))
 }
 
-/// The bytes of every message a request sends, as text.
 fn sent(projection: &Projection) -> Vec<String> {
     projection
         .request(fields())
@@ -104,7 +85,6 @@ fn user_array(parts: &[String]) -> String {
     format!(r#"{{"role":"user","content":[{}]}}"#, parts.join(","))
 }
 
-/// The path `header`, `user`, an assistant entry with `calls`, and `answers` for them, with the entries made.
 fn turn(system: &str, calls: &[&str], answers: Vec<EntryBody>) -> (PathBuilder, Vec<Entry>) {
     let mut p = PathBuilder::new();
     let mut entries = vec![p.path(header(system)), p.path(user("Look."))];
@@ -166,8 +146,6 @@ fn two_calls_that_return_images_make_one_user_message_after_both_tool_messages()
         p.path(tool_with("c2", "two", &[(LABEL_GREEN, &green)])),
     ];
 
-    // Built entry by entry, a request after the first answer is refused (a call waits), and after the second it holds the
-    // two tool messages and then one user message with both images.
     let mut projection = Projection::with_images(path_of(&path[..3]), &images).unwrap();
     projection
         .push_with(Arc::new(path[3].clone()), &images)
@@ -301,8 +279,6 @@ fn a_run_of_texts_only_is_the_string_it_always_was() {
     );
 }
 
-/// The label the entry stored is what is sent, not one made when the request is rendered: another label on the same
-/// image is another message.
 #[test]
 fn the_label_sent_is_the_one_stored() {
     let red = fixture("px_red_8x6.png");
@@ -328,7 +304,6 @@ fn the_label_sent_is_the_one_stored() {
     );
 }
 
-/// SHA-256 of the concatenated parts, with `ring` called directly: an independent statement of the chain.
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     let mut context = Context::new(&SHA256);
     for part in parts {
@@ -337,8 +312,6 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     context.finish().as_ref().try_into().unwrap()
 }
 
-/// The chain over `messages` from scratch, for a request with no tools and no render settings: `d₀` over the domain,
-/// version 1 and the empty header; then each message's length and bytes.
 fn chain(messages: &[Vec<u8>]) -> Vec<[u8; 32]> {
     let mut digest = sha256(&[b"tongs-wire", &1u32.to_be_bytes(), b""]);
     let mut out = vec![digest];
@@ -379,9 +352,6 @@ fn the_digest_is_the_chain_over_the_bytes_sent() {
     }
 }
 
-// ---- an image whose bytes cannot be had ------------------------------------------------------------------------
-
-/// A path whose tool entry names `red`, with `images` as what is held of it.
 fn named_path(red: &CheckedImage) -> Vec<Arc<Entry>> {
     let (_, entries) = turn(
         "S",

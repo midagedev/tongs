@@ -1,8 +1,3 @@
-//! The stop check's command kind (design §7.10) through the run loop: a scripted engine writes a file a configured
-//! check names and ends its turn, and the harness runs the check's command through the `shell` tool's own plan and
-//! executor before it accepts the end. Every command is a fixed one (`true`, `exit 3`) or a scripted executor; nothing
-//! a model chose runs. The page kind is driven by the fake browser `run_api/check.rs` starts.
-
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,13 +26,10 @@ use tongs_fake::browser::SCENE_VAR;
 
 use super::support::{ALL_TOOLS, Rig, Step, TempDir, drain, rig, tool_spec};
 
-/// A page with nothing wrong.
 const CLEAN: &str = "<!doctype html><title>World</title><p>A world.</p>";
 
-/// A page the fake throws on.
 const THROWS: &str = "<!doctype html><title>World</title><p>A world.</p><!-- fake:throws -->";
 
-/// What one prompt came to.
 struct Turn {
     stop: Stop,
     checks: Vec<StopCheck>,
@@ -46,12 +38,10 @@ struct Turn {
     answer: Option<String>,
 }
 
-/// A check named `tests` that runs `exit 3` for any `.rs` file: the failing one.
 fn failing() -> StopChecks {
     check("tests", "exit 3", "*.rs")
 }
 
-/// A check named `ok` that runs `true`: the clean one.
 fn clean() -> StopChecks {
     check("ok", "true", "*.rs")
 }
@@ -62,7 +52,6 @@ fn check(name: &str, command: &str, when: &str) -> StopChecks {
         .expect("a row of stop checks")
 }
 
-/// The kinds of the `checked` events a turn gave, in order.
 fn kinds(checks: &[StopCheck]) -> Vec<&'static str> {
     checks
         .iter()
@@ -76,14 +65,12 @@ fn kinds(checks: &[StopCheck]) -> Vec<&'static str> {
         .collect()
 }
 
-/// The line of a turn's only event.
 fn line(check: &StopCheck) -> String {
     let lines = check.lines();
     assert_eq!(lines.len(), 1, "{lines:?}");
     lines[0].clone()
 }
 
-/// Writes `content` to `path`.
 fn write(id: &'static str, path: &str, content: &str) -> Step {
     Step::reply(&[]).call(id, "write", &json!({"path": path, "content": content}))
 }
@@ -132,8 +119,6 @@ async fn turn(rig: &Rig, session: &Session, events: &mut EventStream, text: &str
     }
 }
 
-/// A session over the built-in tools with `checks` as its stop checks, in `mode`, holding `rules`, commands started
-/// on `executor`.
 async fn start(
     steps: Vec<Step>,
     executor: Arc<dyn tongs_core::tools::Executor>,
@@ -146,7 +131,6 @@ async fn start(
     start_with(seat, steps, executor, checks, rules).await
 }
 
-/// [`start`] on a seat the test keeps, so it can switch the mode between two turns.
 async fn start_with(
     seat: Arc<ModeSeat>,
     steps: Vec<Step>,
@@ -157,7 +141,6 @@ async fn start_with(
     start_by(seat, Arc::new(AllowAll), steps, executor, checks, rules).await
 }
 
-/// [`start_with`] on the approver `approver`: one that refuses answers a call that asks.
 async fn start_by(
     seat: Arc<ModeSeat>,
     approver: Arc<dyn tongs_core::tools::Approver>,
@@ -177,15 +160,12 @@ async fn start_by(
         .mode(seat)
         .rules(rules);
     let rig: Rig = rig().toolset(tools).build(steps);
-    // Each session its own folder: the tests of this file run together, and a folder of one name would be removed
-    // under another test's session.
     let work = TempDir::new(&format!(
         "stop-check-{}",
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     let session = rig.harness.new_session(tool_spec(&work)).await.unwrap();
     let events = session.events();
-    // The folder is returned so the test holds it: dropped, it is removed under the session.
     (rig, session, events, work)
 }
 
@@ -414,8 +394,6 @@ async fn a_deny_rule_or_plan_mode_holds_a_stop_check_command_and_an_allow_rule_l
         "a deny rule wins over the mode: {why:?}"
     );
 
-    // Plan mode bars the write too, so the change is made before the switch: a row held in `edits` is judged again
-    // when the person switches to `plan`, and the new reason is said.
     let seat = Arc::new(ModeSeat::new(AllPermit::Granted));
     seat.set(ApprovalMode::Edits).expect("a permitted mode");
     let (rig, session, mut events, _work) = start_with(
@@ -464,18 +442,13 @@ async fn a_deny_rule_or_plan_mode_holds_a_stop_check_command_and_an_allow_rule_l
     );
 }
 
-/// What the scripted executor does with a command.
 #[derive(Clone)]
 enum Script {
-    /// Writes `output` and exits with `code`.
     Exits { code: i32, output: &'static [u8] },
-    /// Ends `token` at its first event and then neither writes nor ends until `end` is asked.
     Hangs { token: Option<CancellationToken> },
-    /// Is not started.
     Refuses(ExecError),
 }
 
-/// The executor seat of these tests: each command takes the next script; a spawn is recorded and an end is counted.
 struct Fake {
     scripts: Mutex<VecDeque<Script>>,
     commands: Mutex<Vec<String>>,
@@ -675,7 +648,6 @@ async fn a_cancelled_stop_check_command_is_ended_once_and_nothing_is_written_or_
 
 #[tokio::test]
 async fn a_stop_check_command_s_output_is_cut_to_its_end_and_the_cut_is_said() {
-    // The output of a stop check that is cut: 20,000 bytes of `a`, then 20,000 of `b`.
     let mut output = vec![b'a'; 20_000];
     output.extend(std::iter::repeat_n(b'b', 20_000));
     let output: &'static [u8] = Box::leak(output.into_boxed_slice());
@@ -773,12 +745,8 @@ async fn a_stop_check_command_that_cannot_be_started_is_said_once_and_not_tried_
     );
 }
 
-// ---- with the page kind: the fake browser, as `run_api/check.rs` starts it ----
-
-/// The next session's folder number.
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-/// A folder for the work, one for the browser's profiles, and the program that starts the fake browser.
 struct Place {
     work: TempDir,
     profiles: PathBuf,
@@ -789,8 +757,6 @@ impl Place {
     fn new(test: &str) -> Self {
         use std::os::unix::fs::PermissionsExt as _;
         let work = TempDir::new(&format!("stop-check-pages-{test}"));
-        // As `run_api/check.rs` places them: a profile must leave room for the browser's socket below it, and cargo's
-        // temporary folder is too deep for that one.
         let raw =
             std::env::temp_dir().join(format!("tongs-stop-check-{test}-{}", std::process::id()));
         std::fs::remove_dir_all(&raw).ok();
@@ -821,7 +787,6 @@ impl Drop for Place {
     }
 }
 
-/// A session with the `page` tool and both kinds of the stop check, in `mode` with `rules`.
 async fn both(
     place: &Place,
     steps: Vec<Step>,
@@ -1035,19 +1000,14 @@ async fn two_stop_check_rows_held_at_one_stop_are_each_said_under_their_own_reas
     );
 }
 
-// ---- rule (b): a `shell` or MCP call that ran makes every row due, whatever its glob ----
-
-/// A row named `gate` whose glob names no file of these tests: only rule (b) can make it due.
 fn gate() -> StopChecks {
     check("gate", "printf gate", "*.zz")
 }
 
-/// A `shell` call of the model's that runs `true` and writes nothing.
 fn shell_true(id: &'static str) -> Step {
     Step::reply(&[]).call(id, "shell", &json!({"command": "true"}))
 }
 
-/// How many commands the executor started for the row `gate`.
 fn gate_runs(fake: &Fake) -> usize {
     fake.commands
         .lock()
@@ -1057,7 +1017,6 @@ fn gate_runs(fake: &Fake) -> usize {
         .count()
 }
 
-/// Two scripts that end at once with nothing written: the model's call, then the row's command.
 fn quiet(n: usize) -> Vec<Script> {
     vec![
         Script::Exits {
@@ -1266,7 +1225,6 @@ async fn a_shell_triggered_row_that_keeps_failing_goes_back_twice_and_ends_the_t
     );
 }
 
-/// Whether a call of the session's journal was rejected: not run.
 async fn a_call_was_rejected(rig: &Rig, session: tongs_core::ids::SessionId) -> bool {
     rig.entries(session)
         .await

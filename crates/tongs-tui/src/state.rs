@@ -1,14 +1,3 @@
-//! The state of the UI and the one function that changes it.
-//!
-//! `reduce(&mut State, Msg) -> Vec<Effect>` reads no clock and does no I/O: time is whatever the latest
-//! [`Msg::Tick`] said, so a recorded log of messages gives the same state and the same frames every time. Lines that
-//! became final while reducing wait in the state until [`commit`] hands them to the presenter, which writes each once
-//! into the terminal's scrollback.
-//!
-//! What the UI is doing (a turn running, waiting, stopping or holding a tool call for the person, an edit, an open
-//! overlay) is one value, [`Mode`], whose transitions are in [`mode`]; everything else here is what the screen shows
-//! whatever the mode (the transcript's tail, the composer, the tree, the gauge).
-
 mod commands;
 mod lent;
 mod mentions;
@@ -66,49 +55,34 @@ pub(crate) use mode::{
 };
 use mode::{Asked, EditFate, Ending, Finished, Keyed, Opened, Rule, Sent, Wanted};
 
-/// What the UI needs to know before the first message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
-    /// Terminal width in columns.
     pub cols: u16,
-    /// Terminal height in rows.
     pub rows: u16,
-    /// The colour theme.
     pub theme: Theme,
-    /// How many colours the terminal has.
     pub depth: Depth,
-    /// Whether things move.
     pub motion: Motion,
-    /// How the terminal reports keys: the hint row names the key that adds a line from it.
     pub keys: Keys,
 }
 
-/// What the transcript's last committed piece was, for the blank row between prose and cards.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Last {
-    /// Anything that brings its own spacing (a prompt, a meter, a card that ends with a blank).
     Spaced,
-    /// The model's prose.
     Prose,
-    /// A one-row card: a tool, a thought.
     Card,
 }
 
-/// Explicit state machine for stepping through the inline `/` command completion popup.
-///
-/// Storing the exact composer text (`for_text`) the pick belongs to makes stale selections across composer edits
-/// statically impossible even if a caller does not explicitly reset it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum SlashPick {
-    /// No row highlighted; bare `/` Tab remains a choice.
     #[default]
     Idle,
-    /// Highlighted row `index` for exact composer text `for_text`.
-    Picked { for_text: String, index: usize },
+    Picked {
+        for_text: String,
+        index: usize,
+    },
 }
 
 impl SlashPick {
-    /// Returns the highlighted index when it matches the current composer `text` and fits in `0..count`.
     pub(crate) fn index_for(&self, text: &str, count: usize) -> Option<usize> {
         match self {
             Self::Picked { for_text, index } if for_text == text && *index < count => Some(*index),
@@ -116,7 +90,6 @@ impl SlashPick {
         }
     }
 
-    /// Moves down one entry (entering at 0 when [`SlashPick::Idle`] or stale for `text`).
     pub(crate) fn step_next(&mut self, text: &str, count: usize) {
         if count == 0 {
             *self = Self::Idle;
@@ -131,7 +104,6 @@ impl SlashPick {
         };
     }
 
-    /// Moves up one entry (clamping at 0).
     pub(crate) fn step_prev(&mut self, text: &str, count: usize) {
         if count == 0 {
             *self = Self::Idle;
@@ -146,36 +118,27 @@ impl SlashPick {
         };
     }
 
-    /// Resets back to [`SlashPick::Idle`].
     pub(crate) fn reset(&mut self) {
         *self = Self::Idle;
     }
 }
 
-/// Milliseconds between ticks while only an elapsed counter changes: it shows whole seconds.
 const COUNTER_MS: u64 = 1_000;
 
-/// Ticks a breadcrumb glows after the conversation moves to another node.
 pub(crate) const CRUMB_GLOW_TICKS: u64 = 12;
 
-/// Ticks a theme-switch horizon shimmer lasts before settling back to idle (`8 * 80 ms = 640 ms`).
 pub(crate) const THEME_PULSE_TICKS: u64 = 8;
 
-/// Explicit one-shot state machine for the horizon shimmer played on interactive theme changes.
-///
-/// Self-terminates back to [`ThemePulse::Still`] after [`THEME_PULSE_TICKS`] ticks so an idle UI returns to zero
-/// clock wakeups.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ThemePulse {
-    /// Quiet; no clock needed.
     #[default]
     Still,
-    /// Sweep across the status rule started at `since`.
-    Shimmer { since: Mono },
+    Shimmer {
+        since: Mono,
+    },
 }
 
 impl ThemePulse {
-    /// Starts a one-shot shimmer at `now` under full motion; reduced motion stays [`ThemePulse::Still`].
     pub(crate) const fn start(now: Mono, motion: Motion) -> Self {
         match motion {
             Motion::Full => Self::Shimmer { since: now },
@@ -183,7 +146,6 @@ impl ThemePulse {
         }
     }
 
-    /// Advances to `now`, settling back to [`ThemePulse::Still`] once [`THEME_PULSE_TICKS`] have elapsed.
     pub(crate) fn tick(self, now: Mono) -> Self {
         match self {
             Self::Still => Self::Still,
@@ -194,12 +156,10 @@ impl ThemePulse {
         }
     }
 
-    /// Whether the shimmer is still moving.
     pub(crate) const fn is_active(self) -> bool {
         matches!(self, Self::Shimmer { .. })
     }
 
-    /// Current sweep step in `1..=THEME_PULSE_TICKS`, or `None` when still.
     pub(crate) fn progress(self, now: Mono) -> Option<u16> {
         match self {
             Self::Still => None,
@@ -214,23 +174,17 @@ impl ThemePulse {
     }
 }
 
-/// The breadcrumb's glow: white-hot when the conversation moves to another node, then cooling back to the ember.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Crumb {
-    /// At the ember.
     #[default]
     Cool,
-    /// Glowing since the move.
     Glowing {
-        /// When the conversation moved.
         since: Mono,
-        /// The glow's step of the heat scale as of the last clock reading.
         heat: u8,
     },
 }
 
 impl Crumb {
-    /// The conversation moved at `now`: it glows, except with reduced motion, whose animations are all end states.
     fn moved(now: Mono, motion: Motion) -> Crumb {
         match motion {
             Motion::Full => Crumb::lit(now, now),
@@ -238,7 +192,6 @@ impl Crumb {
         }
     }
 
-    /// The clock reads `now`: the glow has cooled a step, or all the way.
     fn tick(self, now: Mono) -> Crumb {
         match self {
             Crumb::Cool => Crumb::Cool,
@@ -246,7 +199,6 @@ impl Crumb {
         }
     }
 
-    /// The step of the heat scale, `None` at the ember.
     fn heat(self) -> Option<u8> {
         match self {
             Crumb::Cool => None,
@@ -254,8 +206,6 @@ impl Crumb {
         }
     }
 
-    /// The glow of a move at `since`, read at `now`: a step from white-hot (6) down toward the ember, or cool once it
-    /// has lasted its ticks.
     fn lit(since: Mono, now: Mono) -> Crumb {
         match CRUMB_GLOW_TICKS.saturating_sub(now.since(since) / TICK_MS) {
             0 => Crumb::Cool,
@@ -269,7 +219,6 @@ impl Crumb {
     }
 }
 
-/// One request's reuse counts and how they compare with the floor (`None`: no floor to compare with).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Reuse {
     pub(crate) reused: Tokens,
@@ -277,30 +226,20 @@ pub(crate) struct Reuse {
     pub(crate) verdict: Option<UiVerdict>,
 }
 
-/// What a [`Msg::Tick`] did to what the view shows: the fact a runtime draws a frame on, so the last frame of a
-/// movement is drawn though the clock is no longer asked for after it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use = "a tick that changed the screen asks for a frame, the last of a movement included: dropping it loses that frame"]
 pub enum Ticked {
-    /// Something that moves with the time was moving before the tick or moves after it: the screen at the tick's
-    /// instant may differ from the one drawn before. The tick that ends a movement is one of these, and its frame is
-    /// the movement's last.
     Changed,
-    /// Nothing on screen moves with the time, before the tick or after it: the screen is as it was.
     Same,
 }
 
-/// What the rows put in the transcript end with, as far as the next piece's spacing is concerned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tail {
-    /// A blank row, or nothing put yet: there is nothing to space from.
     Blank,
-    /// A row with something on it.
     Text,
 }
 
 impl Tail {
-    /// What a transcript that ends with `row` ends with.
     fn of(row: &Line) -> Tail {
         if row.is_empty() {
             Tail::Blank
@@ -310,24 +249,16 @@ impl Tail {
     }
 }
 
-/// Whether `name` is one of the lookup tools whose consecutive ok calls fold into one row.
 pub(crate) fn is_foldable_tool(name: &str) -> bool {
     matches!(name, "read" | "list" | "grep")
 }
 
-/// An open run of consecutive ok calls of one lookup tool (`read`, `list`, `grep`), held in the live region until
-/// another event closes it and commits one transcript row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Fold {
-    /// The tool's name (`read`, `list`, or `grep`).
     pub(crate) tool: String,
-    /// Raw targets of the calls in order of arrival.
     pub(crate) targets: Vec<String>,
-    /// Number of calls folded in this run.
     pub(crate) calls: u32,
-    /// Sum of elapsed milliseconds across calls in this run.
     pub(crate) took_ms: u64,
-    /// Leading cell indent for the committed and live row.
     pub(crate) indent: u16,
     first_command: Option<String>,
     first_took: Took,
@@ -378,7 +309,6 @@ impl Fold {
         self.took_ms = self.took_ms.saturating_add(ms);
     }
 
-    /// Renders this fold in its committed form: today's single-call row for one call, and the `×N` fold row from two.
     pub(crate) fn line(&self, width: u16, palette: Palette) -> Line {
         if self.calls == 1 {
             if let Some(lines) = self.first_lines {
@@ -415,103 +345,56 @@ impl Fold {
     }
 }
 
-/// Everything the UI knows.
 #[derive(Debug)]
 pub struct State {
     pub(crate) cols: u16,
     pub(crate) rows: u16,
-    /// Rows the live region holds, from the transcript's end down: the whole screen at first, so the composer sits
-    /// on the terminal's last rows from the first frame. Committed lines take rows from it and nothing else does, so
-    /// the composer never rides up when a card closes; what the region does not need is blank, above the status rule.
     pub(crate) held: u16,
     pub(crate) palette: Palette,
     pub(crate) motion: Motion,
-    /// How the terminal reports keys, which decides the words for the key that adds a line.
     pub(crate) keys: Keys,
-    /// What the person chose to see ([`UiEvent::ShowIs`]); everything until told otherwise.
     pub(crate) show: Show,
-    /// The todo list as the host told it, and whether the session has the tool ([`UiEvent::Todo`] with a
-    /// [`crate::todo::TodoChange::Is`]). Whether a run is
-    /// working on it is the running turn's ([`Run::todo`]).
     pub(crate) todo: Todo,
-    /// Whether `Ctrl-E` holds the live thought open in place, with every row the screen has ([`State::thought_all`]).
-    /// It folds when the thought ends.
     pub(crate) thought_all: bool,
     pub(crate) now: Mono,
-    /// Whether the person sees the window, and whether a card has called them since they looked away
-    /// ([`Window`]): what the clock's pace and the notices read.
     window: Window,
-    /// Whether the composer is lent to the person's editor, and what it held then ([`Lent`]).
     lent: Lent,
-    /// What the UI is doing: the one phase every key, frame and event reads.
     pub(crate) mode: Mode,
     pub(crate) stream: Stream,
-    /// The served model, from the header, for the status line.
     pub(crate) model: Option<String>,
-    /// The engine that serves it, from the header, for `/model`.
     engine: Option<String>,
-    /// The permission mode the status rule shows: what the host said last ([`UiEvent::ModeIs`]); nothing before it.
     pub(crate) shown_mode: ModeShown,
-    /// What the status rule says of the sandbox: what the host said last ([`UiEvent::SandboxIs`]); nothing before it.
     pub(crate) shown_sandbox: SandboxShown,
-    /// The engines the config file names, for `/model`: set once by [`UiEvent::Engines`], whatever session is open.
     engines: Vec<Engine>,
-    /// The engine of the config file the chat was started on, for `/model`: set with them.
     chosen: Option<String>,
-    /// The loaded Agent Skills invocable as `/<name> [text]`, set once by [`UiEvent::Skills`].
     skills: Vec<SkillCommand>,
-    /// How much of the context window is in use, and the window when known.
     pub(crate) context: Option<(Tokens, Option<Tokens>)>,
-    /// The images the next request carries that the figure above does not count; shown beside it (`+2 images (counted by
-    /// the engine)`) until the engine's next report does.
     pub(crate) uncounted_images: u32,
-    /// The session's title, when the core names it, for the status line.
     pub(crate) title: Option<String>,
-    /// Current git branch (or short detached SHA) discovered at chat start, if inside a git repository.
     pub(crate) git_branch: Option<String>,
-    /// Loaded project instructions file name (`AGENTS.md` / `CLAUDE.md`), if any.
     pub(crate) project_file: Option<String>,
-    /// The last turn's reuse, for the gauge under the composer.
     pub(crate) last_usage: Option<Reuse>,
-    /// The last turn's answer, for a copy while no turn runs.
     last_answer: String,
     pub(crate) composer: Composer,
-    /// The phase of the work folder's file list, which the `@` mention offers ([`Files`]).
     files: Files,
-    /// The phase of the `@` mention at the composer's caret ([`Mention`]).
     mention: Mention,
-    /// Lines the composer's history gained that the host has not taken yet ([`State::take_remembered`]).
     remembered: Vec<String>,
-    /// Where the prompts of earlier chats stand ([`Earlier`]): read by the Up and Ctrl-R that find nothing yet, and by the
-    /// hint row.
     earlier: Earlier,
     pub(crate) tree: TreeModel,
-    /// Bounded session inspector log recording thoughts, tool runs, and shell outputs (`Ctrl-X`, `/inspect`).
     pub(crate) inspect: InspectLog,
     pub(crate) settle: Option<Settle>,
-    /// The breadcrumb's glow, lit when the conversation moves to another node.
     pub(crate) crumb: Crumb,
-    /// One-shot horizon shimmer after switching or previewing a colour scheme.
     pub(crate) theme_pulse: ThemePulse,
     last: Last,
-    /// The menu that is open, if one ([`OpenMenu`]).
     pub(crate) menu: Option<OpenMenu>,
-    /// How many rows of the answer the person last asked for are above the top of the screen, 0 when none or once a key
-    /// was pressed: the view says so in one dim line ([`crate::layout`]).
     pub(crate) above: u16,
-    /// Explicit selection state for the inline `/` command completion popup.
     pub(crate) slash_pick: SlashPick,
-    /// Open run of consecutive ok lookup calls (`read`, `list`, `grep`), drawn first in the live region until closed.
     pub(crate) fold: Option<Fold>,
     pending: Vec<Line>,
-    /// What the last row put in the transcript is, whether it has left for the scrollback or waits in `pending`
-    /// ([`State::put`] is the one writer); [`State::ends_with_text`] is the one reader, which counts the settle slot
-    /// too.
     tail: Tail,
 }
 
 impl State {
-    /// A fresh state for a terminal of the configured size.
     #[must_use]
     pub fn new(config: Config) -> State {
         State {
@@ -563,17 +446,11 @@ impl State {
         }
     }
 
-    /// Lets go of the rows the live region holds beyond what it shows, so the last frame ends right under the
-    /// transcript and the shell's prompt follows it.
-    ///
-    /// Until then the region reaches from the transcript's end to the terminal's last row: it starts as the whole
-    /// screen, a committed line takes one row from it, and a taller terminal gives it the new rows.
     pub fn release(&mut self) {
         self.flush_menu();
         self.held = 0;
     }
 
-    /// Whether a turn is running.
     #[must_use]
     pub fn is_running(&self) -> bool {
         match self.mode {
@@ -582,7 +459,6 @@ impl State {
         }
     }
 
-    /// What the chat asks of the person now, for the terminal's title: a card waits, a run works, or nothing runs.
     #[must_use]
     pub fn attention(&self) -> crate::title::Attention {
         use crate::title::Attention;
@@ -593,13 +469,11 @@ impl State {
         }
     }
 
-    /// The session's title, when the core named it.
     #[must_use]
     pub fn session_title(&self) -> Option<&str> {
         self.title.as_deref()
     }
 
-    /// The breadcrumb's glow as of the last tick: a step of the heat scale, `None` once it has cooled to the ember.
     pub(crate) fn crumb_heat(&self) -> Option<u8> {
         self.crumb.heat()
     }
@@ -611,8 +485,6 @@ impl State {
             || self.theme_pulse.is_active()
     }
 
-    /// The clock reads `at`: every movement is at the step of that instant, and the last frame of each is final. Says
-    /// whether the screen may differ from the one drawn before.
     #[must_use = "the fact says whether a frame is owed: `Msg::Tick` returns it as `Effect::Redraw`"]
     pub(crate) fn tick(&mut self, at: Mono) -> Ticked {
         let moving = self.tick_interval().is_some();
@@ -634,9 +506,6 @@ impl State {
         }
     }
 
-    /// Every movement reaches its end state at once, as if the clock had run out: the meter is committed, the
-    /// breadcrumb is at its ember and a turn that ended well has its words, the cooling over. The last frame of a
-    /// session shows these, not a step on the way.
     pub(crate) fn end_motion(&mut self) {
         self.commit_settle();
         self.crumb = Crumb::Cool;
@@ -644,12 +513,6 @@ impl State {
         self.mode.cooled();
     }
 
-    /// Milliseconds from the UI's clock until the runtime should send the next [`Msg::Tick`], or `None` when nothing on
-    /// screen changes with time. The ember moves every tick and so do the animations. With reduced motion, in a
-    /// window that lost focus, or while the person decides (nothing moves on their turn), only the elapsed
-    /// counters change: a turn's counters turn on the second, so the answer there is the time to the next whole second
-    /// of whichever counter on screen turns first, and the counter's text changes at the tick it asked for. An overlay
-    /// does not move.
     #[must_use]
     pub fn tick_interval(&self) -> Option<u64> {
         let (moving, run) = match &self.mode {
@@ -662,8 +525,6 @@ impl State {
                 ..
             } => (false, None),
             Mode::Running(run) => match &run.activity {
-                // A card arms on the clock (`ARM_MS`): until it has, the clock runs at the tick whatever the motion,
-                // the focus or an open whole view, or its keys would stay dead.
                 Activity::Deciding { card, view } => match (card.arm, view) {
                     (Arm::Arming, CardView::Inline | CardView::Whole { .. }) => {
                         return Some(TICK_MS);
@@ -690,8 +551,6 @@ impl State {
         Some(run.map_or(COUNTER_MS, |run| self.to_next_second(run)))
     }
 
-    /// Milliseconds from the clock to the next whole second of any elapsed counter the running turn shows: the status
-    /// line's, a running tool's, the thinking row's. With none, a second.
     fn to_next_second(&self, run: &Run) -> u64 {
         let status = match &run.activity {
             Activity::Free {
@@ -726,8 +585,6 @@ impl State {
         }
     }
 
-    /// Lines that are final: any buffered streaming text settles first so transcript order matches eager layout, then
-    /// whatever is settling goes in its end state, so the transcript's order never depends on timing.
     fn push_lines(&mut self, lines: impl IntoIterator<Item = Line>) {
         if self.stream.is_dirty() {
             self.settle_stream();
@@ -740,9 +597,6 @@ impl State {
         self.put(lines);
     }
 
-    /// Puts rows in the transcript: they wait in `pending` for the next commit, and the last of them is what the
-    /// transcript ends with from now on, however many frames it takes to draw them. The one writer of `pending` and of
-    /// [`State::tail`].
     fn put(&mut self, rows: impl IntoIterator<Item = Line>) {
         self.flush_menu();
         self.write(rows);
@@ -755,9 +609,6 @@ impl State {
         }
     }
 
-    /// Whether the transcript ends with a row that has something on it: its last row as it will stand once the slot
-    /// commits, so what settles in the slot is the last row while it settles, as it is after. The one answer to "what
-    /// was put last", whatever mix of drawn, waiting and settling rows holds it.
     fn ends_with_text(&self) -> bool {
         let slot = self.settle.as_ref().and_then(|settle| {
             settle
@@ -775,7 +626,6 @@ impl State {
         }
     }
 
-    /// Starts an animation that ends in final lines; with reduced motion the end state is final at once.
     fn settle(&mut self, what: Settling) {
         self.commit_settle();
         let settle = Settle {
@@ -789,8 +639,6 @@ impl State {
         }
     }
 
-    /// Re-fits the open block of the streaming message to the room the screen has now, doing nothing when the stream is
-    /// empty or already settled at this layout.
     pub(crate) fn settle_stream(&mut self) {
         if self.stream.is_empty() {
             return;
@@ -812,7 +660,6 @@ impl State {
         self.push_lines_settled(lines);
     }
 
-    /// Commits any open lookup fold into the transcript before a closing event is handled.
     pub(super) fn close_fold(&mut self) {
         if let Some(fold) = self.fold.take() {
             let line = fold.line(self.cols, self.palette);
@@ -820,7 +667,6 @@ impl State {
         }
     }
 
-    /// Ends the prose so a card can follow it, with a blank row between the two.
     fn card_follows(&mut self) {
         self.close_fold();
         self.flush_reasoning();
@@ -831,7 +677,6 @@ impl State {
         self.last = Last::Card;
     }
 
-    /// Commits one-row cards; prose after them starts below a blank row.
     fn push_cards(&mut self, lines: impl IntoIterator<Item = Line>) {
         if self.last == Last::Prose {
             self.flush_stream();
@@ -841,27 +686,22 @@ impl State {
         self.last = Last::Card;
     }
 
-    /// Commits lines that bring their own spacing.
     fn push_spaced(&mut self, lines: impl IntoIterator<Item = Line>) {
         self.close_fold();
         self.push_lines(lines);
         self.last = Last::Spaced;
     }
 
-    /// Moves the mode by one transition.
     fn step(&mut self, transition: impl FnOnce(Mode, Mono) -> Mode) {
         self.mode = transition(mem::take(&mut self.mode), self.now);
     }
 
-    /// Moves the mode by one transition that can end the edit of an earlier message, as the transition says
-    /// ([`EditFate`]): an edit it ended leaves its text in the composer as a draft ([`State::edit_text_becomes_a_draft`]).
     fn step_over_edit(&mut self, transition: impl FnOnce(Mode, Mono) -> (Mode, EditFate)) {
         let (mode, fate) = transition(mem::take(&mut self.mode), self.now);
         self.mode = mode;
         self.edit_fate(fate);
     }
 
-    /// What the composer's text is after a transition said what became of the edit.
     fn edit_fate(&mut self, fate: EditFate) {
         match fate {
             EditFate::Untouched => {}
@@ -869,7 +709,6 @@ impl State {
         }
     }
 
-    /// The running turn's thought, ended: it collapses into one row in the transcript.
     fn flush_reasoning(&mut self) {
         let reasoning = match &mut self.mode {
             Mode::Running(run) => run.reasoning.take(),
@@ -880,11 +719,7 @@ impl State {
         }
     }
 
-    ///
-    /// Shown whole, the thought's head row says how long it took and how many earlier lines the scrollback does not
-    /// hold, and its last rows stand under it, dim and italic; shown as one row, the row says its first line.
     fn thought_row(&mut self, reasoning: &Reasoning) {
-        // The thought is final: what `Ctrl-E` held open folds.
         self.thought_all = false;
         if reasoning.full().trim().is_empty() {
             return;
@@ -914,16 +749,11 @@ impl State {
         self.push_cards(lines);
     }
 
-    /// The lines the composer's history gained since the last call, oldest first, for the host to keep across chats: a line
-    /// that was sent, queued or run as a command and that the history did not already end with. It is not an
-    /// [`Effect`]: it is asked for after any message, and a host that keeps no history never asks.
     #[must_use]
     pub fn take_remembered(&mut self) -> Vec<String> {
         mem::take(&mut self.remembered)
     }
 
-    /// Whether an overlay or a waiting tool call holds the keys: the host's key router sends keys to the UI first
-    /// while this is true.
     #[must_use]
     pub fn holds_keys(&self) -> bool {
         match self.mode.overlay() {
@@ -932,10 +762,6 @@ impl State {
         }
     }
 
-    /// Whether `key` ends the chat if it comes now: Ctrl-D on an empty composer, or Ctrl-C on an empty composer with
-    /// no turn running and no edit open, while the composer has the keys (no overlay up, no card waiting). The
-    /// composer quits by this rule; a host that holds keys back while it waits for something asks it, so a quit is
-    /// never held behind them.
     #[must_use]
     pub fn quits(&self, key: Key) -> bool {
         let empty = matches!(self.mode.overlay(), Some(Overlay::Closed))
@@ -972,28 +798,16 @@ impl State {
         }
     }
 
-    /// Whether `key`, given to the composer, changes or sends its text: a character, Enter (a send, or a new line with
-    /// Shift or Alt), Backspace, Delete, and the chords that insert or delete (Ctrl-J, Ctrl-U, Ctrl-K, Ctrl-W). A host
-    /// that holds keys back asks it of what it holds (a paste changes the text too), without the screen: it says what
-    /// the key is, not what it does where it lands. The composer's own table answers ([`key_use`]). Up and Down are not
-    /// here (they move in a list as well); [`State::recalls`] says them.
     #[must_use]
     pub fn edits(key: Key) -> bool {
         matches!(key_use(key), Some(KeyUse::Edits | KeyUse::Sends))
     }
 
-    /// Whether `key`, given to the composer, may put another text in it: Up and Down, which walk the prompt history and
-    /// take a queued message back where the text has no row to move to. Where the key lands decides, and a host that
-    /// holds keys back does not know that, so a quit it judged against the screen waits behind one
-    /// ([`KeyUse::Recalls`]).
     #[must_use]
     pub fn recalls(key: Key) -> bool {
         key_use(key) == Some(KeyUse::Recalls)
     }
 
-    /// Whether `key` sends the composer's text if it comes now: the key the composer's table says sends ([`key_use`]:
-    /// Enter without Shift or Alt) while the composer has the keys (no overlay up, no card waiting) and holds text. It
-    /// starts a turn, or is queued behind the one running.
     #[must_use]
     pub fn sends(&self, key: Key) -> bool {
         key_use(key) == Some(KeyUse::Sends)
@@ -1002,9 +816,6 @@ impl State {
             && !self.composer.is_searching()
     }
 
-    /// Whether `key` interrupts something if it comes now: an interrupt key ([`is_interrupt_key`]) while a turn runs and
-    /// the composer has the keys (no overlay up, no card waiting). With nothing running Esc does nothing and Ctrl-C
-    /// clears the text or quits, which a key typed before the screen was seen must not do.
     #[must_use]
     pub fn interrupts(&self, key: Key) -> bool {
         is_interrupt_key(key)
@@ -1015,8 +826,6 @@ impl State {
             )
     }
 
-    /// The node the tree overlay has selected, while the tree overlay is open: a host that adds a key of its own to
-    /// the tree (a retry) reads which node it names here, and never feeds the UI a key to find out.
     #[must_use]
     pub fn tree_selection(&self) -> Option<NodeId> {
         match self.mode.overlay() {
@@ -1025,7 +834,6 @@ impl State {
         }
     }
 
-    /// Whether the tree overlay is open, with a tree in it or not.
     #[must_use]
     pub fn tree_open(&self) -> bool {
         match self.mode.overlay() {
@@ -1034,10 +842,6 @@ impl State {
         }
     }
 
-    /// The node the person moved the tree overlay's selection to, while the overlay is open; `None` while the
-    /// selection still follows the active node (where the conversation is), which it does until the person moves it,
-    /// across new reads of the tree. A host that binds a key of its own to the selection reads here whether the
-    /// person chose a node or left it where the conversation is.
     #[must_use]
     pub fn tree_chosen(&self) -> Option<NodeId> {
         match self.mode.overlay() {
@@ -1046,7 +850,6 @@ impl State {
         }
     }
 
-    /// Commits the rows of tools still running when their turn ended: each was interrupted.
     fn finish_tools(&mut self, tools: Vec<RunningTool>) {
         self.close_fold();
         for tool in tools {
@@ -1064,7 +867,6 @@ impl State {
         }
     }
 
-    /// The live pieces of a turn that ended, final in order: its thought, its prose, its tools.
     fn end_live(&mut self, reasoning: Option<Reasoning>, tools: Vec<RunningTool>) {
         self.close_fold();
         if let Some(reasoning) = reasoning {
@@ -1074,7 +876,6 @@ impl State {
         self.finish_tools(tools);
     }
 
-    /// A tool call starts: its row opens under whatever the turn has shown so far.
     fn tool_started(&mut self, id: u64, name: String, command: Option<String>) {
         if self.fold.as_ref().is_some_and(|fold| fold.tool != name) {
             self.close_fold();
@@ -1093,19 +894,14 @@ impl State {
         self.step_over_edit(|mode, now| mode.tool_started(tool, now));
     }
 
-    /// Records a `pre_tool` argument rewrite on the open tool call `id`.
     fn tool_rewritten(&mut self, id: u64, hook: String, command: Option<String>) {
         self.mode.tool_rewritten(id, hook, command);
     }
 
-    /// Records a `post_tool` result filter on the open tool call `id`.
     fn tool_filtered(&mut self, id: u64, filter: ToolFilter) {
         self.mode.tool_filtered(id, filter);
     }
 
-    /// A tool call ends: its row is final, and a call that failed is followed by one dim row that says why, when the
-    /// host knows. A Done-ok write or edit with an applied diff is followed by up to 8 indented diff rows (and a dim
-    /// cut row when more lines exist). All rows are transcript rows (they scroll, and no live row gives way to them).
     fn tool_finished(
         &mut self,
         id: u64,
@@ -1233,14 +1029,11 @@ impl State {
         self.push_cards(rows);
     }
 
-    /// The config file's engines, and the one the chat is on, as the host told them.
     fn engines_told(&mut self, engines: Vec<Engine>, chosen: Option<String>) {
         self.engines = engines;
         self.chosen = chosen;
     }
 
-    /// The session moved onto engine `name`: the status and `/model` name its model and engine from now on, and one row
-    /// in the transcript says so.
     fn engine_switched(&mut self, name: String, model: String, engine: String) {
         let rows = engine_rows("now on", &name, &model, &engine, self.cols, self.palette);
         self.model = Some(model);
@@ -1249,8 +1042,6 @@ impl State {
         self.put_notice(rows);
     }
 
-    /// A command the person ran with `!` ended, or one of a journal is drawn: its rows, final, in the transcript. The time
-    /// on its ending is the UI's own clock when the run on screen is that command's, and none for a past one.
     fn shell_ran(&mut self, command: &str, end: ShellEnd, output: &str) {
         let took = match self.mode.run() {
             Some(run) if matches!(run.work, Work::Shell { .. }) => {
@@ -1271,9 +1062,6 @@ impl State {
         self.last = Last::Spaced;
     }
 
-    /// A refusal ends the turn: the transcript gets it in its grammar, wrapped, where the person is already looking.
-    /// Messages queued behind the turn go back to the composer, never sent into a refusal. With no turn running it is
-    /// only the rows: an edit in progress and an open overlay stay.
     fn refused(&mut self, reason: &str, next_step: &str) -> Vec<Effect> {
         let (mode, ending) = mem::take(&mut self.mode).end();
         self.mode = mode;
@@ -1300,19 +1088,15 @@ impl State {
                     todo,
                 } = *finished;
                 self.end_live(reasoning, tools);
-                // A refusal is a run cut off, whatever cut it: the stream, the engine, a limit.
                 self.todo_ended(todo, End::Stopped);
                 self.refusal_rows(read, reason, next_step);
                 self.last_answer = answer;
                 self.return_queue(&queued);
-                // The turn ended, in a refusal: the person is called back to it as to any turn's end.
                 self.notice(Notice::TurnEnded).into_iter().collect()
             }
         }
     }
 
-    /// The refusal's rows; a move's first request that reported before the refusal has its row above them, as it
-    /// would under a meter.
     fn refusal_rows(&mut self, read: Option<MoveRead>, reason: &str, next_step: &str) {
         let mut lines: Vec<Line> = read
             .map(|read| move_read_row(read, self.cols, self.palette))
@@ -1323,21 +1107,16 @@ impl State {
         self.push_spaced(lines);
     }
 
-    /// Messages queued behind a run that did not end on its own go back to the composer, in order, before any draft.
-    /// They go back as messages ([`State::put_message_back`]): a queued `/new` was sent as `//new` and comes back so.
     fn return_queue(&mut self, queued: &[Queued]) {
         let Some(first) = queued.first() else {
             return;
         };
-        // A search that is open ends first, as Esc ends it: the draft is what the composer held before the search, not the
-        // match the search shows, and the queue goes back in front of that draft.
         self.composer.end_search();
         let mut text = queued
             .iter()
             .map(Queued::typed)
             .collect::<Vec<_>>()
             .join("\n");
-        // The draft is taken as text, not as a sent line: it was never sent, so the history does not get it.
         if let Some(draft) = self.composer.submission().map(str::to_owned) {
             self.composer.clear();
             text.push('\n');
@@ -1346,8 +1125,6 @@ impl State {
         self.put_queued_back(first, &text);
     }
 
-    /// Writes queued text back into the composer: `text` starts with `first`'s line. A message goes back as a message
-    /// ([`State::put_message_back`]); a shell line goes back as it was typed, so Enter runs it again as itself.
     fn put_queued_back(&mut self, first: &Queued, text: &str) {
         match first {
             Queued::Message(_) => self.put_message_back(text),
@@ -1355,17 +1132,11 @@ impl State {
         }
     }
 
-    /// Writes `message`, a text that was sent or queued, into the composer so that Enter sends it as itself again
-    /// ([`slash::escaped_with`]): the one way a message goes back into the composer, so a text that is a command or
-    /// skill line when typed (`/new` or `/audit`, sent as `//new` or `//audit`) is never one when it returns.
     fn put_message_back(&mut self, message: &str) {
         self.composer
             .insert(&slash::escaped_with(message, &self.skills));
     }
 
-    /// The turn ended: its marks and meter, then the queue. A run that was stopped, or that the person asked to stop
-    /// (the core may end it done or cut first), returns the queue to the composer; any other end sends its next
-    /// message, as if the person pressed Enter. With no turn running nothing ended.
     fn turn_ended(&mut self, stop: &Stop) -> Vec<Effect> {
         let (next, ending) = mem::take(&mut self.mode).end();
         let finished = match ending {
@@ -1401,13 +1172,10 @@ impl State {
             let partial = !answer.is_empty();
             let after = self.now.since(since);
             let line = stopped_line(after, cut, partial, self.cols, self.palette);
-            // A blank row between the partial answer's prose and the mark, as before any card.
             self.push_cards([line]);
         }
-        // Every way the run ended, by name ([`End::of`]): the model ended it, or it was cut off (the person, a limit).
         self.todo_ended(todo, End::of(stop));
         self.last = Last::Spaced;
-        // One meter per run, after the answer: the last request's counts, and how many requests there were.
         match (usage, read) {
             (Some(reuse), read) if self.show.draws_meter(reuse.verdict.as_ref()) => {
                 self.last_usage = Some(reuse.clone());
@@ -1420,13 +1188,10 @@ impl State {
                 });
             }
             (kept, read) => {
-                // No meter is drawn: the last request came without counts, or the person hides it (a verdict of `missed`
-                // is drawn whatever they chose). Its counts still go to the hint row.
                 if let Some(reuse) = kept {
                     self.last_usage = Some(reuse);
                 }
                 match read {
-                    // The move's row stands alone, spaced as a meter.
                     Some(read) => {
                         let row = move_read_row(read, self.cols, self.palette);
                         self.push_lines([Line::new(), row, Line::new()]);
@@ -1441,18 +1206,14 @@ impl State {
         }
         self.last_answer = answer;
         self.mode = next;
-        // The turn ended well: the status rule says how long it took, Gleed's eyes showing it done for the ticks
-        // before. Before the queue goes, so a message sent behind the turn starts the next one over it.
         if let Some(took) = took {
             let motion = self.motion;
             self.step(|mode, now| mode.done(took, speed, now, motion));
         }
-        // The turn ended: the person who looked away is called back before whatever the queue starts.
         let mut effects: Vec<Effect> = self.notice(Notice::TurnEnded).into_iter().collect();
         match (stop, wanted) {
             (Stop::Cancelled, Wanted::Answer | Wanted::Stop)
             | (Stop::Done | Stop::Cut { .. }, Wanted::Stop) => self.return_queue(&queued),
-            // The first queued message goes as if the person pressed Enter, and the rest wait behind its turn.
             (Stop::Done | Stop::Cut { .. }, Wanted::Answer) => {
                 effects.extend(queued.iter().filter_map(|line| self.send_queued(line)));
             }
@@ -1460,11 +1221,8 @@ impl State {
         effects
     }
 
-    /// A new tree from the core. A turn that steps forward is no move; a branch or a switch is, and the breadcrumb says
-    /// so.
     fn tree_changed(&mut self, tree: TreeSnapshot) {
         let old = self.tree.active();
-        // An edit's branch was drawn, glow and all, when it was sent: the tree read after it is no second move.
         let drawn = self.tree.is_ahead();
         let stepped = tree
             .nodes
@@ -1473,8 +1231,6 @@ impl State {
             .is_some_and(|node| node.parent == Some(old));
         if !self.tree.is_empty() && tree.active != old && !stepped && !drawn {
             self.crumb = Crumb::moved(self.now, self.motion);
-            // A move to a node that was already there is a switch; a new one is a branch, and its fork
-            // rule says so.
             if let Some(to) = self.tree.node(tree.active) {
                 let line = switched_line(to.turn, &to.label, to.price, self.cols, self.palette);
                 self.push_spaced([line, Line::new()]);
@@ -1483,8 +1239,6 @@ impl State {
         self.tree.set(tree);
     }
 
-    /// One request's counts. A running turn keeps the last and counts them, for the one meter at its end; outside
-    /// a turn the meter is drawn at once. Without counts there is nothing to draw; the request still counts.
     fn usage_reported(
         &mut self,
         reused: Option<Tokens>,
@@ -1515,14 +1269,11 @@ impl State {
                 self.last_usage = Some(reuse);
                 self.push_spaced(lines);
             }
-            // The meter is hidden: its counts still go to the hint row.
             (Mode::Idle { .. }, Some(reuse)) => self.last_usage = Some(reuse),
             (Mode::Idle { .. }, None) => {}
         }
     }
 
-    /// The speed a running turn's requests measured in total: kept for the status rule at the turn's end. Outside a turn
-    /// there is nothing to say it beside, and it is dropped.
     fn speed_reported(&mut self, figures: Figures) {
         match &mut self.mode {
             Mode::Running(run) => run.speed = figures,
@@ -1530,11 +1281,6 @@ impl State {
         }
     }
 
-    /// The conversation was compacted: one rule in the transcript, below every row it already holds. The status line is
-    /// not touched here: the context it showed was the last request's prompt, which is no longer what is sent, and the
-    /// last turn's warmth says nothing of the next request, which reads the summary and the kept turn cold, but the host
-    /// clears both by sending [`UiEvent::ContextUnknown`], the one path that does, and the next request's own counts
-    /// bring them back.
     fn compacted(
         &mut self,
         turns: u32,
@@ -1550,24 +1296,17 @@ impl State {
         self.push_spaced(lines);
     }
 
-    /// The status line's context: the last request's prompt, the window when the config names it, and the images no count
-    /// holds yet.
     fn counted(&mut self, used: Tokens, window: Option<Tokens>, images: u32) {
         self.context = Some((used, window));
         self.uncounted_images = images;
     }
 
-    /// The status line's figures of the last request go: no request on the path on screen has counted a prompt (a branch
-    /// just reached, a compaction not yet answered by a request), so the context and the warmth shown would be another
-    /// path's or an older request's. The one path that clears them, also for a compaction.
     fn forget_context(&mut self) {
         self.context = None;
         self.uncounted_images = 0;
         self.last_usage = None;
     }
 
-    /// What a move's first request re-read: a running turn holds it for the row under its meter; outside a turn the
-    /// row is drawn at once.
     fn move_read(&mut self, read: MoveRead) {
         match &mut self.mode {
             Mode::Running(run) => run.read = Some(read),
@@ -1578,7 +1317,6 @@ impl State {
         }
     }
 
-    /// A branch was made at turn `from_turn`: its rule is drawn once, unless an edit's echo already drew it.
     fn forked(&mut self, from_turn: u32, kept_tokens: Option<Tokens>) {
         let (mode, rule) = mem::take(&mut self.mode).fork(from_turn);
         self.mode = mode;
@@ -1592,7 +1330,6 @@ impl State {
         }
     }
 
-    /// The card that says what a session opened again restored, drawn as [`State::resumed`] does.
     fn resume_told(
         &mut self,
         turns: u32,
@@ -1604,17 +1341,12 @@ impl State {
         self.resumed(card);
     }
 
-    /// Another session: nothing of this one's tree, gauge, edit or owed fork echo carries over, and its first tree is no
-    /// move. An edit in progress ends; its text stays in the composer as a plain draft.
     fn resumed(&mut self, mut card: Vec<Line>) {
         self.forget_session();
         card.push(Line::new());
         self.push_spaced(card);
     }
 
-    /// What belonged to the session this one replaces goes: its tree, gauge, title, any edit in progress (its text
-    /// stays in the composer as a plain draft) and the breadcrumb's glow. The one list, for a session that opens and
-    /// for the card that says what a reopened one holds.
     fn forget_session(&mut self) {
         self.tree = TreeModel::default();
         self.inspect.clear();
@@ -1628,7 +1360,6 @@ impl State {
         self.crumb = Crumb::Cool;
     }
 
-    /// A note tongs wrote for the model: one dim row, below whatever streamed before it, as a card is.
     fn noted(&mut self, text: &str) {
         if self.show.row(ShowKey::Notes) == Row::Hidden {
             return;
@@ -1638,8 +1369,6 @@ impl State {
         self.push_lines([row]);
     }
 
-    /// One line of the stop check: a note, as `noted` places it, wrapped onto up to three rows so the verdict at its end
-    /// is not cut.
     fn checked(&mut self, line: &str) {
         if self.show.row(ShowKey::Notes) == Row::Hidden {
             return;
@@ -1649,8 +1378,6 @@ impl State {
         self.push_lines(rows);
     }
 
-    /// A lifecycle hook acted (`Note`: dim, obeys `show.notes`; `Action`: normal tool weight, always visible) or
-    /// failed (`Failed`: visible wrapped error rows, never hidden by `show.notes`).
     fn hooked(&mut self, line: &str, kind: HookRowKind) {
         match kind {
             HookRowKind::Note => {
@@ -1674,50 +1401,41 @@ impl State {
         }
     }
 
-    /// A fact the host tells the person: dim rows beside whatever runs, as a refusal's are placed but with no refusal's
-    /// label, wrapped whole.
     fn informed(&mut self, text: &str) {
         let rows = info_rows(text, self.cols, self.palette);
         self.put_notice(rows);
     }
 
-    /// The MCP servers, as `/mcp` lists them: drawn beside whatever runs.
     fn mcp_listed(&mut self, listing: &McpListing) {
         let rows = mcp_rows(listing, self.cols, self.palette);
         self.put_notice(rows);
     }
 
-    /// The speed of the requests, as `/stats` lists it: drawn beside whatever runs.
     fn stats_listed(&mut self, card: &StatsCard) {
         let rows = stats_rows(card, self.cols, self.palette);
         self.put_notice(rows);
     }
 
-    /// The settings in force, as `/config` lists them: drawn beside whatever runs.
     fn config_listed(&mut self, text: &str) {
         let rows = memory_rows(text, self.cols, self.palette);
         self.put_notice(rows);
     }
 
-    /// The notes the person owns, as `/memory` lists them: drawn beside whatever runs.
     fn memory_listed(&mut self, text: &str) {
         let rows = memory_rows(text, self.cols, self.palette);
         self.put_notice(rows);
     }
 
-    /// The Agent Skills catalog, as `/skills` lists it: drawn beside whatever runs.
     fn skills_listed(&mut self, listing: &SkillListing) {
         let rows = skills_rows(listing, self.cols, self.palette);
         self.put_notice(rows);
     }
 
-    /// The lifecycle hooks listing, as `/hooks` lists it: drawn beside whatever runs.
     fn hooks_listed(&mut self, listing: &HookListing) {
         let rows = hooks_rows(listing, self.cols, self.palette);
         self.put_notice(rows);
     }
 
-    /// A message of the person's, restored into the transcript below whatever streamed before it.
     fn restore_message(&mut self, text: &str) {
         self.close_fold();
         self.flush_reasoning();
@@ -1727,23 +1445,14 @@ impl State {
         self.push_spaced(lines);
     }
 
-    /// A session opened: its model and engine are the status line's from now on, and what belonged to the one it replaces
-    /// goes before its opening is drawn.
     fn session_opened(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
         self.model = Some(model.to_owned());
         self.engine = Some(engine.to_owned());
-        // Another session opens in place of this one (a saved one, or a new one with no card after it): what
-        // belonged to this one goes before the opened one's transcript is drawn, so nothing sent meanwhile goes
-        // as a branch of a turn the opened session does not have, no key reaches a tree that is not its own (a
-        // tree overlay up stays up, empty, until the opened session's tree is read), and the gauge, the title
-        // and the last answer are not the last session's.
         self.forget_session();
         self.last_answer.clear();
         self.open(model, engine, folder, held);
     }
 
-    /// Writes the session's opening: the drawing, or on a narrow terminal the one-row header, as the width alone
-    /// decides ([`opening_form`]). It does not move, so it is final at once.
     fn open(&mut self, model: &str, engine: &str, folder: &str, held: Held) {
         self.commit_settle();
         let mut place = folder.to_owned();
@@ -1768,7 +1477,6 @@ impl State {
         self.put(rows);
     }
 
-    /// Opens an overlay; a card waiting for the person keeps the keys, and the bell says the overlay did not open.
     fn open_overlay(&mut self, overlay: Overlay) -> Vec<Effect> {
         match self.try_open(overlay) {
             Opened::Open => Vec::new(),
@@ -1776,14 +1484,12 @@ impl State {
         }
     }
 
-    /// Opens an overlay, and says whether it opened: a card waiting for the person keeps the keys.
     fn try_open(&mut self, overlay: Overlay) -> Opened {
         let (mode, opened) = mem::take(&mut self.mode).open(overlay);
         self.mode = mode;
         opened
     }
 
-    /// More of the answer: the thought before it ends, and the text buffers into the tail to be settled on commit.
     fn text(&mut self, text: &str) {
         self.close_fold();
         self.step_over_edit(|mode, now| mode.text(text, now));
@@ -1795,8 +1501,6 @@ impl State {
         self.stream.push_delta(text);
     }
 
-    /// The model's reasoning arrived. Not drawn by the person's choice, the model's output has begun all the same:
-    /// the turn's stage moves, and no thought opens.
     fn reasoned(&mut self, text: &str) {
         match self.show.thinking() {
             Thinking::Line | Thinking::Full => {
@@ -1841,8 +1545,6 @@ impl State {
                 git_branch,
                 project_file,
             } => self.apply_workspace(git_branch, project_file),
-            // A refused setting or `/todo` change, a host note and a refused mode switch are drawn alike: a row of the
-            // refusal grammar beside whatever runs.
             UiEvent::SetRefused { reason, next_step }
             | UiEvent::TodoRefused { reason, next_step }
             | UiEvent::Note { reason, next_step }
@@ -1982,9 +1684,6 @@ impl State {
         });
     }
 
-    /// Puts `card` to the person as the mode allows: shown (and the person told, where they are away), or dropped when
-    /// the mode holds no turn for it. An edit of an earlier message the card finds in the mode ends, and its text is a
-    /// draft.
     fn approval_asked(&mut self, card: Approval) -> Vec<Effect> {
         let (mode, asked, fate) = mem::take(&mut self.mode).ask(card, self.now);
         self.mode = mode;
@@ -1998,16 +1697,10 @@ impl State {
         }
     }
 
-    /// Sends `text` as the mode says: queued behind a running turn, in view under the composer; or, with no turn
-    /// running, echoed into the transcript with the turn it starts, as a message or as an edit's branch of an earlier
-    /// turn, and what to send said.
     fn send(&mut self, text: &str) -> Option<Effect> {
         self.send_queued(&Queued::Message(text.to_owned()))
     }
 
-    /// Sends what the person sent as the mode says: a message as [`State::send`] does; a shell line queued behind a
-    /// running turn like a message, or, with nothing running, a run whose work is the command, and what to run said.
-    /// Its rows come when it ends ([`UiEvent::ShellRan`]), with its line, so none is drawn for the start.
     pub(super) fn send_queued(&mut self, line: &Queued) -> Option<Effect> {
         let (mode, sent) = mem::take(&mut self.mode).submit(line.clone(), self.now);
         let effect = match (sent, line) {
@@ -2021,15 +1714,12 @@ impl State {
         effect
     }
 
-    /// The transcript's rows for a message that starts a turn (an edit's fork rule before it), and what to send.
     fn started(&mut self, text: &str, compose: Compose) -> Effect {
         let mut lines = Vec::new();
         let effect = match compose {
             Compose::Branch(editing) => {
                 let note = ForkNote::Shares(editing.shares);
                 lines.extend(fork_rows(editing.from_turn, note, self.cols, self.palette));
-                // The conversation is on the new branch from here: the breadcrumb says so now, glowing for the
-                // move, and the tree read after the run takes over.
                 self.tree.follow_edit(editing.node, text);
                 self.crumb = Crumb::moved(self.now, self.motion);
                 Effect::Edit {
@@ -2053,7 +1743,6 @@ impl State {
                 run.interrupt();
                 vec![Effect::Interrupt]
             }
-            // On an empty one it quit ([`State::quits`]).
             Mode::Idle {
                 compose: Compose::Message { .. },
                 ..
@@ -2071,17 +1760,12 @@ impl State {
         }
     }
 
-    /// The person leaves the edit (Esc, Ctrl-C): its text goes with it.
     fn cancel_edit(&mut self) {
         self.step(|mode, _| mode.without_edit());
         self.composer.clear();
     }
 
-    /// Who has a key: the card waiting for the person, an open overlay, or the composer. Each holder is a variant of
-    /// the mode, and the mode routes the key ([`Mode::key`]), so the key goes where the screen says it does.
     fn on_key(&mut self, key: Key, at: Mono) -> Vec<Effect> {
-        // A composer lent to the editor takes no key: the person's keys are the editor's, and one that reaches here
-        // (read before the editor started) is dropped, not kept for after.
         if self.lent.is_out() {
             return Vec::new();
         }
@@ -2111,7 +1795,6 @@ impl State {
         }
     }
 
-    /// Whether the tree, session list, or inspector is up and has the keys: Shift-Tab is theirs then, as every key is.
     fn overlay_is_up(&self) -> bool {
         matches!(
             self.mode.overlay(),
@@ -2119,14 +1802,10 @@ impl State {
         )
     }
 
-    /// Opens the reasoning and tool-activity inspector overlay (`Ctrl-X` or `/inspect`).
     pub(super) fn open_inspect(&mut self) -> Vec<Effect> {
         self.open_overlay(Overlay::Inspect(InspectView::default()))
     }
 
-    /// `Ctrl-E`: the live thought, shown whole and cut by the screen's height, opens in place for as many rows as the
-    /// screen has, and the next press folds it; with no such thought the inspector opens on the newest thought it
-    /// holds, where an older thought is read whole; with neither, the bell.
     fn thought_all(&mut self) -> Vec<Effect> {
         if self.thought_hint().is_some() {
             self.thought_all = !self.thought_all;
@@ -2138,8 +1817,6 @@ impl State {
         }
     }
 
-    /// What `Ctrl-E` offers on the hint row: `all` while a live thought shown whole is cut by the screen's height,
-    /// `fold` while it is open in place; `None` with nothing to open, when the key is the composer's.
     pub(crate) fn thought_hint(&self) -> Option<&'static str> {
         if self.thought_all {
             return Some("fold");
@@ -2152,9 +1829,6 @@ impl State {
         (rows > thought_room(self.rows)).then_some("all")
     }
 
-    /// Shift-Tab: asks the host to move the mode one step of the cycle. It works while a card waits and while a tool
-    /// runs, and it changes nothing there: the card stays the question it was, and the new mode judges the calls that
-    /// come after it. With no modes to cycle (the host sent none) it rings the bell, as any key the chat cannot act on.
     fn cycle_mode(&mut self) -> Vec<Effect> {
         match self.shown_mode {
             ModeShown::Is(_) => vec![Effect::CycleMode],
@@ -2162,19 +1836,13 @@ impl State {
         }
     }
 
-    /// A key the composer holds: the global keys first (stop, quit, the tree, the sessions, a copy, an edit's way
-    /// out, a queued message taken back), then the composer's own.
     fn composer_key(&mut self, key: Key) -> Vec<Effect> {
-        // An open search takes every key: what it does not use is ignored, so no key leaves the composer's text half
-        // searched (a quit, a stop and the editor wait for the search to end). Shift-Tab never gets here: it is the
-        // chat's, answered in `on_key`, and touches neither the search nor the text.
         if self.composer.is_searching() {
             return self.search_key(key);
         }
         if self.quits(key) {
             return vec![Effect::Quit];
         }
-        // An open menu takes Up, Down and Enter while the person has typed nothing.
         if let Some(effects) = self.menu_key(key) {
             return effects;
         }
@@ -2184,20 +1852,15 @@ impl State {
         if let Some(effects) = self.slash_popup_key(key) {
             return effects;
         }
-        // The composer's text, as typed, goes to the editor: from a plain message composer and from a branch edit's.
         if opens_editor(key) {
             return vec![self.lend()];
         }
         let ctrl = key.mods.ctrl;
         match key.code {
             KeyCode::Char('c') if ctrl => return self.ctrl_c(),
-            // `Ctrl-E` is the composer's end of line, and a line with nothing typed has no end to go to: a thought shown
-            // whole takes the key, and opens in place or folds.
             KeyCode::Char('e') if ctrl && !key.mods.alt && self.composer.is_empty() => {
                 return self.thought_all();
             }
-            // Before the tree is read (a chat's first read, a session just opened) it opens empty and shows the tree
-            // when it arrives: the keys meant for it stay with it meanwhile, never reaching the composer.
             KeyCode::Char('t') if ctrl => {
                 return match self.open_tree() {
                     Opened::Open => Vec::new(),
@@ -2236,7 +1899,6 @@ impl State {
                     }
                 }
             },
-            // Up on an empty composer takes the last queued message back to edit it.
             KeyCode::Up if self.composer.is_empty() => {
                 let taken = match &mut self.mode {
                     Mode::Running(run) => run.queued.pop(),
@@ -2266,7 +1928,6 @@ impl State {
                 self.slash_pick.reset();
                 self.submit()
             }
-            // Up found nothing to recall: while the earlier prompts are being read the row says so.
             Outcome::Ignored if key.code == KeyCode::Up => {
                 self.earlier = self.earlier.asked();
                 Vec::new()
@@ -2279,9 +1940,6 @@ impl State {
         }
     }
 
-    /// Ctrl-G where the composer is not the one taking keys: a card waits for the person's answer, or the tree or the
-    /// session list is open. The editor is not opened (there is no text of the person's to give it, and the answer or
-    /// the list is what the keys are for); the transcript says so, by name.
     fn editor_unavailable(&mut self) -> Vec<Effect> {
         let (what, next) = match self.mode.overlay() {
             Some(Overlay::Tree) => (
@@ -2311,16 +1969,12 @@ impl State {
         Vec::new()
     }
 
-    /// The composer's text goes to the person's editor ([`Effect::OpenEditor`]): from here the composer is lent, and
-    /// what it held is what it is given back against ([`Lent`]).
     fn lend(&mut self) -> Effect {
         let text = self.composer.text().to_owned();
         self.lent = Lent::lend(&text);
         Effect::OpenEditor { text }
     }
 
-    /// `/edit`: the editor opens on an empty file (the command's own line left the composer), and the composer is lent as
-    /// it is now, empty.
     pub(super) fn lend_empty(&mut self) -> Effect {
         self.lent = Lent::lend("");
         Effect::OpenEditor {
@@ -2328,8 +1982,6 @@ impl State {
         }
     }
 
-    /// The editor is done ([`UiEvent::Edited`]): the composer is the person's again, holding what the editor brought
-    /// or what it had, and a card that came up while the person was in the editor counts its arming from now.
     fn edited(&mut self, edited: Edited) {
         let now = self.now;
         let (text, kept) = match edited {
@@ -2351,8 +2003,6 @@ impl State {
             Put::Keep => {}
         }
         self.mode.rearm(now);
-        // Focus reports were off while the editor was out, so the window is not known: the person has just left the
-        // editor in this terminal's window, and is read as looking at it until the next report says otherwise.
         self.window = Window::Seen;
         if let Some((reason, next_step)) = kept {
             let rows = refusal_rows(&reason, &next_step, self.cols, self.palette);
@@ -2360,14 +2010,12 @@ impl State {
         }
     }
 
-    /// A notice happened (a turn ended, a card showed): whether it rings is the window's rule, which also moves with it.
     fn notice(&mut self, notice: Notice) -> Option<Effect> {
         let (window, rings) = self.window.notice(notice);
         self.window = window;
         rings.then_some(Effect::Notice(notice))
     }
 
-    /// Ctrl-Y: the running turn's answer so far, or the last turn's; the bell when there is none.
     fn copy(&self) -> Vec<Effect> {
         let answer = match &self.mode {
             Mode::Running(run) => &run.answer,
@@ -2382,27 +2030,20 @@ impl State {
         }
     }
 
-    /// Applies `msg`, read at `at`: only a key reads it (the approval card's arming compares with the instant the key
-    /// was typed); everything else is as of the clock.
     fn update(&mut self, msg: Msg, at: Mono) -> Vec<Effect> {
-        // Only these can change the composer's text, its caret or who has the keys; a tick, a resize or a focus report
-        // cannot, so they cost the mention nothing.
         let is_text_delta = matches!(msg, Msg::Event(UiEvent::TextDelta { .. }));
         let may_move_mention =
             !is_text_delta && matches!(msg, Msg::Key(_) | Msg::Paste { .. } | Msg::Event(_));
         let mut effects = match msg {
             Msg::Event(event) => self.on_event(event),
             Msg::Key(key) => {
-                // The line that says rows of an answer are above the screen lasts until the next key.
                 self.above = 0;
                 self.on_key(key, at)
             }
             Msg::Paste { text } => {
-                // A composer lent to the editor takes nothing: what is pasted now is not the text the editor brings back.
                 if self.holds_keys() || self.lent.is_out() {
                     Vec::new()
                 } else if self.composer.is_searching() {
-                    // The search's query is typed; a paste would change the text under the search, so it is refused.
                     vec![Effect::Bell]
                 } else {
                     self.composer.insert(&text);
@@ -2412,9 +2053,6 @@ impl State {
             }
             Msg::Resize { cols, rows } => {
                 let rows = rows.max(1);
-                // A taller terminal adds its rows below the region, which takes them to stay on the last row. A
-                // shorter one may have scrolled the region up or cut it from below: the region keeps what fits,
-                // and holding a row too many only scrolls the transcript, where a row too few would leave a gap.
                 self.held = self
                     .held
                     .saturating_add(rows.saturating_sub(self.rows))
@@ -2423,8 +2061,6 @@ impl State {
                 self.rows = rows;
                 Vec::new()
             }
-            // A recorded tick says what it did the way a live one does ([`Ticked`]): a movement's last frame is asked
-            // for, so a loop that replays a log cannot lose it by dropping the return.
             Msg::Tick { at } => match self.tick(at) {
                 Ticked::Changed => vec![Effect::Redraw],
                 Ticked::Same => Vec::new(),
@@ -2437,15 +2073,12 @@ impl State {
         if may_move_mention {
             effects.extend(self.follow_mention());
         }
-        // Consecutive TextDeltas coalesce in `self.stream` and settle once in `commit()` (or before any other event
-        // writes to the transcript); non-delta messages re-check layout only when a stream is open.
         if !is_text_delta {
             self.settle_stream();
         }
         effects
     }
 
-    /// Whether an edit of an earlier message is in progress: its composer's text is what the branch will say, as it is.
     pub(crate) fn is_editing(&self) -> bool {
         matches!(
             self.mode,
@@ -2456,11 +2089,6 @@ impl State {
         )
     }
 
-    /// An edit ended by something other than the person (a transition said [`EditFate::Ended`]: a turn began, another
-    /// session opened) leaves its text in the composer, where it is a plain draft now: a command line when typed is a
-    /// command line, so the text is written as the message it was ([`State::put_message_back`]), or its next Enter would
-    /// run a message. A restored turn that holds the edit has not ended it ([`EditFate::Untouched`]). Sending and
-    /// leaving the edit are the person's and empty the composer, so they never come here.
     fn edit_text_becomes_a_draft(&mut self) {
         let message = self.composer.text().to_owned();
         let written = slash::escaped_with(&message, &self.skills);
@@ -2501,23 +2129,15 @@ fn shell_end_label(end: ShellEnd) -> String {
     }
 }
 
-/// Applies one message and returns what the runtime must do about it. The message is read at the UI's clock.
 pub fn reduce(state: &mut State, msg: Msg) -> Vec<Effect> {
     let at = state.now;
     state.update(msg, at)
 }
 
-/// [`reduce`] for a message read at `at`, which is no later than the clock when the clock was moved to it first and
-/// may be earlier when the UI's clock had moved on before the message was applied: a key typed before an approval card
-/// armed is judged by the instant it was typed, not by the clock it was applied at.
 pub fn reduce_at(state: &mut State, msg: Msg, at: Mono) -> Vec<Effect> {
     state.update(msg, at)
 }
 
-/// Takes the lines that became final since the last call, in order, for the presenter to write into the scrollback.
-///
-/// The lines take their rows from the live region's ([`State::release`] has the rule), which never holds fewer than
-/// the screen of this instant needs.
 pub fn commit(state: &mut State) -> Vec<Line> {
     state.settle_stream();
     let lines = std::mem::take(&mut state.pending);
@@ -2542,14 +2162,12 @@ mod tests {
     use crate::testutil::Lcg;
     use crate::view::view;
 
-    /// The messages queued behind the running turn.
     fn queued(s: &State) -> Vec<String> {
         s.mode.run().map_or_else(Vec::new, |run| {
             run.queued.iter().map(Queued::typed).collect()
         })
     }
 
-    /// The edit in progress.
     fn editing(s: &State) -> Option<Editing> {
         match &s.mode {
             Mode::Idle {
@@ -2564,12 +2182,10 @@ mod tests {
         }
     }
 
-    /// The card waiting for the person, and how it is shown.
     fn card(s: &State) -> Option<(&Approval, CardView)> {
         s.mode.run().and_then(Run::card)
     }
 
-    /// What the running turn waits for, as the core said.
     fn waiting(s: &State) -> Option<&WaitKind> {
         match &s.mode.run()?.activity {
             Activity::Free {
@@ -2584,8 +2200,6 @@ mod tests {
         }
     }
 
-    /// Whether the screen is inline: no overlay up, no card shown whole.
-    /// The row that carries the running turn's ember; `None` while no turn runs.
     fn ember(s: &State) -> Option<Ember> {
         s.mode.run().map(|run| run.ember(&s.stream, s.doing_row()))
     }
@@ -2633,14 +2247,12 @@ mod tests {
         ((0..frame.rows).map(|y| buf.row_text(y)).collect(), frame)
     }
 
-    /// The live region's rows as cells: what a person sees, with the style of each cell.
     pub(super) fn drawn(state: &State) -> Vec<Vec<crate::buffer::Cell>> {
         let mut buf = Buffer::new(1, 1);
         let frame = view(state, &mut buf);
         (0..frame.rows).map(|y| buf.row(y).to_vec()).collect()
     }
 
-    /// The composer's first row: the last row that starts with the prompt mark.
     fn composer_row(rows: &[String]) -> usize {
         rows.iter()
             .rposition(|row| row.starts_with('›'))
@@ -2657,8 +2269,6 @@ mod tests {
         }
     }
 
-    /// An answer cut at the length limit and the turn that goes on from it (`tongs chat`, design §6.3) are two model turns
-    /// the core streams one after the other: the transcript keeps every piece of text, in order.
     #[test]
     fn the_text_of_a_cut_answer_and_of_the_turn_that_goes_on_from_it_are_both_in_the_transcript_in_order()
      {
@@ -2682,9 +2292,6 @@ mod tests {
     #[test]
     fn a_recorded_tick_that_changed_what_the_view_shows_asks_for_a_frame_and_one_that_did_not_asks_for_nothing()
      {
-        // A tick in a log is the clock as the runtime's own is, so what `State::tick` says of it ([`Ticked`]) comes back
-        // as an effect and cannot be dropped: the tick that ends a movement is a frame the runtime draws, or its last
-        // frame is never drawn.
         let mut s = state(60, 12);
         assert_eq!(
             reduce(&mut s, Msg::Tick { at: Mono(80) }),
@@ -2726,8 +2333,6 @@ mod tests {
 
     #[test]
     fn what_settles_in_the_slot_is_the_last_row_put_while_it_settles() {
-        // A turn ended with a meter, which is settling in its slot (its rows end in a blank), after prose that ended in
-        // a row of words: the transcript ends with the meter's blank, as it will when the slot commits.
         let mut s = state(60, 12);
         type_text(&mut s, "q");
         enter(&mut s);
@@ -2756,9 +2361,6 @@ mod tests {
 
     #[test]
     fn the_blank_row_that_ends_a_turn_is_there_whichever_frame_each_of_its_events_arrived_in() {
-        // The turn ends with no counts and no answer text, after a tool (A), after a tool while the last turn's meter
-        // still settles (B), and with no tool at all while it does (C). Each is drawn with every event in its own frame
-        // and with all of them in one: the rows are the same, and the transcript ends with one blank row.
         let tool_started = UiEvent::ToolStarted {
             id: 1,
             name: "shell".to_owned(),
@@ -2791,7 +2393,6 @@ mod tests {
                     }
                 };
                 if settling {
-                    // The run's meter is settling in its slot when the next run starts, resumed with no echo.
                     frame(&mut s, &mut all, delta("Hi."));
                     frame(
                         &mut s,
@@ -3083,9 +2684,9 @@ mod tests {
             },
         );
         let (rows, _) = screen(&s);
-        // 2026-12-12: re-pinned. The row starts with Gleed's eyes and a space, where it started with the ember's glyph
-        // and a space; 2 400 ms is the clock's 30th tick, the wink's fourth frame (30 / 4 leaves 7, and 7 leaves 3 of
-        // 4). FAIL-first: red against the old lead (`∙ waiting: rate limited · retry 2 of 5 in 4s (2s) ───`).
+        // RE-PIN(2026-12-12): The row starts with Gleed's eyes and a space, where it started with the ember's glyph and
+        // a space; 2 400 ms is the clock's 30th tick, the wink's fourth frame (30 / 4 leaves 7, and 7 leaves 3 of 4).
+        // FAIL-first: red against the old lead (`∙ waiting: rate limited · retry 2 of 5 in 4s (2s) ───`).
         assert!(
             rows.iter()
                 .any(|r| r.starts_with("▗╺ waiting: rate limited · retry 2 of 5 in 4s (2s) ───")),
@@ -3345,12 +2946,9 @@ mod tests {
         );
     }
 
-    /// The sandbox's hint for a person as the core words it, in both of its forms (`Sandbox::hint_forms`): the short one,
-    /// and the one for a screen too narrow for it.
     const SANDBOX_HINT: &str = "sandbox: commands can write only in the work folder and $TMPDIR";
     const SANDBOX_HINT_SHORTER: &str = "sandbox: commands can write only in the work folder";
 
-    /// A turn with the tool `name` running as call `id`, then finished as `outcome` with `reason`: the rows that became final.
     fn finished_rows(
         s: &mut State,
         id: u64,
@@ -3458,7 +3056,6 @@ mod tests {
             ],
             "a deny rule's refusal names the rule, which its row does not"
         );
-        // FAIL-first: the rows below must have none, whatever the host sent with them.
         for (id, outcome, why) in [
             (5, failed.clone(), Reason::Unsaid),
             (6, ToolOutcome::Done { exit: Some(0) }, said("stray")),
@@ -3504,7 +3101,6 @@ mod tests {
 
     #[test]
     fn a_sandbox_reason_row_takes_the_first_form_that_fits_and_cuts_the_shortest_below_that() {
-        // Two cells of indent, then the form: the short hint is 63 characters, the shorter one 51.
         for (cols, row) in [
             (80, SANDBOX_HINT),
             (64, SANDBOX_HINT_SHORTER),
@@ -3619,7 +3215,6 @@ mod tests {
             "the thought's rows, two cells in, under the head: {:?}",
             &rows[head..(head + 4).min(rows.len())]
         );
-        // The tool row that follows makes the thought final: its head says how long, and its rows stand in the scrollback.
         event(
             &mut s,
             UiEvent::ToolStarted {
@@ -3748,7 +3343,6 @@ mod tests {
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
         let (rows, _) = screen(&s);
         assert_eq!(text_rows(&rows), 4, "folded again");
-        // With text typed the key is the composer's end of line: nothing opens, and the hint row does not name it.
         type_text(&mut s, "x");
         assert_eq!(reduce(&mut s, Msg::Key(Key::ctrl('e'))), []);
         let (rows, _) = screen(&s);
@@ -3842,7 +3436,6 @@ mod tests {
             price: Price::default(),
             prompt: None,
         };
-        // No tree yet: the overlay opens empty and keeps the keys meant for it; Enter picks nothing and closes it.
         assert!(
             reduce(&mut s, Msg::Key(Key::ctrl('t'))).is_empty() && s.holds_keys(),
             "no tree yet: the overlay opens, empty, without a bell"
@@ -5071,7 +4664,6 @@ mod tests {
                 text: "this run is unattended.".to_owned(),
             },
         );
-        // A row of the transcript goes to the scrollback, above the live region.
         let rows = committed(&mut s);
         let noted: Vec<&String> = rows
             .iter()
@@ -5270,8 +4862,8 @@ mod tests {
 
     #[test]
     fn v_shows_the_whole_call_and_its_keys_still_decide() {
-        // 2026-12-12: re-pinned. The range in the view's last row is `1-9 of 40`: a hyphen where it was an en
-        // dash, which is East Asian Ambiguous. The numbers are the same, and the row keeps its width.
+        // RE-PIN(2026-12-12): The range in the view's last row is `1-9 of 40`: a hyphen where it was an en dash, which
+        // is East Asian Ambiguous. The numbers are the same, and the row keeps its width.
         let mut s = state(60, 12);
         type_text(&mut s, "go");
         enter(&mut s);
@@ -5362,7 +4954,6 @@ mod tests {
             if whole {
                 reduce(&mut s, Msg::Key(Key::char('v')));
             }
-            // Drive the clock only as the UI asks, as a runtime does.
             let mut now = s.now.0;
             while let Some(interval) = s.tick_interval() {
                 if card(&s).is_some_and(|(card, _)| card.arm == Arm::Armed) {
@@ -5388,8 +4979,6 @@ mod tests {
 
     #[test]
     fn an_armed_card_asks_for_the_clock_only_for_its_counter() {
-        // Written before the run: once a card has armed nothing moves on the person's turn and only the
-        // elapsed counter, whole seconds, changes: a second between ticks whatever the motion and the focus.
         for (motion, focused) in [
             (Motion::Full, true),
             (Motion::Reduced, true),
@@ -5406,9 +4995,6 @@ mod tests {
                 now += TICK_MS;
                 at(&mut s, now);
             }
-            // Changed 2026-12-10 (tongs71, item 2): a second after the arming tick, which put the counter's turn up to
-            // 0.48 s after the second. The card showed at `now0` and armed on the 5th tick (400 ms, `ARM_MS`), so its
-            // counter next turns at 1 000 ms: 600 ms away, and the tick is asked for then.
             assert_eq!(
                 s.tick_interval(),
                 Some(600),
@@ -5575,7 +5161,6 @@ mod tests {
         assert_eq!(Crumb::Cool.heat(), None, "a cool crumb shows the ember");
     }
 
-    /// The tree the glow tests move on: node 2 is another branch of the same session.
     fn moved_tree() -> TreeSnapshot {
         let mut tree = tree_with_prompts();
         tree.active = NodeId(2);
@@ -5862,7 +5447,6 @@ mod tests {
         }
     }
 
-    /// A turn runs and a shell call waits for the person, armed.
     fn armed_card(s: &mut State) {
         event(
             s,
@@ -6005,7 +5589,6 @@ mod tests {
             screen(&s).0.iter().any(|r| r.starts_with("editing turn")),
             "editing the active turn"
         );
-        // A turn the person did not send: a retry from the tree (`r` in the CLI's tree).
         event(&mut s, UiEvent::TurnStarted);
         event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
         let (rows, _) = screen(&s);
@@ -6107,7 +5690,6 @@ mod tests {
         }
     }
 
-    /// The state after the person began editing the active turn's message from the tree.
     fn editing_from_the_tree() -> State {
         let mut s = state(60, 12);
         event(
@@ -6128,7 +5710,6 @@ mod tests {
     #[test]
     fn a_turn_restored_from_the_journal_leaves_an_edit_in_progress_as_it_was() {
         let mut s = editing_from_the_tree();
-        // The path a switch went to, drawn again: a past turn, which starts nothing.
         event(
             &mut s,
             UiEvent::UserMessage {
@@ -6150,8 +5731,6 @@ mod tests {
         );
     }
 
-    /// The state after the person began editing the active turn's message, which was sent as `//new topic` and is
-    /// stored as `/new topic`: a text that is a command line when it is typed as a message.
     fn editing_a_command_shaped_message() -> State {
         let mut s = state(60, 12);
         let mut tree = tree_with_prompts();
@@ -6163,7 +5742,6 @@ mod tests {
         s
     }
 
-    /// The restored turn a switch plays over an edit: its message, its answer and its end.
     fn play_a_restored_turn(s: &mut State) {
         event(
             s,
@@ -6187,7 +5765,6 @@ mod tests {
                 };
                 let mut s = state(80, 12);
                 let mut tree = tree_with_prompts();
-                // The branch point of an edit of the active turn's message is its parent: node 2.
                 tree.nodes[1].price = price;
                 event(&mut s, UiEvent::TreeChanged { tree });
                 reduce(&mut s, Msg::Key(Key::ctrl('t')));

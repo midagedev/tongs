@@ -1,6 +1,3 @@
-//! The images on a path, for the meter and the policy: what the next request carries, and of that what no answer has
-//! counted yet. Built from entries alone: no session, no engine.
-
 use std::sync::Arc;
 
 use tongs_core::clock::Clock;
@@ -20,7 +17,6 @@ use tongs_core::wire::{RequestFields, WireProfile};
 
 use crate::chat::tree::{PathImages, path_images, resume_card};
 
-/// A path under construction: each entry's parent is the one before.
 pub(super) struct Path {
     ids: SeqIds,
     entries: Vec<Arc<Entry>>,
@@ -56,12 +52,10 @@ impl Path {
         }))
     }
 
-    /// An answer whose request the engine counted (`reported`) or did not.
     pub(super) fn answer(&mut self, reported: bool) {
         self.answer_counting(reported, None);
     }
 
-    /// An answer that carries the `speed` its request measured, or none (an entry written before speed was kept).
     pub(super) fn answer_speed(&mut self, speed: Option<Speed>) {
         self.answer_counting(true, Some(Tokens::new(10)));
         if let Some(entry) = self.entries.pop()
@@ -74,12 +68,10 @@ impl Path {
         }
     }
 
-    /// The entries so far, in order.
     pub(super) fn entries(&self) -> &[Arc<Entry>] {
         &self.entries
     }
 
-    /// [`Path::answer`] that also reports `completion` tokens.
     fn answer_counting(&mut self, reported: bool, completion: Option<Tokens>) {
         self.push(EntryBody::Assistant(AssistantEntry {
             answer: Answer {
@@ -115,7 +107,6 @@ impl Path {
         }));
     }
 
-    /// A tool entry that returned `images` pictures.
     fn tool(&mut self, images: usize) {
         let image = |n: usize| {
             ToolImage::new(
@@ -140,7 +131,6 @@ impl Path {
         }));
     }
 
-    /// An answer that calls `read` as `c1`, with no counts.
     pub(super) fn call(&mut self) {
         self.push(EntryBody::Assistant(AssistantEntry {
             answer: Answer {
@@ -173,7 +163,6 @@ impl Path {
         }));
     }
 
-    /// The tool entry of call `c1` holding `image`.
     fn tool_of(&mut self, image: &CheckedImage) {
         self.push(EntryBody::Tool(ToolEntry {
             call: CallId::new("c1"),
@@ -189,7 +178,6 @@ impl Path {
         }));
     }
 
-    /// The tool entry that answers call `c1` with text only.
     pub(super) fn reply(&mut self) {
         self.push(EntryBody::Tool(ToolEntry {
             call: CallId::new("c1"),
@@ -202,12 +190,10 @@ impl Path {
         }));
     }
 
-    /// A context note of `kind`, written as the host writes one.
     pub(super) fn note(&mut self, kind: NoteKind) -> EntryId {
         self.push(EntryBody::Note(NoteEntry::of(kind, format!("note {kind}"))))
     }
 
-    /// The tree of the entries so far, as the journal's tree holds them, and the view the overlay reads.
     pub(super) fn view(&self) -> TreeView {
         let mut entries = self.entries.iter();
         let root = entries.next().expect("a path has its header");
@@ -323,9 +309,6 @@ fn a_compaction_drops_what_it_summarized_and_what_the_kept_turn_carries_is_uncou
     );
 }
 
-/// The review's F1: a session whose turn read a picture is priced all the way down, and the resume card, which reads
-/// the price of the head's tip, says what the next request re-reads instead of "unknown". Built through the journal,
-/// which holds the picture's bytes as a session does.
 #[tokio::test]
 async fn the_resume_card_of_a_session_that_read_a_picture_is_priced() {
     use tongs_core::clock::FixedClock;
@@ -360,8 +343,6 @@ async fn the_resume_card_of_a_session_that_read_a_picture_is_priced() {
         .with_blobs(Some(Arc::clone(&store) as Arc<dyn BlobStore>));
     journal.put_image(&red).await.unwrap();
     let mut path = Path::new();
-    // The same entries as the journal's, on the journal's own root: user, an answer with a call, the call's picture, the
-    // final answer with its counts.
     path.entries = vec![Arc::new(root)];
     path.ids = ids;
     path.user();

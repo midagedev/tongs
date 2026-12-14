@@ -1,5 +1,3 @@
-//! The four modes: their words, the cycle, what each asks, and the one gate on `all`.
-
 use super::*;
 use crate::tools::ApprovalMode::{All, Ask, Edits, Plan};
 

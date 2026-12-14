@@ -1,11 +1,3 @@
-//! `tell`: the model's one way to say something to whoever started the run, while it works (design §7.9).
-//!
-//! It is registered only when the host attached an [`Outbox`], so a session without one lists the tools it always did.
-//! It writes one line to the file the launcher named and nothing else: no path comes from the model, no file of the work
-//! folder is touched, so its plan lists no effect and no mode asks about it. The line says which session and turn it
-//! comes from, so a reader that sees a line twice (a crash between the write and the call's `tool` entry leaves the call
-//! `not_run`, and the model may call again) can tell which.
-
 use std::sync::Arc;
 
 use serde::Deserialize;
@@ -26,29 +18,21 @@ const DESCRIPTION: &str = "Tell the program or person that started this run some
 
 const SCHEMA: &str = r#"{"type":"object","properties":{"text":{"type":"string","description":"What to tell them, a few sentences at most."}},"required":["text"],"additionalProperties":false}"#;
 
-/// What the model reads after its line was written.
 const CONFIRMATION: &str =
     "told: your message was written to the outbox of whoever started this run.";
 
-/// What the tool takes.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
     text: String,
 }
 
-/// The `tell` tool: appends one line to the outbox.
 pub struct TellTool {
     spec: ToolSpec,
     outbox: Arc<Outbox>,
 }
 
 impl TellTool {
-    /// The tool over `outbox`, with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new(outbox: Arc<Outbox>) -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(ToolName::new("tell")?.as_str(), DESCRIPTION, SCHEMA)?,
@@ -62,19 +46,12 @@ impl Tool for TellTool {
         &self.spec
     }
 
-    /// The text is checked here, so a call that cannot be written is refused before it runs. The plan lists no effect:
-    /// the file is the launcher's and is not part of the work folder, and the gate lets a call with no effect through in
-    /// every mode.
     fn plan(&self, arguments: &str, _cx: &ToolCx) -> Result<Plan, ToolError> {
         let args: Args = parse_args(self.spec.name(), arguments)?;
         Outbox::check(&args.text)?;
         Ok(Plan::new(self.spec.name().clone(), arguments, Vec::new()))
     }
 
-    /// # Cancel safety
-    ///
-    /// A call cancelled before its write starts writes nothing. Once started the write is not withdrawn: the line is one
-    /// write call, whole or absent.
     fn run<'a>(
         &'a self,
         plan: Plan,

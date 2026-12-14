@@ -2,7 +2,6 @@ use std::io::{self, Read};
 
 use super::*;
 
-/// A source of `len` zero bytes that counts how many it was asked to give.
 struct Counting {
     left: u64,
     given: u64,
@@ -63,7 +62,6 @@ fn a_head_is_the_start_of_text_unless_it_holds_a_nul_or_bytes_that_are_no_utf8()
     );
 }
 
-/// A work folder holding a real folder `d`, and a folder outside it that holds a file, under one temporary folder.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_read_below_a_folder_swapped_for_a_link_after_the_resolve_is_refused_and_the_file_outside_is_not_read()
@@ -77,7 +75,6 @@ async fn a_read_below_a_folder_swapped_for_a_link_after_the_resolve_is_refused_a
     let top = std::fs::canonicalize(&top).expect("the folder resolves");
     std::fs::write(top.join("outside/secret.txt"), "secret").expect("a file outside");
     let work = WorkFolder::new([top.join("root")]).expect("grant the folder");
-    // Resolved while `d` is a folder: the path is a list of link-free names, as the plan of a `read` holds it.
     let planned = work.resolve("d/secret.txt").expect("inside the folder");
     std::fs::rename(top.join("root/d"), top.join("root/d.moved")).expect("move the folder aside");
     std::os::unix::fs::symlink(top.join("outside"), top.join("root/d"))
@@ -87,7 +84,6 @@ async fn a_read_below_a_folder_swapped_for_a_link_after_the_resolve_is_refused_a
     })
     .await;
     std::fs::remove_dir_all(&top).ok();
-    // What was read is named only when it is an error: a file the link led to would be `Ok`, whatever it held.
     let read = read.map(|_| "a file was read");
     assert!(
         matches!(

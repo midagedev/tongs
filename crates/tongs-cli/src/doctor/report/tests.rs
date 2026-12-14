@@ -1,6 +1,3 @@
-//! The report from findings built by hand: the width of every line whatever a server wrote, what stops a terminal's
-//! controls, the exit of each way a run can end, the JSON object's facts, and the closing line of each state of `--save`.
-
 use std::path::Path;
 
 use serde_json::Value;
@@ -22,7 +19,6 @@ fn counts(prompt: u64, cached: u64) -> PromptCounts {
     }
 }
 
-/// One exact-repeat sample of the hosted granular probe.
 fn sample(prompt: u64, cached: u64) -> GranularSample {
     GranularSample {
         prompt: tokens(prompt),
@@ -34,7 +30,6 @@ fn model(text: &str) -> ReuseModel {
     text.parse().unwrap()
 }
 
-/// Every check passed.
 fn passing() -> Findings {
     Findings {
         requests: 4,
@@ -88,14 +83,11 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
     }
 }
 
-/// `asked` with the engine's entry declaring an `effort_field` that is no thinking budget, as `"effort_field":
-/// "reasoning_effort"` in the config file does.
 fn other_effort_field(mut asked: Seen<'_>) -> Seen<'_> {
     asked.entry_budget = EntryBudget::OtherEffortField;
     asked
 }
 
-/// The closing line where the budget, if one is kept, was declared by the server, which is what these tests keep.
 fn closing(kept: &Kept<'_>) -> String {
     closing_of(kept, true, "reasoning_budget")
 }
@@ -238,7 +230,6 @@ fn the_exit_is_zero_for_an_engine_that_runs_tools_and_the_named_one_of_what_stop
         found,
         Exit::Incomplete,
     ));
-    // The reuse check cut before any text does not stop a session that runs tools.
     let mut found = passing();
     found.reuse = Check::NotChecked(Skipped::CutNoRule {
         allowed: tokens(32),
@@ -273,7 +264,6 @@ fn the_exit_is_zero_for_an_engine_that_runs_tools_and_the_named_one_of_what_stop
         };
         cases.push(("the first request failed", found, exit));
     }
-    // Tools that work stand even when the other checks failed: a server that sends no usage can still run a session.
     let mut found = passing();
     found.usage = Check::Failed(Failure::NoUsage);
     found.cached = Check::NotDeclared;
@@ -348,8 +338,6 @@ fn the_json_names_a_failed_check_a_check_not_made_and_one_the_server_declares_no
     assert_eq!(object["kept"]["state"], "nothing_measured");
 }
 
-// 2026-12-12: the `budget` row asks nothing and says `not declared` for a server whose `/props` names no budget, whatever the
-// checks found.
 #[test]
 fn the_budget_row_says_not_declared_whatever_was_found_and_is_no_check() {
     let row = "– budget not declared: set \"effort_field\": \"reasoning_budget\" (or \"budget_field\") in the entry";
@@ -382,7 +370,6 @@ fn the_budget_row_says_not_declared_whatever_was_found_and_is_no_check() {
         flat(&text).contains(row),
         "and of an engine whose first request failed: {text}"
     );
-    // It asks nothing: the object's count of requests and its checks are the findings', the row adds neither.
     let object = parsed(&json(&seen(&engine, None, &found), &Kept::Nothing));
     assert_eq!(object["requests"], 4);
     assert_eq!(
@@ -392,8 +379,6 @@ fn the_budget_row_says_not_declared_whatever_was_found_and_is_no_check() {
     );
 }
 
-// 2026-12-12: `reasoning_budget: "request"` is the one declaration read: the row passes and says what the server takes, the
-// `will` lines say what tongs sends and when, `--json` carries the word, and the closing line names the fact to keep.
 #[test]
 fn a_server_that_declares_a_budget_per_request_has_a_passing_row_and_a_line_of_what_tongs_will_send()
  {
@@ -441,7 +426,6 @@ fn a_server_that_declares_a_budget_per_request_has_a_passing_row_and_a_line_of_w
     assert_eq!(object["declared"]["reasoning_budget"], "request");
     assert_eq!(object["kept"]["thinking_budget"], "request");
     assert_eq!(object["kept"]["state"], "saved");
-    // A server that says nothing: null, and no `will` line about a budget.
     let silent = parsed(&json(&seen(&engine, None, &found), &NOT_ASKED));
     assert!(silent["declared"]["reasoning_budget"].is_null());
     assert!(silent["kept"]["thinking_budget"].is_null());
@@ -483,10 +467,6 @@ fn a_budget_in_another_word_is_shown_as_the_server_wrote_it_and_declared_to_noth
     assert!(object["kept"]["thinking_budget"].is_null());
 }
 
-// 2026-12-13: an entry whose `effort_field` is `reasoning_effort` (a hosted glm-5.4's, say) makes tongs send that and no
-// thinking budget, whatever `/props` says of `reasoning_budget`. The `budget` row then asked for `"effort_field":
-// "reasoning_budget"` over the entry's own choice, or passed on a declaration nothing sends for, and `tongs will:` said
-// a budget would be asked for. The row says the budget is not used, and no line offers one.
 #[test]
 fn an_entry_that_sets_another_effort_field_is_asked_for_no_budget_whatever_the_server_declares() {
     let engine = id();
@@ -589,7 +569,6 @@ fn the_closing_line_names_a_declared_budget_beside_the_measured_facts_with_its_s
     );
 }
 
-/// `text`'s words with single spaces: lines wrapped at the width, as one.
 fn joined(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -721,8 +700,6 @@ fn a_cut_answer_is_not_called_a_failure_and_the_lines_claim_no_trouble_with_tool
     assert_eq!(object["checks"]["tools"]["status"], "not_checked");
     assert_eq!(object["checks"]["tools"]["why"], "cut_by_limit");
     assert_eq!(object["can_run_tools"], false);
-    // The reuse check after answers the limit cut: its row shows the counts, its line says why no rule was read, and it
-    // still offers `--reuse`.
     let mut found = passing();
     found.reuse = Check::NotChecked(Skipped::CutNoRule {
         allowed: tokens(32),
@@ -745,8 +722,6 @@ fn a_cut_answer_is_not_called_a_failure_and_the_lines_claim_no_trouble_with_tool
             && line.contains("pass --reuse SPEC")),
         "{lines:?}"
     );
-    // A plain answer the model ended with nothing: a session asks again and sends none back, so no extension was asked and
-    // the reuse check says that, with the repeat's own counts still on the cached row.
     let mut found = passing();
     found.reuse = Check::NotChecked(Skipped::HeldNothing);
     let shown = flat(&text(&seen(&engine, None, &found), &NOT_ASKED));
@@ -774,7 +749,6 @@ fn a_cut_answer_is_not_called_a_failure_and_the_lines_claim_no_trouble_with_tool
     );
 }
 
-/// The report's text with its line breaks and the indents after them read as single spaces.
 fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
@@ -831,7 +805,6 @@ fn a_prompt_rate_that_left_out_a_start_up_read_says_so_and_the_object_keeps_it()
 
 #[test]
 fn the_header_breaks_between_its_parts_never_inside_one_and_does_not_say_the_name_twice() {
-    // bloomery-serve names itself in its build: the software and the build are one part.
     let declared = Declaration {
         software: Some("bloomery".to_owned()),
         build: Some("bloomery-serve 0.4.6 (abc85f3b6ee7)".to_owned()),
@@ -849,8 +822,6 @@ fn the_header_breaks_between_its_parts_never_inside_one_and_does_not_say_the_nam
         "bloomery-serve 0.4.6 (abc85f3b6ee7) · model qwen4 · 4 slots · window 262144"
     );
     assert!(first.chars().count() <= WIDTH, "{first}");
-    // The build does not begin with the software's name here, so the line is the 84 columns the first run showed: the
-    // window and its number move to the next line together.
     let spelled = Declaration {
         software: Some("Bloomery".to_owned()),
         ..declared.clone()
@@ -865,7 +836,6 @@ fn the_header_breaks_between_its_parts_never_inside_one_and_does_not_say_the_nam
         ],
         "{shown}"
     );
-    // A model name that fills the line moves the window to the next line, whole, and keeps every line inside the width.
     engine.served_model =
         ModelName::new("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf-with-a-long-name");
     let shown = text(&seen(&engine, Some(&declared), &found), &NOT_ASKED);
@@ -885,8 +855,6 @@ fn the_header_breaks_between_its_parts_never_inside_one_and_does_not_say_the_nam
     );
 }
 
-// 2026-12-13 (#22): a 2xx to the budget probe does not confirm the server read the field; the row is open (`–`), not a
-// pass (`✓`), names the field and budget asked for, and says plainly the answer gave no sign it was read.
 #[test]
 fn an_unconfirmed_2xx_budget_probe_is_marked_open_and_names_the_field_without_claiming_it_applied()
 {
@@ -906,8 +874,6 @@ fn an_unconfirmed_2xx_budget_probe_is_marked_open_and_names_the_field_without_cl
     assert_eq!(object["budget_ask"]["field"], "reasoning_budget");
 }
 
-// 2026-12-13 (issue #27): when a small declared window clamped the tool question's max_tokens, the tools row says so
-// and the JSON carries the clamped ceiling.
 #[test]
 fn a_clamped_tool_answer_ceiling_is_named_in_the_tools_row_and_json() {
     let mut found = passing();
@@ -945,8 +911,6 @@ fn a_clamped_tool_answer_ceiling_is_named_in_the_tools_row_and_json() {
     );
 }
 
-// 2026-12-13: the engine's entry may name its window (`context`), and a session uses that one. The report says so, and never
-// asks for what the entry already holds, whether the server declares none or another.
 #[test]
 fn a_window_the_entry_names_is_said_to_be_the_one_used_where_the_server_declares_none() {
     let engine = id();
@@ -1006,7 +970,6 @@ fn a_window_the_entry_names_overrides_the_one_the_server_declares_and_both_are_n
             line.chars().count()
         );
     }
-    // The same number in both places is no difference: the server's window is said as it was, with no override.
     let same = Declaration {
         window: Some(tokens(1_000_000)),
         ..declared.clone()
@@ -1026,9 +989,6 @@ fn a_window_the_entry_names_overrides_the_one_the_server_declares_and_both_are_n
     );
 }
 
-// 2026-12-13: a hosted API's cache holds nothing of a prompt under a thousand-odd tokens, and a probe's prompts are a few
-// hundred: a repeat that reused nothing of one is said with that, after the sentence that was always there, and every line
-// still fits the width.
 #[test]
 fn a_repeat_that_reused_nothing_of_a_short_prompt_is_said_with_what_a_hosted_cache_needs() {
     let engine = id();
@@ -1056,7 +1016,6 @@ fn a_repeat_that_reused_nothing_of_a_short_prompt_is_said_with_what_a_hosted_cac
             line.chars().count()
         );
     }
-    // A prompt of the size a session's are says nothing of a minimum: the sentence stands alone.
     found.reuse = Check::Failed(Failure::NoReuse {
         prompt: tokens(1024),
     });
@@ -1070,7 +1029,6 @@ fn a_repeat_that_reused_nothing_of_a_short_prompt_is_said_with_what_a_hosted_cac
     );
 }
 
-/// Every line of `text` fits the width.
 fn fits(text: &str) {
     for line in text.lines() {
         assert!(
@@ -1081,9 +1039,6 @@ fn fits(text: &str) {
     }
 }
 
-// 2026-12-14: `--hosted-cache` measured `granular:1024:128` over the plain questions' `no_reuse`: the row passes with the
-// rule and the probe's evidence, every line fits the width, `tongs will:` judges each request against that rule's floor
-// (as any measured rule, never no_floor), the object carries the rule, and the closing line names the fact --save keeps.
 #[test]
 fn a_measured_hosted_cache_rule_passes_the_reuse_row_names_its_floor_and_is_the_fact_kept() {
     let engine = id();
@@ -1173,9 +1128,6 @@ fn a_measured_hosted_cache_rule_passes_the_reuse_row_names_its_floor_and_is_the_
     );
 }
 
-// 2026-12-14: the hosted granular probe found even its long prompt cached nothing: the row fails with the prompt's length
-// and the requests it cost, the line says no floor with that why, and the object names it. Nothing falls back to the plain
-// questions' row unsaid.
 #[test]
 fn a_hosted_probe_that_cached_nothing_even_of_its_long_prompt_fails_the_row_with_its_length() {
     let engine = id();
@@ -1223,8 +1175,6 @@ fn a_hosted_probe_that_cached_nothing_even_of_its_long_prompt_fails_the_row_with
     );
 }
 
-// 2026-12-14: a probe that stopped at its bound is open (–, not_checked), one whose counts fit no granular rule fails (✗,
-// no_rule_fits), a request that failed is named, and one that saw no counts is not reported: each named, never silent.
 #[test]
 fn a_hosted_probe_that_stopped_at_its_bound_or_saw_counts_no_granular_rule_fits_is_named() {
     let engine = id();

@@ -1,13 +1,9 @@
-//! Addresses: a work-folder file as a `file://` address and back, and the local web addresses `page` opens.
-
 use std::path::{Path, PathBuf};
 
-/// The bytes a path keeps as they are in a `file://` address: RFC 3986's unreserved characters and the separator.
 fn kept(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
 }
 
-/// `path` (absolute) as a `file://` address, every other byte percent-encoded.
 #[must_use]
 pub(crate) fn file_address(path: &Path) -> String {
     let mut address = String::from("file://");
@@ -23,13 +19,10 @@ pub(crate) fn file_address(path: &Path) -> String {
     address
 }
 
-/// The hex digit of a nibble, upper case as RFC 3986 §2.1 prefers.
 fn digit(nibble: u8) -> char {
     char::from_digit(u32::from(nibble), 16).map_or('0', |digit| digit.to_ascii_uppercase())
 }
 
-/// The path a `file://` address names, its query and fragment dropped and its escapes decoded; `None` for another
-/// scheme, a host other than none or `localhost`, or a bad escape.
 #[must_use]
 pub(crate) fn file_path(address: &str) -> Option<PathBuf> {
     let rest = address.strip_prefix("file://")?;
@@ -52,7 +45,6 @@ pub(crate) fn file_path(address: &str) -> Option<PathBuf> {
     path_of(bytes)
 }
 
-/// The address of the folder `address` is in: up to and including its last `/`, its query and fragment dropped.
 #[must_use]
 pub(crate) fn directory(address: &str) -> String {
     let path = address.split(['?', '#']).next().unwrap_or(address);
@@ -62,8 +54,6 @@ pub(crate) fn directory(address: &str) -> String {
         .to_owned()
 }
 
-/// Whether `address` is a web address on this machine: `http` or `https` to `localhost`, `127.0.0.1` or `[::1]`, with
-/// any port and path. Another host is the internet, which `page` does not open.
 #[must_use]
 pub(crate) fn is_local_web(address: &str) -> bool {
     let Some(rest) = address
@@ -97,27 +87,23 @@ pub(crate) fn is_local_web(address: &str) -> bool {
         )
 }
 
-/// A hex digit's value.
 fn hex(byte: u8) -> Option<u8> {
     char::from(byte)
         .to_digit(16)
         .and_then(|digit| u8::try_from(digit).ok())
 }
 
-/// A path's bytes as the system holds them.
 #[cfg(unix)]
 fn path_bytes(path: &Path) -> Vec<u8> {
     use std::os::unix::ffi::OsStrExt as _;
     path.as_os_str().as_bytes().to_vec()
 }
 
-/// A path's bytes, through UTF-8 (no other systems are built).
 #[cfg(not(unix))]
 fn path_bytes(path: &Path) -> Vec<u8> {
     path.to_string_lossy().as_bytes().to_vec()
 }
 
-/// The path of these bytes.
 #[cfg(unix)]
 #[expect(
     clippy::unnecessary_wraps,
@@ -128,7 +114,6 @@ fn path_of(bytes: Vec<u8>) -> Option<PathBuf> {
     Some(PathBuf::from(std::ffi::OsString::from_vec(bytes)))
 }
 
-/// The path of these bytes, which must be UTF-8 here.
 #[cfg(not(unix))]
 fn path_of(bytes: Vec<u8>) -> Option<PathBuf> {
     String::from_utf8(bytes).ok().map(PathBuf::from)

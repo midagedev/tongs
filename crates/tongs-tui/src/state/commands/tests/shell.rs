@@ -1,12 +1,8 @@
-//! A shell line (`!cmd`) through the state: what Enter does with it, what the transcript and the live region show, the
-//! phase the chat is in while it runs, the rule for what is typed meanwhile, and the refusals.
-
 use crate::event::{ShellEnd, Stop, UiEvent};
 use crate::msg::{Effect, Key, KeyCode, Msg};
 use crate::state::tests::{committed, delta, enter, event, screen, state, type_text};
 use crate::state::{State, reduce};
 
-/// A state with a session open, its opening rows read.
 fn opened(cols: u16, rows: u16) -> State {
     let mut s = state(cols, rows);
     event(
@@ -158,8 +154,6 @@ fn a_bang_that_does_not_start_the_draft_is_part_of_a_message() {
 
 #[test]
 fn the_hint_says_runs_as_a_command_only_for_a_draft_enter_would_run() {
-    // 2026-12-11 (review finding): `!` alone and a draft of several lines are refused on Enter, so the hint
-    // that said they run as a command was not true of them.
     for (draft, runs) in [
         ("!ls", true),
         ("! ls -la", true),
@@ -275,7 +269,6 @@ fn a_stopped_turn_gives_a_queue_of_messages_and_shell_lines_back_in_the_order_th
         "one text, each line where it was typed"
     );
 
-    // A queue that opens with a shell line comes back in order too.
     let mut s = opened(100, 24);
     run_line(&mut s, "go");
     for line in ["!pwd", "then this", "!ls"] {
@@ -405,7 +398,6 @@ fn what_a_command_wrote_is_neutralised_and_bounded() {
         15,
         "eight from the head and seven from the tail: {rows:?}"
     );
-    // The cut row also says how many bytes of the output the model reads: all of what the core kept, not the rows shown.
     assert!(
         rows.contains(&format!(
             "  … 85 rows not shown · the model reads {} bytes",
@@ -415,7 +407,6 @@ fn what_a_command_wrote_is_neutralised_and_bounded() {
     );
     assert!(rows.contains(&"  line 1".to_owned()) && rows.contains(&"  line 100".to_owned()));
 
-    // A screen too narrow for the bytes keeps the count of rows, which is what the cut is about.
     let mut s = opened(30, 24);
     event(&mut s, ran("seq", ShellEnd::Exited { code: 0 }, &many));
     let rows = committed(&mut s);
@@ -428,7 +419,6 @@ fn what_a_command_wrote_is_neutralised_and_bounded() {
         "no row is wider than the terminal: {rows:?}"
     );
 
-    // Output that fits the screen has no cut row, so it says nothing of bytes.
     let mut s = opened(100, 24);
     event(&mut s, ran("seq", ShellEnd::Exited { code: 0 }, "a\nb\n"));
     assert!(

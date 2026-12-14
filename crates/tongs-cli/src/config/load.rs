@@ -1,6 +1,3 @@
-//! The config file read from disk, and the starter `tongs config --init` writes. Blocking file IO, done before the
-//! async runtime starts (R19).
-
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::Path;
@@ -11,13 +8,6 @@ use super::path::{self, Place};
 use crate::app::Env;
 use crate::state_dir::Os;
 
-/// What `tongs config --init` writes: one engine for a server on this machine, with the keys that give it a floor and a
-/// meter and a comment line on what each wants of which server, and one for a hosted API that reads its key from a
-/// variable, to show the fields. It is valid input to [`File::parse`] (a test holds it to that); a line that starts with
-/// `//` is a comment there.
-///
-/// The `local` engine's two values are the ones both servers were measured to give a verdict of `met` with, on
-/// llama-server and on bloomery-serve (`--reuse live-append:1 --exclusive`).
 pub(crate) const STARTER: &str = r#"{
   "default": "local",
   "engines": {
@@ -39,7 +29,6 @@ pub(crate) const STARTER: &str = r#"{
 }
 "#;
 
-/// The config file as found: where it is, and what it holds when it is there.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Loaded {
     pub(super) place: Option<Place>,
@@ -47,34 +36,23 @@ pub(crate) struct Loaded {
 }
 
 impl Loaded {
-    /// Where the file is, or would be; `None` when no place could be named.
     pub(crate) fn place(&self) -> Option<&Place> {
         self.place.as_ref()
     }
 
-    /// The file's place and values, when it exists.
     pub(crate) fn found(&self) -> Option<(&Place, &File)> {
         self.place.as_ref().zip(self.file.as_ref())
     }
 }
 
-/// Finds and reads the config file: the one `flag` names, else `$TONGS_CONFIG`, else the platform's place. A file
-/// that is not there is no config, unless a person named it.
-///
-/// # Errors
-///
-/// [`Error::Unreadable`] for a file that cannot be read, and for a file a person named that is not there;
-/// [`Error::NotUtf8`]; then everything [`File::parse`] refuses.
 pub(crate) fn load(os: Os, flag: Option<&Path>, env: Env<'_>) -> Result<Loaded, Error> {
-    // R4 reason: with no place to look there is no file, which is a machine without a config, not a failure; `--init`
+    // WHY: with no place to look there is no file, which is a machine without a config, not a failure; `--init`
     // and a named file are the callers that need a place, and they have one or say so.
     let Ok(place) = path::resolve(os, flag, env) else {
         return Ok(Loaded::default());
     };
     let bytes = match fs::read(&place.path) {
         Ok(bytes) => bytes,
-        // A parent of the platform's place that is a file (`NotADirectory`) holds no config either: a machine that
-        // never had one keeps working as before.
         Err(error)
             if matches!(
                 error.kind(),
@@ -105,12 +83,6 @@ pub(crate) fn load(os: Os, flag: Option<&Path>, env: Env<'_>) -> Result<Loaded, 
     })
 }
 
-/// Writes [`STARTER`] where the config file goes, making its folder, and never over a file that is there.
-///
-/// # Errors
-///
-/// [`Error::NoPlace`] when no place can be named; [`Error::Exists`] when a file is there; [`Error::Write`] when the
-/// folder or the file cannot be made.
 pub(crate) fn init(os: Os, flag: Option<&Path>, env: Env<'_>) -> Result<Place, Error> {
     let place = path::resolve(os, flag, env).map_err(Error::NoPlace)?;
     let write = |error| Error::Write {
@@ -124,7 +96,6 @@ pub(crate) fn init(os: Os, flag: Option<&Path>, env: Env<'_>) -> Result<Place, E
     {
         fs::create_dir_all(folder).map_err(write)?;
     }
-    // `create_new` is the check and the creation in one step, so a file made in between is not written over.
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)

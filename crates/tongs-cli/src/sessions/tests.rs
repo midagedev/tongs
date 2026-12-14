@@ -26,11 +26,8 @@ use crate::failure::Failure;
 #[test]
 fn an_instant_is_its_utc_date_and_minute() {
     assert_eq!(utc(0), "1970-01-01 00:00Z", "the epoch");
-    // 2026-12-09 13:45:30.500 UTC.
     assert_eq!(utc(1_796_823_930_500), "2026-12-09 13:45Z");
-    // A leap day: 2024-02-29 23:59 UTC.
     assert_eq!(utc(1_709_251_140_000), "2024-02-29 23:59Z");
-    // The first minute of a year: 2000-01-01 00:00 UTC.
     assert_eq!(utc(946_684_800_000), "2000-01-01 00:00Z");
 }
 
@@ -40,22 +37,18 @@ fn id(n: u8) -> SessionId {
     SessionId::from_bytes(bytes)
 }
 
-/// The folder the lists and `--continue` are run in.
 fn here() -> WorkFolder {
     WorkFolder::new([std::env::temp_dir()]).unwrap()
 }
 
-/// The folder a session started in `here()` records.
 fn mine() -> Folder {
     Folder::started_in(&here())
 }
 
-/// A folder some other session started in.
 fn other() -> Folder {
     Folder::At(FolderPath::new("/work/other").unwrap())
 }
 
-/// The session number `n`, started in `folder`, last used at `at` ms, with `turns` turns.
 fn started_in(folder: Folder, n: u8, at: u64, turns: u32) -> Listed {
     Listed {
         session: id(n),
@@ -76,12 +69,10 @@ fn started_in(folder: Folder, n: u8, at: u64, turns: u32) -> Listed {
     }
 }
 
-/// The session number `n`, started in the folder the list is run in.
 fn used(n: u8, at: u64, turns: u32) -> Listed {
     started_in(mine(), n, at, turns)
 }
 
-/// The session number `n`, whose journal cannot be read.
 fn damaged(n: u8) -> Listed {
     Listed {
         session: id(n),
@@ -89,8 +80,6 @@ fn damaged(n: u8) -> Listed {
     }
 }
 
-/// What `latest` refuses with: how many sessions with turns belong to other folders, how many record none, and how many
-/// journals could not be read.
 #[derive(Debug, PartialEq, Eq)]
 struct Counts {
     elsewhere: usize,
@@ -106,7 +95,6 @@ const fn counts(elsewhere: usize, unrecorded: usize, unreadable: usize) -> Count
     }
 }
 
-/// The session `latest` picks, or the counts its refusal carries.
 fn picked(listed: &[Listed]) -> Result<SessionId, Counts> {
     latest(listed, &here())
         .map(|admitted| admitted.session())
@@ -127,7 +115,6 @@ fn picked(listed: &[Listed]) -> Result<SessionId, Counts> {
         })
 }
 
-/// Every order the `n` places can be taken in.
 fn orders(n: usize) -> Vec<Vec<usize>> {
     if n == 0 {
         return vec![Vec::new()];
@@ -195,8 +182,6 @@ fn a_journal_that_cannot_be_read_is_passed_over_even_when_it_is_listed_first() {
 #[test]
 fn only_a_session_started_in_this_folder_is_continued_whichever_is_newer_and_in_whatever_order_they_come()
  {
-    // Two sessions of this folder (1 older, 2 newer) and two of another (3 the newest of all, 4 in between): the newest of
-    // this folder's is the answer in every order the four are listed in, and the newest of the state directory is not.
     let all = || {
         [
             started_in(mine(), 1, 1_000, 1),
@@ -271,23 +256,18 @@ fn with_nothing_to_continue_the_refusal_counts_the_journals_that_could_not_be_re
 fn a_recorded_folder_stands_here_only_as_the_same_text_and_is_otherwise_elsewhere_by_name() {
     let work = here();
     let this = work.start().unwrap();
-    // (what the journal records, what it stands as).
     let table: [(Folder, &str); 7] = [
         (Folder::At(this.clone()), "here"),
         (Folder::Unrecorded, "unrecorded"),
         (other(), "elsewhere"),
-        // A folder that does not exist is simply another one: nothing reads the disk, and the text stays as recorded.
         (
             Folder::At(FolderPath::new("/work/gone/for/good").unwrap()),
             "elsewhere",
         ),
-        // Recorded text is compared as recorded: a trailing separator is another text (a recording never has one,
-        // since it is written from a granted root, so this is a journal edited by hand).
         (
             Folder::At(FolderPath::new(format!("{this}/")).unwrap()),
             "elsewhere",
         ),
-        // A folder inside this one, and the one that holds it, are not this one.
         (
             Folder::At(FolderPath::new(format!("{this}/inside")).unwrap()),
             "elsewhere",
@@ -356,12 +336,10 @@ fn a_list_run_where_the_current_folder_cannot_be_read_names_the_folders_and_mark
     );
 }
 
-/// The text of the folder `mine()` records.
 fn mine_text() -> String {
     here().start().unwrap().to_string()
 }
 
-/// The card of a session `listed` holds.
 fn card_of(listed: &Listed) -> &SessionCard {
     listed.card.as_ref().expect("a readable session")
 }
@@ -403,7 +381,6 @@ fn a_session_is_admitted_by_its_own_folder_and_by_nothing_else_but_here() {
     );
 }
 
-/// The folder `work` starts in, as a journal records it.
 fn mine_folder_of(work: &WorkFolder) -> Folder {
     Folder::started_in(work)
 }
@@ -473,8 +450,6 @@ fn the_list_line_is_one_inert_line_whatever_the_folder_and_the_title_hold() {
     );
 }
 
-/// A store that counts what is read through it, over a `MemStore`: the reads of a whole journal, the reads of a first
-/// line, and the bytes that came back from either.
 #[derive(Default)]
 struct Counting {
     inner: MemStore,
@@ -539,7 +514,6 @@ impl Store for Counting {
     }
 }
 
-/// The journal of session `n` started in `work`'s folder with `entries` user messages after its header, as lines.
 fn journal_of(n: u8, work: &WorkFolder, entries: usize) -> (Vec<u8>, usize) {
     let ids = SeqIds::new();
     let mut lines = Vec::new();
@@ -602,7 +576,6 @@ async fn a_journal_of_ten_thousand_entries_is_admitted_by_reading_its_first_line
         lines.len()
     );
 
-    // The instrument counts a whole read: the viewer's read of the same journal is one read of every byte.
     Journal::view(&store, id(1)).await.unwrap();
     assert_eq!(
         (
@@ -652,12 +625,10 @@ async fn a_journal_whose_header_is_torn_or_not_a_header_is_the_opens_failure_and
     let work = here();
     let (lines, header_len) = journal_of(3, &work, 1);
     let store = MemStore::new();
-    // The first line without its newline: nothing whole is in the journal.
     store
         .create(&id(3), &lines[..header_len - 1])
         .await
         .unwrap();
-    // A first line that is an entry but no header.
     let user_first = &lines[header_len..];
     store.create(&id(4), user_first).await.unwrap();
     for (what, session) in [
@@ -675,8 +646,6 @@ async fn a_journal_whose_header_is_torn_or_not_a_header_is_the_opens_failure_and
 #[tokio::test]
 async fn a_session_whose_first_line_is_past_the_bound_is_refused_with_the_way_out_that_names_here()
 {
-    // A header written by a host that bounds nothing: its system text alone is the bound, so its line is over it. The
-    // open reads the whole journal, so `--here` opens it; the folder check reads one line, and cannot.
     let work = here();
     let ids = SeqIds::new();
     let header = Entry {

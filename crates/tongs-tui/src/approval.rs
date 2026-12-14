@@ -1,21 +1,3 @@
-//! The approval card: a tool call held until the person decides, drawn in the live region under the conversation so
-//! what led to it stays in view.
-//!
-//! ```text
-//! ╭─ shell wants to run
-//! │  $ rm -rf target && cargo build --release
-//! │    in ~/src/parser
-//! ╰─ y allow once   a always   n reject
-//! ```
-//!
-//! The card is held in a bracket (bold `heat(5)` while arming, the accent once armed). A command is
-//! shown whole, wrapped; a diff shows its lines coloured by kind with its size in the head, cut with a count when the
-//! screen is short. The choice that Enter takes is bold and underlined (on [`Tint::Selected`] when surfaces are on);
-//! `y`, `a` and `n` choose directly. A terminal
-//! with fewer than three rows to spare gets the one-row form `? shell rm -rf… [y/a/n]`. Nothing is approved unseen:
-//! `v` opens the whole call on the alternate screen, every line wrapped rather than cut, scrolled with the arrows and
-//! decided with the same keys; `esc` goes back to the card.
-
 use crate::buffer::Buffer;
 use crate::event::{Ask, Mono};
 use crate::msg::{Decision, Key, KeyCode};
@@ -24,62 +6,40 @@ use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
 use crate::width::{clean, display_width, prefix_within, suffix_within, wrap_words};
 
-/// The keys that decide count only once the card has been up this long: a person typing when it appears does not
-/// answer it by accident. Esc (reject), `v` and the arrows work at once.
 pub(crate) const ARM_MS: u64 = 400;
 
-/// Whether the keys that decide count yet. A card shows arming and arms on the first tick `ARM_MS` after it showed
-/// ([`Approval::tick`]); the clock is read there only, and the keys and the clock's pace read the variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Arm {
-    /// Up for less than `ARM_MS`: `y`, `a`, `n` and Enter do nothing.
     Arming,
-    /// The keys that decide count.
     Armed,
 }
 
-/// How a card that is up is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CardView {
-    /// In the live region, under the conversation.
     Inline,
-    /// The whole call on the alternate screen, scrolled to body row `top`.
-    Whole {
-        /// The first body row in view.
-        top: usize,
-    },
+    Whole { top: usize },
 }
 
-/// What a key on a card leaves to the turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Response {
-    /// The card stays up; its selection or its view may have moved.
     Kept,
-    /// The person decided.
     Decided(Decision),
-    /// Ctrl-C on the card: the person asked the turn to stop.
     Stop,
 }
 
-/// A tool call waiting for the person.
 #[derive(Debug)]
 pub(crate) struct Approval {
     pub(crate) id: u64,
     pub(crate) tool: String,
     pub(crate) ask: Ask,
     pub(crate) always: Option<String>,
-    /// Why the call asks whatever the mode and the rules say (`protected: .git`), the card's first row.
     pub(crate) guard: Option<String>,
-    /// When it showed: the status line's elapsed counter starts here, and so does the arming.
     pub(crate) since: Mono,
-    /// The choice Enter takes.
     pub(crate) selected: Decision,
-    /// Whether the keys that decide count yet.
     pub(crate) arm: Arm,
 }
 
 impl Approval {
-    /// A card that shows at `now`, arming, with "allow once" selected.
     pub(crate) fn new(
         id: u64,
         tool: String,
@@ -99,20 +59,16 @@ impl Approval {
         }
     }
 
-    /// The same card with `guard`, the words that say why it asks whatever the mode and the rules say.
     pub(crate) fn guarded(mut self, guard: Option<String>) -> Approval {
         self.guard = guard;
         self
     }
 
-    /// The person was away from the keys (in their editor) and is back at `now`: the card counts its arming from here,
-    /// as if it had just shown, so a key pressed leaving the editor is no decision.
     pub(crate) fn rearm(&mut self, now: Mono) {
         self.since = now;
         self.arm = Arm::Arming;
     }
 
-    /// The clock reads `now`: a card up for `ARM_MS` arms.
     pub(crate) fn tick(&mut self, now: Mono) {
         self.arm = match self.arm {
             Arm::Arming if now.since(self.since) >= ARM_MS => Arm::Armed,
@@ -121,10 +77,6 @@ impl Approval {
         };
     }
 
-    /// A key typed at `at`, while the card is up and shown as `view`: the card's keys on the card, and on the whole
-    /// view the scroll and the way back first, then the card's keys. `cols`, `rows` and `palette` size the whole
-    /// view's scroll. The key's own instant is what the arming reads, not the clock's: a key typed before the card
-    /// armed is not a decision however late it is read.
     pub(crate) fn respond(
         &mut self,
         view: &mut CardView,
@@ -155,7 +107,6 @@ impl Approval {
                 *view = CardView::Inline;
                 return Response::Kept;
             }
-            // The card's keys decide from here too, and a decision takes the view with the card.
             KeyCode::Char(_)
             | KeyCode::Enter
             | KeyCode::Tab
@@ -169,13 +120,9 @@ impl Approval {
         Response::Kept
     }
 
-    /// A key on the card: `y`, `a` and `n` alone (no Ctrl, no Alt) choose and Enter takes the selection once it has
-    /// armed, Esc rejects at once, the arrows and Tab move the selection, `v` shows the call whole, Ctrl-C asks the turn to stop.
     fn card_key(&mut self, view: &mut CardView, key: Key, at: Mono) -> Response {
         match key.code {
             KeyCode::Char('c') if key.mods.ctrl => Response::Stop,
-            // A chord is not a decision: Ctrl-Y copies the last answer and Ctrl-A goes to the line's start in the
-            // composer, and neither may allow a call because a card came up under the hand.
             KeyCode::Char(_) if key.mods.ctrl || key.mods.alt => Response::Kept,
             KeyCode::Char('y' | 'Y') => self.once_armed(Decision::AllowOnce, at),
             KeyCode::Char('a' | 'A') if self.always.is_some() => {
@@ -208,8 +155,6 @@ impl Approval {
         }
     }
 
-    /// `decision`, once the card had armed when the key was typed; nothing before. Both facts are read: the card has
-    /// armed on the clock, and the key's instant is not before the arming's.
     fn once_armed(&self, decision: Decision, at: Mono) -> Response {
         match self.arm {
             Arm::Arming => Response::Kept,
@@ -218,7 +163,6 @@ impl Approval {
         }
     }
 
-    /// The choices in the order they are shown; "always" only when the call offers it.
     pub(crate) fn choices(&self) -> Vec<Decision> {
         let mut out = vec![Decision::AllowOnce];
         if self.always.is_some() {
@@ -228,7 +172,6 @@ impl Approval {
         out
     }
 
-    /// Moves the selection one choice right (or left), stopping at the ends.
     pub(crate) fn step(&mut self, right: bool) {
         let choices = self.choices();
         let at = choices
@@ -245,7 +188,6 @@ impl Approval {
         }
     }
 
-    /// The wait's words for the status line: `shell rm -rf target`.
     pub(crate) fn what(&self) -> String {
         format!("{} {}", self.tool, clean(self.ask.summary()))
     }
@@ -259,7 +201,6 @@ fn key_and_word(decision: Decision) -> (&'static str, &'static str) {
     }
 }
 
-/// `+3 −1` for a diff's added and removed lines; a side with none is left out.
 fn diff_size(diff: &str) -> (usize, usize) {
     let mut added = 0;
     let mut removed = 0;
@@ -273,8 +214,6 @@ fn diff_size(diff: &str) -> (usize, usize) {
     (added, removed)
 }
 
-/// A diff's lines without its file header: the `---` and `+++` lines before the first hunk. Inside a hunk a line
-/// that starts with them is a removed `--…` line or an added `++…` one.
 fn diff_lines(diff: &str) -> impl Iterator<Item = &str> {
     let mut in_hunk = false;
     diff.lines().filter(move |line| {
@@ -283,7 +222,6 @@ fn diff_lines(diff: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// Parses a unified diff hunk header (`@@ -old[,count] +new[,count] @@...`) into `(old_start, new_start)`.
 fn parse_hunk_header(line: &str) -> Option<(u32, u32)> {
     let rest = line.strip_prefix("@@")?.trim_start();
     let minus = rest.strip_prefix('-')?;
@@ -309,8 +247,6 @@ fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-/// Finds the changed byte slice `(start, end)` in `a` and `b` using token-aligned common prefix and suffix matching.
-/// Returns `None` when the two lines share too little (< 25%) to highlight inline cleanly.
 fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usize))> {
     let min_len = a.len().min(b.len());
     let max_len = a.len().max(b.len());
@@ -324,7 +260,6 @@ fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usi
         }
         pre = ia + ca.len_utf8();
     }
-    // Snap prefix back to a word boundary when it stops inside an identifier/word.
     if pre > 0
         && pre < min_len
         && a.get(..pre)
@@ -354,7 +289,6 @@ fn inline_changed_spans(a: &str, b: &str) -> Option<((usize, usize), (usize, usi
         }
         suf += ca.len_utf8();
     }
-    // Snap suffix forward to a word boundary when it starts inside an identifier/word.
     if suf > 0 && suf < a_tail.len().min(b_tail.len()) {
         let a_suf_start = a.len().saturating_sub(suf);
         let b_suf_start = b.len().saturating_sub(suf);
@@ -405,7 +339,6 @@ enum DiffItem {
     },
 }
 
-/// Parses unified diff lines into structured items with old/new line numbers and returns `(items, max_num, has_hunks)`.
 fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32, bool) {
     let mut items = Vec::new();
     let mut old_line: Option<u32> = None;
@@ -461,8 +394,6 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32, bool) {
     (items, max_num, has_hunks)
 }
 
-/// The fewest terminal columns at which a diff draws its line-number gutter; narrower, the card has the `+`/`-` marks and the
-/// tints and the code has the room the gutter took.
 // PIN(2026-12-13): design value read off the snapshots. The gutter is 8 columns (two numbers of two digits, a bar and the
 // space after it). At 40 columns (`approval_diff_40x12`) it left a row 27 visible characters of code where the same row
 // without it holds 35, so `Result<Vec<I…` became `Resu…`, and a wrapped row lost its alignment (`approval_whole_40x12`). It
@@ -470,10 +401,8 @@ fn parse_diff_items(diff: &str) -> (Vec<DiffItem>, u32, bool) {
 // starts, for those 8 columns of code on every row.
 const DIFF_GUTTER_MIN_COLS: u16 = 60;
 
-/// Maximum diff rows shown per finished edit/write call in the transcript (`@@` headers included).
 pub(crate) const TRANSCRIPT_DIFF_MAX_ROWS: usize = 8;
 
-/// Formats `(added, removed)` line counts as `+2`, `−3`, or `+4 −1`, or `None` when both are zero.
 fn format_diff_size(added: usize, removed: usize) -> Option<String> {
     match (added, removed) {
         (0, 0) => None,
@@ -483,8 +412,6 @@ fn format_diff_size(added: usize, removed: usize) -> Option<String> {
     }
 }
 
-/// Parses `change` from `UiEvent::ToolFinished`: either a core-bounded payload prefixed by
-/// `~ +<added> -<removed> +<more>\n<diff>`, or a plain unified diff whose counts and overflow are computed here.
 fn parse_change_payload(change: &str) -> (Option<String>, &str, usize) {
     if let Some((head, body)) = change.split_once('\n')
         && let Some(rest) = head.strip_prefix("~ ")
@@ -510,10 +437,6 @@ fn parse_change_payload(change: &str) -> (Option<String>, &str, usize) {
     (format_diff_size(added, removed), change, 0)
 }
 
-/// Renders an applied edit/write diff for the transcript under its call row: no card bracket, indented by `indent + 2`
-/// cells, using the same gutter, signs, `DiffAdd`/`DiffDel` tints and inline word highlights as the approval card,
-/// capped at [`TRANSCRIPT_DIFF_MAX_ROWS`] diff rows with one dim cut row when more lines exist.
-/// Returns `(size, rows)` where `size` is `+a −r` (matching `Change::size()`).
 pub(crate) fn transcript_diff_rows(
     change: &str,
     indent: u16,
@@ -548,16 +471,12 @@ pub(crate) fn transcript_diff_rows(
     (size, out)
 }
 
-/// A row of the call's body, and what a continuation of it starts with when the whole view wraps it: for a diff row,
-/// spaces up to the code's first column (the sign's column in the row's own tint when it has one), so wrapped code stays
-/// under the code and never under the gutter or the sign. Empty for a row that wraps from its left edge.
 pub(crate) struct Hung {
     pub(crate) line: Line,
     hang: Line,
 }
 
 impl Hung {
-    /// A row that continues from its left edge.
     fn flush(line: Line) -> Self {
         Self {
             line,
@@ -565,8 +484,6 @@ impl Hung {
         }
     }
 
-    /// A diff row whose code starts one column after `gutter` columns: the sign's column is painted in `tint` when the
-    /// row is an addition or a removal.
     fn diff(line: Line, gutter: u16, tint: Option<Tint>, palette: Palette) -> Self {
         let mut hang = Line::new();
         hang.push_known(" ".repeat(usize::from(gutter)), Style::DEFAULT);
@@ -700,15 +617,10 @@ fn push_change_block(
     }
 }
 
-/// The columns a diff row's gutter takes before its sign: the two numbers, the bar and the space after it; none when the
-/// diff draws no gutter.
 fn gutter_cols(digits: Option<usize>) -> u16 {
     digits.map_or(0, |d| u16::try_from(d * 2 + 4).unwrap_or(u16::MAX))
 }
 
-/// Renders a unified diff with dual line-number gutters (when hunk headers are present and the screen is
-/// [`DIFF_GUTTER_MIN_COLS`] columns wide or more, with room left for the code), `DiffAdd`/`DiffDel` surface tints
-/// on `TrueColor`, and bold inline word-level change highlights. `cols` is the terminal's width and `inner` the body's.
 pub(crate) fn rich_diff_rows(diff: &str, cols: u16, inner: u16, palette: Palette) -> Vec<Hung> {
     let (items, max_num, has_hunks) = parse_diff_items(diff);
     let digits = digit_count(max_num).max(2);
@@ -799,7 +711,6 @@ fn head(approval: &Approval, width: u16, palette: Palette) -> Line {
     line.truncated(width)
 }
 
-/// What the call wants, in words: `edit wants to change src/parse.rs  +3 −1`.
 fn head_words(approval: &Approval, palette: Palette) -> Line {
     let mut line = Line::styled(&clean(&approval.tool), palette.style(Role::Text).bold());
     match &approval.ask {
@@ -824,15 +735,12 @@ fn head_words(approval: &Approval, palette: Palette) -> Line {
     line
 }
 
-/// One row of the card's body: the bracket's bar, then the content.
 fn body_row(arm: Arm, content: &Line, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("│  ", bracket(arm, palette));
     line.append(content);
     line.truncated(width).with_fill_color(content.fill())
 }
 
-/// The rows of a call that is one line of text: `text` wrapped to `inner` columns after a `$`, then the folder or server
-/// it is in.
 fn command_rows(text: &str, folder: Option<&str>, inner: u16, palette: Palette) -> Vec<Line> {
     let mut rows = Vec::new();
     for (i, part) in wrap_words(&clean(text), inner).into_iter().enumerate() {
@@ -848,8 +756,6 @@ fn command_rows(text: &str, folder: Option<&str>, inner: u16, palette: Palette) 
     rows
 }
 
-/// The rows that say why the call asks whatever the mode and the rules say (`protected: .git`), wrapped to `inner`; none
-/// for an ordinary call. They are the first rows of the body, and the cut card keeps them before anything else.
 fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
     approval
         .guard
@@ -862,8 +768,6 @@ fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
         .collect()
 }
 
-/// The rows of what the call would do, all of them, a command wrapped to `inner` columns, after the reason it asks when
-/// it has one; the caller keeps as many as fit. `cols` is the terminal's width.
 fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Line> {
     hung_body(approval, cols, inner, palette)
         .into_iter()
@@ -871,7 +775,6 @@ fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Lin
         .collect()
 }
 
-/// The rows of [`body`], each with what a continuation of it starts with when the whole view wraps it.
 fn hung_body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Hung> {
     let flush = |rows: Vec<Line>| rows.into_iter().map(Hung::flush).collect::<Vec<_>>();
     let mut rows = flush(guard_rows(approval, inner, palette));
@@ -910,7 +813,6 @@ fn choices_row(approval: &Approval, width: u16, palette: Palette) -> Line {
     line.truncated(width)
 }
 
-/// The choices, the one Enter takes highlighted on [`Tint::Selected`] and bold-underlined: `y allow once   a always   n reject`.
 fn choices_words(approval: &Approval, palette: Palette) -> Line {
     let mut line = Line::new();
     for (i, choice) in approval.choices().into_iter().enumerate() {
@@ -934,22 +836,16 @@ fn choices_words(approval: &Approval, palette: Palette) -> Line {
     line
 }
 
-/// The body's width inside the card's bracket.
 fn card_inner(width: u16) -> u16 {
     width.saturating_sub(5).max(1)
 }
 
-/// The whole view's body width: the screen less a two-column margin.
 fn whole_inner(width: u16) -> u16 {
     width.saturating_sub(2).max(1)
 }
 
-/// The fewest columns a continuation row keeps for its text after its hang; a hang that leaves less is not used, so a
-/// narrow screen wraps from its left edge rather than into a sliver.
 const HANG_MIN_ROOM: u16 = 4;
 
-/// `line` broken into rows of at most `width` columns, cut between characters (a diff line is code, not prose), a
-/// wide character never split. Each row after the first starts with `hang`.
 fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
     let mut out = vec![Line::new()];
     if width == 0 {
@@ -961,7 +857,6 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
         Line::new()
     };
     let later = width - hang.width();
-    // `cap` is what the row being filled can hold: the whole width for the first row, what the hang leaves for the rest.
     let mut cap = width;
     let mut room = width;
     for span in line.spans() {
@@ -975,7 +870,6 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
                     room = later;
                     continue;
                 }
-                // A character wider than the whole row goes alone.
                 piece = rest
                     .char_indices()
                     .nth(1)
@@ -991,7 +885,6 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
     out
 }
 
-/// Every row of the whole view's body at `width`: the call wrapped, never cut, then what "always" covers.
 fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
     let inner = whole_inner(width);
     let mut rows: Vec<Line> = hung_body(approval, width, inner, palette)
@@ -1008,13 +901,11 @@ fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
     rows
 }
 
-/// Where the whole view's body starts and how many of its rows a `rows`-row screen shows.
 fn whole_frame(rows: u16) -> (u16, usize) {
     let top = if rows >= 6 { 2 } else { 1 };
     (top, usize::from(rows.saturating_sub(top + 1)))
 }
 
-/// The furthest the whole view scrolls: its last row at the bottom.
 pub(crate) fn whole_max_top(approval: &Approval, cols: u16, rows: u16, palette: Palette) -> usize {
     let (_, room) = whole_frame(rows);
     whole_rows(approval, cols, palette)
@@ -1022,22 +913,10 @@ pub(crate) fn whole_max_top(approval: &Approval, cols: u16, rows: u16, palette: 
         .saturating_sub(room)
 }
 
-/// How many rows one page of the whole view scrolls.
 pub(crate) fn whole_page(rows: u16) -> usize {
     whole_frame(rows).1.max(1)
 }
 
-/// The call drawn whole over the screen, from body row `top`: what it wants as the title, every row of it, and the
-/// choices with how far down the view is on the last row.
-///
-/// ```text
-/// tongs · edit wants to change src/parse.rs  +40 −2                ↑↓ scroll  esc back
-///
-///   @@ -12,6 +12,48 @@
-///    fn parse(src: &str) -> Result<Vec<Item>, Error> {
-///   +    if src.is_empty() {
-/// y allow once   a always   n reject                                       1-26 of 51
-/// ```
 pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, palette: Palette) {
     let (w, h) = (buf.width(), buf.height());
     if w == 0 || h == 0 {
@@ -1053,7 +932,6 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
     let mut title = Line::styled("tongs", palette.style(Role::Accent).bold());
     title.push_text(" · ", palette.style(Role::Faint));
     title.append(&words);
-    // The way back matters more than the wordmark.
     let title = if title.width() + keys.width() + 2 <= w {
         title
     } else {
@@ -1080,13 +958,8 @@ pub(crate) fn draw_whole(approval: &Approval, top: usize, buf: &mut Buffer, pale
     );
 }
 
-/// The fewest rows between the head and the choices at which an MCP call's card keeps the words of what "always" covers
-/// while it cuts the arguments: that line, one row of the arguments and the row that counts the rest. Below it the card
-/// is as every card is: the body first, and what "always" covers only when the whole body leaves it a row.
 const ALWAYS_FIRST_ROOM: usize = 3;
 
-/// The card in `rows` rows at most: the head, as much of the body as fits (cut with a count), what "always" covers
-/// when there is room, and the choices. Fewer than three rows give the one-row form.
 pub(crate) fn approval_rows(
     approval: &Approval,
     rows: u16,
@@ -1108,13 +981,9 @@ pub(crate) fn approval_rows(
         line
     });
     let room = usize::from(rows - 2);
-    // What "always" covers is kept before the body when the call is an MCP tool's, whose "always" covers every argument
-    // the tool may be given and is on no row of the body; the body gives a row to it. The floor is `ALWAYS_FIRST_ROOM`.
     let first = matches!(approval.ask, Ask::Mcp { .. }) && room >= ALWAYS_FIRST_ROOM;
     let always_fits = always.is_some() && (body.len() < room || first);
     let body_room = room - usize::from(always_fits);
-    // The reason a call asks is read before what it would change: a card with room for little keeps it, and when only it
-    // fits the count of the rows cut goes (a person who cannot see the change presses `v`, and the reason stays).
     let guard_len = guard_rows(approval, card_inner(width), palette).len();
     if guard_len > 0 && body_room <= guard_len {
         body.truncate(body_room);
@@ -1140,17 +1009,12 @@ pub(crate) fn approval_rows(
     out
 }
 
-/// How many rows the whole card wants at `width`.
 pub(crate) fn approval_height(approval: &Approval, width: u16, palette: Palette) -> u16 {
     let body = body(approval, width, card_inner(width), palette).len()
         + usize::from(approval.always.is_some());
     u16::try_from(body + 2).unwrap_or(u16::MAX)
 }
 
-/// The card on one row: `? shell rm -rf target [y/a/n]`. The tag with the choices wins over everything else on the row:
-/// a tool name too long for the row is cut (with `…`, see [`name_within`]) before the tag loses a column, and the summary
-/// is what the row has left after the whole name. Below the width the `? ` and the tag need together, the `? ` goes; the
-/// tag is cut only below its own width (`[y/a/n]` 7 columns, `[y/n]` 5).
 pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette) -> Line {
     let tag = if approval.always.is_some() {
         "[y/a/n]"
@@ -1163,12 +1027,8 @@ pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette
     let Some(room) = width.checked_sub(line.width() + tag_width) else {
         return Line::styled(tag, tag_style).truncated(width);
     };
-    // The name, then the summary, each after a space, and the space before the tag: with no cell left for a name and that
-    // space the row is `? ` and the tag.
     let mut tail = tag.to_owned();
     if let Some(mut name_room) = room.checked_sub(1).filter(|room| *room > 0) {
-        // The reason the call asks goes first, so the row cut short still says it; the name and the summary take what
-        // it leaves.
         if let Some(guard) = &approval.guard {
             let reason =
                 Line::styled(&clean(guard), palette.style(Role::Warn)).truncated(name_room);
@@ -1202,10 +1062,6 @@ pub(crate) fn approval_compact(approval: &Approval, width: u16, palette: Palette
     line
 }
 
-/// `text`, a tool's name (cleaned), cut to `room` cells (fewer than it has, so it is cut). A built-in tool's name is cut at
-/// its end, as any text is. An MCP tool's is `mcp__<server>__<tool>`: what tells two such names apart is its end, the
-/// tool, so it keeps what comes up to its first `__` and as much of its end as fits, and gives up the middle
-/// (`mcp__…search`); where not even that fits, its end alone (`…search`).
 fn name_within(text: &str, style: Style, ask: &Ask, room: u16) -> Line {
     let cut = || Line::styled(text, style).truncated(room);
     let Ask::Mcp { .. } = ask else {
@@ -1216,7 +1072,6 @@ fn name_within(text: &str, style: Style, ask: &Ask, room: u16) -> Line {
         .next()
         .filter(|head| head.len() < text.len())
         .unwrap_or_default();
-    // The head, the `…` and at least one cell of the end, or the `…` and the end alone.
     let kept = if display_width(head) + 2 <= room {
         head
     } else {
@@ -1294,7 +1149,6 @@ mod tests {
     #[test]
     fn an_mcp_card_that_must_cut_its_arguments_keeps_what_always_covers_and_the_floor_is_three_rows()
      {
-        // At 40 columns the arguments wrap to six rows and `in MCP server files` is a seventh: seven rows of body.
         let at = |rows: u16| {
             plain(&approval_rows(
                 &mcp(LONG_ARGUMENTS, "files"),
@@ -1303,9 +1157,6 @@ mod tests {
                 palette(),
             ))
         };
-        // Six rows: room is four between the head and the choices. The line of what an always covers takes one, an
-        // argument row gives way, and the body has three: two of its rows and the count of the five that are cut. The line
-        // is cut to the card's width, as every row is; `v` shows it whole.
         assert_eq!(
             at(6),
             [
@@ -1317,7 +1168,6 @@ mod tests {
                 "╰─ y allow once   a always   n reject",
             ],
         );
-        // The floor is three rows of room: the line, one row of the arguments and the count of the rest.
         let three = at(5);
         assert_eq!(
             three,
@@ -1330,7 +1180,6 @@ mod tests {
             ],
             "the floor keeps the line and gives the arguments one row"
         );
-        // Below it the card is as every card is: the body first, and the line only when the whole body leaves it a row.
         let two = at(4);
         assert!(
             two.iter().all(|row| !row.contains("always allows")),
@@ -1341,7 +1190,6 @@ mod tests {
             4,
             "the head, one body row, the count, the choices: {two:?}"
         );
-        // A card with room for all of it shows every row of the body and then the line.
         let whole = at(20);
         assert!(
             whole.iter().any(|row| row == "│    in MCP server files")
@@ -1467,7 +1315,6 @@ mod tests {
         let row =
             |approval: &Approval, width: u16| approval_compact(approval, width, palette()).plain();
         let with_always = mcp(LONG_ARGUMENTS, "files");
-        // Eleven columns are `? `, a cell of name, a space and the tag: below them the name goes, then the `? `.
         assert_eq!(
             row(&with_always, 11),
             "? … [y/a/n]",
@@ -1494,7 +1341,6 @@ mod tests {
             "[y/a/…",
             "below its own width the tag is cut, as any row is"
         );
-        // The tag without an always is five columns, and everything above moves with it.
         let without = {
             let mut approval = mcp(LONG_ARGUMENTS, "files");
             approval.always = None;
@@ -1608,8 +1454,6 @@ mod tests {
         );
     }
 
-    /// A diff of one hunk whose three kinds of row each hold `tag` and then 100 distinct characters, so a wrapped row can be
-    /// put back together and found.
     fn long_rows_diff() -> (Approval, [String; 3]) {
         let code = |tag: &str| {
             let tail: String = (0..100u32)
@@ -1647,7 +1491,6 @@ mod tests {
                 );
             }
         }
-        // The code a row shows at 40 columns: what the gutter took (8 columns) is code again.
         let at_40 = &shown(40)[2];
         assert!(
             at_40.starts_with("│   CTX") && at_40.ends_with('…'),
@@ -1804,7 +1647,6 @@ mod tests {
         }
     }
 
-    /// A write into `.git`, as the chat asks for it: the reason in words, no "always".
     fn protected() -> Approval {
         Approval::new(
             5,
@@ -1857,7 +1699,6 @@ mod tests {
         );
     }
 
-    /// The card of a call to a tool of an MCP server, as the chat asks for it.
     fn mcp(arguments: &str, server: &str) -> Approval {
         Approval::new(
             4,
@@ -1897,8 +1738,6 @@ mod tests {
                 .iter()
                 .position(|row| row == "│    in MCP server files")
                 .unwrap_or_else(|| panic!("{width} columns: the server is named: {rows:?}"));
-            // Wrapping may break a long word, so the arguments are read back without the spaces the card adds: every
-            // character of them is on the card, in order.
             let shown: String = rows
                 .iter()
                 .skip(1)
@@ -1919,8 +1758,6 @@ mod tests {
                 always.starts_with("│  a always allows "),
                 "{width} columns: the card says what an always covers: {always:?}"
             );
-            // A card row longer than the card is cut with `…` (as a shell card's is); `v` shows the whole call and
-            // what an always covers, wrapped and never cut.
             let whole: Vec<String> = whole_rows(&mcp(LONG_ARGUMENTS, "files"), width, palette())
                 .iter()
                 .map(Line::plain)
@@ -1943,8 +1780,6 @@ mod tests {
 
     #[test]
     fn nothing_a_server_or_a_model_wrote_reaches_the_terminal_as_itself_on_an_mcp_card() {
-        // An escape sequence (clear the screen, write the clipboard), a bell, a C1 control, a bidirectional override and a
-        // tab, in the arguments, the tool's name, the server's name and what an always covers.
         let hostile =
             "{\"q\":\"\u{1b}[2J\u{7}\u{9b}31m\u{202e}\u{1b}]52;c;AAAA\u{7}\",\"t\":\"a\tb\"}";
         let card = Approval::new(

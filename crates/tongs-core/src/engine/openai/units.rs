@@ -1,29 +1,20 @@
-//! The counts and the instant this layer reads off the wire, as types (R7).
-//!
-//! These are the adapter's layer's own: the core's newtypes of the same names replace them when the adapter maps this
-//! layer onto the engine contract (design §4.1), and nothing else changes at the call sites.
-
 use std::fmt;
 use std::time::Duration;
 
-/// A count of tokens, as a server reports it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Tokens(u64);
 
 impl Tokens {
-    /// `count` tokens.
     #[must_use]
     pub const fn new(count: u64) -> Self {
         Self(count)
     }
 
-    /// The count.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
     }
 
-    /// The sum, or `None` when it does not fit: a count from the wire is never added unchecked.
     #[must_use]
     pub const fn checked_add(self, other: Self) -> Option<Self> {
         match self.0.checked_add(other.0) {
@@ -39,24 +30,20 @@ impl fmt::Display for Tokens {
     }
 }
 
-/// A span of time in whole milliseconds.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Millis(u64);
 
 impl Millis {
-    /// `count` milliseconds.
     #[must_use]
     pub const fn new(count: u64) -> Self {
         Self(count)
     }
 
-    /// The milliseconds of `span`, cut down to whole ones; a span too long for the count is the largest count.
     #[must_use]
     pub fn from_duration(span: Duration) -> Self {
         Self(u64::try_from(span.as_millis()).unwrap_or(u64::MAX))
     }
 
-    /// The count.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0
@@ -69,18 +56,15 @@ impl fmt::Display for Millis {
     }
 }
 
-/// An instant a server named: milliseconds since the Unix epoch (the date of a `Retry-After`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct UnixMillis(u64);
 
 impl UnixMillis {
-    /// The instant `count` milliseconds after the epoch.
     #[must_use]
     pub const fn new(count: u64) -> Self {
         Self(count)
     }
 
-    /// The count.
     #[must_use]
     pub const fn get(self) -> u64 {
         self.0

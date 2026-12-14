@@ -1,7 +1,3 @@
-//! The work-folder limit on a real disk: symlink escapes, `..`, a root that is itself a link, a path replaced by a
-//! link between plan and run, and case-insensitive volumes. The Windows forms are unit tests of the pure resolver,
-//! inside the crate.
-
 use std::fs;
 
 use serde_json::json;
@@ -234,7 +230,6 @@ async fn the_tools_recheck_at_run_so_a_swap_after_approval_does_not_write_outsid
 
 #[tokio::test]
 async fn every_path_tool_resolves_its_paths_again_at_the_run() {
-    // (tool, arguments, the planned path that gets swapped for a link, whether it is a folder)
     let cases = [
         ("read", json!({"path": "victim"}), "victim", false),
         (
@@ -336,7 +331,6 @@ async fn an_unreachable_path_never_reaches_the_approver() {
     );
 }
 
-/// Whether the volume under `dir` ignores letter case, found by asking.
 fn volume_ignores_case(dir: &TempDir) -> bool {
     let probe = dir.file("CaseProbe.txt", "x");
     let swapped = probe.with_file_name("caseprobe.TXT");

@@ -1,5 +1,3 @@
-//! The line for each class of address, and that the setting hides it.
-
 use tongs_core::engine::openai::Endpoint;
 use tongs_tui::{Show, ShowKey};
 

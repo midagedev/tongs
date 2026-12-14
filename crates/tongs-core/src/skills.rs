@@ -1,17 +1,3 @@
-//! Agent Skills discovery, validation and system-prompt formatting (tongs 0.1.1).
-//!
-//! A skill is a directory `<root>/<name>/` containing `SKILL.md` with YAML front matter carrying
-//! `name` (matching the directory name: 1 to 64 lowercase ASCII letters, digits and `-`) and
-//! `description` (one paragraph), followed by a Markdown body and optional companion files.
-//!
-//! Discovery scans roots in precedence order: first found wins on a name clash, and later copies
-//! are recorded as [`ShadowedSkill`]. Malformed skills are never silently dropped and never crash
-//! startup: each is recorded as [`SkippedSkill`]. At most [`MAX_LISTED_SKILLS`] skills are listed
-//! in the system prompt, sorted by name; any beyond the limit are recorded as [`UnlistedSkill`].
-//!
-//! This module reads no environment variables (R18): the host resolves platform paths and passes
-//! the ordered list of [`SkillRoot`]s into [`SkillCatalog::discover`].
-
 pub(crate) mod frontmatter;
 
 use std::borrow::Cow;
@@ -25,41 +11,28 @@ use thiserror::Error;
 
 use self::frontmatter::normalize_paragraph;
 
-/// The skill file inside each skill folder.
 pub const SKILL_FILE: &str = "SKILL.md";
 
-/// Maximum length of a skill name, in ASCII bytes.
 pub const NAME_MAX_LEN: usize = 64;
 
-/// Maximum number of skills listed in the system prompt block.
 // PIN(2026-12-13): design value from the skills specification: bounds the prompt prefix size even
 // when a user accumulates many skills; overflow skills are named in `/skills` as not listed.
 pub const MAX_LISTED_SKILLS: usize = 64;
 
-/// Maximum characters of a skill description in the system prompt block (including `…` when cut).
 // PIN(2026-12-13): design value from the skills specification: keeps each listed skill to one
 // concise bullet line in the system prefix.
 pub const DESCRIPTION_MAX_CHARS: usize = 240;
 
-/// Maximum byte size of a `SKILL.md` file tongs reads.
 // PIN(2026-12-13): design value: 256 KiB covers any real skill instruction file while preventing
 // unbounded reads during startup discovery or `skill` tool execution.
 pub const SKILL_FILE_LIMIT: u64 = 256 * 1024;
 
-/// The instruction line at the end of the `# Skills` system prompt block.
 const SKILLS_TAIL: &str = "Before doing a task that matches a skill's description, call the `skill` tool with that skill's name to load its instructions.";
 
-/// A validated skill name: 1 to 64 lowercase ASCII letters, digits and `-`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct SkillName(String);
 
 impl SkillName {
-    /// Checks and wraps `text` as a skill name.
-    ///
-    /// # Errors
-    ///
-    /// [`SkillNameError`] when `text` is empty, longer than [`NAME_MAX_LEN`], or holds any byte
-    /// outside `a-z`, `0-9` and `-`.
     pub fn new(text: impl Into<String>) -> Result<Self, SkillNameError> {
         let text = text.into();
         if text.is_empty() || text.len() > NAME_MAX_LEN {
@@ -74,7 +47,6 @@ impl SkillName {
         Ok(Self(text))
     }
 
-    /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -87,27 +59,21 @@ impl fmt::Display for SkillName {
     }
 }
 
-/// A skill name outside the `[a-z0-9-]` (1..=64) rule.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 #[error(
     "bad_skill_name: {name:?} is not a valid skill name (use 1 to 64 lowercase letters, digits and `-`)"
 )]
 pub struct SkillNameError {
-    /// The rejected text.
     pub name: String,
 }
 
-/// Whether a skill came from the current project or the user's own config/home folders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkillOrigin {
-    /// From the work folder (`.tongs/skills`, `.agents/skills`, `.claude/skills`).
     Project,
-    /// From the user's folders (`$XDG_CONFIG_HOME/tongs/skills`, `~/.agents/skills`, `~/.claude/skills`).
     User,
 }
 
 impl SkillOrigin {
-    /// Short label for counts and listings.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -117,106 +83,61 @@ impl SkillOrigin {
     }
 }
 
-/// One directory to scan for `<name>/SKILL.md` folders, in discovery order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillRoot {
-    /// Whether skills under this root belong to the project or the user.
     pub origin: SkillOrigin,
-    /// Human-readable place shown in `/skills` (for example `.tongs/skills` or `~/.agents/skills`).
     pub label: String,
-    /// The directory path on disk.
     pub path: PathBuf,
-    /// For [`SkillOrigin::Project`] roots, the work folder that resolved skill directories must
-    /// stay inside so a symlink in a repository cannot gain unasked read-only access outside the
-    /// work folder. `None` falls back to the canonical root directory for project roots and places
-    /// no boundary on [`SkillOrigin::User`] roots (which keep following symlinks).
     pub boundary: Option<PathBuf>,
 }
 
-/// One valid, loaded skill.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Skill {
-    /// Validated skill name (matches its folder name).
     pub name: SkillName,
-    /// One-paragraph description from front matter.
     pub description: String,
-    /// Canonical path to the skill directory on disk.
     pub dir: PathBuf,
-    /// Whether the skill came from the project or the user.
     pub origin: SkillOrigin,
-    /// Human-readable location label from the [`SkillRoot`] that found it.
     pub source: String,
 }
 
-/// Broad category of why a skill entry was skipped, so hosts choose remediation advice by type rather than matching
-/// free-form reason text (R40).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SkippedSkillKind {
-    /// Entry is a symlink whose target no longer exists (no `SKILL.md` to fix; remove or repair the link).
     BrokenSymlink,
-    /// Root or folder could not be read, escaped the project boundary, or had an invalid/missing `SKILL.md`.
     Invalid,
 }
 
-/// A malformed skill folder that discovery skipped and reports once at startup and in `/skills`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkippedSkill {
-    /// The folder name under the skill root.
     pub name: String,
-    /// The path to the folder or `SKILL.md` that failed.
     pub path: PathBuf,
-    /// Human-readable location label from the [`SkillRoot`].
     pub source: String,
-    /// Structured skip category for host remediation wording.
     pub kind: SkippedSkillKind,
-    /// Why it was skipped.
     pub reason: String,
 }
 
-/// A valid skill shadowed by an earlier root in discovery order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShadowedSkill {
-    /// The skill's name.
     pub name: SkillName,
-    /// Human-readable location label of the shadowed copy.
     pub source: String,
-    /// Human-readable location label of the winning copy.
     pub by: String,
 }
 
-/// A valid skill not listed in the system prompt because more than [`MAX_LISTED_SKILLS`] skills
-/// were found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnlistedSkill {
-    /// The skill's name.
     pub name: SkillName,
-    /// One-paragraph description.
     pub description: String,
-    /// Human-readable location label.
     pub source: String,
 }
 
-/// Everything skill discovery found across all configured roots.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SkillCatalog {
-    /// Loaded skills listed in the system prompt, sorted by name, at most [`MAX_LISTED_SKILLS`].
     pub listed: Vec<Skill>,
-    /// Valid skills beyond [`MAX_LISTED_SKILLS`], sorted by name, reported in `/skills`.
     pub unlisted: Vec<UnlistedSkill>,
-    /// Malformed skill folders skipped during discovery, in deterministic discovery order.
     pub skipped: Vec<SkippedSkill>,
-    /// Valid skills shadowed by a higher-precedence root, in discovery order.
     pub shadowed: Vec<ShadowedSkill>,
 }
 
 impl SkillCatalog {
-    /// Scans `roots` in order and builds a deterministic [`SkillCatalog`].
-    ///
-    /// First found wins on a name clash; later copies go to [`SkillCatalog::shadowed`].
-    /// Duplicate canonical root paths are skipped so the same directory is never scanned twice
-    /// (for example when the work folder is `$HOME`).
-    /// Blocking filesystem I/O: call before starting the async loop or inside `spawn_blocking`
-    /// (R19).
     #[must_use]
     pub fn discover(roots: &[SkillRoot]) -> Self {
         let mut seen_roots: BTreeSet<PathBuf> = BTreeSet::new();
@@ -234,7 +155,6 @@ impl SkillCatalog {
             );
         }
 
-        // Sort listed skills by name and apply the 64-skill cap.
         crate::sort::by(&mut winning, |a, b| a.name.cmp(&b.name));
         let mut unlisted = Vec::new();
         if winning.len() > MAX_LISTED_SKILLS {
@@ -255,13 +175,11 @@ impl SkillCatalog {
         }
     }
 
-    /// Whether at least one skill is listed for the model.
     #[must_use]
     pub fn has_listed(&self) -> bool {
         !self.listed.is_empty()
     }
 
-    /// Counts of `(project, user)` skills among the listed skills.
     #[must_use]
     pub fn origin_counts(&self) -> (usize, usize) {
         let mut project = 0;
@@ -275,13 +193,11 @@ impl SkillCatalog {
         (project, user)
     }
 
-    /// Finds a listed skill by exact name.
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Skill> {
         self.listed.iter().find(|skill| skill.name.as_str() == name)
     }
 
-    /// The names of all listed skills, in sorted order.
     #[must_use]
     pub fn known_names(&self) -> Vec<String> {
         self.listed
@@ -290,8 +206,6 @@ impl SkillCatalog {
             .collect()
     }
 
-    /// Builds the `# Skills` block appended to the end of the system text, or `None` when no
-    /// skills are listed (so zero bytes change when no skills exist).
     #[must_use]
     pub fn system_block(&self) -> Option<String> {
         if self.listed.is_empty() {
@@ -312,8 +226,6 @@ impl SkillCatalog {
     }
 }
 
-/// Resolves the canonical work-folder boundary for a project root, or returns `Err` when the root
-/// itself symlinks outside its boundary. User roots have no boundary (`Ok(None)`).
 fn root_boundary(root: &SkillRoot, canonical_root: &Path) -> Result<Option<PathBuf>, String> {
     if root.origin == SkillOrigin::User {
         return Ok(None);
@@ -329,7 +241,6 @@ fn root_boundary(root: &SkillRoot, canonical_root: &Path) -> Result<Option<PathB
     Ok(Some(boundary))
 }
 
-/// Scans one [`SkillRoot`] into the discovery accumulators.
 fn discover_root(
     root: &SkillRoot,
     seen_roots: &mut BTreeSet<PathBuf>,
@@ -338,7 +249,6 @@ fn discover_root(
     shadowed: &mut Vec<ShadowedSkill>,
 ) {
     let Ok(canonical_root) = fs::canonicalize(&root.path) else {
-        // Missing root folder is normal (not every harness directory exists).
         return;
     };
     if !canonical_root.is_dir() || !seen_roots.insert(canonical_root.clone()) {
@@ -381,7 +291,6 @@ fn discover_root(
         }
         entries.push((folder_name, entry.path()));
     }
-    // Deterministic order within each root (R23).
     crate::sort::by(&mut entries, |a, b| a.0.cmp(&b.0));
 
     for (folder_name, entry_path) in entries {
@@ -397,7 +306,6 @@ fn discover_root(
     }
 }
 
-/// Inspects and loads one candidate directory entry inside `root`.
 fn discover_entry(
     root: &SkillRoot,
     project_boundary: Option<&Path>,
@@ -427,8 +335,6 @@ fn discover_entry(
         Ok(dir) if dir.is_dir() => dir,
         Ok(_) => return,
         Err(error) => {
-            // A symlink whose target is gone has no `SKILL.md` to fix: the entry is tagged as `BrokenSymlink`, so the
-            // host's row says to remove or mend the link, not to mend a file that was never the trouble.
             let (kind, reason) =
                 if meta.file_type().is_symlink() && error.kind() == std::io::ErrorKind::NotFound {
                     (SkippedSkillKind::BrokenSymlink, "broken symlink".to_owned())
@@ -484,7 +390,6 @@ fn discover_entry(
     }
 }
 
-/// Reads and validates `<canonical_dir>/SKILL.md` for `folder_name`.
 fn load_skill(folder_name: &str, canonical_dir: &Path, root: &SkillRoot) -> Result<Skill, String> {
     let valid_folder = SkillName::new(folder_name).map_err(|_| {
         format!(
@@ -516,7 +421,6 @@ fn load_skill(folder_name: &str, canonical_dir: &Path, root: &SkillRoot) -> Resu
     })
 }
 
-/// Reads a `SKILL.md` file up to [`SKILL_FILE_LIMIT`] bytes and validates UTF-8.
 fn read_skill_file(path: &Path) -> Result<String, String> {
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
@@ -544,8 +448,6 @@ fn read_skill_file(path: &Path) -> Result<String, String> {
     })
 }
 
-/// Cuts `description` to at most `max_chars` Unicode characters at a word boundary, appending `…`
-/// when cut.
 #[must_use]
 pub fn truncate_description(description: &str, max_chars: usize) -> Cow<'_, str> {
     let normalized = normalize_paragraph(description);
@@ -580,7 +482,6 @@ pub fn truncate_description(description: &str, max_chars: usize) -> Cow<'_, str>
     Cow::Owned(out)
 }
 
-/// Formats known skill names for an unknown-skill refusal.
 fn known_list(known: &[String]) -> String {
     if known.is_empty() {
         "no skills are loaded".to_owned()
@@ -589,29 +490,15 @@ fn known_list(known: &[String]) -> String {
     }
 }
 
-/// Errors returned by the `skill` tool.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum SkillError {
-    /// The model requested a skill name not in the loaded catalog.
     #[error("unknown_skill: no skill named {name:?} — {}", known_list(.known))]
-    Unknown {
-        /// The requested skill name.
-        name: String,
-        /// Loaded skill names, sorted.
-        known: Vec<String>,
-    },
-    /// The skill directory or `SKILL.md` could no longer be read or parsed when invoked.
+    Unknown { name: String, known: Vec<String> },
     #[error("skill_unreadable: skill {name:?} could not be read ({detail}) — check its SKILL.md")]
-    Unreadable {
-        /// The skill name.
-        name: String,
-        /// What failed.
-        detail: String,
-    },
+    Unreadable { name: String, detail: String },
 }
 
 impl SkillError {
-    /// The stable machine-readable error name.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
@@ -620,7 +507,6 @@ impl SkillError {
         }
     }
 
-    /// Short, actionable error text for the model.
     #[must_use]
     pub fn for_model(&self) -> String {
         match self {
@@ -694,15 +580,12 @@ mod tests {
             "zeta",
             "---\nname: zeta\ndescription: User zeta skill.\n---\nZeta body\n",
         );
-        // Malformed: name does not match folder name.
         write_skill(
             &r3,
             "mismatch",
             "---\nname: other-name\ndescription: Wrong name.\n---\nBody\n",
         );
-        // Malformed: missing description.
         write_skill(&r1, "broken", "---\nname: broken\n---\nBody\n");
-        // Plain file at root is ignored silently.
         fs::write(r1.join("README.md"), "not a skill").expect("write README");
 
         let roots = vec![
@@ -822,7 +705,7 @@ mod tests {
             short,
             "short description unchanged"
         );
-        let long = "word ".repeat(60); // 300 chars
+        let long = "word ".repeat(60);
         let cut = truncate_description(&long, DESCRIPTION_MAX_CHARS);
         assert!(
             cut.chars().count() <= DESCRIPTION_MAX_CHARS,
@@ -901,7 +784,6 @@ Before doing a task that matches a skill's description, call the `skill` tool wi
         fs::create_dir_all(&outside).expect("mkdir outside");
         fs::create_dir_all(&user_root).expect("mkdir user skills");
 
-        // Outside target for an escaping project symlink.
         write_skill(
             &outside,
             "escape",
@@ -910,7 +792,6 @@ Before doing a task that matches a skill's description, call the `skill` tool wi
         symlink(outside.join("escape"), work.join(".tongs/skills/escape"))
             .expect("symlink escaping project skill");
 
-        // In-work-folder symlink target for a project skill (stays within work folder -> allowed).
         write_skill(
             &work.join("shared"),
             "in-repo",
@@ -922,7 +803,6 @@ Before doing a task that matches a skill's description, call the `skill` tool wi
         )
         .expect("symlink in-repo project skill");
 
-        // Outside target for an escaping project root itself (`.agents/skills -> outside/root`).
         let outside_root = outside.join("external-root");
         fs::create_dir_all(&outside_root).expect("mkdir external root");
         write_skill(
@@ -934,7 +814,6 @@ Before doing a task that matches a skill's description, call the `skill` tool wi
         symlink(&outside_root, work.join(".agents/skills"))
             .expect("symlink escaping project skills root");
 
-        // Outside target for a user-folder symlink (user roots keep following links -> allowed).
         write_skill(
             &outside,
             "user-link",
@@ -989,8 +868,6 @@ Before doing a task that matches a skill's description, call the `skill` tool wi
         fs::remove_dir_all(base).expect("clean temp dir");
     }
 
-    // 2026-12-13: a symlink under a skills root whose target is gone was skipped as "unreadable skill folder: No such file
-    // or directory (os error 2)", which sends the person to a `SKILL.md` that was never the trouble. It is named as what it is.
     #[cfg(unix)]
     #[test]
     fn a_broken_symlink_under_a_skills_root_is_skipped_as_a_broken_symlink() {

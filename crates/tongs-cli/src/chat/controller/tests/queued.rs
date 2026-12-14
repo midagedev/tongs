@@ -1,15 +1,9 @@
-//! What the person sent behind a running turn, through the controller alone: each line goes when the one before it has
-//! ended on its own; a `!` line, and a `/model NAME` typed once the turn's end is drawn, wait for the run's future to
-//! return (as a message and `/compact` do) and then go; and a stop, a quit and a failure each say what became of them.
-
 use super::*;
 use tongs_core::entry::{CommandEnd, CommandEntry};
 use tongs_core::run::CommandOutcome;
 
 use crate::chat::engines::Connected;
 
-/// What the controller asked of the runtime since the last call, in order, as short words (`prompt TEXT`, `shell LINE`,
-/// `connect NAME`, `compact`).
 fn runtime_asks(rig: &mut Rig) -> Vec<String> {
     rig.asked_of_runtime()
         .into_iter()
@@ -39,13 +33,11 @@ fn runtime_asks(rig: &mut Rig) -> Vec<String> {
         .collect()
 }
 
-/// A line typed and sent with Enter.
 fn sent(rig: &mut Rig, line: &str) {
     rig.typed(line);
     rig.key(Key::plain(KeyCode::Enter));
 }
 
-/// The core says the run a prompt asked for has started, as it does once the runtime has spawned it.
 fn started(rig: &mut Rig) {
     rig.core(&Event::RunStarted {
         how: RunStart::Prompt,
@@ -54,7 +46,6 @@ fn started(rig: &mut Rig) {
     rig.core(&Event::TurnStarted { turn: 1 });
 }
 
-/// The run's last event: the UI's turn ends and it sends what was queued; the run's future has not returned.
 fn run_end_drawn(rig: &mut Rig) {
     rig.core(&Event::RunEnded {
         stop: Stop::EndTurn,
@@ -62,13 +53,11 @@ fn run_end_drawn(rig: &mut Rig) {
     });
 }
 
-/// The run's future returns, its end already drawn.
 fn run_returns(rig: &mut Rig) {
     rig.chat
         .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
 }
 
-/// What a command that ran left in the journal, with nothing it started left running behind it.
 fn ran(command: &str, ended: CommandEnd) -> CommandOutcome {
     CommandOutcome {
         entry: CommandEntry {
@@ -80,8 +69,6 @@ fn ran(command: &str, ended: CommandEnd) -> CommandOutcome {
     }
 }
 
-/// A rig on an engine named `fast` with `zai` beside it, a turn running (its token is returned), and `lines` sent behind it,
-/// in order.
 fn queued_behind_a_turn(lines: &[&str]) -> (Rig, CancellationToken) {
     let mut rig = Rig::with_tree(Shown::default());
     rig.chat.engines(
@@ -95,7 +82,6 @@ fn queued_behind_a_turn(lines: &[&str]) -> (Rig, CancellationToken) {
     (rig, run)
 }
 
-/// The composer's row, as the screen shows it: the line the person is typing, after the prompt mark.
 fn composer_of(text: &str) -> Option<&str> {
     text.lines()
         .rev()
@@ -282,8 +268,6 @@ fn a_model_switch_typed_once_the_turn_s_end_is_drawn_waits_for_the_run_to_return
 #[test]
 fn a_shell_line_queued_behind_a_run_whose_end_events_were_lost_goes_when_the_run_returns() {
     let (mut rig, _run) = queued_behind_a_turn(&["!ls"]);
-    // No `RunEnded` came (lost events): the run's own return ends the UI's turn, and the queue goes with it, with nothing
-    // out any more.
     run_returns(&mut rig);
     assert_eq!(
         runtime_asks(&mut rig),

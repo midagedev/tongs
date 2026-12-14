@@ -1,10 +1,3 @@
-//! The walk's reading of a folder that cannot be read: the start folder fails it, a folder below it fails it or is
-//! counted, by what the caller chose. The folder is made unreadable by removing it between the walk's visit of its name
-//! and its descent into it, so the test holds for every user (a permission mode does not stop a superuser).
-//!
-//! And the bounds of a bounded walk: how many names one directory is read for, how many set-aside names it is read
-//! through, that the stop flag is read at each name, and that a walk asked for no sizes reads none.
-
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -39,8 +32,6 @@ impl Drop for Scratch {
     }
 }
 
-/// Walks `scratch` and removes `gone` when its name is visited. Returns the names visited, what the walk left out and
-/// how it ended.
 async fn walk_with_a_vanishing_folder(
     scratch: &Scratch,
     skip: bool,
@@ -104,7 +95,6 @@ async fn the_start_folder_that_cannot_be_read_fails_even_a_walk_that_skips() {
         let start = work.resolve(".")?;
         fs::remove_dir_all(&root).expect("remove the start folder");
         let mut walker = Walker::new(&start, stop).skipping_unreadable();
-        // The start folder is opened by the caller, which hands the walk a held directory: its failure is the failure.
         let held = start.open_dir().map_err(|error| ToolError::Io {
             op: "list",
             path: ".".to_owned(),
@@ -119,8 +109,6 @@ async fn the_start_folder_that_cannot_be_read_fails_even_a_walk_that_skips() {
     );
 }
 
-/// A folder of `files` files named `f0000`, `f0001`, … and, when `ignored` is more than none, as many `.tmp` files that a
-/// `.gitignore` hides.
 struct Crowded(PathBuf);
 
 impl Crowded {
@@ -148,7 +136,6 @@ impl Drop for Crowded {
     }
 }
 
-/// Runs `work` on a blocking section whose stop flag has `fired` or not, on a walk of `crowd`'s folder.
 async fn on_walker<T: Send + 'static>(
     crowd: &Crowded,
     fired: bool,

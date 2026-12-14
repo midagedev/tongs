@@ -1,6 +1,3 @@
-//! The read routes: `GET /health` and `GET /v1/models`, in the shape of each dialect (`tests/shapes/*/01-health` and
-//! `02-models`).
-
 use bytes::Bytes;
 use serde_json::{Value, json};
 
@@ -8,28 +5,19 @@ use crate::config::{Declares, ModelsRoute, PropsRoute};
 use crate::dialect::{Dialect, Health, N_CTX};
 use crate::wire::CREATED;
 
-/// The `owned_by` of a model on OpenAI's wire.
 // PIN(2026-12-09): the fake's own name; a hosted endpoint names its provider [u].
 const OWNER: &str = "tongs-fake";
 
-/// The body of `GET /health`, or `None` where the dialect has no such route.
 pub(crate) fn health_json(dialect: Dialect) -> Option<Bytes> {
     match dialect.health() {
         Health::Absent => None,
         Health::Status => Some(Bytes::from_static(br#"{"status":"ok"}"#)),
-        // One slot, and the fake answers one request at a time: it is idle whenever it can be asked.
         Health::StatusAndSlots => Some(Bytes::from_static(
             br#"{"status":"ok","slots_idle":1,"slots_processing":0}"#,
         )),
     }
 }
 
-/// The body of `GET /props`, or `None` where the route is absent (the default) or the dialect has no captured document.
-///
-/// It holds what a client reads to identify the server and to know whether it takes images (`model_alias`, the model's
-/// path or facts, `modalities`, and the window when a test gives one), in the keys of the captured documents (`tests/shapes/*/03-props.body`) [m]; every other
-/// key of a captured document is left out, and the fake has no template to send, so no `chat_template`. The numbers that
-/// describe a real model are 0 and the strings empty, as in [`models_json`].
 pub(crate) fn props_json(
     dialect: Dialect,
     route: PropsRoute,
@@ -80,8 +68,6 @@ pub(crate) fn props_json(
     Some(Bytes::from(body.to_string()))
 }
 
-/// The body `GET /v1/models` answers with 200 as `route` says, or `None` where the route is absent: the 404 of a server
-/// that has no list. [`ModelsRoute::Unreadable`] answers an array, which no dialect's list is.
 pub(crate) fn models_body(
     dialect: Dialect,
     route: ModelsRoute,
@@ -94,7 +80,6 @@ pub(crate) fn models_body(
     }
 }
 
-/// Adds the keys a test declared, each where the captured documents hold it.
 fn declare(document: &mut serde_json::Map<String, Value>, declares: &Declares) {
     if let Some(window) = declares.window {
         document.insert(
@@ -126,8 +111,6 @@ fn declare(document: &mut serde_json::Map<String, Value>, declares: &Declares) {
     }
 }
 
-/// The body of `GET /v1/models`: the models the server lists. The numbers that describe a real model (its vocabulary,
-/// its parameters, its size) are 0 and the strings empty: the fake has no weights. The window is [`N_CTX`].
 pub(crate) fn models_json(dialect: Dialect, models: &[String]) -> Bytes {
     let body = match dialect {
         Dialect::OpenAi => json!({"data": openai_data(models), "object": "list"}),
@@ -163,7 +146,6 @@ fn bloomery_model(id: &str) -> Value {
     })
 }
 
-/// An entry of `llama-server`'s Ollama-style `models` list.
 fn llama_entry(id: &str) -> Value {
     json!({
         "name": id,

@@ -1,12 +1,3 @@
-//! Markdown renderer: paragraphs, headings, syntax-highlighted fenced code blocks, hairline tables, lists (nested,
-//! ordered or not, with task markers), block quotes, rules, inline emphasis, strong, strike, code, and OSC 8 links.
-//! Both the compact CommonMark+GFM parser (`parser.rs`) and the layout are ours so every row is final the moment it is
-//! built.
-//!
-//! Each [`Row`] also says where its source text ends, what a continuation of its block would be indented with, and
-//! (inside a fenced code block) the language and highlighter state after that line, so a streaming message can commit
-//! rows incrementally and carry on with byte-identical output (`stream.rs`).
-
 mod parser;
 
 use std::sync::Arc;
@@ -20,24 +11,19 @@ use crate::text::{Line, Span};
 use crate::width::{clean, clean_cow, display_width, prefix_within};
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Resumes syntax highlighting inside a fenced code block whose opening rows were already committed while streaming.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CodeResume {
     pub(crate) lang: Lang,
     pub(crate) state: HlState,
 }
 
-/// Whether a fenced code block's language header row is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CodeHeader {
-    /// The block opens with a row that names its language.
     Drawn,
-    /// The block opens with its first line of code: the terminal is too short to spend a row on a name.
     Left,
 }
 
 impl CodeHeader {
-    /// What a terminal of `rows` rows draws ([`CODE_HEADER_MIN_ROWS`]).
     pub(crate) const fn at(rows: u16) -> Self {
         if rows >= CODE_HEADER_MIN_ROWS {
             Self::Drawn
@@ -47,23 +33,13 @@ impl CodeHeader {
     }
 }
 
-/// One finished row of a block.
 #[derive(Clone, Debug)]
 pub(crate) struct Row {
     pub(crate) line: Line,
-    /// The byte offset in the rendered source where this row's text ends; `None` where the source cannot be cut
-    /// (inside a word that was split, inside a table, on a code header, or text the parser rewrote).
     pub(crate) src_end: Option<usize>,
-    /// What a row that continues this row's block starts with (a hanging indent, a quote gutter).
     pub(crate) rest: Line,
-    /// When this row belongs to a code block, carries its language and post-line syntax-highlighter state; `None` for
-    /// non-code rows so code-only state cannot be read on prose or tables.
     pub(crate) code: Option<CodeResume>,
-    /// The block of text this row belongs to (rows of one wrapped paragraph or one code block share it).
     pub(crate) leaf: u32,
-    /// Whether this row begins a block that parses the same on its own: a top-level paragraph, heading, rule or code
-    /// block, or the first paragraph of a top-level list item. The source before it can be committed and the source
-    /// from it on rendered afresh.
     pub(crate) fresh: bool,
 }
 
@@ -80,10 +56,7 @@ struct Atom {
     style: Style,
     href: Option<Arc<str>>,
     src_end: usize,
-    /// Whether `src_end - text.len()` is where the text starts in the source.
     exact: bool,
-    /// The outermost inline element (emphasis, strong, strike, code, link) the atom sits in; 0 for none. A row break
-    /// between two atoms of one element is not a place the source can be cut.
     inline: u32,
 }
 
@@ -106,14 +79,12 @@ enum TextKind {
     Heading,
 }
 
-/// Active leaf block being accumulated by [`Renderer`]; each variant owns only the buffer that exists in that phase.
 enum ActiveLeaf {
     None,
     Text { kind: TextKind, atoms: Vec<Atom> },
     Code { info: String, lines: Vec<CodeLine> },
 }
 
-/// Active link being parsed (`Tag::Link` .. `TagEnd::Link`).
 struct ActiveLink {
     url: String,
     href: Option<Arc<str>>,
@@ -125,7 +96,6 @@ enum TableSection {
     Body,
 }
 
-/// The fence state after one source line: `Some((marker, run))` inside a fenced code block.
 fn scan_fence(line: &str, fence: Option<(char, usize)>) -> Option<(char, usize)> {
     let trimmed = line.trim_end_matches(['\n', '\r']);
     let stripped = trimmed.trim_start_matches(' ');
@@ -147,15 +117,11 @@ fn scan_fence(line: &str, fence: Option<(char, usize)>) -> Option<(char, usize)>
     }
 }
 
-/// The fence state at the end of `src`, given the state at its start.
 pub(crate) fn fence_at(src: &str, start: Option<(char, usize)>) -> Option<(char, usize)> {
     src.split_inclusive('\n')
         .fold(start, |fence, line| scan_fence(line, fence))
 }
 
-/// Splits a message's source at the blank lines that end a block, except inside a fenced code block. The last piece is
-/// the open one: it has not ended yet. Rendering the pieces one by one gives the same rows as rendering them together
-/// because a block never spans a split. `fence` is the fence the source begins inside, if any.
 pub(crate) fn split_chunks(src: &str, fence: Option<(char, usize)>) -> (Vec<&str>, &str) {
     let mut closed = Vec::new();
     let mut start = 0usize;
@@ -180,8 +146,6 @@ pub(crate) fn split_chunks(src: &str, fence: Option<(char, usize)>) -> (Vec<&str
     (closed, src.get(start..).unwrap_or(""))
 }
 
-/// Renders one chunk of source to rows at `width`. With `cont`, the first block's rows start with that prefix instead
-/// of the one its containers give (the block began in a part of the source that was already committed).
 pub(crate) fn render(
     src: &str,
     width: u16,
@@ -192,7 +156,6 @@ pub(crate) fn render(
     render_with(src, width, palette, cont, None, header)
 }
 
-/// Renders one chunk of source to rows at `width`, optionally resuming a fenced code block that was cut mid-stream.
 pub(crate) fn render_with(
     src: &str,
     width: u16,
@@ -239,7 +202,6 @@ struct TableState {
 struct Renderer {
     width: u16,
     palette: Palette,
-    /// Whether a fenced code block opens with its language header row.
     header: CodeHeader,
     rows: Vec<Row>,
     containers: Vec<Container>,
@@ -597,8 +559,6 @@ impl Renderer {
         }
     }
 
-    /// Splits `text` into words and single spaces. `source_exact` says the text is the source slice byte for byte, so
-    /// each word's end can be placed in the source.
     fn words(&mut self, text: &str, style: Style, start: usize, end: usize, source_exact: bool) {
         let cleaned = clean_cow(text);
         let exact = source_exact && text.len() == end - start && cleaned.len() == text.len();
@@ -659,8 +619,6 @@ impl Renderer {
         }
     }
 
-    /// The prefix for the next row of a leaf: the first-row prefix of each container (once) or its rest prefix, and the
-    /// prefix of the rows after it.
     fn take_prefix(&mut self) -> (Line, Line) {
         let mut first = Line::new();
         let mut rest = Line::new();
@@ -695,7 +653,6 @@ impl Renderer {
         }
     }
 
-    /// Whether the leaf about to be laid out parses the same on its own (see [`Row::fresh`]).
     fn is_fresh(&self, is_paragraph: bool) -> bool {
         if self.cont.is_some() || self.quote_depth > 0 {
             return false;
@@ -793,7 +750,6 @@ impl Renderer {
             }
             hl_state = next_state;
         }
-        // The closing fence follows the last row: the source cannot be cut after it.
         if let Some(last) = self.rows.get_mut(first_row..).and_then(<[Row]>::last_mut) {
             last.src_end = None;
         }
@@ -838,7 +794,6 @@ impl Renderer {
             });
         };
 
-        // Stacked card view when the terminal is too narrow for side-by-side columns.
         if ncols > 1 && avail < min_table {
             let total_records = table.body.len();
             for (r_idx, record) in table.body.iter().enumerate() {
@@ -873,7 +828,6 @@ impl Renderer {
             return;
         }
 
-        // Compute natural column widths, then shrink widest columns cleanly to fit `avail`.
         let col_widths = fit_table_columns(table, ncols, avail.saturating_sub(total_gaps).max(1));
         let table_width = col_widths
             .iter()
@@ -974,9 +928,6 @@ impl Renderer {
         if wrap.has_text {
             wrap.finish();
         }
-        // A row may end the source only where the rows after it can be rendered from the rest of the source: not
-        // inside an inline element, and not in a block (a list item, a quote, a heading) whose context the rest of the
-        // source would lose.
         let last = wrap.rows.len().saturating_sub(1);
         for (index, (row, pair)) in wrap
             .rows
@@ -993,7 +944,6 @@ impl Renderer {
     }
 }
 
-/// Greedy line filling: the state of the row being built.
 struct Wrap {
     width: u16,
     used: u16,
@@ -1004,9 +954,7 @@ struct Wrap {
     rows: Vec<Row>,
     end: Option<usize>,
     leaf: u32,
-    /// Whether the first row of the leaf is a fresh start.
     fresh: bool,
-    /// Per finished row: the inline element of its first and of its last word.
     ids: Vec<(u32, u32)>,
     head: Option<u32>,
     tail: u32,
@@ -1030,7 +978,6 @@ impl Wrap {
         self.space = None;
     }
 
-    /// Places one word, cutting it by cells when it is longer than a row.
     fn word(&mut self, atom: &Atom) {
         let mut remaining: &str = &atom.text;
         loop {
@@ -1049,7 +996,7 @@ impl Wrap {
                     self.finish();
                     continue;
                 }
-                // A single grapheme wider than a whole row: draw it anyway, alone.
+                // WHY: a single grapheme wider than a whole row: draw it anyway, alone.
                 let one = remaining.graphemes(true).next().unwrap_or("");
                 self.line
                     .push(Span::new(one, atom.style).with_arc_href(atom.href.clone()));
@@ -1076,7 +1023,6 @@ impl Wrap {
     }
 }
 
-/// Computes column widths that fit inside `budget`, shrinking the widest columns first.
 fn fit_table_columns(table: &TableState, ncols: usize, budget: u16) -> Vec<u16> {
     let mut col_widths = vec![1u16; ncols];
     for (c, cell) in table.header.iter().enumerate() {
@@ -1116,8 +1062,6 @@ fn bold_line(cell: &Line) -> Line {
     out
 }
 
-/// Wraps syntax-highlighted `(slice, Role)` runs of one code line into visual rows of at most `avail` cells,
-/// painting each span on [`Tint::Code`]. Always returns at least one row (even for blank lines).
 fn wrap_highlighted(runs: &[(&str, Role)], avail: u16, palette: Palette) -> Vec<Line> {
     if runs.is_empty() {
         return vec![Line::new()];
@@ -1151,7 +1095,6 @@ fn wrap_highlighted(runs: &[(&str, Role)], avail: u16, palette: Palette) -> Vec<
     rows
 }
 
-/// A stretch of one span of a table cell: a word's piece in that span's style, or the spaces before a word.
 struct CellRun<'a> {
     text: &'a str,
     style: Style,
@@ -1159,32 +1102,22 @@ struct CellRun<'a> {
 }
 
 impl CellRun<'_> {
-    /// The run's width in cells.
     fn width(&self) -> u16 {
         display_width(self.text)
     }
 
-    /// Adds `take`, a piece of the run's text, to `row` in the run's style, with its link.
     fn push_to(&self, row: &mut Line, take: &str) {
         row.push(Span::known(take.to_owned(), self.style).with_arc_href(self.href.cloned()));
     }
 }
 
-/// The state of wrapping one table cell by its words: the row being filled, the word being read and the spaces before it.
 struct CellWrap<'a> {
-    /// The cells a row may hold.
     width: u16,
-    /// The rows that are done.
     rows: Vec<Line>,
-    /// The row being filled.
     row: Line,
-    /// The cells left in the row being filled.
     room: u16,
-    /// Whether the row being filled holds a word.
     filled: bool,
-    /// The spaces read since the last word: they are drawn before the next word when it stays on this row.
     spaces: Vec<CellRun<'a>>,
-    /// The word being read, a run for each span it crosses.
     word: Vec<CellRun<'a>>,
 }
 
@@ -1201,27 +1134,21 @@ impl<'a> CellWrap<'a> {
         }
     }
 
-    /// Adds a stretch of the word being read.
     fn word(&mut self, word: CellRun<'a>) {
         self.word.push(word);
     }
 
-    /// Adds the spaces before the next word, after putting the word read so far on the rows.
     fn space(&mut self, space: CellRun<'a>) {
         self.place_word();
         self.spaces.push(space);
     }
 
-    /// Ends the row being filled and starts the next.
     fn break_row(&mut self) {
         self.rows.push(std::mem::take(&mut self.row));
         self.room = self.width;
         self.filled = false;
     }
 
-    /// Puts the word read since the last space on the rows: after the spaces before it when both stay on the row being
-    /// filled, and on a row of its own when they would not (the spaces are then not drawn). A word wider than a row is
-    /// cut by cells and goes on from the next row.
     fn place_word(&mut self) {
         if self.word.is_empty() {
             return;
@@ -1249,7 +1176,7 @@ impl<'a> CellWrap<'a> {
                         self.break_row();
                         continue;
                     }
-                    // A single grapheme wider than a whole row: draw it anyway, alone.
+                    // WHY: a single grapheme wider than a whole row: draw it anyway, alone.
                     take = rest.graphemes(true).next().unwrap_or("");
                 }
                 run.push_to(&mut self.row, take);
@@ -1260,7 +1187,6 @@ impl<'a> CellWrap<'a> {
         self.filled = true;
     }
 
-    /// The rows, the one being filled last.
     fn finish(mut self) -> Vec<Line> {
         self.place_word();
         self.rows.push(self.row);
@@ -1268,10 +1194,6 @@ impl<'a> CellWrap<'a> {
     }
 }
 
-/// Wraps one styled table cell into visual sub-lines of at most `width` cells, preserving inline styles and links. A row
-/// breaks at the spaces before a word that would not fit it, and a word is cut by cells only where the word alone is
-/// wider than the cell; the spaces a break leaves are not drawn. A width is in cells, so a two-column grapheme is never
-/// split: a cell narrower than one leaves a cell empty and draws it alone.
 fn wrap_cell_line(cell: &Line, width: u16) -> Vec<Line> {
     let width = width.max(1);
     if cell.is_empty() {
@@ -1282,7 +1204,6 @@ fn wrap_cell_line(cell: &Line, width: u16) -> Vec<Line> {
     }
     let mut wrap = CellWrap::new(width);
     for span in cell.spans() {
-        // A piece is a word's stretch in this span and at most one space after it; a run of spaces is a piece each.
         for piece in span.text().split_inclusive(char::is_whitespace) {
             let run = |text| CellRun {
                 text,
@@ -1301,7 +1222,6 @@ fn wrap_cell_line(cell: &Line, width: u16) -> Vec<Line> {
     wrap.finish()
 }
 
-/// Formats one table row (header or body) across `col_widths` with `alignments` and two-space column gutters.
 fn format_table_row(cells: &[Line], col_widths: &[u16], alignments: &[Alignment]) -> Vec<Line> {
     let wrapped: Vec<Vec<Line>> = col_widths
         .iter()
@@ -1334,7 +1254,6 @@ fn format_table_row(cells: &[Line], col_widths: &[u16], alignments: &[Alignment]
                 line.push_known(" ".repeat(usize::from(left_pad)), Style::DEFAULT);
             }
             line.append(piece);
-            // Never trail spaces past the last column (keeps reflow clean on resize).
             if c + 1 < ncols && right_pad > 0 {
                 line.push_known(" ".repeat(usize::from(right_pad)), Style::DEFAULT);
             }
@@ -1348,7 +1267,6 @@ fn format_table_row(cells: &[Line], col_widths: &[u16], alignments: &[Alignment]
 mod tests {
     use super::*;
 
-    /// The plain text of rows.
     fn plain(rows: &[Row]) -> Vec<String> {
         rows.iter().map(|row| row.line.plain()).collect()
     }
@@ -1403,10 +1321,8 @@ mod tests {
             ["▏ rust ─────────────", "▏ let a = 1;", "▏ ", "▏ let b = 2;",],
             "language header bar, then one row per source line with blank lines kept"
         );
-        // Unlabelled code fence keeps lines with no header bar.
         let plain_fence = rows("```\nlet a = 1;\n```", 20);
         assert_eq!(plain_fence, ["▏ let a = 1;"]);
-        // Syntax highlighting paints keywords and numbers with their syntax roles on Tint::Code.
         let styled = render(
             "```rust\nlet a = 1;\n```",
             20,
@@ -1489,7 +1405,6 @@ mod tests {
             ],
             "hairline table aligns right-aligned columns cleanly with no trailing spaces"
         );
-        // A very narrow terminal folds rows into stacked cards.
         let narrow = rows(md, 14);
         assert!(
             narrow.iter().all(|r| display_width(r) <= 14)
@@ -1498,7 +1413,6 @@ mod tests {
         );
     }
 
-    /// The rows one table cell wraps into at `width`, as plain text.
     fn cell_rows(cell: &Line, width: u16) -> Vec<String> {
         wrap_cell_line(cell, width)
             .iter()
@@ -1773,7 +1687,6 @@ mod tests {
         );
     }
 
-    /// Renders `src` at 80 columns and encodes span text + attributes/roles for parity checks against `pulldown-cmark`.
     fn describe_styled(src: &str) -> String {
         use std::fmt::Write as _;
 
@@ -1817,9 +1730,6 @@ mod tests {
         out_rows.join("\n")
     }
 
-    /// Parity corpus recorded directly against `770d4c4` (`pulldown-cmark` 0.13.6) covering nested emphasis, W3C HTML
-    /// entities, `CommonMark` §5.2 paragraph interruption by ordered/unordered lists, tables, blockquotes, task lists,
-    /// links, escapes, code spans, and fenced code blocks.
     const PULLDOWN_CMARK_770D4C4_CORPUS: &[(&str, &str, &str)] = &[
         (
             "em_strong_nested_1",

@@ -1,9 +1,3 @@
-//! What the printer writes on standard error with `--events` for an event of every kind: one JSON object that reads back
-//! as the event, with no character a terminal acts on as itself, whatever stream the line goes to. Each kind that takes
-//! text a model, a tool, a server or the person wrote is given text with every class JSON leaves raw. The kinds a run
-//! without tools, an inbox or an outbox cannot send (`call_planned`, `approval_*`, `call_started`, `posted`, the inbox's,
-//! the notes') are held here alone; the others also run end to end in `tests/events_escape.rs`.
-
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -35,44 +29,32 @@ use crate::eventlog::{EVENTS, kind, line};
 use crate::player::{Lines, Printer};
 use crate::printed::Stdout;
 
-/// Every class JSON leaves raw and each it escapes by itself, once each: a C1 erase, DEL, an override and an isolate; ESC,
-/// BEL, CR, the line feed and the tab.
 const HAZARD: &str = "a\u{9b}2J\u{7f}\u{202e}\u{2067}b\u{1b}[2J\u{7}\rc\td\ne";
 
-/// The classes of [`HAZARD`] a sender's name may hold: it holds no control character, and an override and an isolate are
-/// not one. The paths are named with it too.
 const BIDI: &str = "l\u{202e}ea\u{2067}d";
 
-/// A place in a line, as a JSON pointer, and the text it must read back as.
 type Place = (&'static str, String);
 
-/// One case: what it is called, its event, and the places of its line. A kind that takes no text a model, a tool, a
-/// server or the person wrote has none: its strings are tongs's own words, a checked name or an id.
 type Case = (&'static str, Event, Vec<Place>);
 
-/// The places of a line from pairs of a place and the text it must read back as.
 fn places(list: &[(&'static str, &'static str)]) -> Vec<Place> {
     list.iter()
         .map(|(place, text)| (*place, (*text).to_owned()))
         .collect()
 }
 
-/// A call's id as the server sent it, holding [`HAZARD`].
 fn call() -> CallId {
     CallId::new(HAZARD)
 }
 
-/// A tool's name as the model wrote it, holding [`HAZARD`].
 fn tool() -> ToolName {
     ToolName::new(HAZARD)
 }
 
-/// An entry's id.
 fn entry(byte: u8) -> EntryId {
     EntryId::from_bytes([byte; 16])
 }
 
-/// A path under a work folder granted at the temporary directory, shown as `name`.
 fn work_path(name: &str) -> tongs_core::workfolder::WorkPath {
     WorkFolder::new([std::env::temp_dir()])
         .expect("the temporary directory is a folder")
@@ -80,7 +62,6 @@ fn work_path(name: &str) -> tongs_core::workfolder::WorkPath {
         .expect("a plain name resolves under the granted folder")
 }
 
-/// The request a `write` makes under the default policy: a file with [`BIDI`] in its name, and arguments holding [`HAZARD`].
 fn request() -> Arc<ApprovalRequest> {
     let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
     let plan = Plan::new(
@@ -94,7 +75,6 @@ fn request() -> Arc<ApprovalRequest> {
     Arc::new(request)
 }
 
-/// The counts a response reported.
 fn usage() -> Usage {
     Usage {
         reused: Reused::Reported {
@@ -105,7 +85,6 @@ fn usage() -> Usage {
     }
 }
 
-/// The events of a run's own bookkeeping: how it began, what it noted and how its turn went.
 fn run_cases() -> Vec<Case> {
     let waiting = vec![("/wait/why", format!("http_503: {HAZARD} — try again"))];
     vec![
@@ -229,7 +208,6 @@ fn run_cases() -> Vec<Case> {
     ]
 }
 
-/// The events of the calls of a turn, from the answer's stream to the call's end in the loop.
 fn call_cases() -> Vec<Case> {
     let server = ServerName::new("notes").expect("notes is a server's name");
     vec![
@@ -331,7 +309,6 @@ fn call_cases() -> Vec<Case> {
     ]
 }
 
-/// The events of a call the host decides, and of how a call ended.
 fn approval_cases() -> Vec<Case> {
     let failed = places(&[("/call", HAZARD), ("/outcome/error", "tool_failed")])
         .into_iter()
@@ -448,7 +425,6 @@ fn approval_cases() -> Vec<Case> {
     ]
 }
 
-/// The events around a run: the inbox's, a repaired journal's, a failure's, a compaction's and the heads'.
 fn session_cases() -> Vec<Case> {
     let failed = vec![("/refusal", format!("http: {HAZARD} — try again"))];
     let repaired = places(&[
@@ -557,7 +533,6 @@ fn session_cases() -> Vec<Case> {
     ]
 }
 
-/// Lifecycle hook events carrying arbitrary hook names, tool names, and failure details.
 fn hook_cases() -> Vec<Case> {
     vec![(
         "hooked",
@@ -589,7 +564,6 @@ fn every_kind_s_line_on_standard_error_is_written_out_and_reads_back_as_the_even
         .chain(approval_cases())
         .chain(session_cases())
         .collect();
-    // The session line is the command's own and has its test below.
     let table: BTreeSet<&str> = EVENTS
         .iter()
         .map(|(kind, _)| *kind)

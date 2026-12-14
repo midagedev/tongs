@@ -1,6 +1,3 @@
-//! Command-backed [`Hooks`] implementation: runs configured hook commands sequentially in config order using
-//! allow-listed environment variables, JSON stdin/stdout protocol, bounded pipes, and process-group teardown.
-
 use tokio_util::sync::CancellationToken;
 
 use super::Hooks;
@@ -22,7 +19,6 @@ use super::types::{
 };
 use crate::tools::{BoxFuture, Plan, ShellEnv};
 
-/// [`Hooks`] runner that executes user-configured command hooks sequentially in config order.
 #[derive(Clone, Debug)]
 pub struct CommandHooks {
     session_start: Vec<HookSpec>,
@@ -37,11 +33,6 @@ pub struct CommandHooks {
 }
 
 impl CommandHooks {
-    /// Builds a [`CommandHooks`] runner from validated hook specifications and the allow-listed shell environment.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`HookConfigError::TooManyHooks`] if any single event has more than [`MAX_HOOKS_PER_EVENT`] hooks.
     pub fn new(specs: Vec<HookSpec>, shell_env: ShellEnv) -> Result<Self, HookConfigError> {
         let mut runner = Self {
             session_start: Vec::new(),
@@ -68,7 +59,6 @@ impl CommandHooks {
         Ok(runner)
     }
 
-    /// Whether no hooks are configured on any event.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         HookEvent::ALL
@@ -76,7 +66,6 @@ impl CommandHooks {
             .all(|event| self.list(event).is_empty())
     }
 
-    /// Configured hooks for `event` in execution order.
     #[must_use]
     pub fn list(&self, event: HookEvent) -> &[HookSpec] {
         match event {
@@ -104,7 +93,6 @@ impl CommandHooks {
         }
     }
 
-    /// Returns whether `spec` matches `plan` (non-matcher events always match).
     fn matches_plan(spec: &HookSpec, plan: &Plan) -> bool {
         spec.matcher().is_none_or(|matcher| matcher.matches(plan))
     }

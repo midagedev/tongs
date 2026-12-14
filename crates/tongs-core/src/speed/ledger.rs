@@ -1,30 +1,20 @@
-//! The requests of a session, kept for the stats card: each answered request with its counts and its speed, grouped by the
-//! run it belonged to. A host seeds it from the journal when a session opens (every `assistant` entry holds its own
-//! `speed`) and adds each request as its end event arrives, so a reopened session's card is the live one's.
-
 use super::{Speed, Totals};
 use crate::outcome::{Reused, Usage};
 use crate::units::{Millis, Tokens};
 
-/// One answered request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Requested {
-    /// The run it belongs to: counted from 1 over the session, one per prompt.
     pub run: u32,
-    /// The counts its response reported.
     pub usage: Usage,
-    /// What it measured of the engine.
     pub speed: Speed,
 }
 
-/// The answered requests of the path a session shows, in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
     requests: Vec<Requested>,
 }
 
 impl Ledger {
-    /// A ledger with nothing in it.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -32,18 +22,15 @@ impl Ledger {
         }
     }
 
-    /// One more answered request, the newest.
     pub fn push(&mut self, request: Requested) {
         self.requests.push(request);
     }
 
-    /// Every request, oldest first.
     #[must_use]
     pub fn requests(&self) -> &[Requested] {
         &self.requests
     }
 
-    /// The requests of the newest run: those with the run number of the last request.
     #[must_use]
     pub fn last_run(&self) -> &[Requested] {
         let Some(last) = self.requests.last() else {
@@ -58,25 +45,17 @@ impl Ledger {
     }
 }
 
-/// What a set of requests add up to: the card's totals row.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Summary {
-    /// How many requests.
     pub requests: u32,
-    /// The prompt tokens the engine reused, summed over the requests that reported counts.
     pub reused: Option<Tokens>,
-    /// The prompt tokens the engine computed (`prompt − cached`), over the same.
     pub computed: Option<Tokens>,
-    /// The completion tokens, summed over the requests that reported them.
     pub completion: Option<Tokens>,
-    /// Decode and prompt processing as totals, the first request's wait for its first token, and the walls added.
     pub totals: Totals,
-    /// The median of the requests' waits for their first token, over those that have one.
     pub first_token_median: Option<Millis>,
 }
 
 impl Summary {
-    /// What `requests` add up to.
     #[must_use]
     pub fn of(requests: &[Requested]) -> Self {
         let mut summary = Self::default();
@@ -103,13 +82,11 @@ impl Summary {
     }
 }
 
-/// `sum` and `more`, saturating: a count from the wire is never added unchecked, and no total is a wrapped one.
 fn added(sum: Option<Tokens>, more: Tokens) -> Tokens {
     let base = sum.map_or(0, Tokens::get);
     Tokens::new(base.saturating_add(more.get()))
 }
 
-/// The middle of sorted `values`: the middle one, or the mean of the two middle ones rounded down.
 fn median(values: &[u64]) -> Option<u64> {
     let middle = values.len() / 2;
     if values.is_empty() {

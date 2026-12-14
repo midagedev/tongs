@@ -1,15 +1,9 @@
-//! An HTTP-date in its preferred form (RFC 9110, section 5.6.7), written by arithmetic: the fake sends a scripted
-//! `Retry-After` as the instant a test names, and no calendar crate is needed for that (R35).
-
-/// Seconds in a day.
 const DAY_SECONDS: u64 = 86_400;
 
-/// `seconds` after the Unix epoch as `Sun, 06 Nov 1994 08:49:37 GMT`.
 pub(crate) fn preferred(seconds: u64) -> String {
     let days = seconds / DAY_SECONDS;
     let into_day = seconds % DAY_SECONDS;
     let (year, month, day) = civil_of(days);
-    // 1970-01-01 was a Thursday: day 0 is index 4 of the week counted from Sunday.
     let weekday = day_name(days.wrapping_add(4) % 7);
     format!(
         "{weekday}, {day:02} {} {year:04} {:02}:{:02}:{:02} GMT",
@@ -20,10 +14,7 @@ pub(crate) fn preferred(seconds: u64) -> String {
     )
 }
 
-/// The year, month (1 to 12) and day of the civil date `days` after 1970-01-01, by the proleptic Gregorian calendar's
-/// 400-year cycle (146,097 days; the year starts in March, so the leap day ends the cycle's year).
 fn civil_of(days: u64) -> (u64, u64, u64) {
-    // Days since 0000-03-01; the largest `days` a `u64` of seconds holds leaves room in a `u64`.
     let shifted = days.saturating_add(719_468);
     let era = shifted / 146_097;
     let day_of_era = shifted % 146_097;
@@ -40,7 +31,6 @@ fn civil_of(days: u64) -> (u64, u64, u64) {
     (year_of_era + era * 400 + carried, month, day)
 }
 
-/// The three-letter name of a day of the week, 0 for Sunday.
 const fn day_name(index: u64) -> &'static str {
     match index {
         0 => "Sun",
@@ -53,7 +43,6 @@ const fn day_name(index: u64) -> &'static str {
     }
 }
 
-/// The three-letter name of a month, 1 for January.
 const fn month_name(month: u64) -> &'static str {
     match month {
         1 => "Jan",

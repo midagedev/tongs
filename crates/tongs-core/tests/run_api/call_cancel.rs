@@ -1,10 +1,4 @@
 #![cfg(test)]
-//! Cancellation and drop while calls are answered (design §6.2's table, the Approving and Running rows, and the
-//! point between two calls), by token and by a dropped run future. For each: what the journal holds when the run is
-//! gone, and what the same handle's next call and a fresh open do with it: a `started` call is settled
-//! `interrupted`, any other unanswered call `not_run`, and no effect ever runs twice.
-//!
-//! The commands are the test's own, in a temporary directory; none is chosen by a model.
 
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -26,18 +20,14 @@ use super::support::{
     tool_spec, wait_for, within,
 };
 
-/// Where the run goes on after the cancel or the drop.
 #[derive(Clone, Copy, Debug)]
 enum After {
-    /// The same handle's next call.
     SameHandle,
-    /// A fresh open of the session.
     Reopen,
 }
 
 const BOTH: [After; 2] = [After::SameHandle, After::Reopen];
 
-/// Starts a prompt on its own task, so the test can fire its token or drop it.
 fn spawn_prompt(
     session: &Session,
     cancel: &CancellationToken,
@@ -46,7 +36,6 @@ fn spawn_prompt(
     tokio::spawn(async move { session.prompt(UserInput::typed("Go."), cancel).await })
 }
 
-/// Drops the run future at the await it is held at.
 async fn drop_run(run: JoinHandle<Result<RunEnd, RunError>>) {
     run.abort();
     let joined = within(run).await;
@@ -56,7 +45,6 @@ async fn drop_run(run: JoinHandle<Result<RunEnd, RunError>>) {
     );
 }
 
-/// Goes on as `after` says, with a plain answer next; the calls a repair answered, in order.
 async fn go_on(
     rig: &Rig,
     session: Session,
@@ -98,7 +86,6 @@ async fn go_on(
         .collect()
 }
 
-/// The process id a command wrote at `rel`, once it is there.
 async fn pid_in(dir: &TempDir, rel: &str) -> u32 {
     within(async {
         loop {
@@ -113,7 +100,6 @@ async fn pid_in(dir: &TempDir, rel: &str) -> u32 {
     .await
 }
 
-/// Waits until process `pid` is gone, failing by name after the guard.
 async fn gone(pid: u32) {
     let alive = || {
         Command::new("kill")
@@ -131,7 +117,6 @@ async fn gone(pid: u32) {
     .await;
 }
 
-/// A first answer whose write asks and is never answered, a read after it, and the answer after the cancel.
 fn asking_script() -> Vec<Step> {
     vec![
         Step::reply(&[])
@@ -260,8 +245,6 @@ async fn approving_a_dropped_run_leaves_its_calls_to_the_repair_as_not_run() {
     }
 }
 
-/// A command that counts its runs, starts a long `sleep` in its process group and writes the sleep's pid, then
-/// waits; a read after it; the answer after the cancel.
 fn running_script() -> Vec<Step> {
     vec![
         Step::reply(&[])
@@ -375,7 +358,6 @@ async fn running_a_dropped_run_ends_the_process_group_and_the_repair_says_interr
     }
 }
 
-/// A read that runs at once and a write after it; the answer after the cancel.
 fn between_script() -> Vec<Step> {
     vec![
         Step::reply(&[])
@@ -404,7 +386,6 @@ async fn between_two_calls_a_fired_token_cancels_the_rest_before_any_runs() {
         let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
         let mut events = session.events();
         let cancel = CancellationToken::new();
-        // policy, user, assistant, then the read's result: the token fires as the first call is answered.
         store.fire_on(4, cancel.clone());
         let end = session
             .prompt(UserInput::typed("Go."), cancel)
@@ -464,7 +445,6 @@ async fn between_two_calls_a_dropped_run_leaves_the_second_not_run() {
             .tools(Arc::new(AllowAll))
             .build(between_script());
         let session = rig.harness.new_session(tool_spec(&dir)).await.unwrap();
-        // policy, user, assistant, the read's result, then the write's `started`: held before a byte of it lands.
         store.stall_on(5);
         let run = spawn_prompt(&session, &CancellationToken::new());
         store.held().await;

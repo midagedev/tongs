@@ -1,6 +1,3 @@
-//! `/compact` and the compaction the chat starts on its own, through the controller alone: when each starts, what it asks
-//! the runtime, how the screen and the queue behave while it runs, and what a failed one leaves.
-
 use std::sync::Arc;
 
 use super::*;
@@ -11,14 +8,12 @@ use tongs_core::events::Wait;
 use tongs_core::tools::{AllPermit, ApprovalMode, ModeSeat, Said};
 use tongs_core::units::UnixMillis;
 
-/// A rig whose engine entry names a window of `window` tokens and says `at`.
 fn windowed(window: u64, at: CompactAt) -> Rig {
     let mut rig = Rig::new();
     rig.chat.context(Context::of(Some(window), at));
     rig
 }
 
-/// A turn that ends on its answer, the engine having counted `prompt` tokens for its request.
 fn answered_with(rig: &mut Rig, text: &str, prompt: u64) {
     rig.send(text);
     rig.core(&delta("ok"));
@@ -30,8 +25,6 @@ fn answered_with(rig: &mut Rig, text: &str, prompt: u64) {
     rig.end(Stop::EndTurn);
 }
 
-/// The compactions the controller asked the runtime for since the last call: each one's token and its length limit. The
-/// tree reads it asks for are answered with an empty tree.
 fn compactions(rig: &mut Rig) -> Vec<(CancellationToken, Option<CoreTokens>)> {
     let mut out = Vec::new();
     for action in rig.asked_of_runtime() {
@@ -62,7 +55,6 @@ fn compactions(rig: &mut Rig) -> Vec<(CancellationToken, Option<CoreTokens>)> {
     out
 }
 
-/// The core's events of a compaction that started, waits for the summary and wrote it, the turn it kept `kept`.
 fn written_keeping(rig: &mut Rig, kept: Kept) {
     rig.core(&Event::RunStarted {
         how: RunStart::Compaction,
@@ -86,17 +78,14 @@ fn written_keeping(rig: &mut Rig, kept: Kept) {
         .run_done(Finish::Returned(Ok(run_end(Stop::Compacted))));
 }
 
-/// The core's events of a compaction that started, waits for the summary and wrote it, the kept turn answered.
 fn written(rig: &mut Rig) {
     written_keeping(rig, Kept::Answered);
 }
 
-/// A compaction the core started and the engine failed.
 fn failed(rig: &mut Rig) {
     failed_with(rig, RunError::SummaryEmpty);
 }
 
-/// A compaction the core started and that ended in `error`, after the run began.
 fn failed_with(rig: &mut Rig, error: RunError) {
     rig.core(&Event::RunStarted {
         how: RunStart::Compaction,
@@ -108,12 +97,10 @@ fn failed_with(rig: &mut Rig, error: RunError) {
     rig.chat.run_done(Finish::Returned(Err(error)));
 }
 
-/// A compaction the session refused before it began (no event says so): the runtime's task returns the error alone.
 fn refused(rig: &mut Rig, error: RunError) {
     rig.chat.run_done(Finish::Returned(Err(error)));
 }
 
-/// `/compact` typed and sent.
 fn slash_compact(rig: &mut Rig) {
     rig.typed("/compact");
     rig.key(Key::plain(KeyCode::Enter));
@@ -190,7 +177,6 @@ fn no_compaction_starts_on_its_own_without_a_window_or_with_it_off_whatever_the_
 fn an_automatic_compaction_waits_for_a_model_turn_s_own_end() {
     let mut rig = windowed(1_000, CompactAt::DEFAULT);
     rig.send("one");
-    // A request in a tool loop ends over the line: the run is not over, and nothing is asked of the session.
     rig.core(&turn_ended(reported(900, 0), Verdict::NoFloor, answered()));
     assert!(
         compactions(&mut rig).is_empty(),
@@ -356,7 +342,6 @@ fn a_compaction_asked_behind_a_run_whose_end_is_drawn_starts_when_it_returns() {
     rig.send("one");
     rig.core(&delta("ok"));
     rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
-    // The run's last event came and the UI shows its end; its future has not returned.
     rig.core(&Event::RunEnded {
         stop: Stop::EndTurn,
         turns: 1,
@@ -404,7 +389,6 @@ fn esc_before_a_waiting_compaction_has_started_drops_it_and_the_turn_ends_as_sto
     rig.send("one");
     rig.core(&delta("ok"));
     rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
-    // The run's last event came and the UI shows its end; its future has not returned.
     rig.core(&Event::RunEnded {
         stop: Stop::EndTurn,
         turns: 1,
@@ -436,7 +420,6 @@ fn an_automatic_compaction_does_not_jump_a_request_the_person_asked_while_the_ru
         stop: Stop::EndTurn,
         turns: 1,
     });
-    // The person asks for a new session while the run's future has not returned: the request waits for the session.
     rig.typed("/new");
     rig.key(Key::plain(KeyCode::Enter));
     rig.chat
@@ -450,8 +433,6 @@ fn an_automatic_compaction_does_not_jump_a_request_the_person_asked_while_the_ru
 #[test]
 fn a_tree_read_whose_path_has_no_count_takes_the_meter_off_and_one_with_a_count_puts_it_back() {
     let mut rig = windowed(131_072, CompactAt::Off);
-    // A turn ends, and the read it asks for lands with `used`: the path on screen's own last count (the request's, or
-    // none: a branch just reached, a compaction not yet answered).
     let read = |rig: &mut Rig, text: &str, used: Option<u64>| {
         answered_with(rig, text, 50_000);
         drop(rig.chat.actions());
@@ -478,7 +459,6 @@ fn a_tree_read_whose_path_has_no_count_takes_the_meter_off_and_one_with_a_count_
     );
 }
 
-/// The policy the controller holds, when the file names a window.
 fn policy(rig: &Rig) -> Option<Policy> {
     match rig.chat.context {
         Context::Unknown => None,
@@ -486,16 +466,12 @@ fn policy(rig: &Rig) -> Option<Policy> {
     }
 }
 
-/// The one-line forms of the rows a screen shows, whitespace folded, for matching a row that may wrap.
 fn flat(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[test]
 fn an_automatic_compaction_with_nothing_yet_to_summarize_is_not_yet_and_the_next_turn_runs_it() {
-    // The review's scenario: one long first turn over the share. The history holds one turn, so the compaction has nothing
-    // before the kept turn: it is refused before it begins. That is "not yet", not a failure, and the second turn's end is
-    // when it runs. (FAIL-first: with the refusal read as a failure the policy stops and the second turn starts nothing.)
     let mut rig = windowed(1_000, CompactAt::DEFAULT);
     answered_with(&mut rig, "one", 900);
     assert_eq!(
@@ -557,7 +533,6 @@ fn a_manual_compaction_with_nothing_to_summarize_keeps_its_row() {
     refused_alone_row(&mut rig);
 }
 
-/// `/compact` on one turn that has no answer: the row names the ways out, and does not send the person back to `/compact`.
 fn refused_alone_row(rig: &mut Rig) {
     slash_compact(rig);
     assert_eq!(compactions(rig).len(), 1);
@@ -580,8 +555,6 @@ fn refused_alone_row(rig: &mut Rig) {
 #[test]
 fn an_automatic_compaction_that_got_no_answer_asks_again_and_one_answered_unusably_waits_for_a_manual_one()
  {
-    // Never answered: the engine could not be reached. The same request may be answered next time, so the next turn's end
-    // asks again.
     let mut rig = windowed(1_000, CompactAt::DEFAULT);
     answered_with(&mut rig, "one", 800);
     assert_eq!(compactions(&mut rig).len(), 1);
@@ -604,7 +577,6 @@ fn an_automatic_compaction_that_got_no_answer_asks_again_and_one_answered_unusab
     );
     written(&mut rig);
 
-    // Answered unusably: the same request would end the same way, so only a compaction that works arms it again.
     let unusable: [fn() -> RunError; 4] = [
         || RunError::SummaryEmpty,
         || RunError::SummaryCut,
@@ -646,7 +618,6 @@ fn a_person_s_compaction_that_failed_leaves_the_policy_as_it_was_and_a_worked_on
         Some(Policy::Armed(Percent::DEFAULT)),
         "the person's own failing says nothing of what the policy would do"
     );
-    // A stopped policy, then a manual compaction that works.
     answered_with(&mut rig, "two", 800);
     assert_eq!(compactions(&mut rig).len(), 1);
     failed(&mut rig);
@@ -738,7 +709,6 @@ fn a_compaction_that_kept_an_unfinished_turn_says_how_to_go_on() {
 
 #[test]
 fn a_compaction_stopped_after_its_start_event_was_lost_still_says_nothing_was_changed() {
-    // The review's S7, Lagged: the events of the run's start were dropped, the controller still knows what it started.
     let mut rig = Rig::new();
     slash_compact(&mut rig);
     let asked = compactions(&mut rig);
@@ -763,7 +733,6 @@ fn a_compaction_stopped_after_its_start_event_was_lost_still_says_nothing_was_ch
     );
 }
 
-/// Shift-Tab, which the seat's cycle answers.
 fn shift_tab() -> Key {
     Key {
         code: KeyCode::Tab,
@@ -775,8 +744,6 @@ fn shift_tab() -> Key {
     }
 }
 
-/// What the controller asked of the runtime since the last call, with every tree read answered by an empty tree until
-/// none is out: the compactions asked, and the modes the journal was asked to record, in the order they were asked.
 fn asked_of_the_runtime(rig: &mut Rig) -> (usize, Vec<ApprovalMode>) {
     let (mut compacting, mut recorded) = (0, Vec::new());
     loop {
@@ -815,12 +782,10 @@ fn asked_of_the_runtime(rig: &mut Rig) -> (usize, Vec<ApprovalMode>) {
     }
 }
 
-/// A rig that holds a seat of the permission mode, and the seat.
 fn seated(window: u64) -> (Rig, Arc<ModeSeat>) {
     let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
     let mut rig = windowed(window, CompactAt::DEFAULT);
     rig.chat.modes(Arc::clone(&seat));
-    // The UI asks a chat for a mode only once it was told one, which the opening does.
     rig.chat.open(opening(Began::New));
     drop(rig.prompts());
     (rig, seat)
@@ -896,7 +861,6 @@ fn an_automatic_compaction_goes_before_a_mode_record_owed_to_the_turn_it_followe
 fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
     use crate::chat::engines::{Connected, Moved};
 
-    // `fast` names a window of 1000 tokens, which 44k overflows many times; `zai` names 131072, where 44k is a third.
     let mut rig = Rig::with_tree(Shown::default());
     rig.chat
         .context(Context::of(Some(1_000), CompactAt::DEFAULT));
@@ -924,7 +888,6 @@ fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
         }))));
     drop(rig.prompts());
     answered_with(&mut rig, "one", 44_000);
-    // Drawn before the tree reads this asks for are answered (with a tree that holds no count, which takes the meter off).
     let text = rig.draw();
     assert!(
         text.contains("44k/131k ctx (33%)"),
@@ -945,7 +908,6 @@ fn a_move_to_another_engine_takes_that_engine_s_window_and_share_with_it() {
     );
 }
 
-/// A call that finished returning `images` pictures, on top of the text the model reads.
 fn returned_pictures(call: &str, images: usize) -> Event {
     use tongs_core::image::{BlobHash, ImageMedia, ImageRef};
     use tongs_core::units::{Bytes, Millis};
@@ -972,7 +934,6 @@ fn returned_pictures(call: &str, images: usize) -> Event {
     )
 }
 
-/// A run in which calls returned `images` pictures in all, and whose turn ended on a small count: far under the share.
 fn after_pictures(rig: &mut Rig, images: usize) {
     rig.send("look at them");
     for call in 0..images {

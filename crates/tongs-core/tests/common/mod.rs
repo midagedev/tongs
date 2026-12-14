@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! Builders shared by the integration tests: entries on a path with sequential ids and a fixed clock. Every test
-//! binary that declares this module uses all of it; what only some use lives in `disk.rs`.
 
 use tongs_core::clock::{Clock, FixedClock};
 use tongs_core::digest::PrefixDigest;
@@ -14,12 +12,9 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::units::{Tokens, UnixMillis};
 use tongs_core::wire::{RequestFields, WireProfile};
 
-/// Makes entries along one path: each path entry hangs off the last. A side entry is `entry(p.tip, …)`; a branch
-/// sets `tip` back.
 pub(crate) struct PathBuilder {
     pub(crate) ids: SeqIds,
     pub(crate) clock: FixedClock,
-    /// The path's last entry, `None` before the root.
     pub(crate) tip: Option<EntryId>,
 }
 
@@ -32,7 +27,6 @@ impl PathBuilder {
         }
     }
 
-    /// An entry hanging off `parent`, with the next id and the clock's time.
     pub(crate) fn entry(&mut self, parent: Option<EntryId>, body: EntryBody) -> Entry {
         Entry {
             id: self.ids.entry(),
@@ -42,7 +36,6 @@ impl PathBuilder {
         }
     }
 
-    /// A path entry hanging off the tip (the root when there is none), which becomes the tip.
     pub(crate) fn path(&mut self, body: EntryBody) -> Entry {
         let entry = self.entry(self.tip, body);
         self.tip = Some(entry.id);
@@ -86,7 +79,6 @@ pub(crate) fn sent() -> Sent {
     }
 }
 
-/// An assistant entry with `text` and one call per id in `calls`.
 pub(crate) fn assistant(text: &str, calls: &[&str]) -> EntryBody {
     EntryBody::Assistant(AssistantEntry {
         answer: Answer {

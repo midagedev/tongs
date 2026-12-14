@@ -1,12 +1,3 @@
-//! A fake browser for the tests of tongs-core's `page` tool and stop check: the side of the pipe a Chromium browser
-//! started with `--remote-debugging-pipe` holds. It reads commands on descriptor 3 and writes answers and events on
-//! descriptor 4, each a JSON text ended by a NUL byte, as the browser does. A test starts its own binary again as the
-//! fake (an ignored test that calls [`serve`]), so no browser is needed.
-//!
-//! What it plays is a [`Scene`]: an uncaught error, frames, a blank page, an address it refuses, a page that draws and
-//! is never pictured, or silence. With [`Scene::FromPage`] the page itself says which, by a marker in its text, so a
-//! test whose model rewrites the page sees the next look change with it.
-
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead as _, BufReader, Write as _};
 use std::path::PathBuf;
@@ -17,71 +8,43 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-/// The variable a test names the scene in: the one channel the driver passes to a browser is its environment.
 pub const SCENE_VAR: &str = "TONGS_FAKE_BROWSER";
 
-/// The environment variable that makes the fake answer the renderer question other than as a browser with no card does:
-/// the words of [`Renderer::word`].
 pub const CARD_VAR: &str = "TONGS_FAKE_BROWSER_CARD";
 
-/// The name the driver's page script calls back through.
 const BINDING: &str = "__tongs_page";
 
-/// A whole 1×1 png, the fake's picture.
 const PNG: &str =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
 
-/// The frames [`Scene::Draws`] draws, all right after the load: a count, not a rate, so a driver on a loaded machine
-/// sees every one.
 // PIN(2026-12-13): design value: the number a page drawing at 50 frames a second gives in the tests' 600 ms window;
 // was a frame every 20 ms, and a loaded CI runner delivered 4 of those 30.
 pub const FRAMES: u32 = 30;
 
-/// The gap between the frames [`Scene::Laggy`] draws.
 // PIN(2026-12-13): test value: a page that draws a frame in 0.6 s, as a heavy page in software does [m: 0.8 to 1.2 s].
 pub const LAG_GAP: Duration = Duration::from_millis(600);
 
-/// How long [`Scene::Laggy`] takes to answer a request for the picture.
 // PIN(2026-12-13): test value: a frame and a half, as a picture takes in software [m: 1.2 to 1.8 s for frames of 0.8 to
 // 1.2 s]; it is longer than the gap to the window's end so that the title is asked while the picture is on its way.
 pub const LAG_SHOT: Duration = Duration::from_millis(900);
 
-/// The frames [`Scene::Laggy`] draws before it stops.
 const LAG_FRAMES: u32 = 40;
 
-/// What the fake plays once the page is asked for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scene {
-    /// An error nothing caught, at line 3 column 9 of the page, and a request for a file outside every work folder.
     Throws,
-    /// [`FRAMES`] frames right after the load event; text and many colours.
     Draws,
-    /// One colour and no text.
     Blank,
-    /// A page that draws in software: a frame every [`LAG_GAP`] from the load event, a picture [`LAG_SHOT`] after it is
-    /// asked for, and a title that says how long after the load it was asked for and whether the title was asked while
-    /// the picture was on its way (`asked 2410 ms, said while the picture was on its way`).
     Laggy,
-    /// [`FRAMES`] frames right after the load event and no error, and the request for the picture is never answered: a
-    /// heavy page in a browser that draws in software, whose frame does not reach the screen in time.
     Slow,
-    /// The address is refused (`net::ERR_FILE_NOT_FOUND`).
     Refuses,
-    /// Nothing is answered.
     Silent,
-    /// `Browser.getVersion` is answered, and the next command ends the fake with an error: a browser that dies during
-    /// the look.
     Dies,
-    /// The page's renderer crashes as it is opened (`Inspector.targetCrashed`): what a driver bug of the graphics stack
-    /// can do to a page.
     Crashes,
-    /// The page's own text says: `fake:throws`, `fake:blank` or `fake:refuses` in it plays that scene; any other page
-    /// draws. `fake:slow` beside any of them leaves the request for the picture unanswered, as [`Scene::Slow`] does.
     FromPage,
 }
 
 impl Scene {
-    /// The scene a word names: `throws`, `draws`, `blank`, `laggy`, `slow`, `refuses`, `silent`, `dies`, `crashes` or `page`.
     #[must_use]
     pub fn word(word: &str) -> Option<Self> {
         match word {
@@ -99,8 +62,6 @@ impl Scene {
         }
     }
 
-    /// The scene the page at `address` asks for, and whether its picture is answered: [`Scene::Slow`] draws and never
-    /// answers, and a [`Scene::FromPage`] page says so with `fake:slow`.
     fn of_page(self, address: &str) -> (Self, Picture) {
         if self == Self::Slow {
             return (Self::Draws, Picture::Withheld);
@@ -131,40 +92,26 @@ impl Scene {
     }
 }
 
-/// Whether the fake answers the request for the picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Picture {
-    /// It does, with a 1×1 png.
     Answered,
-    /// It never does: the driver waits its own bound for it.
     Withheld,
 }
 
-/// The write end, shared with the thread that draws frames.
 type Out = Arc<Mutex<File>>;
 
-/// Plays `scene` on descriptors 3 and 4 until the driver closes the browser or its end of the pipe.
-///
-/// # Errors
-///
-/// When a descriptor cannot be opened: the process was not started with the pipe.
 pub fn serve(scene: Scene) -> io::Result<()> {
     serve_with(scene, Renderer::Software)
 }
 
-/// What the fake says draws WebGL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Renderer {
-    /// A software rasteriser: the browser of a machine with no graphics card.
     Software,
-    /// A graphics card.
     Card,
-    /// No WebGL at all: a browser whose graphics driver has no device to draw on.
     NoWebGl,
 }
 
 impl Renderer {
-    /// The renderer a word of [`CARD_VAR`] names: `card` or `no-webgl`.
     #[must_use]
     pub fn word(word: &str) -> Option<Self> {
         match word {
@@ -175,17 +122,11 @@ impl Renderer {
     }
 }
 
-/// [`serve`] with the renderer the browser reports.
-///
-/// # Errors
-///
-/// When a descriptor cannot be opened: the process was not started with the pipe.
 pub fn serve_with(scene: Scene, renderer: Renderer) -> io::Result<()> {
     let input = File::open("/dev/fd/3")?;
     let out: Out = Arc::new(Mutex::new(
         OpenOptions::new().write(true).open("/dev/fd/4")?,
     ));
-    // What a browser writes to its standard error is what the driver keeps of a browser that does not answer.
     io::stderr().write_all(format!("fake browser: {scene:?}\n").as_bytes())?;
     let mut reader = BufReader::new(input);
     let mut attached = 0_u32;
@@ -277,7 +218,6 @@ pub fn serve_with(scene: Scene, renderer: Renderer) -> io::Result<()> {
     }
 }
 
-/// Writes one message; a driver that is gone ends the fake at its next read.
 fn say(out: &Out, message: &Value) {
     let mut bytes = message.to_string().into_bytes();
     bytes.push(0);
@@ -286,7 +226,6 @@ fn say(out: &Out, message: &Value) {
     }
 }
 
-/// An event of the page's session.
 fn event(out: &Out, method: &str, params: &Value) {
     say(
         out,
@@ -294,7 +233,6 @@ fn event(out: &Out, method: &str, params: &Value) {
     );
 }
 
-/// A call of the driver's page script.
 fn bound(out: &Out, payload: &str) {
     event(
         out,
@@ -303,8 +241,6 @@ fn bound(out: &Out, payload: &str) {
     );
 }
 
-/// What `Runtime.evaluate` gives back: the picture's reading (the one evaluation that awaits a promise), the renderer's
-/// name, or the page's title and text.
 fn evaluate(
     scene: Scene,
     params: &Value,
@@ -344,7 +280,6 @@ fn evaluate(
     json!({"result": {"type": "object", "value": value}})
 }
 
-/// The page's title and visible text length.
 fn said(scene: Scene) -> Value {
     match scene {
         Scene::Blank => json!({"title": "", "text": 0}),
@@ -362,7 +297,6 @@ fn said(scene: Scene) -> Value {
     }
 }
 
-/// The events of `scene` once the page at `address` is asked for.
 fn after_navigate(scene: Scene, address: &str, out: &Out) {
     match scene {
         Scene::Throws => {
@@ -404,7 +338,6 @@ fn after_navigate(scene: Scene, address: &str, out: &Out) {
         });
     }
     if scene == Scene::Draws {
-        // After the load, which the driver's window opens at: frames before it are not the page's after load.
         for _ in 0..FRAMES {
             bound(out, "f");
         }

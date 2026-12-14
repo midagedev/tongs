@@ -1,7 +1,3 @@
-//! The directory syncs of an atomic write: which directories are synced, in what order against the rename, and what a
-//! failed one leaves. The sync a write takes is handed in (`atomic_write_synced`) and returns `Durable`, which only the
-//! real `sync_dir` makes, so the recording sync below hands on the real one.
-
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -32,18 +28,13 @@ impl Drop for Scratch {
     }
 }
 
-/// What the file system held at the moment a directory was synced.
 #[derive(Debug, PartialEq, Eq)]
 struct Seen {
     synced: PathBuf,
-    /// The target's bytes then, when it was there.
     target: Option<Vec<u8>>,
-    /// Whether a temporary file of the write was still there.
     temp_left: bool,
 }
 
-/// Writes `bytes` to `rel` under `scratch` with a recording sync that hands on the real one, and returns the result with
-/// what each sync saw. `fail_at` makes the sync of that directory (a path under `scratch`) fail instead.
 async fn write_recording(
     scratch: &Scratch,
     rel: &str,
@@ -202,7 +193,6 @@ async fn a_write_that_is_cancelled_before_it_starts_syncs_nothing() {
     );
 }
 
-/// A work folder `root` with a real folder `d` in it, and a sibling `outside` folder, under one temporary folder.
 #[cfg(unix)]
 struct Swapping {
     top: PathBuf,
@@ -225,7 +215,6 @@ impl Swapping {
         }
     }
 
-    /// What the folder outside holds.
     fn outside(&self) -> Vec<String> {
         fs::read_dir(&self.outside)
             .expect("the folder outside")
@@ -247,9 +236,6 @@ impl Drop for Swapping {
     }
 }
 
-/// The write the work-folder limit exists for: the path is resolved, the folder that holds it is swapped for a link to
-/// a folder outside, and the write is made with the path it already had. The swap is made between two statements, so
-/// the test names no timing. The write is refused as a path that changed, and nothing is created outside.
 #[cfg(unix)]
 #[tokio::test]
 async fn a_write_below_a_folder_swapped_for_a_link_after_the_resolve_is_refused_and_creates_nothing_outside()
@@ -284,15 +270,10 @@ async fn a_write_below_a_folder_swapped_for_a_link_after_the_resolve_is_refused_
     );
 }
 
-/// How long the stress below swaps and writes, in seconds.
 // PIN(2026-12-12): design value, not measured: long enough for tens of thousands of swaps, short enough to run by hand.
 #[cfg(target_os = "linux")]
 const STRESS_SECONDS: u64 = 10;
 
-/// The race itself, as it was found: a thread exchanges a folder and a link to a folder outside (`renameat2` with
-/// `RENAME_EXCHANGE`, one atomic step) over and over while writers resolve a path below the folder and write it, as a
-/// `write` call does. Every file that appears outside is an escape. Run by hand on Linux: `cargo test -p tongs-core
-/// --lib stress -- --ignored --nocapture`; it takes `STRESS_SECONDS`. macOS has no `renameat2`, so there it is not run.
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "runs for several seconds: the swap race, by hand (docs/design.md section 7.4)"]
@@ -316,7 +297,6 @@ async fn stress_a_swapper_and_writers_for_some_seconds_leave_nothing_outside_the
         let (d, lnk) = (swapping.root.join("d"), swapping.root.join("lnk"));
         std::thread::spawn(move || {
             while !stop.load(Ordering::Relaxed) {
-                // `d` and `lnk` trade places in one step: a folder where a link was, and the link where the folder was.
                 renameat_with(CWD, &d, CWD, &lnk, RenameFlags::EXCHANGE)
                     .expect("exchange the two names");
                 swaps.fetch_add(1, Ordering::Relaxed);
@@ -331,7 +311,6 @@ async fn stress_a_swapper_and_writers_for_some_seconds_leave_nothing_outside_the
             let name = format!("d/w{writer}.txt");
             while !stop.load(Ordering::Relaxed) {
                 let (work, name) = (work.clone(), name.clone());
-                // The resolve and the use are two steps, as a tool's plan and its run are: the swap lands between.
                 let written = blocking(&CancellationToken::new(), move |stop| {
                     let path = work.resolve(&name)?;
                     super::atomic_write(&path, b"x", stop)

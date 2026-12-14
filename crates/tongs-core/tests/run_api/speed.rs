@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! Speed (design §4.4) through the run API: what each answered request measured of the engine, from the server's
-//! `timings`, from the clock seat alone, or not at all. Time is the rig's fixed clock, which a scripted step moves as it
-//! streams (`Step::paced`), so every figure below is the arithmetic of the numbers the script names and no test sleeps.
 
 use std::sync::Arc;
 
@@ -20,7 +17,6 @@ fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
 }
 
-/// `tokens` at `milli` thousandths of a token a second.
 fn pace(tokens: u64, milli: u64) -> Pace {
     Pace {
         tokens: Tokens::new(tokens),
@@ -28,7 +24,6 @@ fn pace(tokens: u64, milli: u64) -> Pace {
     }
 }
 
-/// The speed of each turn that ended, in order.
 fn speeds(events: &[Event]) -> Vec<Option<Speed>> {
     events
         .iter()
@@ -42,7 +37,6 @@ fn speeds(events: &[Event]) -> Vec<Option<Speed>> {
         .collect()
 }
 
-/// The speed each `assistant` entry holds, in order.
 fn journaled(entries: &[Arc<Entry>]) -> Vec<Option<Speed>> {
     entries
         .iter()
@@ -56,7 +50,6 @@ fn journaled(entries: &[Arc<Entry>]) -> Vec<Option<Speed>> {
         .collect()
 }
 
-/// One prompt over `step`; the speed its turn ended with, and the one its entry holds.
 async fn one(step: Step) -> (Option<Speed>, Option<Speed>) {
     let rig = rig().build(vec![step]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
@@ -74,7 +67,6 @@ async fn one(step: Step) -> (Option<Speed>, Option<Speed>) {
 #[tokio::test]
 async fn a_server_that_timed_both_phases_gives_both_figures_as_the_servers_and_the_clock_gives_the_wait()
  {
-    // Deltas at 400, 500 and 600 ms after the request, the answer whole at 650.
     let told = Told {
         prefill: Some(Prefill(pace(14, 112_746))),
         decode: Some(pace(59, 47_232)),
@@ -105,7 +97,6 @@ async fn a_server_that_timed_both_phases_gives_both_figures_as_the_servers_and_t
 #[tokio::test]
 async fn a_server_that_gave_only_usage_is_measured_on_the_clock_for_decode_and_gives_no_prompt_rate()
  {
-    // Deltas at 400, 1,400 and 2,400 ms: 100 tokens over the 2,000 ms from the first delta to the last.
     let (event, _) = one(Step::reply(&["Hel", "lo ", "you"])
         .paced(400, 1_000, 0)
         .completion(100))
@@ -139,7 +130,6 @@ async fn a_server_that_gave_neither_gives_the_wait_and_nothing_else() {
 
 #[tokio::test]
 async fn the_clock_rate_needs_a_span_of_a_quarter_second() {
-    // Three deltas with a gap of 124 ms span 248 ms: under the bound. A gap of 125 ms spans 250 ms: at it.
     let (under, _) = one(Step::reply(&["a", "b", "c"])
         .paced(100, 124, 0)
         .completion(100))
@@ -162,7 +152,6 @@ async fn the_clock_rate_needs_a_span_of_a_quarter_second() {
 
 #[tokio::test]
 async fn the_first_token_is_the_first_delta_of_any_kind() {
-    // Reasoning arrives at 700 ms and the text at 800: the person waited 700 ms for something.
     let (event, _) = one(Step::reply(&["ok"])
         .reasoning(&["think"])
         .paced(700, 100, 0))
@@ -179,7 +168,6 @@ async fn a_run_of_two_requests_totals_tokens_over_time_and_keeps_the_first_reque
     let dir = TempDir::new("speed-two");
     dir.file("a.txt", "alpha\n");
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![
-        // Request 1: text at 200 ms, the call at 300 ms; 40 tokens at 80 a second (0.5 s), the prompt 1,000 at 2,000.
         Step::reply(&["Let me look."])
             .call("c1", "read", &json!({"path": "a.txt"}))
             .paced(200, 100, 0)
@@ -187,7 +175,6 @@ async fn a_run_of_two_requests_totals_tokens_over_time_and_keeps_the_first_reque
                 prefill: Some(Prefill(pace(1_000, 2_000_000))),
                 decode: Some(pace(40, 80_000)),
             }),
-        // Request 2: 60 tokens at 30 a second (2 s), the prompt 500 at 1,000 (0.5 s).
         Step::reply(&["Done."]).paced(150, 100, 0).told(Told {
             prefill: Some(Prefill(pace(500, 1_000_000))),
             decode: Some(pace(60, 30_000)),
@@ -270,8 +257,6 @@ async fn a_turn_that_did_not_finish_an_answer_has_no_speed() {
     );
 }
 
-/// One prompt over `steps` (refusals, then an answer): the speed its turn ended with, the waits the timer was asked for,
-/// and how long after the typed prompt the answer was journaled (the waits move the clock seat, so they are in it).
 async fn after(steps: Vec<Step>) -> (Option<Speed>, Vec<Millis>, u64) {
     let rig = rig().build(steps);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
@@ -298,9 +283,6 @@ async fn after(steps: Vec<Step>) -> (Option<Speed>, Vec<Millis>, u64) {
 #[tokio::test]
 async fn a_request_that_waited_on_two_429s_reports_what_the_answered_attempt_measured_and_none_of_the_wait()
  {
-    // The wait before an attempt is the retry's (`retry_wait_ms`, 1 s and 2 s here), not the answered attempt's: its
-    // first token counts from its own send, and its wall from the same instant.
-    // The engine said both rates: the wait could change nothing but the first token and the wall.
     let told_step = || {
         Step::reply(&["Hel", "lo ", "you"])
             .paced(400, 100, 50)
@@ -310,7 +292,6 @@ async fn a_request_that_waited_on_two_429s_reports_what_the_answered_attempt_mea
                 decode: Some(pace(59, 47_232)),
             })
     };
-    // Only `usage`: the decode rate is the clock's, over the span from the first delta to the last.
     let clock_step = || {
         Step::reply(&["Hel", "lo ", "you"])
             .paced(400, 1_000, 0)

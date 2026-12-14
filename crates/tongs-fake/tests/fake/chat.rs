@@ -1,5 +1,3 @@
-//! The wire: chat completions streamed and not, reasoning, calls, the counts a server reports, the model list.
-
 use serde_json::{Value, json};
 use tongs_fake::{Answer, CountsMode, Finish, Profile, Reply, Spoken, StatusCode, ToolCallReply};
 
@@ -8,9 +6,9 @@ use crate::support::{
     text, unit, usage, user,
 };
 
-/// RE-PIN(2026-12-09): the first fake counted the answer's text ("hello there", 11 bytes, 3 tokens, total 11). Design
-/// §15.1 and §4.3: the next prompt is the last one plus the answer's unit, so an answer costs its unit, 11 tokens
-/// (derived below), and the total is 19.
+// RE-PIN(2026-12-09): the first fake counted the answer's text ("hello there", 11 bytes, 3 tokens, total 11). Design
+// §15.1 and §4.3: the next prompt is the last one plus the answer's unit, so an answer costs its unit, 11 tokens
+// (derived below), and the total is 19.
 #[tokio::test]
 async fn a_text_reply_is_a_chat_completion_with_usage_and_timings() -> Res<()> {
     let server = start([Reply::text("hello there")]).await?;
@@ -60,9 +58,6 @@ async fn a_text_reply_is_a_chat_completion_with_usage_and_timings() -> Res<()> {
             .is_none(),
         "an answer with no reasoning has no reasoning_content: {body}"
     );
-    // Derived: the user message renders as {"content":"hi","role":"user"}, 30 bytes, 8 tokens; nothing is held yet. The
-    // answer is the unit {"content":"hello there","role":"assistant"}, 44 bytes, 11 tokens: what the next prompt
-    // charges for it.
     let answer_tokens = cost(&unit("assistant", "hello there"));
     assert_eq!(answer_tokens, 11, "the answer's unit is 44 bytes");
     assert_eq!(
@@ -120,7 +115,6 @@ async fn a_text_reply_is_a_chat_completion_with_usage_and_timings() -> Res<()> {
     Ok(server.shutdown().await?)
 }
 
-/// The next prompt is the last one plus its answer's unit plus what is new, so the counts of two requests add up.
 #[tokio::test]
 async fn the_next_prompt_is_the_last_prompt_plus_the_completion_plus_what_is_new() -> Res<()> {
     let server = start([Reply::text("hello there"), Reply::text("next")]).await?;
@@ -397,9 +391,6 @@ async fn reasoning_streams_before_the_text_and_is_a_field_of_a_json_body() -> Re
     Ok(server.shutdown().await?)
 }
 
-/// The answer unit is the message a client sends back for the answer, built here from the stream's own bytes by hand;
-/// the expected cost is the hand-written render's. A unit that differs (a missing `reasoning_content`, another key set)
-/// would not match what the client echoes, and the answer would not be held.
 #[tokio::test]
 async fn the_answer_unit_is_the_message_a_client_echoes() -> Res<()> {
     let call = ToolCallReply::new("call_1", "read", r#"{"path":"a"}"#);
@@ -438,9 +429,6 @@ async fn the_answer_unit_is_the_message_a_client_echoes() -> Res<()> {
     Ok(())
 }
 
-/// The same, for a body that is not a stream: the message the client takes from `choices[0].message` and sends back is
-/// the answer's unit, whichever form delivered it. (The wire and the unit write the message in one place; this holds
-/// them to it.)
 #[tokio::test]
 async fn the_non_stream_answer_is_held_as_the_message_a_client_echoes() -> Res<()> {
     let call = ToolCallReply::new("call_1", "read", r#"{"path":"a"}"#);
@@ -470,9 +458,6 @@ async fn the_non_stream_answer_is_held_as_the_message_a_client_echoes() -> Res<(
     Ok(())
 }
 
-/// Design §3.4 tells a client to write `null` for calls with no text, and both captured servers send `""`. A chat
-/// template reads the two the same [u: from the templates' handling of a missing content; no capture sends a null one
-/// back], so the answer is held as one unit whichever the client sends. The cases differ only in that field.
 #[tokio::test]
 async fn a_null_content_and_an_empty_one_are_the_same_unit() -> Res<()> {
     let call = ToolCallReply::new("call_1", "read", r#"{"path":"a"}"#);
@@ -526,7 +511,6 @@ async fn counts_modes_say_which_counts_reach_the_client() -> Res<()> {
         );
 
         for include_usage in [true, false] {
-            // An exact repeat of the first request: the slot re-reads its last token, so 7 of 8 tokens are cached.
             let streamed = chat(server.addr(), &streaming(&[user("hi")], include_usage)).await?;
             let chunks = streamed.chunks()?;
             let with_usage: Vec<&Value> = chunks
@@ -636,10 +620,6 @@ async fn the_model_name_defaults_when_the_request_has_none() -> Res<()> {
     Ok(server.shutdown().await?)
 }
 
-/// The profiles that write OpenAI's wire (`Plain`, `Hosted`) differ from the captured servers where OpenAI's documented
-/// shape does [u: no capture of such an endpoint exists]: a role chunk with an empty content, `null` for the content of
-/// calls with no text, an error that always has a `param`, a plain `application/json`, no `/health`, and `timings` only
-/// as the counts.
 #[tokio::test]
 async fn the_openai_profiles_write_openai_s_wire_where_it_differs_from_the_captured_servers()
 -> Res<()> {
@@ -708,8 +688,6 @@ async fn call_path(
     call(server.addr(), method, path, "").await
 }
 
-/// `/health` is `llama-server`'s `{"status":"ok"}` or bloomery's with its slots; a POST to it is a 405, as the other
-/// routes are.
 #[tokio::test]
 async fn health_is_the_captured_body_of_each_server_and_takes_get_only() -> Res<()> {
     for (profile, expected) in [
@@ -737,7 +715,6 @@ async fn health_is_the_captured_body_of_each_server_and_takes_get_only() -> Res<
     Ok(())
 }
 
-/// A token limit that cuts an answer ends it with `length`, in the JSON body and in the stream's finish chunk.
 #[tokio::test]
 async fn an_answer_a_limit_cut_finishes_with_length() -> Res<()> {
     let cut = || Answer::text("a long answer, cut").with_finish(Finish::Length);
@@ -763,9 +740,6 @@ async fn an_answer_a_limit_cut_finishes_with_length() -> Res<()> {
     Ok(server.shutdown().await?)
 }
 
-/// A server's `timings` carry the times a test scripted, in the keys of the profile's dialect: `Rates` with the rates they
-/// make, `Times` alone, and nothing scripted as zeros. Derived: "hello there" costs 11 tokens (the test above), so 11
-/// tokens in 400 ms is 27.5 a second and 36.363… ms a token; the prompt is 8 tokens read in 120 ms.
 #[tokio::test]
 async fn scripted_times_reach_timings_in_the_keys_of_the_dialect() -> Res<()> {
     for profile in [Profile::Slot, Profile::Bloomery] {

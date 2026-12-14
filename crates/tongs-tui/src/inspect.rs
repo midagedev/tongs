@@ -1,9 +1,3 @@
-//! Reasoning and tool-activity inspector overlay (`Ctrl-X` or `/inspect`).
-//!
-//! Keeps a bounded ring buffer of this session's full reasoning blocks, tool calls, and `!` shell outputs so the
-//! developer can inspect collapsed thoughts and command outputs on the alternate screen without cluttering the inline
-//! transcript or growing memory unboundedly.
-
 use std::collections::VecDeque;
 
 use crate::buffer::Buffer;
@@ -16,24 +10,16 @@ use crate::style::{Palette, Role, Style, Tint};
 use crate::text::Line;
 use crate::width::{clean, wrap_words};
 
-/// Maximum entries retained per session.
 const MAX_ENTRIES: usize = 64;
-/// Maximum total body bytes retained across all entries (64 KiB).
 const MAX_BYTES: usize = 64 * 1024;
-/// Maximum bytes kept for a single entry's body (16 KiB).
 const MAX_ENTRY_BYTES: usize = 16 * 1024;
-/// Maximum rows given to the entry list pane in split view.
 const MAX_LIST_ROWS: usize = 5;
 
-/// Filter tab inside the inspector overlay.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum InspectTab {
-    /// Every recorded thought, tool call, and shell run.
     #[default]
     All,
-    /// Reasoning blocks only.
     Thoughts,
-    /// Tool calls and `!` shell runs only.
     Tools,
 }
 
@@ -63,14 +49,10 @@ impl InspectTab {
     }
 }
 
-/// Kind of recorded inspector entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EntryKind {
-    /// A model reasoning block.
     Thought,
-    /// A completed tool call.
     Tool,
-    /// A `!` shell command run.
     Shell,
 }
 
@@ -92,7 +74,6 @@ impl EntryKind {
     }
 }
 
-/// One recorded thought, tool call, or shell command in the session's inspector history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InspectEntry {
     kind: EntryKind,
@@ -101,16 +82,12 @@ pub(crate) struct InspectEntry {
     took_ms: Option<u64>,
 }
 
-/// Persistent bounded session inspector log: holds recorded thoughts, tool calls, and `!` shell runs for the active
-/// session. Holds no overlay view state; that lives exclusively in [`InspectView`] inside `Overlay::Inspect`.
 #[derive(Debug, Default)]
 pub(crate) struct InspectLog {
     entries: VecDeque<InspectEntry>,
     total_bytes: usize,
 }
 
-/// Transient alternate-screen inspector view state; exists only while `Overlay::Inspect` is open and is dropped on
-/// close so stale selection, scroll, or filter tab can never survive across opens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct InspectView {
     tab: InspectTab,
@@ -118,13 +95,10 @@ pub(crate) struct InspectView {
     scroll: usize,
 }
 
-/// Outcome of handling a key inside [`InspectView`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub(crate) enum InspectStep {
-    /// Keep the inspector overlay open.
     Stay,
-    /// Close the inspector overlay and drop [`InspectView`].
     Close,
 }
 
@@ -134,7 +108,6 @@ enum ItemDir {
     Prev,
 }
 
-/// Formats a byte count with ASCII thousands commas (`48112` -> `"48,112"`).
 pub(crate) fn format_commas(n: usize) -> String {
     let digits = n.to_string();
     let len = digits.len();
@@ -148,7 +121,6 @@ pub(crate) fn format_commas(n: usize) -> String {
     out
 }
 
-/// Truncates `text` to at most `cap` bytes on a valid UTF-8 character boundary.
 fn cap_utf8(text: &str, cap: usize) -> String {
     if text.len() <= cap {
         return text.to_owned();
@@ -163,13 +135,11 @@ fn cap_utf8(text: &str, cap: usize) -> String {
 }
 
 impl InspectLog {
-    /// Clears all recorded entries when a new session opens.
     pub(crate) fn clear(&mut self) {
         self.entries.clear();
         self.total_bytes = 0;
     }
 
-    /// Records a completed reasoning block.
     pub(crate) fn push_thought(&mut self, full: &str, lines: usize, took_ms: u64) {
         let trimmed = full.trim();
         if trimmed.is_empty() {
@@ -193,8 +163,6 @@ impl InspectLog {
         });
     }
 
-    /// Records a finished tool call, with the one line that says why it failed when the host gave one,
-    /// and any `post_tool` result filter summary.
     pub(crate) fn push_tool(
         &mut self,
         name: &str,
@@ -236,7 +204,6 @@ impl InspectLog {
         });
     }
 
-    /// Records a `!` shell command and its captured output.
     pub(crate) fn push_shell(
         &mut self,
         command: &str,
@@ -275,7 +242,6 @@ impl InspectLog {
         }
     }
 
-    /// Visible entries for `tab` (newest first).
     fn visible(&self, tab: InspectTab) -> Vec<&InspectEntry> {
         self.entries
             .iter()
@@ -283,7 +249,6 @@ impl InspectLog {
             .collect()
     }
 
-    /// `(thoughts, tools)` counts across all recorded entries.
     fn counts(&self) -> (usize, usize) {
         let thoughts = self
             .entries
@@ -295,9 +260,6 @@ impl InspectLog {
 }
 
 impl InspectView {
-    /// The view on its thoughts tab with the newest thought chosen: what a key that opens the inspector at the
-    /// thought starts from (`Ctrl-E` with no live thought, [`crate::State::thought_all`]). `None` when the log holds
-    /// no thought.
     pub(crate) fn at_last_thought(log: &InspectLog) -> Option<InspectView> {
         let selected = log.visible(InspectTab::Thoughts).len().checked_sub(1)?;
         Some(InspectView {
@@ -307,7 +269,6 @@ impl InspectView {
         })
     }
 
-    /// Handles a key while the inspector overlay is open.
     pub(crate) fn key(&mut self, log: &InspectLog, key: Key) -> InspectStep {
         let close = matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
             || (key.mods.ctrl && matches!(key.code, KeyCode::Char('c' | 'x')));
@@ -354,7 +315,6 @@ impl InspectView {
         self.scroll = 0;
     }
 
-    /// Draws the inspector overlay into `buf`.
     pub(crate) fn draw(&self, log: &InspectLog, buf: &mut Buffer, palette: Palette) {
         let (w, h) = (buf.width(), buf.height());
         if w == 0 || h == 0 {
@@ -706,7 +666,6 @@ mod tests {
             "selected entry body rendered below divider: {text:?}"
         );
 
-        // Tab filters to thoughts only.
         assert_eq!(view.key(&log, Key::plain(KeyCode::Tab)), InspectStep::Stay);
         assert_eq!(view.tab, InspectTab::Thoughts);
         assert_eq!(log.visible(view.tab).len(), 1);
@@ -718,7 +677,6 @@ mod tests {
             "full multi-line thought is inspectable: {text:?}"
         );
 
-        // Esc closes.
         assert_eq!(view.key(&log, Key::plain(KeyCode::Esc)), InspectStep::Close);
     }
 

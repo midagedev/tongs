@@ -1,28 +1,3 @@
-//! The projection (design §3.4): the message list a path sends, kept incrementally.
-//!
-//! A request for a path sends the header fields and system text of the path's last `header` H, then the projection.
-//! Let C be the path's last `header` whose `why` is a compaction (H itself or earlier). With C: C's summary as a user
-//! message, the path entries from C's `tail_start` up to C, then every path entry after C. Without C: every path
-//! entry from the root. A `header` adds no message, so a break other than compaction sends the whole history again
-//! under the new header; only compaction leaves history out, and the journal keeps it.
-//!
-//! Consecutive user renders (a summary and the kept tail's first user entry, a context note, a command's note, a prompt
-//! after a cut turn) merge into one user message, their texts joined by a blank line (D12).
-//!
-//! A tool's images never ride in its `tool` message, which carries text only (the vision design §b): the images of one
-//! assistant turn's calls are emitted once, after the turn's last `tool` message, as the first parts of the next user
-//! message, each preceded by the label its entry stored; a user entry that holds an image (an attachment) adds its text
-//! and then the image. The next typed user entry joins that message as any user text does. A run with an image is
-//! sent as an array of parts; a run without one is the string it always was, byte for byte.
-//!
-//! [`Projection`] holds each closed message's bytes, rendered once when the entry that closes it is pushed, and the
-//! prefix chain over them, so a turn renders and hashes only its new messages. A trailing user message can still grow,
-//! so it is rendered when a request is made. The path's entries are shared with the journal's tree (`Arc`), and a
-//! request shares the message bytes: building one copies no history.
-//!
-//! The projection also holds the path to the rule that makes it sendable (design §3.3, guarantee 1): every call is
-//! answered by exactly one `tool` entry, in call order, before the next `user`, `assistant` or `header`.
-
 use std::collections::VecDeque;
 use std::sync::Arc;
 
@@ -39,117 +14,70 @@ use crate::wire::{
     ChatRequest, RequestFields, UserPart, WireHeader, WireMessage, WireProfile, WireVersion,
 };
 
-/// A path this build cannot project, or an entry that does not extend the projected path.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ProjectionError {
-    /// The path is empty or does not start at a `header`.
     #[error(
         "no_header: the path does not start at a header — project a path from the journal's root"
     )]
     NoHeader,
-    /// An entry on the path is not a path entry.
     #[error(
         "not_a_path_entry: entry {id} is a {kind}, which is never on a path — project path entries only"
     )]
-    NotAPathEntry {
-        /// The entry.
-        id: EntryId,
-        /// Its kind.
-        kind: Kind,
-    },
-    /// An entry whose parent is not the entry before it on the path.
+    NotAPathEntry { id: EntryId, kind: Kind },
     #[error(
         "not_an_extension: entry {id} hangs off {parent:?}, not the path's last entry {tip} — project the path it \
              is on"
     )]
     NotAnExtension {
-        /// The entry.
         id: EntryId,
-        /// Its parent.
         parent: Option<EntryId>,
-        /// The path's last entry.
         tip: EntryId,
     },
-    /// A compaction header whose kept tail does not start on the path before it.
     #[error(
         "tail_start_off_path: compaction {header} keeps a tail from {tail_start}, which is not on the path before \
              it — the journal is damaged; branch from before the compaction"
     )]
     TailStartOffPath {
-        /// The compaction header.
         header: EntryId,
-        /// Its `tail_start`.
         tail_start: EntryId,
     },
-    /// A `user`, `assistant` or `header` entry that follows calls not yet answered.
     #[error(
         "unanswered_calls: entry {at} follows calls {calls:?} that have no tool entry — repair the journal \
              (reopen the session)"
     )]
-    UnansweredCalls {
-        /// The entry that came too early.
-        at: EntryId,
-        /// The calls still unanswered, in call order.
-        calls: Vec<CallId>,
-    },
-    /// A `tool` entry that does not answer the next unanswered call.
+    UnansweredCalls { at: EntryId, calls: Vec<CallId> },
     #[error(
         "unexpected_tool: tool entry {id} answers `{call}`, which is not the next call waiting for a result — \
              the journal is damaged; restore it from a copy"
     )]
-    UnexpectedTool {
-        /// The tool entry.
-        id: EntryId,
-        /// The call it names.
-        call: CallId,
-    },
-    /// A request asked for while calls wait for their results.
+    UnexpectedTool { id: EntryId, call: CallId },
     #[error(
         "calls_pending: calls {calls:?} have no tool entry yet, so the path cannot be sent — answer them first"
     )]
-    CallsPending {
-        /// The calls still unanswered, in call order.
-        calls: Vec<CallId>,
-    },
-    /// An entry names an image whose bytes cannot be had, so a request that carries it cannot be built.
+    CallsPending { calls: Vec<CallId> },
     #[error(
         "image_unavailable: entry {entry}'s image {sha256} is {why} — a path that holds it cannot be sent; {}",
         why.next_step()
     )]
     ImageUnavailable {
-        /// The entry that names the image.
         entry: EntryId,
-        /// The image's hash.
         sha256: BlobHash,
-        /// Whether no bytes were found, the bytes found are not the hash's, or the request's images are over the bound.
         why: Unavailability,
     },
-    /// A header whose wire version this build does not render.
     #[error(
         "unsupported_wire: the header asks for wire {version}; this build renders v1 — upgrade tongs"
     )]
-    UnsupportedWire {
-        /// The header's version.
-        version: WireVersion,
-    },
+    UnsupportedWire { version: WireVersion },
 }
 
-/// The calls of the last assistant entry still waiting for their `tool` entries, in call order: the check behind
-/// guarantee 1, shared by the projection and the journal's repair.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OpenCalls {
-    /// The assistant entry whose calls these are.
     assistant: Option<EntryId>,
-    /// Its calls without a `tool` entry yet.
     waiting: VecDeque<CallId>,
-    /// The images the answered calls' `tool` entries recorded, in call order, until the turn's last call is answered:
-    /// that entry releases them ([`OpenCalls::release`]) to be sent once, after the turn's last tool message. The one
-    /// owner of "images waiting": no other field of the projection says so.
     shown: Vec<ToolImage>,
 }
 
 impl OpenCalls {
-    /// Takes the next path entry, refusing one that breaks guarantee 1. On an error nothing changed.
     pub(crate) fn observe(&mut self, entry: &Entry) -> Result<(), ProjectionError> {
         match &entry.body {
             EntryBody::Tool(tool) => {
@@ -175,7 +103,6 @@ impl OpenCalls {
                         calls: self.waiting.iter().cloned().collect(),
                     });
                 }
-                // Released by the entry that answered the last call, or none were recorded.
                 self.shown.clear();
                 if let EntryBody::Assistant(assistant) = &entry.body {
                     self.assistant = Some(entry.id);
@@ -207,8 +134,6 @@ impl OpenCalls {
         Ok(())
     }
 
-    /// Takes the images the turn's `tool` entries recorded, once its last call is answered: what the entry just
-    /// observed releases. Nothing while a call still waits, and nothing the second time.
     pub(crate) fn release(&mut self) -> Vec<ToolImage> {
         if self.waiting.is_empty() {
             std::mem::take(&mut self.shown)
@@ -217,18 +142,15 @@ impl OpenCalls {
         }
     }
 
-    /// The assistant entry whose calls wait, when some do.
     pub(crate) fn assistant(&self) -> Option<EntryId> {
         self.assistant.filter(|_| !self.waiting.is_empty())
     }
 
-    /// The calls waiting for a result, in call order.
     pub(crate) fn waiting(&self) -> &VecDeque<CallId> {
         &self.waiting
     }
 }
 
-/// The last compaction on `path`: where its header is and the entry its kept tail starts at.
 fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
     path.iter()
         .enumerate()
@@ -259,9 +181,6 @@ fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
         })
 }
 
-/// The entries of `path` a request built from it renders: from the last compaction's kept tail onward (after the turn's
-/// opening, for a compaction that kept a round), and all of it when there is no compaction. Those before the cut are in
-/// the journal and not in the request, so their images are neither sent nor held.
 #[must_use]
 pub fn projected_from(path: &[Arc<Entry>]) -> Vec<Arc<Entry>> {
     let Some((at, tail_start)) = last_compaction(path) else {
@@ -283,88 +202,49 @@ pub fn projected_from(path: &[Arc<Entry>]) -> Vec<Arc<Entry>> {
         .collect()
 }
 
-/// Window boundaries kept when [`Projection::path`] was trimmed to the last compaction's live span so entries
-/// before the cut are not pinned in memory.
 #[derive(Clone, Debug)]
 struct CompactedWindow {
-    /// Index in `Projection::path` where the last compaction's `tail_start` stands (`path[..tail]` is the turn's
-    /// opening for a round compaction, empty for a turn compaction).
     tail: usize,
-    /// The last `Header` entry on the full path before `tail_start`, retained only so a later compaction whose cut
-    /// falls inside this compaction's kept span can carry the header fields in force at that cut.
     header_before_tail: Arc<Entry>,
 }
 
-/// The projection of one path: its header, its closed messages with their prefix chain, and the trailing user run
-/// that is still open.
 #[derive(Clone, Debug)]
 pub struct Projection {
-    /// The active path's live window: from root before any compaction, or `[opening..., tail_start.., C, after_C..]`
-    /// after compaction so pre-compaction entries are not retained in memory.
     path: Vec<Arc<Entry>>,
-    /// Present when `path` has been trimmed to a compaction's live window.
     compacted: Option<CompactedWindow>,
-    /// H's wire profile.
     profile: WireProfile,
-    /// H's tools and settings, as sent.
     header: WireHeader,
-    /// `d₀` of `header` under `profile.version`.
     root: PrefixDigest,
-    /// The closed messages, system message first; each rendered once.
     messages: Vec<WireMessage>,
-    /// `chain[i]` is the digest after `messages[..=i]`.
     chain: Vec<PrefixDigest>,
-    /// The trailing user run, not yet closed: `user` entries, or C standing for its summary, and the images of the
-    /// turn's tool calls and of attachments.
     open: Vec<Piece>,
-    /// The calls waiting for results.
     calls: OpenCalls,
-    /// The first image on the path whose bytes could not be had, in a projection opened leniently
-    /// ([`Projection::open`]): the messages hold the path without it, and no request is built from them.
     unsendable: Option<Lost>,
-    /// The images the request carries: how many, and the entry at which the first joined it.
     images: PathImages,
-    /// Where in `path` the entries the model is told of begin: after the root, or 0 once trimmed to a compaction.
     told_from: usize,
 }
 
-/// The images a projection sends: what the engine must take for the request to be answered, and what the chat's
-/// compaction policy counts.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PathImages {
-    /// How many images the request carries.
     pub count: usize,
-    /// The entry at which the first one joined the request (a user entry that holds it, or the `tool` entry that
-    /// answered the last call of the turn that made it): a branch before it has none, and `None` when there are none.
     pub first: Option<EntryId>,
 }
 
-/// One piece of the trailing user run.
 #[derive(Clone, Debug)]
 enum Piece {
-    /// A `user` entry's text, or a compaction header's summary.
     Entry(Arc<Entry>),
-    /// The label a tool's image was stored with, read before it.
     Label(String),
-    /// The note of a person's command (`!cmd`), of a cut turn, or a context note (`note` entry: the place, an
-    /// unattended or attended run, the turn limit), rendered once when the entry was taken in: what the model reads for
-    /// it, as its own text. The one mechanism of every note, so each joins the user run the same way.
     Note(String),
-    /// An image whose bytes were checked against their hash.
     Image(SentImage),
 }
 
-/// An image the path names and cannot send.
 #[derive(Clone, Copy, Debug)]
 struct Lost {
-    /// The entry that names it.
     entry: EntryId,
-    /// What could not be had.
     image: ImageUnavailable,
 }
 
 impl Lost {
-    /// The refusal a request or a push answers with.
     const fn error(self) -> ProjectionError {
         ProjectionError::ImageUnavailable {
             entry: self.entry,
@@ -374,35 +254,17 @@ impl Lost {
     }
 }
 
-/// What to do with an image whose bytes cannot be had.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Unreadable {
-    /// Refuse the entry: a path being extended is sendable or the entry is not added.
     Refuse,
-    /// Note the first one and go on without it: a path opened from a journal that holds one still opens, and is not
-    /// sent.
     Note,
 }
 
 impl Projection {
-    /// Projects `path` (root first) from scratch.
-    ///
-    /// # Errors
-    ///
-    /// [`ProjectionError::NoHeader`] when it does not start at a header; [`ProjectionError::NotAPathEntry`] and
-    /// [`ProjectionError::NotAnExtension`] when it is not a path; [`ProjectionError::TailStartOffPath`];
-    /// [`ProjectionError::UnsupportedWire`]; [`ProjectionError::UnansweredCalls`] and
-    /// [`ProjectionError::UnexpectedTool`] when it breaks guarantee 1.
     pub fn new(path: Vec<Arc<Entry>>) -> Result<Self, ProjectionError> {
         Self::build(path, &ImageSource::new(), Unreadable::Refuse)
     }
 
-    /// Projects `path` (root first) from scratch, with the bytes of the images it names in `images`.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`Projection::new`]; [`ProjectionError::ImageUnavailable`] for an image whose bytes `images` does
-    /// not hold whole.
     pub fn with_images(
         path: Vec<Arc<Entry>>,
         images: &ImageSource,
@@ -410,19 +272,10 @@ impl Projection {
         Self::build(path, images, Unreadable::Refuse)
     }
 
-    /// Projects `path` (root first) from scratch as a journal's active path is: an image whose bytes cannot be had
-    /// does not refuse the path. The projection opens without it, [`Projection::request`] and
-    /// [`Projection::sendable`] name the first such image, and every other way of reading the projection works, so a
-    /// session whose blob is missing still opens, and a branch from before the entry that names it still sends.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`Projection::new`].
     pub fn open(path: Vec<Arc<Entry>>, images: &ImageSource) -> Result<Self, ProjectionError> {
         Self::build(path, images, Unreadable::Note)
     }
 
-    /// Projects an already-windowed path leniently, as [`Projection::open`] does.
     pub(crate) fn open_window(
         window: ActiveWindow,
         images: &ImageSource,
@@ -430,7 +283,6 @@ impl Projection {
         Self::build_window(window, images, Unreadable::Note)
     }
 
-    /// Projects an already-windowed path strictly, as [`Projection::with_images`] does.
     pub(crate) fn with_images_window(
         window: ActiveWindow,
         images: &ImageSource,
@@ -438,7 +290,6 @@ impl Projection {
         Self::build_window(window, images, Unreadable::Refuse)
     }
 
-    /// Projects `window` with `images` under `unreadable`.
     fn build_window(
         window: ActiveWindow,
         images: &ImageSource,
@@ -454,7 +305,6 @@ impl Projection {
         }
     }
 
-    /// Initializes an empty projection from `entries`'s last `Header` entry.
     #[inline(never)]
     fn init_from(
         entries: &[Arc<Entry>],
@@ -495,7 +345,6 @@ impl Projection {
         Ok(projection)
     }
 
-    /// [`Projection::new`] with the images and what to do with one that cannot be had.
     #[inline(never)]
     fn build(
         path: Vec<Arc<Entry>>,
@@ -542,7 +391,6 @@ impl Projection {
         Ok(projection)
     }
 
-    /// Projects a compacted live window `[opening..., tail_start.., C, after_C..]`.
     #[inline(never)]
     fn build_compacted(
         entries: Vec<Arc<Entry>>,
@@ -583,30 +431,15 @@ impl Projection {
         Ok(projection)
     }
 
-    /// Extends the projection by the path's next entry. A `header` projects the longer path again (a break changes
-    /// what every message is sent under); any other entry renders at most one message and hashes it.
-    ///
-    /// # Errors
-    ///
-    /// [`ProjectionError::NotAPathEntry`]; [`ProjectionError::NotAnExtension`] when its parent is not the path's
-    /// last entry; the errors of [`Projection::new`] for a header; [`ProjectionError::UnansweredCalls`] and
-    /// [`ProjectionError::UnexpectedTool`]. On an error the projection is unchanged.
     pub fn push(&mut self, entry: Arc<Entry>) -> Result<(), ProjectionError> {
         self.push_with(entry, &ImageSource::new())
     }
 
-    /// [`Projection::push`] for a path whose images' bytes are in `images`.
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`Projection::push`]; [`ProjectionError::ImageUnavailable`] when the entry names an image whose
-    /// bytes `images` does not hold whole (the projection is unchanged).
     pub fn push_with(
         &mut self,
         entry: Arc<Entry>,
         images: &ImageSource,
     ) -> Result<(), ProjectionError> {
-        // A path opened leniently stays so across a header: its older images are as lost as they were.
         let unreadable = if entry.kind() == Kind::Header && self.unsendable.is_some() {
             Unreadable::Note
         } else {
@@ -615,13 +448,6 @@ impl Projection {
         self.push_as(entry, images, unreadable)
     }
 
-    /// [`Projection::push_with`] as [`Projection::open`] projects: an image whose bytes cannot be had does not refuse
-    /// the entry. The projection takes it without the image, [`Projection::sendable`] names it, and no request is built
-    /// from it. For a walk over paths whose images are not all held (the switch prices of every branch).
-    ///
-    /// # Errors
-    ///
-    /// The errors of [`Projection::push`]; never [`ProjectionError::ImageUnavailable`].
     pub fn push_open(
         &mut self,
         entry: Arc<Entry>,
@@ -630,7 +456,6 @@ impl Projection {
         self.push_as(entry, images, Unreadable::Note)
     }
 
-    /// Extends the projection by `entry`, taking an image that cannot be had as `unreadable` says.
     fn push_as(
         &mut self,
         entry: Arc<Entry>,
@@ -715,10 +540,6 @@ impl Projection {
         Ok(())
     }
 
-    /// Renders one entry of the projection's order: a user text joins the open run, with its image when it holds
-    /// one; an assistant or tool entry closes the run and renders its own message, and the tool entry that answers the
-    /// turn's last call then opens a run with the turn's images; a header (a break) adds no message. Every image is
-    /// resolved before anything changes, so a refused entry leaves the projection as it was.
     fn absorb(
         &mut self,
         entry: &Arc<Entry>,
@@ -753,8 +574,6 @@ impl Projection {
                     pieces.push(Piece::Image(sent));
                 }
             }
-            // A person's command, a context note, and a hook's text are rendered once, here, into the text the model
-            // reads (design §3.4).
             EntryBody::Command(command) => pieces.push(Piece::Note(command.note())),
             EntryBody::Note(note) => pieces.push(Piece::Note(note.text.clone())),
             EntryBody::Hook(hook) => pieces.push(Piece::Note(hook.text.clone())),
@@ -813,14 +632,11 @@ impl Projection {
                 self.close(WireMessage::tool(&tool.call, &tool.result));
                 self.open.extend(pieces);
             }
-            // A cut answer is an assistant message with what arrived of it, as an answer's is, and the person's note that
-            // they stopped it, which opens the next user run and joins its text (design §3.4).
             EntryBody::Cut(cut) => {
                 self.close_open();
                 self.close(WireMessage::assistant(&cut.answer, self.profile.reasoning));
                 self.open.push(Piece::Note(cut.note()));
             }
-            // `observe` refused every other kind but a header, which adds no message.
             EntryBody::Header(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
@@ -837,7 +653,6 @@ impl Projection {
         Ok(())
     }
 
-    /// Closes the open user run into one message.
     fn close_open(&mut self) {
         if !self.open.is_empty() {
             let message = WireMessage::user(&self.open_parts());
@@ -846,7 +661,6 @@ impl Projection {
         }
     }
 
-    /// The open run's parts in order: a user entry's text, or a compaction header's summary; a label; a note; an image.
     fn open_parts(&self) -> Vec<UserPart<'_>> {
         self.open
             .iter()
@@ -883,43 +697,26 @@ impl Projection {
             .collect()
     }
 
-    /// Adds a closed message and its chain value.
     fn close(&mut self, message: WireMessage) {
         let previous = self.chain.last().copied().unwrap_or(self.root);
         self.chain.push(previous.extend(message.as_bytes()));
         self.messages.push(message);
     }
 
-    /// The path's last entry.
     fn tip(&self) -> EntryId {
         self.path.last().map_or(self.root_id(), |entry| entry.id)
     }
 
-    /// The root's id (the path always has one once built).
     fn root_id(&self) -> EntryId {
         self.path
             .first()
             .map_or(EntryId::from_bytes([0; 16]), |root| root.id)
     }
 
-    /// The request this path sends with `fields`: the closed messages (shared, not copied), the open user run
-    /// rendered now, and the digest extended over it.
-    ///
-    /// # Errors
-    ///
-    /// [`ProjectionError::CallsPending`] when calls wait for results: such a path is not sendable.
     pub fn request(&self, fields: RequestFields) -> Result<ChatRequest, ProjectionError> {
         self.request_with(fields, None)
     }
 
-    /// The request this path sends with `fields`, ending with one more user text, `instruction`: a compaction's
-    /// summary request (design §8) is the projection and an instruction after it, so it is a prefix hit on an engine
-    /// that reuses. The text joins the open user run as any user text does (design §3.4, D12), and nothing is written
-    /// to the path.
-    ///
-    /// # Errors
-    ///
-    /// [`ProjectionError::CallsPending`] when calls wait for results.
     pub fn request_ending_with(
         &self,
         fields: RequestFields,
@@ -928,7 +725,6 @@ impl Projection {
         self.request_with(fields, Some(instruction))
     }
 
-    /// [`Projection::request`], with the user text `extra` after the open run when there is one.
     fn request_with(
         &self,
         fields: RequestFields,
@@ -958,24 +754,15 @@ impl Projection {
         ))
     }
 
-    /// Whether the path can be sent as far as its images go.
-    ///
-    /// # Errors
-    ///
-    /// [`ProjectionError::ImageUnavailable`] naming the first entry whose image's bytes could not be had, in a
-    /// projection that was opened leniently ([`Projection::open`]); every other projection is sendable in this respect.
     pub fn sendable(&self) -> Result<(), ProjectionError> {
         self.unsendable.map_or(Ok(()), |lost| Err(lost.error()))
     }
 
-    /// The images the request this projection sends carries, with the entry at which the first joined it.
     #[must_use]
     pub const fn images(&self) -> PathImages {
         self.images
     }
 
-    /// The summary request for compaction `cut` on this projection (handling both full and compacted-window paths so
-    /// the request is byte-identical to [`Cut::request_asking`] on the un-shed full path).
     #[inline(never)]
     pub(crate) fn summary_request(
         &self,
@@ -1079,8 +866,6 @@ impl Projection {
         Ok(attempt.shaped(request))
     }
 
-    /// Every prefix digest of the request this projection sends now (`d₀` through its final message), or empty when
-    /// the path cannot be sent (holds an unavailable image).
     pub(crate) fn prefix_chain(&self) -> Vec<PrefixDigest> {
         if self.unsendable.is_some() {
             return Vec::new();
@@ -1095,9 +880,6 @@ impl Projection {
         out
     }
 
-    /// The digest of the first `len` messages of the request this projection sends now (`len` 0 is `d₀`), or `None`
-    /// past its end, or when the path holds an image that cannot be sent (no request is built from it): a request of
-    /// `len` messages with this digest is a whole-message prefix of this one (design §3.2).
     #[must_use]
     pub fn digest_at(&self, len: usize) -> Option<PrefixDigest> {
         if self.unsendable.is_some() {
@@ -1114,51 +896,41 @@ impl Projection {
         }
     }
 
-    /// The number of closed (immutable) messages whose digests in the chain can no longer change.
     #[must_use]
     pub(crate) fn closed_len(&self) -> usize {
         self.chain.len()
     }
 
-    /// The number of messages the request would send now, the system message included.
     #[must_use]
     pub fn len(&self) -> usize {
         self.messages.len() + usize::from(!self.open.is_empty())
     }
 
-    /// Whether the request would send no message at all (no system text and nothing on the path yet).
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
-    /// The path, root first.
     #[must_use]
     pub fn path(&self) -> &[Arc<Entry>] {
         &self.path
     }
 
-    /// The entries of the path the model is told of, in order: all after the root, or with a compaction the kept tail
-    /// and what follows the compaction's header. What the summary stands for is not among them, so a note it covers is
-    /// not one the model reads any more.
     #[must_use]
     pub fn told(&self) -> &[Arc<Entry>] {
         self.path.get(self.told_from..).unwrap_or_default()
     }
 
-    /// The closed messages, system message first, as every later request sends them.
     #[must_use]
     pub fn messages(&self) -> &[WireMessage] {
         &self.messages
     }
 
-    /// The wire profile of the path's last header.
     #[must_use]
     pub fn profile(&self) -> WireProfile {
         self.profile
     }
 
-    /// The calls waiting for their `tool` entries, in call order, and the assistant entry that made them.
     #[must_use]
     pub fn waiting(&self) -> Option<(EntryId, Vec<CallId>)> {
         self.calls
@@ -1167,7 +939,6 @@ impl Projection {
     }
 }
 
-/// Checks that a compacted live window holds valid path entries linked contiguously within `opening` and within `tail`.
 fn check_compacted_window(
     entries: &[Arc<Entry>],
     tail: usize,
@@ -1204,7 +975,6 @@ fn check_compacted_window(
     Ok(())
 }
 
-/// Checks that `path` starts at a header and each entry is a path entry hanging off the one before.
 fn check_path(path: &[Arc<Entry>]) -> Result<(), ProjectionError> {
     let Some(root) = path.first() else {
         return Err(ProjectionError::NoHeader);

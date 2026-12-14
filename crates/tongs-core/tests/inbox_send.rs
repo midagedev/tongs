@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! The writer of the inbox (design §7.8): senders that append at once lose no line and mix none, whatever the sizes; a
-//! file that cannot be appended to is refused by name; what the writer wrote is what the reader reads.
 
 use std::fs;
 use std::path::PathBuf;
@@ -10,7 +8,6 @@ use std::thread;
 use tongs_core::entry::InboxPath;
 use tongs_core::inbox::{FileInbox, Inbox, LINE_MAX, Letter, Offset, SendError, Sender, send};
 
-/// A folder of the test's own under the system's temporary one, removed when the test ends.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -25,7 +22,6 @@ impl Folder {
         Self(path)
     }
 
-    /// The inbox `name` in it, named by the absolute path of its folder as the system resolves it.
     fn inbox(&self, name: &str) -> InboxPath {
         let folder = fs::canonicalize(&self.0).unwrap_or_else(|_| self.0.clone());
         InboxPath::new(folder.join(name).display().to_string()).unwrap()
@@ -38,7 +34,6 @@ impl Drop for Folder {
     }
 }
 
-/// How many senders there are, and how many lines each writes.
 const SENDERS: usize = 4;
 const EACH: usize = 40;
 
@@ -51,8 +46,6 @@ fn senders_that_append_at_once_lose_no_line_and_mix_none() {
             let path = path.clone();
             thread::spawn(move || {
                 for n in 0..EACH {
-                    // Lines of sizes that differ from sender to sender and from line to line, up to near the bound, so a
-                    // write that split or interleaved would show in a line's length.
                     let pad = "p".repeat(100 + sender * 3_000 + n * 41);
                     let text = format!("{sender}:{n}:{pad}");
                     let letter =

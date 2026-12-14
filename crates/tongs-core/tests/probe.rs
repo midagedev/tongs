@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! `tongs doctor`'s questions against `tongs-fake`, through the public API only: a full-featured engine and each gap an engine
-//! can have, what each check comes to, how many requests were sent, what is kept as a fact, and the run's bound.
 
 use std::sync::Arc;
 
@@ -23,12 +21,10 @@ use tongs_fake::{
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// A call of the offered tool for `city`.
 fn weather(id: &str, city: &str) -> ToolCallReply {
     ToolCallReply::new(id, "get_weather", format!(r#"{{"city":"{city}"}}"#))
 }
 
-/// The three answers to the plain, repeated and extended questions.
 fn three_texts() -> [Reply; 3] {
     [
         Reply::text("A keeper tends a lighthouse."),
@@ -37,14 +33,12 @@ fn three_texts() -> [Reply; 3] {
     ]
 }
 
-/// The tool question answered with two calls in one turn.
 fn two_calls() -> Reply {
     Reply::Answer(
         Answer::tool_call(weather("call_1", "Paris")).with_call(weather("call_2", "Rome")),
     )
 }
 
-/// What llama-server declares in the captured document, as far as the probe reads it.
 fn llama_declares(parallel: bool) -> Declares {
     Declares {
         window: Some(16_384),
@@ -59,7 +53,6 @@ fn llama_declares(parallel: bool) -> Declares {
     }
 }
 
-/// A llama-server-like fake with `replies`, a prompt rate of 909 a second and the declarations above.
 async fn llama(replies: impl IntoIterator<Item = Reply>, parallel: bool) -> Res<FakeServer> {
     Ok(FakeServer::builder(Profile::Slot)
         .props(PropsRoute::Sees)
@@ -70,7 +63,6 @@ async fn llama(replies: impl IntoIterator<Item = Reply>, parallel: bool) -> Res<
         .await?)
 }
 
-/// Runs the probe against `server` on the real timer.
 async fn probe(server: &FakeServer) -> Res<Findings> {
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
     let seats = Seats {
@@ -80,7 +72,6 @@ async fn probe(server: &FakeServer) -> Res<Findings> {
     Ok(run(&engine, &seats, SystemClock.now(), ReasoningRule::Send).await)
 }
 
-/// The three answers to the text questions and then `tool`.
 fn four(tool: Reply) -> [Reply; 4] {
     let [a, b, c] = three_texts();
     [a, b, c, tool]
@@ -407,7 +398,6 @@ async fn what_a_run_measured_becomes_probed_facts_with_the_requests_and_the_buil
     Ok(())
 }
 
-/// A prompt rate of `tokens` a second, probed once under `build`.
 fn rate(tokens: u64, build: &str) -> Res<Fact<PrefillRate>> {
     let rate = PrefillRate::per_second(Tokens::new(tokens)).ok_or("a rate of zero")?;
     Ok(Fact::probed(rate, 1, build))
@@ -433,7 +423,6 @@ fn a_declared_thinking_budget_is_a_fact_to_keep_that_goes_over_the_stored_one_an
     let merged = measured.over(stored.clone());
     assert_eq!(merged.budget, Some(declared), "the declaration is kept");
     assert_eq!(merged.prefill, stored.prefill, "and the stored rate stays");
-    // A run of a server that declares none leaves the stored declaration as it was.
     let silent = Measured {
         reuse: None,
         prefill: None,
@@ -451,8 +440,6 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
         prefill: Some(rate(500, "b1")?),
         ..EngineFacts::default()
     };
-    // Only the rate was measured: the stored reuse rule stays, the rate is the new one, and the facts a probe never
-    // measures (the echo, the tenancy) are untouched.
     let measured = Measured {
         reuse: None,
         prefill: Some(rate(909, "b2")?),
@@ -473,7 +460,6 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
         merged.tenancy, stored.tenancy,
         "the tenancy is not a probe's to say"
     );
-    // The reuse rule measured replaces the stored one, with its own build.
     let measured = Measured {
         reuse: Some(Fact::probed(
             "live-append:4".parse::<ReuseModel>()?,
@@ -494,7 +480,6 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
         "the rule measured replaces the stored one"
     );
     assert_eq!(merged.prefill, stored.prefill, "the stored rate stays");
-    // A run that measured nothing changes nothing.
     let none = Measured {
         reuse: None,
         prefill: None,
@@ -509,7 +494,6 @@ fn what_a_run_measured_goes_over_the_stored_facts_it_names_and_leaves_every_othe
     Ok(())
 }
 
-/// The budget question to `server`, on the real timer, and every request the server saw.
 async fn ask(server: &FakeServer) -> Res<BudgetAsked> {
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
     Ok(ask_budget(&engine, &TokioTimer, ReasoningBudget::Tokens(4096), None).await)
@@ -541,8 +525,6 @@ async fn a_server_that_answers_the_budget_question_did_not_refuse_the_field_and_
             .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)),
         "no tools: {body}"
     );
-    // 2026-12-13: the bytes of the question, whole. The model is the one the engine serves; the rest is the question: no system
-    // message, one user message, one answer token, the field, then the streaming fields every request of the adapter carries.
     let model = body["model"].as_str().ok_or("the model")?;
     assert_eq!(
         chats[0].body,
@@ -641,8 +623,6 @@ async fn a_server_that_stays_silent_is_given_the_limit_and_no_more_and_nothing_i
     Ok(())
 }
 
-// 2026-12-13 (issue #23): a server that holds the whole sequence (re-reading the exact repeat, reusing the extension)
-// passes as `whole` in every count shape tongs reads (usage, timings, usage totals + timings, and usage-on-hit).
 #[tokio::test]
 async fn a_whole_sequence_server_passes_reuse_in_every_count_shape_tongs_reads() -> Res<()> {
     let shapes = [
@@ -710,8 +690,6 @@ async fn a_whole_sequence_server_passes_reuse_in_every_count_shape_tongs_reads()
     Ok(())
 }
 
-// 2026-12-13 (issue #23): a server that reports usage totals without cached_tokens and no timings is not a reuse
-// failure: cached is NotDeclared and reuse is NotChecked(CountsNotReported).
 #[tokio::test]
 async fn a_server_with_usage_totals_and_no_cache_counts_reports_reuse_as_not_reported() -> Res<()> {
     let server = FakeServer::builder(Profile::Slot)
@@ -744,7 +722,6 @@ async fn a_server_with_usage_totals_and_no_cache_counts_reports_reuse_as_not_rep
     Ok(())
 }
 
-// 2026-12-13 (issue #23): the tool probe allows 2048 tokens for thinking models and marks a cut answer CutByLimit(2048).
 #[tokio::test]
 async fn the_tool_probe_allows_room_for_thinking_and_names_the_cut_limit() -> Res<()> {
     let cut = Reply::Answer(
@@ -801,7 +778,6 @@ async fn the_budget_question_carries_the_configured_budget_field_when_set() -> R
     Ok(())
 }
 
-/// Runs `probe_granular` against `server` on the real clock and timer.
 async fn granular_probe(server: &FakeServer, options: GranularOptions) -> Res<GranularResult> {
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
     let seats = Seats {
@@ -813,7 +789,6 @@ async fn granular_probe(server: &FakeServer, options: GranularOptions) -> Res<Gr
 
 #[tokio::test]
 async fn probe_granular_measures_hosted_openai_glm_and_deepseek_rules_end_to_end() -> Res<()> {
-    // 1. Default Profile::Hosted -> granular:1024:128
     let hosted = FakeServer::builder(Profile::Hosted)
         .replies((0..32).map(|_| Reply::text("ok")))
         .start()
@@ -850,7 +825,6 @@ async fn probe_granular_measures_hosted_openai_glm_and_deepseek_rules_end_to_end
         "measured granular fact is tagged as Probed with its exact request count"
     );
 
-    // 2. GLM-5.4-shaped hosted cache -> granular:4096:64 (measured live on api.z.ai 2026-12-14)
     let glm = FakeServer::builder(Profile::Hosted)
         .reuse(FakeReuse::Granular {
             min: tongs_fake::Tokens::new(4096),
@@ -870,7 +844,6 @@ async fn probe_granular_measures_hosted_openai_glm_and_deepseek_rules_end_to_end
         "GLM-5.4-shaped 4096-min 64-token step rule is measured exactly"
     );
 
-    // 3. DeepSeek-shaped cache -> granular:64:64 (small min == step)
     let deepseek = FakeServer::builder(Profile::Hosted)
         .reuse(FakeReuse::Granular {
             min: tongs_fake::Tokens::new(64),
@@ -895,7 +868,6 @@ async fn probe_granular_measures_hosted_openai_glm_and_deepseek_rules_end_to_end
 #[tokio::test]
 async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel_safety() -> Res<()>
 {
-    // Non-caching server -> NoReuse in 2 requests.
     let plain = FakeServer::builder(Profile::Plain)
         .replies((0..8).map(|_| Reply::text("ok")))
         .start()
@@ -907,7 +879,6 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
         "non-caching server stops after 1 pair with NoReuse: {result:#?}"
     );
 
-    // LiveAppend slot server -> NoRule (never misclassified as Granular).
     let slot = FakeServer::builder(Profile::Slot)
         .replies((0..16).map(|_| Reply::text("ok")))
         .start()
@@ -919,7 +890,6 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
         "live-append server is rejected as NoRule: {result:#?}"
     );
 
-    // Server reporting no cached counts -> CountsNotReported in 2 requests.
     let silent_counts = FakeServer::builder(Profile::Slot)
         .counts(CountsMode::Unreported)
         .replies((0..8).map(|_| Reply::text("ok")))
@@ -932,9 +902,6 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
         "unreported cached counts stop cleanly: {result:#?}"
     );
 
-    // Drop / cancel safety (R17):
-    // 1. Dropping the `probe_granular` future mid-await while a request is in flight cancels cleanly and leaves the
-    //    engine usable for a subsequent call.
     let drop_server = FakeServer::builder(Profile::Hosted)
         .replies(
             std::iter::once(Reply::Stall(Answer::text("ok")))
@@ -955,8 +922,6 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
             SystemClock.now(),
             GranularOptions::default(),
         ));
-        // Poll until `drop_server` has deterministically received the stalled request (R42: never rely on a fixed
-        // wall-clock sleep to decide when the request is in flight).
         let wait_in_flight = async {
             loop {
                 let seen = drop_server
@@ -980,7 +945,6 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
             matches!(arrived, Ok(true)),
             "probe_granular should be awaiting the in-flight stalled request before drop: {arrived:?}"
         );
-        // Explicit drop mid-await.
     }
     let seats = Seats {
         clock: &SystemClock,
@@ -999,7 +963,6 @@ async fn probe_granular_distinguishes_no_reuse_live_append_unreported_and_cancel
         "engine remains usable after dropping probe_granular mid-await: {after_drop:#?}"
     );
 
-    // 2. Time-bound expiry: stalling server hits `Bound` cleanly on `FixedTimer`.
     let stalled = FakeServer::builder(Profile::Hosted)
         .replies([Reply::Stall(Answer::text("ok"))])
         .start()

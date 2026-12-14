@@ -1,7 +1,3 @@
-//! The states and the words, with every probe answer made by value: the machine under test does not have to be in the
-//! state a case describes. The places of tongs's own in the work folder are placed by the real [`Protected::new`] on a
-//! real folder, as a chat places them.
-
 use std::path::{Path, PathBuf};
 
 use super::*;
@@ -327,7 +323,6 @@ fn the_three_denial_phrases_are_found_and_nothing_else() {
         !Sandbox::may_be_denial("permission DENIED"),
         "the phrases are exact"
     );
-    // 2026-12-13 (issue #24): remote OpenSSH authentication refusals are never local sandbox denials.
     assert!(
         !Sandbox::may_be_denial(
             "git@github.com: Permission denied (publickey).\nfatal: Could not read from remote repository."
@@ -340,7 +335,6 @@ fn the_three_denial_phrases_are_found_and_nothing_else() {
         ),
         "OpenSSH auth retry prompt must not trigger the local sandbox hint"
     );
-    // Mixed output with a real local filesystem refusal still triggers the hint.
     assert!(
         Sandbox::may_be_denial(
             "git@github.com: Permission denied (publickey).\ntouch: /outside/x: Permission denied\n"
@@ -349,8 +343,6 @@ fn the_three_denial_phrases_are_found_and_nothing_else() {
     );
 }
 
-// 2026-12-13 (issue #24): remote ssh/sftp/mosh commands without local write redirections cannot be refused by the
-// local sandbox for what happens on the remote machine, while local redirects and local follow-up commands still can.
 #[test]
 fn remote_commands_without_local_write_redirects_do_not_get_the_local_sandbox_hint() {
     for remote in [
@@ -408,26 +400,18 @@ fn the_default_state_is_whatever_the_machine_probe_says() {
     }
 }
 
-// ---- the places of tongs's own in the work folder ----------------------------------------------------------------
-
-/// A work folder under the system's temp folder, with the config file and the state directory a chat would name placed
-/// in it as a chat places them ([`Protected::new`]).
 struct Placed {
     base: PathBuf,
     protected: Protected,
 }
 
 impl Placed {
-    /// Makes the folders, then places the config file and the state directory `places` names for the chat.
     fn new(test: &str, places: impl FnOnce(&Path) -> (Option<PathBuf>, Option<PathBuf>)) -> Self {
         let base = std::env::temp_dir().join(format!("tongs-kept-{}-{test}", std::process::id()));
         std::fs::create_dir_all(base.join("work/state"))
             .expect("a state folder in the work folder");
         std::fs::create_dir_all(base.join("elsewhere/state"))
             .expect("a state folder outside the work folder");
-        // 2026-12-12: a place is where its path leads ([`Protected::new`] follows links), and the system's temp
-        // folder leads elsewhere on macOS (`/var/folders/…` is `/private/var/folders/…`, which is also the name the
-        // profile matches). So the expectations are built on the folder's own path, as the product's places are.
         let base = std::fs::canonicalize(&base).expect("the folder's own path");
         let (config, state) = places(&base);
         let folder = WorkFolder::new([base.join("work")]).expect("the work folder");
@@ -436,12 +420,10 @@ impl Placed {
         Self { base, protected }
     }
 
-    /// The chat's config file, in the work folder.
     fn config_in(base: &Path) -> PathBuf {
         base.join("work/tongs.json")
     }
 
-    /// The chat's state directory, in the work folder.
     fn state_in(base: &Path) -> PathBuf {
         base.join("work/state")
     }
@@ -503,7 +485,6 @@ fn the_kept_places_are_the_config_file_and_the_state_directory_inside_the_work_f
 #[cfg(unix)]
 #[test]
 fn a_kept_place_is_where_its_path_leads_not_the_name_it_was_given() {
-    // The chat names its config file through a link from outside; the file it is, is in the work folder.
     let placed = Placed::new("kept_link", |base| {
         std::fs::create_dir_all(base.join("elsewhere")).expect("the elsewhere folder");
         std::os::unix::fs::symlink(base.join("work"), base.join("elsewhere/alias"))
@@ -609,8 +590,6 @@ fn a_state_that_confines_nothing_carries_no_place() {
     ));
 }
 
-/// Linux: Landlock grants and cannot deny below what it granted, so a place of tongs's own in the work folder is the
-/// named reason the sandbox is unavailable, whatever the machine could otherwise do.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_kept_place_makes_the_sandbox_unavailable_by_name_and_the_two_choices_part() {
@@ -692,7 +671,6 @@ fn a_kept_place_makes_the_sandbox_unavailable_by_name_and_the_two_choices_part()
         "{refusal}"
     );
 
-    // the state directory alone is named as itself
     let state_only = Placed::new("kept_linux_state", |base| {
         (None, Some(Placed::state_in(base)))
     });
@@ -720,7 +698,6 @@ fn a_kept_place_makes_the_sandbox_unavailable_by_name_and_the_two_choices_part()
     );
 }
 
-/// macOS: the profile carves the place out of the allowance, so the sandbox stays on and keeps it.
 #[cfg(target_os = "macos")]
 #[test]
 fn a_kept_place_is_carved_out_and_the_sandbox_stays_enforced() {
@@ -748,11 +725,6 @@ fn a_kept_place_is_carved_out_and_the_sandbox_stays_enforced() {
     assert_eq!(work.kept(), kept);
 }
 
-/// The parts of the per-command cost on a Linux machine, each timed alone on a thread made for it: the thread (made and
-/// joined), the Landlock half, the seccomp half, both, and one `true` started on a restricted thread against one started
-/// on a plain thread. A measurement for a quiet machine, not a check:
-/// `cargo test -p tongs-core --lib the_parts_of_the_cost -- --ignored --nocapture`.
-/// The confinement of the shell and of a browser not asked for the card, as the engine's rules read them.
 fn confinements() -> (Arc<WorkConfinement>, WorkConfinement) {
     let state = SandboxState::resolve(
         SandboxChoice::Default,
@@ -824,8 +796,6 @@ fn the_rules_of_a_browser_asked_for_the_card_add_exactly_its_nodes_as_files() {
     );
 }
 
-/// A node the confinement names opens for writing and one it does not name does not: `/dev/zero` is the node named, and
-/// `/dev/full` (writable to everyone, as `/dev/zero` is) the one that is not.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_device_node_the_confinement_names_opens_for_writing_and_no_other_does() {
@@ -922,7 +892,6 @@ fn the_parts_of_the_cost_of_confinement() {
         panic!("an enforced state confines");
     };
 
-    // Runs `body` on a fresh thread and returns how long the thread took from before its spawn to after its join.
     let on_thread = |body: &(dyn Fn() + Sync)| {
         let started = Instant::now();
         std::thread::scope(|scope| {
@@ -942,7 +911,6 @@ fn the_parts_of_the_cost_of_confinement() {
         restrict_this_thread(&work).expect("both apply");
         child();
     };
-    // warm up every path once
     for body in [
         &nothing as &(dyn Fn() + Sync),
         &landlock_only,
@@ -954,7 +922,6 @@ fn the_parts_of_the_cost_of_confinement() {
         on_thread(body);
     }
     let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
-    // interleave the six: one round of each, in turn
     let mut samples: Vec<Vec<Duration>> = vec![Vec::new(); 6];
     let bodies: [&(dyn Fn() + Sync); 6] = [
         &nothing,

@@ -1,13 +1,7 @@
-//! `/compact` and the compaction row as the UI holds them: a compaction is a turn to the composer (it queues, Esc stops it,
-//! the status line names what it waits for), what it asks of the chat is `Effect::Compact`, and when it is done the
-//! transcript gets one row, and the status line forgets the count and the warmth it showed (they described the history
-//! before) by the host's [`UiEvent::ContextUnknown`], not by the row. Through [`reduce`], with no terminal.
-
 use super::super::*;
 use super::{committed, enter, event, screen, state, type_text};
 use crate::event::WaitKind;
 
-/// A state with a header, a counted context and a warm last request, the rows read.
 fn counted() -> State {
     let mut s = state(100, 24);
     event(
@@ -42,12 +36,10 @@ fn counted() -> State {
     s
 }
 
-/// The status line: the last row of the screen.
 fn status(s: &State) -> String {
     screen(s).0.last().cloned().unwrap_or_default()
 }
 
-/// The compaction the chat starts after `/compact`: its turn shown, the wait for the summary named.
 fn running(s: &mut State) {
     event(s, UiEvent::TurnStarted);
     event(
@@ -108,7 +100,6 @@ fn a_compaction_is_a_turn_that_queues_the_next_message_and_stops_with_escape() {
         [Effect::Interrupt],
         "escape asks the harness to stop it, as it stops a turn"
     );
-    // The chat answers a stopped compaction with a refusal row: the queue comes back to the composer, unsent.
     let effects = event(
         &mut s,
         UiEvent::Refusal {

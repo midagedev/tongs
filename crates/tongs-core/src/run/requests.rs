@@ -1,8 +1,3 @@
-//! What the session sent, as the floor reads it (design §4.3): every request an `assistant`, `partial`, `refused` or
-//! `empty` entry records, grouped by the engine that answered it, and the tally of the active path's tip. It is read from the
-//! journal at open and after a repair, and kept by the run between, so a verdict reads the same from a session that
-//! was reopened as from one that ran on.
-
 use std::collections::HashMap;
 
 use super::price::Cached;
@@ -16,19 +11,14 @@ use crate::projection::Projection;
 use crate::tree::Tree;
 use crate::wire::{ReasoningRule, WireMessage};
 
-/// What the floor reads of a path at one of its entries.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Tally {
-    /// The `user` entries on the path.
     pub(crate) users: u32,
-    /// Whether an assistant message with reasoning, sent back, follows the path's last user entry.
     pub(crate) reasoning_after_user: bool,
-    /// The reasoning rule of the path's last header.
     rule: ReasoningRule,
 }
 
 impl Tally {
-    /// Reconstructs a tally from compact slot fields.
     pub(crate) const fn from_parts(
         users: u32,
         reasoning_after_user: bool,
@@ -41,20 +31,16 @@ impl Tally {
         }
     }
 
-    /// The reasoning rule of the path's last header.
     pub(crate) const fn rule(self) -> ReasoningRule {
         self.rule
     }
 
-    /// The tally one path entry further on.
     pub(crate) fn after(self, entry: &Entry) -> Self {
         match &entry.body {
             EntryBody::Header(header) => Self {
                 rule: header.wire.reasoning,
                 ..self
             },
-            // A cut answer closes with a user-side note (the person's, that they stopped it), which is the path's last
-            // user message until the next text joins it: the assistant message before it is not after a user message.
             EntryBody::User(_)
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
@@ -85,44 +71,32 @@ impl Tally {
     }
 }
 
-/// L, the last request an engine answered, as the floor finds its list again (design §4.3 step 1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Last {
-    /// L's own record: the digest and the length of its list.
     prior: Prior,
-    /// The last path entry L sent: the entry its list is read again from.
     parent: EntryId,
-    /// The digest of L's list plus its answer, when the answer is on a path.
     answer: Option<PrefixDigest>,
-    /// Prefix chain (`d₀`..=`prior.digest`) of L's list, cached so [`Held::of`] works in O(1) even after `parent`'s
-    /// path is shed from memory.
     chain: Vec<PrefixDigest>,
 }
 
 impl Last {
-    /// The last path entry L sent.
     pub(crate) const fn parent(&self) -> EntryId {
         self.parent
     }
 
-    /// L's own prior record (digest, length, counts, reasoning flag, users).
     pub(crate) const fn prior(&self) -> Prior {
         self.prior
     }
 
-    /// The digest of L's list plus its answer, when the answer is on a path.
     pub(crate) const fn answer(&self) -> Option<PrefixDigest> {
         self.answer
     }
 
-    /// The cached prefix chain of L's list, if captured.
     pub(crate) fn chain(&self) -> &[PrefixDigest] {
         &self.chain
     }
 }
 
-/// The requests an engine answered, oldest first, and L, the last of them: an engine is listed by answering, so there
-/// is always an L. [`Served::push`] is the only writer, and keeps `sent`'s last the same request as `last`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Served {
     sent: Vec<Prior>,
@@ -130,8 +104,6 @@ pub(crate) struct Served {
 }
 
 impl Served {
-    /// An engine's first answered request: `prior`, whose last path entry is `parent`, with `answer` the digest of its
-    /// list plus its answer when that is on a path.
     fn first(
         prior: Prior,
         parent: EntryId,
@@ -149,7 +121,6 @@ impl Served {
         }
     }
 
-    /// The engine's next answered request, which is L from now on.
     fn push(
         &mut self,
         prior: Prior,
@@ -166,38 +137,28 @@ impl Served {
         };
     }
 
-    /// Its requests, oldest first.
     pub(crate) fn sent(&self) -> &[Prior] {
         &self.sent
     }
 
-    /// The last of them.
     pub(crate) const fn last(&self) -> &Last {
         &self.last
     }
 }
 
-/// The requests one engine answered.
 #[derive(Debug)]
 struct ByEngine {
-    /// The engine.
     engine: EngineId,
-    /// The requests it answered, and L.
     served: Served,
 }
 
-/// Every request the session sent, by engine, and the tip's tally.
 #[derive(Debug, Default)]
 pub(crate) struct Requests {
-    /// By engine, the engine of the session's last request last.
     engines: Vec<ByEngine>,
-    /// The active path's tally at its tip.
     tip: Tally,
 }
 
 impl Requests {
-    /// Reads every request in `tree`, in journal order, and caches each engine's last request prefix chain so verdicts
-    /// and prices remain exact after shedding.
     pub(crate) fn from_tree(tree: &Tree) -> Self {
         let mut tallies: HashMap<EntryId, Tally> = HashMap::with_capacity(tree.len());
         let mut requests = Self::default();
@@ -221,13 +182,10 @@ impl Requests {
                 EntryBody::Refused(refused) => {
                     requests.record_sent(&refused.request, None, before, entry, None);
                 }
-                // An empty answer is off the path, so no list of a later request holds it, and the engine reported its
-                // counts, which the floor reads as it does an answer's.
                 EntryBody::Empty(empty) => {
                     let prompt = reported(empty.usage.reused);
                     requests.record_sent(&empty.request, prompt, before, entry, None);
                 }
-                // A cut answer's request is its `partial` entry's, recorded there: the `cut` adds no request.
                 EntryBody::Header(_)
                 | EntryBody::User(_)
                 | EntryBody::Command(_)
@@ -264,7 +222,6 @@ impl Requests {
         requests
     }
 
-    /// Records a request read from the journal: `entry` holds it, `before` is its path's tally.
     fn record_sent(
         &mut self,
         sent: &Sent,
@@ -285,24 +242,18 @@ impl Requests {
         }
     }
 
-    /// The active path's tally at its tip.
     pub(crate) fn tip(&self) -> Tally {
         self.tip
     }
 
-    /// Sets the active path's tip tally directly (used when moving heads without re-scanning shed entries).
     pub(crate) fn set_tip(&mut self, tip: Tally) {
         self.tip = tip;
     }
 
-    /// Moves the tip's tally over a path entry the run appended at the tip.
     pub(crate) fn advance(&mut self, entry: &Entry) {
         self.tip = self.tip.after(entry);
     }
 
-    /// Records a request `engine` answered: its `prior`, the last path entry it sent (`parent`), the digest of its
-    /// list plus its answer when the answer is on the path, and its prefix chain. The engine becomes the one of the
-    /// session's last request.
     pub(crate) fn record(
         &mut self,
         engine: &EngineId,
@@ -328,18 +279,14 @@ impl Requests {
         self.engines.push(by);
     }
 
-    /// What `engine` holds, as these requests know it: the ones it answered, oldest first, and the last one's place.
     pub(crate) fn cached(&self, engine: &EngineId) -> Cached {
         Cached::new(engine.clone(), self.by(engine).map(|by| by.served.clone()))
     }
 
-    /// The requests `engine` answered, when it answered any.
     fn by(&self, engine: &EngineId) -> Option<&ByEngine> {
         self.engines.iter().find(|by| by.engine == *engine)
     }
 
-    /// Request N's verdict: N is the request `projection` sends now, `messages` long, answered by `engine` with
-    /// `reused` and the cause `cache_refused`.
     pub(crate) fn verdict(
         &self,
         n: &ThisRequest<'_>,
@@ -363,17 +310,12 @@ impl Requests {
     }
 }
 
-/// Request N as the verdict reads it.
 pub(crate) struct ThisRequest<'a> {
-    /// The projection that made it, unchanged since.
     pub(crate) projection: &'a Projection,
-    /// Its messages.
     pub(crate) messages: u32,
-    /// The journal, to read L's list again when N's does not hold it.
     pub(crate) tree: &'a Tree,
 }
 
-/// The prompt count of a report.
 pub(crate) const fn reported(reused: Reused) -> Option<crate::units::Tokens> {
     match reused {
         Reused::Reported { prompt, .. } => Some(prompt),
@@ -381,44 +323,27 @@ pub(crate) const fn reported(reused: Reused) -> Option<crate::units::Tokens> {
     }
 }
 
-/// L's list plus its answer, as the floor reads it.
 pub(crate) enum Held<'a> {
-    /// The engine answered no request of this session: there is no L.
     NoLast,
-    /// L's list could not be read again (a damaged journal): no request qualifies.
     Unreadable,
-    /// L's list is a whole-message prefix of N's: read from N's chain up to L's length.
     InRequest {
-        /// N's projection.
         projection: &'a Projection,
-        /// L's messages.
         len: u32,
-        /// The digest of L's list plus its answer, when on a path.
         answer: Option<PrefixDigest>,
     },
-    /// N's list leaves L's before its end (a prompt after a cut turn merges into L's last user message): L's list
-    /// projected again from the journal.
     Projected {
-        /// L's list's projection.
         projection: Box<Projection>,
-        /// L's messages.
         len: u32,
-        /// The digest of L's list plus its answer, when on a path.
         answer: Option<PrefixDigest>,
     },
-    /// L's list's cached prefix chain, captured when L was sent or loaded (works in O(1) even after L's path is shed).
     Chain {
-        /// `d₀`..=`L.digest`.
         chain: &'a [PrefixDigest],
-        /// L's messages.
         len: u32,
-        /// The digest of L's list plus its answer, when on a path.
         answer: Option<PrefixDigest>,
     },
 }
 
 impl<'a> Held<'a> {
-    /// L's list for N: N's own chain when it holds L's list, else L's cached chain, else L's path projected again.
     pub(crate) fn of(n: &ThisRequest<'a>, last: &'a Last) -> Self {
         let Prior {
             digest, messages, ..
@@ -512,7 +437,6 @@ mod tests {
         }
     }
 
-    /// A request of `messages` messages whose digest is `n` repeated.
     fn prior(n: u8, messages: u32) -> Prior {
         Prior {
             digest: digest(n),

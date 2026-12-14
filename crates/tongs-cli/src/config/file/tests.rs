@@ -1,13 +1,9 @@
-//! The file's text read into typed values: the example of the design, every key's place, and each refusal with the key
-//! it names.
-
 use std::path::Path;
 
 use super::{EFFORT_BUDGETS, ENGINE, Engine, File, MCP_SERVER, McpServer, Name, PERMISSIONS, TOP};
 use crate::config::Error;
 use crate::config::resolve::Pick;
 
-/// The example of the design, as a person would write it.
 const EXAMPLE: &str = r#"{
   "default": "local",
   "engines": {
@@ -409,8 +405,6 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
         ),
         (r#"{"theme": ""}"#, "theme", "is empty"),
         (r#"{"system": ""}"#, "system", "is empty"),
-        // 2026-12-13: `language` is free text of one line, 1 to 40 characters; each refusal names the key and the fault, and
-        // never quotes the value.
         (r#"{"language": ""}"#, "language", "is empty"),
         (r#"{"language": "  \t "}"#, "language", "is empty"),
         (
@@ -432,15 +426,12 @@ fn a_value_that_cannot_be_used_names_its_key_and_why() {
         (r#"{"history": ""}"#, "history", "is empty"),
         (r#"{"history": "yes"}"#, "history", "is not on or off"),
         (r#"{"history": "On"}"#, "history", "is not on or off"),
-        // 2026-12-12: the `memory` key is the same two words, and a wrong one names the key.
         (r#"{"memory": ""}"#, "memory", "is empty"),
         (r#"{"memory": "yes"}"#, "memory", "is not on or off"),
         (r#"{"memory": "Off"}"#, "memory", "is not on or off"),
-        // 2026-12-13: `ask_budget` is the same two words; `true` is the word of `reduced_motion`, not of this key.
         (r#"{"ask_budget": ""}"#, "ask_budget", "is empty"),
         (r#"{"ask_budget": "no"}"#, "ask_budget", "is not on or off"),
         (r#"{"ask_budget": "On"}"#, "ask_budget", "is not on or off"),
-        // 2026-12-13: `browser_gpu` is the same two words.
         (r#"{"browser_gpu": ""}"#, "browser_gpu", "is empty"),
         (
             r#"{"browser_gpu": "yes"}"#,
@@ -543,7 +534,6 @@ fn a_server_name_that_breaks_the_rule_is_refused_by_its_key_with_the_rule_in_the
             )
         );
     }
-    // The engine rule is its own: a hyphen and capitals are fine there.
     assert!(parse(r#"{"engines": {"My-Engine": {}}}"#).is_ok());
 }
 
@@ -603,9 +593,9 @@ fn a_key_given_twice_is_refused_where_json_would_keep_the_last() {
 #[test]
 fn text_that_is_not_json_says_the_file_the_line_and_the_column() {
     let text = refused("{\n  \"theme\": dark\n}").to_string();
-    // RE-PIN 2026-12-11: the next step used to end "(JSON has no comments and no trailing commas)". A line
-    // that starts with `//` is a comment now (the starter file explains its keys that way), so the parenthetical says
-    // which comment is read and that nothing else is. FAIL-first: against the old advice this ending was not there.
+    // RE-PIN(2026-12-11): the next step used to end "(JSON has no comments and no trailing commas)". A line that starts
+    // with `//` is a comment now (the starter file explains its keys that way), so the parenthetical says which comment
+    // is read and that nothing else is. FAIL-first: against the old advice this ending was not there.
     assert!(
         text.starts_with("config_bad_json: c.json is not valid JSON: ")
             && text.contains("line 2 column")
@@ -874,7 +864,6 @@ fn a_window_or_a_share_out_of_range_names_its_key_and_the_rule() {
     );
 }
 
-/// What the file's help says of `key` at the top level.
 fn top_help(key: &str) -> &'static str {
     TOP.keys.iter().find(|(name, _)| *name == key).map_or_else(
         || panic!("the top level has no key `{key}`"),
@@ -884,8 +873,6 @@ fn top_help(key: &str) -> &'static str {
 
 #[test]
 fn the_help_of_the_keys_tongs_run_prompt_reads_says_so_and_none_says_a_run_has_no_tools() {
-    // `tongs run PROMPT` has the chat's tools, the file's rules and the sandbox (the first-run audit found the
-    // help calling the run toolless and the rules the chat's alone, which the code does not).
     let permissions = top_help("permissions");
     assert!(
         permissions.contains("tongs run PROMPT"),
@@ -914,7 +901,6 @@ fn the_help_of_the_keys_tongs_run_prompt_reads_says_so_and_none_says_a_run_has_n
     }
 }
 
-// 2026-12-12: the keys `max_turns`, `timeout` and `show`.
 #[test]
 fn the_bounds_of_a_run_and_the_choices_of_show_read_into_typed_values() {
     use tongs_tui::ShowKey;
@@ -1037,7 +1023,6 @@ fn a_show_key_or_value_that_is_none_of_the_table_s_is_refused_by_its_path_with_w
     ] {
         let result = parse(text);
         if text.contains("4294967296000") {
-            // A number beyond 32 bits is a fine timeout in seconds and a refused turn count.
             assert!(result.is_ok(), "{text}: {result:?}");
             continue;
         }
@@ -1084,8 +1069,6 @@ fn shell_env_is_an_array_of_variable_names_and_a_bad_item_is_named_by_its_place(
     );
 }
 
-// 2026-12-12: `checks`, the parsers run after a write: an object of extension to command, an empty command taking a
-// built-in row away.
 #[test]
 fn checks_are_extensions_with_the_command_that_parses_them_and_a_bad_row_is_named_by_its_place() {
     let file = parse(r#"{"checks": {"lua": ["luac", "-p"], "sh": []}}"#).expect("rows");
@@ -1272,7 +1255,6 @@ fn a_bad_table_of_budgets_is_refused_by_name_and_by_its_place() {
             r#"{{"engines": {{"a": {{"endpoint": "http://h", "effort_field": "reasoning_budget", "effort_budgets": {budgets}}}}}}}"#
         )
     };
-    // A number that is no budget, and a key that is no level, are named by their place.
     for (budgets, key) in [
         (r#"{"low": -2}"#, "engines.a.effort_budgets.low"),
         (r#"{"high": 4294967296}"#, "engines.a.effort_budgets.high"),
@@ -1305,7 +1287,6 @@ fn a_bad_table_of_budgets_is_refused_by_name_and_by_its_place() {
         matches!(refused(&engine("[1024]")), Error::WrongType { .. }),
         "the table is an object"
     );
-    // The merged table is checked as a whole: a level given alone against the defaults around it.
     for budgets in [
         r#"{"low": 8192}"#,
         r#"{"medium": 1024}"#,
@@ -1322,7 +1303,6 @@ fn a_bad_table_of_budgets_is_refused_by_name_and_by_its_place() {
             "the refusal names the two levels: {error}"
         );
     }
-    // A table for an engine that does not take the field would be read by nothing, and is refused.
     for field in [
         r#""effort_field": "reasoning_effort", "#,
         r#""effort_field": "thinking", "#,

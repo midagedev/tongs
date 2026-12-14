@@ -1,5 +1,3 @@
-//! The transport's small parts: the connect limit, the `Retry-After` and `Content-Type` readers.
-
 use std::future::{Future, pending, ready};
 use std::io;
 use std::pin::Pin;
@@ -11,18 +9,13 @@ use hyper::header::{CONTENT_TYPE, HeaderMap, HeaderValue, RETRY_AFTER};
 use super::super::units::UnixMillis;
 use super::*;
 
-/// What a test connector does when called.
 #[derive(Clone, Copy)]
 enum Behaviour {
-    /// Never finishes: a black-holed address.
     Hang,
-    /// Fails at once.
     Refuse,
-    /// Succeeds at once.
     Connect,
 }
 
-/// A stand-in for the connector under the limit.
 #[derive(Clone)]
 struct Stub(Behaviour);
 
@@ -126,10 +119,10 @@ fn retry_after_is_seconds_in_milliseconds_or_a_date_and_anything_else_is_no_hint
         Some(RetryAfter::Delay(Millis::new(u64::MAX))),
         "a delay too long for a count is the longest one"
     );
-    // RE-PIN 2026-12-12: the HTTP-date form was in this list of values that are no hint, because reading it needs a clock
-    // and the wire layer had none to give; it is read now as the instant it names and the run (which holds the clock
-    // seat) turns it into a wait. FAIL-first: with the date still in the list below, this line failed
-    // on `Some(At(..))`.
+    // RE-PIN(2026-12-12): the HTTP-date form was in this list of values that are no hint, because reading it needs a
+    // clock and the wire layer had none to give; it is read now as the instant it names and the run (which holds the
+    // clock seat) turns it into a wait. FAIL-first: with the date still in the list below, this line failed on
+    // `Some(At(..))`.
     assert_eq!(
         retry_after(&retry_header("Wed, 21 Oct 2015 07:28:00 GMT")),
         Some(RetryAfter::At(UnixMillis::new(1_445_412_480_000))),

@@ -1,10 +1,3 @@
-//! Repository-level lifecycle hooks behind explicit per-folder + SHA-256 trust.
-//!
-//! Discovers `.tongs/hooks.json` (tongs format) and compatible read-only settings files
-//! (`.claude/settings.local.json`, `.claude/settings.json`), never following symlinks, and never
-//! executing any project hook until the person has trusted the exact file SHA-256 for this work
-//! folder.
-
 use std::fmt;
 use std::fs;
 use std::io::{BufRead, Write};
@@ -29,54 +22,38 @@ use crate::config::{HooksConfig, Origin, Place, Resolved, TrustedProjectHook};
 
 use super::event_words;
 
-/// Maximum byte size read from a repository hook or settings file.
 // PIN(2026-12-14): design value; hook configuration files are a few KiB, and capping the read avoids
 // loading large unrelated files in a repository.
 const PROJECT_HOOKS_MAX_BYTES: u64 = 256 * 1024;
 
-/// A validated repository hooks file ready for trust inspection or loading.
 #[derive(Clone, Debug)]
 pub(crate) struct ProjectHooksFile {
-    /// Relative path inside the work folder (e.g. `.tongs/hooks.json` or `.claude/settings.json`).
     pub(crate) rel_path: &'static str,
-    /// Lowercase 64-character hex SHA-256 of the raw file bytes on disk.
     pub(crate) sha256: String,
-    /// Validated hook specs, every one marked [`HookOrigin::Project`].
     pub(crate) specs: Vec<HookSpec>,
 }
 
-/// Result of inspecting a repository work folder for project-level hooks.
 #[derive(Clone, Debug)]
 pub(crate) enum ProjectHooksDiscovery {
-    /// No repository hook file with hooks was found.
     None,
-    /// A valid repository hook file with at least one hook was found.
     Found(ProjectHooksFile),
-    /// A repository hook file exists but is a symlink, too large, unreadable, or malformed; never loaded.
     Invalid { rel_path: &'static str, why: String },
 }
 
-/// Trust evaluation for a discovered [`ProjectHooksFile`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TrustStatus {
-    /// Trusted for this command via `--trust-project-hooks=<exact sha256>`.
     TrustedByFlag,
-    /// Trusted in user config for this exact folder AND exact file SHA-256.
     TrustedByConfig,
-    /// Explicitly declined in user config for this exact folder AND exact file SHA-256.
     DeclinedByConfig,
-    /// No decision stored for this folder + exact file SHA-256 (first sight or file changed).
     NeedsDecision,
 }
 
 impl TrustStatus {
-    /// Whether this status permits loading and executing the project hooks.
     pub(crate) const fn is_trusted(self) -> bool {
         matches!(self, Self::TrustedByFlag | Self::TrustedByConfig)
     }
 }
 
-/// Evaluates whether `file` in `folder_key` is already trusted, declined, or requires a decision.
 pub(crate) fn evaluate_trust(
     file: &ProjectHooksFile,
     folder_key: &str,
@@ -98,12 +75,10 @@ pub(crate) fn evaluate_trust(
     }
 }
 
-/// Exact start row for untrusted repository hooks (`hooks: N in this repository, not trusted (/hooks trust)`).
 pub(crate) fn untrusted_start_row(count: usize) -> String {
     format!("hooks: {count} in this repository, not trusted (/hooks trust)")
 }
 
-/// Headless stderr notice when untrusted repository hooks are skipped without prompting.
 pub(crate) fn headless_skipped_row(file: &ProjectHooksFile) -> String {
     let noun = if file.specs.len() == 1 {
         "hook"
@@ -118,14 +93,6 @@ pub(crate) fn headless_skipped_row(file: &ProjectHooksFile) -> String {
     )
 }
 
-/// Discovers and parses at most one repository hooks file from `work_root`.
-///
-/// Precedence:
-/// 1. `.tongs/hooks.json` (tongs format; optional top-level `"hooks"` wrapper)
-/// 2. `.claude/settings.local.json` (read-only compatible format; only the `"hooks"` key)
-/// 3. `.claude/settings.json` (read-only compatible format; only the `"hooks"` key)
-///
-/// Never follows symlinks and never executes anything.
 pub(crate) fn discover(work_root: &Path) -> ProjectHooksDiscovery {
     match load_tongs_file(work_root, ".tongs/hooks.json") {
         FileOutcome::Absent => {}
@@ -155,18 +122,15 @@ enum FileOutcome {
     Invalid(String),
 }
 
-/// Short SHA-256 prefix shown in trust prompts, `/hooks`, and `/hooks trust <hash>`.
 pub(crate) fn short_sha256(sha256: &str) -> &str {
     sha256.get(..12).unwrap_or(sha256)
 }
 
-/// Whether `text` holds any control character or terminal/bidi hazard that could spoof a trust prompt.
 fn has_terminal_hazard(text: &str) -> bool {
     text.chars()
         .any(|c| c.is_control() || tongs_tui::is_terminal_hazard(c))
 }
 
-/// Rejects any control character or bidirectional override in a project hook field.
 fn check_safe_text(text: &str, field: &str) -> Result<(), String> {
     if has_terminal_hazard(text) {
         return Err(format!(
@@ -176,7 +140,6 @@ fn check_safe_text(text: &str, field: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Rejects any `"env"` key on a project hook (project hooks may not set `PATH`, `LD_PRELOAD`, etc.).
 fn reject_project_env(obj: &Map<String, Value>) -> Result<(), String> {
     if let Some(val) = obj.get("env")
         && !val.is_null()
@@ -189,7 +152,6 @@ fn reject_project_env(obj: &Map<String, Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Converts a slice of [`HookSpec`]s into [`HookRow`]s for `/hooks`.
 fn specs_to_rows(specs: &[HookSpec]) -> Vec<HookRow> {
     specs
         .iter()
@@ -204,10 +166,6 @@ fn specs_to_rows(specs: &[HookSpec]) -> Vec<HookRow> {
         .collect()
 }
 
-/// Reads a non-symlink regular file under `work_root` up to [`PROJECT_HOOKS_MAX_BYTES`].
-///
-/// Note: `symlink_metadata(&path)` checks the final file itself, so a symlinked parent directory (such as a symlinked
-/// `.tongs`) may be traversed; the trust key hashes the exact bytes read here, so nothing unreviewed can run.
 fn read_regular_file(work_root: &Path, rel: &str) -> Result<Option<Vec<u8>>, String> {
     let path = work_root.join(rel);
     let meta = match fs::symlink_metadata(&path) {
@@ -309,7 +267,6 @@ fn load_compat_settings(work_root: &Path, rel: &'static str) -> FileOutcome {
     }
 }
 
-/// Maps either canonical tongs `snake_case` names or compatible `PascalCase` event names to [`HookEvent`].
 fn parse_event_key(key: &str) -> Option<HookEvent> {
     HookEvent::parse(key).or(match key {
         "SessionStart" => Some(HookEvent::SessionStart),
@@ -391,7 +348,6 @@ fn parse_compat_group(
         if let Some(kind) = obj.get("type").and_then(Value::as_str)
             && kind != "command"
         {
-            // Non-command hook types (such as model prompts) are not executed by tongs.
             continue;
         }
         reject_project_env(obj)?;
@@ -512,7 +468,6 @@ fn parse_command_field(
     }
 }
 
-/// Wraps a single shell command string in the host shell's argv form.
 fn shell_command_argv(cmd: &str) -> Vec<String> {
     #[cfg(windows)]
     {
@@ -540,7 +495,6 @@ fn parse_timeout_field(event: HookEvent, obj: &Map<String, Value>) -> Result<Mil
     Ok(Millis::new(secs.saturating_mul(1_000)))
 }
 
-/// Translates a single matcher string (tongs syntax or compatible tool alias) into `Option<ToolMatcher>`.
 fn parse_single_matcher(raw: &str) -> Result<Option<ToolMatcher>, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "*" || trimmed == ".*" {
@@ -556,8 +510,6 @@ fn parse_single_matcher(raw: &str) -> Result<Option<ToolMatcher>, String> {
     Err(format!("unsupported hook matcher `{trimmed}`"))
 }
 
-/// Translates a compatible matcher string (supporting `|`-separated tool aliases like `"Bash|Write"`)
-/// into one or more optional [`ToolMatcher`]s.
 fn resolve_compat_matchers(
     event: HookEvent,
     raw: Option<&str>,
@@ -595,7 +547,6 @@ fn resolve_compat_matchers(
     }
 }
 
-/// Maps common external tool names in compatible settings files onto tongs's built-in tool names.
 fn compat_tool_alias(name: &str) -> Option<&'static str> {
     match name {
         "Bash" | "Shell" => Some("shell"),
@@ -608,8 +559,6 @@ fn compat_tool_alias(name: &str) -> Option<&'static str> {
     }
 }
 
-/// Formats the sanitized review lines shared by the startup trust prompt and `/hooks trust`:
-/// header with relative path and short SHA-256, followed by each hook's event, matcher, and full command.
 pub(crate) fn format_review_lines(file: &ProjectHooksFile) -> Vec<String> {
     let noun = if file.specs.len() == 1 {
         "hook"
@@ -636,8 +585,6 @@ pub(crate) fn format_review_lines(file: &ProjectHooksFile) -> Vec<String> {
     lines
 }
 
-/// Formats the startup trust prompt showing every hook's event, matcher, full command, and short hash (sanitized
-/// against terminal spoofing), then reads one line from `reader`. Returns `true` only for an explicit `y` / `yes`.
 pub(crate) fn prompt_trust(
     file: &ProjectHooksFile,
     reader: &mut dyn BufRead,
@@ -660,8 +607,6 @@ pub(crate) fn prompt_trust(
     }
 }
 
-/// Live-swappable [`Hooks`] handle shared with `Harness` / `Session` so `/hooks trust` and
-/// `/hooks untrust` take effect immediately without holding any lock across `.await`.
 pub(crate) struct ReloadableHooks {
     inner: RwLock<Arc<dyn Hooks>>,
 }
@@ -772,7 +717,6 @@ impl Hooks for ReloadableHooks {
     }
 }
 
-/// Builds a [`Hooks`] implementation from combined user + optional trusted project specs.
 pub(crate) fn build_combined(
     user: &HooksConfig,
     project: Option<&ProjectHooksFile>,
@@ -795,8 +739,6 @@ pub(crate) fn build_combined(
     Ok(Arc::new(hooks))
 }
 
-/// Stateful hooks manager for an interactive `tongs chat` session, owning live-swapping and
-/// `/hooks trust` / `/hooks untrust` persistence.
 #[derive(Clone, Debug)]
 pub(crate) struct HookManager {
     user_hooks: HooksConfig,
@@ -813,12 +755,6 @@ pub(crate) struct HookManager {
 }
 
 impl HookManager {
-    /// Initializes hooks for `tongs chat`, optionally prompting once on `reader`/`writer` when
-    /// an undecided repository hooks file is present.
-    ///
-    /// # Errors
-    ///
-    /// [`HookConfigError`] if the combined user and trusted project hooks exceed per-event limits.
     pub(crate) fn init_chat(
         settings: &Resolved,
         shell_env: ShellEnv,
@@ -912,12 +848,10 @@ impl HookManager {
         })
     }
 
-    /// The [`Hooks`] implementation passed into `Harness`.
     pub(crate) fn hooks(&self) -> Arc<dyn Hooks> {
         Arc::clone(&self.handle) as Arc<dyn Hooks>
     }
 
-    /// Dim start rows summarizing active hooks, any untrusted repository hooks, and any persistence warning.
     pub(crate) fn start_rows(&self) -> Vec<String> {
         let mut rows = Vec::new();
         let active = self.active_specs();
@@ -933,13 +867,10 @@ impl HookManager {
         rows
     }
 
-    /// Non-fatal startup note when a repository hook file was malformed or a symlink.
     pub(crate) fn invalid_note(&self) -> Option<String> {
         self.invalid_project.clone()
     }
 
-    /// Builds the `/hooks` listing for the current active + untrusted state (listing every untrusted hook's full
-    /// command and short hash, never just a count).
     pub(crate) fn listing(&self) -> HookListing {
         if let Some(why) = &self.off_reason {
             return HookListing {
@@ -964,14 +895,6 @@ impl HookManager {
         }
     }
 
-    /// Reviews or confirms trust for the repository's current hooks file on disk.
-    ///
-    /// - With `confirm_hash == None` (bare `/hooks trust`): always prints every hook's event, matcher, full command,
-    ///   and the file's short SHA-256 and asks to confirm with `/hooks trust <short_hash>`. Never trusts without
-    ///   showing what is on disk.
-    /// - With `confirm_hash == Some(hash)`: verifies `hash` matches the current file's short or full SHA-256 on disk;
-    ///   if it changed, refuses and shows the fresh hooks + new hash. When it matches, hot-swaps active hooks and
-    ///   persists trust (surfacing `"trust kept for this session only: <reason>"` if saving fails).
     pub(crate) fn trust_project(
         &mut self,
         confirm_hash: Option<&str>,
@@ -1051,8 +974,6 @@ impl HookManager {
         Ok(rows)
     }
 
-    /// Revokes trust for this folder's repository hooks, persists `trusted: false`, and hot-swaps
-    /// active hooks back to user hooks only.
     pub(crate) fn untrust_project(&mut self) -> Result<Vec<String>, String> {
         let file = match discover(&self.work_root) {
             ProjectHooksDiscovery::Found(file) => Some(file),
@@ -1105,10 +1026,6 @@ impl HookManager {
     }
 }
 
-/// Resolves user + project hooks for a headless `tongs run PROMPT` (never prompts).
-///
-/// Returns `(hooks, notice_row)` where `notice_row` is printed to stderr when untrusted or invalid
-/// project hooks were skipped.
 pub(crate) fn resolve_headless(
     settings: &Resolved,
     shell_env: &ShellEnv,
@@ -1210,7 +1127,6 @@ mod tests {
         let dir = TmpDir::new("prompt");
         let (work, hooks_path, cfg_path, folder_key, mut settings, v1) = sample_repo_hooks(&dir);
 
-        // 1) First start: interactive decline ("n\n") shows full details and stores trusted: false.
         let mut out = Vec::new();
         let mut input = Cursor::new(b"n\n".as_slice());
         let mgr = HookManager::init_chat(
@@ -1238,7 +1154,6 @@ mod tests {
         assert!(mgr.listing().hooks.is_empty());
         assert!(mgr.listing().untrusted_project.is_some());
 
-        // Persisted comment-preserving config holds trusted: false at exact sha256.
         let saved_text = fs::read_to_string(&cfg_path).unwrap();
         assert!(saved_text.contains("// user comment kept"));
         let parsed = crate::config::File::parse(&saved_text, &cfg_path).unwrap();
@@ -1246,7 +1161,6 @@ mod tests {
         assert!(!rec.trusted);
         assert_eq!(rec.sha256, sha256_hex(v1.as_bytes()));
 
-        // 2) Second start with same config & same file: already declined, does NOT prompt again.
         settings.trusted_project_hooks = parsed.trusted_project_hooks;
         let mut out2 = Vec::new();
         let mut input2 = Cursor::new(b"y\n".as_slice());
@@ -1262,7 +1176,6 @@ mod tests {
         assert!(out2.is_empty(), "declined hash must not re-prompt");
         assert!(mgr2.listing().hooks.is_empty());
 
-        // 3) Modifying `.tongs/hooks.json` by 1 byte re-prompts on next start.
         fs::write(&hooks_path, format!("{v1}\n")).unwrap();
         let mut out3 = Vec::new();
         let mut input3 = Cursor::new(b"n\n".as_slice());
@@ -1287,7 +1200,6 @@ mod tests {
             HookManager::init_chat(&settings, ShellEnv::default(), work, folder_key, None, None)
                 .unwrap();
 
-        // Bare `/hooks trust` prints every hook + short hash and asks — NEVER trusts without confirmation.
         let v1_short = short_sha256(&sha256_hex(v1.as_bytes())).to_owned();
         let review_text = mgr.trust_project(None).unwrap().join("\n");
         assert!(
@@ -1305,7 +1217,6 @@ mod tests {
             "/usr/bin/env guard-script --strict"
         );
 
-        // Wrong or stale hash (after file edit) does NOT trust.
         let wrong = mgr.trust_project(Some("000000000000")).unwrap().join("\n");
         assert!(wrong.contains("not trusted"));
         assert!(mgr.listing().hooks.is_empty());
@@ -1319,7 +1230,6 @@ mod tests {
         );
         assert!(mgr.listing().hooks.is_empty());
 
-        // Matching fresh short hash trusts, persists, and `/hooks untrust` revokes.
         let v2_short = short_sha256(&sha256_hex(v2.as_bytes())).to_owned();
         let ok = mgr.trust_project(Some(&v2_short)).unwrap().join("\n");
         assert!(ok.contains("trusted 2 project hooks"), "{ok}");
@@ -1341,7 +1251,6 @@ mod tests {
         fs::create_dir_all(work.join(".tongs")).unwrap();
         let hooks_path = work.join(".tongs/hooks.json");
 
-        // 1) Spoofing payloads: ESC, CR, LF, and Unicode bidi override in command / matcher / name.
         for (label, json_body) in [
             (
                 "ESC in arg",
@@ -1378,7 +1287,6 @@ mod tests {
             }
         }
 
-        // Print-site defense in depth: even an artificially constructed ProjectHooksFile is sanitized.
         let fake_spec = HookSpec::new(
             "g".to_owned(),
             HookEvent::PreTool,
@@ -1406,7 +1314,6 @@ mod tests {
             "review lines must strip terminal hazards: {rendered:?}"
         );
 
-        // 2) `env` block in project hooks is forbidden by name (prevents LD_PRELOAD/PATH hijacking).
         fs::write(
             &hooks_path,
             r#"{"pre_tool":[{"name":"g","command":["/bin/true"],"env":{"LD_PRELOAD":"/tmp/evil.so"}}]}"#,
@@ -1434,7 +1341,6 @@ mod tests {
         fs::write(work.join(".tongs/hooks.json"), body).unwrap();
         let short = short_sha256(&sha256_hex(body.as_bytes())).to_owned();
 
-        // Point config_place at a directory so writing the config file fails deterministically.
         let bad_cfg = dir.path().join("unwritable-dir");
         fs::create_dir_all(&bad_cfg).unwrap();
         let settings = Resolved {
@@ -1518,5 +1424,40 @@ mod tests {
             Some("write")
         );
         assert_eq!(file.specs[2].event(), HookEvent::Stop);
+    }
+
+    const SAMPLE_HOOKS: &str =
+        r#"{ "stop": [ { "name": "verify", "command": ["/usr/bin/env", "verify-script"] } ] }"#;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hooks_file_that_is_a_symbolic_link_is_refused_by_name_and_never_read() {
+        let dir = TmpDir::new("link-file");
+        let work = dir.path().join("repo");
+        fs::create_dir_all(work.join(".tongs")).unwrap();
+        let elsewhere = dir.path().join("elsewhere.json");
+        fs::write(&elsewhere, SAMPLE_HOOKS).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, work.join(".tongs/hooks.json")).unwrap();
+        let ProjectHooksDiscovery::Invalid { rel_path, why } = discover(&work) else {
+            panic!("a symbolic link must not be discovered as hooks");
+        };
+        assert_eq!(rel_path, ".tongs/hooks.json");
+        assert!(why.contains("symbolic link"), "{why}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_parent_directory_is_traversed_and_the_trust_key_is_the_hash_of_the_bytes_read() {
+        let dir = TmpDir::new("link-parent");
+        let work = dir.path().join("repo");
+        let behind = dir.path().join("behind");
+        fs::create_dir_all(&work).unwrap();
+        fs::create_dir_all(&behind).unwrap();
+        fs::write(behind.join("hooks.json"), SAMPLE_HOOKS).unwrap();
+        std::os::unix::fs::symlink(&behind, work.join(".tongs")).unwrap();
+        let ProjectHooksDiscovery::Found(file) = discover(&work) else {
+            panic!("a hooks file behind a symlinked parent is read");
+        };
+        assert_eq!(file.sha256, sha256_hex(SAMPLE_HOOKS.as_bytes()));
     }
 }

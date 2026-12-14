@@ -1,16 +1,4 @@
 #![cfg(test)]
-//! The recorded prefix test (design §15.2): the bodies the binary sends for `tests/scripts/m0.txt` on the fake are
-//! compared byte for byte with `tests/golden/m0/NN.request.json`, and inside one run every request's messages must
-//! extend its predecessor's, byte for byte, plus the answer as the fake sent it, unless the script names a break.
-//!
-//! A change to a byte the wire function writes (field order, escaping, the merge rule, a new field) fails the golden
-//! comparison until the same change bumps `WireVersion`, adds a `PREFIX_MOVES` entry and re-records:
-//!
-//! ```text
-//! TONGS_RECORD=1 cargo test -p tongs-cli --test prefix
-//! ```
-//!
-//! Re-recording is refused when `CI` is set, so a build server can never write the goldens it then compares with.
 
 mod common;
 mod m0_fixture;
@@ -27,19 +15,14 @@ use tongs_fake::{ReuseModel, Tokens};
 use common::Res;
 use m0_fixture::{CHAT, play};
 
-/// The file in the golden directory that holds the wire version the bodies were recorded at.
 const VERSION_FILE: &str = "wire_version";
 
-/// What the test does with the goldens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
-    /// Compare the bodies sent with the goldens.
     Compare,
-    /// Write the bodies sent as the goldens.
     Record,
 }
 
-/// The mode for `TONGS_RECORD` and `CI`: recording on a build server is refused by name.
 fn mode(record: bool, ci: bool) -> Result<Mode, String> {
     match (record, ci) {
         (false, _) => Ok(Mode::Compare),
@@ -51,7 +34,6 @@ fn mode(record: bool, ci: bool) -> Result<Mode, String> {
     }
 }
 
-/// Whether the environment variable `name` is set to something. This and nothing else here reads the environment.
 #[expect(
     clippy::disallowed_methods,
     reason = "R18: the one place this test reads the environment"
@@ -60,7 +42,6 @@ fn flag(name: &str) -> bool {
     std::env::var_os(name).is_some_and(|value| !value.is_empty())
 }
 
-/// `tests/golden/m0/`.
 fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
@@ -74,7 +55,6 @@ fn golden_name(index: usize) -> String {
     format!("{:02}.request.json", index + 1)
 }
 
-/// The bodies of the chat requests the binary sends for the M0 script, and what the fake answered each.
 struct Sent {
     bodies: Vec<String>,
     answers: Vec<Vec<u8>>,
@@ -118,26 +98,18 @@ async fn sent() -> Res<Sent> {
     })
 }
 
-// ---- the series rule -----------------------------------------------------------------------------------------
-
-/// What the fake sent of one answer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Answer {
-    /// The whole answer, with its text.
     Complete(String),
-    /// A stream that ended before `[DONE]`: a cancelled or cut one. The script cancels one; the request after it repeats
-    /// its list (the resume), and a message typed instead would carry the text that arrived (`tests/run_api/carry.rs`).
     Partial,
 }
 
-/// One request: its messages as the bytes they were sent in, and the answer it got.
 #[derive(Clone, Debug)]
 struct Turn {
     messages: Vec<String>,
     answer: Answer,
 }
 
-/// The `messages` of a body, each as the bytes it was written in.
 fn messages_of(body: &str) -> Res<Vec<String>> {
     let top: HashMap<&str, &RawValue> = serde_json::from_str(body)?;
     let raw = top.get("messages").ok_or("the body has no `messages`")?;
@@ -148,7 +120,6 @@ fn messages_of(body: &str) -> Res<Vec<String>> {
         .collect())
 }
 
-/// The text of an answer as the fake sent it, and whether it sent it to the end (`[DONE]`).
 fn answer_of(sse: &[u8]) -> Res<Answer> {
     let text = String::from_utf8_lossy(sse);
     let (mut content, mut done) = (String::new(), false);
@@ -186,9 +157,6 @@ fn turns(sent: &Sent) -> Res<Vec<Turn>> {
         .collect()
 }
 
-/// The series rule: request `n` (counted from 1) lists request `n - 1`'s messages byte for byte, then its answer as
-/// the fake sent it when that answer was whole; after an answer that was cut short, a repeat or an extension. A request
-/// whose number is in `breaks` starts a new series and is not compared.
 fn check(turns: &[Turn], breaks: &[usize]) -> Result<(), String> {
     for (at, pair) in turns.windows(2).enumerate() {
         let n = at + 2;
@@ -254,8 +222,6 @@ fn whole(text: &str) -> Answer {
     Answer::Complete(text.to_owned())
 }
 
-// ---- the tests -----------------------------------------------------------------------------------------------
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_bodies_sent_are_the_recorded_goldens() -> Res<()> {
     let sent = sent().await?;
@@ -274,7 +240,7 @@ async fn the_bodies_sent_are_the_recorded_goldens() -> Res<()> {
                 fs::write(dir.join(name), body)?;
             }
             let version = format!("{}\n", WireVersion::CURRENT.get());
-            // Only when it changed: the version test reads this file while a recording runs.
+            // WHY: only when it changed: the version test reads this file while a recording runs.
             if fs::read_to_string(dir.join(VERSION_FILE)).ok().as_deref() != Some(&version) {
                 fs::write(dir.join(VERSION_FILE), version)?;
             }
@@ -361,7 +327,6 @@ async fn each_request_extends_its_predecessor_byte_for_byte_with_the_answer_the_
         [2, 4, 6, 6, 8],
         "system+user; +answer+user; +answer+user; the resume repeats; +answer+user"
     );
-    // The script names no break.
     check(&turns, &[]).map_err(Into::into)
 }
 

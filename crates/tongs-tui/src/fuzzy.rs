@@ -1,26 +1,14 @@
-//! Zero-dependency fuzzy subsequence matcher with path/word-boundary scoring and styled highlight helpers.
-//!
-//! Used by `@` file mentions, interactive overlays (tree/session filtering), and inline popups. Deterministic by
-//! construction: equal scores break cleanly by caller rules (path length then bytes), never by walk order or hashing.
-
 use crate::style::Style;
 use crate::text::Line;
 
-/// Maximum starting occurrences evaluated for the first query character so pathological inputs stay linear.
 const MAX_STARTS: usize = 16;
 
-/// A fuzzy match result: higher `score` ranks earlier, and `positions` holds sorted 0-based character indices into the
-/// matched candidate string.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FuzzyMatch {
-    /// Higher is better.
     pub(crate) score: i32,
-    /// Sorted character indices in the candidate that matched the query.
     pub(crate) positions: Vec<usize>,
 }
 
-/// Whether candidate character `idx` begins a word or path segment: index 0, immediately after a separator (`/`, `_`,
-/// `-`, `.`, space), or a camelCase rise.
 fn is_boundary(orig: &[char], idx: usize) -> bool {
     if idx == 0 {
         return true;
@@ -35,15 +23,12 @@ fn is_boundary(orig: &[char], idx: usize) -> bool {
         .is_some_and(|&cur| prev.is_lowercase() && cur.is_uppercase())
 }
 
-/// Computes the character index immediately after the last `/` in `orig` (0 when there is no `/`).
 fn filename_start(orig: &[char]) -> usize {
     orig.iter()
         .rposition(|&c| c == '/')
         .map_or(0, |slash| slash + 1)
 }
 
-/// Backward scan: returns the rightmost index in `entries` where each character of `wanted` can sit while still
-/// allowing the remaining query characters to match after it. `None` when `wanted` is not a subsequence.
 fn rightmost_bounds(wanted: &[char], entries: &[(usize, char)]) -> Option<Vec<usize>> {
     let mut bounds = vec![0usize; wanted.len()];
     let mut scan = entries.len();
@@ -60,7 +45,6 @@ fn rightmost_bounds(wanted: &[char], entries: &[(usize, char)]) -> Option<Vec<us
     Some(bounds)
 }
 
-/// Local preference score for choosing an occurrence of a non-consecutive character inside `(prev + 1)..=limit`.
 fn local_rank(orig: &[char], orig_idx: usize, name_start: usize) -> u8 {
     if orig_idx == name_start {
         30
@@ -75,7 +59,6 @@ fn local_rank(orig: &[char], orig_idx: usize, name_start: usize) -> u8 {
     }
 }
 
-/// Scores a sorted list of matched candidate character indices.
 fn score_positions(orig: &[char], positions: &[usize], name_start: usize) -> i32 {
     let Some(&first) = positions.first() else {
         return 0;
@@ -109,9 +92,6 @@ fn score_positions(orig: &[char], positions: &[usize], name_start: usize) -> i32
     score
 }
 
-/// Matches `query` as a case-insensitive subsequence of `candidate` and returns the highest-scoring alignment.
-///
-/// An empty query matches any candidate with score 0 and empty positions.
 pub(crate) fn match_score(query: &str, candidate: &str) -> Option<FuzzyMatch> {
     let wanted: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
     if wanted.is_empty() {
@@ -203,8 +183,6 @@ pub(crate) fn match_score(query: &str, candidate: &str) -> Option<FuzzyMatch> {
     })
 }
 
-/// Appends `text` to `line`, painting characters at `positions` (sorted char indices) in `hit` and all other
-/// characters in `base`. Contiguous runs share one span.
 pub(crate) fn push_highlighted(
     line: &mut Line,
     text: &str,
@@ -241,8 +219,6 @@ pub(crate) fn push_highlighted(
     }
 }
 
-/// Appends a file `path` to `line`, styling the directory prefix with `dir`, the filename with `file`, and every
-/// matched character index in `positions` with `hit`.
 pub(crate) fn push_path_highlighted(
     line: &mut Line,
     path: &str,
@@ -288,20 +264,13 @@ pub(crate) fn push_path_highlighted(
     }
 }
 
-/// Explicit state machine for an overlay's live `/` fuzzy filter (`tree` and `sessions`).
-///
-/// While [`ListFilter::Off`], no query, ranked hit list, or filter cursor exists; transitioning to
-/// [`ListFilter::On`] owns all three together and maintains `cursor` within `hits` on every transition.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ListFilter {
-    /// Normal unfiltered browsing.
     #[default]
     Off,
-    /// Active `/` filter with its query, ranked matching item indices, and clamped cursor.
     On(ActiveFilter),
 }
 
-/// Active overlay filter state owned inside [`ListFilter::On`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ActiveFilter {
     query: String,
@@ -310,22 +279,18 @@ pub(crate) struct ActiveFilter {
 }
 
 impl ActiveFilter {
-    /// Current query text.
     pub(crate) fn query(&self) -> &str {
         &self.query
     }
 
-    /// Ranked item indices matching [`ActiveFilter::query`].
     pub(crate) fn hits(&self) -> &[usize] {
         &self.hits
     }
 
-    /// Highlighted position inside [`ActiveFilter::hits`].
     pub(crate) const fn cursor(&self) -> usize {
         self.cursor
     }
 
-    /// Underlying item index currently highlighted, if at least one item matched.
     pub(crate) fn selected(&self) -> Option<usize> {
         self.hits.get(self.cursor).copied()
     }
@@ -359,23 +324,18 @@ impl ActiveFilter {
     }
 }
 
-/// Outcome of forwarding a vertical movement step to [`ListFilter::step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
 pub(crate) enum FilterStep {
-    /// The filter is active and moved its own cursor.
     Moved,
-    /// The filter is off; the caller should move its normal list selection.
     Inactive,
 }
 
 impl ListFilter {
-    /// Whether the `/` filter is currently active.
     pub(crate) const fn is_on(&self) -> bool {
         matches!(self, Self::On(_))
     }
 
-    /// Borrows the active filter state when open.
     pub(crate) const fn active(&self) -> Option<&ActiveFilter> {
         match self {
             Self::Off => None,
@@ -383,14 +343,12 @@ impl ListFilter {
         }
     }
 
-    /// Current non-empty query string, if filtering and the user has typed at least one character.
     pub(crate) fn non_empty_query(&self) -> Option<&str> {
         self.active()
             .map(ActiveFilter::query)
             .filter(|q| !q.is_empty())
     }
 
-    /// Transitions `Off -> On` with an empty query covering `0..len` and cursor clamped to `initial_selected`.
     pub(crate) fn start(&mut self, len: usize, initial_selected: usize) {
         if matches!(self, Self::Off) {
             let hits: Vec<usize> = (0..len).collect();
@@ -403,7 +361,6 @@ impl ListFilter {
         }
     }
 
-    /// Appends a non-control character to the active query and re-ranks matches.
     pub(crate) fn push(
         &mut self,
         c: char,
@@ -419,7 +376,6 @@ impl ListFilter {
         }
     }
 
-    /// Removes the last character from the active query and re-ranks matches.
     pub(crate) fn pop(
         &mut self,
         len: usize,
@@ -432,7 +388,6 @@ impl ListFilter {
         }
     }
 
-    /// Re-ranks matches against updated underlying items when filtering is active; no-op when [`ListFilter::Off`].
     pub(crate) fn rebuild(
         &mut self,
         len: usize,
@@ -444,7 +399,6 @@ impl ListFilter {
         }
     }
 
-    /// Moves the filter cursor if active.
     pub(crate) fn step(&mut self, down: bool) -> FilterStep {
         match self {
             Self::On(active) => {
@@ -455,7 +409,6 @@ impl ListFilter {
         }
     }
 
-    /// Transitions `On -> Off`, returning the underlying item index that was highlighted so the caller can keep it.
     pub(crate) fn close(&mut self) -> Option<usize> {
         match std::mem::take(self) {
             Self::On(active) => active.selected(),
@@ -463,7 +416,6 @@ impl ListFilter {
         }
     }
 
-    /// Resets directly to [`ListFilter::Off`], discarding any filter state.
     pub(crate) fn reset(&mut self) {
         *self = Self::Off;
     }

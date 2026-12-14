@@ -1,13 +1,9 @@
 #![cfg(test)]
-//! The sight a session gets: what the host configured for the engine and what the engine's server declared, read when
-//! the session starts and when it is opened (the vision design §d). The truth table itself is `Sight::decide`'s unit
-//! test; here is that the harness feeds it both inputs, for the engine the session runs on.
 
 use tongs_core::sight::{Declared, Route, Sight, SightSource};
 
 use super::support::{Step, rig};
 
-/// A configuration, a declaration, and the sight a session gets from the two.
 struct Case {
     configured: Option<bool>,
     declared: Option<bool>,

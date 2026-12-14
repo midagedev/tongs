@@ -1,25 +1,11 @@
-//! The reuse meter on each turn's footer: how much of the prompt the engine kept warm and how much it read again.
-//!
-//! `████████████████████  99% warm · 41k reused · 312 re-read` after a turn that kept its prefix, and
-//! `████████████░░░░░░░░  62% warm · 8.8k reused · 5.4k re-read — branch switch` after one that did not, with the
-//! cause named. The numbers are the engine's, the bar and the percentage are integer arithmetic (never full or 100 %
-//! while something was re-read, never empty while something was reused), and the line shrinks in whole pieces as the
-//! terminal narrows: it never cuts a number. Too narrow for one row, the counts and the cause take a second row.
-//!
-//! With motion the meter fills before it settles into the scrollback: the bar grows with a white-hot edge, the
-//! percentage counts up, and a turn that kept nearly everything glows once. Every frame has the final line's length;
-//! the last frame is the final line.
-
 use crate::event::{Tokens, UiVerdict};
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
 use crate::text::Line;
 
-/// A re-read price as people read it: `up to 14k`. A price is an upper bound (see [`crate::Price`]), and says so.
 pub(crate) fn at_most(tokens: Tokens) -> String {
     format!("up to {}", format_tokens(tokens))
 }
 
-/// Tokens as people read them: `999`, `8.8k`, `12k`, `123k`, `1.2M`.
 pub(crate) fn format_tokens(tokens: Tokens) -> String {
     let n = tokens.0;
     if n < 1_000 {
@@ -37,7 +23,6 @@ pub(crate) fn format_tokens(tokens: Tokens) -> String {
     }
 }
 
-/// How many of `cells` are filled for `reused` of `reused + reread`.
 pub(crate) fn filled_cells(reused: u64, reread: u64, cells: u16) -> u16 {
     let total = reused.saturating_add(reread);
     if total == 0 {
@@ -56,8 +41,6 @@ pub(crate) fn filled_cells(reused: u64, reread: u64, cells: u16) -> u16 {
     filled
 }
 
-/// The share reused, in whole percent, rounded down: never 100 while something was re-read, never 0 while something
-/// was reused.
 pub(crate) fn percent_warm(reused: u64, reread: u64) -> u8 {
     let total = reused.saturating_add(reread);
     if total == 0 {
@@ -68,8 +51,6 @@ pub(crate) fn percent_warm(reused: u64, reread: u64) -> u8 {
     u8::try_from(pct).unwrap_or(100)
 }
 
-/// The cause the meter names after a dash, when there is a verdict and it is not "met". Without a verdict (no floor
-/// to compare with) the meter names none.
 fn cause(verdict: Option<&UiVerdict>) -> Option<String> {
     match verdict? {
         UiVerdict::Met => None,
@@ -79,32 +60,22 @@ fn cause(verdict: Option<&UiVerdict>) -> Option<String> {
     }
 }
 
-/// The frames of the fill: the bar grows over these ticks, then holds and settles.
 pub(crate) const FILL_TICKS: u64 = 8;
-/// Ticks from the start of the fill to the meter's commit.
 pub(crate) const SETTLE_TICKS: u64 = FILL_TICKS + 4;
-/// A turn that kept at least this share glows once when its bar is full.
 const GLOW_PERCENT: u8 = 90;
 
-/// One frame of the meter: how far the fill has come (`None`: settled, the final line).
 #[derive(Clone, Copy, Debug)]
 struct Fill {
-    /// Cells of the bar filled so far.
     cells: u16,
-    /// The percentage shown so far.
     percent: u8,
-    /// The heat of the filled cells behind the edge.
     body: u8,
-    /// Whether the last filled cell is the white-hot edge.
     edge: bool,
 }
 
-/// The meter's pieces for one turn, ready to be laid out at a width.
 struct Meter<'a> {
     reused: Tokens,
     reread: Tokens,
     verdict: Option<&'a UiVerdict>,
-    /// How many requests the turn made; the counts are the last one's.
     requests: u32,
     palette: Palette,
 }
@@ -114,13 +85,11 @@ impl Meter<'_> {
         matches!(self.verdict, Some(UiVerdict::Met))
     }
 
-    /// A verdict that is not "met". Without a verdict nothing is a miss: the counts stand in neutral colours.
     fn missed(&self) -> bool {
         self.verdict
             .is_some_and(|verdict| *verdict != UiVerdict::Met)
     }
 
-    /// The re-read count's role: cold only when it is a miss's cost.
     fn reread_role(&self) -> Role {
         if self.reread.0 > 0 && self.missed() {
             Role::Cold
@@ -183,7 +152,6 @@ impl Meter<'_> {
         }
     }
 
-    /// `62% warm`, the headline: hot when nearly everything was kept.
     fn headline(&self, line: &mut Line, fill: Fill) {
         let palette = self.palette;
         let strong = self.met() && self.percent() >= GLOW_PERCENT;
@@ -198,7 +166,6 @@ impl Meter<'_> {
         line.push_text(" warm", palette.style(word));
     }
 
-    /// `8.8k reused · 5.4k re-read`.
     fn counts(&self, line: &mut Line) {
         let palette = self.palette;
         line.push_text(&format_tokens(self.reused), palette.style(Role::Text));
@@ -211,7 +178,6 @@ impl Meter<'_> {
         line.push_text(" re-read", palette.style(Role::Dim));
     }
 
-    /// ` — branch switch`.
     fn cause(&self, line: &mut Line) {
         if let Some(text) = cause(self.verdict) {
             line.push_text(" — ", self.palette.style(Role::Faint));
@@ -229,14 +195,12 @@ impl Meter<'_> {
         line
     }
 
-    /// The meter's rows at `width`, at a tick of the fill or settled.
     fn rows(&self, width: u16, tick: Option<u64>) -> Vec<Line> {
         let palette = self.palette;
         let mut tail = Line::new();
         self.counts(&mut tail);
         let mut tail_cause = tail.clone();
         self.cause(&mut tail_cause);
-        // A turn of several requests says so last, and loses it first.
         let tail_all = (self.requests > 1).then(|| {
             let mut all = tail_cause.clone();
             all.push_text(" · ", palette.style(Role::Faint));
@@ -251,7 +215,6 @@ impl Meter<'_> {
             palette.style(self.reread_role()),
         );
         short_tail.push_text(" re-read", palette.style(Role::Dim));
-        // The bar's length is the width's alone, so meters one above another line up.
         let head = self.row_head(bar_cells(width), tick);
         if head.width() <= width {
             for whole in tail_all.iter().chain(std::iter::once(&tail_cause)) {
@@ -290,7 +253,6 @@ impl Meter<'_> {
     }
 }
 
-/// The bar's cells at a width: long on a wide terminal, short on a phone-sized one.
 fn bar_cells(width: u16) -> u16 {
     if width >= 64 {
         20
@@ -301,7 +263,6 @@ fn bar_cells(width: u16) -> u16 {
     }
 }
 
-/// The settled meter for a turn at `width` columns: one row, or two when the counts do not fit beside the bar.
 pub(crate) fn meter_rows(
     reused: Tokens,
     reread: Tokens,
@@ -320,7 +281,6 @@ pub(crate) fn meter_rows(
     .rows(width, None)
 }
 
-/// The meter `tick` ticks into its fill; from [`SETTLE_TICKS`] on it is [`meter_rows`].
 pub(crate) fn meter_frame(
     reused: Tokens,
     reread: Tokens,

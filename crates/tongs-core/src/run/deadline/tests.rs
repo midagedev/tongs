@@ -6,7 +6,6 @@ fn at(offset_ms: u64) -> UnixMillis {
     UnixMillis::new(START + offset_ms)
 }
 
-/// A limit of `seconds`, counted from [`START`].
 fn limit(seconds: u64) -> Deadline {
     Deadline::counted_from(at(0), Millis::new(seconds * 1000))
 }
@@ -108,26 +107,22 @@ fn a_session_without_a_limit_is_owed_nothing_at_any_time() {
 #[test]
 fn a_limit_tells_the_start_once_the_short_once_and_nothing_else() {
     let mut timing = Timing::of(Some(limit(600)));
-    // The start, at the run's first request.
     let (next, note) = timing.owes(at(0));
     assert_eq!(
         text_of(note),
         "Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then."
     );
     timing = next;
-    // Plenty of time: the model is not told again, however often it is asked.
     for now in [1_000, 60_000, 449_999] {
         let (same, note) = timing.owes(at(now));
         assert_eq!((same, note), (timing, None), "nothing at {now} ms");
     }
-    // A quarter left.
     let (next, note) = timing.owes(at(450_000));
     assert_eq!(
         text_of(note),
         "Context from tongs, not from the user: the time of this run is short, with 2 minutes left of its 10 minutes. Finish with what works now: make sure what is in place is usable, then say what is done and what is not."
     );
     timing = next;
-    // Never more than those two.
     for now in [450_001, 500_000, 600_000, 900_000] {
         let (same, note) = timing.owes(at(now));
         assert_eq!(

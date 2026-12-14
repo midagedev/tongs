@@ -1,9 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! The reply language (`--language NAME`, the config file's `language`) through the real binary against the fake server:
-//! what the first request's system message says with it and without it, which of the flag and the key wins, what a bad
-//! value does before any request, that a session opened again and a compacted one keep the sentence they were made with,
-//! and what a system file of the person's own and `system` none do with it.
 
 #[expect(
     dead_code,
@@ -24,26 +20,21 @@ const OK: i32 = 0;
 const USAGE: i32 = 64;
 const CONFIG: i32 = 78;
 
-/// The built-in text of a session with tools and of one with none, as the binary embeds them.
 const CORE: &str = include_str!("../src/system/core.md");
 const NO_TOOLS: &str = include_str!("../src/system/no_tools.md");
 
-/// The sentence of both built-in texts that a language replaces.
 const DEFAULT_SENTENCE: &str = "Answer in the user's language.";
 
-/// The sentence for the language `written`, as the model reads it.
 fn sentence(written: &str) -> String {
     format!(
         "Answer the user in {written}, whatever language the files, tool results and notes are in. Keep code, commands, file contents, identifiers and quoted output as they are."
     )
 }
 
-/// The built-in text of a session with tools, as sent: its trailing newline cut.
 fn core() -> &'static str {
     CORE.trim_end_matches('\n')
 }
 
-/// A work folder with a file in it, and a state directory beside it.
 struct Rig {
     tmp: Tmp,
 }
@@ -64,7 +55,6 @@ impl Rig {
         self.tmp.path().join("state").display().to_string()
     }
 
-    /// A config file whose default engine is the fake at `url`, with `extra` members after it (`, "language": "..."`).
     fn config(&self, url: &str, extra: &str) -> Res<PathBuf> {
         let config = self.tmp.path().join("config.json");
         fs::write(
@@ -76,7 +66,6 @@ impl Rig {
         Ok(config)
     }
 
-    /// `tongs ARGS` in the work folder.
     async fn tongs(&self, words: &[&str]) -> Res<Ran> {
         let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
         let work = self.work();
@@ -92,7 +81,6 @@ impl Rig {
         .await
     }
 
-    /// `tongs run FLAGS PROMPT` against the engine the config file `config` names.
     async fn run(&self, config: &Path, flags: &[&str], prompt: &str) -> Res<Ran> {
         let (state, config) = (self.state(), config.display().to_string());
         let mut words = vec!["run", "--state-dir", &state, "--config", &config];
@@ -102,7 +90,6 @@ impl Rig {
     }
 }
 
-/// The chat requests the fake received, in order.
 fn chats(server: &FakeServer) -> Vec<RecordedRequest> {
     server
         .requests()
@@ -111,14 +98,12 @@ fn chats(server: &FakeServer) -> Vec<RecordedRequest> {
         .collect()
 }
 
-/// The body of chat request `n`, read.
 fn body(server: &FakeServer, n: usize) -> Res<Value> {
     Ok(serde_json::from_str(
         &chats(server).get(n).ok_or("no such request")?.body,
     )?)
 }
 
-/// The system message of chat request `n`, or `None` when it has none.
 fn system(server: &FakeServer, n: usize) -> Res<Option<String>> {
     let body = body(server, n)?;
     let first = body["messages"].get(0).ok_or("no messages")?;
@@ -126,7 +111,6 @@ fn system(server: &FakeServer, n: usize) -> Res<Option<String>> {
         .then(|| first["content"].as_str().unwrap_or_default().to_owned()))
 }
 
-/// A fake server that answers `how_many` times with a short text.
 async fn fake(how_many: usize) -> Res<FakeServer> {
     let replies: Vec<Reply> = (0..how_many)
         .map(|n| Reply::text(format!("Answer {n}.")))
@@ -134,7 +118,6 @@ async fn fake(how_many: usize) -> Res<FakeServer> {
     Ok(FakeServer::start(replies).await?)
 }
 
-/// The system message `extra` (members of the config file, and `flags`) makes the first request of a run carry.
 async fn system_under(extra: &str, flags: &[&str]) -> Res<Option<String>> {
     let rig = Rig::new()?;
     let server = fake(1).await?;
@@ -147,8 +130,6 @@ async fn system_under(extra: &str, flags: &[&str]) -> Res<Option<String>> {
 #[tokio::test]
 async fn with_no_language_the_system_message_is_the_built_in_text_and_a_language_changes_that_one_sentence_alone()
 -> Res<()> {
-    // The same prompt from the same folder: one run with no language, one with. The raw bodies differ by that one
-    // sentence and by nothing else, so with none set no byte of any request moves.
     let rig = Rig::new()?;
     let plain_server = fake(1).await?;
     let plain_config = rig.config(&plain_server.url(), "")?;
@@ -174,8 +155,6 @@ async fn with_no_language_the_system_message_is_the_built_in_text_and_a_language
     assert_eq!(set.code, Some(OK), "{}", set.stderr);
     let set_body = chats(&set_server).first().ok_or("no request")?.body.clone();
     assert_ne!(set_body, plain_body, "the setting reaches the request");
-    // The two rigs are two folders with two temporary names, so compare the system message's own bytes: the sentence is the
-    // only difference between the two system messages.
     assert_eq!(
         system(&set_server, 0)?.as_deref(),
         Some(
@@ -185,8 +164,6 @@ async fn with_no_language_the_system_message_is_the_built_in_text_and_a_language
         ),
         "the system message is core.md with the one sentence changed"
     );
-    // And everything after the system message is the plain request's, with the folder's name aside: the tools list, the
-    // reasoning field and the rest of the body are the same bytes.
     let strip = |body: &str| -> Res<String> {
         let mut parsed: Value = serde_json::from_str(body)?;
         parsed["messages"] = json!(null);
@@ -300,8 +277,6 @@ async fn a_session_opened_again_keeps_the_language_it_was_made_with()
 -> Result<(), Box<dyn std::error::Error>> {
     let rig = Rig::new()?;
     let server = fake(2).await?;
-    // The file says Spanish, the first run's flag says Korean, and the second run (the same session, `-c`) asks for
-    // English by flag: the header the session was made with still says Korean.
     let config = rig.config(&server.url(), r#", "language": "Spanish""#)?;
     let first = rig.run(&config, &["--language", "Korean"], "one").await?;
     assert_eq!(first.code, Some(OK), "{}", first.stderr);
@@ -386,7 +361,6 @@ async fn with_system_none_the_language_adds_nothing_and_the_report_says_so() -> 
             shown.stdout
         );
     }
-    // The pair on one command line is refused by name, before any request.
     let flags = rig
         .run(
             &config,
@@ -406,12 +380,10 @@ async fn with_system_none_the_language_adds_nothing_and_the_report_says_so() -> 
     Ok(())
 }
 
-/// The row a run says on stderr when the language it was given is not sent, for the reason `why`.
 fn ignored_row(language: &str, why: &str) -> String {
     format!("language_ignored: {language} is not sent, because {why}")
 }
 
-/// How many lines of `stderr` are exactly `row`.
 fn said(stderr: &str, row: &str) -> usize {
     stderr.lines().filter(|line| *line == row).count()
 }
@@ -421,7 +393,6 @@ async fn a_run_says_once_on_stderr_that_the_language_is_not_sent_and_quiet_keeps
 -> Res<()> {
     let rig = Rig::new()?;
     let server = fake(2).await?;
-    // `system` none is the file's: on one command line the pair is refused, so this is the case that was silent.
     let config = rig.config(&server.url(), r#", "system": "none", "language": "Korean""#)?;
     let row = ignored_row(
         "Korean",
@@ -485,7 +456,6 @@ async fn a_language_given_to_a_session_opened_again_is_said_not_used_and_quiet_k
         "--quiet says nothing of it: {}",
         quiet.stderr
     );
-    // A reopened session without the flag has nothing dropped to say.
     let plain = rig.run(&config, &["-c"], "four").await?;
     assert_eq!(plain.code, Some(OK), "{}", plain.stderr);
     assert!(
@@ -519,7 +489,6 @@ async fn tongs_config_prints_the_text_with_the_sentence_and_says_which_part_it_i
         "a part names the language: {}",
         shown.stderr
     );
-    // With the language unset the text is core.md and no part names a language.
     let plain = rig.config("http://127.0.0.1:1", "")?;
     let unset = rig
         .tongs(&[
@@ -578,13 +547,9 @@ async fn a_p_run_is_never_told_a_language_by_the_key_and_refuses_the_flag() -> R
 #[tokio::test]
 async fn a_compacted_session_s_next_request_still_carries_the_sentence() -> Res<()> {
     let rig = Rig::new()?;
-    // Run 1 answers; run 2 answers and its turn is compacted (the third request is the summary's); run 3 is the next
-    // request of the compacted session.
     let server = FakeServer::start(vec![
         Reply::text("First."),
         Reply::text("Second."),
-        // 2026-12-13: a summary needs 40+ characters other than white space (design §8); this was "A summary of the talk." and "A second summary."
-        // and went red with SummaryShort. Red lines: `SUMMARY` in tongs-core `tests/run_api/compaction.rs`.
         Reply::text("A summary of the talk: two turns were answered and nothing is open."),
         Reply::text("Third."),
         Reply::text("A second summary of the talk: three turns were answered and nothing is open."),

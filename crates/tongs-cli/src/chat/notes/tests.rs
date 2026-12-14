@@ -1,13 +1,9 @@
-//! The wide-folder row on real folders: a work folder that is home (by name or through a link), one below it, and the
-//! root of a volume.
-
 use tongs_core::tools::{AllPermit, ModeSeat};
 use tongs_core::workfolder::WorkFolder;
 
 use super::wide_folder as row_for;
 use crate::app::tests::dir::TempDir;
 
-/// The row of a chat that has a mode, which is every chat but `--no-tools`.
 fn wide_folder(work: &WorkFolder, home: Option<&str>) -> Option<String> {
     row_for(work, home, Some(&ModeSeat::new(AllPermit::Withheld)))
 }
@@ -63,7 +59,6 @@ fn a_link_to_the_home_folder_is_the_home_folder() {
             .is_some_and(|row| row.starts_with("work_folder_is_home: ")),
         "{row:?}"
     );
-    // And the other way round: `$HOME` is the link and the work folder is the folder it leads to.
     let row = wide_folder(&work_at(home.path()), Some(&text(&link)));
     assert!(
         row.as_deref()
@@ -88,7 +83,6 @@ fn the_root_of_a_volume_says_so_whether_or_not_it_is_home() {
 
 #[test]
 fn a_chat_with_no_mode_says_nothing_of_a_wide_folder_because_the_row_is_about_mode_edits() {
-    // Review F6, 2026-12-11: with `--no-tools` the row spoke of mode edits in a chat that has none.
     let home = TempDir::new("home");
     assert_eq!(
         row_for(&work_at(home.path()), Some(&text(home.path())), None),

@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! The run API (design §6.1–6.3, §12) driven through its public surface: `Harness`, `Session`, the event stream and
-//! the journal a viewer reads, over a scripted engine (`run_api/support.rs`). Cancellation by token and by a dropped
-//! future are driven state by state, and what the next call and the next open see is read back (R17).
 
 #[path = "run_api/call_cancel.rs"]
 mod call_cancel;

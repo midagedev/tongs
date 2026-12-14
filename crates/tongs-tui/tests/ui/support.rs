@@ -1,6 +1,3 @@
-//! Shared test support: a terminal emulator (the `vt100` crate) the presenter's bytes are fed to, and a small
-//! deterministic generator. What these helpers report is what a person looking at the terminal would see.
-
 use std::num::NonZeroU16;
 
 pub(crate) struct Term {
@@ -32,7 +29,6 @@ impl Term {
         self.rows = rows;
     }
 
-    /// The visible screen, one string per row, trailing blanks trimmed.
     pub(crate) fn screen_rows(&self) -> Vec<String> {
         self.parser
             .screen()
@@ -42,7 +38,6 @@ impl Term {
             .collect()
     }
 
-    /// The scrollback and the screen as one list of rows, oldest first, trailing blank rows dropped.
     pub(crate) fn all_lines(&mut self) -> Vec<String> {
         let back = self.parser.screen().scrollback_len();
         let mut lines = Vec::new();
@@ -64,7 +59,6 @@ impl Term {
         lines
     }
 
-    /// The rows that have left the screen for the scrollback, oldest first.
     pub(crate) fn scrollback_rows(&mut self) -> Vec<String> {
         let back = self.parser.screen().scrollback_len();
         let mut rows = Vec::new();
@@ -84,7 +78,6 @@ impl Term {
         rows
     }
 
-    /// The cursor as (column, row) on the visible screen.
     pub(crate) fn cursor(&self) -> (u16, u16) {
         let (row, col) = self.parser.screen().cursor_position();
         (col, row)
@@ -107,7 +100,6 @@ impl Term {
     }
 }
 
-/// A deterministic generator (a linear congruential one); tests need repeatable variety, not quality.
 pub(crate) struct Lcg(pub(crate) u64);
 
 impl Lcg {

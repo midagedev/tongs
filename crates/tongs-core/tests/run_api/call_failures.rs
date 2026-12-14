@@ -1,8 +1,4 @@
 #![cfg(test)]
-//! Every way a call fails is the model's next input or a named stop (design §6.2, §6.3, §6.4, §7.3), never a hang
-//! and never a rewind: a tool's own error, arguments that do not parse or fit, a path outside the work folder, a
-//! session with no folder granted, a rejection, an approver that cannot answer, a timeout, the repeat rule, and an
-//! answer the engine could not read (one retry, then `unreadable`).
 
 use std::sync::Arc;
 
@@ -127,7 +123,6 @@ async fn arguments_that_do_not_parse_or_fit_are_slips_kept_as_the_server_sent_th
 #[tokio::test]
 async fn a_path_outside_the_work_folder_is_answered_before_any_approval() {
     let dir = TempDir::new("outside");
-    // No answers: a request would fail the run `approval_transport`.
     let answers = Arc::new(Answers::new(vec![]));
     let rig = rig().tools(Arc::clone(&answers) as _).build(vec![
         Step::reply(&[])
@@ -186,7 +181,6 @@ async fn a_tilde_path_means_the_home_folder_the_toolset_was_given_and_no_home_is
             .tools(["write"])
             .work(WorkFolder::new([dir.join("proj")]).expect("grant proj"))
     };
-    // With a home: `~/www/index.html` is in the home folder, outside the granted one, so it is answered before any approval.
     let answers = Arc::new(Answers::new(vec![]));
     let homed = toolset(Arc::clone(&answers) as _).home(home.to_str().unwrap());
     let homed_rig = rig().toolset(homed).build(calls("~/www/index.html"));
@@ -202,7 +196,6 @@ async fn a_tilde_path_means_the_home_folder_the_toolset_was_given_and_no_home_is
         "the home is not granted"
     );
     assert!(answers.asked().is_empty(), "the host was never asked");
-    // Without one: no folder named `~` is made, and the answer says why.
     let rig = rig()
         .tools(Arc::new(AllowAll))
         .build(calls("~/www/index.html"));
@@ -444,10 +437,6 @@ async fn the_same_call_with_the_same_result_is_blocked_once_then_ends_the_run() 
     rig.path_is_whole(session.id()).await;
 }
 
-/// Approval and the repeat rule (design §6.2, §6.4) meet on one call, and the order between them is the code's:
-/// the repeat rule is read before the host is asked, and a rejection is a result like another, so it counts. Two
-/// rejections with the same reason are two identical results: the third call is blocked without the host being asked,
-/// and the fourth ends the run. The script holds two answers only, so a request for a third fails the run by name.
 #[tokio::test]
 async fn a_rejected_call_counts_for_the_repeat_rule_which_is_read_before_the_host_is_asked() {
     let dir = TempDir::new("rejected-repeat");
@@ -503,8 +492,6 @@ async fn a_rejected_call_counts_for_the_repeat_rule_which_is_read_before_the_hos
     rig.path_is_whole(session.id()).await;
 }
 
-/// The other half: a rejection counts only with the same result. A host that gives another reason each time gets
-/// asked each time, the turn limit being the bound.
 #[tokio::test]
 async fn rejections_with_other_reasons_are_other_results_and_the_host_is_asked_each_time() {
     let dir = TempDir::new("rejected-reasons");
@@ -536,12 +523,10 @@ async fn rejections_with_other_reasons_are_other_results_and_the_host_is_asked_e
     assert_eq!(asked, 3, "each call with its own reason reached the host");
 }
 
-/// The error bloomery streams for a call it could not read.
 fn unreadable() -> tongs_core::engine::ServerError {
     server_error("server_error", "tool-call markup: unclosed arguments")
 }
 
-/// Limits whose retries know bloomery's unreadable-call error.
 fn marked() -> Limits {
     let mut limits = Limits::default();
     limits.retries.unreadable = Some(UnreadableMark::bloomery());
@@ -667,7 +652,6 @@ async fn without_the_mark_an_unreadable_answer_is_an_engine_error() {
     assert!(matches!(error, RunError::Engine(_)), "{error}");
 }
 
-/// A host tool whose schema the engine cannot constrain (`minLength` is outside bloomery's subset).
 struct Loose {
     spec: ToolSpec,
 }

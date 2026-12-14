@@ -1,28 +1,3 @@
-//! The demo runtime: plays a recorded session in a real terminal and measures the view.
-//!
-//! This is the only place in the crate with terminal I/O and a clock. The library is pure (messages in, bytes out);
-//! everything impure is here, and thin:
-//!
-//! - **Input never waits for output.** A thread reads the terminal and sends messages down a channel; the main loop
-//!   applies every message that has arrived before it draws, so a slow terminal delays the picture and not the keys.
-//! - **One frame at most every 16 ms**, and one write per frame (the presenter wraps it in a synchronized update).
-//! - **One clock.** The main loop reads it once per turn of the loop, and the input thread stamps each message with the
-//!   instant it read it; the order the loop does things in (the log's messages, the clock, the input at its instants, a
-//!   frame, the sleep) is [`Pacer`]'s, and the loop is its I/O.
-//!
-//! ```text
-//! cargo run --release --example demo                      # play the bundled session, then type to it
-//! cargo run --release --example demo -- --log my.jsonl --speed 200 --theme light --depth 16 --reduced-motion
-//! cargo run --release --example demo -- --frame-time      # no terminal: time `view` on a 100k-token transcript,
-//!                                                         # an overlay and a filling meter
-//! cargo run --release --example demo -- --todo live       # the todo list in one state, then type to it: `live`,
-//!                                                         # `stopped`, `left`, `carried`, `all-done`, `slash`
-//! ```
-//!
-//! Keys: type and press Enter to send (Alt-Enter or Ctrl-J adds a line), Esc stops a running answer, Ctrl-T opens the
-//! tree (`e` edits the selected turn into a branch), Ctrl-O lists sessions, Ctrl-Y copies the last answer, Ctrl-C
-//! interrupts or quits.
-
 use crossterm::event::{self, Event, KeyCode as CtKey, KeyEventKind, KeyModifiers};
 use std::fmt;
 use std::io::{self, Write};
@@ -38,8 +13,6 @@ use tongs_tui::{
 
 const BUNDLED_LOG: &str = include_str!("../demo/session.jsonl");
 
-/// The todo list in each of its states, one recorded session a state (`--todo`): the scripts of the `todo_*` snapshot
-/// scenes (`tests/ui/scenes.rs`), each ending on the state it is named for.
 const TODO_LOGS: [(&str, &str); 6] = [
     ("live", include_str!("../demo/todo-live.jsonl")),
     ("stopped", include_str!("../demo/todo-stopped.jsonl")),
@@ -50,17 +23,12 @@ const TODO_LOGS: [(&str, &str); 6] = [
 ];
 const FRAME_MS: u64 = 16;
 
-/// The demo does not ask the terminal whether it speaks the keyboard protocol: it runs as for one that does not, so
-/// the hint row names Ctrl-J for a new line and no keyboard level is pushed.
 const KEYS: Keys = Keys::Legacy;
 
 #[derive(Debug)]
 enum DemoError {
-    /// The command line is not one this example accepts.
     Usage(String),
-    /// The terminal or an output failed.
     Io(io::Error),
-    /// The log is damaged.
     Log(LogError),
 }
 
@@ -89,12 +57,10 @@ impl From<LogError> for DemoError {
 #[derive(Debug)]
 struct Args {
     log: Option<String>,
-    /// Playback speed in percent of real time.
     speed: u64,
     theme: Theme,
     depth: Depth,
     motion: Motion,
-    /// The recorded session of the todo list in one state to play ([`TODO_LOGS`]) instead of the bundled session.
     todo: Option<&'static str>,
     frame_time: bool,
 }
@@ -170,7 +136,6 @@ fn main() -> ExitCode {
                 DemoError::Log(_) => 65,
                 DemoError::Io(_) => 74,
             };
-            // Nothing sensible is left to do if even stderr is gone.
             if writeln!(io::stderr(), "demo: {err}").is_err() {
                 return ExitCode::from(74);
             }
@@ -179,10 +144,6 @@ fn main() -> ExitCode {
     }
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Playing a session in a terminal.
-
-/// Raw mode for as long as the guard lives.
 struct RawMode;
 
 impl RawMode {
@@ -228,8 +189,6 @@ fn convert_key(code: CtKey, modifiers: KeyModifiers) -> Option<Key> {
     Some(Key { code, mods })
 }
 
-/// Reads the terminal until the main loop is gone. It does nothing but translate, stamp with the instant it read the
-/// event, and send.
 fn read_input(tx: &mpsc::Sender<(Msg, Instant)>) {
     while let Ok(event) = event::read() {
         let msg = match event {
@@ -250,7 +209,6 @@ fn read_input(tx: &mpsc::Sender<(Msg, Instant)>) {
     }
 }
 
-/// The demo's clock at `at`: milliseconds since `start`, at `speed` percent.
 fn mono_at(start: Instant, speed: u64, at: Instant) -> Mono {
     Mono(
         u64::try_from(at.saturating_duration_since(start).as_millis())
@@ -260,12 +218,7 @@ fn mono_at(start: Instant, speed: u64, at: Instant) -> Mono {
     )
 }
 
-/// What the demo does about an effect. While the recorded session plays, the log already holds the core's answers, so
-/// only the terminal's own effects (quit, bell, copy) are carried out. After it, the demo has no engine: a sent text is
-/// answered with an echo, a stop ends the turn as stopped, and what needs a core rings the bell.
 fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> io::Result<bool> {
-    // The events this stand-in core answers with can ask for more (a turn's end sends the next queued message), so
-    // their effects are handled too, in order, until none is left.
     let mut pending = std::collections::VecDeque::from([(effect, scripted)]);
     while let Some((effect, scripted)) = pending.pop_front() {
         let answer = match effect {
@@ -291,17 +244,14 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
                 out.write_all(&copy_to_clipboard(&text))?;
                 Vec::new()
             }
-            // The stand-in host has a tree to open whenever the UI has one: it lets the key through, as a real one does.
             Effect::OpenTree => ui.apply(Msg::Key(Key::ctrl('t'))),
             _ if scripted => Vec::new(),
-            // The stand-in host has no editor to hand the terminal to: it says so, and the composer keeps its text.
             Effect::OpenEditor { .. } => ui.apply(Msg::Event(UiEvent::Edited {
                 edited: Edited::Kept {
                     reason: "no_editor: the demo has no editor to open".to_owned(),
                     next_step: "run tongs chat, which opens $VISUAL or $EDITOR".to_owned(),
                 },
             })),
-            // The stand-in host has no work folder to walk: the `@` row says so.
             Effect::ListFiles => ui.apply(Msg::Event(UiEvent::FilesFailed {
                 reason: "the demo has no work folder to list".to_owned(),
             })),
@@ -311,7 +261,6 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
                 }));
                 ui.apply(Msg::Event(UiEvent::TurnEnded { stop: Stop::Done }))
             }
-            // The stand-in host runs no command: it says so as the command's own output, and the run ends.
             Effect::Shell { command } => {
                 ui.apply(Msg::Event(UiEvent::ShellRan {
                     command,
@@ -320,7 +269,6 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
                 }));
                 ui.apply(Msg::Event(UiEvent::TurnEnded { stop: Stop::Done }))
             }
-            // The stand-in host has one engine: a move to another is a refusal row, and the phase ends there.
             Effect::SwitchEngine { name } => ui.apply(Msg::Event(UiEvent::Refusal {
                 reason: format!("connect_failed: {name}: the demo has no engines to move to"),
                 next_step: "the chat stays on the demo engine".to_owned(),
@@ -328,8 +276,6 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             Effect::Interrupt => ui.apply(Msg::Event(UiEvent::TurnEnded {
                 stop: Stop::Cancelled,
             })),
-            // The pacer wants a frame after every message it applies, a replayed tick included. The stand-in host has no
-            // settings to list or to change.
             Effect::Decide { .. }
             | Effect::EditTodo { .. }
             | Effect::ListConfig
@@ -343,7 +289,6 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
     Ok(false)
 }
 
-/// The recorded session of the todo list in the state `state` names, one of [`TODO_LOGS`]'s.
 fn todo_log(state: &str) -> Result<&'static str, DemoError> {
     TODO_LOGS
         .iter()
@@ -379,7 +324,6 @@ fn play(args: &Args) -> Result<(), DemoError> {
     play_log(args, log)
 }
 
-/// Plays `log` in the terminal until the person quits.
 fn play_log(args: &Args, log: &str) -> Result<(), DemoError> {
     let mut script = Script::new(decode(log)?, args.speed);
     let (cols, rows) = crossterm::terminal::size()?;
@@ -407,15 +351,12 @@ fn play_log(args: &Args, log: &str) -> Result<(), DemoError> {
             .into_iter()
             .chain(std::iter::from_fn(|| rx.try_recv().ok()))
             .map(|(msg, at)| (msg, mono_at(start, args.speed, at)));
-        // Effects of the recorded messages are already answered in the log; live input is answered by the demo
-        // once the log is over.
         let effects = pacer.pass(&mut ui, &mut script, now, read);
         let mut quit = false;
         for (effect, scripted) in effects {
             quit |= handle(effect, scripted, &mut ui, &mut out)?;
         }
         if quit {
-            // Leave now: the wait below blocks on input, and a quit that waits for one more key is no quit.
             break;
         }
         if let Some(bytes) = pacer.frame(&mut ui, now) {
@@ -440,9 +381,6 @@ fn play_log(args: &Args, log: &str) -> Result<(), DemoError> {
     Ok(())
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// Timing `view`.
-
 const BLOCKS: [&str; 6] = [
     "A paragraph of ordinary prose, long enough that it wraps on a terminal of any width and carries a few **strong** words, some `inline code` and a [link](https://example.com/page) so the renderer has real work.\n\n",
     "- first item of a list that has enough words in it to wrap around once\n- second item\n- third item with `code`\n\n",
@@ -452,8 +390,6 @@ const BLOCKS: [&str; 6] = [
     "> A quoted remark that continues for a little while so that the gutter and the hanging indent both show up.\n\n",
 ];
 
-/// Source text of about `tokens` tokens (4 bytes each), as the model would send it: deltas of one token, which fall
-/// anywhere in a word or a markup run.
 fn deltas(tokens: usize) -> Vec<String> {
     let mut text = String::new();
     let mut i = 0usize;
@@ -484,9 +420,6 @@ fn median_and_p99(samples: &mut [u128]) -> (u128, u128) {
     (at(50), at(99))
 }
 
-/// Streams 100k tokens into a 100 by 30 terminal and times, at 1k, 10k and 100k tokens: `view`, a whole frame (a tick,
-/// the view and the presenter's diff), and per streamed delta both `apply` alone (the means over the deltas so far) and
-/// `apply` with the `render` that follows it, which is what the loop pays to show a delta.
 fn measure(out: &mut impl Write) -> Result<(), DemoError> {
     const RUNS: usize = 2000;
     const TOKEN_BYTES: usize = 4;
@@ -523,8 +456,6 @@ fn measure(out: &mut impl Write) -> Result<(), DemoError> {
         "tokens", "view p50", "view p99", "frame p50", "apply mean", "apply+render mean", "frames"
     )?;
     let mut buf = Buffer::new(100, 30);
-    // Per delta: the time of `apply` alone, and of `apply` with the `render` that follows it (the cost the loop pays to
-    // show one delta), each summed in nanoseconds.
     let (mut applying, mut applying_and_rendering) = (0u128, 0u128);
     let (mut applied, mut frames_written, mut streamed, mut clock_ms) =
         (0u128, 0usize, 0usize, 0u64);
@@ -581,7 +512,6 @@ fn measure(out: &mut impl Write) -> Result<(), DemoError> {
     measure_moments(config, out)
 }
 
-/// A tree of `count` nodes in a few branches, the active one at the end, each with a price.
 fn big_tree(count: u64) -> TreeSnapshot {
     let nodes = (1..=count)
         .map(|id| TreeNode {
@@ -604,7 +534,6 @@ fn big_tree(count: u64) -> TreeSnapshot {
     }
 }
 
-/// The status rule carries the breadcrumb on every frame: a long session's path must not slow the main view.
 fn measure_deep(config: Config, buf: &mut Buffer, out: &mut impl Write) -> Result<(), DemoError> {
     let mut deep = Ui::new(config);
     deep.apply(Msg::Event(UiEvent::TreeChanged {
@@ -640,7 +569,6 @@ fn measure_deep(config: Config, buf: &mut Buffer, out: &mut impl Write) -> Resul
 
 const RUNS: usize = 2000;
 
-/// The median and 99th percentile of `RUNS` views of `ui`'s state, in nanoseconds.
 fn time_view(ui: &Ui, buf: &mut Buffer) -> (u128, u128) {
     let mut samples: Vec<u128> = (0..RUNS)
         .map(|_| {
@@ -652,9 +580,6 @@ fn time_view(ui: &Ui, buf: &mut Buffer) -> (u128, u128) {
     median_and_p99(&mut samples)
 }
 
-/// Times a menu the chat opened over the status rule: a session that has said who it is, `engines` engines in the
-/// config (none for `/mode`'s four modes), `line` typed and sent. The view is timed as it stands; the frame is timed
-/// with the cursor moving up and down, where the layout takes the window around it again.
 fn measure_menu(
     config: Config,
     buf: &mut Buffer,
@@ -710,8 +635,6 @@ fn measure_menu(
     Ok(())
 }
 
-/// Times the signature moments' frames: an overlay (the tree of a long session, the session list) and a tick of the
-/// reuse meter while it fills.
 fn measure_moments(config: Config, out: &mut impl Write) -> Result<(), DemoError> {
     let mut buf = Buffer::new(config.cols, config.rows);
     writeln!(
@@ -783,7 +706,6 @@ fn measure_moments(config: Config, out: &mut impl Write) -> Result<(), DemoError
         v99 / 1000,
         "-"
     )?;
-    // The meter fills over a dozen ticks after each turn; time every tick of 200 turns.
     let mut meter = Ui::new(config);
     let (mut clock, mut frames, mut views) = (0u64, Vec::new(), Vec::new());
     for _ in 0..200 {

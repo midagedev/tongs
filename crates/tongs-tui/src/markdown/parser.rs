@@ -1,9 +1,3 @@
-//! Compact `CommonMark` + GFM subset parser for terminal markdown rendering.
-//!
-//! Emits the exact event stream (`Start`, `End`, `Text`, `Code`, `SoftBreak`, `HardBreak`, `Rule`, `TaskListMarker`)
-//! with byte offsets into the source slice so [`super::Renderer`] keeps exact streaming commit boundaries (`src_end`)
-//! without pulling in `pulldown-cmark`'s HTML5 entity table and pointer-relocation tables.
-
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,16 +71,11 @@ pub(super) enum Event<'a> {
     TaskListMarker(bool),
 }
 
-/// One source line with its byte range in the original document.
 #[derive(Clone, Copy)]
 struct SrcLine<'a> {
-    /// Line text without trailing `\r` or `\n`.
     text: &'a str,
-    /// Raw line including its original trailing newline (if any), for exact code-block slices.
     raw: &'a str,
-    /// Byte offset of `text` in the root document.
     start: usize,
-    /// Byte offset immediately after `raw` in the root document.
     end: usize,
 }
 
@@ -102,7 +91,6 @@ impl SrcLine<'_> {
     }
 }
 
-/// Parses `src` and invokes `emit(event, start, end)` with byte offsets in `src`.
 pub(super) fn parse<'a>(src: &'a str, emit: &mut impl FnMut(Event<'a>, usize, usize)) {
     let mut lines = Vec::new();
     let mut offset = 0usize;
@@ -120,12 +108,10 @@ pub(super) fn parse<'a>(src: &'a str, emit: &mut impl FnMut(Event<'a>, usize, us
     parse_blocks(&lines, None, emit);
 }
 
-/// Count leading ASCII spaces (up to `max`).
 fn leading_spaces(s: &str, max: usize) -> usize {
     s.bytes().take(max).take_while(|&b| b == b' ').count()
 }
 
-/// Leading spaces with tabs expanded (4-space tab stop) up to checking indentation.
 fn indent_width(s: &str) -> usize {
     let mut col = 0usize;
     for b in s.bytes() {
@@ -138,7 +124,6 @@ fn indent_width(s: &str) -> usize {
     col
 }
 
-/// Strip up to `cols` columns of leading spaces/tabs, returning byte count consumed.
 fn strip_indent_bytes(s: &str, cols: usize) -> usize {
     let mut col = 0usize;
     let mut bytes = 0usize;
@@ -229,7 +214,6 @@ fn parse_atx_heading(line: SrcLine<'_>) -> Option<(HeadingLevel, &str, usize)> {
     let trimmed_start = after.trim_start_matches([' ', '\t']);
     let content_start = line.start + indent + hashes + (after.len() - trimmed_start.len());
     let mut content = trimmed_start.trim_end_matches([' ', '\t']);
-    // Optional closing `#` sequence preceded by space/tab (or whole content is `#`s).
     let without_hashes = content.trim_end_matches('#');
     if without_hashes.is_empty() || without_hashes.ends_with(' ') || without_hashes.ends_with('\t')
     {
@@ -356,7 +340,6 @@ fn parse_list_marker(line: &str) -> Option<ListMarker> {
     None
 }
 
-/// Splits a GFM table row into cell slices `(cell_text, cell_start_offset)`, handling `\|` escapes.
 fn split_table_cells(line: SrcLine<'_>) -> Vec<(&str, usize)> {
     let trimmed = line.text.trim();
     let lead = line.text.len() - line.text.trim_start().len();
@@ -446,8 +429,6 @@ fn parse_table_separator(line: SrcLine<'_>) -> Option<Vec<Alignment>> {
     Some(aligns)
 }
 
-/// `CommonMark` §5.2: an empty list item cannot interrupt a paragraph, and an ordered list
-/// may interrupt a paragraph only when its start number is `1`.
 fn list_marker_interrupts_paragraph(line: &str) -> bool {
     let Some(marker) = parse_list_marker(line) else {
         return false;
@@ -487,7 +468,6 @@ fn starts_block_interrupting_paragraph(lines: &[SrcLine<'_>], idx: usize) -> boo
     false
 }
 
-/// Optional GFM task list marker (`[ ] ` / `[x] ` / `[X] `) belonging to the first paragraph of a list item.
 #[derive(Clone, Copy)]
 struct PendingTask {
     done: bool,
@@ -676,7 +656,6 @@ fn parse_list<'a>(
         i += 1;
         while let Some(&next) = lines.get(i) {
             if next.text.trim().is_empty() {
-                // Keep blank line only if a subsequent non-blank line belongs to this item.
                 let mut look = i + 1;
                 while lines.get(look).is_some_and(|l| l.text.trim().is_empty()) {
                     look += 1;
@@ -703,7 +682,6 @@ fn parse_list<'a>(
             {
                 break;
             }
-            // Lazy paragraph continuation inside list item.
             item_lines.push(next);
             item_end = next.end;
             i += 1;
@@ -713,7 +691,6 @@ fn parse_list<'a>(
         parse_blocks(&item_lines, pending_task, emit);
         emit(Event::End(TagEnd::Item), item_start, item_end);
 
-        // Skip blank lines between items if the next non-blank line continues the same list.
         let mut look = i;
         while lines.get(look).is_some_and(|l| l.text.trim().is_empty()) {
             look += 1;
@@ -808,7 +785,6 @@ fn emit_table_cells<'a>(
         let end = start + cell.len();
         emit(Event::Start(Tag::TableCell), start, end);
         if !cell.is_empty() {
-            // Unescape `\|` inside table cells before inline parsing.
             if cell.contains(r"\|") {
                 let unescaped = cell.replace(r"\|", "|");
                 emit_owned_inlines(&unescaped, start, emit);
@@ -889,8 +865,6 @@ fn emit_inline_lines<'a>(lines: &[SrcLine<'a>], emit: &mut impl FnMut(Event<'a>,
     }
 }
 
-/// Runs inline parsing on a temporary owned string (used only for table cells containing `\|`), converting borrowed
-/// slices into owned `Cow::Owned`.
 fn emit_owned_inlines<'a>(text: &str, base: usize, emit: &mut impl FnMut(Event<'a>, usize, usize)) {
     parse_inlines(text, base, &mut |ev, s, e| {
         let owned = match ev {
@@ -945,7 +919,6 @@ fn flush_plain<'a>(
     *plain_start = end;
 }
 
-/// Inline emphasis/strikethrough wrapper resolved by the `CommonMark` §6.2 delimiter stack.
 #[derive(Clone, Copy)]
 enum WrapKind {
     Emphasis,
@@ -978,7 +951,6 @@ struct WrapSpan {
     end: usize,
 }
 
-/// A contiguous run of `*`, `_`, or `~` candidates stored in a doubly-linked `Vec` for O(N) `CommonMark` §6.2 matching.
 struct DelimRun {
     mark: u8,
     orig: usize,
@@ -989,9 +961,7 @@ struct DelimRun {
     active: bool,
     prev: Option<usize>,
     next: Option<usize>,
-    /// Matched opening tags (pushed innermost-first; emitted in reverse so outermost opens first).
     open_wraps: Vec<WrapSpan>,
-    /// Matched closing tags (pushed innermost-first; emitted in forward order).
     close_wraps: Vec<WrapSpan>,
 }
 
@@ -1001,7 +971,6 @@ impl DelimRun {
     }
 }
 
-/// Token stream produced before `CommonMark` §6.2 emphasis resolution.
 enum InlineToken<'a> {
     Text {
         slice: &'a str,
@@ -1036,7 +1005,6 @@ enum InlineToken<'a> {
         start: usize,
         end: usize,
     },
-    /// Index into the side `Vec<DelimRun>` returned by [`tokenize_inlines`].
     Delim(usize),
 }
 
@@ -1238,7 +1206,6 @@ const fn delim_bucket(mark: u8) -> usize {
     }
 }
 
-/// Removes delimiter node `idx` from the active doubly-linked chain so subsequent scans skip it in O(1).
 fn unlink_delim(delims: &mut [DelimRun], idx: usize) {
     let Some(node) = delims.get(idx) else {
         return;
@@ -1261,10 +1228,7 @@ fn unlink_delim(delims: &mut [DelimRun], idx: usize) {
     }
 }
 
-/// Resolves `*`, `_`, and `~`/`~~` delimiter runs in O(N) time according to `CommonMark` §6.2 and GFM §6.5 so nested
-/// emphasis (`*a **b** c*`, `**a *b* c**`, `***a** b*`, `***a* b**`) and strikethrough match `pulldown-cmark`.
 fn resolve_delims(delims: &mut [DelimRun]) {
-    // Lowest active delimiter index already known to have no matching opener for `(mark_bucket, closer_orig % 3, closer_can_open)`.
     let mut openers_bottom: [[[Option<usize>; 2]; 3]; 3] = [[[None; 2]; 3]; 3];
     for closer_idx in 0..delims.len() {
         loop {
@@ -1479,7 +1443,6 @@ fn emit_inline_token<'a>(
 
 fn parse_inlines<'a>(text: &'a str, base: usize, emit: &mut impl FnMut(Event<'a>, usize, usize)) {
     let bytes = text.as_bytes();
-    // Fast path: zero allocations when no emphasis/strikethrough candidate characters appear on the line.
     if !bytes.iter().any(|&b| matches!(b, b'*' | b'_' | b'~')) {
         let mut i = 0usize;
         let mut plain_start = 0usize;
@@ -1648,7 +1611,6 @@ fn parse_autolink(text: &str, open: usize) -> Option<(&str, usize)> {
     }
 }
 
-/// Packs an ASCII entity name (at most 8 bytes) into a zero-padded key for binary search with zero pointers or PIE relocations.
 const fn entity_key(bytes: &[u8]) -> [u8; 8] {
     let (b0, r) = match bytes.split_first() {
         Some((&b, r)) => (b, r),
@@ -1685,9 +1647,6 @@ const fn entity_key(bytes: &[u8]) -> [u8; 8] {
     [b0, b1, b2, b3, b4, b5, b6, b7]
 }
 
-/// Sorted table of W3C HTML 4.01 named entities (excluding the 5 XML entities fast-pathed as borrowed strings) plus
-/// common HTML5 symbols (`check`, `cross`, `star`, `starf`), using HTML5 code points for `lang`/`rang` (`U+27E8`/`U+27E9`):
-/// 2,520 bytes in `.rodata` with zero pointers and zero `.rela.dyn` PIE relocations.
 const NAMED_ENTITIES: [([u8; 8], u16); 252] = [
     (entity_key(b"AElig"), 0x00C6),
     (entity_key(b"Aacute"), 0x00C1),

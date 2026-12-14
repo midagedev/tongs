@@ -1,8 +1,3 @@
-//! `todo` as the loop meets it: the definition the model reads (its size measured), a plan that lists no effect so no
-//! mode asks (plan mode included), the counts one call answers, and the bounds that refuse a call by name.
-//!
-//! The expected texts are written out here, never read from the code under test.
-
 use std::sync::Arc;
 
 use serde_json::json;
@@ -16,10 +11,8 @@ use crate::support::{TempDir, cx_over};
 
 const DESCRIPTION: &str = "Keep a short checklist for work of three or more steps, or when the user asks; not for one step or a question. Use a few checkable, outcome-sized steps, not one per file, command or error. Send the whole list each call, one item doing. Mark an item done only when done and checked. Drop items that no longer apply. Send an empty list when the task changes.";
 
-/// The most words the description may hold.
 const WORDS_MAX: usize = 70;
 
-/// A toolbox over a work folder in `dir` with the built-in tools and `todo` after them.
 fn toolbox(dir: &TempDir, approver: Arc<dyn Approver>) -> Toolbox {
     let work = dir.dir("work");
     let mut registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).expect("the built-ins");
@@ -66,7 +59,6 @@ fn todo_has_one_argument_and_a_description_under_the_word_bound() {
 #[test]
 fn a_call_plans_no_effect_so_no_mode_asks_about_it_plan_mode_included() {
     let dir = TempDir::new("todo_modes");
-    // An approver that refuses everything: a call that reached it would be rejected, and none does.
     let toolbox = toolbox(&dir, Arc::new(DenyAll::new("no")));
     let prepared = toolbox
         .prepare(
@@ -129,8 +121,6 @@ async fn a_call_answers_the_counts_and_a_list_over_a_bound_is_refused_by_name() 
     assert_eq!(shape.name(), "bad_arguments");
 }
 
-/// The definition's size, measured: the bytes the tool adds to a request's `tools` array, and
-/// the tokens estimated at four bytes a token. Printed (`--nocapture`) and bounded, so a description that grows is seen.
 #[test]
 fn the_definitions_bytes_are_measured() {
     let dir = TempDir::new("todo_size");

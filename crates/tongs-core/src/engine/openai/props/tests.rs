@@ -1,6 +1,3 @@
-//! `/props` read from what both servers really answered (`tests/shapes/*/03-props.body`), and from the documents a
-//! server that is neither could send.
-
 use serde_json::{Value, json};
 
 use super::{NotProps, Props};
@@ -9,17 +6,14 @@ use crate::units::Tokens;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// The captured `/props` of a set, as JSON.
 fn captured(set: &str) -> Res<Value> {
     Ok(serde_json::from_slice(&read(set, "03-props.body")?)?)
 }
 
-/// A document as the bytes a server sends.
 fn bytes(document: &Value) -> Vec<u8> {
     document.to_string().into_bytes()
 }
 
-/// The fingerprint of a document.
 fn fingerprint(document: &Value) -> Res<Option<String>> {
     Ok(Props::parse(&bytes(document))?.fingerprint())
 }
@@ -56,7 +50,6 @@ fn every_captured_server_declares_no_vision_at_props_and_a_flip_of_it_declares_v
             Some((false, "/props".to_owned())),
             "{set}: the capture says modalities.vision false, and where it said so"
         );
-        // Derived, not captured: the same document with the one field flipped, as a server with an encoder would send it.
         document["modalities"]["vision"] = json!(true);
         assert_eq!(
             Props::parse(&bytes(&document))?
@@ -396,10 +389,6 @@ fn a_part_that_is_absent_or_of_another_type_is_not_declared_and_never_guessed() 
     Ok(())
 }
 
-// 2026-12-12: a harness reads a reasoning budget from `/props` only where a server declares one, and neither captured server
-// does: bloomery-serve declares how thinking goes off and llama-server the levels of `reasoning_effort`, and neither names a
-// token budget. `tongs doctor` therefore says `not declared` and invents no key. A re-captured document that names a budget
-// turns this red: that is the day a key can be read, with the document in hand to name it.
 #[test]
 fn no_captured_props_names_a_reasoning_budget_so_the_doctor_has_none_to_read() -> Res<()> {
     for set in ["bloomery", "bloomery-inkling2", "llama"] {
@@ -412,8 +401,6 @@ fn no_captured_props_names_a_reasoning_budget_so_the_doctor_has_none_to_read() -
     Ok(())
 }
 
-// 2026-12-12: `reasoning_budget` is read as the server words it, and `request` is the one word that says each request takes an
-// integer budget; any other word, and a value that is no text, declares nothing tongs reads.
 #[test]
 fn a_reasoning_budget_declared_as_request_is_the_one_word_read_and_any_other_is_kept_as_written()
 -> Res<()> {

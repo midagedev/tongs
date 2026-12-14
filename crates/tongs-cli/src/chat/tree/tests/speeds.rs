@@ -1,12 +1,9 @@
-//! The speed ledger of a path: which answered requests it holds, in which run, and what an old journal gives it.
-
 use tongs_core::speed::{Decode, Pace, Rate, Speed};
 use tongs_core::units::{Millis, Tokens};
 
 use super::images::Path;
 use crate::speed::{card, ledger_of};
 
-/// A speed whose decode is the engine's own, `n` tokens at 50 a second.
 fn told(n: u64, wait: u64) -> Speed {
     let pace = Pace {
         tokens: Tokens::new(n),
@@ -28,7 +25,6 @@ fn a_run_is_the_answers_between_one_message_and_the_next_and_an_old_entry_is_lef
     path.answer_speed(Some(told(60, 150)));
     path.user();
     path.answer_speed(Some(told(40, 300)));
-    // An entry from before speed was kept: no speed, so no row and no made-up number.
     path.user();
     path.answer_speed(None);
     let ledger = ledger_of(path.entries());

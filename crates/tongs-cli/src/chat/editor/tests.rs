@@ -5,7 +5,6 @@ use std::sync::Mutex;
 use super::*;
 use crate::app::tests::dir::TempDir;
 
-/// What the chat tells an editor that is not told anything: the sender is kept so the editor's end of it stays open.
 #[expect(
     clippy::disallowed_methods,
     reason = "the chat's own end is unbounded (R20); this stands in for it"
@@ -22,8 +21,6 @@ fn words(value: &str) -> Vec<String> {
     all.extend(line.arguments().iter().cloned());
     all
 }
-
-// The one rule of the split, named case by case: POSIX-like words and no shell.
 
 #[test]
 fn a_command_line_is_split_into_words_by_white_space() {
@@ -86,7 +83,6 @@ fn an_open_quote_and_a_trailing_backslash_are_refused_by_name_and_white_space_ho
     assert_eq!(CommandLine::split(""), Ok(None));
 }
 
-/// The editor the two variables name.
 fn of(visual: Option<&str>, editor: Option<&str>) -> Editor {
     Editor::of(visual.map(OsString::from), editor.map(OsString::from))
 }
@@ -138,10 +134,8 @@ fn a_value_that_is_not_text_is_named_as_such() {
     );
 }
 
-/// What a scripted editor does to its file and how it ends.
 type Act = Box<dyn Fn(&Path) -> Result<Ended, NotStarted> + Send + Sync>;
 
-/// An editor that does what the test says to the file and ends as the test says.
 struct Scripted {
     act: Act,
     saw: Mutex<Vec<PathBuf>>,
@@ -155,7 +149,6 @@ impl Scripted {
         }
     }
 
-    /// An editor that writes `content` to the file and exits 0.
     fn saves(content: &'static [u8]) -> Self {
         Self::new(move |file| {
             fs::write(file, content).expect("the file can be written");
@@ -182,7 +175,6 @@ fn line() -> CommandLine {
         .expect("a word")
 }
 
-/// Runs one session on `given` in a fresh folder; returns the outcome, the folder (to look in) and the file's path.
 fn session_of(run: &Scripted, given: &str) -> (Outcome, TempDir, PathBuf) {
     let dir = TempDir::new("editor");
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -435,7 +427,6 @@ fn the_file_is_private_and_so_is_its_folder_and_a_name_that_is_taken_is_skipped(
 
 #[test]
 fn a_dropped_session_removes_its_file() {
-    // The editor never ends: the future is dropped while it waits, as a quit that kills the task does.
     struct Never(tokio::sync::mpsc::UnboundedSender<PathBuf>);
     impl Run for Never {
         async fn run(
@@ -478,19 +469,14 @@ fn a_dropped_session_removes_its_file() {
             }
         }
     });
-    // The future was dropped at the end of the block, the editor not ended.
     let left: Vec<_> = fs::read_dir(&folder).expect("the folder").collect();
     assert!(left.is_empty(), "the file is gone: {left:?}");
 }
 
-// What names a session's files, and the lock that tells a live chat's from a dead one's.
-
-/// A holder's token as it is written in a name.
 fn token(n: u8) -> String {
     Holder::fixed(n).token().to_string()
 }
 
-/// Makes the files a dead chat's session `n` leaves: the text, the lock (not held), and what vim and a backup make.
 fn leave(folder: &Path, n: u8) -> Vec<PathBuf> {
     let stem = Stem::new(Holder::fixed(n), 0);
     fs::create_dir_all(folder).expect("the folder");
@@ -515,7 +501,6 @@ fn every_name_a_session_may_have_leads_back_to_its_stem_and_no_other_name_does()
             assert_eq!(Stem::of(&name), Some(stem.clone()), "{name}");
         }
     }
-    // A token with letters, so that its upper-case form is another name.
     let t = token(0xab);
     for foreign in [
         "notes.md".to_owned(),
@@ -544,7 +529,6 @@ fn a_sweep_removes_the_files_of_a_session_nobody_holds_with_what_an_editor_made_
     let folder = dir.path().join("tmp");
     let dead = leave(&folder, 1);
     let t = token(1);
-    // A name that is not derived from ours, a name that is nobody's, and a folder named like a file.
     let keep: Vec<PathBuf> = [
         "notes.md".to_owned(),
         format!("tongs-{t}-0.md.orig"),
@@ -567,7 +551,6 @@ fn a_sweep_removes_the_files_of_a_session_nobody_holds_with_what_an_editor_made_
 fn a_session_whose_lock_is_held_is_left_alone_and_one_whose_lock_is_gone_is_removed() {
     let dir = TempDir::new("editor-sweep-live");
     let folder = dir.path().join("tmp");
-    // A live chat's session (its Scratch holds the lock), and a dead chat's beside it.
     let live = Scratch::create(&folder, Holder::fixed(2), "mine").expect("made");
     let swap = live.path().with_file_name(format!(
         ".{}.swp",
@@ -615,8 +598,6 @@ fn files_without_a_lock_file_cannot_belong_to_a_live_session_and_are_swept() {
 #[test]
 fn an_editor_that_saves_by_renaming_a_new_file_over_the_old_does_not_make_a_live_session_look_dead()
 {
-    // vim's default: the file written is a new one under the same name. A lock on the text file would be left on the
-    // old file; the lock beside it is not.
     let dir = TempDir::new("editor-sweep-rename");
     let folder = dir.path().join("tmp");
     let live = Scratch::create(&folder, Holder::fixed(6), "draft").expect("made");
@@ -639,7 +620,6 @@ fn the_lock_is_let_go_when_its_guard_ends_even_while_a_child_holds_a_copy_of_the
     let lock = Lock::take(path.clone())
         .expect("made")
         .expect("the name is free");
-    // A child forked meanwhile holds a copy of the descriptor until it execs: a duplicate shares the lock as it does.
     let copy = lock.file.try_clone().expect("a copy of the open file");
     let probe = File::open(&path).expect("another open of the lock");
     assert!(
@@ -676,7 +656,6 @@ fn a_lock_a_sweep_holds_is_not_taken_and_the_next_name_is_tried() {
     let dir = TempDir::new("editor-lock-swept");
     let folder = dir.path().join("tmp");
     fs::create_dir_all(&folder).expect("the folder");
-    // A sweep that opened the new lock file and holds it: the session has to take the next name.
     let first = folder.join(Stem::new(Holder::fixed(9), 0).lock());
     let sweeper = open_new(&first).expect("made");
     sweeper.try_lock().expect("the sweep holds it");

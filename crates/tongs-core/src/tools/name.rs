@@ -1,24 +1,14 @@
-//! `ToolName`: a tool's name, checked once (R8).
-
 use std::fmt;
 
 use super::error::ToolError;
 
-/// The longest tool name an OpenAI-compatible endpoint takes.
 // PIN(2026-12-09): the function-name limit of the chat-completions `tools` field [u].
 const MAX_NAME_BYTES: usize = 64;
 
-/// A tool's name: 1 to 64 lowercase letters, digits and underscores, starting with a letter. Models copy a name into a
-/// call, and small ones copy it best when it is plain.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ToolName(String);
 
 impl ToolName {
-    /// Checks `name`.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadToolName`] for any other text.
     pub fn new(name: &str) -> Result<Self, ToolError> {
         let mut chars = name.chars();
         let starts_right = chars.next().is_some_and(|c| c.is_ascii_lowercase());
@@ -32,7 +22,6 @@ impl ToolName {
         }
     }
 
-    /// The name as text.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0

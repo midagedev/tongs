@@ -1,14 +1,3 @@
-//! The `--events` log: one JSON object a line on standard error, one line an [`Event`] of the core, in the order the
-//! session sent them. `tongs run PROMPT --json` writes the same lines on standard output, then a `result` object (its keys
-//! are `headless::RESULT`). Keys are sorted, so a line is the same bytes each time; a line is never longer than the event.
-//!
-//! JSON escapes the C0 controls and no more, so a character that must not reach a terminal raw and that a line may hold
-//! raw (DEL, the C1 controls and the bidirectional overrides) is written on standard error as its `\uXXXX` escape, on every
-//! stream ([`crate::printed::stderr_json_line`]): the line still reads back as the event.
-//!
-//! Every line has `event`, the kind. [`EVENTS`] is the schema, one row a kind: the same table `tongs run --help`
-//! prints, so the documentation and the code that names the kinds cannot part.
-
 use serde_json::{Value, json};
 use tongs_core::compaction::{Again, Kept};
 use tongs_core::engine::{CallId, ToolName};
@@ -29,7 +18,6 @@ use tongs_core::units::{Bytes, Tokens};
 use crate::lines;
 use crate::speed;
 
-/// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
 pub(crate) const EVENTS: [(&str, &str); 32] = [
     (
         "session",
@@ -128,7 +116,6 @@ pub(crate) const EVENTS: [(&str, &str); 32] = [
     ("lagged", "dropped (events this reader missed)"),
 ];
 
-/// The kind of an event. A new variant of [`Event`] stops the build here until it has a name.
 pub(crate) const fn kind(event: &Event) -> &'static str {
     match event {
         Event::RunStarted { .. } => "run_started",
@@ -165,7 +152,6 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
     }
 }
 
-/// A `hooked` line: which lifecycle hook fired, on which tool (if any), its journal entry (if any), and outcome.
 fn hooked_json(
     name: &'static str,
     hook_event: HookEvent,
@@ -218,12 +204,10 @@ fn hooked_json(
     })
 }
 
-/// A `checked` line: the note, when one was written, and what the check came to.
 fn checked_json(name: &str, entry: Option<&EntryId>, check: &StopCheck) -> Value {
     json!({"event": name, "entry": entry.map(ToString::to_string), "check": check_json(check)})
 }
 
-/// What a stop check came to, as the `checked` line and the run's `result` say it.
 pub(crate) fn check_json(check: &StopCheck) -> Value {
     match check {
         StopCheck::Clean { lines } => json!({"kind": "clean", "lines": lines}),
@@ -240,7 +224,6 @@ pub(crate) fn check_json(check: &StopCheck) -> Value {
     }
 }
 
-/// Why nothing was checked, as the `not_checked` kinds say it.
 fn why_json(why: &NotChecked) -> Value {
     match why {
         NotChecked::Off => json!({"kind": "off"}),
@@ -250,7 +233,6 @@ fn why_json(why: &NotChecked) -> Value {
     }
 }
 
-/// A value that serialises, or `null` where it cannot: these are the core's own plain types, which always can.
 fn value_of<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
@@ -285,7 +267,6 @@ fn wait_json(wait: &Wait) -> Value {
     }
 }
 
-/// One effect of a plan, by its kind; a path is as the model is shown it.
 fn effect_json(effect: &Effect) -> Value {
     match effect {
         Effect::Read(path) => json!({"kind": "read", "path": path.shown()}),
@@ -349,7 +330,6 @@ fn answer_json(answer: &ApprovalAnswer) -> Value {
     }
 }
 
-/// What the next request on a head reads again, in the verdict's words; a time or a count that is not known is `null`.
 fn price_json(price: &Price) -> Value {
     match price {
         Price::Floor {
@@ -387,7 +367,6 @@ fn outcome_json(outcome: &CallOutcome) -> Value {
             preview,
             took,
             images,
-            // What a screen shows beside a failed call's row is not in the log: its format is as it was.
             said: _,
         } => json!({
             "kind": "output",
@@ -476,7 +455,6 @@ fn finished_json(
     })
 }
 
-/// The word a run's start is logged as.
 const fn how_word(how: RunStart) -> &'static str {
     match how {
         RunStart::Prompt => "prompt",
@@ -485,13 +463,10 @@ const fn how_word(how: RunStart) -> &'static str {
     }
 }
 
-/// The JSON of a summary request asked once more: why, and the first request's counts.
 fn again_json(name: &str, why: Again, usage: &Usage) -> Value {
     json!({"event": name, "why": why.name(), "usage": value_of(usage)})
 }
 
-/// The JSON of a compaction: the entry that holds the summary, how many turns it stands for, whether the turn kept had
-/// its answer, and the summary request's counts.
 fn compacted_json(
     name: &str,
     entry: &EntryId,
@@ -502,8 +477,6 @@ fn compacted_json(
     json!({"event": name, "entry": entry.to_string(), "summarized": summarized, "kept": kept.name(), "usage": value_of(usage)})
 }
 
-/// The JSON of a question the approver was asked: the call, the tool and its arguments, what the effects would be, what
-/// "always" would cover, and the protected path that made it ask (`guard`), when one did.
 fn requested_json(name: &str, call: &CallId, request: &ApprovalRequest) -> Value {
     json!({
         "event": name,
@@ -516,9 +489,6 @@ fn requested_json(name: &str, call: &CallId, request: &ApprovalRequest) -> Value
     })
 }
 
-/// The JSON of an event: its fields as [`fields`] has them, and the model a response named, which only a `turn_ended`
-/// whose server named one carries. A line without it is the line every earlier build wrote, and a reader that does not
-/// know the key reads it as `unknown_field` (the optional-field rule of design §3).
 pub(crate) fn json(event: &Event) -> Value {
     let mut line = fields(event);
     if let Event::TurnEnded {
@@ -531,7 +501,6 @@ pub(crate) fn json(event: &Event) -> Value {
     line
 }
 
-/// The fields of an event that every build wrote.
 fn fields(event: &Event) -> Value {
     let name = kind(event);
     match event {
@@ -650,7 +619,6 @@ fn fields(event: &Event) -> Value {
     }
 }
 
-/// Fields of journal-tree lifecycle events (`journal_repaired`, `branched`, `head_switched`).
 fn tree_fields(name: &str, event: &Event) -> Value {
     match event {
         Event::JournalRepaired {
@@ -702,7 +670,6 @@ fn tree_fields(name: &str, event: &Event) -> Value {
     }
 }
 
-/// The `slip` event: the call, the tool it named and the error its `tool` entry carries.
 fn slip_json(name: &str, call: &CallId, tool: &ToolName, error: &str) -> Value {
     json!({
         "event": name,
@@ -712,7 +679,6 @@ fn slip_json(name: &str, call: &CallId, tool: &ToolName, error: &str) -> Value {
     })
 }
 
-/// The `journal_repaired` event: the bytes cut, the calls the repair answered and the image files removed.
 fn repaired_json(name: &str, cut: Bytes, calls: &[RepairedCall], blobs_removed: u32) -> Value {
     json!({
         "event": name,
@@ -725,7 +691,6 @@ fn repaired_json(name: &str, cut: Bytes, calls: &[RepairedCall], blobs_removed: 
     })
 }
 
-/// The `noted` event: the note's entry, its kind and the text the model reads.
 fn noted_json(name: &str, entry: &EntryId, note: NoteKind, text: &str) -> Value {
     json!({
         "event": name,
@@ -735,7 +700,6 @@ fn noted_json(name: &str, entry: &EntryId, note: NoteKind, text: &str) -> Value 
     })
 }
 
-/// The `received` event: the note's entry, the sender, the position past the line and what it says.
 fn received_json(name: &str, entry: &EntryId, from: &Sender, offset: Offset, text: &str) -> Value {
     json!({
         "event": name,
@@ -746,7 +710,6 @@ fn received_json(name: &str, entry: &EntryId, from: &Sender, offset: Offset, tex
     })
 }
 
-/// The `inbox_refused` event: the position past the skipped line, its size and the refusal's text and name.
 fn refused_json(name: &str, offset: Offset, bytes: u64, refusal: &Refusal) -> Value {
     json!({
         "event": name,
@@ -757,13 +720,10 @@ fn refused_json(name: &str, offset: Offset, bytes: u64, refusal: &Refusal) -> Va
     })
 }
 
-/// The `posted` event: the `tell` call, its turn and the text written to the outbox.
 fn posted_json(name: &str, call: &CallId, turn: u32, text: &str) -> Value {
     json!({"event": name, "call": call.as_str(), "turn": turn, "text": text})
 }
 
-/// The `turn_ended` event: the turn with its entry and how it ended (`turn`), the counts, the re-read, the verdict and
-/// the speed of the request.
 fn turn_ended_json(
     name: &str,
     (turn, entry, end): (u32, &EntryId, &TurnEnd),
@@ -783,12 +743,10 @@ fn turn_ended_json(
     })
 }
 
-/// The line of an event, without its line end.
 pub(crate) fn line(event: &Event) -> String {
     json(event).to_string()
 }
 
-/// The command's own first line: which session the events are of, and where its journal is.
 pub(crate) fn session_line(session: &SessionId, journal: &std::path::Path) -> String {
     json!({
         "event": "session",

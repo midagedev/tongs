@@ -1,31 +1,18 @@
-//! Hand-written YAML front-matter reader for Agent Skills `SKILL.md` files: reads only `name` and
-//! `description` between `---` fences and ignores every other key, with no YAML crate.
-
 use std::fmt;
 
-/// Parsed front matter and Markdown body of a `SKILL.md` file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Parsed {
-    /// The `name` field, trimmed.
     pub(crate) name: String,
-    /// The `description` field, normalized into a single paragraph.
     pub(crate) description: String,
-    /// The Markdown body after the closing `---` fence.
     pub(crate) body: String,
 }
 
-/// Why a `SKILL.md` file's front matter could not be read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FrontMatterError {
-    /// The file does not begin with a `---` fence line.
     MissingOpeningFence,
-    /// The opening `---` fence has no closing `---` (or `...`) fence.
     MissingClosingFence,
-    /// A quoted value on `key` has no closing quote.
     UnclosedQuote { key: &'static str },
-    /// The `name` key is missing or empty.
     MissingName,
-    /// The `description` key is missing or empty.
     MissingDescription,
 }
 
@@ -41,16 +28,6 @@ impl fmt::Display for FrontMatterError {
     }
 }
 
-/// Parses `SKILL.md` text into `name`, `description` and the Markdown body after the closing fence.
-///
-/// Handles plain single-line and multi-line scalars, double-quoted (`"..."`) and single-quoted
-/// (`'...'`) strings, and folded (`>`, `>-`, `>+`) or literal (`|`, `|-`, `|+`) block scalars.
-/// Unknown front-matter keys (including nested mappings and lists) are skipped.
-///
-/// # Errors
-///
-/// [`FrontMatterError`] when fences are missing, a quote is unclosed, or `name` or `description`
-/// is absent or blank.
 pub(crate) fn parse(input: &str) -> Result<Parsed, FrontMatterError> {
     let text = input.strip_prefix('\u{feff}').unwrap_or(input);
     let mut lines = split_lines(text);
@@ -91,8 +68,6 @@ pub(crate) fn parse(input: &str) -> Result<Parsed, FrontMatterError> {
             idx += 1;
             continue;
         }
-        // Only top-level keys (column 0) are read; indented continuation lines belong to the
-        // preceding key and are consumed by its value reader or skipped for unknown keys.
         if line.starts_with([' ', '\t']) {
             idx += 1;
             continue;
@@ -102,7 +77,6 @@ pub(crate) fn parse(input: &str) -> Result<Parsed, FrontMatterError> {
             continue;
         };
         let key = raw_key.trim();
-        // A YAML key separator is `:` followed by whitespace or end-of-line.
         if !raw_rest.is_empty() && !raw_rest.starts_with([' ', '\t']) {
             idx += 1;
             continue;
@@ -147,7 +121,6 @@ pub(crate) fn parse(input: &str) -> Result<Parsed, FrontMatterError> {
     })
 }
 
-/// Splits `text` into `(line_without_eol, byte_offset_after_eol)` pairs.
 fn split_lines(text: &str) -> Vec<(&str, usize)> {
     let mut out = Vec::new();
     let mut offset = 0;
@@ -160,7 +133,6 @@ fn split_lines(text: &str) -> Vec<(&str, usize)> {
     out
 }
 
-/// Collapses runs of whitespace and line breaks into single spaces for a one-paragraph description.
 pub(crate) fn normalize_paragraph(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut need_space = false;
@@ -180,8 +152,6 @@ pub(crate) fn normalize_paragraph(text: &str) -> String {
     out
 }
 
-/// Reads the scalar value of `key` from the rest of its `key:` line and any indented/blank
-/// continuation lines.
 fn parse_value(
     key: &'static str,
     raw_rest: &str,
@@ -200,15 +170,12 @@ fn parse_value(
     Ok(parse_plain(rest, continuation))
 }
 
-/// Block scalar style: folded (`>`) or literal (`|`).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BlockStyle {
     Folded,
     Literal,
 }
 
-/// Recognizes YAML block scalar indicators (`>`, `>-`, `>+`, `|`, `|-`, `|+`, with optional
-/// indentation digit and trailing `# comment`).
 fn parse_block_header(rest: &str) -> Option<BlockStyle> {
     let mut chars = rest.chars();
     let style = match chars.next()? {
@@ -217,7 +184,6 @@ fn parse_block_header(rest: &str) -> Option<BlockStyle> {
         _ => return None,
     };
     let tail = chars.as_str();
-    // Optional chomping (`-`/`+`) and indent digit (`1`..=`9`) before optional space + `# comment`.
     let mut seen_chomp = false;
     let mut seen_indent = false;
     let mut after = tail;
@@ -240,7 +206,6 @@ fn parse_block_header(rest: &str) -> Option<BlockStyle> {
     }
 }
 
-/// Reads a YAML folded (`>`) or literal (`|`) block scalar from its indented continuation lines.
 fn parse_block_scalar(style: BlockStyle, continuation: &[&str]) -> String {
     let base_indent = continuation
         .iter()
@@ -254,7 +219,6 @@ fn parse_block_scalar(style: BlockStyle, continuation: &[&str]) -> String {
         })
         .unwrap_or(0);
 
-    // Drop trailing blank lines.
     let mut end = continuation.len();
     while end > 0
         && continuation
@@ -305,8 +269,6 @@ fn parse_block_scalar(style: BlockStyle, continuation: &[&str]) -> String {
     out
 }
 
-/// Reads a YAML double-quoted scalar, supporting escapes (`\"`, `\\`, `\n`, `\r`, `\t`, `\/`) and
-/// multi-line folding.
 fn parse_double_quoted(
     key: &'static str,
     first: &str,
@@ -318,7 +280,6 @@ fn parse_double_quoted(
         joined.push_str(line.trim_start_matches([' ', '\t']));
     }
     let mut chars = joined.chars();
-    // Skip opening `"`.
     let _ = chars.next();
     let mut out = String::new();
     while let Some(ch) = chars.next() {
@@ -351,7 +312,6 @@ fn parse_double_quoted(
     Err(FrontMatterError::UnclosedQuote { key })
 }
 
-/// Reads a YAML single-quoted scalar (`''` unescapes to `'`), supporting multi-line folding.
 fn parse_single_quoted(
     key: &'static str,
     first: &str,
@@ -363,7 +323,6 @@ fn parse_single_quoted(
         joined.push_str(line.trim_start_matches([' ', '\t']));
     }
     let mut chars = joined.chars().peekable();
-    // Skip opening `'`.
     let _ = chars.next();
     let mut out = String::new();
     while let Some(ch) = chars.next() {
@@ -388,7 +347,6 @@ fn parse_single_quoted(
     Err(FrontMatterError::UnclosedQuote { key })
 }
 
-/// Strips a YAML inline comment (` # ...`) preceded by whitespace on a plain scalar line.
 fn strip_plain_comment(line: &str) -> &str {
     let bytes = line.as_bytes();
     for (idx, &byte) in bytes.iter().enumerate() {
@@ -404,7 +362,6 @@ fn strip_plain_comment(line: &str) -> &str {
     line.trim_end()
 }
 
-/// Reads a YAML plain scalar, joining any indented continuation lines with spaces.
 fn parse_plain(first: &str, continuation: &[&str]) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let head = strip_plain_comment(first).trim();

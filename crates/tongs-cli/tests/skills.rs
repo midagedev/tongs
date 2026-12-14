@@ -1,9 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! Agent Skills end to end through the real binary against the fake server: discovery order and
-//! clash, malformed skips, system block exact bytes, request bytes unchanged with no skills,
-//! reopen sends identical bytes, the `skill` tool result/refusal and read-only folder grant
-//! (including across reopen), `--no-skills`, `skills: off`, and `--no-project-file`.
 
 #[expect(
     dead_code,
@@ -20,7 +16,6 @@ use tongs_fake::{FakeServer, Reply, ToolCallReply};
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
 
-/// Writes a valid or custom `SKILL.md` under `root/<folder>/SKILL.md`.
 fn write_skill(root: &Path, folder: &str, contents: &str) -> Res<PathBuf> {
     let dir = root.join(folder);
     fs::create_dir_all(&dir)?;
@@ -28,7 +23,6 @@ fn write_skill(root: &Path, folder: &str, contents: &str) -> Res<PathBuf> {
     Ok(dir)
 }
 
-/// Runs `tongs` in `work` with `vars` and `words`.
 async fn run_in(work: &Path, vars: &[(&str, &str)], words: &[&str]) -> Res<Ran> {
     let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
     tongs_with(
@@ -43,7 +37,6 @@ async fn run_in(work: &Path, vars: &[(&str, &str)], words: &[&str]) -> Res<Ran> 
     .await
 }
 
-/// All chat-completion request bodies recorded by `fake`.
 fn chat_bodies(fake: &FakeServer) -> Vec<String> {
     fake.requests()
         .into_iter()
@@ -52,7 +45,6 @@ fn chat_bodies(fake: &FakeServer) -> Vec<String> {
         .collect()
 }
 
-/// Parses a recorded request's JSON body and returns `(system_text, tool_names)`.
 fn request_parts(body: &str) -> Res<(String, Vec<String>)> {
     let json: Value = serde_json::from_str(body)?;
     let system = json["messages"]
@@ -77,7 +69,6 @@ fn request_parts(body: &str) -> Res<(String, Vec<String>)> {
     Ok((system, tools))
 }
 
-/// Extracts every `role == "tool"` message content from a recorded request body.
 fn tool_messages(body: &str) -> Res<Vec<String>> {
     let json: Value = serde_json::from_str(body)?;
     Ok(json["messages"]
@@ -123,7 +114,6 @@ async fn config_accepts_skills_key_and_flag_turns_skills_off() -> Res<()> {
         "---\nname: demo\ndescription: Demo skill.\n---\nBody text.\n",
     )?;
 
-    // 1. `--no-skills` turns skills off for one command.
     let ran = run_in(
         &work,
         &[],
@@ -145,7 +135,6 @@ async fn config_accepts_skills_key_and_flag_turns_skills_off() -> Res<()> {
         ran.stderr
     );
 
-    // 2. `skills: "off"` in config also omits `# Skills` and the `skill` tool.
     let ran = run_in(
         &work,
         &[],
@@ -250,7 +239,6 @@ async fn request_bytes_are_unchanged_when_no_skills_exist() -> Res<()> {
 }
 
 fn seed_precedence_skills(work: &Path, home: &Path, xdg: &Path) -> Res<()> {
-    // Precedence: .tongs > .agents > .claude > $XDG_CONFIG_HOME/tongs/skills > ~/.agents > ~/.claude
     for (root, name, desc) in [
         (
             work.join(".tongs/skills"),
@@ -299,7 +287,6 @@ fn seed_precedence_skills(work: &Path, home: &Path, xdg: &Path) -> Res<()> {
             &format!("---\nname: {name}\ndescription: {desc}\n---\nBody.\n"),
         )?;
     }
-    // Malformed skill (missing description): must be skipped and named once on stderr, never crash.
     write_skill(
         &work.join(".tongs/skills"),
         "broken",
@@ -350,7 +337,6 @@ async fn discovery_order_clash_malformed_notice_and_no_project_file() -> Res<()>
         full.stderr
     );
 
-    // `--no-project-file` drops project skills (.tongs, .agents, .claude) while keeping user skills.
     let no_proj = run_in(
         &work,
         &env,
@@ -443,7 +429,6 @@ async fn reopen_sends_identical_system_and_tools_even_after_new_skill_added() ->
     .await?;
     assert_eq!(first.code, Some(0), "first run failed: {}", first.stderr);
 
-    // Add a second skill on disk before reopening the session with `-c`.
     write_skill(
         &work.join(".tongs/skills"),
         "beta",
@@ -471,7 +456,6 @@ async fn reopen_sends_identical_system_and_tools_even_after_new_skill_added() ->
         reopened.stderr
     );
 
-    // A brand-new session sees both skills.
     let fresh = run_in(
         &work,
         &[],
@@ -605,7 +589,6 @@ async fn skill_block_and_tool_call_with_read_only_grant_work_end_to_end() -> Res
     fs::create_dir_all(&work)?;
     fs::create_dir_all(&home)?;
 
-    // User skill outside work folder with a companion reference file.
     let skill_dir = write_skill(
         &home.join(".agents/skills"),
         "review",
@@ -665,7 +648,6 @@ async fn skill_block_and_tool_call_with_read_only_grant_work_end_to_end() -> Res
     let results = tool_messages(bodies_after_first.last().expect("last request"))?;
     assert_first_turn_results(&results);
 
-    // Reopen the session with `-c` and verify the `:ro` grant was replayed from the journal.
     let reopened = run_in(
         &work,
         &[("HOME", &home_str)],

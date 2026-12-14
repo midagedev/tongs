@@ -1,6 +1,3 @@
-//! What the chat's tests share: core events built as the core builds them, sessions with real journals, and a terminal
-//! emulator to read frames.
-
 pub(crate) mod fixtures;
 pub(crate) mod journals;
 pub(crate) mod screen;
@@ -25,8 +22,6 @@ fn a_folder_the_person_named_is_repeated_by_the_exit_hint_and_the_current_direct
     use super::{Chosen, work_folder};
     use crate::app::tests::dir::TempDir;
 
-    // Through the seam: the folder the chat works in without `--work` is the one `here` gives, read once and never from
-    // the process; the line the chat ends with repeats `--work` only for a folder that was named.
     let place = TempDir::new("chosen-here");
     let asked = Cell::new(0_u32);
     let here = || {
@@ -144,8 +139,6 @@ mod protecting {
         let below = place.path().join("below");
         std::fs::create_dir_all(&below).expect("a directory");
         let work = WorkFolder::new([place.path()]).expect("a work folder");
-        // The current directory is a folder below the work folder's root, so the flag's own text and the folder it
-        // names differ: `my-state` read from the work folder's root would be another folder.
         let here = || Ok(below.clone());
         let protected =
             protected_of(&work, None, Path::new("my-state"), &here, &[]).expect("placed");
@@ -194,12 +187,6 @@ mod protecting {
     }
 }
 
-// ---- What a chat's exit is once its servers are ended: `settled`, one test for each row of its table ------------------
-//
-// The inputs are the loop's own end (a chat error, a signal's exit, or a quit), how ending the servers went (finished, or
-// cut by a signal) and whether the lines the chat writes on the way out could be written. No pty test drives the chat's
-// error end, so the rule is pinned here, on the function that settles it.
-
 mod settling {
     use std::io;
 
@@ -208,17 +195,14 @@ mod settling {
     use crate::failure::Failure;
     use crate::mcp::Shutdown;
 
-    /// A chat that ended with an error: its terminal could not be read.
     fn broken() -> Result<Exit, ChatError> {
         Err(ChatError::Input(io::Error::other("the terminal went away")))
     }
 
-    /// A line that could not be written.
     fn refused() -> io::Result<()> {
         Err(io::Error::other("the terminal refused the line"))
     }
 
-    /// The exit and name of what `settled` made of its inputs: `Ok(exit)`, or the failure's own exit and its kind.
     fn outcome(result: Result<Exit, Failure>) -> Result<Exit, (Exit, &'static str)> {
         result.map_err(|failure| {
             let kind = if matches!(failure, Failure::Chat(ChatError::Input(_))) {
@@ -361,10 +345,8 @@ fn a_call_on_the_blocking_pool_that_does_not_return_does_not_delay_the_end_of_th
     let (release, gate) = mpsc::channel::<()>();
     let returned = Arc::new(AtomicBool::new(false));
     let seen = Arc::clone(&returned);
-    // A directory read that hangs: it returns only when the test lets it, or after a bound that keeps the test from
-    // hanging if the end of the runtime waits for it.
     drop(runtime.spawn_blocking(move || {
-        // R4 reason: the test's receiver is held until it has seen this.
+        // WHY: the test's receiver is held until it has seen this.
         started.send(()).ok();
         gate.recv_timeout(Duration::from_secs(30)).ok();
         seen.store(true, Ordering::SeqCst);
@@ -377,7 +359,7 @@ fn a_call_on_the_blocking_pool_that_does_not_return_does_not_delay_the_end_of_th
         !returned.load(Ordering::SeqCst),
         "the end returned while the call was still out: it did not wait for it"
     );
-    // R4 reason: the call may have ended by its own bound; there is then nothing to release.
+    // WHY: the call may have ended by its own bound; there is then nothing to release.
     release.send(()).ok();
 }
 

@@ -1,8 +1,3 @@
-//! Why the config file could not be found, read or used, as one enum (R3): each variant knows the line a person reads
-//! and the exit code a script reads. None quotes a value from the file but [`Error::BadRule`] and
-//! [`Error::BadFrozenGlob`], which show the rule or pattern (escaped, cut to one line) and the column of its fault; a key
-//! is named by its path (`engines.zai.endpoint`).
-
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io;
@@ -20,122 +15,120 @@ use super::resolve::{
 use crate::effort::NotIncreasing;
 use crate::exit::Exit;
 
-/// Why the config file, or the settings made from it, cannot be used.
 #[derive(Debug)]
 pub(crate) enum Error {
-    /// No place for the file could be named (only `--init` needs one).
     NoPlace(NoPlace),
-    /// The file cannot be read.
     Unreadable {
         path: PathBuf,
         named: Named,
         error: io::Error,
     },
-    /// The file is not UTF-8; `valid_up_to` is the offset of the first bad byte.
-    NotUtf8 { path: PathBuf, valid_up_to: usize },
-    /// The file is not JSON, or an object names a key twice; the error says the line and column.
+    NotUtf8 {
+        path: PathBuf,
+        valid_up_to: usize,
+    },
     Json {
         path: PathBuf,
         error: serde_json::Error,
     },
-    /// A key that `shape` does not list.
     UnknownKey {
         path: PathBuf,
         key: String,
         shape: &'static Shape,
     },
-    /// A key `shape` needs is not there.
-    MissingKey { path: PathBuf, key: String },
-    /// A value of the wrong JSON type.
+    MissingKey {
+        path: PathBuf,
+        key: String,
+    },
     WrongType {
         path: PathBuf,
         key: String,
         wanted: &'static str,
         found: &'static str,
     },
-    /// A value of the right type that cannot be used.
     BadValue {
         path: PathBuf,
         key: String,
         why: &'static str,
     },
-    /// An engine's `effort_budgets`, merged with the defaults, whose levels do not each take more than the one below.
     BadBudgets {
         path: PathBuf,
         key: String,
         error: NotIncreasing,
     },
-    /// A rule of `permissions` that does not parse: `key` is its place (`permissions.allow[2]`), the error holds the rule
-    /// as written and the column of the fault.
     BadRule {
         path: PathBuf,
         key: String,
         error: RuleError,
     },
-    /// A glob of `permissions.frozen` that does not parse: `key` is its place (`permissions.frozen[1]`), the error holds
-    /// the pattern as written and why the core refused it.
     BadFrozenGlob {
         path: PathBuf,
         key: String,
         error: FrozenGlobError,
     },
-    /// An engine that the file does not list.
     UnknownEngine {
         path: PathBuf,
         name: String,
         known: Vec<Name>,
         pick: Pick,
     },
-    /// `--engine` names an engine and there is no file to hold one.
     NoFile {
         place: Option<PathBuf>,
         engine: String,
     },
-    /// `--init` found a file where it would write one.
-    Exists { path: PathBuf },
-    /// `--init` could not write the file.
-    Write { path: PathBuf, error: io::Error },
-    /// `$TONGS_ENDPOINT` is not UTF-8.
+    Exists {
+        path: PathBuf,
+    },
+    Write {
+        path: PathBuf,
+        error: io::Error,
+    },
     EndpointNotUnicode,
-    /// `$TONGS_REDUCED_MOTION` holds a value that is none of the words it accepts.
-    BadReducedMotion { value: OsString },
-    /// `$TONGS_ASK_BUDGET` holds a value that is none of the words it accepts.
-    BadAskBudget { value: OsString },
-    /// `$TONGS_KEYBOARD_PROBE` holds a value that is neither `off` nor a wait [`Bound::new`] takes.
-    BadKeyboardProbe { value: OsString },
-    /// `$TONGS_BROWSER_GPU` holds a value that is none of the words it accepts.
-    BadBrowserGpu { value: OsString },
-    /// `tongs config get`, `set` or `unset` could not do what it was asked.
+    BadReducedMotion {
+        value: OsString,
+    },
+    BadAskBudget {
+        value: OsString,
+    },
+    BadKeyboardProbe {
+        value: OsString,
+    },
+    BadBrowserGpu {
+        value: OsString,
+    },
     EditRefused(EditRefused),
 }
 
-/// Why `tongs config get|set|unset` did not read or change the file: each leaves the file as it was.
 #[derive(Debug)]
 pub(crate) enum EditRefused {
-    /// The key is not one the command takes.
     Key {
         key: String,
         why: String,
         next: String,
     },
-    /// The value cannot be written as the key's value.
-    Value { key: String, why: &'static str },
-    /// The key is not in the file, or the file is not there.
+    Value {
+        key: String,
+        why: &'static str,
+    },
     NotSet {
         key: String,
         path: PathBuf,
         absent: bool,
     },
-    /// The text of the file cannot be changed by a splice that keeps the rest as it is.
-    Shape { path: PathBuf, why: &'static str },
-    /// The change would leave a file the typed parser refuses.
-    Result { key: String, error: String },
-    /// The file is a symbolic link.
-    Symlink { path: PathBuf },
+    Shape {
+        path: PathBuf,
+        why: &'static str,
+    },
+    Result {
+        key: String,
+        error: String,
+    },
+    Symlink {
+        path: PathBuf,
+    },
 }
 
 impl Error {
-    /// The exit code of this error.
     pub(crate) const fn exit(&self) -> Exit {
         match self {
             Self::EndpointNotUnicode
@@ -164,7 +157,6 @@ impl Error {
     }
 }
 
-/// The refusal of a `$TONGS_KEYBOARD_PROBE` that is no setting.
 fn bad_keyboard_probe(value: &OsStr) -> String {
     format!(
         "bad_keyboard_probe: ${KEYBOARD_PROBE_VAR} is {}, which is neither off nor a whole number of milliseconds from 1 to {} — use one of them, or unset it",
@@ -173,7 +165,6 @@ fn bad_keyboard_probe(value: &OsStr) -> String {
     )
 }
 
-/// `value` between quotes, with a line break or a byte that is not text escaped, so a refusal stays one line.
 #[expect(
     clippy::unnecessary_debug_formatting,
     reason = "the escapes are the point: the value is shown as it is, and never breaks the line"
@@ -182,7 +173,6 @@ fn escaped(value: &OsStr) -> String {
     format!("{value:?}")
 }
 
-/// The refusal of a variable of the words of [`MOTION_WORDS`] that holds none of them: its code, the variable and what it held.
 fn not_a_word(
     f: &mut fmt::Formatter<'_>,
     code: &str,
@@ -196,7 +186,6 @@ fn not_a_word(
     )
 }
 
-/// A key as a refusal names it: the path in backticks, or the whole file for the empty path.
 fn at(key: &str) -> String {
     if key.is_empty() {
         "the file".to_owned()
@@ -205,7 +194,6 @@ fn at(key: &str) -> String {
     }
 }
 
-/// The engines a refusal offers, or that there are none.
 fn engines(known: &[Name]) -> String {
     if known.is_empty() {
         "the file has no engines: add one under `engines`".to_owned()
@@ -216,7 +204,6 @@ fn engines(known: &[Name]) -> String {
 }
 
 impl fmt::Display for Error {
-    /// `<name>: <what> — <next step>` (R3, design §12).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoPlace(error) => fmt::Display::fmt(error, f),
@@ -347,7 +334,6 @@ impl fmt::Display for Error {
 }
 
 impl fmt::Display for EditRefused {
-    /// `<name>: <what> — <next step>` (R3, design §12).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Key { key, why, next } => write!(f, "config_edit_key: `{key}` {why} — {next}"),

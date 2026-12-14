@@ -1,10 +1,3 @@
-//! What `tongs doctor` prints from what a run found: the header, one row a check, the lines of what tongs will do about
-//! each gap, and the one closing line; or the same facts as one JSON object. Pure: no network, no clock, no file.
-//!
-//! A row is `✓` (passed, with its numbers), `✗` (failed, with its named reason) or `–` (the server declares nothing, or
-//! the check was not tried and why). The text is at most [`WIDTH`] columns; a server's own words (a build, a failure's
-//! message) are written out so that none reaches the terminal as a control.
-
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -25,111 +18,60 @@ use crate::exit::Exit;
 use crate::failure::of_probe;
 use crate::printed::inert;
 
-/// The columns a line of the report fits in.
 // PIN(2026-12-12): the width of a terminal that has not been resized: the report is read in the window the command was
 // typed in.
 pub(crate) const WIDTH: usize = 80;
 
-/// The columns a row's mark and label take before its text.
 const LABEL: usize = 10;
 
-/// What tongs does with a reuse rule it could not read; [`PASS_REUSE_SPEC`] is the way out where the server documents one.
 const NO_FLOOR: &str = "judge no request against a floor, so verdicts stay no_floor";
 
-/// The way out of [`NO_FLOOR`], said after it: the person's word for the rule, where the server's documentation names one.
 const PASS_REUSE_SPEC: &str = "pass --reuse SPEC if the server's documentation names a rule";
 
-/// What `--hosted-cache` is to a short prompt that cached nothing: the next step, since a probe's short prompts cannot
-/// reach a hosted cache's minimum and the flag's longer pairs can.
 const HOSTED_PROBE_STEP: &str =
     "run `tongs doctor --hosted-cache` to measure the rule from longer prompts";
 
-/// The fewest prompt tokens a hosted API's cache is documented to need before it holds anything (a
-/// `Granular` reuse rule counts 0 below its `min`). A probe's prompts are a few hundred tokens,
-/// so a server that reused nothing of them says nothing of a session's prompts, which are longer.
 // PIN(2026-12-13): design value [u], not measured here: design §4.3, "a hosted API documents
 // 1,024 and 128", as `tongs-fake`'s hosted profile pins it.
 const HOSTED_CACHE_MINIMUM: u64 = 1024;
 
-/// What the `budget` row says where the engine's entry names an `effort_field` that is no thinking budget
-/// ([`EntryBudget::OtherEffortField`]): tongs sends that for the effort and no `reasoning_budget`, whatever the server
-/// declares of one.
 const BUDGET_NOT_USED: &str = "not used: the engine's entry sets a non-budget effort_field, so tongs sends no thinking budget";
 
-/// What a run found, and who it was asked.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Seen<'a> {
-    /// The engine's id: the model the requests asked for and the software the connection named.
     pub(crate) id: &'a EngineId,
-    /// What the server declared at `/props`; `None` when it answered no such document.
     pub(crate) declared: Option<&'a Declaration>,
-    /// The window the engine's entry names (`context` in the config file), in tokens; `None` when it
-    /// names none. A session uses it over whatever the server declares, and the lines say where the
-    /// two differ.
     pub(crate) configured_window: Option<Tokens>,
-    /// What the questions came to.
     pub(crate) found: &'a Findings,
-    /// What the one request that asks whether the server refuses a thinking budget came to; `None` when it was not made:
-    /// the server declares one (or names it in a word tongs does not read), `$TONGS_ASK_BUDGET` is off, or the engine's
-    /// entry declares an `effort_field` that is no thinking budget, which tongs then never sends. It is not one of the
-    /// questions counted in [`Findings::requests`].
     pub(crate) budget: Option<BudgetAsked>,
-    /// The JSON field name used when asking for a thinking budget (`reasoning_budget` by default).
     pub(crate) budget_field: &'a str,
-    /// The budget value carried by the budget probe (the engine's default `medium`, 4096 by default).
     pub(crate) budget_tokens: ReasoningBudget,
-    /// Whether the engine's entry leaves a thinking budget to be sent ([`EntryBudget::Allowed`]) or names an `effort_field`
-    /// that is no thinking budget ([`EntryBudget::OtherEffortField`]): its requests then carry that for their effort and no
-    /// `reasoning_budget`, whatever the server declares of one, so the report says the budget is not used and asks for no
-    /// entry line.
     pub(crate) entry_budget: EntryBudget,
-    /// What `--hosted-cache` came to, when the flag was given and the plain questions left a hosted prompt cache's rule
-    /// unread: the granular probe's result, whose requests are counted in [`Findings::requests`]. `None` when nothing was
-    /// asked, and the `reuse` row and its line say what the plain questions showed.
     pub(crate) hosted_cache: Option<&'a GranularResult>,
 }
 
-/// Whether the engine's entry leaves a thinking budget to be sent, as [`Seen::budget`] and [`Seen::budget_field`] say, or
-/// names an `effort_field` that is no thinking budget, which is then what its requests carry for their effort.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EntryBudget {
-    /// The entry names no `effort_field`, or names `reasoning_budget`: a thinking budget is sent, or asked about, as the
-    /// rest of the report says.
     Allowed,
-    /// The entry names another `effort_field` (`reasoning_effort`, `thinking`, `template_kwargs`): no thinking budget is sent
-    /// whatever the server declares of one, so the `budget` row says that in place of what the server declares and of the
-    /// entry line it would otherwise ask for.
     OtherEffortField,
 }
 
-/// What became of the facts the run measured.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Kept<'a> {
-    /// The run measured no fact to keep.
     Nothing,
-    /// There is something to keep and `--save` was not given.
     NotAsked {
-        /// The reuse rule measured.
         reuse: Option<ReuseModel>,
-        /// The prompt rate measured, in tokens a second.
         rate: Option<Tokens>,
-        /// How the server declared it takes a thinking budget.
         budget: Option<ThinkingBudget>,
     },
-    /// `--save` wrote these facts, as the engine's, in the state directory `state`.
     Written {
-        /// The reuse rule written.
         reuse: Option<ReuseModel>,
-        /// The prompt rate written, in tokens a second.
         rate: Option<Tokens>,
-        /// How the server declared it takes a thinking budget, as written.
         budget: Option<ThinkingBudget>,
-        /// The state directory.
         state: &'a Path,
     },
 }
 
-/// How a row's mark reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mark {
     Passed,
@@ -147,15 +89,12 @@ impl Mark {
     }
 }
 
-/// One check's row.
 struct Row {
     mark: Mark,
     label: &'static str,
     text: String,
 }
 
-/// A check's row, from how it came out: `passed` writes the evidence of a pass, `none` what a server that declares
-/// nothing is said to.
 fn row<E>(
     label: &'static str,
     check: &Check<E>,
@@ -238,10 +177,6 @@ fn tools_text(seen: &ToolsSeen) -> String {
     format!("a native call with arguments that parse{rest}{clamped}")
 }
 
-/// The `reuse` row: what the plain questions showed, or, where `--hosted-cache` ran the granular probe over them
-/// ([`Seen::hosted_cache`]), what it came to: the rule measured, or the named way the rule stayed unread. The probe ran
-/// only where the questions could not read a hosted cache's rule, so its word stands over theirs, and nothing falls back
-/// to their row unsaid (R4).
 fn reuse_row(found: &Findings, hosted_cache: Option<&GranularResult>) -> Row {
     match hosted_cache {
         None => row("reuse", &found.reuse, reuse_text, "no rule can be read"),
@@ -293,7 +228,6 @@ fn reuse_row(found: &Findings, hosted_cache: Option<&GranularResult>) -> Row {
     }
 }
 
-/// The five rows, in the order a request settles them.
 fn rows(found: &Findings, hosted_cache: Option<&GranularResult>) -> [Row; 5] {
     [
         row(
@@ -319,12 +253,6 @@ fn rows(found: &Findings, hosted_cache: Option<&GranularResult>) -> [Row; 5] {
     ]
 }
 
-/// The row of the thinking budget: what the server declares of one at `/props`, in the one word read
-/// ([`Declaration::BUDGET_PER_REQUEST`]), else what the one probe request came to (`asked`). A 2xx without a declaration
-/// gives no sign the server read the field and is marked open (`–`), never passed (`✓`). Any other word is said as not
-/// declared, as the server wrote it, and nothing is guessed. It is a row of its own and not one of the checks. Where the
-/// engine's entry names an `effort_field` that is no thinking budget (`entry`), none is sent whatever the server says, and
-/// the row says so in place of what the server declares and of the entry line it would otherwise ask for.
 fn budget_row(
     declared: Option<&Declaration>,
     asked: Option<BudgetAsked>,
@@ -392,14 +320,11 @@ fn budget_row(
     }
 }
 
-/// One piece of a line that is not split across two lines: the glue that joins it to the piece before it, and its text.
 struct Atom {
     glue: &'static str,
     text: String,
 }
 
-/// The `atoms` on lines of at most [`WIDTH`] columns, the first after `first` and each later one indented by `indent`; an
-/// atom longer than a line is kept whole on its own, and a line break stands in for the glue before the atom it ends.
 fn wrap(out: &mut String, first: &str, indent: usize, atoms: &[Atom]) {
     let mut line = first.to_owned();
     let mut empty = true;
@@ -423,8 +348,6 @@ fn wrap(out: &mut String, first: &str, indent: usize, atoms: &[Atom]) {
     out.push('\n');
 }
 
-/// `text` on lines of at most [`WIDTH`] columns, the first after `first` and each later one indented by `indent`; a word
-/// longer than a line is kept whole on its own.
 fn put(out: &mut String, first: &str, indent: usize, text: &str) {
     let atoms: Vec<Atom> = inert(text)
         .split_whitespace()
@@ -436,9 +359,6 @@ fn put(out: &mut String, first: &str, indent: usize, text: &str) {
     wrap(out, first, indent, &atoms);
 }
 
-/// `parts` joined by ` · `, on lines of at most [`WIDTH`] columns that break between parts and never inside one, the first
-/// after `first` and each later one indented by `indent`. A part that is itself longer than a line breaks between its
-/// words, as [`put`] does.
 fn put_parts(out: &mut String, first: &str, indent: usize, parts: &[String]) {
     const JOIN: &str = " · ";
     let mut atoms = Vec::new();
@@ -463,18 +383,14 @@ fn put_parts(out: &mut String, first: &str, indent: usize, parts: &[String]) {
     wrap(out, first, indent, &atoms);
 }
 
-/// `yes` or `no`, for a declared boolean.
 const fn yes(declared: bool) -> &'static str {
     if declared { "yes" } else { "no" }
 }
 
-/// The header: the software and build, the model asked for, the slots and the window; then, when the server declared
-/// any, what its template and sight say.
 fn header(out: &mut String, seen: &Seen<'_>) {
     let declared = seen.declared.cloned().unwrap_or_default();
     let backend = (seen.id.backend != "unknown").then(|| seen.id.backend.clone());
     let name = match (declared.software.clone().or(backend), &declared.build) {
-        // A build that begins with the software's name (`bloomery-serve 0.4.6` of `bloomery`) already says it.
         (Some(name), Some(build)) if build.starts_with(&name) => build.clone(),
         (Some(name), Some(build)) => format!("{name} {build}"),
         (Some(name), None) => name,
@@ -531,7 +447,6 @@ fn header(out: &mut String, seen: &Seen<'_>) {
     put(out, "declares ", 2, &says.join(" · "));
 }
 
-/// The sentence that opens a line about a fact `--save` keeps: said with the condition until it is kept.
 fn later(kept: &Kept<'_>, line: &str) -> String {
     match kept {
         Kept::Written { .. } => line.to_owned(),
@@ -539,7 +454,6 @@ fn later(kept: &Kept<'_>, line: &str) -> String {
     }
 }
 
-/// What tongs does about the tool check.
 fn about_tools(check: &Check<ToolsSeen>) -> String {
     match check {
         Check::Passed(_) => "offer its tools and run the calls the model makes".to_owned(),
@@ -563,7 +477,6 @@ fn about_tools(check: &Check<ToolsSeen>) -> String {
     }
 }
 
-/// What tongs does with the counts of the prompt.
 fn about_counts(found: &Findings) -> Option<String> {
     if matches!(
         found.usage,
@@ -586,7 +499,6 @@ fn about_counts(found: &Findings) -> Option<String> {
     })
 }
 
-/// What tongs does with the prompt rate.
 fn about_speed(found: &Findings, kept: &Kept<'_>) -> Option<String> {
     match &found.speed {
         Check::Passed(seen) => Some(later(
@@ -602,9 +514,6 @@ fn about_speed(found: &Findings, kept: &Kept<'_>) -> Option<String> {
     }
 }
 
-/// What tongs does with the reuse rule. Where `--hosted-cache` ran the granular probe ([`Seen::hosted_cache`]), its word
-/// stands over the plain questions': a rule measured is used as any measured rule is, and every other outcome leaves no
-/// floor, said with why. A probe request that failed says its line nowhere, as a plain request that failed does.
 fn about_reuse(
     found: &Findings,
     kept: &Kept<'_>,
@@ -673,11 +582,6 @@ fn about_reuse(
     }
 }
 
-/// What tongs does with a reuse rule it could not read ([`NO_FLOOR`]). `reused_nothing_of` is the
-/// prompt of an exact repeat that reused nothing, where that is what failed: a prompt shorter than a
-/// hosted API's cache needs ([`HOSTED_CACHE_MINIMUM`]) is said with that, since a probe's prompts are
-/// a few hundred tokens and a session's are longer, and with `--hosted-cache` as the next step
-/// ([`HOSTED_PROBE_STEP`]).
 fn no_floor(reused_nothing_of: Option<Tokens>) -> String {
     let short = reused_nothing_of.is_some_and(|prompt| prompt.get() < HOSTED_CACHE_MINIMUM);
     if short {
@@ -689,16 +593,10 @@ fn no_floor(reused_nothing_of: Option<Tokens>) -> String {
     }
 }
 
-/// [`NO_FLOOR`] said with why (`why`): the reason the hosted granular probe left no rule, between the sentence and
-/// [`PASS_REUSE_SPEC`].
 fn no_floor_for(why: &str) -> String {
     format!("{NO_FLOOR}: {why}; {PASS_REUSE_SPEC}")
 }
 
-/// What tongs does with the window and the slots. Where the engine's entry names a window
-/// (`configured`), it is the one a session uses: over a window the server declares, which is then
-/// named as overridden, and in place of the advice to write one where the server declares none.
-/// Only an entry that names none leaves the server's window in use, with that advice.
 fn about_window(declared: Option<&Declaration>, configured: Option<Tokens>) -> Vec<String> {
     let window = declared.and_then(|declared| declared.window);
     let slots = declared.and_then(|declared| declared.slots);
@@ -730,14 +628,7 @@ fn about_window(declared: Option<&Declaration>, configured: Option<Tokens>) -> V
     lines
 }
 
-/// What tongs does with a thinking budget: where the server declared that it takes one, or the one probe did not
-/// refuse the field, ask for one by level, and by default, where the entry says nothing of how. It does so at every start,
-/// since a start reads the declaration, or asks once and keeps the answer, itself: `--save` is not what turns it on. `None`
-/// where the server says nothing and nothing was asked, and where the entry names an `effort_field` that is no thinking
-/// budget ([`EntryBudget::OtherEffortField`]), whatever the server says.
 fn about_budget(seen: &Seen<'_>) -> Option<String> {
-    // The entry's own field is what the requests carry for their effort: no thinking budget is asked for, whatever the
-    // server declares of one, so there is no line about one.
     if seen.entry_budget == EntryBudget::OtherEffortField {
         return None;
     }
@@ -766,7 +657,6 @@ fn about_budget(seen: &Seen<'_>) -> Option<String> {
     }
 }
 
-/// The lines after `tongs will:`, one a fact or gap.
 fn will(seen: &Seen<'_>, kept: &Kept<'_>) -> Vec<String> {
     let found = seen.found;
     let mut lines = Vec::new();
@@ -783,7 +673,6 @@ fn will(seen: &Seen<'_>, kept: &Kept<'_>) -> Vec<String> {
     lines
 }
 
-/// What the measured facts are called in a line that says what was or would be kept.
 fn facts_words(reuse: Option<ReuseModel>, rate: Option<Tokens>) -> String {
     let mut parts = Vec::new();
     if let Some(reuse) = reuse {
@@ -795,7 +684,6 @@ fn facts_words(reuse: Option<ReuseModel>, rate: Option<Tokens>) -> String {
     parts.join(" and ")
 }
 
-/// The thinking-budget fact as a line that says what was or would be kept calls it.
 fn budget_words(budget: ThinkingBudget, declared: bool, field: &str) -> String {
     match (budget, declared) {
         (ThinkingBudget::PerRequest, true) => {
@@ -810,7 +698,6 @@ fn budget_words(budget: ThinkingBudget, declared: bool, field: &str) -> String {
     }
 }
 
-/// Every fact a line says would be kept, the declared one after the measured.
 fn kept_words(
     reuse: Option<ReuseModel>,
     rate: Option<Tokens>,
@@ -826,8 +713,6 @@ fn kept_words(
     }
 }
 
-/// The sources of what was written: the measured facts are probed, the budget is declared when the server declared it and
-/// probed when one request that carried it showed it (`declared`).
 fn saved_words(
     reuse: Option<ReuseModel>,
     rate: Option<Tokens>,
@@ -853,8 +738,6 @@ fn saved_words(
     }
 }
 
-/// The last line: what was kept, or how to keep it; `declared` says the budget was declared by the server and not shown by one
-/// request.
 fn closing_of(kept: &Kept<'_>, declared: bool, field: &str) -> String {
     match kept {
         Kept::Nothing => "nothing saved: no check measured a fact to keep".to_owned(),
@@ -879,7 +762,6 @@ fn closing_of(kept: &Kept<'_>, declared: bool, field: &str) -> String {
     }
 }
 
-/// The report as it is printed: header, rows, what tongs will do, and the closing line.
 pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     let mut out = String::new();
     header(&mut out, seen);
@@ -918,7 +800,6 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     out
 }
 
-/// How a run ends: `0` when the engine can run a tool session, else the exit of what stopped it.
 pub(crate) fn exit(found: &Findings) -> Exit {
     if let Check::Failed(failure) = &found.usage
         && let Some(error) = failure.request()
@@ -929,8 +810,6 @@ pub(crate) fn exit(found: &Findings) -> Exit {
         Check::Passed(_) => Exit::Ok,
         Check::Failed(failure) => failure.request().map_or(Exit::Unavailable, of_probe),
         Check::NotChecked(Skipped::Bound) => Exit::TryAgain,
-        // The answer was cut by its limit, as `tongs run`'s is when it ends at the length limit: not a model that never
-        // calls a tool, which is what `Unavailable` says.
         Check::NotChecked(
             Skipped::CutByLimit { .. } | Skipped::CutNoRule { .. } | Skipped::HeldNothing,
         ) => Exit::Incomplete,
@@ -939,7 +818,6 @@ pub(crate) fn exit(found: &Findings) -> Exit {
     }
 }
 
-/// A check as a JSON object: its status, and what the status carries.
 fn check_json<E>(check: &Check<E>, passed: impl FnOnce(&E) -> Value) -> Value {
     match check {
         Check::Passed(seen) => json!({"status": "passed", "seen": passed(seen)}),
@@ -957,7 +835,6 @@ fn check_json<E>(check: &Check<E>, passed: impl FnOnce(&E) -> Value) -> Value {
     }
 }
 
-/// The server's declarations as a JSON object; every key is `null` where the server did not say it.
 fn declared_json(seen: &Seen<'_>) -> Value {
     let declared = seen.declared.cloned().unwrap_or_default();
     json!({
@@ -977,7 +854,6 @@ fn declared_json(seen: &Seen<'_>) -> Value {
     })
 }
 
-/// What the one probe request came to, as a JSON object; `null` when it was not made.
 fn budget_ask_json(asked: Option<BudgetAsked>, field: &str) -> Value {
     match asked {
         None => Value::Null,
@@ -991,7 +867,6 @@ fn budget_ask_json(asked: Option<BudgetAsked>, field: &str) -> Value {
     }
 }
 
-/// The facts that were or would be kept, as a JSON object.
 fn kept_json(kept: &Kept<'_>) -> Value {
     let (state, reuse, rate, budget) = match kept {
         Kept::Nothing => ("nothing_measured", None, None, None),
@@ -1015,8 +890,6 @@ fn kept_json(kept: &Kept<'_>) -> Value {
     })
 }
 
-/// What `--hosted-cache` came to, as the `reuse` check's object, in the shape of [`check_json`]'s: the rule measured,
-/// with the samples that proved it and the requests it cost, or the named way the rule stayed unread.
 fn hosted_json(granular: &GranularResult) -> Value {
     match granular {
         GranularResult::Measured(seen) => json!({
@@ -1063,8 +936,6 @@ fn hosted_json(granular: &GranularResult) -> Value {
     }
 }
 
-/// The report as one JSON object on one line, with the same facts as the text: the server's declarations, each check, the
-/// lines of what tongs will do, and what was kept.
 pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     let found = seen.found;
     let object = json!({

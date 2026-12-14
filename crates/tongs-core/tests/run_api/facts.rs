@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! The run on stored facts (design §4.2, §6.3, M1): a session reads its engine's facts from the fact store under the
-//! configured ones, its floors and verdicts follow them, and with a prefill rate the first-token limit is live.
 
 use std::sync::Arc;
 
@@ -19,7 +17,6 @@ fn typed(text: &str) -> UserInput {
     UserInput::typed(text)
 }
 
-/// Facts a probe recorded: live-append:1, exclusive, and `rate` tokens a second when given.
 fn probed(rate: Option<u64>) -> EngineFacts {
     let mut facts =
         EngineFacts::from_flags(Some("live-append:1"), Some(Tenancy::Exclusive)).unwrap();
@@ -92,7 +89,6 @@ async fn a_session_reads_its_engines_stored_facts_for_its_floors() {
     );
 }
 
-/// The facts a harness configured with `--reuse whole` (and no tenancy) reads over `store`.
 async fn rig_with_whole(store: Arc<MemStore>) -> EngineFacts {
     let rig = rig()
         .fact_store(store as _)
@@ -156,7 +152,6 @@ async fn with_a_prefill_rate_the_first_token_limit_is_live() {
         "a first delta before the limit lets the answer finish, however long it streams"
     );
 
-    // Guarded: a limit that never fires fails here instead of hanging.
     let failed = within(session.prompt(typed("And?"), CancellationToken::new())).await;
     let Err(RunError::Engine(EngineError::FirstTokenTimeout { waited })) = &failed else {
         panic!("no first delta within the limit ends the run first_token_timeout, not {failed:?}");
@@ -172,7 +167,6 @@ async fn with_a_prefill_rate_the_first_token_limit_is_live() {
     );
 }
 
-/// The first-token limit the first request announces, with a prefill rate of `rate` tokens a second stored.
 async fn first_limit(rate: u64) -> Millis {
     let store = Arc::new(MemStore::new());
     store
@@ -223,7 +217,6 @@ async fn the_first_token_limit_is_30_s_plus_the_request_read_cold_at_the_rate() 
     );
 }
 
-/// The first-token limit the first request announces when it carries `prompt` and the engine's stored facts are `facts`.
 async fn limit_of(facts: &EngineFacts, prompt: &str) -> Millis {
     let store = Arc::new(MemStore::new());
     store.write_facts(&engine_id(), facts).await.unwrap();
@@ -262,10 +255,6 @@ async fn limit_of(facts: &EngineFacts, prompt: &str) -> Millis {
 #[tokio::test]
 async fn a_limit_from_a_probed_rate_does_not_cut_off_a_60k_token_prompt_on_an_engine_three_times_slower()
  {
-    // A probe read a short prompt at 909 tokens a second. The engine reads a 60,000 token prompt at a third of that:
-    // 303 tokens a second, so 60,000 tokens take 198,020 ms to read, and the first token comes after that. A token is
-    // at least a byte, so the request of 60,000 tokens is at least 60,000 bytes long: the prompt below has that many
-    // bytes, and the limit, which counts bytes for tokens, cannot be larger for a request with fewer tokens.
     let prompt = "x".repeat(60_000);
     let probed_rate = 909;
     let slow = PrefillRate::per_second(Tokens::new(probed_rate / 3)).unwrap();
@@ -275,8 +264,6 @@ async fn a_limit_from_a_probed_rate_does_not_cut_off_a_60k_token_prompt_on_an_en
         limit.get() > first_token_at,
         "a first token 30 s after a read of 198,020 ms is inside the limit: {limit} against {first_token_at} ms"
     );
-    // With the limit as the rate alone gives it (the same facts as a configured rate), the same engine is cut off, which
-    // is what the probed rate's margin prevents.
     let mut configured = probed(Some(probed_rate));
     if let Some(rate) = configured.prefill.as_mut() {
         rate.source = FactSource::Configured;
@@ -286,7 +273,6 @@ async fn a_limit_from_a_probed_rate_does_not_cut_off_a_60k_token_prompt_on_an_en
         bare.get() < first_token_at,
         "a rate somebody configured as the slowest is not given the margin: {bare} against {first_token_at} ms"
     );
-    // The margin is the whole difference: the read time, 4 times, over the same 30 s.
     assert_eq!(
         limit.get() - FIRST_TOKEN_BASE_MS,
         4 * (bare.get() - FIRST_TOKEN_BASE_MS),
@@ -294,7 +280,6 @@ async fn a_limit_from_a_probed_rate_does_not_cut_off_a_60k_token_prompt_on_an_en
     );
 }
 
-/// Design §6.3's 30 s, which the limit adds to the time to read the request.
 const FIRST_TOKEN_BASE_MS: u64 = 30_000;
 
 #[tokio::test]

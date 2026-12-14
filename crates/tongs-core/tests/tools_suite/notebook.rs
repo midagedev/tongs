@@ -1,8 +1,3 @@
-//! The notes files (design §7.7): what a note's text may be, how a line reads, and what a save and a forget do to a file
-//! on a real disk: the bytes written, the bound, the refusals by name, the lock between writers.
-//!
-//! The expected bytes are written out here, never built with the code under test.
-
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -15,12 +10,10 @@ use tongs_core::store::HistoryKey;
 
 use crate::support::TempDir;
 
-/// A notebook over a memory folder in `dir`, for the work folder `/work/app`, on 2026-12-12.
 fn notebook(dir: &TempDir) -> Notebook {
     on(dir, || Day::new(2026, 12, 12))
 }
 
-/// A notebook whose seat for the day is `today`.
 fn on(dir: &TempDir, today: fn() -> Option<Day>) -> Notebook {
     Notebook::new(places(dir), Arc::new(today))
 }
@@ -40,7 +33,6 @@ fn bytes_of(path: &Path) -> Vec<u8> {
     fs::read(path).expect("the file is there")
 }
 
-/// A text of exactly `len` bytes that starts with `head`.
 fn sized(head: &str, len: usize) -> String {
     let mut text = head.to_owned();
     while text.len() < len {
@@ -59,7 +51,6 @@ fn a_note_is_one_line_of_at_most_400_bytes_and_each_refusal_has_its_name() {
     let refused = NoteText::new(&over).expect_err("401 bytes");
     assert_eq!(refused, MemoryError::TooLong { bytes: 401 });
     assert_eq!(refused.name(), "memory_line_too_long");
-    // A multi-byte character counts by its bytes: 134 of 3 bytes is 402.
     assert_eq!(
         NoteText::new(&"가".repeat(134)),
         Err(MemoryError::TooLong { bytes: 402 })
@@ -184,14 +175,12 @@ fn the_same_text_twice_is_already_saved_and_the_file_is_not_touched() {
     let book = notebook(&dir);
     book.save(Scope::Folder, &text("same")).expect("first");
     let before = bytes_of(places(&dir).file(Scope::Folder));
-    // A later day does not make it a new note: the text is what is compared.
     let later = on(&dir, || Day::new(2027, 1, 5));
     assert_eq!(
         later.save(Scope::Folder, &text("same")),
         Ok(Saved::AlreadySaved)
     );
     assert_eq!(bytes_of(places(&dir).file(Scope::Folder)), before);
-    // A line the person wrote without a date is the same note.
     fs::write(places(&dir).file(Scope::User), "- by hand\nplain line\n").expect("write");
     for same in ["by hand", "plain line"] {
         assert_eq!(
@@ -215,7 +204,6 @@ fn the_same_text_twice_is_already_saved_and_the_file_is_not_touched() {
 fn a_full_file_refuses_the_save_by_name_with_its_three_oldest_lines_and_is_never_trimmed() {
     let dir = TempDir::new("notebook_full");
     let book = notebook(&dir);
-    // 20 lines of "- 2026-12-12 " (13) + 395 + "\n" = 409 bytes: 8180 of 8192.
     let texts: Vec<String> = (0..20)
         .map(|n| sized(&format!("note {n:02} "), 395))
         .collect();
@@ -255,7 +243,6 @@ fn a_full_file_refuses_the_save_by_name_with_its_three_oldest_lines_and_is_never
 fn a_file_may_reach_exactly_8192_bytes_and_one_byte_more_is_refused() {
     let dir = TempDir::new("notebook_edge");
     let book = notebook(&dir);
-    // Seven lines of 1,000 bytes and one of 778 are 7,778; a 400-byte note is 13 + 400 + 1 = 414 more: 8,192.
     let mut body = String::new();
     for _ in 0..7 {
         body.push_str(&"y".repeat(999));

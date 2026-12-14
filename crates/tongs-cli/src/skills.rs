@@ -1,16 +1,3 @@
-//! Host-side Agent Skills discovery and formatting for `tongs chat`, `tongs run PROMPT` and
-//! `tongs config --system`.
-//!
-//! Discovery order (first found wins on a name clash):
-//! 1. `<work folder>/.tongs/skills/<name>/SKILL.md` (project)
-//! 2. `<work folder>/.agents/skills/<name>/SKILL.md` (project)
-//! 3. `<work folder>/.claude/skills/<name>/SKILL.md` (project)
-//! 4. `$XDG_CONFIG_HOME/tongs/skills/` (or tongs's config folder), `~/.agents/skills/`,
-//!    `~/.claude/skills/` (yours)
-//!
-//! `--no-project-file` drops project skills (roots 1–3) along with `AGENTS.md`/`CLAUDE.md`.
-//! `--no-skills`, `skills: "off"` in config, and `--no-tools` load no skills at all.
-
 use std::path::{Path, PathBuf};
 
 use tongs_core::skills::{SkillCatalog, SkillOrigin, SkillRoot, SkippedSkillKind};
@@ -25,7 +12,6 @@ use crate::chat::under_home;
 use crate::config::{self, Skills};
 use crate::state_dir::{Os, first_absolute};
 
-/// Resolves the ordered list of skills directories for `work_root`, `project`, `os` and `env`.
 pub(crate) fn roots(
     work_root: &Path,
     project: ProjectFile,
@@ -78,7 +64,6 @@ pub(crate) fn roots(
     out
 }
 
-/// The person's home directory, if set to an absolute path in `env`.
 fn home_dir(os: Os, env: Env<'_>) -> Option<PathBuf> {
     let vars: &[&str] = match os {
         Os::Unix | Os::Macos => &["HOME"],
@@ -87,10 +72,6 @@ fn home_dir(os: Os, env: Env<'_>) -> Option<PathBuf> {
     first_absolute(os, vars, env).map(|(_, path)| path)
 }
 
-/// Discovers skills according to `setting`, `no_tools` and `project`.
-///
-/// Returns an empty catalog without touching the filesystem when `setting == Skills::Off` or
-/// `no_tools` is true.
 pub(crate) fn discover(
     setting: Skills,
     no_tools: bool,
@@ -105,8 +86,6 @@ pub(crate) fn discover(
     SkillCatalog::discover(&roots(work_root, project, os, env))
 }
 
-/// The first-screen dim start row naming how many skills are loaded (`skills: 5 (2 project, 3 yours)`),
-/// or `None` when none are loaded.
 pub(crate) fn start_count_row(catalog: &SkillCatalog) -> Option<String> {
     if catalog.listed.is_empty() {
         return None;
@@ -126,7 +105,6 @@ pub(crate) fn start_count_row(catalog: &SkillCatalog) -> Option<String> {
     Some(format!("skills: {total} ({})", parts.join(", ")))
 }
 
-/// Why skills are off for this chat, or `None` when skills are enabled.
 pub(crate) fn off_reason(flag: SkillsUse, setting: Skills, no_tools: bool) -> Option<String> {
     if no_tools {
         Some("--no-tools was given".to_owned())
@@ -139,8 +117,6 @@ pub(crate) fn off_reason(flag: SkillsUse, setting: Skills, no_tools: bool) -> Op
     }
 }
 
-/// The loaded skills that can be invoked as `/<name> [text]` (excluding any whose name matches a
-/// built-in slash command, which always wins).
 pub(crate) fn commands(catalog: &SkillCatalog) -> Vec<SkillCommand> {
     let builtins = slash_words();
     catalog
@@ -154,7 +130,6 @@ pub(crate) fn commands(catalog: &SkillCatalog) -> Vec<SkillCommand> {
         .collect()
 }
 
-/// The `/skills` view model for `tongs-tui`.
 pub(crate) fn listing(catalog: &SkillCatalog, off: Option<String>) -> SkillListing {
     let builtins = slash_words();
     SkillListing {
@@ -198,8 +173,6 @@ pub(crate) fn listing(catalog: &SkillCatalog, off: Option<String>) -> SkillListi
     }
 }
 
-/// Named rows reporting malformed skills skipped during discovery, once at start. What to do about one is said by what is
-/// wrong: a symlink whose target is gone has no `SKILL.md` to fix, so its row says to remove or mend the link.
 pub(crate) fn skipped_rows(catalog: &SkillCatalog) -> Vec<String> {
     catalog
         .skipped
@@ -297,8 +270,6 @@ mod tests {
         );
     }
 
-    // 2026-12-13: a skill folder that is a broken symlink has no `SKILL.md` to fix, so its row says what to do with the link;
-    // every other skipped skill keeps the line that sends the person to its file.
     #[test]
     fn skipped_rows_say_what_to_do_about_a_broken_symlink_and_about_any_other_skipped_skill() {
         let skipped = |kind: SkippedSkillKind, reason: &str| tongs_core::skills::SkippedSkill {

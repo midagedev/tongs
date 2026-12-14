@@ -1,5 +1,3 @@
-//! Scripted sessions: the messages a runtime would send, with the clock the runtime would stamp.
-
 use std::fmt::Write as _;
 
 use tongs_tui::{
@@ -22,12 +20,10 @@ impl Script {
         }
     }
 
-    /// The clock's reading now, in milliseconds.
     pub(crate) fn now(&self) -> u64 {
         self.t
     }
 
-    /// Advances the clock by `ms`, one tick every 80 ms as a running turn would ask for.
     pub(crate) fn wait(&mut self, ms: u64) -> &mut Script {
         let end = self.t + ms;
         while self.t + 80 <= end {
@@ -65,7 +61,6 @@ impl Script {
         self
     }
 
-    /// Types `text` a character at a time, `per_char` milliseconds apart, as a person would.
     pub(crate) fn typing(&mut self, text: &str, per_char: u64) -> &mut Script {
         for c in text.chars() {
             self.msgs.push(Msg::Key(Key::char(c)));
@@ -94,7 +89,6 @@ impl Script {
         self
     }
 
-    /// Streams `text` a word at a time, `per_word` milliseconds apart.
     pub(crate) fn stream(&mut self, text: &str, per_word: u64) -> &mut Script {
         for piece in text.split_inclusive(' ') {
             self.text(piece).wait(per_word);
@@ -115,7 +109,6 @@ impl Script {
     }
 }
 
-/// Long enough for every animation to reach its end state (the header and the meter settle in about a second).
 const SETTLED_MS: u64 = 1_200;
 
 const ANSWER: &str = "The parser fails on the **empty input** case.\n\n\
@@ -155,12 +148,10 @@ fn tree() -> TreeSnapshot {
     }
 }
 
-/// The opening of a new session: Gleed is idle, it holds nothing.
 fn opened(s: &mut Script) -> &mut Script {
     opened_holding(s, Held::Empty)
 }
 
-/// The opening of a reopened session, Gleed in the pose the engine's state names.
 fn opened_holding(s: &mut Script, held: Held) -> &mut Script {
     s.ev(UiEvent::Opened {
         model: "qwen3.8-27b q4".to_owned(),
@@ -215,21 +206,18 @@ pub(crate) fn header() -> Vec<Msg> {
     s.msgs
 }
 
-/// A reopened session the engine can continue at once.
 pub(crate) fn header_warm() -> Vec<Msg> {
     let mut s = Script::new();
     opened_holding(&mut s, Held::Warm).wait(400);
     s.msgs
 }
 
-/// A reopened session the engine must read again.
 pub(crate) fn header_cold() -> Vec<Msg> {
     let mut s = Script::new();
     opened_holding(&mut s, Held::Cold).wait(400);
     s.msgs
 }
 
-/// A reopened session whose engine state the core does not know.
 pub(crate) fn header_unknown() -> Vec<Msg> {
     let mut s = Script::new();
     opened_holding(&mut s, Held::Unknown).wait(400);
@@ -263,7 +251,6 @@ pub(crate) fn streaming_markdown() -> Vec<Msg> {
     s.msgs
 }
 
-/// A thought long enough to fill the live section and push its oldest rows out of the top.
 const LONG_THOUGHT: &str = "Look at the failing test first.\n\
 It calls parse with an empty string, and the test expects Ok(vec![]) for it.\n\
 The parser fails on the empty input case: the loop starts before anything checks the source.\n\
@@ -277,8 +264,6 @@ Nothing else calls parse with an empty source, so the early return changes no ot
 Let me look at the test file too, to be sure the empty case is the one that fails and not a second one.\n\
 The second case in the file is a single item, and it passes, so the empty case is the one to fix.";
 
-/// A thought shown whole (`show.thinking` `full`, the default) while the model thinks: the head row `· thinking…` and
-/// the newest rows of its text under it.
 pub(crate) fn thinking() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
@@ -286,8 +271,6 @@ pub(crate) fn thinking() -> Vec<Msg> {
     s.msgs
 }
 
-/// The same thought held open in place by `Ctrl-E`: every row the screen has under the head, and the hint row says
-/// `^E fold`.
 pub(crate) fn thinking_all() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
@@ -296,7 +279,6 @@ pub(crate) fn thinking_all() -> Vec<Msg> {
     s.msgs
 }
 
-/// The same thought as one row (`show.thinking` `line`): the line being written, cut from its start.
 pub(crate) fn thinking_line() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::ShowIs {
@@ -308,8 +290,6 @@ pub(crate) fn thinking_line() -> Vec<Msg> {
     s.msgs
 }
 
-/// A thought shown whole after it ended, between the tool rows: `· thought for 3s (+K earlier lines)` and its last
-/// rows in the scrollback, then the tool row that made it final.
 pub(crate) fn thought_done() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
@@ -414,8 +394,6 @@ pub(crate) fn meter_switch() -> Vec<Msg> {
     s.msgs
 }
 
-/// The run after a switch makes three requests: the meter is the last one's, and the row under it is what the switch's
-/// first request re-read, beside the bound the switch line quoted.
 pub(crate) fn meter_move() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("and the tests?").enter().wait(160);
@@ -494,13 +472,10 @@ pub(crate) fn approval() -> Vec<Msg> {
         guard: None,
     })
     .wait(2_000);
-    // Stray letters are not choices: the card keeps the keys and the composer gets none of them.
     s.typed("qx").wait(80);
     s.msgs
 }
 
-/// A call to a tool of an MCP server whose arguments are longer than a card's line: the card names the tool and the server,
-/// and shows the arguments the model sent.
 pub(crate) fn approval_mcp() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("find it").enter().wait(160);
@@ -536,7 +511,6 @@ pub(crate) fn approval_diff() -> Vec<Msg> {
     s.msgs
 }
 
-/// A write into `.git`: the card says in words why it asks whatever the mode is, shows the change, and offers no "always".
 pub(crate) fn approval_protected() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("set the hook up").enter().wait(160);
@@ -554,7 +528,6 @@ pub(crate) fn approval_protected() -> Vec<Msg> {
     s.msgs
 }
 
-/// A diff longer than any card: forty-odd lines, one of them wider than the screen.
 fn long_diff() -> String {
     let mut diff = String::from(
         "@@ -40,8 +40,46 @@ impl Lexer {\n fn next_token(&mut self) -> Option<Token> {\n",
@@ -585,14 +558,12 @@ fn long_approval(s: &mut Script) -> &mut Script {
     .wait(800)
 }
 
-/// The card of a long diff: cut with a count, and the key that shows all of it.
 pub(crate) fn approval_long() -> Vec<Msg> {
     let mut s = Script::new();
     long_approval(&mut s);
     s.msgs
 }
 
-/// The long diff's whole view, a page down.
 pub(crate) fn approval_whole() -> Vec<Msg> {
     let mut s = Script::new();
     long_approval(&mut s);
@@ -601,13 +572,13 @@ pub(crate) fn approval_whole() -> Vec<Msg> {
     s.msgs
 }
 
-// RE-PIN 2026-12-11: the resume card of this scene and of `restored` says both numbers whatever the word
-// (`N tokens kept · re-read up to M`), and its word is `Price::held`'s: warm while the engine keeps at least what it may
-// read again. The snapshots `resume_fork_*` and `restored_*` were written again by hand (no test writes files on the
-// machine the suite runs on): the whole line at 100 and 80 cells, the short word at 40 (`cold · 0 kept · re-read up to
-// 14k`), the word alone at 20 where no pair of numbers fits. Derivation: 2 + 11 + 44 = 57 cells for the long cold line,
-// 2 + 4 + 29 = 35 for the short one. FAIL-first: the card's test and the rule's boundary test were red against the rule
-// they replace (`kept > 0` read `Warm` for 21 kept against 22).
+// RE-PIN(2026-12-11): the resume card of this scene and of `restored` says both numbers whatever the word (`N tokens
+// kept · re-read up to M`), and its word is `Price::held`'s: warm while the engine keeps at least what it may read
+// again. The snapshots `resume_fork_*` and `restored_*` were written again by hand (no test writes files on the machine
+// the suite runs on): the whole line at 100 and 80 cells, the short word at 40 (`cold · 0 kept · re-read up to 14k`),
+// the word alone at 20 where no pair of numbers fits. Derivation: 2 + 11 + 44 = 57 cells for the long cold line, 2 + 4
+// + 29 = 35 for the short one. FAIL-first: the card's test and the rule's boundary test were red against the rule they
+// replace (`kept > 0` read `Warm` for 21 kept against 22).
 pub(crate) fn resume_fork() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::Resumed {
@@ -691,7 +662,7 @@ pub(crate) fn cancel() -> Vec<Msg> {
     s.msgs
 }
 
-// RE-PIN 2026-12-12: the status rule's lead is Gleed's eyes and a space, three cells, from 41 columns up, where it was
+// RE-PIN(2026-12-12): the status rule's lead is Gleed's eyes and a space, three cells, from 41 columns up, where it was
 // the ember's glyph and a space or the quiet clock's two blanks, two; below 41 the rule has no lead. 121 existing
 // snapshots changed and 25 were added (the five `gleed_*` scenes below at the four sizes, and their `nocolor_gleed_*`
 // forms). The suite wrote them again (`INSTA_UPDATE=new INSTA_FORCE_PASS=1`; the `assertion_line` line a new file
@@ -701,51 +672,45 @@ pub(crate) fn cancel() -> Vec<Msg> {
 // at 80x24 (`nocolor_approval_80x24` with them), and 60 below, 30 at each of 40x12 and 20x3. From 41 up, in all 61 the
 // row's first two cells become the eyes and a space, every cell after them stands one cell further right, in text and
 // in style, in both palettes, and the rule gives up one cell (the ticks after a turn, where the row was a lead and a
-// rule alone, are the same: the eyes take the lead's cell and the cell after it, and the rule gives up its last).
-// At 40 and below the row has no lead: the words stand two cells further left and the rule is two cells longer. The
-// eyes start at 41 and not at 40, the opening's width, since at 40 their three cells leave the breadcrumb's path seven
-// cells where it needs eight. In `waiting_engine_20x3` alone the room goes to a word (`engine (6s)` became
-// `waiting: engine (6s)`, nineteen cells).
-// The working scenes show the eyes at the frame their clock reads, the wink's second frame. FAIL-first: the tests
-// that read the lead (`status.rs`'s `wait_and_refusal_grammar`, `view.rs`'s rule tests, `state.rs`'s and `ui.rs`'s
-// rows) were red against the old lead, and against a lead of the eyes with no space; the row tests at 40 and 41
-// columns were red against the eyes from 40.
-// RE-PIN 2026-12-12, the other cards' ambiguous glyphs: two became narrow ones of the same meaning, one cell
-// for one. The price's "about" mark `≈` is `~` (`re-read up to 14k ~ 6 s`), and the whole view's range reads
-// `22-42 of 45`. 14 existing snapshots changed: `approval_whole_100x30`, `approval_whole_80x24`, `resume_fork_100x30`,
-// `resume_fork_80x24`, `sessions_100x30`, `sessions_80x24`, `sessions_40x12`, `sessions_unknown_100x30`,
-// `sessions_unknown_80x24`, `sessions_unknown_40x12`, `tree_overlay_100x30`, `tree_overlay_80x24`,
-// `nocolor_sessions_80x24` and `nocolor_tree_overlay_80x24`, 26 rows in all, written again as above and compared cell
-// by cell: each row differs from the one it replaced in those cells alone, so no style plane changed. FAIL-first: the
-// six tests that read the two glyphs and `no_card_draws_an_ambiguous_or_wide_glyph_it_has_not_named` were red while
-// the old glyphs were still drawn.
+// rule alone, are the same: the eyes take the lead's cell and the cell after it, and the rule gives up its last). At 40
+// and below the row has no lead: the words stand two cells further left and the rule is two cells longer. The eyes
+// start at 41 and not at 40, the opening's width, since at 40 their three cells leave the breadcrumb's path seven cells
+// where it needs eight. In `waiting_engine_20x3` alone the room goes to a word (`engine (6s)` became `waiting: engine
+// (6s)`, nineteen cells). The working scenes show the eyes at the frame their clock reads, the wink's second frame.
+// FAIL-first: the tests that read the lead (`status.rs`'s `wait_and_refusal_grammar`, `view.rs`'s rule tests,
+// `state.rs`'s and `ui.rs`'s rows) were red against the old lead, and against a lead of the eyes with no space; the row
+// tests at 40 and 41 columns were red against the eyes from 40. RE-PIN 2026-12-12, the other cards' ambiguous glyphs:
+// two became narrow ones of the same meaning, one cell for one. The price's "about" mark `≈` is `~` (`re-read up to 14k
+// ~ 6 s`), and the whole view's range reads `22-42 of 45`. 14 existing snapshots changed: `approval_whole_100x30`,
+// `approval_whole_80x24`, `resume_fork_100x30`, `resume_fork_80x24`, `sessions_100x30`, `sessions_80x24`,
+// `sessions_40x12`, `sessions_unknown_100x30`, `sessions_unknown_80x24`, `sessions_unknown_40x12`,
+// `tree_overlay_100x30`, `tree_overlay_80x24`, `nocolor_sessions_80x24` and `nocolor_tree_overlay_80x24`, 26 rows in
+// all, written again as above and compared cell by cell: each row differs from the one it replaced in those cells
+// alone, so no style plane changed. FAIL-first: the six tests that read the two glyphs and
+// `no_card_draws_an_ambiguous_or_wide_glyph_it_has_not_named` were red while the old glyphs were still drawn.
 
-// RE-PIN 2026-12-13: the menus. 21 existing snapshots changed, written again by the suite (`INSTA_UPDATE=new
+// RE-PIN(2026-12-13): the menus. 21 existing snapshots changed, written again by the suite (`INSTA_UPDATE=new
 // INSTA_FORCE_PASS=1`; the `assertion_line` line a new file carries was taken out, as no other file has one) after each
 // new file was compared with the one it replaced, text and style planes. Four things changed, each in the rows it names
-// alone. (1) While `/mode`'s menu is open and the input is empty, the hint row is the menu's keys (`↑↓ move  ⏎ choose  esc
-// close`) where it was the composer's: `slash_mode_{100x30,80x24,40x12}` and `short_slash_mode_{80x8,40x8}`; the status
-// line at its right then also fits the session's title, which it shows only beside every key, as the row has three keys
-// to name and not four. (2) `/model` with the config's three engines is a menu (title, `▸ fast`, `local`, `zai`) where it
-// was a wrapped sentence of rows: `slash_model_{100x30,80x24,40x12,20x3}`, and the hint row as in (1). (3) An answer with
-// rows above the top of the screen has the dim line `↑ N lines above` over the status rule, until the next key:
-// `slash_help_{40x12,20x3}` and the 20x3 snapshots of `shell_refused`, `slash_unknown`, `slash_mode_refused`,
-// `slash_model_{unknown,busy,already,switched}` and `tool_blind_image`, where the line takes the row the last row of the
-// answer (a blank one) had. (4) The session list with more cards than rows says how many it hides: `sessions_40x12` and
-// `sessions_unknown_40x12` have `… 1 more` in the row after the third card, where the row was blank. No other row of any
-// of the 21 differs. FAIL-first: `state/tests/menu.rs`, `layout/tests.rs` and `tests/ui/short.rs` read each of the four
-// and were red against the commit before (no menu keys, no `Cell`, no note).
+// alone. (1) While `/mode`'s menu is open and the input is empty, the hint row is the menu's keys (`↑↓ move ⏎ choose
+// esc close`) where it was the composer's: `slash_mode_{100x30,80x24,40x12}` and `short_slash_mode_{80x8,40x8}`; the
+// status line at its right then also fits the session's title, which it shows only beside every key, as the row has
+// three keys to name and not four. (2) `/model` with the config's three engines is a menu (title, `▸ fast`, `local`,
+// `zai`) where it was a wrapped sentence of rows: `slash_model_{100x30,80x24,40x12,20x3}`, and the hint row as in (1).
+// (3) An answer with rows above the top of the screen has the dim line `↑ N lines above` over the status rule, until
+// the next key: `slash_help_{40x12,20x3}` and the 20x3 snapshots of `shell_refused`, `slash_unknown`,
+// `slash_mode_refused`, `slash_model_{unknown,busy,already,switched}` and `tool_blind_image`, where the line takes the
+// row the last row of the answer (a blank one) had. (4) The session list with more cards than rows says how many it
+// hides: `sessions_40x12` and `sessions_unknown_40x12` have `… 1 more` in the row after the third card, where the row
+// was blank. No other row of any of the 21 differs. FAIL-first: `state/tests/menu.rs`, `layout/tests.rs` and
+// `tests/ui/short.rs` read each of the four and were red against the commit before (no menu keys, no `Cell`, no note).
 
-/// Gleed's eyes while the machine works and nothing else is alive: a turn begun, nothing back yet. The clock's fifth
-/// tick (400 ms) is the wink's second frame, the left eye shut: the first frame is the open gaze the still eyes
-/// have, and a still of it would not tell the wink from them.
 pub(crate) fn gleed_working() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(400);
     s.msgs
 }
 
-/// Gleed's eyes while a card waits for the person: narrowed to slits, still. Nothing else is on screen.
 pub(crate) fn gleed_waiting() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("clean the build").enter().wait(160);
@@ -763,7 +728,6 @@ pub(crate) fn gleed_waiting() -> Vec<Msg> {
     s.msgs
 }
 
-/// Gleed's eyes while the person's stop is on its way: shut, still.
 pub(crate) fn gleed_failed() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("explain the parser")
@@ -774,8 +738,6 @@ pub(crate) fn gleed_failed() -> Vec<Msg> {
     s.msgs
 }
 
-/// Gleed's eyes while a turn works and another row carries the ember: a tool runs, and the eyes at the rule's left end
-/// are open and still, with the quiet clock.
 pub(crate) fn gleed_idle() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
@@ -788,7 +750,6 @@ pub(crate) fn gleed_idle() -> Vec<Msg> {
     s.msgs
 }
 
-/// Gleed's eyes for the ticks after a turn ended well, before its words come: shut, still, one tick in.
 pub(crate) fn gleed_done() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("and the docs?").enter().wait(1_000);
@@ -907,11 +868,6 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
     ]
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The todo list in each of its states. The host says the session lists the tool when it opens (`Todo::Is`); the list
-// is the model's four steps of the empty-input fix. The first five are the demo's `--todo` logs (`demo/todo-*.jsonl`).
-
-/// The model's list of the empty-input fix, as it sends it four steps in.
 const TODO_FOUR: [(&str, Mark); 4] = [
     ("read the parser", Mark::Done),
     ("fix the bound", Mark::Doing),
@@ -932,7 +888,6 @@ fn todo_list(items: &[(&str, Mark)]) -> TodoList {
     .expect("the model's list holds one doing item at most")
 }
 
-/// A session that lists the `todo` tool, with its status line fed, as [`slash_session`]'s.
 fn todo_session(s: &mut Script) {
     opened(s);
     s.ev(UiEvent::Todo {
@@ -951,8 +906,6 @@ fn todo_session(s: &mut Script) {
     s.wait(SETTLED_MS);
 }
 
-/// The person asks for the fix step by step, and the model sends the list: the call's row is in the transcript and the
-/// checklist is live above the status rule, its doing row carrying the ember (no tool runs, no text is shown).
 fn todo_run(s: &mut Script) -> &mut Script {
     s.typing("fix the empty-input case, step by step", 40)
         .enter()
@@ -966,7 +919,6 @@ fn todo_run(s: &mut Script) -> &mut Script {
     s.wait(640)
 }
 
-/// Live: the run works on the list; `✓ 1 done`, the doing row, two pending items, a blank row above at 24 rows and up.
 pub(crate) fn todo_live() -> Vec<Msg> {
     let mut s = Script::new();
     todo_session(&mut s);
@@ -974,8 +926,6 @@ pub(crate) fn todo_live() -> Vec<Msg> {
     s.msgs
 }
 
-/// Stopped: the person pressed Esc while the model worked on the second step. The checklist is gone in the same frame
-/// and one dim row says where it stopped.
 pub(crate) fn todo_stopped() -> Vec<Msg> {
     let mut s = Script::new();
     todo_session(&mut s);
@@ -989,7 +939,6 @@ pub(crate) fn todo_stopped() -> Vec<Msg> {
     s.msgs
 }
 
-/// Left: the model ended the run with two steps not done; one dim row says how many are left.
 pub(crate) fn todo_left() -> Vec<Msg> {
     let mut s = Script::new();
     todo_session(&mut s);
@@ -1004,8 +953,6 @@ pub(crate) fn todo_left() -> Vec<Msg> {
     s.msgs
 }
 
-/// Carried: the person sends another message with two steps left from the run before. The list rests: one dim row says
-/// it is there, and no checklist is drawn until the model sends the list again.
 pub(crate) fn todo_carried() -> Vec<Msg> {
     let mut s = Script::new();
     todo_session(&mut s);
@@ -1027,7 +974,6 @@ pub(crate) fn todo_carried() -> Vec<Msg> {
     s.msgs
 }
 
-/// All done: the model's last call marks every step done (`✓ todo  4/4 done`), and the run's end says nothing more.
 pub(crate) fn todo_all_done() -> Vec<Msg> {
     let mut s = Script::new();
     todo_session(&mut s);
@@ -1044,7 +990,6 @@ pub(crate) fn todo_all_done() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/todo`: the whole list with its numbers; the list rests between runs, so its doing item is drawn paused.
 pub(crate) fn todo_slash() -> Vec<Msg> {
     let mut s = Script::new();
     todo_session(&mut s);
@@ -1057,7 +1002,6 @@ pub(crate) fn todo_slash() -> Vec<Msg> {
     s.msgs
 }
 
-/// A session just opened, with the status line fed, so the hint row has its gauge beside what the commands offer.
 fn slash_session(s: &mut Script) {
     opened(s).wait(SETTLED_MS);
     s.ev(UiEvent::Context {
@@ -1070,7 +1014,6 @@ fn slash_session(s: &mut Script) {
     });
 }
 
-/// `/help` typed and sent: its rows are in the transcript, no prompt is echoed.
 pub(crate) fn slash_help() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1078,7 +1021,6 @@ pub(crate) fn slash_help() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/model` with several engines in the config: what serves the chat, and the engines.
 pub(crate) fn slash_model() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1090,13 +1032,11 @@ pub(crate) fn slash_model() -> Vec<Msg> {
     s.msgs
 }
 
-/// The engines of a config file that names a dozen: a phone's menu has more of them than its rows.
 pub(crate) const MANY_ENGINES: [&str; 12] = [
     "fast", "local", "zai", "glm", "qwen", "kimi", "llama", "gemma", "mistral", "granite", "phi",
     "nemo",
 ];
 
-/// `/model` with a dozen engines in the config, the cursor moved down `downs` times (the menu stops at its last option).
 pub(crate) fn model_menu(downs: usize) -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1116,7 +1056,6 @@ pub(crate) fn model_menu(downs: usize) -> Vec<Msg> {
     s.msgs
 }
 
-/// Ctrl-T on a conversation of sixty turns in a line, the cursor moved up `ups` times from the turn it is at.
 pub(crate) fn tree_many(ups: usize) -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::TreeChanged {
@@ -1143,7 +1082,6 @@ pub(crate) fn tree_many(ups: usize) -> Vec<Msg> {
     s.msgs
 }
 
-/// Ctrl-O with fifty saved sessions, the cursor moved down `downs` times.
 pub(crate) fn sessions_many(downs: usize) -> Vec<Msg> {
     let mut s = Script::new();
     opened(&mut s).wait(SETTLED_MS);
@@ -1170,7 +1108,6 @@ pub(crate) fn sessions_many(downs: usize) -> Vec<Msg> {
     s.msgs
 }
 
-/// The engines of a config file.
 fn config_engines() -> Vec<Engine> {
     ["fast", "local", "zai"]
         .into_iter()
@@ -1180,7 +1117,6 @@ fn config_engines() -> Vec<Engine> {
         .collect()
 }
 
-/// A session with the config's engines told, the chat started on `fast`.
 fn model_session(s: &mut Script) {
     slash_session(s);
     s.ev(UiEvent::Engines {
@@ -1189,7 +1125,6 @@ fn model_session(s: &mut Script) {
     });
 }
 
-/// `/model` with a name the config does not have: a row lists the names, and the line stays in the composer.
 pub(crate) fn slash_model_unknown() -> Vec<Msg> {
     let mut s = Script::new();
     model_session(&mut s);
@@ -1197,7 +1132,6 @@ pub(crate) fn slash_model_unknown() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/model zai` sent: the host connects, and the live row says so until it answers.
 pub(crate) fn slash_model_connecting() -> Vec<Msg> {
     let mut s = Script::new();
     model_session(&mut s);
@@ -1205,7 +1139,6 @@ pub(crate) fn slash_model_connecting() -> Vec<Msg> {
     s.msgs
 }
 
-/// The connection answered: one row says which model and engine serve now, the status line follows, and the phase ends.
 pub(crate) fn slash_model_switched() -> Vec<Msg> {
     let mut s = Script::new();
     model_session(&mut s);
@@ -1219,7 +1152,6 @@ pub(crate) fn slash_model_switched() -> Vec<Msg> {
     s.msgs
 }
 
-/// The connection failed: the host's refusal names why and says the chat stays on its engine.
 pub(crate) fn slash_model_failed() -> Vec<Msg> {
     let mut s = Script::new();
     model_session(&mut s);
@@ -1233,7 +1165,6 @@ pub(crate) fn slash_model_failed() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/model fast` on the engine already in use: a notice says so, nothing is asked of the host.
 pub(crate) fn slash_model_already() -> Vec<Msg> {
     let mut s = Script::new();
     model_session(&mut s);
@@ -1241,7 +1172,6 @@ pub(crate) fn slash_model_already() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/model zai` while a turn runs: refused by name, and the line stays in the composer.
 pub(crate) fn slash_model_busy() -> Vec<Msg> {
     let mut s = Script::new();
     model_session(&mut s);
@@ -1250,7 +1180,6 @@ pub(crate) fn slash_model_busy() -> Vec<Msg> {
     s.msgs
 }
 
-/// A word that names no command, sent: refused with the nearest name, never sent to the model.
 pub(crate) fn slash_unknown() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1258,7 +1187,6 @@ pub(crate) fn slash_unknown() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/ses` typed: one command starts with it, so the hint row names it, says what it does and offers Tab.
 pub(crate) fn slash_complete_one() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1266,7 +1194,6 @@ pub(crate) fn slash_complete_one() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/` typed: every command starts it, so the hint row lists their names.
 pub(crate) fn slash_complete_several() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1274,7 +1201,6 @@ pub(crate) fn slash_complete_several() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/sesions` typed: no command starts it, so the hint row says which one is near; Tab does nothing with it.
 pub(crate) fn slash_complete_near() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1282,7 +1208,6 @@ pub(crate) fn slash_complete_near() -> Vec<Msg> {
     s.msgs
 }
 
-/// `@` typed: the walk of the work folder is out, so the hint row says it is looking.
 pub(crate) fn mention_walking() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1290,7 +1215,6 @@ pub(crate) fn mention_walking() -> Vec<Msg> {
     s.msgs
 }
 
-/// The files the `@` scenes' walk found: a wide path, a path with a space and two that tie on length.
 fn mention_files(cut: Cut) -> UiEvent {
     UiEvent::FilesListed {
         listing: FileListing {
@@ -1310,8 +1234,6 @@ fn mention_files(cut: Cut) -> UiEvent {
     }
 }
 
-/// `@ma` typed after the walk ended: the best match is in the hint row with its place and the Tab that writes it, and
-/// Ctrl-N has moved the pick to the second.
 pub(crate) fn mention_matches() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1320,7 +1242,6 @@ pub(crate) fn mention_matches() -> Vec<Msg> {
     s.msgs
 }
 
-/// A walk that a bound cut: the row says the list is cut.
 pub(crate) fn mention_cut() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1328,7 +1249,6 @@ pub(crate) fn mention_cut() -> Vec<Msg> {
     s.msgs
 }
 
-/// A query no file holds.
 pub(crate) fn mention_no_match() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1336,8 +1256,6 @@ pub(crate) fn mention_no_match() -> Vec<Msg> {
     s.msgs
 }
 
-/// Four prompts sent, a draft typed, and Ctrl-R pressed with a query typed: the match is in the composer and the hint
-/// row says what is searched, where it stands and the keys.
 pub(crate) fn history_search() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1353,7 +1271,6 @@ pub(crate) fn history_search() -> Vec<Msg> {
     s.msgs
 }
 
-/// The search with nothing found: the composer shows the draft and the row says there is no match.
 pub(crate) fn history_search_none() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1364,8 +1281,6 @@ pub(crate) fn history_search_none() -> Vec<Msg> {
     s.msgs
 }
 
-/// Up pressed while the host is still reading the project's earlier prompts: the hint row says so, in the words the
-/// narrow screens shorten, and the key is not applied when the read lands.
 pub(crate) fn earlier_reading() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -1374,7 +1289,6 @@ pub(crate) fn earlier_reading() -> Vec<Msg> {
     s.msgs
 }
 
-/// The model stopped on its own limit: the partial answer gets the same calm mark as a stop, with what cut it.
 pub(crate) fn cut_short() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("now add a fuzz test").enter().wait(160);
@@ -1389,7 +1303,6 @@ pub(crate) fn cut_short() -> Vec<Msg> {
     s.msgs
 }
 
-/// Two messages sent while a turn runs wait under the composer, and a third is being typed.
 pub(crate) fn queued() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
@@ -1422,7 +1335,6 @@ fn finished(s: &mut Script, id: u64, outcome: ToolOutcome, took_ms: Option<u64>)
     })
 }
 
-/// Every way a tool call can end, one row each; only the one that ran and passed gets the check.
 pub(crate) fn tool_outcomes() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("tidy the crate").enter().wait(160);
@@ -1470,7 +1382,6 @@ pub(crate) fn tool_outcomes() -> Vec<Msg> {
     s.msgs
 }
 
-/// `finished` for a call that says why it failed.
 fn finished_saying(
     s: &mut Script,
     id: u64,
@@ -1489,13 +1400,9 @@ fn finished_saying(
     })
 }
 
-/// The core's short form of the sandbox hint, as the bridge hands it over (`Sandbox::short_hint`).
 const SANDBOX_SHORT: &str = "sandbox: commands can write only in the work folder and $TMPDIR";
-/// The core's form of it for a narrower screen, as the bridge hands it over (`Sandbox::hint_forms`).
 const SANDBOX_SHORTER: &str = "sandbox: commands can write only in the work folder";
 
-/// A shell command that exited 1 and wrote a line saying why: the finished row, then one dim row under the tool's name with
-/// that line, cut with `…` where the width ends; a call that passed has none.
 pub(crate) fn tool_failed_reason() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("ship the build").enter().wait(160);
@@ -1518,8 +1425,6 @@ pub(crate) fn tool_failed_reason() -> Vec<Msg> {
     s.msgs
 }
 
-/// A shell command the sandbox stopped: the row says it exited 1 and the dim row under it says the sandbox's rule, in the
-/// core's words (the form that fits the width), not the last line the command wrote.
 pub(crate) fn tool_sandbox_refusal() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("save to home").enter().wait(160);
@@ -1540,8 +1445,6 @@ pub(crate) fn tool_sandbox_refusal() -> Vec<Msg> {
     s.msgs
 }
 
-/// An edit that did not match and one that a rule denied: the row names the failure, the dim row under it says what the
-/// tool said, its first sentence.
 pub(crate) fn tool_failed_edit() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("rename parser").enter().wait(160);
@@ -1575,8 +1478,6 @@ pub(crate) fn tool_failed_edit() -> Vec<Msg> {
     s.msgs
 }
 
-/// The stop check's line of a page that opened clean, after the answer that ended the turn: a note that wraps under its
-/// first column onto up to three rows, so that its verdict, `no errors, 240 frames in 4 s`, is read at every width.
 pub(crate) fn check_passed() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("make the page").enter().wait(160);
@@ -1590,7 +1491,6 @@ pub(crate) fn check_passed() -> Vec<Msg> {
     s.msgs
 }
 
-/// The same check when the page showed a finding the returns did not fix: the line says `failing:` and what it found.
 pub(crate) fn check_failed() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("make the page").enter().wait(160);
@@ -1604,8 +1504,6 @@ pub(crate) fn check_failed() -> Vec<Msg> {
     s.msgs
 }
 
-/// A `read` of a screenshot by an engine that takes images: the row names the file, the format, the size in pixels and the
-/// size of the file on one line, no picture is drawn, and the status line says how many images the figure does not count.
 pub(crate) fn tool_image() -> Vec<Msg> {
     let mut s = Script::new();
     opened(&mut s).wait(SETTLED_MS);
@@ -1642,8 +1540,6 @@ pub(crate) fn tool_image() -> Vec<Msg> {
     s.msgs
 }
 
-/// The same `read` by an engine that takes no images: the row is a failure by name, with the file and the reason under it
-/// and a way on.
 pub(crate) fn tool_blind_image() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("what does the build screenshot show?")
@@ -1667,9 +1563,6 @@ pub(crate) fn tool_blind_image() -> Vec<Msg> {
     s.msgs
 }
 
-/// A tool of an MCP server called with arguments longer than the row: the row names the tool and shows what the model
-/// sent, cut to the width with the mark that it is cut, as a shell call's command is; one with short arguments shows them
-/// whole.
 pub(crate) fn tool_mcp() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("find it").enter().wait(160);
@@ -1686,8 +1579,6 @@ pub(crate) fn tool_mcp() -> Vec<Msg> {
     s.msgs
 }
 
-/// One whole run with the status line fed: the prompt, the work (a thought and two tools), the answer, and one meter
-/// after it for the run's three requests (no floor, so no verdict word). One blank between groups, none inside.
 pub(crate) fn rhythm() -> Vec<Msg> {
     let mut s = Script::new();
     opened(&mut s).wait(SETTLED_MS);
@@ -1735,7 +1626,6 @@ pub(crate) fn rhythm() -> Vec<Msg> {
     s.msgs
 }
 
-/// An engine that reports no counts: the answer ends with no meter at all.
 pub(crate) fn usage_no_counts() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("and the docs?").enter().wait(160);
@@ -1750,7 +1640,6 @@ pub(crate) fn usage_no_counts() -> Vec<Msg> {
     s.msgs
 }
 
-/// The open block holds an unclosed `**` and an unclosed backtick: the tail shows the text plain until they close.
 pub(crate) fn open_markers() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("what goes wrong?").enter().wait(160);
@@ -1761,7 +1650,6 @@ pub(crate) fn open_markers() -> Vec<Msg> {
     s.msgs
 }
 
-/// A resumed session's transcript, restored from its messages without sending anything.
 pub(crate) fn restored() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::Resumed {
@@ -1770,7 +1658,6 @@ pub(crate) fn restored() -> Vec<Msg> {
         will_reread: Some(Tokens(0)),
         seconds: None,
     });
-    // As the chat sends a replay: each answer is a restored turn, after the message it answers.
     s.ev(UiEvent::UserMessage {
         text: "why does the parser test fail?".to_owned(),
     });
@@ -1804,7 +1691,6 @@ fn tree_with_unknown(active: u64) -> TreeSnapshot {
     }
 }
 
-/// No reuse fact anywhere: a resume, a fork and a switch say "unknown" and give no number.
 pub(crate) fn prices_unknown() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::Resumed {
@@ -1829,7 +1715,6 @@ pub(crate) fn prices_unknown() -> Vec<Msg> {
     s.msgs
 }
 
-/// The tree with a node whose price the core does not know, selected: it is there, reachable, and says so.
 pub(crate) fn tree_unknown() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::TreeChanged {
@@ -1840,7 +1725,6 @@ pub(crate) fn tree_unknown() -> Vec<Msg> {
     s.msgs
 }
 
-/// The session list with a session whose price is unknown, selected.
 pub(crate) fn sessions_unknown() -> Vec<Msg> {
     let mut s = Script::new();
     let mut list = sessions_list();
@@ -1858,15 +1742,9 @@ pub(crate) fn sessions_unknown() -> Vec<Msg> {
     s.msgs
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// The demo: one session that walks every signature moment in about 45 seconds, written to `demo/session.jsonl`.
-
 type DemoNode = (u64, Option<u64>, &'static str, u32, u64, &'static str);
 
-/// The demo's tree, as the core would send it after each step. Tokens are what each node's path holds; a node's price
-/// is what moving there re-reads: its tokens past the point it shares with the active path (about 2.3k a second).
 fn demo_tree(step: u8) -> TreeSnapshot {
-    // (id, parent, label, turn, tokens, prompt), in the order the core creates them.
     let all: [DemoNode; 8] = [
         (
             1,
@@ -1976,9 +1854,6 @@ The guard belongs in `parse`, not in `scan`:\n\n";
 
 const FIXED: &str = "All 14 parser tests pass. 빈 입력은 이제 빈 목록을 돌려줍니다.";
 
-/// The demo session, moment by moment: the header lights, the session list resumes a warm session, a turn thinks (its
-/// thought shown whole, opened by `Ctrl-E` and folded), runs a failing test, asks to edit (a diff), passes and fills the reuse meter; the tree edits an earlier turn into a
-/// branch; switching back pays its re-read, honestly; and a last answer is stopped mid-stream.
 pub(crate) fn demo() -> Vec<Msg> {
     let mut s = Script::new();
     demo_open(&mut s);
@@ -1988,11 +1863,8 @@ pub(crate) fn demo() -> Vec<Msg> {
     s.msgs
 }
 
-/// The header lights and the session list resumes a warm session.
 fn demo_open(s: &mut Script) {
-    // a) the header lights.
     opened(s).wait(1_500);
-    // e) the session list; the warm one resumes at once.
     s.key(Key::ctrl('o')).wait(160);
     s.ev(UiEvent::SessionsListed {
         sessions: sessions_list(),
@@ -2002,19 +1874,12 @@ fn demo_open(s: &mut Script) {
     s.code(KeyCode::Down).wait(600);
     s.code(KeyCode::Up).wait(700);
     s.enter().wait(160);
-    // What the chat sends when the list opens a session: the header with what the engine holds of it (the list said
-    // warm: nothing to re-read), the session's last exchange drawn again from its journal as a restored turn (nothing is
-    // sent again, and no time is said of it), then the read after the opening: the resume card, the tree, the title and
-    // the context.
     opened_holding(s, Held::Warm);
     s.ev(UiEvent::UserMessage {
         text: "wire the new errors through main".to_owned(),
     });
     s.ev(UiEvent::TurnRestored);
     s.text("Done: `main` now returns `Result<(), ParseError>`.");
-    // The answer's request counts, which the chat sends after its text for every answer it draws from the journal
-    // (`restore.rs`, `Player::answer`), so the meter row is drawn as it was when the turn ran. The two add up to the 36k
-    // the list said the engine holds; their split is the scene's.
     s.usage(35_400, 600, UiVerdict::Met);
     s.ended(Stop::Done);
     s.ev(UiEvent::Resumed {
@@ -2030,7 +1895,6 @@ fn demo_open(s: &mut Script) {
     context(s, 36_000).wait(900);
 }
 
-/// The context in use, out of the demo model's window.
 fn context(s: &mut Script, used: u64) -> &mut Script {
     s.ev(UiEvent::Context {
         used: Tokens(used),
@@ -2039,12 +1903,10 @@ fn context(s: &mut Script, used: u64) -> &mut Script {
     })
 }
 
-/// One request of a turn: its counts, no meter until the run ends.
 fn request(s: &mut Script, reused: u64, reread: u64) -> &mut Script {
     s.usage(reused, reread, UiVerdict::Met)
 }
 
-/// A turn: thinking, a failing test, an explanation, a diff to allow, a pass, and the good reuse meter.
 fn demo_turn(s: &mut Script) {
     s.typing(
         "파서 테스트가 왜 실패하나요? why does the parser test fail?",
@@ -2060,8 +1922,6 @@ fn demo_turn(s: &mut Script) {
         since,
     })
     .wait(500);
-    // The thought is shown whole (the default): its rows stream under `· thinking…`, `Ctrl-E` holds it open with every
-    // row the screen has, and the next press folds it, before the tool row makes it final.
     for piece in LONG_THOUGHT.split_inclusive('\n') {
         s.think(piece).wait(240);
     }
@@ -2085,7 +1945,6 @@ fn demo_turn(s: &mut Script) {
     .wait(160);
     request(s, 36_000, 0);
     s.stream(EXPLAIN, 45);
-    // d) the approval: a diff, allowed once.
     s.ev(UiEvent::ApprovalRequested {
         id: 2,
         tool: "edit".to_owned(),
@@ -2135,12 +1994,10 @@ fn demo_turn(s: &mut Script) {
     .wait(80);
     request(s, 36_000, 0);
     s.stream(FIXED, 60);
-    // a) the good case: nearly everything was warm; one meter for the run's four requests.
     s.usage(36_000, 312, UiVerdict::Met).ended(Stop::Done);
     context(s, 44_000).wait(2_200);
 }
 
-/// c) the tree, with prices; b) an earlier turn edited into a branch; a) switching back pays its re-read.
 fn demo_branch(s: &mut Script) {
     s.key(Key::ctrl('t')).wait(1_400);
     s.code(KeyCode::Up).wait(900);
@@ -2160,7 +2017,6 @@ fn demo_branch(s: &mut Script) {
     );
     s.usage(30_000, 0, UiVerdict::Met).ended(Stop::Done);
     context(s, 33_000).wait(1_800);
-    // a) the honest case: switching back re-reads what the other branch dropped.
     s.key(Key::ctrl('t')).wait(900);
     s.code(KeyCode::Up).wait(1_300);
     s.enter().wait(160);
@@ -2178,7 +2034,6 @@ fn demo_branch(s: &mut Script) {
         since,
     })
     .wait(2_300);
-    // The engine says the re-read is done; the first token follows.
     s.ev(UiEvent::WaitEnded).wait(300);
     s.stream(
         "Updated `docs/parser.md`: empty input is an empty list.",
@@ -2195,7 +2050,6 @@ fn demo_branch(s: &mut Script) {
     context(s, 45_000).wait(2_400);
 }
 
-/// f) a stop mid-stream leaves a clean, marked partial answer.
 fn demo_stop(s: &mut Script) {
     s.typing("now add a fuzz test", TYPE_MS)
         .wait(200)
@@ -2206,13 +2060,10 @@ fn demo_stop(s: &mut Script) {
         "Here is a fuzz target that feeds `parse` random bytes and checks it never panics:\n\n```rust\nfuzz_target!(|data: &[u8]| {\n    if let Ok(src) = std::str::from_utf8(data) {\n        let _ = ",
         45,
     );
-    // The stop is a beat the eye can read: "stopping…" holds a second before the core's answer.
     s.code(KeyCode::Esc).wait(1_000);
     s.ended(Stop::Cancelled).wait(2_000);
 }
 
-/// A conversation of turns that a session reopened or a run left with a context the engine counted: the status line holds
-/// the model, the count, the window and its share, and the title.
 fn counted_session(s: &mut Script) {
     slash_session(s);
     s.typed("and the docs?").enter().wait(160);
@@ -2222,12 +2073,10 @@ fn counted_session(s: &mut Script) {
         .wait(SETTLED_MS);
 }
 
-/// `/compact` sent, the engine asked for a summary: the turn runs, and the status words say what it waits for.
 pub(crate) fn compact_waiting() -> Vec<Msg> {
     let mut s = Script::new();
     counted_session(&mut s);
     s.typed("/compact").enter().wait(160);
-    // The host starts the compaction's turn as it starts any: the UI shows it running, and then the wait for the summary.
     s.ev(UiEvent::TurnStarted).wait(160);
     let since = Mono(s.now());
     s.ev(UiEvent::Wait {
@@ -2238,8 +2087,6 @@ pub(crate) fn compact_waiting() -> Vec<Msg> {
     s.msgs
 }
 
-/// The same, answered: one rule where the earlier turns were folded, what became of them, and a status line with no
-/// count (what it said described the history before) until the next request reports one.
 pub(crate) fn compaction() -> Vec<Msg> {
     let mut s = Script::new();
     counted_session(&mut s);
@@ -2257,14 +2104,11 @@ pub(crate) fn compaction() -> Vec<Msg> {
         read: Some(Tokens(41_200)),
         kept: KeptTurn::Answered,
     });
-    // The host clears the meter by its one path, as the controller does after every compaction.
     s.ev(UiEvent::ContextUnknown);
     s.ended(Stop::Done).wait(SETTLED_MS);
     s.msgs
 }
 
-/// A compaction that kept a turn with no answer yet (the engine refused its request as too long): the same rule and row,
-/// and under them that the last turn has no answer and the way to go on.
 pub(crate) fn compaction_unfinished() -> Vec<Msg> {
     let mut s = Script::new();
     counted_session(&mut s);
@@ -2287,7 +2131,6 @@ pub(crate) fn compaction_unfinished() -> Vec<Msg> {
     s.msgs
 }
 
-/// A compaction the person stopped with Esc: a row that says so and that nothing changed, and the status line as it was.
 pub(crate) fn compaction_stopped() -> Vec<Msg> {
     let mut s = Script::new();
     counted_session(&mut s);
@@ -2308,8 +2151,6 @@ pub(crate) fn compaction_stopped() -> Vec<Msg> {
     s.msgs
 }
 
-/// A session in `mode`, with the status line fed and a message half typed: the rule carries the mode word at its right
-/// end, with the tree's breadcrumb beside it when the row is wide.
 fn mode_idle(mode: ApprovalMode) -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2318,7 +2159,6 @@ fn mode_idle(mode: ApprovalMode) -> Vec<Msg> {
     s.msgs
 }
 
-/// A turn running in `edits`: the mode word keeps the right end of the rule, and the left words are cut to fit beside it.
 fn mode_running() -> Vec<Msg> {
     let mut s = Script::new();
     opened(&mut s).wait(SETTLED_MS);
@@ -2331,8 +2171,6 @@ fn mode_running() -> Vec<Msg> {
     s.msgs
 }
 
-/// A card waiting in `ask`: where the question is on the rule itself (a terminal too short for the card), the question
-/// is whole and the mode word gives way to it.
 fn mode_question() -> Vec<Msg> {
     let mut s = Script::new();
     opened(&mut s).wait(SETTLED_MS);
@@ -2354,7 +2192,6 @@ fn mode_question() -> Vec<Msg> {
     s.msgs
 }
 
-/// Two calls that never ran and asked nobody: one denied by a rule of the config, one in plan mode.
 fn mode_barred_rows() -> Vec<Msg> {
     let mut s = Script::new();
     opened(&mut s).wait(SETTLED_MS);
@@ -2375,7 +2212,6 @@ fn mode_barred_rows() -> Vec<Msg> {
     s.msgs
 }
 
-/// A session whose engine entry names no window: the status line shows the count alone, and no share.
 pub(crate) fn meter_no_window() -> Vec<Msg> {
     let mut s = Script::new();
     opened(&mut s).wait(SETTLED_MS);
@@ -2395,7 +2231,6 @@ pub(crate) fn meter_no_window() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/mode` typed and sent: the mode in force, and what each mode means.
 pub(crate) fn slash_mode() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2406,8 +2241,6 @@ pub(crate) fn slash_mode() -> Vec<Msg> {
     s.msgs
 }
 
-/// A `!` line running in `plan`: the live row names the command and the rule above the composer still says the mode, so
-/// the two share the screen at every size.
 fn mode_shell_running() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2418,7 +2251,6 @@ fn mode_shell_running() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/model zai` connecting in `edits`: the live row says so and the rule above the composer still says the mode.
 fn mode_connecting() -> Vec<Msg> {
     let mut s = Script::new();
     model_session(&mut s);
@@ -2429,7 +2261,6 @@ fn mode_connecting() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/mode all` typed in a chat that was not started to allow it: the host refuses, by name, and the mode stays.
 fn slash_mode_refused() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2445,7 +2276,6 @@ fn slash_mode_refused() -> Vec<Msg> {
     s.msgs
 }
 
-/// `!ls src` typed and sent: the command runs without the model, its rows are in the transcript, no prompt is echoed.
 pub(crate) fn shell_ran() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2459,8 +2289,6 @@ pub(crate) fn shell_ran() -> Vec<Msg> {
     s.msgs
 }
 
-/// A command that fails with more output than the screen keeps: the head and the tail stay, the middle is counted, a
-/// long line is cut at the width, and a control byte in the output is shown as nothing.
 pub(crate) fn shell_failed_long() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2480,7 +2308,6 @@ pub(crate) fn shell_failed_long() -> Vec<Msg> {
     s.msgs
 }
 
-/// A command still running: its live row names it and counts its seconds.
 pub(crate) fn shell_running() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2488,7 +2315,6 @@ pub(crate) fn shell_running() -> Vec<Msg> {
     s.msgs
 }
 
-/// A command stopped with Esc: what it wrote before is kept, and the row says it was cancelled.
 pub(crate) fn shell_cancelled() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2503,7 +2329,6 @@ pub(crate) fn shell_cancelled() -> Vec<Msg> {
     s.msgs
 }
 
-/// A shell line typed while a turn runs waits under the composer beside a message, in the order they were typed.
 pub(crate) fn shell_queued() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
@@ -2514,7 +2339,6 @@ pub(crate) fn shell_queued() -> Vec<Msg> {
     s.msgs
 }
 
-/// A draft that starts with `!`: the hint row says it is a shell line, run as a command and not sent to the model.
 pub(crate) fn shell_hint() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2522,8 +2346,6 @@ pub(crate) fn shell_hint() -> Vec<Msg> {
     s.msgs
 }
 
-/// A command that ran and could not be written to the journal: what it printed is above the row that names the lost
-/// record and says the model will not read it.
 pub(crate) fn shell_not_recorded() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2541,7 +2363,6 @@ pub(crate) fn shell_not_recorded() -> Vec<Msg> {
     s.msgs
 }
 
-/// A `!` with no command after it: refused by name, the line stays in the composer.
 pub(crate) fn shell_refused() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);
@@ -2549,8 +2370,6 @@ pub(crate) fn shell_refused() -> Vec<Msg> {
     s.msgs
 }
 
-/// Consecutive ok lookup calls (`grep`, `read`) fold into one row each, showing unique path suffixes at 80 columns and
-/// dropping trailing targets behind `+K` at 40 columns.
 pub(crate) fn fold() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("where does grep handle long lines?")
@@ -2575,8 +2394,6 @@ pub(crate) fn fold() -> Vec<Msg> {
     s.msgs
 }
 
-/// An `all`-mode edit commits its row with its `+a −r` size, then up to 8 indented diff rows without the card bracket,
-/// and a single dim cut row when more lines exist.
 pub(crate) fn edit_after() -> Vec<Msg> {
     const APPLIED: &str = "\
 @@ -12,4 +12,13 @@
@@ -2612,10 +2429,9 @@ pub(crate) fn edit_after() -> Vec<Msg> {
     s.msgs
 }
 
-// RE-PIN 2026-12-13: Agent Skills (`/skills`). 9 existing snapshots changed (`slash_help_{100x30,80x24,40x12,20x3}`,
-// `slash_complete_several_{100x30,80x24}`, `short_help_{80x6,80x8,40x8}`) because `/skills` joined the slash table,
-// and 4 new snapshots were added (`skills_start_row_{100x30,40x12}`, `slash_skills_{100x30,40x12}`).
-/// First screen with the dim skills start row (`skills: 5 (2 project, 3 yours)`).
+// RE-PIN(2026-12-13): Agent Skills (`/skills`). 9 existing snapshots changed (`slash_help_{100x30,80x24,40x12,20x3}`,
+// `slash_complete_several_{100x30,80x24}`, `short_help_{80x6,80x8,40x8}`) because `/skills` joined the slash table, and
+// 4 new snapshots were added (`skills_start_row_{100x30,40x12}`, `slash_skills_{100x30,40x12}`).
 pub(crate) fn skills_start_row() -> Vec<Msg> {
     let mut s = Script::new();
     s.ev(UiEvent::Opened {
@@ -2634,8 +2450,6 @@ pub(crate) fn skills_start_row() -> Vec<Msg> {
     s.msgs
 }
 
-/// `/skills` showing loaded skills (one description cut to width, one shadowing a built-in), a skipped malformed skill,
-/// and a shadowed duplicate.
 pub(crate) fn slash_skills() -> Vec<Msg> {
     let mut s = Script::new();
     slash_session(&mut s);

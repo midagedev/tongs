@@ -1,99 +1,55 @@
-//! Colours, attributes, surface tints, and palettes for dark and light terminals.
-//!
-//! Body text is always the terminal's own foreground on its own background. A selected row and a block of content
-//! (a code block, a diff row and the words changed in it, the person's message) may carry a [`Tint`] background at
-//! [`Depth::TrueColor`] when surfaces are enabled (`show.surfaces = true`); every other colour depth (`Ansi256`,
-//! `Ansi16`, `NoColor`) and `show.surfaces = false` resolve every tint to [`Color::Default`], leaving the terminal's
-//! own background untouched.
-//!
-//! # The palettes
-//!
-//! Five [`Scheme`]s, each with both [`Theme::Dark`] and [`Theme::Light`] variants:
-//!
-//! - **Forge** (default): tongs's ember (orange) and steel (blue) counterweight, ash secondary text,
-//!   and the blacksmith's seven-step heat scale.
-//! - **Tokyo Night**: indigo, sky cyan, violet, green, and amber accents.
-//! - **Catppuccin**: Mocha (dark) and Latte (light) pastel hues.
-//! - **Rosé Pine**: muted rose, gold, foam, and iris tones (Rosé Pine and Dawn).
-//! - **Mono**: grayscale accents with semantic green, amber, and red preserved for safety signals.
-//!
-//! Every text and syntax role in every scheme is checked by `text_roles_meet_contrast` to meet WCAG 2 contrast of at
-//! least 4.5:1 against black, `#171717`, `#1E1E1E`, and `#282C34` (dark) or white, `#FDF6E3`, and `#EEEEEE` (light) in
-//! both 24-bit and 256-colour depths, and against every surface [`Tint`] on which it is drawn.
-
 use serde::{Deserialize, Serialize};
 
-/// A foreground or background colour.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Color {
-    /// The terminal's own foreground or background.
     #[default]
     Default,
-    /// One of the 16 ANSI colours, `0..=15`.
     Ansi(u8),
-    /// An entry of the 256-colour table.
     Indexed(u8),
-    /// A 24-bit colour.
     Rgb(u8, u8, u8),
 }
 
-/// A set of text attributes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Attrs(u8);
 
 impl Attrs {
-    /// No attribute.
     pub const NONE: Attrs = Attrs(0);
-    /// Bold.
     pub const BOLD: Attrs = Attrs(1);
-    /// Dim (faint).
     pub const DIM: Attrs = Attrs(2);
-    /// Italic.
     pub const ITALIC: Attrs = Attrs(4);
-    /// Underline.
     pub const UNDERLINE: Attrs = Attrs(8);
-    /// Reverse video.
     pub const REVERSE: Attrs = Attrs(16);
 
-    /// The union of two sets.
     #[must_use]
     pub const fn with(self, other: Attrs) -> Attrs {
         Attrs(self.0 | other.0)
     }
 
-    /// Whether every attribute of `other` is in this set.
     #[must_use]
     pub const fn contains(self, other: Attrs) -> bool {
         self.0 & other.0 == other.0
     }
 
-    /// Whether the set is empty.
     #[must_use]
     pub const fn is_empty(self) -> bool {
         self.0 == 0
     }
 }
 
-/// A foreground colour, an optional background colour, and text attributes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Style {
-    /// The foreground.
     pub fg: Color,
-    /// The background (`Color::Default` leaves the terminal's own background untouched).
     pub bg: Color,
-    /// The attributes.
     pub attrs: Attrs,
 }
 
 impl Style {
-    /// The terminal's default look.
     pub const DEFAULT: Style = Style {
         fg: Color::Default,
         bg: Color::Default,
         attrs: Attrs::NONE,
     };
 
-    /// This style with a foreground.
     #[must_use]
     pub const fn fg(self, fg: Color) -> Style {
         Style {
@@ -103,7 +59,6 @@ impl Style {
         }
     }
 
-    /// This style with a background.
     #[must_use]
     pub const fn bg(self, bg: Color) -> Style {
         Style {
@@ -113,7 +68,6 @@ impl Style {
         }
     }
 
-    /// This style with an added attribute.
     #[must_use]
     pub const fn add(self, attrs: Attrs) -> Style {
         Style {
@@ -123,43 +77,34 @@ impl Style {
         }
     }
 
-    /// This style, bold.
     #[must_use]
     pub const fn bold(self) -> Style {
         self.add(Attrs::BOLD)
     }
 
-    /// This style, dim.
     #[must_use]
     pub const fn dim(self) -> Style {
         self.add(Attrs::DIM)
     }
 
-    /// This style, italic.
     #[must_use]
     pub const fn italic(self) -> Style {
         self.add(Attrs::ITALIC)
     }
 
-    /// This style, underlined.
     #[must_use]
     pub const fn underline(self) -> Style {
         self.add(Attrs::UNDERLINE)
     }
 }
 
-/// Whether the terminal's background is dark or light. The runtime reads it from the terminal (or a flag) and tells
-/// the core once; the core never asks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Theme {
-    /// A dark background.
     Dark,
-    /// A light background.
     Light,
 }
 
 impl Theme {
-    /// The word this theme is written with.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -169,25 +114,18 @@ impl Theme {
     }
 }
 
-/// A curated colour scheme; each scheme has both [`Theme::Dark`] and [`Theme::Light`] variants.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Scheme {
-    /// Tongs's signature ember and steel palette (the default).
     #[default]
     Forge,
-    /// Tokyo Night (Storm / Day).
     TokyoNight,
-    /// Catppuccin (Mocha / Latte).
     Catppuccin,
-    /// Rosé Pine (Main / Dawn).
     RosePine,
-    /// Minimal monochrome accents with semantic status colours.
     Mono,
 }
 
 impl Scheme {
-    /// Every built-in scheme, in the order `/theme` lists them.
     pub const ALL: [Scheme; 5] = [
         Scheme::Forge,
         Scheme::TokyoNight,
@@ -196,7 +134,6 @@ impl Scheme {
         Scheme::Mono,
     ];
 
-    /// The canonical word typed after `/theme` or `--theme`.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -208,7 +145,6 @@ impl Scheme {
         }
     }
 
-    /// A short description for `/theme`.
     #[must_use]
     pub const fn about(self) -> &'static str {
         match self {
@@ -220,7 +156,6 @@ impl Scheme {
         }
     }
 
-    /// Parses a scheme name (case-sensitive canonical word).
     #[must_use]
     pub fn parse(word: &str) -> Option<Scheme> {
         match word {
@@ -234,11 +169,6 @@ impl Scheme {
     }
 }
 
-/// Parses a `--theme` or config `theme` setting into its [`Theme`] and [`Scheme`].
-///
-/// Accepts `dark`, `light`, any [`Scheme::word`] (defaulting to [`Theme::Dark`]), `<scheme>-dark`,
-/// `<scheme>-light`, and the common aliases `tokyo-day`, `catppuccin-mocha`, `catppuccin-latte`, and
-/// `rose-pine-dawn`.
 #[must_use]
 pub fn parse_theme(word: &str) -> Option<(Theme, Scheme)> {
     match word {
@@ -258,83 +188,46 @@ pub fn parse_theme(word: &str) -> Option<(Theme, Scheme)> {
     }
 }
 
-/// How many colours the terminal shows, down to none: the person asked for none (`NO_COLOR`), or the terminal cannot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Depth {
-    /// 24-bit colour.
     TrueColor,
-    /// The 256-colour table.
     Ansi256,
-    /// The 16 ANSI colours.
     Ansi16,
-    /// No colour at all. A role that needs a mark beyond its glyph and its words (what has to be pressed, what failed,
-    /// what waits for the person, a link) gets bold or underline; no role is told apart by colour alone, so a screen
-    /// reads the same as plain text, and the heat scale is one neutral style.
     NoColor,
 }
 
-/// What a piece of text means. Screens name roles, never colours.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
-    /// Ordinary text: the terminal's default.
     Text,
-    /// Secondary text (ash): reasoning, hints, labels beside numbers.
     Dim,
-    /// Decoration a step below text (faint): rules, tree guides, the empty track of a bar.
     Faint,
-    /// The signature colour (ember): the prompt, the active path, what the engine kept warm.
     Accent,
-    /// The hottest moment and the strongest emphasis: a key to press, a full meter.
     Hot,
-    /// What had to be read again, a cold engine, a price.
     Cold,
-    /// A success: a tool that exited 0, an added diff line.
     Ok,
-    /// A wait that needs the person.
     Warn,
-    /// A refusal, a failed tool, a removed diff line.
     Error,
-    /// Code and commands (steel).
     Code,
-    /// A link's text.
     Link,
-    /// Syntax highlight: language keywords (`fn`, `let`, `return`, `import`).
     Keyword,
-    /// Syntax highlight: types, traits, structs, and classes (`String`, `Option`).
     Type,
-    /// Syntax highlight: string and character literals.
     String,
-    /// Syntax highlight: numeric and boolean literals.
     Number,
-    /// Syntax highlight: comments (rendered italic, always meeting readable text contrast).
     Comment,
-    /// Syntax highlight: function, method, and macro names.
     Function,
 }
 
-/// A background surface tint for the regions the rule paints: a selected row and blocks of content.
-///
-/// Active only at [`Depth::TrueColor`] when surfaces are enabled (`show.surfaces = true`); every other depth and
-/// `show.surfaces = false` resolve every tint to [`Color::Default`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tint {
-    /// Fenced code block canvas.
     Code,
-    /// Added line of a diff.
     DiffAdd,
-    /// Changed word or span inside an added diff line.
     DiffAddWord,
-    /// Removed line of a diff.
     DiffDel,
-    /// Changed word or span inside a removed diff line.
     DiffDelWord,
-    /// Selected row in a popup, picker, tree, or session list.
     Selected,
-    /// Compact chip or badge (language tag, paste chip, key pill).
     Badge,
 }
 
-/// A role-to-style table for one theme, colour scheme, colour depth, and surface preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     theme: Theme,
@@ -343,7 +236,6 @@ pub struct Palette {
     surfaces: bool,
 }
 
-/// One colour as it is written in each depth: RGB, the nearest 256-colour entry, an ANSI-16 entry.
 #[derive(Clone, Copy, Debug)]
 struct Tone {
     rgb: (u8, u8, u8),
@@ -367,7 +259,6 @@ const fn rgb_of(rgb: u32) -> (u8, u8, u8) {
     )
 }
 
-/// The `TrueColor` surface tints of one palette variant.
 #[derive(Clone, Copy, Debug)]
 struct Surfaces {
     code: (u8, u8, u8),
@@ -379,8 +270,6 @@ struct Surfaces {
     badge: (u8, u8, u8),
 }
 
-/// The tones of one theme and scheme, by role. The ANSI entry of `ash`, `faint`, and `comment` is unused: at 16
-/// colours they are SGR faint.
 struct Tones {
     ash: Tone,
     faint: Tone,
@@ -397,15 +286,11 @@ struct Tones {
     number: Tone,
     comment: Tone,
     function: Tone,
-    /// The heat scale, cold iron to white heat; index 4 is the ember itself.
     heat: [Tone; HEAT_LEVELS],
-    /// Adaptive `TrueColor` surface tints.
     surfaces: Surfaces,
 }
 
-/// The steps of the heat scale ([`Palette::heat`]).
 pub(crate) const HEAT_LEVELS: usize = 7;
-/// The step of the heat scale that is the ember (the accent at rest).
 pub(crate) const EMBER_HEAT: u8 = 4;
 
 // PIN(2026-12-09): contrast computed by `text_roles_meet_contrast` (design value: >= 4.5:1).
@@ -779,7 +664,6 @@ const MONO_LIGHT: Tones = Tones {
 };
 
 impl Palette {
-    /// A palette for a theme at a colour depth, using the default [`Scheme::Forge`] scheme and surfaces enabled.
     #[must_use]
     pub const fn new(theme: Theme, depth: Depth) -> Palette {
         Palette {
@@ -790,51 +674,41 @@ impl Palette {
         }
     }
 
-    /// This palette with another theme (dark or light).
     #[must_use]
     pub const fn with_theme(self, theme: Theme) -> Palette {
         Palette { theme, ..self }
     }
 
-    /// This palette with another colour scheme.
     #[must_use]
     pub const fn with_scheme(self, scheme: Scheme) -> Palette {
         Palette { scheme, ..self }
     }
 
-    /// This palette with `TrueColor` surface tints turned on or off.
     #[must_use]
     pub const fn with_surfaces(self, surfaces: bool) -> Palette {
         Palette { surfaces, ..self }
     }
 
-    /// The theme.
     #[must_use]
     pub const fn theme(self) -> Theme {
         self.theme
     }
 
-    /// The colour scheme.
     #[must_use]
     pub const fn scheme(self) -> Scheme {
         self.scheme
     }
 
-    /// The colour depth.
     #[must_use]
     pub const fn depth(self) -> Depth {
         self.depth
     }
 
-    /// Whether `TrueColor` surface tints are enabled.
     #[must_use]
     pub const fn surfaces(self) -> bool {
         self.surfaces
     }
 
-    /// Applies a `/theme` argument to this palette: `dark` and `light` flip dark/light keeping the current scheme,
-    /// a bare scheme name (`tokyo-night`, `catppuccin`, ...) switches the scheme keeping dark/light, and explicit
-    /// combinations (`catppuccin-light`, `tokyo-day`, ...) set both.
     #[must_use]
     pub fn apply_name(self, word: &str) -> Option<Palette> {
         match word {
@@ -875,8 +749,6 @@ impl Palette {
         }
     }
 
-    /// Secondary tones: their own colour where the depth allows it, SGR faint on the theme's foreground at 16 colours,
-    /// and the terminal's own text where there is no colour.
     fn quiet(self, tone: Tone) -> Style {
         match self.depth {
             Depth::Ansi16 => Style::DEFAULT.dim(),
@@ -885,10 +757,6 @@ impl Palette {
         }
     }
 
-    /// The style of a role where there is no colour: the terminal's own text, with bold where the role is what the
-    /// person has to act on or has to notice (the prompt, a key to press, a wait for the person, a failure, keywords),
-    /// italic for comments, and underline for a link. The rest is told apart by its glyph and its words, which every
-    /// screen already carries.
     const fn marked(role: Role) -> Style {
         match role {
             Role::Text
@@ -909,7 +777,6 @@ impl Palette {
         }
     }
 
-    /// The style of a role.
     #[must_use]
     pub fn style(self, role: Role) -> Style {
         if self.depth == Depth::NoColor {
@@ -938,8 +805,6 @@ impl Palette {
         }
     }
 
-    /// The background colour of a surface tint: RGB at [`Depth::TrueColor`] when surfaces are enabled, and
-    /// [`Color::Default`] at every other depth or when `show.surfaces = false`.
     #[must_use]
     pub const fn tint(self, tint: Tint) -> Color {
         if !self.surfaces || !matches!(self.depth, Depth::TrueColor) {
@@ -958,22 +823,16 @@ impl Palette {
         Color::Rgb(r, g, b)
     }
 
-    /// A role's style placed on a surface tint (foreground-only when surfaces are off or
-    /// the depth is not `TrueColor`).
     #[must_use]
     pub fn on(self, role: Role, tint: Tint) -> Style {
         self.style(role).bg(self.tint(tint))
     }
 
-    /// A default-foreground style on a surface tint.
     #[must_use]
     pub const fn surface_style(self, tint: Tint) -> Style {
         Style::DEFAULT.bg(self.tint(tint))
     }
 
-    /// A step of the heat scale: 0 is cold iron (as faint), [`EMBER_HEAT`] is the ember (as the accent), 6 is white
-    /// heat. A level past the top is white heat. At 16 colours the scale has three steps: faint, the ember, bright.
-    /// With no colour it is one neutral style at every level, and what moves is the glyph the caller draws.
     #[must_use]
     pub(crate) fn heat(self, level: u8) -> Style {
         let tones = self.tones();
@@ -991,7 +850,6 @@ impl Palette {
     }
 }
 
-/// The heat of a breathing thing at an instant: one breath is `period` ticks, from `low` up to `high` and back.
 pub(crate) fn breath(tick: u64, period: u64, low: u8, high: u8) -> u8 {
     let period = period.max(2);
     let phase = tick % period;
@@ -1019,7 +877,6 @@ mod tests {
         0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
     }
 
-    /// WCAG 2 contrast ratio.
     fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f64 {
         let (la, lb) = (luminance(a), luminance(b));
         let (hi, lo) = if la.total_cmp(&lb).is_ge() {
@@ -1030,7 +887,6 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
-    /// The standard xterm 256-colour table, entries 16 and up.
     fn xterm(index: u8) -> (u8, u8, u8) {
         const LEVELS: [u8; 6] = [0, 95, 135, 175, 215, 255];
         if index >= 232 {
@@ -1053,7 +909,6 @@ mod tests {
         ("#EEEEEE", (0xee, 0xee, 0xee)),
     ];
 
-    /// Every role a person reads as text (ordinary + syntax), by name, with its tone.
     fn text_tones(tones: &Tones) -> [(&'static str, Tone); 14] {
         [
             ("ash", tones.ash),
@@ -1335,7 +1190,6 @@ mod tests {
         );
     }
 
-    /// The palette table for the report: `cargo test -p tongs-tui palette_table -- --ignored --nocapture`.
     #[test]
     #[ignore = "prints the contrast table; run by hand"]
     fn palette_table() {

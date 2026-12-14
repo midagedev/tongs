@@ -1,5 +1,3 @@
-//! The chat's sandbox on a machine that answers as the test says (a probe value), and the temp folder on a real disk.
-
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
@@ -23,7 +21,6 @@ fn cannot() -> Probe {
     Probe::unavailable(Unavailable::KernelTooOld { abi: 2 })
 }
 
-/// An environment whose `$TMPDIR` is `base`.
 fn tmpdir(base: &Path) -> impl Fn(&str) -> Option<OsString> {
     let base = base.as_os_str().to_owned();
     move |name| (name == "TMPDIR").then(|| base.clone())
@@ -275,9 +272,6 @@ fn the_status_rule_says_what_the_start_line_says_by_the_same_name_and_nothing_fo
     }
 }
 
-/// A machine that enforces, with a chat whose config file lies in the work folder: on Linux that place alone makes the
-/// sandbox unavailable by name (Landlock cannot keep it read-only inside a folder it grants), and the two choices part
-/// as they do for a machine that cannot enforce. No temp folder is made for commands that are not confined.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_config_file_in_the_work_folder_is_the_named_reason_on_linux_and_makes_no_folder() {
@@ -319,7 +313,6 @@ fn a_config_file_in_the_work_folder_is_the_named_reason_on_linux_and_makes_no_fo
     assert_eq!(off.row(), None);
 }
 
-/// The same two states through a probe value, on every system: the reason is one a machine can be told to give.
 #[test]
 fn a_protected_place_inside_the_write_root_reached_by_a_probe_value_runs_unconfined_or_refuses() {
     let base = TempDir::new("sandbox_kept_probe");
@@ -346,8 +339,6 @@ fn a_protected_place_inside_the_write_root_reached_by_a_probe_value_runs_unconfi
     assert_eq!(entries(base.path()), 0);
 }
 
-/// The chat's own wiring: `Held::open` takes the places from the `Protected` the chat made, so a config file in the work
-/// folder reaches the state by the one owner that places it. Linux, where that place is the named reason.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_chat_opens_with_the_named_state_when_its_protected_places_hold_its_config_file() {

@@ -1,12 +1,9 @@
-//! An in-memory file system for the pure resolver's tests: a map from a rendered path to what is there.
-
 use std::collections::BTreeMap;
 use std::io;
 
 use super::lexical::Lexical;
 use super::walk::{Kind, Probe, ProbeError};
 
-/// What a name is in the fake.
 #[derive(Clone, Copy)]
 pub(super) enum Entry {
     Dir,
@@ -14,19 +11,16 @@ pub(super) enum Entry {
     Link(&'static str),
 }
 
-/// A fake volume: rendered path to entry, compared without letter case when `fold` is set.
 pub(super) struct Fake {
     entries: BTreeMap<String, Entry>,
     fold: bool,
 }
 
 impl Fake {
-    /// A case-sensitive volume holding `entries`.
     pub(super) fn sensitive(entries: &[(&str, Entry)]) -> Self {
         Self::with(entries, false)
     }
 
-    /// A volume that ignores letter case (Windows, macOS) holding `entries`.
     pub(super) fn insensitive(entries: &[(&str, Entry)]) -> Self {
         Self::with(entries, true)
     }

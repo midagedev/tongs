@@ -1,19 +1,10 @@
-//! Compact, type-erased in-place heapsort (`O(n log n)` worst-case, `O(1)` space).
-//!
-//! Avoids instantiating std's multi-kilobyte `driftsort`/`ipnsort` per `(T, F)` pair on cold or small slices while
-//! keeping deterministic `O(n log n)` worst-case bounds and zero `unsafe`.
-
 use std::cmp::Ordering;
 
-/// One primitive step of the type-erased heapsort over a slice's indices.
 enum Step {
-    /// Returns whether element `a` is strictly less than element `b`.
     Less(usize, usize),
-    /// Swaps elements `a` and `b`; return value is unused.
     Swap(usize, usize),
 }
 
-/// Runs in-place heapsort over `0..len` using a single non-generic implementation shared across all element types.
 #[inline(never)]
 fn heapsort_steps(len: usize, step: &mut dyn FnMut(Step) -> bool) {
     if len < 2 {
@@ -58,7 +49,6 @@ fn sift_down(mut root: usize, end: usize, step: &mut dyn FnMut(Step) -> bool) {
     }
 }
 
-/// Sorts `slice` in place using `cmp` (`O(n log n)` worst-case, unstable).
 pub fn by<T>(slice: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
     let len = slice.len();
     heapsort_steps(len, &mut |step| match step {
@@ -73,7 +63,6 @@ pub fn by<T>(slice: &mut [T], mut cmp: impl FnMut(&T, &T) -> Ordering) {
     });
 }
 
-/// Sorts `slice` in place by its [`Ord`] ordering (`O(n log n)` worst-case, unstable).
 pub(crate) fn ord<T: Ord>(slice: &mut [T]) {
     by(slice, Ord::cmp);
 }

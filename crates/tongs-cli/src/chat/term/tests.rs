@@ -2,7 +2,6 @@ use crossterm::event::{KeyEvent, KeyEventKind, KeyEventState};
 
 use super::*;
 
-/// The message a key of `code` and `modifiers` becomes, as crossterm decodes it.
 fn converted(code: TermKey, modifiers: KeyModifiers) -> Option<Msg> {
     convert(TermEvent::Key(KeyEvent::new(code, modifiers)))
 }
@@ -14,15 +13,10 @@ fn key(code: KeyCode, shift: bool, ctrl: bool, alt: bool) -> Msg {
     })
 }
 
-/// Fails unless the key crossterm reports as `code` with `modifiers` becomes `wanted`.
 #[track_caller]
 fn becomes(code: TermKey, modifiers: KeyModifiers, wanted: Msg, what: &str) {
     assert_eq!(converted(code, modifiers), Some(wanted), "{what}");
 }
-
-// Every key the UI binds, as crossterm reports it. Under the keyboard protocol's first level a terminal sends the
-// chords as `CSI … u`, which crossterm decodes to the same code and modifiers a legacy terminal's bytes give (the pty
-// test sends the real bytes); what these hold is that each of them becomes the one `Key` the UI binds.
 
 #[test]
 fn the_control_chords_become_the_control_keys_the_ui_binds() {
@@ -177,8 +171,6 @@ const META: KeyModifiers = KeyModifiers::META;
 
 #[test]
 fn a_chord_with_a_modifier_the_ui_has_no_name_for_is_no_key_alone_or_with_one_it_has() {
-    // Under the keyboard protocol Cmd+J reaches the chat as `j` with SUPER. It is not the letter, and typing it would
-    // put a `j` in the composer with no sign of why.
     let named = [
         (KeyModifiers::NONE, "alone"),
         (KeyModifiers::CONTROL, "with Ctrl"),
@@ -214,7 +206,6 @@ fn a_chord_with_a_modifier_the_ui_has_no_name_for_is_no_key_alone_or_with_one_it
 
 #[test]
 fn a_modifier_bit_nothing_names_is_no_key_either() {
-    // `from_bits_retain` keeps bits the type has no name for, as a later crossterm may give them one.
     for bits in [0b0100_0000, 0b1000_0000, 0b0100_0001] {
         let modifiers = KeyModifiers::from_bits_retain(bits);
         assert_eq!(
@@ -260,7 +251,6 @@ fn every_combination_of_the_six_named_modifiers_is_known_only_when_it_holds_the_
 
 #[test]
 fn the_lock_keys_are_no_modifiers() {
-    // crossterm keeps caps lock and num lock in the event's state, so Ctrl-C with Num Lock on is still Ctrl-C.
     let event = TermEvent::Key(KeyEvent {
         code: TermKey::Char('c'),
         modifiers: KeyModifiers::CONTROL,
@@ -273,24 +263,13 @@ fn the_lock_keys_are_no_modifiers() {
     );
 }
 
-// The input thread's gate, with a thread of the tests' own in place of the terminal's reader: what the editor's
-// hand-over relies on is that a park is answered only at the thread's checkpoint and only after the thread has dropped
-// what the terminal had delivered, that the thread reads nothing between the answer and the resume, that a request that
-// has not been answered can be withdrawn, and that the loop is told of the answer without waiting on the thread.
-
-/// What the stand-in thread did, in order.
 #[derive(Debug, PartialEq, Eq)]
 enum Did {
-    /// It came out of its checkpoint to read.
     Read,
-    /// It dropped what it had parsed, to answer a request to park (before it answered).
     Dropped,
-    /// The test's own mark, sent while the thread was parked.
     Mark,
 }
 
-/// A thread that does what the real one does at its checkpoint, and then waits for the test's `step` before it goes
-/// round again (standing for a read in progress). It reports each turn on `did`.
 fn thread_at(
     gate: &Arc<Gate>,
     did: std::sync::mpsc::Sender<Did>,
@@ -300,7 +279,7 @@ fn thread_at(
     std::thread::spawn(move || {
         loop {
             let dropped = || {
-                // The loop is gone when the test is over, and so is anyone to tell.
+                // WHY: the loop is gone when the test is over, and so is anyone to tell.
                 did.send(Did::Dropped).ok();
             };
             match gate.checkpoint(dropped) {
@@ -318,10 +297,8 @@ fn thread_at(
     })
 }
 
-/// A wait the tests give a thread that must answer: it is a bound for a broken gate, never what decides a test.
 const ANSWER: Duration = Duration::from_secs(30);
 
-/// The answer to a request to park, awaited as the loop awaits it (and bounded, for a broken gate).
 fn answered(gate: &Gate) -> Option<Parked> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -340,7 +317,6 @@ fn a_park_is_answered_at_the_checkpoint_after_what_was_parsed_is_dropped_and_not
     let thread = thread_at(&gate, did.clone(), steps);
     assert_eq!(log.recv_timeout(ANSWER).expect("the first turn"), Did::Read);
     gate.ask();
-    // The thread is inside its turn (waiting for the test's step): it cannot answer.
     assert_eq!(
         gate.answer_now(),
         None,
@@ -414,7 +390,6 @@ fn the_loop_is_told_of_the_answer_whether_it_waits_before_it_comes_or_after() {
     let thread = thread_at(&gate, did, steps);
     assert_eq!(log.recv_timeout(ANSWER).expect("the first turn"), Did::Read);
     gate.ask();
-    // A loop that awaits the answer before the thread gives it.
     let waiting = {
         let gate = Arc::clone(&gate);
         std::thread::spawn(move || answered(&gate))
@@ -437,8 +412,6 @@ fn the_loop_is_told_of_the_answer_whether_it_waits_before_it_comes_or_after() {
 
 #[test]
 fn a_thread_blocked_sending_to_a_full_queue_answers_once_the_loop_takes_a_message() {
-    // The loop that asks the thread to park is the queue's reader and goes on being it while it awaits the answer: a
-    // thread blocked in a send answers only after one is taken.
     let gate = Arc::new(Gate::new());
     let (sent, mut queue) = mpsc::channel::<u32>(1);
     let (about_to_block, announced) = std::sync::mpsc::channel();
@@ -449,7 +422,6 @@ fn a_thread_blocked_sending_to_a_full_queue_answers_once_the_loop_takes_a_messag
                 Checkpoint::Stop => return,
                 Checkpoint::Read => {}
             }
-            // The queue holds one: the first send fills it, and the second cannot return until the loop takes one.
             if sent.blocking_send(1).is_err()
                 || about_to_block.send(()).is_err()
                 || sent.blocking_send(2).is_err()

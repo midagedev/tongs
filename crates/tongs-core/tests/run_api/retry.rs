@@ -1,15 +1,13 @@
 #![cfg(test)]
-//! Retries (design §6.3): a refusal before any stream (429, 502, 503, 504, 529, and a lost connection once the run was
-//! answered) is sent again up to five times, after 1, 2, 4, 8 and 16 s spread by the jitter seat or after `Retry-After`
-//! (seconds or a date) up to 60 s, on the timer seat (no wall time); a sixth refusal, a `Retry-After` over the cap, any
-//! other status, and a stream that began end the run, and a run that got through after retries journals what one with none
-//! does.
-//!
-//! RE-PIN 2026-12-12, each with its FAIL-first against the old policy (2 retries, 1 s and 4 s, a 30 s cap
-//! on `Retry-After`, 429 not retried, a lost connection retried on the first request): the waits are the five of the
-//! schedule, the cap is 60 s and a longer wait is not waited, 429 and 529 are retried, and a connection refused before the
-//! run was ever answered fails at once. Derivation: a hosted service answers a burst's excess with 429, and another
-//! harness's five retries got through where the first refusal ended the run at 0.5 s.
+// RE-PIN(2026-12-12): Retries (design §6.3): a refusal before any stream (429, 502, 503, 504, 529, and a lost
+// connection once the run was answered) is sent again up to five times, after 1, 2, 4, 8 and 16 s spread by the jitter
+// seat or after `Retry-After` (seconds or a date) up to 60 s, on the timer seat (no wall time); a sixth refusal, a
+// `Retry-After` over the cap, any other status, and a stream that began end the run, and a run that got through after
+// retries journals what one with none does. Each with its FAIL-first against the old policy (2 retries, 1 s and 4 s, a
+// 30 s cap on `Retry-After`, 429 not retried, a lost connection retried on the first request): the waits are the five
+// of the schedule, the cap is 60 s and a longer wait is not waited, 429 and 529 are retried, and a connection refused
+// before the run was ever answered fails at once. Derivation: a hosted service answers a burst's excess with 429, and
+// another harness's five retries got through where the first refusal ended the run at 0.5 s.
 
 use std::sync::Arc;
 
@@ -30,7 +28,6 @@ use super::support::{
     tool_spec, within,
 };
 
-/// The clock seat's first reading in every rig: a `Retry-After` date is written against it.
 const BASE: u64 = 1_765_000_000_000;
 
 fn ms(values: &[u64]) -> Vec<Millis> {
@@ -54,7 +51,6 @@ async fn run(
     (rig, result, events)
 }
 
-/// The retries the events announced: the retry's number, of how many, the wait, what refused it and the refusal's name.
 fn retries(events: &[Event]) -> Vec<(u32, u32, u64, RetryCause, String)> {
     events
         .iter()
@@ -85,13 +81,10 @@ fn retries(events: &[Event]) -> Vec<(u32, u32, u64, RetryCause, String)> {
         .collect()
 }
 
-/// `n` attempts refused with `error()`.
 fn refusals(n: usize, error: impl Fn() -> EngineError) -> Vec<Step> {
     (0..n).map(|_| Step::refuse(error())).collect()
 }
 
-/// A timer whose waits end at once and leave the clock where it is, so a run that waited and one that did not read the same
-/// clock and write the same `at`.
 struct StillTimer;
 
 impl Timer for StillTimer {
@@ -122,7 +115,6 @@ async fn a_503_and_a_502_are_sent_again_after_1_s_then_2_s_and_each_wait_is_an_e
     let seen = rig.engine.seen();
     assert_eq!(seen.len(), 3);
     assert!(seen.iter().all(|request| request.digest == seen[0].digest));
-    // The waits moved the clock seat, not the wall: the answer is 3 s after the input.
     let entries = rig.entries(rig.store.list().await.unwrap()[0]).await;
     assert_eq!(entries[2].at.get() - entries[1].at.get(), 3_000);
 }
@@ -274,9 +266,7 @@ async fn retry_after_as_a_date_is_waited_until_that_instant_by_the_clock_seat() 
     let at = |ms_after: u64| Some(RetryAfter::At(UnixMillis::new(BASE + ms_after)));
     let (rig, result, _) = run(vec![
         Step::refuse(http_hint(429, "rate_limit_error", at(7_000))),
-        // The clock moved 7 s with the first wait: this date is 3 s on.
         Step::refuse(http_hint(429, "rate_limit_error", at(10_000))),
-        // A date that has passed is no wait.
         Step::refuse(http_hint(503, "unavailable", at(1_000))),
         Step::reply(&["Hi."]),
     ])
@@ -325,7 +315,6 @@ async fn a_retry_after_over_the_cap_ends_the_run_and_says_how_long_the_server_as
 
 #[tokio::test]
 async fn a_connect_failure_is_sent_again_once_the_run_was_answered_and_not_before() {
-    // The first request of a run that was never answered: a server that is not there fails at once.
     let (first, result, _) = run(vec![Step::refuse(connect()), Step::reply(&["never sent"])]).await;
     assert!(
         matches!(result, Err(RunError::Engine(EngineError::Connect { .. }))),
@@ -334,7 +323,6 @@ async fn a_connect_failure_is_sent_again_once_the_run_was_answered_and_not_befor
     assert!(first.timer.slept().is_empty());
     assert_eq!(first.engine.left(), 1);
 
-    // The second request, after the first was answered with a call: the connection was lost, and it is waited for.
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![
         Step::reply(&[]).call("c1", "read", &json!({"path": "a.txt"})),
         Step::refuse(connect()),
@@ -470,11 +458,11 @@ async fn a_429_wait_is_cut_at_once_by_the_token_and_sends_nothing_more() {
     assert_eq!(kinds(&entries), ["header", "user"]);
 }
 
-/// RE-PIN 2026-12-13: a rate limit the server sent as an `error` event after a delta arrived was not sent again
-/// ("a stream that began is never sent again"), so one overloaded-service frame ended a long run at that turn. It is sent
-/// again under the same bounded policy as a refused request, and what arrived is not journaled for the attempt that
-/// failed: nothing it held has run (a turn's calls run only from a journaled answer, design §6.2). FAIL-first: against
-/// the old policy this run ended `Err(StreamError)` with one request seen and no wait.
+// RE-PIN(2026-12-13): a rate limit the server sent as an `error` event after a delta arrived was not sent again ("a
+// stream that began is never sent again"), so one overloaded-service frame ended a long run at that turn. It is sent
+// again under the same bounded policy as a refused request, and what arrived is not journaled for the attempt that
+// failed: nothing it held has run (a turn's calls run only from a journaled answer, design §6.2). FAIL-first: against
+// the old policy this run ended `Err(StreamError)` with one request seen and no wait.
 #[tokio::test]
 async fn a_rate_limit_after_a_delta_arrived_is_sent_again() {
     let (rig, result, events) = run(vec![
@@ -521,9 +509,9 @@ async fn a_full_context_is_context_full() {
         panic!("run_failed last");
     };
     assert_eq!(refusal.name(), Some("context_full"));
-    // RE-PIN 2026-12-11: this session holds one turn and the engine refused it, so a compaction has nothing
-    // before it to summarize (`LastTurnAlone`); the advice named `/compact`-style compaction, which could not succeed. The
-    // next step is the one the path allows. FAIL-first: the old text, "compact, or branch earlier", was this line's value.
+    // RE-PIN(2026-12-11): this session holds one turn and the engine refused it, so a compaction has nothing before it
+    // to summarize (`LastTurnAlone`); the advice named `/compact`-style compaction, which could not succeed. The next
+    // step is the one the path allows. FAIL-first: the old text, "compact, or branch earlier", was this line's value.
     assert_eq!(
         refusal.relief(),
         Some(Relief::Alone),
@@ -532,8 +520,6 @@ async fn a_full_context_is_context_full() {
     assert_eq!(refusal.next_step(), Some(Relief::Alone.advice()));
 }
 
-/// 2026-12-13: holds for an error with no transient mark: a bare `server_error` is the server's failure, not its
-/// load, and ends the run after its `partial` is journaled. A transient one is sent again (the test above).
 #[tokio::test]
 async fn a_stream_that_began_is_never_sent_again() {
     let (rig, result, _) = run(vec![
@@ -549,7 +535,6 @@ async fn a_stream_that_began_is_never_sent_again() {
     assert_eq!(rig.engine.seen().len(), 1);
 }
 
-/// The error object of an overloaded service as a hosted one sends it inside the stream: its own code, no HTTP status.
 fn overloaded() -> ServerError {
     ServerError {
         kind: None,
@@ -558,9 +543,6 @@ fn overloaded() -> ServerError {
     }
 }
 
-/// Added 2026-12-13: a refused attempt that is retried proves the server answered, so a connection lost after it
-/// is a server that went away, which is waited for. FAIL-first: against the old run the second attempt's `Connect` met
-/// `Earlier::NoAnswer` and ended the run `connect` with one wait.
 #[tokio::test]
 async fn a_503_then_a_lost_connection_is_waited_for_and_not_ended_as_connect() {
     let (rig, result, events) = run(vec![
@@ -581,9 +563,6 @@ async fn a_503_then_a_lost_connection_is_waited_for_and_not_ended_as_connect() {
     );
 }
 
-/// Added 2026-12-13: an `Http` 500 the engine marks as an unreadable call is an answer too: the one retry that
-/// follows it meets a lost connection as a server that went away. FAIL-first: against the old run the retry's `Connect`
-/// ended the run `connect` and no wait was made.
 #[tokio::test]
 async fn an_unreadable_500_then_a_lost_connection_is_waited_for() {
     let mut limits = Limits::default();
@@ -611,9 +590,6 @@ async fn an_unreadable_500_then_a_lost_connection_is_waited_for() {
     );
 }
 
-/// Added 2026-12-13: an `error` event in the stream that names an overloaded service is sent again after the
-/// policy's wait, and the retried request is byte for byte the first. The text the failed attempt streamed is announced
-/// as discarded by the retry event that follows it (a consumer clears what it showed there).
 #[tokio::test]
 async fn an_overloaded_service_in_the_stream_is_sent_again_with_the_same_request() {
     let (rig, result, events) = run(vec![
@@ -646,8 +622,6 @@ async fn an_overloaded_service_in_the_stream_is_sent_again_with_the_same_request
     );
 }
 
-/// Added 2026-12-13: after the five retries an in-stream failure ends the run as the server being unavailable,
-/// with what arrived of the last attempt journaled, as a stream that failed always did.
 #[tokio::test]
 async fn an_overloaded_service_that_never_recovers_ends_the_run_with_the_last_partial_journaled() {
     let (rig, result, events) = run((0..6)
@@ -672,9 +646,6 @@ async fn an_overloaded_service_that_never_recovers_ends_the_run_with_the_last_pa
     );
 }
 
-/// Added 2026-12-13: the boundary of a stream retry is the request. A call runs only from a journaled answer, so
-/// a request sent again never runs a call again: here turn 1's `shell` call runs once, turn 2's stream fails after it
-/// began a second call, turn 2 is sent again, and the counter file holds one line, the second call never run.
 #[tokio::test]
 async fn a_request_sent_again_after_a_stream_error_never_runs_a_call_twice() {
     let dir = TempDir::new("stream-retry-calls");
@@ -726,7 +697,6 @@ async fn a_request_sent_again_after_a_stream_error_never_runs_a_call_twice() {
     );
 }
 
-/// The limits of a run whose streams may be silent for 120 s between deltas.
 fn idle_limits() -> Limits {
     Limits {
         idle: Some(Millis::new(120_000)),
@@ -734,10 +704,6 @@ fn idle_limits() -> Limits {
     }
 }
 
-/// Added 2026-12-13: a stream that began and then says nothing for the idle limit is ended by the run, and the
-/// request is sent again under the retry rule. The timer seat is a fixed one: the idle wait and the retry's wait are both
-/// counted, no wall time. FAIL-first: against the old run the hang waited for the token for ever (the test's own harness
-/// timeout ended it).
 #[tokio::test]
 async fn a_stream_that_goes_silent_after_it_began_is_sent_again_after_the_idle_limit() {
     let rig = rig()
@@ -772,8 +738,6 @@ async fn a_stream_that_goes_silent_after_it_began_is_sent_again_after_the_idle_l
     );
 }
 
-/// Added 2026-12-13: a server that goes silent every time ends the run after the five retries as unavailable, naming
-/// the stall, with the last attempt's partial journaled as `stalled`.
 #[tokio::test]
 async fn a_server_that_goes_silent_every_time_ends_the_run_unavailable_after_the_schedule() {
     let rig = rig()
@@ -808,9 +772,6 @@ async fn a_server_that_goes_silent_every_time_ends_the_run_unavailable_after_the
     );
 }
 
-/// Added 2026-12-13: the limit begins at the first delta. A stream that has sent nothing yet is the first-token
-/// limit's and the transport's, never this one: here the engine sends no delta and no timer is asked for before the
-/// token fires.
 #[tokio::test]
 async fn before_its_first_delta_a_stream_is_not_under_the_idle_limit() {
     let rig = rig().limits(idle_limits()).build(vec![Step::hang(&[])]);

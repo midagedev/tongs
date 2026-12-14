@@ -3,9 +3,6 @@
     clippy::wildcard_enum_match_arm,
     reason = "a test reads the one kind of entry or event it looks for"
 )]
-//! A run's time limit (design §6.2, §7.6): the model is told the limit in the run's first note and, once, when a quarter of
-//! the time is left, by `deadline` notes appended to the path; never more, and nothing without a limit. Every test runs
-//! on the rig's fixed clock, which a paced step moves, so no test waits a length of time.
 
 use std::sync::Arc;
 
@@ -19,26 +16,20 @@ use tongs_core::units::Millis;
 
 use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec};
 
-/// The start note of a limit of ten minutes, as the model reads it.
 const START: &str = "Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then.";
 
-/// The short note of a run with 2 minutes left of its 10.
 const SHORT: &str = "Context from tongs, not from the user: the time of this run is short, with 2 minutes left of its 10 minutes. Finish with what works now: make sure what is in place is usable, then say what is done and what is not.";
 
-/// The words that open every short note, whatever the time left says.
 const SHORT_LEAD: &str = "Context from tongs, not from the user: the time of this run is short";
 
-/// A limit of ten minutes counted from the rig's clock now.
 fn ten_minutes(rig: &Rig) -> Deadline {
     Deadline::counted_from(rig.clock.now(), Millis::new(600_000))
 }
 
-/// A step that calls `read` on `id`.txt and takes `ms` of the rig's clock to stream.
 fn reading_for(id: &'static str, ms: u64) -> Step {
     Step::reply(&[]).calls(&[(id, "read")]).paced(0, 0, ms)
 }
 
-/// The kinds of the `note` entries of the session's journal, in order.
 async fn notes(rig: &Rig, session: &Session) -> Vec<NoteKind> {
     rig.entries(session.id())
         .await
@@ -50,7 +41,6 @@ async fn notes(rig: &Rig, session: &Session) -> Vec<NoteKind> {
         .collect()
 }
 
-/// How often `needle` is in the body of request `n` the engine saw.
 fn times_in(rig: &Rig, n: usize, needle: &str) -> usize {
     let seen = rig.engine.seen();
     String::from_utf8_lossy(&seen[n].body)
@@ -105,7 +95,6 @@ async fn it_is_told_once_more_when_a_quarter_of_the_time_is_left_and_the_note_co
  {
     let dir = TempDir::new("deadline-quarter");
     dir.file("r1.txt", "hello\n");
-    // The first answer takes 460 s of the 600: 140 s are left, under the quarter.
     let rig = rig()
         .tools(Arc::new(AllowAll))
         .build(vec![reading_for("r1", 460_000), Step::reply(&["Done."])]);
@@ -132,8 +121,6 @@ async fn it_is_told_once_more_when_a_quarter_of_the_time_is_left_and_the_note_co
         "the second request ends with the short note: {}",
         seen[1].last
     );
-    // After, not inside: everything request 1 sent is the start of request 2, byte for byte, and the note is a message
-    // of its own after the tool's result.
     let (first, second) = (&seen[0].body, &seen[1].body);
     assert!(
         first.ends_with(b"]}"),
@@ -239,8 +226,6 @@ async fn a_limit_taken_off_tells_nothing_more() {
 
 #[tokio::test]
 async fn the_short_note_is_not_written_for_a_request_that_is_not_made() {
-    // A run whose one answer ends it: the time is far gone when it ends, and nothing is written for a request that
-    // is never sent.
     let rig = rig().build(vec![Step::reply(&["Done."]).paced(0, 0, 500_000)]);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     session.set_deadline(Some(ten_minutes(&rig))).unwrap();
@@ -254,8 +239,6 @@ async fn the_short_note_is_not_written_for_a_request_that_is_not_made() {
 
 #[tokio::test]
 async fn the_short_note_is_not_written_between_an_empty_answer_and_its_re_ask() {
-    // The first answer holds nothing and takes 460 s: the re-ask is the path as it was with the `empty` note, and no
-    // other note comes between.
     let rig = rig().build(vec![
         Step::reply(&[]).paced(0, 0, 460_000),
         Step::reply(&["Done."]),
@@ -377,8 +360,6 @@ async fn a_session_opened_again_is_told_by_its_new_limit_and_the_earlier_note_st
     drop(session);
     let first_bytes = rig.engine.seen()[0].body.clone();
 
-    // Another process opens the journal: what was told is the handle's, not the journal's, so the new run's own limit,
-    // counted from its own start, is told as the run begins.
     let reopened = rig.harness.open_session(&id).await.unwrap();
     rig.clock.advance(Millis::new(3_600_000));
     reopened

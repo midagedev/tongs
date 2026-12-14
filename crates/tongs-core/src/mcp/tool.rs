@@ -1,7 +1,3 @@
-//! One tool of a server as a [`Tool`]: named `mcp__<server>__<tool>`, described and typed by the server's own bytes,
-//! approved on every call ([`Effect::Mcp`]), run as `tools/call` on the server's [`Ready`] state, the only one a call
-//! can be made on.
-
 use serde::Deserialize;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
@@ -14,10 +10,8 @@ use super::text::Capped;
 use crate::tools::{BoxFuture, Effect, Plan, Tool, ToolCx, ToolError, ToolOutput, ToolSpec};
 use crate::units::{Bytes, Millis};
 
-/// A server's tool.
 pub(super) struct McpTool {
     spec: ToolSpec,
-    /// The tool's name as the server knows it.
     own: McpToolName,
     server: Ready,
     call_timeout: Millis,
@@ -25,7 +19,6 @@ pub(super) struct McpTool {
 }
 
 impl McpTool {
-    /// The tool `own` of `server`, registered under `spec`.
     pub(super) fn new(
         spec: ToolSpec,
         own: McpToolName,
@@ -42,8 +35,6 @@ impl McpTool {
         }
     }
 
-    /// What a call does, for the approval hook: a call of this tool on its server, asked about on every call; an
-    /// "always" covers this one tool of this one server ([`KeyPart::Mcp`](crate::tools::KeyPart::Mcp)).
     fn effect(&self) -> Effect {
         Effect::Mcp {
             server: self.server.server().clone(),
@@ -51,7 +42,6 @@ impl McpTool {
         }
     }
 
-    /// Runs `tools/call` and reads its result.
     async fn call(
         &self,
         arguments: &str,
@@ -117,8 +107,6 @@ impl Tool for McpTool {
     }
 }
 
-/// The parts of a `tools/call` result tongs reads. `structuredContent` is not read: a server that sends it sends its
-/// text form in `content` too.
 #[derive(Deserialize)]
 struct CallResult {
     content: Vec<Content>,
@@ -126,28 +114,21 @@ struct CallResult {
     is_error: bool,
 }
 
-/// One content item, by its `type` (MCP 2025-11-25's five, and any type a later revision adds). A `text` item
-/// without its text is not a content item: the result does not read.
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Content {
-    /// Text, shown as it is.
-    Text { text: String },
-    /// An image.
+    Text {
+        text: String,
+    },
     Image,
-    /// Audio.
     Audio,
-    /// A link to a resource.
     ResourceLink,
-    /// A resource embedded in the result.
     Resource,
-    /// A type tongs does not know; its name is not echoed.
     #[serde(other)]
     Unknown,
 }
 
 impl Content {
-    /// The line the model reads: text as it is, anything else a placeholder naming its type.
     fn line(&self) -> &str {
         match self {
             Self::Text { text } => text,
@@ -160,7 +141,6 @@ impl Content {
     }
 }
 
-/// The text the model reads: one line per item, or `(no output)` for none.
 fn render(content: &[Content]) -> String {
     if content.is_empty() {
         return "(no output)".to_owned();

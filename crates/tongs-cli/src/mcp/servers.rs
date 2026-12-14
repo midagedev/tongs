@@ -1,5 +1,3 @@
-//! [`Servers`]: the owner of the MCP servers of one process, and the two states a start can leave it in.
-
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -18,18 +16,13 @@ use crate::config::McpServer as Listed;
 use crate::exit::Exit;
 use crate::signals::Signals;
 
-/// Why a process started no server although the person may have listed some: a flag said so, and nothing is said of the
-/// servers beyond that (`/mcp` names the flag).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Off {
-    /// `--no-mcp`.
     NoMcp,
-    /// `--no-tools`: a chat that lists no tools lists no server's either.
     NoTools,
 }
 
 impl Off {
-    /// The flag, as typed.
     pub(super) const fn flag(self) -> &'static str {
         match self {
             Self::NoMcp => "--no-mcp",
@@ -38,36 +31,24 @@ impl Off {
     }
 }
 
-/// How a start that listens for signals ended.
 pub(crate) enum Started {
-    /// The servers, each with how its start ended.
     Ready(Servers),
-    /// A signal ended the command before the start did: the servers still starting were dropped, and the core ends the
-    /// process group of a start that is dropped.
     Ended(Exit),
 }
 
-/// Where a start is: under way, or being cancelled by the first SIGINT.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Starting {
-    /// Nothing asked it to stop.
     Under,
-    /// SIGINT fired the starts' token: they end as cancelled, and a second signal of any kind ends the command.
     Cancelling,
 }
 
-/// How one listed server's start ended: each variant owns what exists in that state.
 enum Outcome {
-    /// It answered `initialize` and listed its tools; the handle is the connection.
     Running(McpServer),
-    /// It could not start, by this error. The server is ended.
     Failed(McpError),
-    /// The person cancelled the start before it finished. The server is ended.
     Cancelled,
 }
 
 impl Outcome {
-    /// How the server stands, as a row about one of its missing tools words it.
     const fn standing(&self) -> Standing {
         match self {
             Self::Running(_) => Standing::Running,
@@ -76,7 +57,6 @@ impl Outcome {
         }
     }
 
-    /// The outcome of a start that ended with `result`: a cancel is its own state, every other error is a failure.
     fn of(result: Result<McpServer, McpError>) -> Self {
         match result {
             Ok(server) => Self::Running(server),
@@ -86,48 +66,34 @@ impl Outcome {
     }
 }
 
-/// One listed server and how its start ended.
 struct Entry {
     name: ServerName,
     outcome: Outcome,
 }
 
-/// What a process holds of MCP: nothing was asked for, or the config file's servers each with its outcome.
 enum Mode {
-    /// A flag turned MCP off: no server was read or started.
     Off(Off),
-    /// The servers the file lists, in the order of their names (the file's own order is not meaningful), each with how its
-    /// start ended. Empty when the file lists none.
     Listed(Vec<Entry>),
 }
 
-/// One MCP tool this process offers, and the server it is of: the server travels with the tool, so no row has to read it
-/// back out of the joined name `mcp__SERVER__tool`, which two servers' names can both make.
 struct Offer {
     server: ServerName,
     tool: Arc<dyn Tool>,
 }
 
 impl Offer {
-    /// The name the tool is registered under.
     fn name(&self) -> &str {
         self.tool.spec().name().as_str()
     }
 }
 
-/// A tool a running server listed that this process does not offer, because the name it registers under is already one of
-/// a tool of a server that comes before it in the config file.
 struct Clash {
-    /// The server whose tool is left out.
     server: ServerName,
-    /// The name both register under, `mcp__SERVER__tool`.
     registered: String,
-    /// The server that has the name.
     holder: ServerName,
 }
 
 impl Clash {
-    /// The tool's own name on its server: the registered name without its `mcp__SERVER__` head.
     fn own_name(&self) -> &str {
         let head = format!("{PREFIX}{}__", self.server);
         self.registered
@@ -136,22 +102,14 @@ impl Clash {
     }
 }
 
-/// The servers of this process.
 pub(crate) struct Servers {
     mode: Mode,
-    /// The config file the servers were listed in, which a row about a server that did not start names; none when no file
-    /// was in force or the servers were not started from one.
     file: Option<PathBuf>,
-    /// The tools of the running servers that are offered, in the order of the servers' names and each one's own order,
-    /// built once when the servers were started and never again: the list a session's header freezes is this one for
-    /// every session of the process (`/new`, a session chosen in the list), whatever a server does afterwards.
     tools: Vec<Offer>,
-    /// The tools of running servers left out because their registered name was taken, in the order they were met.
     clashes: Vec<Clash>,
 }
 
 impl fmt::Debug for Servers {
-    /// What the owner holds, by count: a running server is a connection with no text of its own to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mode = match &self.mode {
             Mode::Off(why) => format!("off by {}", why.flag()),
@@ -167,7 +125,6 @@ impl fmt::Debug for Servers {
 }
 
 impl Servers {
-    /// A process that starts no server because `why` says so.
     pub(crate) fn off(why: Off) -> Self {
         Self {
             mode: Mode::Off(why),
@@ -177,21 +134,6 @@ impl Servers {
         }
     }
 
-    /// Starts every server of `listed` at the same time, each with its own start timeout, and keeps how each ended.
-    /// `env` is the allow-list the `shell` tool gets; a server's own `env` is set over it. Each starts in `cwd`, the
-    /// folder the chat works in, so an argument that names `.` means that folder and not the one tongs was started in.
-    ///
-    /// When `cancel` fires the starts still under way end as cancelled, and the ones that had finished keep their
-    /// outcome.
-    ///
-    /// # Errors
-    ///
-    /// [`McpError::BadServerName`] when a listed name is not a server name: the config file's rule and the core's are
-    /// the same, so this is a disagreement between them, said by name and never an unwrap.
-    ///
-    /// # Cancel safety
-    ///
-    /// Dropped at any await, every start under way is dropped with it, and each ends its server's process group.
     async fn start(
         listed: &[Listed],
         env: &ShellEnv,
@@ -228,18 +170,6 @@ impl Servers {
         })
     }
 
-    /// [`start`](Self::start) with the signals listened for: the first SIGINT cancels the starts under way (they are
-    /// reported as cancelled, by name) and the command goes on without them; a second signal, or a first that is not
-    /// SIGINT, ends the command with that signal's exit. When the start and a signal are both ready the signal wins
-    /// ([`Signals::or_exit`]): the answer is named by rule, not by scheduling.
-    ///
-    /// # Errors
-    ///
-    /// As [`start`](Self::start).
-    ///
-    /// # Cancel safety
-    ///
-    /// As [`start`](Self::start); a signal that is not read is kept for the next call of [`Signals::next`].
     pub(crate) async fn start_until(
         listed: &[Listed],
         env: &ShellEnv,
@@ -267,10 +197,6 @@ impl Servers {
         }
     }
 
-    /// The servers `entries` with their tools gathered once. Two servers can register one name (`a` with a tool `b__c` and
-    /// `a__b` with a tool `c` both make `mcp__a__b__c`): the tool of the server that comes first in `entries` (the config
-    /// file's order, which is the order of the names) is offered, and the other is left out and named, so one server's tool
-    /// names never stop the chat.
     fn listed(entries: Vec<Entry>) -> Self {
         let mut held: BTreeMap<String, ServerName> = BTreeMap::new();
         let mut tools = Vec::new();
@@ -304,15 +230,10 @@ impl Servers {
         }
     }
 
-    /// The tools of the running servers that are offered: the list every session of this process is made with. Built once
-    /// at the start.
     pub(crate) fn tools(&self) -> impl Iterator<Item = &Arc<dyn Tool>> {
         self.tools.iter().map(|offer| &offer.tool)
     }
 
-    /// The rows the chat shows before its first prompt: one for each server that did not start (a failure by its error, a
-    /// cancel by name), then one for each server whose tools were left out because their names were taken. Nothing for a
-    /// server that is running with every tool offered, and nothing at all for a process that started none.
     #[must_use]
     pub(crate) fn start_rows(&self) -> Vec<String> {
         let Mode::Listed(entries) = &self.mode else {
@@ -348,13 +269,6 @@ impl Servers {
         out
     }
 
-    /// The rows that say how the MCP tools of a reopened session stand against the tools this process offers: first the
-    /// ones its header lists that are not here now, each row naming the server they were of and why it is not here (it
-    /// failed to start, was cancelled, was left out by a flag, is not in the config file, or no longer lists the tool); then,
-    /// for each server, the tools it offers that the session was not made with (`mcp_tools_not_in_session`: the header is
-    /// the session's list, never made again, so the model is never offered them); then the tools whose description or schema
-    /// is not the header's (`mcp_tool_changed`). A name that is not an MCP tool's gets no row: the core answers a call to it
-    /// `unknown_tool` as before.
     #[must_use]
     pub(crate) fn session_rows(&self, session: &InSession) -> Vec<String> {
         let mut out = rows::unavailable(self, &session.unavailable);
@@ -384,17 +298,12 @@ impl Servers {
         out
     }
 
-    /// The tools of `server` that are offered, in their order.
     fn offered_by<'a>(&'a self, server: &'a ServerName) -> impl Iterator<Item = &'a Offer> {
         self.tools
             .iter()
             .filter(move |offer| offer.server == *server)
     }
 
-    /// Whose a tool that is not here is, for [`rows::unavailable`]. The header holds only the joined name
-    /// `mcp__<server>__<tool>`, which two listed servers can both make (`a` with a tool `b__c`, `a__b` with a tool `c`), so
-    /// the server is named only when one listed name is a head of it; with more than one the row names each of them and how
-    /// it stands, and never picks one.
     pub(super) fn owner_of(&self, tool: &str) -> Owner<'_> {
         match &self.mode {
             Mode::Off(why) => Owner::Off(*why),
@@ -415,14 +324,10 @@ impl Servers {
         }
     }
 
-    /// Whether the config file lists a server of this name, started or not.
     fn lists(&self, server: &ServerName) -> bool {
         matches!(&self.mode, Mode::Listed(entries) if entries.iter().any(|entry| &entry.name == server))
     }
 
-    /// Whether the start row of a server that did not run says why `tool` is not here: the one server of the file whose
-    /// name heads it failed or was cancelled, or every server whose name heads it did. A running server that does not list
-    /// the tool is no such reason, and neither is a name no server of the file heads.
     fn start_row_explains(&self, tool: &str) -> bool {
         match self.owner_of(tool) {
             Owner::Listed { how, .. } => how != Standing::Running,
@@ -431,12 +336,6 @@ impl Servers {
         }
     }
 
-    /// The rows about the `rules` that match no tool this chat has: a rule that names an MCP tool that is not in `names`
-    /// (the tools every session of the chat is made with), or every tool of a server the config file does not list.
-    /// Deny rules come first: one protects nothing. A rule for a built-in tool or a shell command is not judged here (a
-    /// command is whatever the model writes), and a rule for a tool, or every tool, of a server the file lists that
-    /// failed to start or was cancelled gets no row of its own: that server's start row ([`Servers::start_rows`]) says
-    /// why the tool is not here, once. At most [`rows::RULE_ROWS`] rows, then one that counts the rest.
     #[must_use]
     pub(crate) fn rule_rows(&self, rules: &Rules, names: &[String]) -> Vec<String> {
         let mut rows = Vec::new();
@@ -468,9 +367,6 @@ impl Servers {
         rows
     }
 
-    /// What `/mcp` lists now: the state is read at the call, so a server that has exited since it started says so. For a
-    /// session saved before, each card says how many of its tools that session has; a session made now has every tool of
-    /// this process and the cards say nothing of it.
     #[must_use]
     pub(crate) fn listing(&self, session: &SessionTools) -> McpListing {
         match &self.mode {
@@ -486,7 +382,6 @@ impl Servers {
         }
     }
 
-    /// One server as `/mcp` lists it, its state read now.
     fn card(&self, entry: &Entry, session: &SessionTools) -> McpCard {
         let name = entry.name.to_string();
         match &entry.outcome {
@@ -551,22 +446,6 @@ impl Servers {
         }
     }
 
-    /// Ends every running server as MCP's stdio transport asks, all at the same time: the input of each is closed and it
-    /// has a grace to exit; the ones still here are then named through `waiting` (once, before the wait), and sent SIGTERM,
-    /// then SIGKILL, each after a grace. A server that failed or was cancelled has nothing left to end. Which servers
-    /// `waiting` names is decided by whether the first step left them alive, which it does when the grace of that step ran
-    /// out on them: a server that exits at the input's close is never named, one that takes the whole grace is.
-    ///
-    /// `waiting` has no result: what it writes is a courtesy, and a failure of it must never stop the second step, which
-    /// is what ends a server that ignores its input. The caller keeps what it needs of that failure.
-    ///
-    /// A signal that arrives while the shutdown waits ends the wait at once ([`Signals::or_exit`]): [`Shutdown::Cut`] with
-    /// its exit. The servers still here are then ended by their drop, which kills their process groups, when the caller
-    /// lets go of this owner and every tool of it.
-    ///
-    /// # Cancel safety
-    ///
-    /// Dropped part way, the servers still winding down are killed when this owner and every tool of it are dropped.
     pub(crate) async fn shutdown_until(
         &self,
         signals: &mut Signals,
@@ -599,36 +478,24 @@ impl Servers {
     }
 }
 
-/// How ending the servers went.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shutdown {
-    /// Every server was ended, or there was none to end.
     Finished,
-    /// A signal came while it waited: the wait stopped there, and this is the signal's exit.
     Cut(Exit),
 }
 
-/// What a session's header says of its tools, read when the session was opened: which names it lists, which of those this
-/// process has no tool for, and which have a description or schema other than the header's.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InSession {
-    /// Every name the header lists.
     names: BTreeSet<String>,
-    /// The names the header lists whose bytes there are not the tool's now.
     changed: BTreeSet<String>,
-    /// The names the header lists that this process has no tool for, in the header's order.
     unavailable: Vec<String>,
 }
 
 impl InSession {
-    /// Whether the session lists `name` and this process has a tool for it.
     pub(crate) fn offers(&self, name: &str) -> bool {
         self.names.contains(name) && !self.unavailable.iter().any(|missing| missing == name)
     }
 
-    /// A session's tools as the core reports them: [`Session::tool_names`](tongs_core::run::Session::tool_names),
-    /// [`Session::changed_tools`](tongs_core::run::Session::changed_tools) and
-    /// [`Session::unavailable_tools`](tongs_core::run::Session::unavailable_tools).
     pub(crate) fn new(names: Vec<String>, changed: Vec<String>, unavailable: Vec<String>) -> Self {
         Self {
             names: names.into_iter().collect(),
@@ -638,44 +505,25 @@ impl InSession {
     }
 }
 
-/// The MCP tools of the session on screen: all of this process's when it was made now, or what a saved session's header
-/// lists. One fact, so no `None` has to mean "made now" beside a header that may or may not be there.
 #[derive(Clone, Debug, Default)]
 pub(crate) enum SessionTools {
-    /// The session was made just now: its header lists every tool this process offers.
     #[default]
     Made,
-    /// The session was saved before: its header lists what [`InSession`] holds, which is not made again.
     Saved(Box<InSession>),
 }
 
-/// Which server a tool belongs to, and how that server stands, for a row about a tool that is not here.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Owner<'a> {
-    /// A flag left every server out.
     Off(Off),
-    /// The one server of the file whose name heads the tool's.
-    Listed {
-        /// Its name.
-        name: &'a ServerName,
-        /// How its start ended.
-        how: Standing,
-    },
-    /// More than one server of the file has a name that heads the tool's: it may be any of theirs, each with how its start
-    /// ended, in the order of the names.
+    Listed { name: &'a ServerName, how: Standing },
     Several(Vec<(&'a ServerName, Standing)>),
-    /// No server of that name is in the file.
     NotListed,
 }
 
-/// How a listed server's start ended, as a row words it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Standing {
-    /// It runs, and does not list this tool.
     Running,
-    /// It failed to start.
     Failed,
-    /// Its start was cancelled.
     Cancelled,
 }
 

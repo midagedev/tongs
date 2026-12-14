@@ -1,13 +1,9 @@
-//! The composer lent to the person's editor, the editor's outcomes in the composer, and the notices that call the person
-//! back to a window they left: through [`reduce`], with no terminal.
-
 use super::super::*;
 use super::{at, committed, delta, enter, event, screen, state, type_text};
 use crate::approval::{ARM_MS, Arm};
 use crate::event::Ask;
 use crate::msg::Decision;
 
-/// `text` typed in a new UI, then Ctrl-G: the UI and what the key asked for.
 fn lent(text: &str) -> (State, Vec<Effect>) {
     let mut s = state(60, 14);
     type_text(&mut s, text);
@@ -15,7 +11,6 @@ fn lent(text: &str) -> (State, Vec<Effect>) {
     (s, effects)
 }
 
-/// A shell call that asks to run, as the core says it.
 fn card_event() -> UiEvent {
     UiEvent::ApprovalRequested {
         id: 7,
@@ -29,7 +24,6 @@ fn card_event() -> UiEvent {
     }
 }
 
-/// A turn running: `go` sent.
 fn running() -> State {
     let mut s = state(60, 14);
     type_text(&mut s, "go");
@@ -168,8 +162,6 @@ fn an_unchanged_return_leaves_the_composer_as_it_was_and_a_kept_one_says_why_by_
 
 #[test]
 fn a_kept_return_beside_a_running_turn_does_not_end_the_turn() {
-    // A refusal event ends a turn (the core's refusal of a request); the editor's outcome is the composer's, not the
-    // turn's.
     let mut s = running();
     event(&mut s, delta("streaming"));
     reduce(&mut s, Msg::Key(Key::ctrl('g')));
@@ -208,8 +200,6 @@ fn an_edited_event_with_no_editor_out_does_nothing() {
 
 #[test]
 fn a_composer_that_changed_while_it_was_lent_keeps_both_texts() {
-    // A message queued behind the running turn goes back to the composer when the turn is stopped, while the editor
-    // has the (then empty) composer: the edited text goes after it, on a line of its own.
     let mut s = running();
     type_text(&mut s, "later");
     enter(&mut s);
@@ -272,8 +262,6 @@ fn ctrl_g_with_a_card_waiting_or_a_list_open_opens_no_editor_and_says_why_by_nam
 
 #[test]
 fn a_card_that_came_up_while_the_editor_was_out_counts_its_arming_from_the_return() {
-    // The card shows at 1000 while the editor has the terminal; the person leaves it at 5000. A key right after must not
-    // decide: the arming instant is the return, as it is a card's showing.
     let mut s = running();
     reduce(&mut s, Msg::Tick { at: Mono(500) });
     reduce(&mut s, Msg::Key(Key::ctrl('g')));
@@ -349,7 +337,6 @@ fn the_edit_command_opens_the_editor_on_an_empty_file_and_lends_the_composer() {
     assert_eq!(text(&s), "from the file");
 }
 
-/// The effects of `event_` that are notices.
 fn notices(effects: &[Effect]) -> Vec<Notice> {
     effects
         .iter()
@@ -389,8 +376,6 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
         .collect()
 }
 
-/// A turn that ends, in a UI whose window `focus` says (`None`: no report at all, as a terminal without focus
-/// reporting).
 fn turn_end(focus: Option<bool>) -> Vec<Notice> {
     let mut s = running();
     if let Some(focused) = focus {
@@ -399,7 +384,6 @@ fn turn_end(focus: Option<bool>) -> Vec<Notice> {
     notices(&event(&mut s, UiEvent::TurnEnded { stop: Stop::Done }))
 }
 
-/// An approval card that shows, in a UI whose window `focus` says.
 fn card_shows(focus: Option<bool>) -> Vec<Notice> {
     let mut s = running();
     if let Some(focused) = focus {
@@ -410,7 +394,6 @@ fn card_shows(focus: Option<bool>) -> Vec<Notice> {
 
 #[test]
 fn a_turn_ends_and_a_card_shows_each_call_the_person_back_only_when_the_window_is_out_of_focus() {
-    // The cells of (focus x event): focus unknown (no report) is in focus, and rings nothing.
     for (focus, what) in [
         (None, "focus unknown"),
         (Some(true), "in focus"),
@@ -440,8 +423,6 @@ fn a_turn_ends_and_a_card_shows_each_call_the_person_back_only_when_the_window_i
 
 #[test]
 fn the_editor_s_return_reads_the_window_as_seen_until_the_next_focus_report() {
-    // Focus reports are off while the editor is out: a window last reported lost is not known to be lost at the return.
-    // The control is the same turn with no editor: it rings.
     let control = {
         let mut s = running();
         reduce(&mut s, Msg::Focus { focused: false });

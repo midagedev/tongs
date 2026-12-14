@@ -32,7 +32,7 @@ The rule in a line, and the check that fails the change.
 | **R30** A test assertion carries a message (what broke and why is review); outside tests there are no assertions | `missing_assert_message`; `tools/check-asserts.sh` |
 | **R34** `cargo fmt` with defaults; no `rustfmt.toml`, `#![feature]`, `RUSTC_BOOTSTRAP`; one pinned stable release that `rust-version` follows | CI `fmt`; `tools/check-shape.sh` |
 | **R43** Every released target's `tongs` binary is under 10,000,000 bytes (the owner's rule, 2026-12-13) | `tools/check-size.sh`: CI on every pull request, the release workflow on every archive |
-| **R44** Comments: one `WHY:` line for a reason the code cannot state, no doc comment, no narration | `tools/check-comments.sh`, mode in `tools/comments.policy` (ratchet now, strict after the strip) |
+| **R44** Comments: one `WHY:` line for a reason the code cannot state, no doc comment, no narration | `tools/check-comments.sh`, strict (`tools/comments.policy`) |
 
 ## 1. Safety and failure
 
@@ -83,8 +83,8 @@ The rule in a line, and the check that fails the change.
   in the modules that own a state or verdict enum, and it is not applied yet.
 - **R16** A public item's behaviour is stated by tests whose names are the sentences (R44), and no lint asks for a doc
   comment: `missing_docs`, `missing_errors_doc` and `missing_panics_doc` are off. Under R2 no public function panics,
-  and an error variant is named for the failure it carries (R3). `cargo doc` with `-D warnings` still builds the docs
-  that exist, so a link in one must resolve.
+  and an error variant is named for the failure it carries (R3). `cargo doc` with `-D warnings` stays in `just check` and
+  CI, though R44 leaves it no doc comment to check.
 - **R17** Cancellation is tested, not written down: every public async function, and every trait method that returns a
   future, has a test named for what it asserts that fires its cancellation token, and one that drops the future at each
   await (nothing on disk; the journal repairable; the request withdrawn). Where design §6.2 names a state, the test
@@ -157,9 +157,11 @@ The rule in a line, and the check that fails the change.
   `// WHY:` line (two at most), a `// SAFETY:` note, or a `// PIN(YYYY-MM-DD, why):` note on a constant R21 pins
   (`RE-PIN(` on a re-pin; these may run long), or the `check-asserts:` marker that tools/check-asserts.sh reads.
   Behaviour is documented by a test whose name is the sentence. Clippy has no lint for comments, so
-  `tools/check-comments.sh` is the lint, in the mode `tools/comments.policy` records: `ratchet` (each crate's comment
-  lines outside tests may only fall, and the ceiling is lowered in the commit that removes comments) until the strip,
-  then `strict` (every comment but a marked one, and every doc comment, is an error, tests included).
+  `tools/check-comments.sh` is the lint, in the mode `tools/comments.policy` records: `strict` (every comment but a
+  marked one, and every doc comment, is an error, tests included; a `WHY:` longer than two lines is one too). A
+  reason that a name can carry is a name: a function called for the fallback, a constant for a magic value, a test
+  for an invariant. `ratchet` (per-crate ceilings that may only fall) stays in the tool for a tree that is not
+  stripped yet. `tools/strip-comments.py` removes every comment that `strict` would refuse, and keeps the marked ones.
 
 ## 8. Changes and review
 

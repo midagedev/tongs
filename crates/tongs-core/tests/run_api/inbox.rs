@@ -1,11 +1,4 @@
 #![cfg(test)]
-//! The inbox in the run (design §7.8): a message that waits or arrives while the run works is written as a `message` note
-//! at a turn boundary, once, whatever happens to the run after; a line that is not a message is refused by name and
-//! skipped; an ending run that finds a message goes on, once; the journal says how far the file was read, so a reopened
-//! session reads on from there.
-//!
-//! The seat is a script: a line becomes readable when the engine has seen a given number of requests, so "arrives while
-//! a turn runs" is the order of two events, never a sleep (R42).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -29,13 +22,11 @@ use super::support::{
     End, Rig, Scripted, Step, TempDir, drain, http, kinds, rig, server_error, tool_spec,
 };
 
-/// A line of the script: readable once the engine has seen `after` requests.
 struct Line {
     after: usize,
     bytes: Vec<u8>,
 }
 
-/// An inbox that grows as the engine is asked: the lines whose time has come, in order, are its file.
 struct Mailbag {
     path: InboxPath,
     engine: Arc<Scripted>,
@@ -53,7 +44,6 @@ impl Mailbag {
         Self::at(rig, "/launcher/inbox.jsonl", lines)
     }
 
-    /// The inbox file called `path`.
     fn at(rig: &Rig, path: &str, lines: Vec<(usize, Vec<u8>)>) -> Arc<Self> {
         Arc::new(Self {
             path: InboxPath::new(path).unwrap(),
@@ -65,7 +55,6 @@ impl Mailbag {
         })
     }
 
-    /// The file as it is now.
     fn file(&self) -> Vec<u8> {
         let seen = self.engine.seen().len();
         self.lines
@@ -114,7 +103,6 @@ fn token() -> CancellationToken {
     CancellationToken::new()
 }
 
-/// The `message` notes of a session's journal: who, where its line ends, and the text the model read.
 async fn notes(rig: &Rig, session: &Session) -> Vec<(String, u64, String)> {
     rig.entries(session.id())
         .await
@@ -398,7 +386,6 @@ async fn a_reopened_session_reads_on_from_the_journals_position_and_repeats_noth
     );
 }
 
-/// The `attached` records of a session's journal: which file, and where reading was placed in it.
 async fn attachments(rig: &Rig, session: &Session) -> Vec<(String, u64)> {
     rig.entries(session.id())
         .await
@@ -557,7 +544,6 @@ async fn a_run_dropped_at_any_await_delivers_each_message_once_over_the_next_run
     }
 }
 
-/// A mailbag that counts its reads and, at each one, lets `cost` pass on the clock seat: an inbox that is slow to read.
 struct Counted {
     bag: Arc<Mailbag>,
     reads: AtomicUsize,
@@ -596,9 +582,6 @@ impl Inbox for Counted {
     }
 }
 
-/// The run of a call and then an answer, with a message that appears once the engine has been asked `after` times:
-/// the requests the engine saw (the last text of each), the waits the timer was asked for, the reads of the inbox and
-/// the `message` notes delivered.
 async fn run_with_mail(steps: Vec<Step>, after: usize) -> Mailed {
     let rig = rig().build(steps);
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
@@ -623,7 +606,6 @@ async fn run_with_mail(steps: Vec<Step>, after: usize) -> Mailed {
     }
 }
 
-/// What a run with mail did, as the engine, the timer, the inbox and the journal saw it.
 struct Mailed {
     seen: Vec<String>,
     waits: Vec<Millis>,
@@ -635,9 +617,6 @@ struct Mailed {
 #[tokio::test]
 async fn a_message_is_not_read_during_a_retry_wait_and_arrives_at_the_boundary_after_the_retried_request_is_answered()
  {
-    // The message appears once the engine has been asked once: the first attempt, which a 429 refuses, so it appears
-    // while the run waits 1 s to ask again. The inbox is read at a turn boundary and nowhere else: before each of the
-    // two turns, and once at the end of the answer that made no call.
     let calls = || {
         vec![
             Step::reply(&["Looking."]).calls(&[("c1", "read")]),
@@ -691,7 +670,6 @@ async fn a_message_is_not_read_during_a_retry_wait_and_arrives_at_the_boundary_a
         "before each of the two turns and at the end: the wait read nothing"
     );
 
-    // The same run with nothing to retry reads as often.
     let plain = run_with_mail(calls(), 1).await;
     assert_eq!(plain.waits, [], "answered at once: no wait");
     assert_eq!(
@@ -700,7 +678,6 @@ async fn a_message_is_not_read_during_a_retry_wait_and_arrives_at_the_boundary_a
     );
 }
 
-/// `tokens` at `milli` thousandths of a token a second.
 fn pace(tokens: u64, milli: u64) -> Pace {
     Pace {
         tokens: Tokens::new(tokens),
@@ -708,8 +685,6 @@ fn pace(tokens: u64, milli: u64) -> Pace {
     }
 }
 
-/// What the second turn of a run with `cost` ms of reading at each boundary measured: its speed, and how long after
-/// the first answer the second was journaled.
 async fn second_turn_with_reads_of(cost: u64) -> (Option<Speed>, u64) {
     let rig = rig().build(vec![
         Step::reply(&["Looking."]).calls(&[("c1", "read")]),
@@ -749,14 +724,10 @@ async fn second_turn_with_reads_of(cost: u64) -> (Option<Speed>, u64) {
 
 #[tokio::test]
 async fn reading_the_inbox_at_a_boundary_is_outside_the_speed_of_the_request_that_follows() {
-    // The read happens before the request is built, so it is before the send the first-token time and the wall count
-    // from. A read that takes 5 s moves the second answer 5 s later and moves no figure of the speed.
     let (quick, quick_gap) = second_turn_with_reads_of(0).await;
     let (slow, slow_gap) = second_turn_with_reads_of(5_000).await;
     assert_eq!(
         slow_gap - quick_gap,
-        // One read lies between the two answers: the boundary before turn 2. The one before turn 1 is ahead of the
-        // first answer and the end check is behind the second.
         5_000,
         "the slow read passed on the clock between the two answers"
     );
@@ -773,12 +744,10 @@ async fn reading_the_inbox_at_a_boundary_is_outside_the_speed_of_the_request_tha
     );
 }
 
-/// The text of the message `lead` sends in the tests below, as the model reads its note.
 fn message() -> String {
     framed(&Sender::new("lead").unwrap(), "stop after the tests")
 }
 
-/// The last message of a request as the engine saw it, for a user message of `text`: the bytes the model reads.
 fn user(text: &str) -> String {
     format!(
         r#"{{"role":"user","content":{}}}"#,
@@ -786,8 +755,6 @@ fn user(text: &str) -> String {
     )
 }
 
-/// A session of `rig` reading an inbox that holds one line from `lead`, readable once the engine has been asked `after`
-/// times, and the inbox, which counts its reads.
 async fn with_message(rig: &Rig, after: usize) -> (Session, Arc<Counted>) {
     let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
     let bag = Mailbag::new(rig, vec![(after, letter("lead", "stop after the tests"))]);
@@ -798,12 +765,6 @@ async fn with_message(rig: &Rig, after: usize) -> (Session, Arc<Counted>) {
         .unwrap();
     (session, inbox)
 }
-
-// An answer that held nothing and the inbox (design §7.8, §6.3). The inbox is read at a turn boundary and at the end of
-// an answer that made no call, and nowhere else: the re-ask of an empty answer is a request of the same turn, not a
-// boundary, so it reads nothing and carries nothing new. Nothing is lost by that: a line that is not read stays in the
-// file at the position the journal holds, and the next boundary, the end of the re-ask's own answer or the next run
-// reads it.
 
 #[tokio::test]
 async fn a_message_that_was_waiting_comes_before_the_empty_note_in_the_re_ask_and_the_re_ask_reads_nothing()
@@ -856,7 +817,6 @@ async fn a_message_that_was_waiting_comes_before_the_empty_note_in_the_re_ask_an
     rig.path_is_whole(session.id()).await;
 }
 
-/// The reads of the inbox by a run of `steps` with no message in it.
 async fn rig_reads(steps: Vec<Step>) -> usize {
     let rig = rig().build(steps);
     let (session, inbox) = with_message(&rig, usize::MAX).await;
@@ -867,9 +827,6 @@ async fn rig_reads(steps: Vec<Step>) -> usize {
 #[tokio::test]
 async fn a_message_that_arrives_while_the_empty_answer_is_given_waits_for_the_end_of_the_re_asks_answer()
  {
-    // The message is readable once the engine has been asked once: while the first, empty, answer is given. The re-ask
-    // is built after it arrived and does not carry it. The re-ask's answer made no call, so the run looks at the inbox
-    // before it ends, finds the message, and goes on with a fresh request, whose empty answer is asked again once.
     let rig = rig().build(vec![
         silent(),
         Step::reply(&["Done."]),
@@ -1026,15 +983,12 @@ async fn a_run_that_ends_on_its_second_empty_answer_leaves_the_message_unread_fo
     rig.path_is_whole(session.id()).await;
 }
 
-/// The error bloomery streams for a call it could not read.
 fn unreadable() -> tongs_core::engine::ServerError {
     server_error("server_error", "tool-call markup: unclosed arguments")
 }
 
 #[tokio::test]
 async fn the_request_that_carries_a_message_after_a_retried_answer_is_a_fresh_one() {
-    // The first answer is unreadable and its retry, which requires a call, got a text: the run looks at the inbox before
-    // it ends and finds the message. The retry does not carry over: the request with the message does not require a call.
     let dir = TempDir::new("inbox-retry");
     let mut limits = Limits::default();
     limits.retries.unreadable = Some(UnreadableMark::bloomery());

@@ -1,7 +1,3 @@
-//! The byte bound of the images a session holds, under bounds small enough to reach with the fixtures: the private
-//! `*_within` functions take the bound the public ones give as [`HELD_BYTES`], which `tests/image_blobs.rs` reaches with
-//! 3.7 MB images and the count of images it stops at first.
-
 use std::path::Path;
 
 use super::*;
@@ -23,7 +19,6 @@ fn fixture(name: &str) -> CheckedImage {
     CheckedImage::check(std::fs::read(path).unwrap(), &ImageLimits::default()).unwrap()
 }
 
-/// A user entry that carries `image`, after `parent`.
 fn attached(ids: &SeqIds, clock: &FixedClock, parent: &Entry, image: ImageRef) -> Entry {
     Entry {
         id: ids.entry(),
@@ -37,7 +32,6 @@ fn attached(ids: &SeqIds, clock: &FixedClock, parent: &Entry, image: ImageRef) -
     }
 }
 
-/// A journal with a header and blobs in the same store, and the header.
 async fn journal() -> (Journal, Arc<MemStore>, SeqIds, FixedClock, Entry) {
     let store = Arc::new(MemStore::new());
     let (ids, clock) = (
@@ -77,7 +71,6 @@ async fn an_image_past_the_byte_bound_is_refused_before_its_blob_is_written() {
         fixture("px_green_6x8.png"),
         fixture("px_baseline_16x10.jpg"),
     );
-    // 74 + 74 = 148 B fit a bound of 150; the 667 B jpeg does not.
     let mut parent = root;
     for image in [&red, &green] {
         journal
@@ -103,9 +96,9 @@ async fn an_image_past_the_byte_bound_is_refused_before_its_blob_is_written() {
         ),
         "{refused}"
     );
-    // Re-pinned 2026-12-11 (the second review of image input, item 5): the advice names what can succeed. A compaction
-    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it says
-    // (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
+    // RE-PIN(2026-12-11): (the second review of image input, item 5): the advice names what can succeed. A compaction
+    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it
+    // says (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
     assert_eq!(
         refused.to_string(),
         "too_many_images: the request's images are 148 B and the ones this call returned are 667 B more, past the 150 B a request carries — ask the user to send one more message and then run /compact (it keeps the last turn whole, so it frees only the images of earlier turns), or to branch back before an earlier image; then read the image again"
@@ -137,7 +130,6 @@ async fn a_load_over_the_bound_reads_none_of_the_request_and_one_within_it_reads
     }
     let path = journal.tree().path();
 
-    // 74 + 74 + 667 = 815 B of images on the path.
     *journal.tree.images_mut() = crate::image::ImageSource::new();
     journal.load_within(&path, Bytes::new(700)).await.unwrap();
     for image in &images {
@@ -171,12 +163,10 @@ async fn a_load_over_the_bound_reads_none_of_the_request_and_one_within_it_reads
     }
 }
 
-/// The image bytes the journal's tree holds.
 fn held(journal: &Journal) -> u64 {
     journal.tree().images().held_bytes().get()
 }
 
-/// A `head` entry that moves head `name` to `to`, hung on the active head's entry as a side entry is.
 fn moving(ids: &SeqIds, clock: &FixedClock, journal: &Journal, name: &str, to: &Entry) -> Entry {
     Entry {
         id: ids.entry(),
@@ -189,8 +179,6 @@ fn moving(ids: &SeqIds, clock: &FixedClock, journal: &Journal, name: &str, to: &
     }
 }
 
-/// The review's M2. An append that adds an image to the active path, or one that moves the head, lets go of the images of
-/// other branches, oldest first, down to the bound, and never of the images the active path's request renders.
 #[tokio::test]
 async fn an_append_that_adds_an_image_or_moves_the_head_lets_go_of_other_branches_oldest_first() {
     let (mut journal, _store, ids, clock, root) = journal().await;
@@ -202,7 +190,6 @@ async fn an_append_that_adds_an_image_or_moves_the_head_lets_go_of_other_branche
     let holds =
         |journal: &Journal, image: &CheckedImage| journal.tree().images().holds(image.sha256());
 
-    // Three branches from the root, a picture each: red, then green, then the jpeg on the head in use.
     let on_red = attached(&ids, &clock, &root, red.image_ref());
     journal.put_image(&red).await.unwrap();
     journal
@@ -223,7 +210,6 @@ async fn an_append_that_adds_an_image_or_moves_the_head_lets_go_of_other_branche
         "all three are held until a line lets one go: 74 + 74 + 667 B"
     );
 
-    // The jpeg is named on the head in use under a bound that holds it and one more picture: the oldest other goes.
     let bound = Bytes::new(667 + 74);
     let on_jpeg = attached(&ids, &clock, &root, jpeg.image_ref());
     journal
@@ -244,7 +230,6 @@ async fn an_append_that_adds_an_image_or_moves_the_head_lets_go_of_other_branche
         "the bound, no less: only what had to go went"
     );
 
-    // The head moves to the red branch under a bound that holds one picture only: everything held is another branch's now.
     let back = moving(&ids, &clock, &journal, "main", &on_red);
     journal
         .append_within(back, Durability::Written, Bytes::new(74))
@@ -257,19 +242,12 @@ async fn an_append_that_adds_an_image_or_moves_the_head_lets_go_of_other_branche
     );
 }
 
-/// The review's M3. The switch prices walk every entry of the tree, and a branch point's other children are walked on a
-/// copy of the projection. A child that itself names a picture that is not held is priced by name
-/// ([`Price::ImageUnavailable`]) and walked on, as the first child is; opened strictly, the copy refuses it and the entry
-/// has no price at all. The child is an attachment here, the one entry a user can put a picture on: a session cannot
-/// make a tool entry the later child of a call, since a branch at a call that waits is refused
-/// (`not_a_branch_point`), so this shape comes from a journal that was written elsewhere, and the walk takes it.
 #[tokio::test]
 async fn a_later_child_that_names_a_picture_not_held_is_priced_by_name_and_not_dropped_from_the_walk()
  {
     let (mut journal, _store, ids, clock, root) = journal().await;
     let (red, green) = (fixture("px_red_8x6.png"), fixture("px_green_6x8.png"));
 
-    // Two attachments hang on the header, the red one first; both pictures are held.
     let on_red = attached(&ids, &clock, &root, red.image_ref());
     journal.put_image(&red).await.unwrap();
     journal
@@ -285,7 +263,6 @@ async fn a_later_child_that_names_a_picture_not_held_is_priced_by_name_and_not_d
         .await
         .unwrap();
 
-    // The head moves back to the red branch under a bound that holds one picture: the green one is let go.
     let back = moving(&ids, &clock, &journal, "main", &on_red);
     journal
         .append_within(back, Durability::Written, Bytes::new(74))
@@ -303,7 +280,6 @@ async fn a_later_child_that_names_a_picture_not_held_is_priced_by_name_and_not_d
         fingerprint: "unknown".into(),
     };
     let tree = journal.hydrate_tree().await.unwrap();
-    // A reuse fact, or every price is `Unknown`: the facts are asked before the images are.
     let facts = EngineFacts {
         reuse: Some(Fact::configured(ReuseModel::Whole)),
         ..EngineFacts::default()

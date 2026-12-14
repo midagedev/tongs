@@ -1,5 +1,3 @@
-//! The composer's files and history through the controller: what it asks of the runtime and what it tells the UI.
-
 use std::io;
 
 use tongs_core::store::Recalled;
@@ -8,7 +6,6 @@ use tongs_core::tools::{Reach, ToolError, WorkFiles};
 use super::*;
 use crate::config::History;
 
-/// The actions the controller has now.
 fn asked(rig: &mut Rig) -> Vec<Action> {
     rig.chat.actions()
 }
@@ -177,7 +174,6 @@ fn the_memory_command_asks_the_runtime_to_read_the_files_and_the_answer_is_a_lis
     );
 }
 
-/// Types `text`, sends it, starts its run as the core does, and returns every action the controller made meanwhile.
 fn sent_with_actions(rig: &mut Rig, text: &str) -> Vec<Action> {
     rig.typed(text);
     rig.key(Key::plain(KeyCode::Enter));
@@ -374,7 +370,6 @@ fn a_held_enter_beside_an_open_row_is_a_new_line_and_never_writes_the_path() {
     );
     rig.choose(1, Key::plain(KeyCode::Enter));
     drop(rig.chat.actions());
-    // Typed while the move is out: held, and replayed as a draft when the engine refuses it.
     rig.key(Key::plain(KeyCode::Enter));
     rig.keyed("X");
     rig.chat.move_done(Err(SessionError::Locked {

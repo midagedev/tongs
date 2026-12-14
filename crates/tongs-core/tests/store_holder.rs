@@ -1,16 +1,5 @@
 #![cfg(test)]
 #![cfg(unix)]
-//! Who holds a session's lock (design §3.5): the lock file holds the record of the holder that took it, `<pid>
-//! <token>`,
-//! and a refused lock says `held_here` when that token is the asking store's own (another handle of this process holds
-//! it) and `locked`
-//! otherwise, with the holder's pid when the file names one. Never `held_here` on a guess: a pid decides nothing, since
-//! two processes of two containers can share one.
-//!
-//! Two `DirStore`s with different holders over one directory are two processes here. The fork itself is not made: a
-//! held
-//! lock whose file names the asker's holder is the same state, with no timing in it. This binary starts no process and
-//! forges the lock file only where the case is a file no holder wrote (`malformed`).
 
 #[path = "common/disk.rs"]
 mod disk;
@@ -22,25 +11,20 @@ use disk::{TempDir, lines};
 use tongs_core::ids::SessionId;
 use tongs_core::store::{DirStore, Holder, HolderToken, Holding, Store, StoreError, StoreLock};
 
-/// The record a lock file holds for `holder`, as the design writes it: the pid, a space, the token, a newline.
 fn record(holder: Holder) -> String {
     format!("{} {}\n", holder.pid(), holder.token())
 }
 
-/// The pid every holder here has unless a test says otherwise: the tokens are what tell them apart.
 const SHARED_PID: u32 = 1;
 
-/// A holder with pid `pid` and a token of `token`s.
 fn holder(pid: u32, token: u8) -> Holder {
     Holder::new(pid, HolderToken::from_bytes([token; 16]))
 }
 
-/// The session every test locks.
 fn id() -> SessionId {
     SessionId::from_bytes([7; 16])
 }
 
-/// The directory the stores of a test share, with session 7 in it.
 struct Rig {
     dir: TempDir,
 }
@@ -57,12 +41,10 @@ impl Rig {
         rig
     }
 
-    /// A store over the shared directory that calls itself `holder`: one process.
     fn store(&self, holder: Holder) -> DirStore {
         DirStore::new(self.dir.path().join("sessions"), holder)
     }
 
-    /// Session 7's lock file.
     fn lock_file(&self) -> PathBuf {
         self.dir
             .path()
@@ -71,7 +53,6 @@ impl Rig {
             .join("lock")
     }
 
-    /// The lock taken by a store of `holder`.
     async fn taken_by(&self, holder: Holder) -> (DirStore, StoreLock) {
         let store = self.store(holder);
         let lock = store.lock(&id()).await.unwrap();
@@ -79,7 +60,6 @@ impl Rig {
     }
 }
 
-/// The refusal of `store` taking session 7's lock, which must be one.
 async fn refused(store: &DirStore) -> StoreError {
     store
         .lock(&id())
@@ -105,7 +85,6 @@ async fn a_lock_this_holder_holds_is_held_here_through_the_same_store_and_throug
     let rig = Rig::new().await;
     let ours = holder(SHARED_PID, 1);
     let (store, _lock) = rig.taken_by(ours).await;
-    // Another handle of the same process: a second store made with the process's one holder.
     let sibling = rig.store(ours);
     for (what, asker) in [("the same store", &store), ("a sibling store", &sibling)] {
         let again = refused(asker).await;
@@ -127,8 +106,6 @@ async fn a_lock_this_holder_holds_is_held_here_through_the_same_store_and_throug
 async fn a_lock_another_holder_holds_is_locked_even_when_its_pid_is_the_same() {
     let rig = Rig::new().await;
     let (_store, _lock) = rig.taken_by(holder(SHARED_PID, 1)).await;
-    // Another process whose pid is the same (two containers over one state directory are both process 1): the token
-    // is what differs, and the pid decides nothing.
     let other = rig.store(holder(SHARED_PID, 2));
     let again = refused(&other).await;
     assert!(
@@ -176,7 +153,6 @@ async fn a_lock_let_go_is_taken_again_and_names_its_new_holder() {
         format!("77 {}\n", "02".repeat(16)),
         "the file names the holder that took it now, not the one that was there"
     );
-    // The first holder, asking now, is another's refusal: its old record was written over.
     let again = refused(&rig.store(holder(4242, 1))).await;
     assert!(
         matches!(
@@ -193,7 +169,6 @@ async fn a_lock_let_go_is_taken_again_and_names_its_new_holder() {
 #[tokio::test]
 async fn a_lock_whose_file_is_not_a_record_is_locked_without_a_pid_and_never_held_here() {
     let rig = Rig::new().await;
-    // A token with letters in it, so that its upper-case spelling is another text.
     let ours = holder(std::process::id(), 0xab);
     let (store, _lock) = rig.taken_by(ours).await;
     let own_record = record(ours);

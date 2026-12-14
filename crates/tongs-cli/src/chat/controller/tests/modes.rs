@@ -1,7 +1,3 @@
-//! The permission mode in the chat: the seat that the UI's keys and commands change, what the session the chat starts
-//! with does to it, how a switch reaches the journal (at once when nothing holds the session, else when the job that
-//! does ends, and before the chat ends when it is quit with one owed), and the rows that say so.
-
 use std::sync::Arc;
 
 use tongs_core::ids::SessionId;
@@ -22,13 +18,11 @@ fn shift_tab() -> Key {
     }
 }
 
-/// A rig whose chat holds a seat that permits `all` as `permit` says, opened on a session that recorded `recorded`.
 fn opened(permit: AllPermit, recorded: Recorded) -> (Rig, Arc<ModeSeat>) {
     let seat = Arc::new(ModeSeat::new(permit));
     (opened_on(&seat, recorded), seat)
 }
 
-/// A rig whose chat holds `seat`, opened on a session that recorded `recorded`.
 fn opened_on(seat: &Arc<ModeSeat>, recorded: Recorded) -> Rig {
     let mut rig = Rig::new();
     rig.chat.modes(Arc::clone(seat));
@@ -209,9 +203,6 @@ fn a_session_that_recorded_no_mode_goes_on_in_the_mode_the_chat_is_in() {
     assert!(on_rule(&text, "edits"), "{text}");
 }
 
-/// Answers every record of the mode the controller asked for, as the runtime does when the journal takes it (`Ok`) or
-/// refuses it, and the tree reads the controller asked for with an empty tree; returns the modes the records were asked
-/// for, in order.
 fn land_records(rig: &mut Rig, result: impl Fn() -> Result<(), SessionError>) -> Vec<ApprovalMode> {
     let mut written = Vec::new();
     loop {
@@ -295,7 +286,6 @@ fn a_switch_is_asked_of_the_journal_at_once_and_what_is_typed_meanwhile_waits_fo
     );
 }
 
-/// Whether `actions` start the shell line `line`.
 fn runs(actions: &[Action], line: &str) -> bool {
     actions
         .iter()
@@ -305,9 +295,6 @@ fn runs(actions: &[Action], line: &str) -> bool {
 #[test]
 fn a_command_typed_behind_a_record_that_is_out_is_a_draft_and_runs_from_an_enter_pressed_on_the_screen_that_shows_it()
  {
-    // The record draws nothing, so a person (or a test) cannot see when it lands: a command sent behind it is held, and
-    // a command is run only by an Enter pressed on the screen the person saw, so the held Enter runs nothing and the line
-    // stays in the composer. (The pty tests press Enter once the composer shows the line: `Chat::command`.)
     let (mut rig, _seat) = opened(AllPermit::Withheld, Recorded::Never);
     rig.key(shift_tab());
     drop(rig.chat.actions());
@@ -449,7 +436,6 @@ fn a_session_opened_inside_the_chat_goes_on_in_the_mode_the_chat_is_in_and_says_
     );
 }
 
-/// The record asked for in `actions`, with the token that starts its grace: `None` when none was asked.
 fn record_in(actions: &[Action]) -> Option<(ApprovalMode, CancellationToken)> {
     actions.iter().find_map(|action| match action {
         Action::RecordMode { mode, leave } => Some((*mode, leave.clone())),
@@ -476,8 +462,6 @@ fn record_in(actions: &[Action]) -> Option<(ApprovalMode, CancellationToken)> {
     })
 }
 
-/// A rig whose chat holds a seat and has a run on, with a switch to `edits` owed to the journal (the run holds the
-/// session). The session recorded no mode.
 fn run_with_a_switch_owed() -> (Rig, Arc<ModeSeat>, CancellationToken) {
     let (mut rig, seat) = opened(AllPermit::Withheld, Recorded::Never);
     let token = rig.send("go");
@@ -497,8 +481,6 @@ fn run_with_a_switch_owed() -> (Rig, Arc<ModeSeat>, CancellationToken) {
 #[test]
 fn a_switch_made_during_a_run_is_written_before_the_chat_ends_when_the_chat_is_quit_behind_the_run()
 {
-    // Review F2, 2026-12-11: the run's end ended the chat first, and `start_record` needs the session free, so the record
-    // the switch owed was never written: a reopen came back in the mode before it.
     let (mut rig, seat, token) = run_with_a_switch_owed();
     rig.signal(Exit::Terminated);
     assert!(token.is_cancelled(), "the quit fires the run's token");
@@ -531,8 +513,6 @@ fn a_switch_made_during_a_run_is_written_before_the_chat_ends_when_the_chat_is_q
 
 #[test]
 fn a_quit_and_a_switch_in_either_order_leave_the_mode_in_force_written_or_said() {
-    // The two inputs race (R42): the switch key after a quit that waits for the run is applied (the UI takes it), and the
-    // run's end then writes it.
     let (mut rig, seat) = opened(AllPermit::Withheld, Recorded::Never);
     drop(rig.send("go"));
     rig.signal(Exit::Terminated);
@@ -594,7 +574,6 @@ fn a_record_the_chat_was_quit_behind_and_dropped_at_the_end_of_its_grace_is_said
     );
 }
 
-/// A rig on a session whose first tree read is still out, with a seat: a read has no grace and no cancel.
 fn read_out() -> (Rig, Arc<ModeSeat>) {
     let seat = Arc::new(ModeSeat::new(AllPermit::Withheld));
     let mut rig = Rig::new();
@@ -663,7 +642,6 @@ fn a_switch_owed_to_a_run_that_was_never_taken_is_written_when_the_chat_is_quit(
     let (mut rig, seat) = opened(AllPermit::Withheld, Recorded::Never);
     rig.typed("go");
     rig.key(Key::plain(KeyCode::Enter));
-    // The runtime has not taken the run: the quit withdraws it, and the session is free for the record.
     rig.key(shift_tab());
     assert_eq!(seat.get(), ApprovalMode::Edits);
     rig.signal(Exit::Terminated);
@@ -685,7 +663,6 @@ fn a_switch_owed_to_a_run_that_was_never_taken_is_written_when_the_chat_is_quit(
 #[test]
 fn a_switch_owed_while_a_move_is_out_is_written_after_the_move_the_chat_was_quit_behind() {
     let (mut rig, seat) = opened(AllPermit::Withheld, Recorded::Never);
-    // An edit's move holds the session and not the keys (no hold is made for it): a switch pressed then is owed to it.
     let leave = CancellationToken::new();
     match &mut rig.chat.out {
         Out::Live(lanes) => {
@@ -721,8 +698,6 @@ fn a_switch_owed_while_a_move_is_out_is_written_after_the_move_the_chat_was_quit
 
 #[test]
 fn a_tree_read_that_was_only_owed_to_the_run_does_not_stop_the_record_a_quitting_chat_owes() {
-    // A read asked while a job holds the session is owed to its end and never started by a chat that is leaving: it is
-    // not "out", so it is no reason to leave the switch unwritten.
     let (mut rig, _seat, _token) = run_with_a_switch_owed();
     match &mut rig.chat.out {
         Out::Live(lanes) => lanes.reads = Reads::Owed(Request::plain(false, false)),
@@ -752,10 +727,6 @@ fn a_tree_read_that_was_only_owed_to_the_run_does_not_stop_the_record_a_quitting
 }
 
 mod yours {
-    //! What the person asks for themselves, a `!` line and `/model NAME`, beside the permission mode: no mode judges
-    //! either, neither changes the mode, and a switch of the mode made while one is out is written when it ends (and,
-    //! when the chat is quit behind it, before the chat ends) exactly as it is behind a run.
-
     use tongs_core::entry::{CommandEnd, CommandEntry};
     use tongs_core::run::CommandOutcome;
 
@@ -763,8 +734,6 @@ mod yours {
     use crate::chat::context::Context;
     use crate::chat::engines::{Connected, Moved};
 
-    /// A rig on a session whose chat holds a seat in `mode` (all permitted, so every mode can be asked for), told the
-    /// engines `fast` (the one it is on) and `zai`.
     fn engaged(mode: ApprovalMode) -> (Rig, Arc<ModeSeat>) {
         let seat = Arc::new(ModeSeat::new(AllPermit::Granted));
         assert!(seat.set(mode).is_ok(), "{mode:?} is a mode the seat takes");
@@ -804,7 +773,6 @@ mod yours {
         }))
     }
 
-    /// `!ls` typed and sent: the command's token, once the runtime has taken the action.
     fn started_shell(rig: &mut Rig) -> CancellationToken {
         rig.typed("!ls");
         rig.key(Key::plain(KeyCode::Enter));
@@ -813,7 +781,6 @@ mod yours {
         rig.shells.remove(0).1
     }
 
-    /// `/model zai` typed and sent: the connection's token, once the runtime has taken the action.
     fn started_connect(rig: &mut Rig) -> CancellationToken {
         rig.typed("/model zai");
         rig.key(Key::plain(KeyCode::Enter));
@@ -836,12 +803,9 @@ mod yours {
         rig.chat.connected(Finish::Returned(connected));
     }
 
-    /// How a job the person asked for starts (its token, once the runtime has taken the action).
     type Starts = fn(&mut Rig) -> CancellationToken;
-    /// How it returns (`true`: stopped).
     type Returns = fn(&mut Rig, bool);
 
-    /// The two kinds of what the person asks for: its words, how it starts and how it returns.
     const KINDS: [(&str, Starts, Returns); 2] = [
         ("a shell line", started_shell, shell_returned),
         (
@@ -997,8 +961,6 @@ mod yours {
             let (mut rig, seat) = engaged(ApprovalMode::Ask);
             rig.typed(line);
             rig.key(Key::plain(KeyCode::Enter));
-            // The runtime has not drained the actions: nothing was started, so the switch is not owed behind anything
-            // but the job's own withdrawal.
             rig.key(shift_tab());
             assert_eq!(seat.get(), ApprovalMode::Edits, "{what}");
             rig.signal(Exit::Terminated);

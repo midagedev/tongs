@@ -1,21 +1,3 @@
-//! The calls of one answer (design §6.2, §6.4, §7.3, D13). Each call, in order: the repeat rule; the tool looked up,
-//! its arguments checked against its schema and the call planned (the work-folder limit answers here, before any
-//! approval); the approval gate, asking the host when the policy says so; for a call with an effect beyond reading,
-//! a `started` entry, synced, before the effect; the run with the token; the `tool` entry, synced after an effect.
-//!
-//! What becomes of the rest of a turn's calls when one stops it:
-//!
-//! | the call | it gets | the later calls get | the run |
-//! |---|---|---|---|
-//! | the token fired before it, while it was asked about, or while it ran | `cancelled` (or its output, if it finished) | `cancelled` | ends `cancelled` |
-//! | rejected by the host, now or by an earlier "reject always" | `rejected` | `not_run` | goes on: the model reads both |
-//! | the approver could not be reached | `not_run` | `not_run` | fails `approval_transport` |
-//! | the same call again after the model was told it repeats | `not_run` | `not_run` | ends `repeat_limit` |
-//!
-//! A call tongs cannot run (`unknown_tool`, `bad_arguments`) is a slip; one that failed, was refused by the work
-//! folder or was rejected is the model's next input and counts for the repeat rule (design §6.4). Nothing is ever
-//! rewound (D5).
-
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -44,40 +26,25 @@ use crate::tools::{
 };
 use crate::units::{Bytes, Millis};
 
-/// What stops the rest of a turn's calls (the module's table).
 pub(super) enum Halt {
-    /// The host rejected the call: the rest are `not_run`, and the run goes on.
     Rejected,
-    /// The token fired, or the host withdrew the request: the rest are `cancelled`, and the run ends
-    /// [`super::Stop::Cancelled`].
     Cancelled,
-    /// The model made the call it was told repeats: the rest are `not_run`, and the run ends
-    /// [`super::Stop::RepeatLimit`].
     RepeatLimit,
-    /// The run fails: the rest are `not_run`.
     Fail(RunError),
 }
 
-/// What one call came to, as the rest of its turn reads it.
 enum Outcome {
-    /// The model reads it on, and it stopped nothing.
     Usable,
-    /// tongs could not run it (`unknown_tool`, `bad_arguments`): a slip (design §6.4), and it stopped nothing.
     Slip,
-    /// It stopped the rest; a call that stops the rest is never a slip.
     Halt(Halt),
 }
 
-/// One call answered.
 struct Answered {
-    /// Its `tool` entry.
     entry: Arc<Entry>,
-    /// What it came to.
     outcome: Outcome,
 }
 
 impl Answered {
-    /// A call that was usable and stopped nothing.
     const fn usable(entry: Arc<Entry>) -> Self {
         Self {
             entry,
@@ -85,7 +52,6 @@ impl Answered {
         }
     }
 
-    /// A call that stopped the rest with `halt`.
     const fn halt(entry: Arc<Entry>, halt: Halt) -> Self {
         Self {
             entry,
@@ -94,26 +60,18 @@ impl Answered {
     }
 }
 
-/// Where a turn's calls stand while no call has stopped the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Open {
-    /// Every call so far was a slip.
     Slipping,
-    /// A call was usable.
     Usable,
 }
 
-/// Where a turn's calls stand, call by call; once the last is answered, what the turn came to (design §6.2: a turn
-/// whose every call was a slip is a slip).
 pub(super) enum Answering {
-    /// No call has stopped the rest: the next call is answered on its own.
     Open(Open),
-    /// A call stopped the rest: each later call gets `cancelled` or `not_run`, as the halt says.
     Halted(Halt),
 }
 
 impl Open {
-    /// Where the turn stands once a call it reached came to `outcome`.
     fn after(self, outcome: Outcome) -> Answering {
         match outcome {
             Outcome::Usable => Answering::Open(Self::Usable),
@@ -123,16 +81,12 @@ impl Open {
     }
 }
 
-/// The calls of one answer, in order: at least one.
 pub(super) struct TurnCalls {
-    /// The first.
     first: Call,
-    /// The rest, in order.
     rest: std::vec::IntoIter<Call>,
 }
 
 impl TurnCalls {
-    /// `calls`, when the answer made any.
     pub(super) fn of(calls: Vec<Call>) -> Option<Self> {
         let mut rest = calls.into_iter();
         let first = rest.next()?;
@@ -140,26 +94,18 @@ impl TurnCalls {
     }
 }
 
-/// What a turn's calls came to.
 pub(super) struct Called {
-    /// The last `tool` entry.
     pub(super) last: Arc<Entry>,
-    /// Where the turn stands after its last call.
     pub(super) came: Answering,
 }
 
-/// A named error a call is answered with: its name, the text the model reads after the name, the text a person reads.
 struct Named {
-    /// The name the `tool` entry carries.
     name: ErrorName,
-    /// What the model reads after `<name>: ` (the tool message writes the name first).
     for_model: String,
-    /// `<name>: <what> — <next step>`, for a person.
     refusal: Refusal,
 }
 
 impl Named {
-    /// `error`'s name and texts.
     fn of(error: &ToolError) -> Result<Self, NameError> {
         let name = ErrorName::new(error.name())?;
         let text = error.for_model();
@@ -175,7 +121,6 @@ impl Named {
         })
     }
 
-    /// The repeat rule's: the call was not run again after `limit` identical results in a row (design §6.2).
     fn repeat(limit: u32) -> Result<Self, NameError> {
         Ok(Self {
             name: ErrorName::new(REPEAT_BLOCKED)?,
@@ -190,8 +135,6 @@ impl Named {
         })
     }
 
-    /// A cut answer's: the answer that made the call was cut at the server's length limit, so the call is not run
-    /// (design §6.3).
     fn cut_call() -> Result<Self, NameError> {
         Ok(Self {
             name: ErrorName::new(CUT_CALL)?,
@@ -203,7 +146,6 @@ impl Named {
         })
     }
 
-    /// The last turn's: the run reached its limit of `turns` model turns, so no tool runs now (design §6.2).
     fn turn_limit(turns: u32) -> Result<Self, NameError> {
         Ok(Self {
             name: ErrorName::new(TURN_LIMIT)?,
@@ -219,40 +161,24 @@ impl Named {
     }
 }
 
-/// The name of a call the repeat rule did not run.
 const REPEAT_BLOCKED: &str = "repeat_blocked";
-/// The name of a call the last turn of a run that reached its limit did not run.
 const TURN_LIMIT: &str = "turn_limit";
-/// The name of a call an answer cut at the server's length limit made, which was not run.
 const CUT_CALL: &str = "cut_call";
 
-/// What became of the images a call returned.
 enum Kept {
-    /// Each one's blob is written: what the `tool` entry records.
     Images(Vec<ToolImage>),
-    /// The host keeps no blob store, so none could be.
     NoBlobStore,
-    /// The request has no room for them: none was kept.
     Full(ImagesFull),
 }
 
-/// How an approval request was answered, as the call goes on.
 enum Asked {
-    /// Run it.
     Allowed(Allowance),
-    /// The host rejected it.
     Rejected(String),
-    /// The token fired or the host withdrew the request.
     Withdrawn,
-    /// No answer could be had.
     Failed(String),
 }
 
 impl Run<'_, '_> {
-    /// Answers each of `calls`, which the assistant entry `assistant` made, in order (design §6.2: one at a time).
-    ///
-    /// Any `post_tool` hook feedback collected during the turn is appended as `hook` entries right after the turn's
-    /// last `tool` entry so consecutive `tool` entries preserve OpenAI wire ordering (`OpenCalls`).
     pub(super) async fn calls(
         &mut self,
         assistant: &Arc<Entry>,
@@ -297,9 +223,6 @@ impl Run<'_, '_> {
         Ok(Called { last, came })
     }
 
-    /// Answers each of `calls`, which the last turn of a run that reached its limit of `turns` made, with the named
-    /// refusal `turn_limit`: none runs, and none goes through the gate, the repeat rule or the slip count. The last
-    /// `tool` entry.
     pub(super) async fn limited(
         &mut self,
         calls: TurnCalls,
@@ -308,14 +231,10 @@ impl Run<'_, '_> {
         self.not_run(calls, || Named::turn_limit(turns)).await
     }
 
-    /// Answers each of `calls`, which an answer cut at the server's length limit made, with the named refusal `cut_call`
-    /// (design §6.3): none runs, since the arguments of a call the cut reached may be cut too and still read as whole,
-    /// and none goes through the gate, the repeat rule or the slip count. The last `tool` entry.
     pub(super) async fn cut(&mut self, calls: TurnCalls) -> Result<Arc<Entry>, RunError> {
         self.not_run(calls, Named::cut_call).await
     }
 
-    /// Answers each of `calls` with the refusal `named` gives, in order, running none. The last `tool` entry.
     async fn not_run(
         &mut self,
         calls: TurnCalls,
@@ -329,8 +248,6 @@ impl Run<'_, '_> {
         Ok(last)
     }
 
-    /// Answers `call` in a turn that stands at `answering`, and says where the turn stands after it: on its own
-    /// while no call has stopped the rest, else as the halt says.
     async fn next(
         &mut self,
         assistant: EntryId,
@@ -354,7 +271,6 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Answers a call that `halt` stopped before it ran: `cancelled` when the run was cancelled, else `not_run`.
     async fn halted(&mut self, call: &Call, halt: &Halt) -> Result<Arc<Entry>, RunError> {
         let (result, outcome) = match halt {
             Halt::Cancelled => (ToolResult::Cancelled, CallOutcome::Cancelled { took: None }),
@@ -366,7 +282,6 @@ impl Run<'_, '_> {
             .await
     }
 
-    /// Journals `call` as cancelled (before execution) and halts the batch.
     async fn cancelled_before_run(&mut self, call: &Call) -> Result<Answered, RunError> {
         let outcome = CallOutcome::Cancelled { took: None };
         let entry = self
@@ -381,7 +296,6 @@ impl Run<'_, '_> {
         Ok(Answered::halt(entry, Halt::Cancelled))
     }
 
-    /// Answers one call: the repeat rule, the plan, `pre_tool` hooks, the approval gate, the run, and `post_tool` hooks.
     async fn call(
         &mut self,
         assistant: EntryId,
@@ -435,8 +349,6 @@ impl Run<'_, '_> {
             tool: call.name.clone(),
             effects: prepared.plan().effects().to_vec(),
         });
-        // The mode is read once for this call and written to the journal before the call is judged, so the journal
-        // says which mode every call ran under.
         let mode = toolbox.gate().mode();
         self.state.record_mode(self.ctx.seats, mode).await?;
         let pre_verdict = Box::pin(self.run_pre_tool_hooks(call, prepared.plan(), cancel)).await;
@@ -511,8 +423,6 @@ impl Run<'_, '_> {
         .await
     }
 
-    /// Runs `pre_tool` hooks after planning and before the approval gate; emits events for failures and non-pass
-    /// verdicts.
     async fn run_pre_tool_hooks(
         &self,
         call: &Call,
@@ -588,8 +498,6 @@ impl Run<'_, '_> {
         report.verdict
     }
 
-    /// Re-plans `call` from a `pre_tool` hook's replacement `arguments`, journals both original and rewritten
-    /// arguments on success, or emits a named `hook_bad_rewrite` failure and denies the call if re-planning fails.
     async fn apply_pre_tool_rewrite(
         &mut self,
         toolbox: &Toolbox,
@@ -653,9 +561,6 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Runs `post_tool` hooks on a succeeded tool output BEFORE journaling the `tool` entry so any shorter-or-equal
-    /// replacement takes effect for the model, emits [`HookOutcome::Filtered`], and returns `(hook, origin, original)`
-    /// to record alongside the `tool` entry.
     async fn apply_post_tool_output_hooks(
         &self,
         call: &Call,
@@ -738,8 +643,6 @@ impl Run<'_, '_> {
         filtered_record
     }
 
-    /// Runs `post_tool` hooks after an executed tool call that ended with an error, collecting bounded feedback
-    /// additions to append after all calls of the turn finish.
     async fn run_post_tool_error_hooks(
         &self,
         call: &Call,
@@ -811,7 +714,6 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Asks the host about `request` (design §7.3): the request and its wait as events, then the answer.
     async fn ask(
         &self,
         toolbox: &Toolbox,
@@ -873,9 +775,6 @@ impl Run<'_, '_> {
         asked
     }
 
-    /// Runs an admitted call: its "always" key as `policy` entries, its `started` entry when it has an effect beyond
-    /// reading (both synced), the tool with the token, `post_tool` hooks (including shorter-or-equal result filters),
-    /// and its `tool` entry (synced after an effect).
     #[expect(
         clippy::too_many_arguments,
         reason = "call execution threads plan, cancellation, repeats, and turn post-hook additions without boxing"
@@ -972,9 +871,6 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Applies any side effects of a succeeded `output` (todo answer, read-only grant, outbox post, image blobs,
-    /// `post_tool` result filters), journals the `tool` entry (and any `ToolFiltered` side entry keeping the original),
-    /// and emits [`Event::CallFinished`].
     #[expect(
         clippy::too_many_arguments,
         reason = "output finalisation threads post-hook plan, cancellation, repeats, and turn feedback without boxing"
@@ -1043,8 +939,6 @@ impl Run<'_, '_> {
                     filtered_record,
                 )
             }
-            // The host keeps no image files: the call is answered by name, and the picture is not in the result
-            // (never a result that names an image nothing holds).
             Kept::NoBlobStore => {
                 let named = Named::of(&ToolError::NoBlobStore)?;
                 repeats.record(call, &error_result(&named));
@@ -1053,10 +947,6 @@ impl Run<'_, '_> {
                     .await;
                 return Ok(Answered::usable(entry));
             }
-            // The request is full of images: the call is answered by name and none is kept, and the answer names
-            // what makes room in that state (`ImagesFull::next_step`: a compaction keeps the last turn whole, so
-            // the images of earlier turns go once a later turn has begun, or the person branches back before an
-            // earlier image; the same words whether or not a `context` is configured, which arms the compaction).
             Kept::Full(room) => {
                 let named = Named::of(&ToolError::TooManyImages { room })?;
                 repeats.record(call, &error_result(&named));
@@ -1067,8 +957,6 @@ impl Run<'_, '_> {
             }
         };
         repeats.record(call, &result);
-        // Write the `hook_effect` side entry holding the original unfiltered output BEFORE the `tool` entry so a
-        // crash between the two appends can never lose the original output.
         if let Some((hook, origin, original)) = filtered_record {
             self.append_side(EntryBody::HookEffect(HookEffectEntry {
                 effect: HookEffect::ToolFiltered {
@@ -1090,8 +978,6 @@ impl Run<'_, '_> {
         Ok(Answered::usable(entry))
     }
 
-    /// The output of a call that set the todo list, answered against the list on the path before it: the counts, or
-    /// `unchanged:` and the counts when the call sent the list as it was ([`todo::answer`]). Any other output as it is.
     fn todo_answered(&self, output: ToolOutput) -> ToolOutput {
         let Some(list) = output.todo().map(Arc::clone) else {
             return output;
@@ -1100,15 +986,11 @@ impl Run<'_, '_> {
         output.with_text(todo::answer(&list, before.list()))
     }
 
-    /// The read-only grant a call's output asked for, applied ([`Self::apply_grant_dir`]).
     async fn grant_of(&mut self, output: &ToolOutput) -> Result<Option<Named>, RunError> {
         self.apply_grant_dir(output.grant_dir().map(Path::to_path_buf))
             .await
     }
 
-    /// Grants read-only access to `dir`, when a call asked for one, for the rest of this session and appends a synced
-    /// [`PolicyEvent::GrantDir`] side entry when a new root was added. Returns `Ok(Some(named))` if the folder itself
-    /// cannot be opened (a tool-level failure), or `Err` on a journal I/O error.
     async fn apply_grant_dir(&mut self, dir: Option<PathBuf>) -> Result<Option<Named>, RunError> {
         let Some(dir) = dir else {
             return Ok(None);
@@ -1126,11 +1008,6 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Writes the blob of each image a call returned, before the `tool` entry that names it (a crash between the two
-    /// leaves a blob no line names, which the next open removes), and says what to record. A host with no blob store
-    /// keeps none, and says so ([`Kept::NoBlobStore`]); a request with no room for them keeps none either
-    /// ([`Kept::Full`], checked for all of the call's images before the first blob is written); any other failure of the
-    /// journal ends the run.
     async fn keep_images(&mut self, shown: Vec<LabeledImage>) -> Result<Kept, RunError> {
         let all: Vec<&CheckedImage> = shown.iter().map(|shown| &shown.image).collect();
         if !all.is_empty()
@@ -1150,8 +1027,6 @@ impl Run<'_, '_> {
         Ok(Kept::Images(images))
     }
 
-    /// Answers a call refused before any approval: a slip for `unknown_tool` and `bad_arguments` (design §6.4), the
-    /// model's next input for any other refusal (`outside_work_folder`, `not_granted`, the tool's own).
     async fn not_planned(
         &mut self,
         call: &Call,
@@ -1176,7 +1051,6 @@ impl Run<'_, '_> {
         Ok(Answered { entry, outcome })
     }
 
-    /// Answers a call the host rejected; the turn's later calls are not run (the module's table).
     async fn rejected(
         &mut self,
         call: &Call,
@@ -1195,7 +1069,6 @@ impl Run<'_, '_> {
         Ok(Answered::halt(entry, Halt::Rejected))
     }
 
-    /// Writes a call's named error as its `tool` entry.
     async fn failed(
         &mut self,
         call: &Call,
@@ -1213,8 +1086,6 @@ impl Run<'_, '_> {
             .await
     }
 
-    /// Writes `call`'s `tool` entry, synced when `synced` (the call had an effect), and sends its
-    /// [`Event::CallFinished`].
     async fn finish(
         &mut self,
         call: &Call,
@@ -1249,7 +1120,6 @@ impl Run<'_, '_> {
     }
 }
 
-/// Optional display payloads attached to [`Event::CallFinished`] that never enter the journal or the model's context.
 struct FinishExtras {
     change: Option<Box<crate::tools::AppliedChange>>,
     todo: Option<Arc<crate::todo::TodoList>>,
@@ -1262,11 +1132,7 @@ impl FinishExtras {
     };
 }
 
-/// Which refusals tongs answers as a slip (design §6.4). A method of the enum that lives beside its one caller: a
-/// variant added to [`ToolError`] stops this build until it is placed here, not silently on the usable side.
 impl ToolError {
-    /// Whether a call refused with this error is a slip: tongs could not run it at all, the tool is not one it has
-    /// or the arguments do not fit. Every other refusal is the model's next input.
     const fn is_slip(&self) -> bool {
         match self {
             Self::UnknownTool { .. } | Self::BadArguments { .. } => true,
@@ -1310,13 +1176,11 @@ impl ToolError {
     }
 }
 
-/// Parses a planned tool call's raw JSON arguments string into a [`serde_json::Value`].
 fn parse_tool_input(arguments: &str) -> serde_json::Value {
     serde_json::from_str(arguments)
         .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()))
 }
 
-/// The `tool` entry's result for a named error.
 fn error_result(named: &Named) -> ToolResult {
     ToolResult::Error {
         name: named.name.clone(),
@@ -1328,12 +1192,10 @@ fn error_result(named: &Named) -> ToolResult {
 mod tests {
     use super::*;
 
-    /// Whether the turn stands open with a usable call.
     fn usable(stands: &Answering) -> bool {
         matches!(stands, Answering::Open(Open::Usable))
     }
 
-    /// Where a turn stands after two calls that came to `first` and `second`.
     fn after_two(first: Outcome, second: Outcome) -> Answering {
         match Open::Slipping.after(first) {
             Answering::Open(open) => open.after(second),
@@ -1368,8 +1230,6 @@ mod tests {
 
     #[test]
     fn the_repeat_message_says_how_many_results_in_a_row_reached_the_limit() {
-        // The limit is the harness's (`Limits::repeats`: 2 by default, and set by whoever builds the harness), so a
-        // "twice" written here is wrong wherever else it is set.
         for limit in [1, 2, 3] {
             let named =
                 Named::repeat(limit).expect("`repeat_blocked` is a name a tool entry carries");

@@ -1,6 +1,5 @@
 use super::*;
 
-/// A fixture written by `tests/fixtures/images/make.py`.
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!(
         "{}/../../tests/fixtures/images/{name}",
@@ -9,7 +8,6 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap_or_else(|error| panic!("the fixture {name} must be readable: {error}"))
 }
 
-/// A tiny deterministic generator (xorshift64), so the random inputs are the same on every run and every machine.
 struct Xorshift(u64);
 
 impl Xorshift {
@@ -37,8 +35,6 @@ fn the_magic_bytes_name_the_format_and_a_file_name_never_does() {
             Sniffed::Sendable(ImageMedia::Jpeg),
         ),
         (fixture("px_red_1x1.gif"), Sniffed::Other(Format::Gif)),
-        // Both gif versions are read: a plain image is written the same under either, so the fixture with the 1987
-        // version in its header is a whole `GIF87a` file, and a version that never existed names no image.
         (
             {
                 let mut older = fixture("px_red_1x1.gif");
@@ -74,13 +70,8 @@ fn the_magic_bytes_name_the_format_and_a_file_name_never_does() {
     }
 }
 
-/// The class fix for the review's regression: a text file that starts with the letters of a format was refused as an
-/// image on its first two bytes. Each non-sent format needs the bytes its structure fixes, and a text file has none of
-/// them. This walks the table in [`sniff`]'s documentation, format by format: the real file passes, a text file that
-/// starts with the magic does not, and so does the real file cut anywhere short of the bytes that decide.
 #[test]
 fn a_format_tongs_does_not_send_is_named_only_past_the_bytes_its_structure_fixes() {
-    // (the real file, the bytes of evidence it needs, a text that starts with the magic, the format)
     let formats = [
         (
             fixture("px_red_2x2.bmp"),
@@ -136,14 +127,9 @@ fn a_format_tongs_does_not_send_is_named_only_past_the_bytes_its_structure_fixes
     }
 }
 
-/// Every byte of a structure that the sniff reads is read for a reason, and a file that gets one of them wrong is not
-/// that format: each is flipped in a real file and the sniff must say no.
 #[test]
 fn a_bitmap_gif_or_webp_with_one_structure_byte_wrong_is_not_one() {
     let bmp = fixture("px_red_2x2.bmp");
-    // A DIB header size is judged against the sizes that exist, not only through the offset rule: 0, 8, 24 and 36 are
-    // none of them and still end their headers before the pixel data (at 54 = 14 + 40 here), so a sniff that took any
-    // size for a bitmap would name these; 255 is past the largest, which the offset rule refuses as well.
     for (what, at, value) in [
         ("a reserved field that is not zero", 6, 1_u8),
         ("the second reserved field that is not zero", 9, 1),
@@ -241,7 +227,6 @@ fn a_baseline_and_a_progressive_jpeg_give_the_same_size() {
 
 #[test]
 fn a_jpeg_frame_is_found_past_fill_bytes_standalone_markers_and_other_segments() {
-    // SOI, fill bytes before APP0 (length 2, no data), TEM, RST0, DHT (not a frame), then SOF1 for 4 x 3.
     let jpeg = [
         0xff, 0xd8, 0xff, 0xff, 0xff, 0xe0, 0x00, 0x02, 0xff, 0x01, 0xff, 0xd0, 0xff, 0xc4, 0x00,
         0x02, 0xff, 0xc1, 0x00, 0x0b, 0x08, 0x00, 0x03, 0x00, 0x04, 0x01, 0x01, 0x11, 0x00,
@@ -364,8 +349,6 @@ fn arbitrary_bytes_never_panic_the_reader() {
     for round in 0..20_000_u32 {
         let len = usize::try_from(random.next() % 80).unwrap();
         let mut bytes: Vec<u8> = (0..len).map(|_| random.byte()).collect();
-        // A third of the inputs start like a png and a third like a jpeg, so the walk goes further than a random first
-        // byte allows; one in six is a whole header with three of its bytes replaced.
         match round % 3 {
             0 => bytes = png.iter().take(8).copied().chain(bytes).collect(),
             1 => bytes = [0xff, 0xd8, 0xff].into_iter().chain(bytes).collect(),
@@ -419,7 +402,6 @@ fn every_fixture_ends_where_its_format_ends() {
 fn a_png_end_chunk_must_be_the_fixed_one_and_the_last_bytes() {
     let whole = fixture("px_red_8x6.png");
     let end = whole.len();
-    // IEND's own chunk is the last 12 bytes: length 0, the type, the CRC of the four letters.
     assert_eq!(
         whole.get(end - 12..),
         Some(&[0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82][..]),

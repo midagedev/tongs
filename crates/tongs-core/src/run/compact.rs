@@ -1,22 +1,3 @@
-//! The compaction run (design §8): one summary request over the projection of the entries before the kept turn, and when
-//! the model answers with a summary, one `header` entry that carries it.
-//!
-//! ```text
-//!   Ready ── request sent ──▶ Summary wait ── answered with a summary ──▶ header written (synced) ──▶ Compacted
-//!                                  │ a call with no text, a call written as text, a text too short, or cut at the length
-//!                                  │   limit, on the first ask ──▶ the same request with one line more (and, but for the
-//!                                  │   cut, `tool_choice` none), once (Event::SummaryAgain) ──▶ Summary wait
-//!                                  │ token fires, or a retry's wait is cut ───────────────────────────▶ Cancelled
-//!                                  │ failed · too long · calls · no text · too short · cut at the length limit ──▶ RunError
-//! ```
-//!
-//! Every way out but `Compacted` writes nothing: no `header`, and no `partial` for the cut request (a rule that replaced
-//! design §8's earlier line on a cancelled request). The path, its projection and the tally are as they were, so the next
-//! prompt sends what it would have sent. A first answer that was no summary and that one more ask can mend is dropped
-//! unjournaled (a call is never run; a cut text, a call written as text and a text too short are never kept) and the
-//! compaction asks once more, the second answer's verdict being final: no compaction sends more than two summary
-//! requests ([`SummaryTry`]). What the second ask is, and what a person is told of it, is design §8, "The second ask".
-
 use std::sync::Arc;
 
 use super::error::RunError;
@@ -35,16 +16,11 @@ use crate::store::Durability;
 use crate::todo;
 use crate::units::Tokens;
 
-/// What [`RunError::SummaryCalled`] names for a call the model wrote as text: there is no tool name to read from markup, and
-/// no template is read here.
 const WRITTEN_AS_TEXT: &str = "written as text";
 
-/// The longest list of tool names a refusal names; the rest is a count.
 // PIN(2026-12-11): design value: a refusal is one row; a model that calls a dozen tools in a summary is not worth a longer one.
 const NAMED_TOOLS: usize = 4;
 
-/// Runs the compaction `cut` of the active path, then syncs the journal as every run's end does: `limit` bounds the
-/// summary's `max_tokens` when set (the smaller of it and the session's own).
 pub(super) async fn drive(
     state: &mut State,
     ctx: &Ctx<'_>,
@@ -58,16 +34,12 @@ pub(super) async fn drive(
     run.end(ended).await
 }
 
-/// What a summary request came to, when it did not fail.
 pub(super) enum Summarized {
-    /// The compaction `header` was written: the entry.
     Written(Arc<Entry>),
-    /// The token fired: nothing was written.
     Cancelled,
 }
 
 impl Run<'_, '_> {
-    /// The compaction run: the summary request, and on a summary the header, as a run's end.
     async fn compaction(
         &mut self,
         cut: Cut,
@@ -90,7 +62,6 @@ impl Run<'_, '_> {
         })
     }
 
-    /// Runs `pre_compact` hooks when configured and collects any extra single-line summary instructions.
     async fn run_pre_compact_hooks(
         &self,
         cut: &Cut,
@@ -130,12 +101,6 @@ impl Run<'_, '_> {
         lines
     }
 
-    /// The summary request of `cut`, and on a summary the header ([`Event::Compacted`]): the compaction run's, and a
-    /// run's own between two rounds of its tool loop. `limit` bounds the summary's `max_tokens` when set.
-    ///
-    /// A first answer that is a call with no text, a call written as text, a text too short, or is cut at the length
-    /// limit, is asked again once ([`SummaryTry`]): the request is the same with one line after the instruction and, but
-    /// after a cut, `tool_choice` `none` where it lists tools, and the second answer's verdict is final.
     pub(super) async fn summarized(
         &mut self,
         cut: Cut,
@@ -146,7 +111,6 @@ impl Run<'_, '_> {
         if cancel.is_cancelled() {
             return Ok(Summarized::Cancelled);
         }
-        // The summary reads the path's images too: an engine that takes none cannot be asked to.
         self.sendable_to_engine()?;
         let extra = self.run_pre_compact_hooks(&cut, trigger, cancel).await;
         if cancel.is_cancelled() {
@@ -158,8 +122,6 @@ impl Run<'_, '_> {
         }
         let mut attempt = SummaryTry::First;
         loop {
-            // The entries before the kept turn and the instruction: the kept turn is not asked about, whether it ended
-            // on its answer or is the unfinished one a refused run left.
             let request = self
                 .state
                 .projection
@@ -209,14 +171,12 @@ impl Run<'_, '_> {
                     }
                     attempt = SummaryTry::Again(again);
                 }
-                // The second ask has no successor: its answer's verdict is the run's.
                 (Judged::Mendable { error, .. } | Judged::Refused(error), SummaryTry::Again(_))
                 | (Judged::Refused(error), SummaryTry::First) => return Err(error),
             }
         }
     }
 
-    /// Writes the compaction header for the summary `completion` holds, asked as `attempt`.
     async fn written(
         &mut self,
         cut: Cut,
@@ -233,8 +193,6 @@ impl Run<'_, '_> {
         } = completion;
         let instruction = compaction::summary_instruction(attempt, extra);
         let header = self.header(&cut, &answer.text, usage, &instruction);
-        // The path with the header is projected before anything is written: a path this build cannot send is refused
-        // with the journal as it was (the cut came from this path, so it can).
         let mut dry_run = self.state.projection.clone();
         dry_run
             .push_with(
@@ -254,10 +212,6 @@ impl Run<'_, '_> {
         Ok(entry)
     }
 
-    /// The state tongs holds that the summary restates after the model's text, one block each, in order: what must not be
-    /// lost to a cut and is not the model's to remember (design §8, "State restated after a summary"). The one place
-    /// a summary is assembled with it is [`compaction::marked_restating`]. Today that is the todo list, when the session
-    /// lists the tool and the kept tail from `tail_start` would not show the list otherwise ([`todo::restated_block`]).
     fn restated(&self, tail_start: EntryId) -> Vec<String> {
         if !self.state.tools.has(todo::TOOL) {
             return Vec::new();
@@ -274,9 +228,6 @@ impl Run<'_, '_> {
             .collect()
     }
 
-    /// The compaction header: the series' last header as it stands (its system text, tools, settings and wire profile,
-    /// so the request's start does not move), with the summary, the cut and the `instruction` the answering request
-    /// carried as `why`.
     fn header(&self, cut: &Cut, text: &str, usage: Usage, instruction: &str) -> HeaderEntry {
         let last = self
             .state
@@ -319,7 +270,6 @@ impl Run<'_, '_> {
                 why,
                 folder: Folder::Unrecorded,
             },
-            // A projection's path starts at a header, so this does not happen; the profile of the projection stands in.
             None => HeaderEntry {
                 system: String::new(),
                 tools: None,
@@ -332,30 +282,16 @@ impl Run<'_, '_> {
     }
 }
 
-/// What a summary request's answer came to.
 enum Judged {
-    /// Text and no call, finished: the summary.
     Summary(Completion),
-    /// No summary, in a way one more ask can mend ([`Again`]): the error the run refuses with when it is the last ask's
-    /// answer, and the request's counts.
     Mendable {
-        /// Why it is no summary.
         again: Again,
-        /// What the run refuses with when the answer is the second ask's.
         error: RunError,
-        /// The counts of the request that gave it.
         usage: Usage,
     },
-    /// No summary, and asking again does not mend it: a call beside a text, or an answer that is empty.
     Refused(RunError),
 }
 
-/// The verdict on an answer the engine read: a call, a cut, an empty text, a text that is no summary by the rule
-/// ([`compaction::not_a_summary`]: a call written as text, or too short) or the summary, in that order.
-///
-/// A call beside a usable text is refused as it always was (one more ask is for an answer with nothing else in it). A cut
-/// answer's text is never kept: what a summary says last is the state of the work and the next step. An empty text is
-/// refused by its own name and not asked again: the rule's [`NotASummary::Short`] is for a text with something in it.
 fn judge(completion: Completion) -> Judged {
     let usage = completion.usage;
     let answer = &completion.answer;
@@ -393,7 +329,6 @@ fn judge(completion: Completion) -> Judged {
     Judged::Summary(completion)
 }
 
-/// The refusal for a text that is no summary by the rule: what the run ends with when it is the second ask's answer.
 fn refusal_of(why: NotASummary) -> RunError {
     match why {
         NotASummary::Marked => RunError::SummaryCalled {
@@ -403,8 +338,6 @@ fn refusal_of(why: NotASummary) -> RunError {
     }
 }
 
-/// The verdict on an answer the engine could not read as a call: the same as a call, with no counts (an error carries
-/// none).
 fn judge_unreadable(answer: &Answer) -> Judged {
     let error = called(&answer.calls);
     if !compaction::body(&answer.text).is_empty() {
@@ -420,7 +353,6 @@ fn judge_unreadable(answer: &Answer) -> Judged {
     }
 }
 
-/// An engine's error as a person reads it in a refusal's middle: its name and what happened, without its next step.
 fn said(error: &dyn std::fmt::Display) -> String {
     let refusal = Refusal::of(error);
     match refusal.name() {
@@ -429,7 +361,6 @@ fn said(error: &dyn std::fmt::Display) -> String {
     }
 }
 
-/// The refusal for a summary request the model answered with calls.
 fn called(calls: &[crate::engine::Call]) -> RunError {
     let mut names: Vec<&str> = calls.iter().map(|call| call.name.as_str()).collect();
     let more = names.len().saturating_sub(NAMED_TOOLS);

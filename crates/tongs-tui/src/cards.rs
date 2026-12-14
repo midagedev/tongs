@@ -1,9 +1,3 @@
-//! The transcript's furniture: the lines that are not the model's prose. The header, the prompt echo, the fork rule,
-//! the resume card, what a move's first request re-read, a finished tool call, a collapsed reasoning and the mark of a
-//! stopped answer. Each is a pure
-//! function of its facts and a width; at every width it shrinks in whole pieces and keeps what a person needs (the
-//! exit code, the turn number).
-
 use crate::art::Art;
 use crate::event::{
     Cost, Held, KeptTurn, Mono, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage,
@@ -15,15 +9,8 @@ use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
 use crate::width::{clean, display_width, wrap_words};
 
-/// The wordmark.
 const WORDMARK: &str = "tongs";
-/// What sits between the pieces of the row that says what serves the session: the bullet operator `∙` (U+2219), which is
-/// East Asian Narrow (`EastAsianWidth-18.0.0.txt` line 1077, `2216..2219`). The middle dot the other cards use is
-/// Ambiguous (line 92, `00B6..00B7`), so a terminal set to wide ambiguous glyphs would draw it two cells wide; the
-/// opening draws none.
 const SERVED_GAP: &str = " ∙ ";
-/// The session's header on a narrow terminal: `tongs  <model> ∙ <engine> ∙ <folder>`. Pieces drop from the right as
-/// the row narrows; the wordmark stays.
 pub(crate) fn header(
     model: &str,
     engine: &str,
@@ -36,8 +23,6 @@ pub(crate) fn header(
     line.truncated(width)
 }
 
-/// Adds what serves the session to `line`: `<model> ∙ <engine> ∙ <folder>` after `lead`. Pieces drop from the right
-/// as the row narrows.
 fn push_served(
     line: &mut Line,
     lead: &str,
@@ -70,26 +55,14 @@ fn push_served(
     }
 }
 
-/// The narrowest terminal that gets the opening's drawing; a narrower one gets the one-row [`header`], which draws no
-/// Gleed ([`GLEED_COLS`]; the status rule's eyes have their own width, one more). The rule is by width alone, and
-/// the opening's row of text starts at column 10 where the header's starts at column 7: for a piece of text that fits
-/// the header at a width and the opening three columns short of it, the opening drops that piece at the three widths in
-/// between (a 40-cell served text, for one: 47 to 49 columns). A test states the whole rule by width, this band
-/// included (`view::tests`).
 pub(crate) const SPLASH_COLS: u16 = GLEED_COLS;
 
-/// The opening a terminal gets, by its width alone ([`opening_form`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Opening {
-    /// The drawing: Gleed, the wordmark beside it and what serves the session under it.
     Drawing,
-    /// The one-row header: the wordmark in text and what serves the session after it. It draws no Gleed.
     Header,
 }
 
-/// The opening a terminal of `width` columns gets: the drawing from [`SPLASH_COLS`] columns, and below them the one-row
-/// header. It is the narrow terminal's rule for Gleed, the one the opening and the status rule share: under that width
-/// the character gives way before any text does, and the words take its cells.
 pub(crate) const fn opening_form(width: u16) -> Opening {
     if width >= SPLASH_COLS {
         Opening::Drawing
@@ -98,24 +71,12 @@ pub(crate) const fn opening_form(width: u16) -> Opening {
     }
 }
 
-/// The opening's rows: a blank row, Gleed's four, a blank one.
 const SPLASH_ROWS: usize = 6;
-/// Where Gleed's box starts: its row and its column. Its four rows are the opening's rows 1 to 4.
 const GLEED_AT: (usize, usize) = (1, 1);
-/// Blank columns between the last one Gleed lights and the wordmark.
 const GLEED_GAP: usize = 3;
-/// The wordmark's first column, three columns after the last one any pose of Gleed lights.
 const WORD_COL: usize = GLEED_AT.1 + gleed::LIT_COLS + GLEED_GAP;
-/// The wordmark's first row: beside Gleed's second and third rows. The row under it says what serves the session and
-/// is beside Gleed's last.
 const WORD_ROW: usize = 2;
-/// The row that says what serves the session.
 const SERVED_ROW: usize = WORD_ROW + 2;
-/// The wordmark's letters, each two rows of cells, set side by side with no column between them: a letter carries a
-/// half-column of margin on each side. Every glyph is one cell wide in every terminal (`crate::art`). No narrow glyph
-/// is an upper half, a lower half or a whole block, so a stroke is a quadrant block, a cell filled whole is a blank in
-/// reverse video and one filled on its left half is the right half block in reverse video; the letters are drawn to
-/// that and not copied from half-block forms.
 const LETTERS: [Art<2>; 5] = [
     Art::new(["▗▟▙▖", " ▐▐ "], ["eeee", " eE "]),
     Art::new(["▗▛▜▖", "▝▙▟▘"], ["eeee", "eeee"]),
@@ -123,11 +84,6 @@ const LETTERS: [Art<2>; 5] = [
     Art::new(["▗▛▘ ", "▝▙▟▘"], ["eee ", "eeee"]),
     Art::new(["▐▛▘", "▗▟▐"], ["eee", "eeE"]),
 ];
-/// The session's opening on a terminal of [`SPLASH_COLS`] or more: Gleed, the wordmark beside it and under it what
-/// serves the session (`<model> ∙ <engine> ∙ <folder>`, pieces dropping from the right). Gleed's pose says what the
-/// engine holds of the session ([`Pose::of`]): a new session's stands idle, a reopened one the engine can continue at
-/// once is done, one it must read again waits, and one whose state is not known is failed, in the terminal's own
-/// foreground instead of the ember. It does not move: it is drawn once, final.
 pub(crate) fn splash(
     model: &str,
     engine: &str,
@@ -199,8 +155,6 @@ pub(crate) fn splash(
     lines.iter().map(|line| line.truncated(width)).collect()
 }
 
-/// The prompt a person sent, echoed above the answer: `› ` on the first row, an indent on the rest. Newlines are kept;
-/// long rows wrap by words.
 pub(crate) fn prompt_echo(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     let avail = width.saturating_sub(2).max(1);
     let mut out = Vec::new();
@@ -218,8 +172,6 @@ pub(crate) fn prompt_echo(text: &str, width: u16, palette: Palette) -> Vec<Line>
     out
 }
 
-/// Fills rows with styled pieces, word by word: the style of a word is its piece's, the spaces between are plain, a
-/// word longer than a row is cut by cells.
 pub(crate) fn wrap_pieces(pieces: &[(String, Style)], width: u16) -> Vec<Line> {
     let width = width.max(1);
     let mut rows: Vec<Line> = Vec::new();
@@ -242,7 +194,6 @@ pub(crate) fn wrap_pieces(pieces: &[(String, Style)], width: u16) -> Vec<Line> {
     rows
 }
 
-/// A refusal in the transcript: its grammar, wrapped (a refusal is read, never cut).
 pub(crate) fn refusal_rows(
     reason: &str,
     next_step: &str,
@@ -255,24 +206,16 @@ pub(crate) fn refusal_rows(
     )
 }
 
-/// A fact the host tells the person, in the transcript: dim, with no refusal's label, wrapped (a fact is read, never cut).
 pub(crate) fn info_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     wrap_pieces(&[(text.to_owned(), palette.style(Role::Dim))], width)
 }
 
-/// What the second row of the fork rule says beside the turn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ForkNote {
-    /// The engine kept this much of the shared prefix warm (the core's fork event); `None` when the core has no reuse
-    /// fact, and the rule says nothing of it.
     Kept(Option<Tokens>),
-    /// The new branch shares this much with the old path (known from the tree when the person edits a turn); `None`
-    /// when no count covers it, and the rule says nothing of it.
     Shares(Option<Tokens>),
 }
 
-/// The fork rule, two rows: a faint rule with a branch point, and the branch curling off it with the turn it starts
-/// from. `──┬──────` then `  ╰─ branch from turn 2 · 12k kept warm`. Both rows shrink in whole pieces.
 pub(crate) fn fork_rows(from_turn: u32, note: ForkNote, width: u16, palette: Palette) -> Vec<Line> {
     let span = usize::from(width.min(72));
     let mut rule = Line::new();
@@ -313,14 +256,6 @@ pub(crate) fn fork_rows(from_turn: u32, note: ForkNote, width: u16, palette: Pal
     vec![rule.truncated(width), branch.truncated(width)]
 }
 
-/// The compaction rule, two rows: a faint rule with a mark where the earlier turns were folded, and under it what became
-/// of them. `──┴──────` then `  ╰─ compacted 9 turns · 1.2k summary · read 84k`. The counts are the engine's (the
-/// summary's tokens as it counted the answer, the prompt the summary request read); a count the engine did not report
-/// is left out, never made up. Both rows shrink in whole pieces, the reads first.
-///
-/// A compaction that kept a turn with no answer yet adds a third row under the second, in the chat's own words for
-/// going on: `     the last turn has no answer yet · send a message to go on`. It shrinks in whole pieces as well, and a
-/// width too narrow for the shortest form draws none.
 pub(crate) fn compaction_rows(
     turns: u32,
     summary: Option<Tokens>,
@@ -374,10 +309,6 @@ pub(crate) fn compaction_rows(
     rows
 }
 
-/// The row under a compaction that kept a turn with no answer yet: what stands, then what to do, in the words the
-/// chat uses for a turn that stopped (`send a message to go on`). It is indented to where the row above starts its
-/// words, shrinks in whole pieces (the fact first, then the longer way of saying the step), and is `None` when not even
-/// the shortest form fits `width`.
 fn unfinished_row(width: u16, palette: Palette) -> Option<Line> {
     const INDENT: &str = "     ";
     const FORMS: [(Option<&str>, &str); 4] = [
@@ -402,10 +333,6 @@ fn unfinished_row(width: u16, palette: Palette) -> Option<Line> {
     Some(row.truncated(width))
 }
 
-/// The mark under an answer the turn did not finish: the words above it are what streamed, kept as they are. `cut`
-/// names what cut it short when it was not the person (`cut short after 3s · length limit · the answer above is
-/// partial`); calm either way, never an error's colour. `partial` is false when no answer text streamed, and the
-/// mark then says nothing about one.
 pub(crate) fn stopped_line(
     after_ms: u64,
     cut: Option<&str>,
@@ -418,20 +345,17 @@ pub(crate) fn stopped_line(
     } else {
         "stopped"
     };
-    // Under a second the clock has nothing honest to say ("after 0s"): the fact stands alone.
     let fact = if after_ms < 1_000 {
         verb.to_owned()
     } else {
         format!("{verb} after {}", elapsed(after_ms))
     };
     let why = cut.map(clean);
-    // What the text above is, when there is text above: long, then short, then left out.
     let notes: &[&str] = if partial {
         &["the answer above is partial", "partial"]
     } else {
         &[]
     };
-    // That the text above is partial outranks what cut it; the time goes last.
     let mut forms: Vec<Vec<String>> = Vec::new();
     if let Some(why) = &why {
         for note in notes {
@@ -454,7 +378,6 @@ pub(crate) fn stopped_line(
         .iter()
         .find(|form| width_of(form) + 2 <= width)
         .unwrap_or(&shortest);
-    // The fact in body text, the explanation after it quieter: legible at a glance.
     let mut line = Line::styled("◌ ", palette.style(Role::Cold));
     for (i, piece) in pieces.iter().enumerate() {
         if i == 0 {
@@ -467,9 +390,6 @@ pub(crate) fn stopped_line(
     line.truncated(width)
 }
 
-/// The mark left when the conversation moves to another node: where it went and what its next turn will re-read
-/// (`↪ switched to turn 4 · fix parser · next turn re-reads up to 14k ~ 7 s`). It shrinks by pieces: the price's words, then
-/// the label, then all but the turn.
 pub(crate) fn switched_line(
     turn: u32,
     label: &str,
@@ -532,21 +452,13 @@ pub(crate) fn switched_line(
         .unwrap_or_else(|| build((&head, None, None)).truncated(width))
 }
 
-/// What a move's first request re-read, held for the row under the turn's meter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MoveRead {
-    /// The move.
     pub(crate) what: MoveKind,
-    /// Tokens the request re-read, as the engine counted them.
     pub(crate) reread: Tokens,
-    /// The bound the screen quoted for the move; `None` when it quoted none.
     pub(crate) quoted: Option<Tokens>,
 }
 
-/// The row under a turn's meter after a move: what the move's first request re-read, as the engine counted it, beside
-/// the bound the screen quoted for the move (`↪ the switch re-read 21 · quoted up to 874`). The count is a fact and the
-/// quote a bound it may fall under, so the row sets them side by side and judges neither. It shrinks in whole pieces:
-/// the quote goes first, then the move's word; the count stays.
 pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Line {
     let word = match read.what {
         MoveKind::Switch => "the switch",
@@ -587,8 +499,6 @@ pub(crate) fn move_read_row(read: MoveRead, width: u16, palette: Palette) -> Lin
     .unwrap_or_else(|| build(None, None).truncated(width))
 }
 
-/// The row for a note tongs wrote for the model (`· note: the work folder is /w; …`): dim, one row, cut to the width with
-/// an ellipsis. A note is context, not an event of the turn: it is quiet, and the full text is in the journal.
 pub(crate) fn note_row(text: &str, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("· ", palette.style(Role::Faint));
     line.push_text("note: ", palette.style(Role::Dim));
@@ -596,17 +506,12 @@ pub(crate) fn note_row(text: &str, width: u16, palette: Palette) -> Line {
     line.truncated(width)
 }
 
-/// One dim row for a lifecycle hook that added context or feedback: quiet, obeys `show.notes`, and cuts to width
-/// with an ellipsis.
 pub(crate) fn hook_note_row(text: &str, width: u16, palette: Palette) -> Line {
     let mut line = Line::styled("· ", palette.style(Role::Faint));
     line.push_text(&clean(text), palette.style(Role::Dim));
     line.truncated(width)
 }
 
-/// Normal-weight rows for a flow-changing lifecycle hook action (such as sending the model back at stop or blocking
-/// a prompt): same visual weight as a tool row, wrapped cleanly so narrow terminals keep the reason, and never hidden
-/// by `show.notes`.
 pub(crate) fn hook_action_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     let room = width.saturating_sub(2).max(1);
     let pieces = wrap_pieces(&[(clean(text), palette.style(Role::Text))], room);
@@ -625,8 +530,6 @@ pub(crate) fn hook_action_rows(text: &str, width: u16, palette: Palette) -> Vec<
         .collect()
 }
 
-/// Visible wrapped rows for a lifecycle hook that failed (bad exit, timeout, spawn error, or protocol error):
-/// never truncated and never hidden by `show.notes`.
 pub(crate) fn hook_failed_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     let room = width.saturating_sub(2).max(1);
     let pieces = wrap_pieces(&[(clean(text), palette.style(Role::Error))], room);
@@ -645,18 +548,13 @@ pub(crate) fn hook_failed_rows(text: &str, width: u16, palette: Palette) -> Vec<
         .collect()
 }
 
-/// The most rows a check line takes. A line is one page a row of the check's own words, and its verdict is at its end.
 // PIN(2026-12-13): design value. Three rows hold the longest line a check writes in the usual case (a page, the browser
 // that opened it and its verdict, about 80 characters) from 40 columns up; more rows would push the answer off a short
 // terminal, and a line that does not fit in three ends in `…`.
 const CHECK_ROWS: usize = 3;
 
-/// The width of `· note: `, which a check line's continuation rows are indented under.
 const NOTE_LEAD: u16 = 8;
 
-/// The rows for one line of the stop check: a note, in the note's dim tone on no band, wrapped onto up to [`CHECK_ROWS`]
-/// rows that continue under the text's first column, so that the width never cuts the verdict at the line's end before
-/// the rows run out. A line that needs more rows ends its last in `…`.
 pub(crate) fn check_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     let dim = palette.style(Role::Dim);
     let room = width.saturating_sub(NOTE_LEAD).max(1);
@@ -687,9 +585,6 @@ pub(crate) fn check_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> 
         .collect()
 }
 
-/// The card shown when a session is opened again: what was restored, what the engine keeps, what it reads again, and
-/// from the two whether it is warm ([`Price::held`], the one rule; the session list and the opening picture read it too).
-/// Both numbers are said whatever the word, so the word never stands for a number it does not show.
 pub(crate) fn resume_card(
     turns: u32,
     warm: Option<Tokens>,
@@ -707,7 +602,6 @@ pub(crate) fn resume_card(
         palette.style(Role::Text),
     );
     let unknown = |head: Line| {
-        // No reuse fact: say so, and no number.
         let mut line = Line::styled("  ", palette.style(Role::Text));
         line.push_text("engine state unknown", palette.style(Role::Dim));
         vec![head.truncated(width), line.truncated(width)]
@@ -723,13 +617,11 @@ pub(crate) fn resume_card(
     let (state, role, short) = match price.cost() {
         Cost::Warm(_) => ("engine warm", Role::Accent, "warm"),
         Cost::Cold(_) => ("engine cold", Role::Cold, "cold"),
-        // The re-read count was just made known above: a price the rule cannot read says what a missing fact says.
         Cost::Unknown => return unknown(head),
     };
     let kept = format_tokens(kept);
     let reread = at_most(will_reread);
     let secs = seconds.map_or(String::new(), |s| format!(" (~ {s} s)"));
-    // Longest first: the seconds go, then `engine` and `tokens`, and each form keeps both numbers.
     let forms = [
         format!(" · {kept} tokens kept · re-read {reread}{secs}"),
         format!(" · {kept} tokens kept · re-read {reread}"),
@@ -741,7 +633,7 @@ pub(crate) fn resume_card(
         .map(|form| (state, form.as_str()))
         .chain(forms.iter().map(|form| (short, form.as_str())))
         .find(|(label, form)| fits(label, form))
-        // Where both numbers do not fit, the word alone: one number without the other says less than the word.
+        // WHY: where both numbers do not fit, the word alone: one number without the other says less than the word.
         .unwrap_or((short, ""));
     let mut line = Line::styled("  ", palette.style(Role::Text));
     line.push_text(label, palette.style(role));
@@ -749,16 +641,12 @@ pub(crate) fn resume_card(
     vec![head.truncated(width), line.truncated(width)]
 }
 
-/// How a tool call ended, as the row draws it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ToolEnd {
-    /// The core said how.
     Outcome(ToolOutcome),
-    /// The core reported a finish for a call the UI never saw start.
     Unknown,
 }
 
-/// A row's glyph, its role, and the outcome's words after the command.
 fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
     match end {
         ToolEnd::Outcome(ToolOutcome::Done {
@@ -790,22 +678,16 @@ fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
     }
 }
 
-/// How long a call took. A time the core measured shows to the millisecond under a second (`12 ms`, `<1 ms`); the UI's
-/// own clock moves in ticks, so it shows nothing under a second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Took {
-    /// Measured by the core.
     Measured(u64),
-    /// Read off the UI's clock.
     Clock(u64),
-    /// Not a time worth showing (the call never ran).
     None,
 }
 
 impl Took {
     pub(crate) fn words(self) -> String {
         match self {
-            // Under a whole millisecond the core's count is 0: never a "0 ms" that ran in no time.
             Took::Measured(0) => "<1 ms".to_owned(),
             Took::Measured(ms) if ms < 1_000 => format!("{ms} ms"),
             Took::Measured(ms) | Took::Clock(ms) if ms >= 1_000 => elapsed(ms),
@@ -814,8 +696,6 @@ impl Took {
     }
 }
 
-/// What a call that returned images says of them after its command: `png 1280x800 · 94 KiB`, and `(+2 more)` when it
-/// returned more than one. Empty for no images.
 fn image_words(images: &[UiImage]) -> String {
     let Some(first) = images.first() else {
         return String::new();
@@ -834,7 +714,6 @@ fn image_words(images: &[UiImage]) -> String {
     words
 }
 
-/// Inline hook tags appended to a finished tool row (`· rewritten by hook <name>`, `· filtered by <name>`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct HookTags<'a> {
     pub(crate) rewritten: Option<&'a str>,
@@ -855,10 +734,6 @@ impl HookTags<'_> {
         (!out.is_empty()).then_some(out)
     }
 }
-/// Only a call that ran and succeeded gets the check; each other ending has its own glyph and colour. A call that
-/// returned an image says what it is after its command (`✓ read shot.png  png 1280x800 · 94 KiB  12 ms`): the file,
-/// the format, the size in pixels and the size of the file on one row, and never the picture. The command is cut to
-/// fit; the outcome and the time are not.
 pub(crate) fn tool_done(
     name: &str,
     command: Option<&str>,
@@ -881,7 +756,6 @@ pub(crate) fn tool_done(
     )
 }
 
-/// Like [`tool_done`], with optional inline hook tags (`· rewritten by hook <name>`, `· filtered by <name>`).
 #[expect(
     clippy::too_many_arguments,
     reason = "matches tool_done with inline hook tags"
@@ -900,7 +774,6 @@ pub(crate) fn tool_done_annotated(
     tool_done_extra(name, command, end, took, &extra, tags, width, palette)
 }
 
-/// A finished open `read` call with its reported line count in `Role::Dim` (`✓ read grep.rs  412 lines  5 ms`).
 pub(crate) fn tool_done_read(
     name: &str,
     command: Option<&str>,
@@ -926,11 +799,6 @@ pub(crate) fn tool_done_read(
     )
 }
 
-/// Formats the outcome phrase for a tool call denied by a `pre_tool` hook: `denied by hook <name>: <reason>`
-/// (or `denied by hook <name>` when no reason is present, or `denied by hook` when neither is present).
-///
-/// Single owner shared by tool rows (`tool_denied_by_hook`), `/inspect` (`state::tool_outcome_label`), and plain
-/// headless rows (`plain::tool_row_annotated`).
 pub(crate) fn denied_by_hook_words(hook: &str, reason: Option<&str>) -> String {
     let hook = clean(hook);
     let reason = reason.map(clean).filter(|s| !s.is_empty());
@@ -942,11 +810,6 @@ pub(crate) fn denied_by_hook_words(hook: &str, reason: Option<&str>) -> String {
     }
 }
 
-/// Renders a single-row tool call denied by a `pre_tool` hook:
-/// `⊘ <tool> <target> · denied by hook <name>: <reason>`.
-///
-/// Always stays on one row (no second hook row and no third reason row). On narrow screens, preserves `⊘ <tool>` and
-/// `denied by hook <name>` first, trimming `<target>` and then `<reason>` with an ellipsis.
 fn tool_denied_by_hook(
     name: &str,
     command: Option<&str>,
@@ -1011,8 +874,6 @@ fn tool_denied_by_hook(
     line.truncated(width)
 }
 
-/// Shared layout for [`tool_done`], [`tool_done_annotated`], and [`tool_done_read`]; `extra_ok` is shown in `Role::Dim`
-/// after the command when the call succeeded with no other outcome words, and `tags` appends rewrite/filter notes.
 #[expect(
     clippy::too_many_arguments,
     reason = "internal row layout helper shared across tool_done variants"
@@ -1031,7 +892,6 @@ fn tool_done_extra(
         return tool_denied_by_hook(name, command, hook, reason.as_deref(), width, palette);
     }
     let (glyph, role, mut words) = tool_end_marks(end);
-    // Images or a read's line count are the words of a call that ran and succeeded; no other ending shows them.
     if role == Role::Ok && words.is_empty() && !extra_ok.is_empty() {
         extra_ok.clone_into(&mut words);
     }
@@ -1049,7 +909,6 @@ fn tool_done_extra(
         format!("  {time}")
     };
     let glyph_w = display_width(glyph);
-    // What goes first when the row is too narrow: the command, then the time, then the end of the name.
     let tail = if glyph_w + display_width(name) + display_width(&outcome) + display_width(&time)
         <= width
     {
@@ -1074,7 +933,6 @@ fn tool_done_extra(
     line
 }
 
-/// A finished write or edit call with its change size in `Role::Dim` (`✓ edit src/parse.rs +2  11 ms`).
 #[expect(
     clippy::too_many_arguments,
     reason = "tool_done_sized accepts an optional post_tool filter tag beside change size"
@@ -1112,7 +970,6 @@ pub(crate) fn tool_done_sized(
     let size_w = display_width(&size_part);
     let outcome_w = display_width(&outcome);
     let time_w = display_width(&time);
-    // Shedding order: command cuts first, then time drops, then size drops.
     let (kept_size, tail) = if glyph_w + name_w + size_w + outcome_w + time_w <= width {
         (size_part.as_str(), format!("{outcome}{time}"))
     } else if glyph_w + name_w + size_w + outcome_w <= width {
@@ -1142,11 +999,8 @@ pub(crate) fn tool_done_sized(
     line
 }
 
-/// Minimum cells kept for the first target before cutting it gives way to dropping the time.
 const FOLD_MIN_TARGET_ROOM: u16 = 4;
 
-/// Splits a trailing read line-range suffix (`:120–180` or `:120–`) from a target path.
-/// Returns `(path, Some(suffix))` when the suffix after the last `:` is `<digits>–<digits>` or `<digits>–`.
 pub(crate) fn split_read_range(target: &str) -> (&str, Option<&str>) {
     let Some((path, rest)) = target.rsplit_once(':') else {
         return (target, None);
@@ -1168,23 +1022,17 @@ pub(crate) fn split_read_range(target: &str) -> (&str, Option<&str>) {
     }
 }
 
-/// Replaces any existing read range suffix on `target` (or appends one) with `:{first}–{last}`.
 pub(crate) fn apply_read_range(target: &str, first: usize, last: usize) -> String {
     let (path, _) = split_read_range(target);
     format!("{path}:{first}–{last}")
 }
 
-/// Whether `target` has an open-ended read range suffix (`:120–`, i.e. `start_line` without `end_line`).
 pub(crate) fn is_open_ended_read_range(target: &str) -> bool {
     split_read_range(target)
         .1
         .is_some_and(|suffix| suffix.ends_with('–'))
 }
 
-/// Shortest `/`-separated path suffix for each unique raw target in `raw`, preserving first-seen order.
-/// Trailing slashes are stripped (except bare `"/"`) so `list crates/` and `list crates` deduplicate.
-/// Any trailing read line range (`:120–180`) is detached during path disambiguation and reattached after,
-/// and two ranges of the same file do not collide with each other.
 fn unique_path_suffixes(raw: &[String]) -> Vec<String> {
     let mut unique: Vec<(String, Option<String>)> = Vec::new();
     for entry in raw {
@@ -1242,7 +1090,6 @@ fn unique_path_suffixes(raw: &[String]) -> Vec<String> {
     out
 }
 
-/// Parses a quoted grep detail (`"pattern"` or `"pattern" in folder`) into `(quoted_pattern, folder)`.
 fn parse_quoted_grep(target: &str) -> Option<(&str, Option<&str>)> {
     let rest = target.strip_prefix('"')?;
     let mut escaped = false;
@@ -1270,8 +1117,6 @@ fn parse_quoted_grep(target: &str) -> Option<(&str, Option<&str>)> {
     Some((pattern, folder))
 }
 
-/// Formats `grep` targets: quoted patterns with a single trailing `in <folder>` when every call searched the same
-/// folder, or shortest unique path suffixes when targets are plain folders.
 fn grep_fold_targets(raw: &[String]) -> (Vec<String>, Option<String>) {
     let cleaned: Vec<String> = raw
         .iter()
@@ -1306,8 +1151,6 @@ fn grep_fold_targets(raw: &[String]) -> (Vec<String>, Option<String>) {
     (unique_path_suffixes(raw), None)
 }
 
-/// Assembles a fold row from its fixed prefix, visible targets, dropped target count, optional shared grep folder, and
-/// optional formatted time suffix.
 fn build_fold_line(
     prefix: &Line,
     targets: &[String],
@@ -1339,12 +1182,6 @@ fn build_fold_line(
     line
 }
 
-/// One folded row for two or more consecutive ok calls of a lookup tool (`read`, `list`, `grep`):
-/// `✓ read ×3  tools/files.rs · cx.rs · tools_suite/files.rs`.
-///
-/// The time is the sum of the run's calls, shown only from one second (`>= 1000 ms`). As the row narrows, whole
-/// targets drop from the end behind ` +K`, keeping at least one target; if even that one does not fit, it is cut with
-/// `…`, then the time goes. The glyph, the tool name and `×N` are never cut when they fit the width.
 pub(crate) fn fold_row(
     tool: &str,
     targets: &[String],
@@ -1382,11 +1219,8 @@ pub(crate) fn fold_row(
 
     let total = shown.len();
     for folder in [shared_in.as_deref(), None] {
-        if folder.is_none() && shared_in.is_none() {
-            // Only try once when there is no shared folder.
-            if total == 0 {
-                break;
-            }
+        if folder.is_none() && shared_in.is_none() && total == 0 {
+            break;
         }
         for keep in (1..=total).rev() {
             let kept = shown.get(..keep).unwrap_or(&[]);
@@ -1410,7 +1244,6 @@ pub(crate) fn fold_row(
     let plus_w = display_width(&plus);
     let time_w = display_width(&time);
 
-    // Cut the first target with `…` while keeping `+K` and the time, when enough room remains for it to read.
     let fixed_with_time = prefix
         .width()
         .saturating_add(2)
@@ -1428,7 +1261,6 @@ pub(crate) fn fold_row(
         return line;
     }
 
-    // Drop the time and fit whole or truncated first target.
     let no_time_whole = build_fold_line(
         &prefix,
         shown.get(..1).unwrap_or(&[]),
@@ -1461,11 +1293,6 @@ pub(crate) fn fold_row(
     prefix.truncated(width)
 }
 
-/// The row under a failed call's row: why it failed, in one line, dim, indented under the tool's name (the glyph's two
-/// cells in). `forms` is what there is to say, the longest first (`Reason::forms`), and one that is blank is none: the
-/// row is the first form that fits `width`, and where none does the shortest, cut to the width with `…`. The text is the
-/// host's, so it is neutralised first (a command can write an escape sequence). Its colour is the dim tone of a note:
-/// the row's glyph above it carries the failure.
 pub(crate) fn tool_reason<'a>(
     forms: impl IntoIterator<Item = &'a str>,
     width: u16,
@@ -1485,10 +1312,6 @@ pub(crate) fn tool_reason<'a>(
     )
 }
 
-/// Reasoning shown one row, collapsed to its first line when it is done: `· thought for 3s: <first line> (+2 more)`.
-/// The first line, not the last: it is what the thought set out to do (and the title of its entry in `/inspect`), which
-/// is what a watcher needs to tell one thought from the next; the last is where it stopped, the words the live row
-/// showed a moment before and usually a step before the tool row that follows.
 pub(crate) fn reasoning_done(
     first_line: &str,
     lines: usize,
@@ -1511,15 +1334,10 @@ pub(crate) fn reasoning_done(
     line.truncated(width)
 }
 
-/// The most rows a thought's text takes under its head row, live and in the scrollback.
 // PIN(2026-12-13): design value (the user's, 2026-12-13), not a timing: ten rows of the newest text let a watcher
-/// follow the reasoning where one cut row did not, without pushing the tool rows off a 24-row terminal.
 pub(crate) const THOUGHT_ROWS: usize = 10;
-/// The cells a thought's text rows are indented, under the head row's text.
 const THOUGHT_INDENT: u16 = 2;
 
-/// The rows a screen of `rows` rows gives a thought's text under its head: whole above 24 rows, then the first thing
-/// to yield: at most four rows at 24, two at 12, and none at 6, where the head row alone says the model thinks.
 pub(crate) const fn thought_room(rows: u16) -> usize {
     if rows <= 6 {
         0
@@ -1532,8 +1350,6 @@ pub(crate) const fn thought_room(rows: u16) -> usize {
     }
 }
 
-/// A thought's whole text as rows: each of its lines wrapped at words by display width, dim, italic, indented under the
-/// head row's text. A blank line of the thought draws none: the rows sit between the tool rows as they do.
 pub(crate) fn thought_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
     let dim = palette.style(Role::Dim).italic();
     let room = width.saturating_sub(THOUGHT_INDENT).max(1);
@@ -1548,8 +1364,6 @@ pub(crate) fn thought_rows(text: &str, width: u16, palette: Palette) -> Vec<Line
         .collect()
 }
 
-/// The head row of a thought while the model thinks: `· thinking…`, the ellipsis carrying the ember (the one on screen
-/// while the thought is the live row), so the row says it is alive without a clock of its own.
 pub(crate) fn thinking_head(now: Mono, motion: Motion, width: u16, palette: Palette) -> Line {
     let (_, ember) = ember(now, motion, palette);
     let mut line = Line::styled("· ", palette.style(Role::Faint));
@@ -1558,8 +1372,6 @@ pub(crate) fn thinking_head(now: Mono, motion: Motion, width: u16, palette: Pale
     line.truncated(width)
 }
 
-/// The head row of a thought that ended: `· thought for 3s`, and ` (+K earlier lines)` when the scrollback keeps only
-/// the last rows of it, so what was left out is said.
 pub(crate) fn thought_head(took_ms: u64, earlier: usize, width: u16, palette: Palette) -> Line {
     let dim = palette.style(Role::Dim).italic();
     let mut line = Line::styled("· ", palette.style(Role::Faint));
@@ -1619,10 +1431,8 @@ mod tests {
         .collect()
     }
 
-    /// The words a check's verdict says at the end of its line.
     const VERDICT: &str = "no errors, 240 frames in 4 s";
 
-    /// A page's line as the check writes it.
     fn checked_line() -> String {
         format!("checked: index.html opened in Chrome 160 headless: {VERDICT}")
     }
@@ -1727,7 +1537,6 @@ mod tests {
 
     #[test]
     fn a_reason_with_a_shorter_form_is_the_one_that_fits_and_the_shortest_cut_below() {
-        // Two cells of indent, then the form: the short hint is 63 characters, the shorter one 51.
         let short = "sandbox: commands can write only in the work folder and $TMPDIR";
         let shorter = "sandbox: commands can write only in the work folder";
         let forms = [short, shorter];
@@ -1781,7 +1590,6 @@ mod tests {
             "  ╰─ compacted 1 turn · 900 summary · read 84k",
             "one turn is not `1 turns`"
         );
-        // A count the engine did not report is left out, never made up.
         assert_eq!(
             compaction_text(9, None, Some(84_000), 100)[1],
             "  ╰─ compacted 9 turns · read 84k"
@@ -1794,7 +1602,6 @@ mod tests {
             compaction_text(9, None, None, 100)[1],
             "  ╰─ compacted 9 turns"
         );
-        // 48 cells hold the whole row; one less drops the read, then the summary, then the count, never half a piece.
         let widths = |width| compaction_text(9, Some(1_200), Some(84_000), width)[1].clone();
         assert_eq!(
             widths(48),
@@ -1836,7 +1643,6 @@ mod tests {
             2,
             "a kept turn with its answer adds nothing"
         );
-        // 62 cells hold the whole row; one less drops the fact's long form, then the fact, then the long step.
         assert_eq!(
             rows(62)[2],
             "     the last turn has no answer yet · send a message to go on"
@@ -1959,7 +1765,6 @@ mod tests {
         }
     }
 
-    /// The opening of a session of `held`, for a model, an engine and a folder of the usual lengths.
     fn opening_at(held: Held, width: u16, palette: Palette) -> Vec<Line> {
         splash(
             "qwen3.8-27b",
@@ -1975,7 +1780,6 @@ mod tests {
         rows.iter().map(Line::plain).collect()
     }
 
-    /// The cells of rows, one `(glyph, style)` per cell: every glyph the opening draws is one cell wide.
     fn cells_of(rows: &[Line]) -> Vec<Vec<(char, Style)>> {
         rows.iter()
             .map(|row| {
@@ -1989,9 +1793,6 @@ mod tests {
 
     #[test]
     fn the_opening_draws_gleed_the_wordmark_and_what_serves_the_session() {
-        // Derived outside the code, from the sheet's rows for `done` placed from column 1, the wordmark's two rows
-        // from column 10 (three blank columns after the sheet's column 5, the last any state lights) beside Gleed's
-        // second and third rows, and the served row beside its last: the sheet's own header mock.
         let rows = plain_of(&opening_at(Held::Warm, 80, palette()));
         assert_eq!(
             rows,
@@ -2024,9 +1825,6 @@ mod tests {
 
     #[test]
     fn gleed_stands_in_the_pose_the_engines_state_names() {
-        // Derived outside the code the same way, one block per `Held`: the sheet's idle, done, waiting and failed.
-        // 2026-12-11 (the vision verdict on the header): re-pinned to the sheet's new cells. The sheet's idle
-        // row 3 is ` ▟ ▗▗▙`, and the failed pose's row 1 is `  ▝▖`; placed from column 1 they read as they do here.
         let want = [
             (
                 Held::Empty,
@@ -2224,9 +2022,6 @@ mod tests {
         );
     }
 
-    /// The glyphs between the quotes of the code in `source`: every character past ASCII in a string or character
-    /// literal that is not in a comment and not in the file's test module (`#[cfg(test)]` at the left edge, then `mod
-    /// tests`, the last item of a file: a `#[cfg(test)]` on anything else, indented or not, ends no code).
     fn literal_glyphs(source: &str) -> BTreeSet<char> {
         let code = source
             .split("\n#[cfg(test)]\nmod tests")
@@ -2263,61 +2058,32 @@ mod tests {
         glyphs
     }
 
-    /// Whether a terminal draws `glyph` one cell wide whatever it is set to: East Asian Width N, Na or H, not
-    /// Ambiguous (a terminal set to wide ambiguous glyphs draws it two cells wide) and not Wide or Fullwidth. The
-    /// crate's width tables are the Unicode data file's.
     fn is_narrow(glyph: char) -> bool {
         glyph.width() == Some(1) && glyph.width_cjk() == Some(1)
     }
 
-    /// The East Asian Ambiguous glyphs the interface still draws, by source file (path under `src/`): marks in rows of
-    /// text and rules, none in a drawing. Redrawing them is a decision for the whole interface; this list is how the
-    /// interface stops getting more of them. A file not listed draws none. Their lines in
-    /// `EastAsianWidth-18.0.0.txt` (all `A`): `·` 92 (`00B6..00B7`), `•` 930 (`2020..2022`), `…` 932 (`2024..2027`),
-    /// `—` 919 (in `2013..2015`), `← ↑ → ↓` 1041 (`2190..2194`), `⇧` 1061 (`21E7`), `─ │ ┬ ┴ ├ └` 1153
-    /// (`2500..254B`), `╭ ╰` 1155 (`2550..2573`), `█ ▍ ▎ ▏` 1157 (`2580..258F`), `○` 1177 (`25CB`), `◐ ●` 1179
-    /// (`25CE..25D1`). The narrow glyphs the drawings use, all `N`: `∙` 1077 (`2216..2219`), `╸ ╺` 1156 (`2574..257F`),
-    /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
     const STILL_AMBIGUOUS: [(&str, &str); 19] = [
-        // 2026-12-13: the terminal's title ([`crate::title`]) is text a tab bar draws, not a row of the screen; its `·` and the
-        // `●` mark are the glyphs the status line already uses.
         ("title.rs", "·●…"),
         ("approval.rs", "·…↑↓─│╭╰"),
-        // 2026-12-13: the `· thinking…` head of a thought shown whole ([`thinking_head`]), the mark `approval.rs` and
-        // `mention.rs` already draw; `×` (U+00D7) for folded lookup counts (`×3`) in `fold_row`; and `–` (U+2013)
-        // for read line ranges (`grep.rs:120–180`).
         ("cards.rs", "·×–─┬┴╰○◐…"),
         ("esc.rs", "⇧"),
-        // 2026-12-14: `/inspect` shows filtered tool output sizes as `48,112 → 2,040 bytes`, using the arrow `view.rs` already draws.
         ("inspect.rs", "→"),
-        // 2026-12-13: the `… N more` line of a menu's window ([`crate::layout::window`]), the same mark `approval.rs` draws
-        // for the rows of a card it cuts, and the `↑ N lines above` line over the status rule ([`crate::layout`]): the arrow
-        // `view.rs` and `approval.rs` already draw.
         ("layout.rs", "…↑"),
         ("markdown.rs", "•─▎▏"),
         ("mention.rs", "·…"),
-        // 2026-12-13: the keys a menu names on the hint row (`↑↓ move`), the arrows `view.rs` already draws there.
         ("menu.rs", "↑↓"),
         ("meter.rs", "·—█"),
-        // 2026-12-11: the status rule's ` · ` between the sandbox's words and the mode word, the same mark
-        // `status.rs` already draws between the rule's parts. It came with the sandbox port; the list is how the
-        // interface stops getting more of them, and this is one, named.
         ("permission.rs", "·"),
         ("sessions.rs", "·↑↓○●"),
         ("shell.rs", "·…"),
         ("slash/rows.rs", "·—…"),
         ("status.rs", "·—•…─●"),
-        // 2026-12-13: the todo checklist's marks: `·` before a pending item, the one `status.rs` draws between the rule's
-        // parts; `●` for the item being worked on and for `/todo`'s, the one `sessions.rs` and `tree.rs` draw for the
-        // chosen row (the ember's own glyph, in `status.rs`, is the live mark's other form); the ` — ` of the refusal
-        // grammar `/todo` speaks when the list is off; and `…` before the count of the items the checklist cut.
         ("todo.rs", "·●—…"),
         ("text.rs", "…"),
         ("tree.rs", "·…↑↓─│└├○●"),
         ("view.rs", "·…←↑→▍"),
     ];
 
-    /// The rust files of `dir` and below, as paths under `root`, without the test modules kept in files of their own.
     fn source_files(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<String>) {
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .expect("the source directory is readable")
@@ -2384,8 +2150,6 @@ mod tests {
 
     #[test]
     fn the_opening_draws_only_glyphs_one_cell_wide_in_every_terminal() {
-        // Every width from the wordmark's own to a wide terminal, in both header forms, for a usual model name and for
-        // one longer than any row. The model, the engine and the folder are ASCII: user text is outside the rule.
         let long = "m".repeat(200);
         for held in [Held::Empty, Held::Warm, Held::Cold, Held::Unknown] {
             for width in display_width(WORDMARK)..=120 {
@@ -2460,9 +2224,8 @@ mod tests {
 
     #[test]
     fn a_switch_says_where_and_what_it_costs_in_whole_pieces() {
-        // 2026-12-12: re-pinned. The price's "about" mark is `~` where it was `≈`, which is East Asian
-        // Ambiguous: one cell in every terminal now. The words and both numbers are the same, so the pieces shrink as
-        // before.
+        // RE-PIN(2026-12-12): The price's "about" mark is `~` where it was `≈`, which is East Asian Ambiguous: one cell
+        // in every terminal now. The words and both numbers are the same, so the pieces shrink as before.
         let cold = Price {
             reread: Some(Tokens(14_000)),
             kept: None,
@@ -2553,11 +2316,11 @@ mod tests {
 
     #[test]
     fn resume_card_says_warm_or_cold() {
-        // 2026-12-12: re-pinned for the price's "about" mark, `~` where it was `≈`, one cell in every terminal.
-        // 2026-12-11: the card says both numbers whatever the word, and the word is `Price::held`'s (warm
-        // while the engine keeps at least what it may read again). On main the word asked only whether anything was left to
-        // re-read, so a live-append:1 server (which re-reads its slack, always 1 or more) read cold with the whole session
-        // in its slot.
+        // RE-PIN(2026-12-12): for the price's "about" mark, `~` where it was `≈`, one cell in every terminal.
+        // 2026-12-11: the card says both numbers whatever the word, and the word is `Price::held`'s (warm while the
+        // engine keeps at least what it may read again). On main the word asked only whether anything was left to
+        // re-read, so a live-append:1 server (which re-reads its slack, always 1 or more) read cold with the whole
+        // session in its slot.
         let card =
             |turns: u32, kept: u64, reread: u64, seconds: Option<u32>, width: u16| -> Vec<String> {
                 resume_card(
@@ -2590,8 +2353,6 @@ mod tests {
             ],
             "a cold engine says what it keeps, what it reads again and how long"
         );
-        // The report's reopen on a live-append:1 server kept 2.2k tokens and would re-read up to 22 (the answer's own
-        // tokens and the slack); the card said cold.
         let slack = card(4, 2_200, 22, None, 60);
         assert_eq!(
             slack,
@@ -2601,7 +2362,6 @@ mod tests {
             ],
             "a tail read again against a long kept prefix is warm"
         );
-        // The boundary both ways: as much kept as may be read again is warm, one token less is cold.
         assert_eq!(
             card(4, 22, 22, None, 60).get(1).map(String::as_str),
             Some("  engine warm · 22 tokens kept · re-read up to 22"),
@@ -2612,20 +2372,17 @@ mod tests {
             Some("  engine cold · 21 tokens kept · re-read up to 22"),
             "kept one under the re-read bound: cold"
         );
-        // Not "some kept": a few hundred of thousands read again is cold whatever the word once said.
         assert_eq!(
             card(4, 300, 14_000, None, 60).get(1).map(String::as_str),
             Some("  engine cold · 300 tokens kept · re-read up to 14k"),
             "a little kept under a lot read again is cold"
         );
-        // Narrow, the words go before either number does.
         let narrow = card(4, 2_200, 22, Some(1), 40);
         assert_eq!(
             narrow.get(1).map(String::as_str),
             Some("  warm · 2.2k kept · re-read up to 22"),
             "at 40 cells both numbers stay and the word is the short one: {narrow:?}"
         );
-        // Under that neither number fits beside the other, and the card says the word alone rather than one of them.
         let tighter = card(4, 2_200, 22, Some(1), 34);
         assert_eq!(
             tighter.get(1).map(String::as_str),

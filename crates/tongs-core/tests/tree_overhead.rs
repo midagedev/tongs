@@ -1,21 +1,4 @@
 #![cfg(test)]
-//! The tree's own costs on a long session (design §3.3, §6.1): opening it, viewing it and switching heads on a
-//! session of about 10k entries, in the test profile, with `MemStore`.
-//!
-//! The session is 2,000 turns of a question, an answer with one call, its `started` mark, its result and a closing
-//! answer (five entries a turn, about 220 message bytes), then ten branches at evenly spaced questions, each answered
-//! once, with main made active again after each: 10,031 entries. Timed, each `ROUNDS` times: `Harness::open_session`
-//! (one read, the replay, the repair check, the active path's projection, the requests and the tools' gate),
-//! `Harness::view_session` (one read, the replay, the node pass), `Session::switch` between the deepest branch and
-//! main (one synced append, the target's projection, the requests and the gate), `Session::tree` (the node pass over
-//! the tree in memory) and `Session::prices` (one walk pricing every branch point). Each switch is checked to append
-//! exactly one line and rewrite no earlier byte.
-//!
-//! The default run counts what each operation asks of the store, which is what "one pass" stands for: open and view read
-//! the journal once and write nothing, a switch is one synced append and no read, and the tree and the prices are in
-//! memory and ask nothing; those hold at any load. The time is the `#[ignore]`d test, which prints p50 and p99 of each
-//! and fails only past a bound far above them, for a slow shared runner, and runs when asked, on a quiet machine:
-//! `cargo test -p tongs-core --test tree_overhead -- --ignored --nocapture`.
 
 mod common;
 #[path = "common/silent.rs"]
@@ -37,36 +20,24 @@ use tongs_core::run::{Harness, HarnessConfig};
 use tongs_core::store::{Durability, Store};
 use traffic::{Counts, Traffic, distinct};
 
-/// Turns before the branches.
 const TURNS: usize = 2_000;
-/// Branches, at evenly spaced questions.
 const BRANCHES: usize = 10;
-/// Rounds of each operation in the timed test: each reads the whole session.
 const ROUNDS: usize = 5;
-/// Rounds of pricing every branch point in the timed test, the one operation that grows faster than the journal.
 const PRICE_ROUNDS: usize = 2;
-/// Rounds of each operation in the default run: two, so that a switch goes to the branch and back, which is all the
-/// counts need.
 const COUNTED_ROUNDS: usize = 2;
-/// The timed test's bound on any operation's p99: far above what it measures, for a shared CI runner in the test
-/// profile.
 const BOUND: Duration = Duration::from_secs(5);
-/// What opening or viewing the session asks of the store (design §3.3): the one read of the journal, nothing written (a
-/// clean journal needs no repair), nothing cut.
 const ONE_READ: Counts = Counts {
     reads: 1,
     truncates: 0,
     appends: 0,
     synced: 0,
 };
-/// What a switch asks of the store: one synced append (a `head` entry is always synced) and no read.
 const ONE_SYNCED_APPEND: Counts = Counts {
     reads: 0,
     truncates: 0,
     appends: 1,
     synced: 1,
 };
-/// What the node pass and the pricing ask of the store: nothing, they read the tree in memory.
 const NOTHING: Counts = Counts {
     reads: 0,
     truncates: 0,
@@ -84,7 +55,6 @@ fn head_entry(p: &mut PathBuilder, name: &str, to: tongs_core::ids::EntryId) -> 
     )
 }
 
-/// The session's entries: `TURNS` turns on main, then `BRANCHES` branches, main active at the end.
 fn session_entries() -> Vec<Entry> {
     let mut p = PathBuilder::new();
     let mut entries = vec![p.path(header("You fix bugs in a small Rust crate."))];
@@ -121,7 +91,6 @@ fn session_entries() -> Vec<Entry> {
     entries
 }
 
-/// The `p`-th percentile of `samples`, sorted in place.
 fn percentile(samples: &mut [Duration], p: usize) -> Duration {
     samples.sort_unstable();
     samples[(samples.len() - 1) * p / 100]
@@ -131,7 +100,6 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
 }
 
-/// Prints `what`'s p50 and p99 and checks the p99 against [`BOUND`].
 fn report(what: &str, samples: &mut [Duration]) {
     let (p50, p99) = (percentile(samples, 50), percentile(samples, 99));
     println!(
@@ -148,7 +116,6 @@ fn report(what: &str, samples: &mut [Duration]) {
     );
 }
 
-/// What one operation took and asked of the store, per round.
 #[derive(Default)]
 struct Sampled {
     times: Vec<Duration>,
@@ -156,14 +123,12 @@ struct Sampled {
 }
 
 impl Sampled {
-    /// Notes a round that began at `started`, when the store had been asked `before`.
     fn note(&mut self, started: Instant, before: Counts, store: &Traffic) {
         self.times.push(started.elapsed());
         self.asked.push(store.counts().since(before));
     }
 }
 
-/// What the operations of the 10k-entry session did.
 struct Run {
     bytes: usize,
     nodes: usize,
@@ -175,8 +140,6 @@ struct Run {
     prices: Sampled,
 }
 
-/// Plants the session and runs each operation `rounds` times (`price_rounds` for the pricing), checking each switch
-/// for one appended line and no rewritten byte.
 async fn run(rounds: usize, price_rounds: usize) -> Run {
     let traffic = Arc::new(Traffic::default());
     let store: Arc<dyn Store> = Arc::clone(&traffic) as Arc<dyn Store>;
@@ -195,7 +158,6 @@ async fn run(rounds: usize, price_rounds: usize) -> Run {
         id: common::engine(),
     });
     let harness = Harness::new(
-        // Random ids: the planted entries count from 1.
         HarnessConfig::new(Arc::clone(&store), Arc::new(RandomIds::new().unwrap()))
             .engine(Arc::clone(&engine) as Arc<dyn Engine>)
             .facts(

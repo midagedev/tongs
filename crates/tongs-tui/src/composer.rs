@@ -1,10 +1,3 @@
-//! The composer: a multi-line input that knows what a wide character costs.
-//!
-//! The text is always NFC (a macOS file name pasted in is NFD, and composed input arrives in pieces), the caret is
-//! always on a grapheme boundary, a paste is one edit, and the caret's place on screen is computed from display widths
-//! so the terminal's own cursor can sit exactly there; that is what lets an input method draw its preedit text in the
-//! right place for Korean and other composed input.
-
 use crate::msg::{Key, KeyCode};
 use crate::width::grapheme_width;
 use std::collections::VecDeque;
@@ -12,55 +5,32 @@ use std::mem;
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// Columns the prompt glyph takes (`› `).
 pub(crate) const PROMPT_WIDTH: u16 = 2;
-/// The most prompts the composer's history holds: this chat's and the earlier chats' of the project that the host
-/// read, the oldest dropped first.
 // PIN(2026-12-11): design value; a thousand prompts of a project reach back weeks of use, and a search over them is
 // a scan of a few hundred kilobytes of text. The host reads at most this many from its file.
 pub const HISTORY_LIMIT: usize = 1000;
 
-/// Maximum undo snapshots kept per composer draft.
 const UNDO_LIMIT: usize = 64;
 
-/// What a key did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// The text or the caret changed.
     Edited,
-    /// The key asks to send the text; the caller decides whether it may.
     SubmitRequested,
-    /// The composer does not use this key.
     Ignored,
 }
 
-/// What a key is to the composer, as far as a host that holds keys back needs to know: whether it changes the text,
-/// moves the caret, recalls an earlier text or asks to send. The composer's own key handling reads the same table (its private `Binding`), so the two
-/// cannot disagree about a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum KeyUse {
-    /// It changes the text: a character, a new line, a deletion.
     Edits,
-    /// It moves the caret and changes no text: Left, Right, Home, End, the line and word chords.
     Moves,
-    /// Up and Down. They move a row where the text has one; where it has not they walk the prompt history, and Up on an
-    /// empty composer takes back the message queued behind a running turn. Where the key lands decides, and a host that
-    /// holds keys back does not know that, so it counts it as a key that may change the text.
     Recalls,
-    /// It asks to send the text (Enter without Shift or Alt); the host decides whether it may.
     Sends,
 }
 
-/// The one table of the keys the composer binds: [`Binding::of`] is the only place a key is matched to what it does,
-/// [`Composer::on_key`] applies a binding by an exhaustive match, and [`Binding::uses`] says what kind of key it is.
-/// A binding added here must be handled and classified, or the crate does not compile.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Binding {
-    /// A character, typed.
     Insert(char),
-    /// A new line (Ctrl-J, Enter with Shift or Alt).
     NewLine,
-    /// Enter: send.
     Submit,
     LineStart,
     LineEnd,
@@ -80,8 +50,6 @@ enum Binding {
 }
 
 impl Binding {
-    /// What `key` is bound to in the composer; `None` for a key it does not use (Esc, Tab, the pages, a chord it has
-    /// no meaning for). The arms are read in order: a chord is matched before the plain key it shares a letter with.
     fn of(key: Key) -> Option<Binding> {
         let mods = key.mods;
         match key.code {
@@ -117,7 +85,6 @@ impl Binding {
         }
     }
 
-    /// What kind of key this binding is.
     const fn uses(self) -> KeyUse {
         match self {
             Binding::Insert(_)
@@ -141,58 +108,37 @@ impl Binding {
     }
 }
 
-/// What `key` does to a composer: `None` when the composer does not use it (a quit, Esc, the tree's Ctrl-T, a key the
-/// chat itself takes). A host that holds keys back and gives them to the person as a draft asks this of each, so what
-/// it replays is what the composer would have done with it.
 #[must_use]
 pub fn key_use(key: Key) -> Option<KeyUse> {
     Binding::of(key).map(Binding::uses)
 }
 
-/// Whether `key` is one that interrupts: Esc, and Ctrl-C. What it interrupts is the screen's to say
-/// ([`crate::State::interrupts`]); this is only which keys they are, for a host that holds keys back and replays them.
 #[must_use]
 pub fn is_interrupt_key(key: Key) -> bool {
     key.code == KeyCode::Esc || (key.code == KeyCode::Char('c') && key.mods.ctrl)
 }
 
-/// Whether `key` asks for the person's editor: Ctrl-G. The one place that says which key it is: the UI binds it in the
-/// composer ([`crate::Effect::OpenEditor`]), and a host that holds keys back drops it from what it replays, since an
-/// editor opened from a screen the person did not see is not what they asked for.
 #[must_use]
 pub fn opens_editor(key: Key) -> bool {
     key.code == KeyCode::Char('g') && key.mods.ctrl && !key.mods.alt
 }
 
-/// One row of the composer as drawn: a byte range of the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct VisualRow {
     pub(crate) start: usize,
     pub(crate) end: usize,
-    /// Whether the row ends its logical line (a newline or the end of the text follows).
     pub(crate) ends_line: bool,
 }
 
-/// The composer's text, caret and history.
-///
-/// A search through the history (Ctrl-R) shows an entry in the composer's text while the draft waits in the search. The
-/// methods the host calls to change the text (`clear`, `insert`, `replace`, `used_as`, `kept`) each begin by ending
-/// the search the way Esc ends it ([`Composer::end_search`]), so none of them can act on a match as if it were the
-/// draft, and the draft is never lost to them. The keys go through [`Composer::on_key`], which hands them to the search
-/// while one is open.
 #[derive(Debug, Default)]
 pub(crate) struct Composer {
     text: String,
-    /// A byte offset on a grapheme boundary.
     cursor: usize,
     history: VecDeque<String>,
-    /// Whether the text is the person's own or an entry of the history, as recalled.
     recall: Recall,
-    /// Bounded undo/redo edit history and word-coalescing state machine for the current draft.
     edits: EditHistory,
 }
 
-/// Coalescing phase of [`EditHistory`]: contiguous non-whitespace character insertions share one undo entry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Coalesce {
     #[default]
@@ -200,18 +146,13 @@ enum Coalesce {
     Word,
 }
 
-/// How an insertion records itself in [`EditHistory`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InsertRecord {
-    /// Snapshot was already recorded by the caller (e.g. compound `replace`).
     AlreadyRecorded,
-    /// Discrete edit (paste, newline, whitespace) starting a fresh undo entry.
     Discrete,
-    /// Single non-whitespace character eligible to coalesce with the current word entry.
     WordChar,
 }
 
-/// Bounded undo/redo state machine owning `undo`, `redo`, and `coalesce` together behind total transitions.
 #[derive(Debug, Default)]
 struct EditHistory {
     undo: Vec<(String, usize)>,
@@ -274,45 +215,27 @@ impl EditHistory {
     }
 }
 
-/// Where the composer's text came from.
 #[derive(Debug, Default)]
 enum Recall {
-    /// The person's own text.
     #[default]
     Typed,
-    /// Entry `at` of the history, as recalled: the walk through the history is on. Any edit ends it.
     Recalled {
-        /// The entry the text is, an index of the history.
         at: usize,
-        /// What was typed when the walk began; walking past the newest entry brings it back, caret and all.
         draft: Draft,
     },
-    /// An incremental search through the history is open (Ctrl-R): the text is the entry found, or what it was when the
-    /// search began.
     Searching(Box<Search>),
 }
 
-/// What was typed when a walk through the history began: the text and where its caret stood.
 #[derive(Debug)]
 struct Draft {
     text: String,
-    /// A byte offset of `text`, on a grapheme boundary: it was the composer's caret when the walk began.
     cursor: usize,
 }
 
-/// How the composer rested before a search began, which a search that is left puts back exactly: the text, the caret and
-/// the walk through the history. A search never begins inside another, so there is no third case.
 #[derive(Debug)]
 enum Walk {
-    /// The person's own text.
     Typed,
-    /// An entry of the history, with the draft the walk began from.
-    Recalled {
-        /// The entry.
-        at: usize,
-        /// The draft.
-        draft: Draft,
-    },
+    Recalled { at: usize, draft: Draft },
 }
 
 impl From<Walk> for Recall {
@@ -324,7 +247,6 @@ impl From<Walk> for Recall {
     }
 }
 
-/// What the composer held when a search began.
 #[derive(Debug)]
 struct Before {
     text: String,
@@ -333,7 +255,6 @@ struct Before {
 }
 
 impl Before {
-    /// The draft a walk that starts from here returns to: the text and its caret, or the draft the walk it began in kept.
     fn into_draft(self) -> Draft {
         match self.walk {
             Walk::Typed => Draft {
@@ -345,85 +266,44 @@ impl Before {
     }
 }
 
-/// Where an open search stands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Found {
-    /// Nothing is typed to search for: the text is what it was.
     Asking,
-    /// No entry holds the query: the text is what it was.
     Missing,
-    /// The entry `at` is the match shown.
     At(usize),
 }
 
-/// An incremental search through the history.
 #[derive(Debug)]
 struct Search {
-    /// What is searched for, as typed.
     query: String,
-    /// Where it stands.
     found: Found,
-    /// What the composer held when it began.
     before: Before,
 }
 
-/// What the row under the composer says of an open search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Position {
-    /// Nothing is typed yet.
     Asking,
-    /// No entry holds the query.
     Missing,
-    /// The `nth` match from the newest, among `of`.
-    At {
-        /// Its place, from 1.
-        nth: usize,
-        /// How many entries hold the query.
-        of: usize,
-    },
+    At { nth: usize, of: usize },
 }
 
-/// An open search, for the view.
 #[derive(Debug)]
 pub(crate) struct SearchView<'a> {
-    /// What is searched for.
     pub(crate) query: &'a str,
-    /// Where it stands.
     pub(crate) position: Position,
 }
 
-/// Where the prompts of earlier chats stand: the host reads them once, at the chat's start, and the composer's Up and
-/// Ctrl-R find them only once they have landed. The phase is what lets the screen say so when a key finds nothing yet.
-///
-/// The transitions are total: `reading` (the host began the read), `asked` (a key found nothing to recall while the
-/// read was out), `read` and `failed` (the read ended).
-///
-/// | from / by | `reading` | `asked` | `read` | `failed` |
-/// |---|---|---|---|---|
-/// | `NotRead` | `Reading` | `NotRead` | `Read` | `Failed` |
-/// | `Reading` | `Reading` | `Awaited` | `Read` | `Failed` |
-/// | `Awaited` | `Awaited` | `Awaited` | `Read` | `Failed` |
-/// | `Read` | `Read` | `Read` | `Read` | `Failed` |
-/// | `Failed` | `Failed` | `Failed` | `Read` | `Failed` |
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Earlier {
-    /// Nothing was asked of the host: the history is this chat's alone (it is off, or the host keeps none).
     #[default]
     NotRead,
-    /// The host's read is out; the person has asked for nothing it would answer.
     Reading,
-    /// The host's read is out, and a key found nothing to recall: the row says the prompts are being read. When the read
-    /// lands the row goes and the composer is as it was: the key is not applied afterwards, so no text changes under a
-    /// person who has gone on typing; they press the key again.
     Awaited,
-    /// The read landed: the prompts are the composer's older history.
     Read,
-    /// The read failed (a note says why): this chat's own prompts are recalled as ever.
     Failed,
 }
 
 impl Earlier {
-    /// The host began the read.
     pub(crate) fn reading(self) -> Earlier {
         match self {
             Earlier::NotRead => Earlier::Reading,
@@ -431,7 +311,6 @@ impl Earlier {
         }
     }
 
-    /// A key found nothing to recall.
     pub(crate) fn asked(self) -> Earlier {
         match self {
             Earlier::Reading | Earlier::Awaited => Earlier::Awaited,
@@ -439,7 +318,6 @@ impl Earlier {
         }
     }
 
-    /// The read landed, whatever the phase was: the prompts are in the history.
     pub(crate) fn read(self) -> Earlier {
         match self {
             Earlier::NotRead
@@ -450,7 +328,6 @@ impl Earlier {
         }
     }
 
-    /// The read failed, whatever the phase was.
     pub(crate) fn failed(self) -> Earlier {
         match self {
             Earlier::NotRead
@@ -461,7 +338,6 @@ impl Earlier {
         }
     }
 
-    /// Whether the read is out: a key that finds nothing to recall now is answered by the row, not by silence.
     pub(crate) fn is_reading(self) -> bool {
         match self {
             Earlier::Reading | Earlier::Awaited => true,
@@ -469,25 +345,17 @@ impl Earlier {
         }
     }
 
-    /// Whether the row says the prompts are being read.
     pub(crate) fn is_awaited(self) -> bool {
         self == Earlier::Awaited
     }
 }
 
-/// What a key is to an open search.
 enum SearchKey {
-    /// Ctrl-R: the next older match.
     Older,
-    /// A character: added to the query.
     Type(char),
-    /// Backspace: the query's last character goes.
     Erase,
-    /// Enter: take the match into the composer.
     Take,
-    /// Esc, Ctrl-C: leave, the composer as it was.
     Leave,
-    /// Anything else: the search does not use it.
     Other,
 }
 
@@ -517,51 +385,32 @@ impl SearchKey {
     }
 }
 
-/// Whether a search began.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Began {
-    /// It is open.
     Searching,
-    /// The history is empty: there is nothing to search, and the text is as it was.
     NothingToSearch,
 }
 
-/// Whether `used_as` added the line to the history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Pushed {
-    /// The line is a new last entry.
     New,
-    /// The last entry was already this line: the history is as it was.
     Repeat,
 }
 
-/// Which way a step through the history goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
-    /// Toward the first entry sent.
     Older,
-    /// Toward the last entry sent, and past it to the draft.
     Newer,
 }
 
-/// What a step through the history did.
 #[derive(Debug)]
 enum Stepped {
-    /// There was nowhere to go: the text is as it was.
     Stayed(Recall),
-    /// The text is another entry: the caret goes to its end.
     Moved(Recall),
-    /// The text is the draft again, with the caret where it stood when the walk began.
-    Returned {
-        /// The draft's caret.
-        cursor: usize,
-    },
+    Returned { cursor: usize },
 }
 
 impl Recall {
-    /// One step through `history` from here. A move leaves the text in `text`: the entry the step lands on, or the
-    /// draft when it passes the newest; the first step takes what was typed, with the caret `cursor` stood at, and keeps
-    /// it as the draft.
     fn step(
         self,
         way: Way,
@@ -582,7 +431,6 @@ impl Recall {
                 }
             }
             (Recall::Typed, Way::Newer) => Stepped::Stayed(Recall::Typed),
-            // A search takes its keys itself; a step asked of one leaves it open.
             (searching @ Recall::Searching(_), Way::Older | Way::Newer) => {
                 Stepped::Stayed(searching)
             }
@@ -611,7 +459,6 @@ impl Recall {
     }
 }
 
-/// `entry`, a prompt read from a file, as the composer can hold it: the same normalisation as typed text and in NFC.
 fn recallable(entry: &str) -> String {
     normalise(entry).nfc().collect()
 }
@@ -641,12 +488,10 @@ impl Composer {
         self.text.is_empty()
     }
 
-    /// The text as it stands.
     pub(crate) fn text(&self) -> &str {
         &self.text
     }
 
-    /// Empties the text. A search that is open ends first ([`Composer::end_search`]).
     pub(crate) fn clear(&mut self) {
         self.end_search();
         if !self.text.is_empty() {
@@ -658,7 +503,6 @@ impl Composer {
         self.edited();
     }
 
-    /// Reverts the last edit from the undo stack, pushing the current state to redo.
     fn undo(&mut self) -> Outcome {
         let outcome = self.edits.undo(&mut self.text, &mut self.cursor);
         if outcome == Outcome::Edited {
@@ -667,7 +511,6 @@ impl Composer {
         outcome
     }
 
-    /// Reapplies the last undone edit from the redo stack.
     fn redo(&mut self) -> Outcome {
         let outcome = self.edits.redo(&mut self.text, &mut self.cursor);
         if outcome == Outcome::Edited {
@@ -676,15 +519,10 @@ impl Composer {
         outcome
     }
 
-    /// The text was changed by hand, sent or cleared: it is the person's own now, and the draft a walk through the
-    /// history kept does not come back.
     fn edited(&mut self) {
         self.recall = Recall::Typed;
     }
 
-    /// Inserts text at the caret as one edit: line endings become `\n`, control characters are dropped, the text
-    /// before the caret is put in NFC again so a combining mark typed after its base joins it. A search that is open ends
-    /// first ([`Composer::end_search`]), so the text inserted into is the draft, never a match the search shows.
     pub(crate) fn insert(&mut self, text: &str) {
         self.insert_recorded(text, InsertRecord::Discrete);
     }
@@ -705,14 +543,10 @@ impl Composer {
         self.edited();
     }
 
-    /// The text Enter would use: what the composer holds, unless it is nothing but white space.
     pub(crate) fn submission(&self) -> Option<&str> {
         (!self.text.trim().is_empty()).then_some(self.text.as_str())
     }
 
-    /// The text was used, and `line` is what the history remembers for it: the line that, typed into a plain composer,
-    /// does again what this text did. They differ where the composer's text was not a line (a branch edit sends its
-    /// text as it is, whatever a line of that text would mean). Returns the text, and whether the history gained an entry.
     pub(crate) fn used_as(&mut self, line: String) -> (String, Pushed) {
         self.end_search();
         let text = std::mem::take(&mut self.text);
@@ -731,8 +565,6 @@ impl Composer {
         (text, pushed)
     }
 
-    /// The text was refused: it stays exactly as typed, the caret at its end, and it is not in the history (it was
-    /// not sent). A walk through the history is not ended: the text is still the entry it was.
     pub(crate) fn kept(&mut self) {
         self.end_search();
         self.cursor = self.text.len();
@@ -782,8 +614,6 @@ impl Composer {
         }
     }
 
-    /// The composer's rows at `width` columns (prompt excluded by the caller): hard-wrapped by display width, one
-    /// column kept free so the caret at the end of a full row has a cell.
     pub(crate) fn rows(&self, width: u16) -> Vec<VisualRow> {
         let avail = width.saturating_sub(PROMPT_WIDTH).saturating_sub(1).max(1);
         let mut rows = Vec::new();
@@ -822,7 +652,6 @@ impl Composer {
             .fold(0u16, |sum, g| sum + grapheme_width(g))
     }
 
-    /// The caret as (column within the text area, row) among `rows(width)`.
     pub(crate) fn caret(&self, width: u16) -> (u16, usize) {
         let rows = self.rows(width);
         for (index, row) in rows.iter().enumerate() {
@@ -883,7 +712,6 @@ impl Composer {
         }
     }
 
-    /// Applies a key. `width` is the composer's width in columns, for the vertical moves.
     pub(crate) fn on_key(&mut self, key: Key, width: u16) -> Outcome {
         if self.is_searching() {
             self.search_key(key);
@@ -895,7 +723,6 @@ impl Composer {
         }
     }
 
-    /// Does what `binding` says to the text and the caret.
     fn bound(&mut self, binding: Binding, width: u16) -> Outcome {
         match binding {
             Binding::Insert(c) => {
@@ -973,13 +800,10 @@ impl Composer {
         Outcome::Edited
     }
 
-    /// The caret's byte offset.
     pub(crate) fn caret_byte(&self) -> usize {
         self.cursor
     }
 
-    /// Replaces the bytes `from..to` with `text` (put through the same normalisation as typed text) and puts the caret
-    /// after it, as one edit. A range that is not on boundaries of the text changes nothing.
     pub(crate) fn replace(&mut self, from: usize, to: usize, text: &str) {
         self.end_search();
         if from <= to
@@ -995,16 +819,10 @@ impl Composer {
         }
     }
 
-    /// Whether a search through the history is open.
     pub(crate) fn is_searching(&self) -> bool {
         matches!(self.recall, Recall::Searching(_))
     }
 
-    /// Prompts that earlier chats kept, oldest first, become the history's older end. Each goes through the same
-    /// normalisation as typed text ([`recallable`]) before it can be recalled, so a file that was edited by hand cannot
-    /// put an escape sequence or a control character into a prompt that Up then sends; an entry that is nothing once
-    /// normalised is dropped. Entries of this chat stay newest; a prompt equal to its neighbour is kept once; past
-    /// [`HISTORY_LIMIT`] the oldest go. A walk or a search that is open keeps pointing at the entries it pointed at.
     pub(crate) fn preload(&mut self, entries: Vec<String>) {
         let mut older: Vec<String> = Vec::new();
         for entry in entries {
@@ -1037,8 +855,6 @@ impl Composer {
         }
     }
 
-    /// Ctrl-R: an incremental search through the history opens over the text, which stays as it is until a match replaces
-    /// it on screen.
     pub(crate) fn begin_search(&mut self) -> Began {
         if self.history.is_empty() {
             return Began::NothingToSearch;
@@ -1063,7 +879,6 @@ impl Composer {
         Began::Searching
     }
 
-    /// The newest entry at or before `limit` (exclusive) that holds `query`, lower-cased on both sides.
     fn find(&self, query: &str, limit: usize) -> Found {
         let wanted = query.to_lowercase();
         self.history
@@ -1075,16 +890,11 @@ impl Composer {
             .map_or(Found::Missing, |(at, _)| Found::At(at))
     }
 
-    /// The composer as it was when a search began: the text and the caret.
     fn restore(&mut self, before: &Before) {
         self.text.clone_from(&before.text);
         self.cursor = before.cursor;
     }
 
-    /// What `found` shows in the composer: the match, or what the composer held when the search began. Returns what the
-    /// search stands at once it is shown: an entry that is not in the history shows as no match (it cannot be: while a
-    /// search is open the history only grows at its older end, and [`Composer::preload`] moves the search's index with
-    /// it), so the row never claims a match the composer is not showing.
     fn show_search(&mut self, found: Found, before: &Before) -> Found {
         match found {
             Found::At(at) => {
@@ -1104,8 +914,6 @@ impl Composer {
         }
     }
 
-    /// Ends a search the way Esc does: the text, the caret and the walk through the history are exactly what they were when
-    /// the search began. With no search open it does nothing.
     pub(crate) fn end_search(&mut self) {
         match mem::take(&mut self.recall) {
             Recall::Searching(search) => {
@@ -1117,9 +925,6 @@ impl Composer {
         }
     }
 
-    /// A key on the open search: Ctrl-R steps to the next older match; a character or Backspace changes the query and
-    /// searches again from the newest entry; Enter takes the match into the composer (the walk through the history goes on
-    /// from it) and Esc or Ctrl-C closes the search with the composer exactly as it was; every other key is not used.
     pub(crate) fn search_key(&mut self, key: Key) {
         let Recall::Searching(mut search) = mem::take(&mut self.recall) else {
             return;
@@ -1173,7 +978,6 @@ impl Composer {
         self.recall = Recall::Searching(search);
     }
 
-    /// The open search, for the row under the composer.
     pub(crate) fn search_view(&self) -> Option<SearchView<'_>> {
         let Recall::Searching(search) = &self.recall else {
             return None;
@@ -1200,7 +1004,6 @@ impl Composer {
         })
     }
 
-    /// The text of one row.
     pub(crate) fn row_text(&self, row: &VisualRow) -> &str {
         self.text.get(row.start..row.end).unwrap_or("")
     }
@@ -1208,18 +1011,12 @@ impl Composer {
 
 #[cfg(test)]
 mod tests {
-
-    // The tests' shorthands for what the state does in two steps: it says what the history remembers for each use
-    // ([`Composer::used_as`]) and takes a text only once it has sent it.
     impl Composer {
-        /// The text was used (sent, queued or run as a command) as the line it is: remembered, and the composer empties.
         fn used(&mut self) -> String {
             let line = self.text.clone();
             self.used_as(line).0
         }
 
-        /// Takes the text to send, remembers it in the history and clears the composer. `None` when there is nothing
-        /// but white space.
         fn take_submit(&mut self) -> Option<String> {
             self.submission().is_some().then(|| self.used())
         }
@@ -1290,7 +1087,6 @@ mod tests {
 
     #[test]
     fn a_cluster_with_no_precomposed_form_is_one_step() {
-        // "q" with an acute accent has no single code point, so NFC leaves two scalars: one grapheme, one keypress.
         let mut c = Composer::default();
         c.insert("aq\u{301}b");
         c.on_key(Key::plain(KeyCode::Left), 40);
@@ -1366,7 +1162,6 @@ mod tests {
         );
     }
 
-    /// A composer that has sent `entries` in order.
     fn sent(entries: &[&str]) -> Composer {
         let mut c = Composer::default();
         for entry in entries {
@@ -1664,7 +1459,6 @@ mod tests {
             c.cursor, 3,
             "with the caret where it stood when the walk began"
         );
-        // The same from a deeper walk, and with a draft that holds a new line.
         let mut c = sent(&["one", "two"]);
         c.insert("x\nyz");
         press(&mut c, KeyCode::Left);
@@ -1729,7 +1523,6 @@ mod tests {
     #[test]
     fn the_earlier_phase_has_a_total_transition_table_and_the_doc_says_it() {
         use Earlier::{Awaited, Failed, NotRead, Read, Reading};
-        // Rows: from; columns: reading, asked, read, failed. The same table as the type's doc.
         let table = [
             (NotRead, [Reading, NotRead, Read, Failed]),
             (Reading, [Reading, Awaited, Read, Failed]),
@@ -1748,7 +1541,6 @@ mod tests {
         assert!(Awaited.is_awaited() && !Reading.is_awaited());
     }
 
-    /// A composer holding the draft `dra` with a search open over it that shows the match `one two`.
     fn searching_over_a_draft() -> Composer {
         let mut c = sent(&["one two"]);
         c.insert("dra");
@@ -1815,22 +1607,18 @@ mod tests {
             c.on_key(Key::char(ch), 40);
         }
         assert_eq!(c.text(), "hello world");
-        // Ctrl-Left moves to start of "world"; Alt-Left moves to start of "hello".
         c.on_key(ctrl(KeyCode::Left), 40);
         assert_eq!(c.caret_byte(), 6);
         c.on_key(alt(KeyCode::Left), 40);
         assert_eq!(c.caret_byte(), 0);
         c.on_key(ctrl(KeyCode::Right), 40);
         assert_eq!(c.caret_byte(), 5);
-        // Alt-Backspace deletes "hello".
         c.on_key(alt(KeyCode::Backspace), 40);
         assert_eq!(c.text(), " world");
-        // Ctrl-Z undoes the deletion; Alt-Z redoes it.
         assert_eq!(c.on_key(Key::ctrl('z'), 40), Outcome::Edited);
         assert_eq!(c.text(), "hello world");
         assert_eq!(c.on_key(alt(KeyCode::Char('z')), 40), Outcome::Edited);
         assert_eq!(c.text(), " world");
-        // Undo back through coalesced word typing.
         c.on_key(Key::ctrl('z'), 40);
         assert_eq!(c.text(), "hello world");
         c.on_key(Key::ctrl('z'), 40);

@@ -9,7 +9,6 @@ use crate::outcome::{Reused, Usage, Verdict};
 use crate::units::UnixMillis;
 use crate::wire::{RequestFields, WireProfile};
 
-/// A journal written by hand: a header, then entries on the active head, each a path entry unless said otherwise.
 struct Journal {
     tree: Tree,
     next: u8,
@@ -38,7 +37,6 @@ impl Journal {
         }
     }
 
-    /// Appends `body` under the active head's entry; its id.
     fn add(&mut self, body: EntryBody) -> EntryId {
         let id = EntryId::from_bytes([self.next; 16]);
         self.next += 1;
@@ -60,7 +58,6 @@ impl Journal {
         }))
     }
 
-    /// The model calls `todo` with `arguments` and the call is answered `result`.
     fn call_with(&mut self, arguments: &str, result: ToolResult) {
         self.call += 1;
         let id = CallId::new(format!("c{}", self.call));
@@ -72,7 +69,6 @@ impl Journal {
         self.add(EntryBody::Tool(ToolEntry { call: id, result }));
     }
 
-    /// The model sets the list to `items` (`text`, `state` pairs).
     fn wrote(&mut self, items: &[(&str, &str)]) {
         self.call_with(&args(items), ToolResult::output("ok"));
     }
@@ -81,7 +77,6 @@ impl Journal {
         self.add(assistant(Vec::new()))
     }
 
-    /// The person's edit: a side entry under the active head's entry, holding the list after it.
     fn edit(&mut self, edit: TodoEdit) {
         let after = self.standing().list().edited(&edit).unwrap();
         self.add(EntryBody::Todo(TodoEntry {
@@ -94,7 +89,6 @@ impl Journal {
         self.add(EntryBody::Note(note));
     }
 
-    /// Makes head `name` at `to`, active.
     fn branch(&mut self, name: &str, to: EntryId) {
         self.add(EntryBody::Head(HeadEntry {
             name: HeadName::new(name).unwrap(),
@@ -135,7 +129,6 @@ fn assistant(calls: Vec<Call>) -> EntryBody {
     })
 }
 
-/// The arguments of a call that sends `items`.
 fn args(items: &[(&str, &str)]) -> String {
     let items: Vec<serde_json::Value> = items
         .iter()
@@ -234,7 +227,6 @@ fn every_limit_is_a_named_error_that_states_the_limit_and_nothing_is_cut() {
             "{name}: the model reads that nothing was cut or kept"
         );
     }
-    // Exactly at each bound is a list.
     let twenty: Vec<(String, &str)> = (0..ITEMS_MAX)
         .map(|n| (format!("s{n}"), "pending"))
         .collect();
@@ -373,7 +365,6 @@ fn the_list_on_a_path_is_the_last_change_whether_the_model_or_the_person_made_it
         "the person's edit is the last change"
     );
     journal.user("go on");
-    // A call that failed changes nothing.
     journal.call_with(
         &args(&[("other", "pending")]),
         ToolResult::Error {
@@ -406,7 +397,6 @@ fn a_branch_has_the_list_of_its_own_path_and_an_edit_off_it_is_not_on_it() {
         &TodoList::default(),
         "main: cleared"
     );
-    // A branch from the first message: the call and the edit are not on its path.
     journal.branch("b", first);
     assert_eq!(
         journal.standing().list(),
@@ -418,7 +408,6 @@ fn a_branch_has_the_list_of_its_own_path_and_an_edit_off_it_is_not_on_it() {
         journal.standing().list(),
         &list(&[("branch work", "doing")])
     );
-    // Back on main the list is main's: cleared by the edit hanging off its tip.
     let main = journal.tree.head_path(&HeadName::main()).unwrap();
     assert_eq!(main.last().map(|entry| entry.id), Some(tip));
     assert_eq!(
@@ -428,9 +417,6 @@ fn a_branch_has_the_list_of_its_own_path_and_an_edit_off_it_is_not_on_it() {
     );
 }
 
-// 2026-12-13 (issue #25): a /todo edit made after switching /tree back to an interior entry X must not retroactively
-// apply to an already-existing sibling branch X -> A1, while still applying at X's tip and to any new branch started
-// after the edit.
 #[test]
 fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_branch() {
     let mut journal = Journal::new();
@@ -443,7 +429,6 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
         "standing at X includes the pre-split /todo add"
     );
 
-    // Branch A continues from X without re-sending the todo list (say a plain follow-up turn).
     let a1 = journal.user("branch A follow-up");
     journal.answer();
     assert_eq!(
@@ -452,7 +437,6 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
         "branch A inherits edits written before A1"
     );
 
-    // Also test a branch A2 where the model sets list L and gets a clean standing.
     journal.wrote(&THREE);
     journal.answer();
     let branch_a_tip = journal.tree.active_entry();
@@ -463,7 +447,6 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
         "branch A holds the list written by the model before the split"
     );
 
-    // Switch back to interior X and run /todo clear.
     journal.branch("b", x);
     assert_eq!(
         journal.standing().list(),
@@ -482,7 +465,6 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
         "TodoTracker matches Standing::on_path at interior X tip"
     );
 
-    // Check branch A (both at A1 before any model call and at branch_a_tip): neither sees X's post-split clear!
     let path_a1 = journal.tree.path_to(a1).expect("path to A1");
     assert_eq!(
         Standing::on_path(&journal.tree, &path_a1).list(),
@@ -501,7 +483,6 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
         "branch A's standing (list and due) is untouched by the post-split edit at X"
     );
 
-    // Continue branch B from X after the clear: B1 is appended after the clear, so B sees the cleared list.
     journal.user("branch B work");
     journal.answer();
     assert_eq!(
@@ -515,7 +496,6 @@ fn an_edit_at_an_interior_branch_point_does_not_leak_onto_an_existing_sibling_br
         "TodoTracker matches Standing::on_path on branch B"
     );
 
-    // Switch back to main and verify TodoTracker::from_active agrees with Standing::on_path too.
     journal.branch("a_check", branch_a_tip);
     assert_eq!(
         journal.standing(),
@@ -619,7 +599,6 @@ fn a_summary_restates_the_list_once_and_only_when_the_kept_tail_does_not_show_it
         "summary",
         "the call's answer is in the kept tail: the model sees the list there"
     );
-    // The compaction that restated it counts as showing it: a later summary does not restate it again unless it changed.
     journal.add(EntryBody::Header(HeaderEntry {
         system: "s".into(),
         tools: None,

@@ -1,5 +1,3 @@
-//! The base URL and the bearer token, validated once.
-
 use super::*;
 
 #[test]
@@ -220,7 +218,6 @@ fn a_token_must_be_one_header_safe_word_and_never_shows_itself() {
     );
 }
 
-/// The reach of the endpoint written `given`.
 fn reach(given: &str) -> Reach {
     Endpoint::parse(given).expect(given).reach()
 }
@@ -303,7 +300,6 @@ fn an_address_just_outside_a_private_range_and_every_other_name_is_elsewhere() {
         "http://1.2.3.4.5",
         "http://256.1.1.1",
         "http://127.0.0.0x100",
-        // A leading zero is octal to one resolver and decimal to another, so the text does not say the address.
         "http://0177.0.0.1",
         "http://0300.0250.0.1",
         "http://08.0.0.1",

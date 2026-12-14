@@ -1,29 +1,4 @@
 #![cfg(test)]
-//! The loop's own cost for a run with three file-tool calls (design §12: at most 5 ms at p99 per model turn, on a
-//! path of about 400 KB of message bytes, in the test profile, with `MemStore`).
-//!
-//! The budget is a proxy: a run's work does not grow with the history beyond the one copy of each request's body,
-//! because the store is asked for the run's own entries and nothing else, and every message of the history is the
-//! bytes made when its entry was written, shared by each request that sends it. A session of about 400 KB of message
-//! bytes (100k tokens at 4 bytes a token, a derived size, not a tokenizer's count) is built through the run itself.
-//! Then each of 50 runs is two model turns: an answer with three calls (`read`, `list`, then a `write` that asks and
-//! is allowed), the calls, and a plain answer. The default test counts, for each run:
-//!
-//! - what it asks of the store: no read of the journal, no cut, eight `append` calls (the user entry, the answer with
-//!   its calls, the `tool` entries of `read` and `list`, `started` and the `tool` entry of `write`, the closing
-//!   answer, and the closing sync, which is an `append` of no lines) of which three return only once synced:
-//!   `started`, `write`'s `tool` entry and the closing sync. The answer that has an effectful call is made durable by
-//!   `started`'s sync, which comes before its call runs: design §3.3's "one sync a text turn, two more for each
-//!   effectful call";
-//! - what it copies: the history's messages at the end of the runs are the very ones the first request sent.
-//!
-//! The wall-clock budget is the `#[ignore]`d test: it wraps every tool in a timer that sums the time inside the tool's
-//! own `plan` (path resolution) and `run` (the file I/O); the run's wall time less that sum is the loop's overhead:
-//! two requests and their bodies, the canned engine's deltas and events, the schema check, the gate, the `started` and
-//! result appends with their syncs on `MemStore`, the projection and the verdicts. It fails past a bound ten times the
-//! budget, for a slow shared runner. A time says what the machine did on one run, so it runs when asked, on a quiet
-//! machine: `cargo test -p tongs-core --test loop_overhead -- --ignored --nocapture` prints p50 and p99 of the overhead
-//! per run and per model turn, beside the tool time.
 
 #[path = "common/disk.rs"]
 #[expect(
@@ -58,27 +33,18 @@ use tongs_core::wire::{ChatRequest, WireMessage};
 use tongs_core::workfolder::WorkFolder;
 use traffic::{Counts, Traffic, distinct};
 
-/// The session's message bytes before the timed runs: 100k tokens at 4 bytes a token.
 const PATH_BYTES: usize = 100_000 * 4;
-/// Timed runs.
 const RUNS: usize = 50;
-/// Model turns in each timed run: the answer with the calls, then the answer after them.
 const MODEL_TURNS: u32 = 2;
-/// What a run with three file calls asks of the store (the module doc counts them): nothing read or cut, eight
-/// `append` calls, three of them synced.
 const THREE_CALLS: Counts = Counts {
     reads: 0,
     truncates: 0,
     appends: 8,
     synced: 3,
 };
-/// The design's budget for a model turn's p99 in the test profile.
 const BUDGET: Duration = Duration::from_millis(5);
-/// The wall test's bound on a run's overhead at p99: ten times the budget for each of its model turns, for a shared
-/// runner.
 const BOUND: Duration = Duration::from_millis(50 * MODEL_TURNS as u64);
 
-/// Text of `len` bytes that needs escaping now and then, as code and prose do.
 fn text(len: usize, seed: usize) -> String {
     let words = [
         "let",
@@ -113,14 +79,10 @@ fn ms(duration: Duration) -> f64 {
     duration.as_secs_f64() * 1e3
 }
 
-/// A canned engine: it builds the request's body, as an adapter does, and streams the next queued answer, its text
-/// as four deltas and each call as a start and its arguments, with counts that leave the last 30 tokens re-read.
 struct Canned {
     id: EngineId,
     answers: Mutex<VecDeque<Answer>>,
-    /// The last body's bytes.
     body: AtomicUsize,
-    /// The last request's messages, held as it sent them.
     sent: Mutex<Vec<WireMessage>>,
 }
 
@@ -185,7 +147,6 @@ impl Engine for Canned {
     }
 }
 
-/// A built-in tool with a stopwatch: the time inside its own `plan` and `run` is added to `spent`.
 struct Timed {
     inner: Arc<dyn Tool>,
     spent: Arc<Mutex<Duration>>,
@@ -200,7 +161,6 @@ impl Tool for Timed {
         let started = Instant::now();
         let plan = self.inner.plan(arguments, cx);
         let took = started.elapsed();
-        // A poisoned stopwatch means another test thread panicked; that test's failure is the report.
         if let Ok(mut spent) = self.spent.lock() {
             *spent += took;
         }
@@ -222,7 +182,6 @@ impl Tool for Timed {
     }
 }
 
-/// A plain answer.
 fn said(text: String) -> Answer {
     Answer {
         text,
@@ -231,7 +190,6 @@ fn said(text: String) -> Answer {
     }
 }
 
-/// The answer with the three calls of run `n`.
 fn calling(n: usize) -> Answer {
     let call = |id: String, name: &str, arguments: String| Call {
         id: CallId::new(id),
@@ -254,22 +212,15 @@ fn calling(n: usize) -> Answer {
     }
 }
 
-/// What the runs did.
 struct Runs {
     warm: usize,
     start_body: usize,
-    /// Per run: the wall time less the time inside the tools.
     overhead: Vec<Duration>,
-    /// Per run: the time inside the tools' own `plan` and `run`.
     tool_time: Vec<Duration>,
-    /// Per run: what it asked of the store.
     asked: Vec<Counts>,
-    /// History messages (the last request's open message left out: it is rendered for each request) whose bytes the
-    /// last request sent are not the bytes the first one sent.
     rendered_again: usize,
 }
 
-/// How many of `held`'s messages are not, at the same bytes, the message at their place in `sent`.
 fn not_shared(sent: &[WireMessage], held: &[WireMessage]) -> usize {
     held.iter()
         .enumerate()
@@ -280,8 +231,6 @@ fn not_shared(sent: &[WireMessage], held: &[WireMessage]) -> usize {
         .count()
 }
 
-/// Builds a session of about 400 KB through the run itself, on a counting store, then runs [`RUNS`] runs of two model
-/// turns and three file calls on it.
 async fn runs() -> Runs {
     let dir = TempDir::new();
     std::fs::write(dir.path().join("a.txt"), text(2_000, 3)).unwrap();
@@ -330,7 +279,6 @@ async fn runs() -> Runs {
     let prompt =
         |question: String| session.prompt(UserInput::typed(question), CancellationToken::new());
 
-    // The history: turns of a question and an answer, about 4 KB of messages each, through the run itself.
     let mut warm = 0;
     while engine.body.load(Ordering::Relaxed) < PATH_BYTES {
         warm += 1;

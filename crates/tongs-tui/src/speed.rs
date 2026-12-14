@@ -1,58 +1,36 @@
-//! Speed as the screen says it: decode tokens a second, prompt processing tokens a second, and the wait for the first
-//! token, each as the numbers the host measured and the words the UI makes of them.
-//!
-//! The host (the core's `speed` module) owns what a figure is and where it came from; the UI is given the numbers and
-//! the one thing a reader must see of a source: a decode rate that tongs measured on its own clock, which carries a
-//! tilde (`~142 tok/s`), where the engine's own is bare. A figure that was not measured is `None` and has no words: there
-//! is no zero to show.
-
 use serde::{Deserialize, Serialize};
 
 use crate::event::Tokens;
 use crate::show::{Part, SpeedParts};
 
-/// Who said a decode rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RateSource {
-    /// The engine's own figure.
     Server,
-    /// tongs measured it on its own clock, network included: shown with a tilde.
     Clock,
 }
 
-/// A decode rate and who said it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DecodeRate {
-    /// Thousandths of a token a second.
     pub milli: u64,
-    /// Who said it.
     pub source: RateSource,
-    /// The rate is over too few tokens to be one (the host's floor): the end-of-turn line leaves it out, `/stats` marks it.
     #[serde(default)]
     pub sample: bool,
 }
 
-/// The speed of a run of requests, or of one: what is shown of it. Each part is absent when it was not measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Figures {
-    /// The rate the model wrote at.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decode: Option<DecodeRate>,
-    /// The rate the engine read the prompt at, in thousandths of a token a second. Always the engine's own: the clock has
-    /// no honest form of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompt_milli: Option<u64>,
-    /// The prompt rate is over too few tokens to be one: left out of the end-of-turn line, marked in `/stats`.
     #[serde(default)]
     pub prompt_sample: bool,
-    /// The wait for the first token, in milliseconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_token_ms: Option<u64>,
 }
 
 impl Figures {
-    /// Nothing measured.
     pub const NONE: Figures = Figures {
         decode: None,
         prompt_milli: None,
@@ -60,8 +38,6 @@ impl Figures {
         first_token_ms: None,
     };
 
-    /// These figures with the parts `parts` leaves out removed, as if they had not been measured: what the end-of-turn
-    /// line and `tongs run`'s summary say of them under the person's `show.speed`. `/stats` and `--json` never call it.
     #[must_use]
     pub fn masked(self, parts: SpeedParts) -> Figures {
         Figures {
@@ -72,7 +48,6 @@ impl Figures {
         }
     }
 
-    /// Whether a rate was measured that is no sample: what a turn under a second speaks for.
     #[must_use]
     pub(crate) const fn has_rate(self) -> bool {
         let decode = match self.decode {
@@ -82,16 +57,11 @@ impl Figures {
         decode || (self.prompt_milli.is_some() && !self.prompt_sample)
     }
 
-    /// What is shown of the figures after `done in 17s`, in the order a person reads them: the decode rate, the prompt
-    /// rate, the wait. A part that was not measured is not here. The chat's end-of-turn line and `tongs run`'s summary
-    /// both say these.
     #[must_use]
     pub fn parts(self) -> Vec<String> {
         self.words("first token", Samples::Left)
     }
 
-    /// [`Figures::parts`] for `/stats`, with the wait named `wait` (`first token`, or `first token median` over many
-    /// requests) and a rate over too few tokens kept and marked `(sample)` instead of left out.
     pub(crate) fn parts_with(self, wait: &str) -> Vec<String> {
         self.words(wait, Samples::Marked)
     }
@@ -124,65 +94,43 @@ impl Figures {
     }
 }
 
-/// What a part that is only a sample becomes in words.
 #[derive(Clone, Copy)]
 enum Samples {
-    /// Left out: the end-of-turn line says rates, and a rate over a handful of tokens is not one.
     Left,
-    /// Kept and marked: `/stats` lists what each request measured.
     Marked,
 }
 
-/// One model request as `/stats` lists it: what it reused and read, what it wrote, and what it measured. A count the
-/// engine did not report is absent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatsRequest {
-    /// The prompt tokens the engine reused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reused: Option<Tokens>,
-    /// The prompt tokens the engine computed (`prompt − cached`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computed: Option<Tokens>,
-    /// The tokens the model wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<Tokens>,
-    /// What it measured: its own rates and its own wait for the first token.
     pub figures: Figures,
-    /// From the request sent to the answer whole, in milliseconds.
     pub wall_ms: u64,
 }
 
-/// The session's requests added up, as `/stats` lists them: the counts summed over the requests that reported them,
-/// the rates as tokens over time, the wait as the median.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatsSession {
-    /// How many model requests the session's path holds.
     pub requests: u32,
-    /// The prompt tokens the engine reused, summed over the requests that reported counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reused: Option<Tokens>,
-    /// The prompt tokens the engine computed, summed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub computed: Option<Tokens>,
-    /// The tokens the model wrote, summed over the requests that reported them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion: Option<Tokens>,
-    /// The decode and prompt rates as totals, and the median wait for the first token.
     pub figures: Figures,
-    /// The requests' walls added, in milliseconds.
     pub wall_ms: u64,
 }
 
-/// What `/stats` lists: the requests of the last run, and the session's totals.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatsCard {
-    /// The model requests of the last run, in order; none when the session holds no answered request.
     pub last_run: Vec<StatsRequest>,
-    /// The session's requests, added up.
     pub session: StatsSession,
 }
 
-/// A rate in thousandths of a token a second as people read it: `0.5`, `47.2`, `142`, `2.1k`, `12k`, `1.2M`.
 #[must_use]
 pub fn rate_words(milli: u64) -> String {
     let whole = milli.saturating_add(500) / 1_000;
@@ -204,7 +152,6 @@ pub fn rate_words(milli: u64) -> String {
     }
 }
 
-/// A wait as people read it: `85ms`, `0.4s`, `9.9s`, then whole seconds as the status rule says them (`17s`, `1m05s`).
 #[must_use]
 pub fn wait_words(ms: u64) -> String {
     if ms < 100 {
@@ -213,7 +160,6 @@ pub fn wait_words(ms: u64) -> String {
         let tenths = ms.saturating_add(50) / 100;
         format!("{}.{}s", tenths / 10, tenths % 10)
     } else {
-        // Rounded to the nearest second, so 9.9 s is followed by 10 s and never by 9 s.
         crate::status::elapsed(ms.saturating_add(500))
     }
 }
@@ -302,7 +248,6 @@ mod tests {
 
     #[test]
     fn a_sample_is_left_out_of_the_line_and_marked_on_the_card() {
-        // The host says which rates are over too few tokens; the words follow it.
         let figures = Figures {
             decode: Some(DecodeRate {
                 milli: 54_000,

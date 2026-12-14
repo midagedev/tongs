@@ -1,9 +1,3 @@
-//! The keys of the config file by what a change of each does: the one table `tongs config get|set|unset`, `/set`, the
-//! parity tests and the docs read.
-//!
-//! A key is shown (a running chat draws it differently from the next frame on), read when the chat starts, read once
-//! before the session's first request, or it holds several values and is edited in the file.
-
 use std::fmt::Write as _;
 use std::num::NonZeroU64;
 
@@ -13,22 +7,14 @@ use tongs_tui::{Show, ShowKey};
 use super::file::{EngineKey, Name};
 use super::resolve::{Given, Origin, Pick, Resolved, show_key};
 
-/// What a change of a key does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
-    /// A choice of what the chat draws: a running chat takes it from the next frame on (`/set`).
     Shown(ShowKey),
-    /// Read when the chat starts: a running chat keeps the value it started with.
     Start,
-    /// Changes what a session sends or does: read once, before the first request, and journaled with the session where it
-    /// changes what is sent.
     Session,
-    /// Holds several values: it is edited in the file, not set by one word.
     Structured,
 }
 
-/// Every key of the file that a person sets by one word, and the structured ones, each with what a change of it does. The
-/// choices of `show` are not rows here: [`ShowKey::ALL`] is their table, and [`kind_of`] reads it.
 pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("default", Kind::Session),
     ("system", Kind::Session),
@@ -64,7 +50,6 @@ pub(crate) const KEYS: &[(&str, Kind)] = &[
     ("show", Kind::Structured),
 ];
 
-/// Every key of the file that has a kind, with it: the rows of [`KEYS`] and one row for each choice of [`ShowKey::ALL`].
 pub(crate) fn every_key() -> Vec<(&'static str, Kind)> {
     let shown = ShowKey::ALL
         .into_iter()
@@ -72,9 +57,6 @@ pub(crate) fn every_key() -> Vec<(&'static str, Kind)> {
     KEYS.iter().copied().chain(shown).collect()
 }
 
-/// What a change of `key` does, or `None` for a name that is not a key. A choice of `show` is also known by its bare name
-/// (`speed` for `show.speed`), as `/set` takes it; an engine's key (`engines.NAME.KEY` or
-/// `engines.NAME.effort_budgets.LEVEL`) is a session key, and an engine entry as a whole (`engines.NAME`) is structured.
 pub(crate) fn kind_of(key: &str) -> Option<Kind> {
     if let Some(rest) = key.strip_prefix("engines.") {
         return engine_kind(rest);
@@ -89,7 +71,6 @@ pub(crate) fn kind_of(key: &str) -> Option<Kind> {
     }
 }
 
-/// The kind of a key under `engines.` (`rest` after the prefix), read from [`EngineKey`] and [`ReasoningEffort`].
 fn engine_kind(rest: &str) -> Option<Kind> {
     let parts: Vec<&str> = rest.split('.').collect();
     let name = parts.first().copied()?;
@@ -104,13 +85,10 @@ fn engine_kind(rest: &str) -> Option<Kind> {
     }
 }
 
-/// The file key of `key` as written for the file: the bare name of a `show` choice gets its table.
 pub(crate) fn path_of(key: &str) -> String {
     ShowKey::parse(key).map_or_else(|| key.to_owned(), |choice| show_key(choice).to_owned())
 }
 
-/// The choice of `show` that `/set` changes when it is typed `key`, or why it leaves `key` alone, by name, with the next
-/// step.
 pub(crate) fn settable(key: &str) -> Result<ShowKey, (String, String)> {
     let Some(kind) = kind_of(key) else {
         let shown: Vec<&str> = ShowKey::ALL.into_iter().map(ShowKey::word).collect();
@@ -145,8 +123,6 @@ pub(crate) fn settable(key: &str) -> Result<ShowKey, (String, String)> {
     }
 }
 
-/// One setting as `tongs config` and `/config` list it: its key, its value, and where the value came from (`None` when
-/// nothing set it and the built-in default holds).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Listed {
     pub(crate) key: &'static str,
@@ -154,7 +130,6 @@ pub(crate) struct Listed {
     pub(crate) source: Option<String>,
 }
 
-/// Where a value came from, as the lines say it: `flag`, `$NAME`, or the key of the file.
 pub(crate) fn source_of(origin: &Origin) -> String {
     match origin {
         Origin::Flag => "flag".to_owned(),
@@ -163,8 +138,6 @@ pub(crate) fn source_of(origin: &Origin) -> String {
     }
 }
 
-/// The `page_check`, `browser` and `browser_gpu` rows: whether the stop check is on, the browser named for pages, and
-/// whether it is asked for the graphics card, with sources.
 fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 3] {
     let browser = resolved.browser.as_ref();
     [
@@ -186,7 +159,6 @@ fn page_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 3]
     ]
 }
 
-/// The `system` and `language` rows: the system text's choice and the reply language, each with where it came from.
 fn system_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 2] {
     let system = resolved.system.as_ref();
     let language = resolved.language.as_ref();
@@ -209,8 +181,6 @@ fn system_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 
     ]
 }
 
-/// The rows of the bounds of `tongs run PROMPT`: the turn bound, the time bound and the idle limit of a stream, each with the
-/// value that is in force and where it came from.
 fn bound_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 3] {
     let seconds = |given: &Option<Given<NonZeroU64>>| {
         given
@@ -237,7 +207,6 @@ fn bound_rows(resolved: &Resolved) -> [(&'static str, String, Option<String>); 3
     ]
 }
 
-/// The settings a person changes, in the order `/config` lists them, as `resolved` holds them.
 pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
     let mut rows = Vec::new();
     let mut add = |key: &'static str, value: String, source: Option<String>| {
@@ -360,7 +329,6 @@ pub(crate) fn listed(resolved: &Resolved) -> Vec<Listed> {
     rows
 }
 
-/// The idle limit of a stream in seconds: the number the flag or the file gave, else the harness's default.
 fn idle_timeout_word(resolved: &Resolved) -> String {
     resolved.idle_timeout.as_ref().map_or_else(
         || (tongs_core::run::STREAM_IDLE.get() / 1_000).to_string(),
@@ -368,7 +336,6 @@ fn idle_timeout_word(resolved: &Resolved) -> String {
     )
 }
 
-/// The turn bound `tongs run PROMPT` goes under: the number the flag or the file gave, else the harness's own.
 fn max_turns_word(resolved: &Resolved) -> String {
     resolved.max_turns.as_ref().map_or_else(
         || tongs_core::run::Limits::default().turns.to_string(),
@@ -376,8 +343,6 @@ fn max_turns_word(resolved: &Resolved) -> String {
     )
 }
 
-/// The rows of `/config`: each setting's key, value and source, a line each. `show` is what this chat draws now, and `here`
-/// the choices `/set` changed in this chat, whose source is this chat.
 pub(crate) fn chat_text(entries: &[Listed], show: Show, here: &[ShowKey]) -> String {
     let mut out = String::new();
     for entry in entries {
@@ -395,7 +360,6 @@ pub(crate) fn chat_text(entries: &[Listed], show: Show, here: &[ShowKey]) -> Str
                 entry.source.clone().unwrap_or_else(|| "default".to_owned()),
             ),
         };
-        // Writing to a `String` cannot fail.
         writeln!(out, "{} {value}  ({source})", entry.key).ok();
     }
     out

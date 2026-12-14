@@ -14,7 +14,6 @@ use crate::app::tests::dir::TempDir;
 use crate::args::{Attached, Command, parse};
 use crate::effort::{Declaring, Learned};
 
-/// The chat's arguments for `line`.
 fn chat_args(line: &str) -> ChatArgs {
     let words: Vec<OsString> = line.split_whitespace().map(OsString::from).collect();
     match parse(&words, Attached::Elsewhere) {
@@ -23,13 +22,10 @@ fn chat_args(line: &str) -> ChatArgs {
     }
 }
 
-/// No variable is set but the one that stops a move from asking a server whether it takes a thinking budget: the environment
-/// these tests run in is the file's alone, and a move sends the requests its test scripts and no other.
 fn no_env(name: &str) -> Option<OsString> {
     (name == "TONGS_ASK_BUDGET").then(|| OsString::from("off"))
 }
 
-/// A config file of `engines` (name, endpoint) in `dir`, the first of them the default.
 fn config_of(dir: &TempDir, engines: &[(&str, &str)]) -> std::path::PathBuf {
     let body: Vec<String> = engines
         .iter()
@@ -45,7 +41,6 @@ fn config_of(dir: &TempDir, engines: &[(&str, &str)]) -> std::path::PathBuf {
     )
 }
 
-/// An `engine` entry for `name` of the config, which served `model`.
 fn entry_of(name: &str, model: &str) -> EngineEntry {
     EngineEntry {
         name: EngineName::Named(name.to_owned()),
@@ -53,7 +48,6 @@ fn entry_of(name: &str, model: &str) -> EngineEntry {
     }
 }
 
-/// An engine id that serves `model`.
 fn engine_of(model: &str) -> EngineId {
     EngineId {
         backend: "fake".to_owned(),
@@ -62,13 +56,11 @@ fn engine_of(model: &str) -> EngineId {
     }
 }
 
-/// The engines of the chat `line` runs with against the config `file`, as a start settles them.
 fn held_of(line: &str, file: &std::path::Path) -> Engines {
     let (basis, args) = basis_of(line, file);
     Engines::of(&basis, Os::Unix, args.config.as_deref(), &no_env)
 }
 
-/// The basis of the chat `line` runs with against the config `file`.
 fn basis_of(line: &str, file: &std::path::Path) -> (Basis, ChatArgs) {
     let args = chat_args(&format!("{line} --config {}", file.display()));
     let basis = Basis::resolve(Os::Unix, args.config.as_deref(), &args.flags(), &no_env)
@@ -97,8 +89,6 @@ fn a_session_last_on_another_engine_of_the_file_resolves_the_settings_again_on_i
     );
 }
 
-// 2026-12-12: an effort asked of an entry that declares no `effort_field` is not refused before the connect, since the facts
-// kept for the connected engine may say it takes a thinking budget; `effort_with` settles it with them, or refuses it.
 #[test]
 fn an_effort_of_an_entry_with_no_field_waits_for_the_connect_and_is_taken_by_a_kept_budget_or_refused()
  {
@@ -191,7 +181,6 @@ fn an_engine_the_file_lost_is_a_named_row_and_the_start_s_choice_stands() {
 #[test]
 fn an_engine_whose_settings_cannot_be_used_now_is_a_named_row_that_carries_the_refusal() {
     let dir = TempDir::new("engines-unusable");
-    // The second engine names a key variable the environment does not hold.
     let file = dir.write(
         "c.json",
         r#"{"default": "first", "engines": {"first": {"endpoint": "http://one.test"}, "second": {"endpoint": "http://two.test", "key_env": "TONGS_TEST_KEY_THAT_IS_NOT_SET"}}}"#,
@@ -233,7 +222,6 @@ fn an_address_a_session_last_ran_on_is_a_row_and_the_start_s_choice_stands() {
         "engine: this session last ran on an address the command line gave, which cannot be found again — it continues on first, what this start chose; --endpoint URL starts it there again"
     );
     assert_eq!(basis.endpoint, "http://one.test");
-    // The command line wins here too, and says nothing.
     for line in ["chat --engine second", "chat --endpoint http://flag.test"] {
         let (mut basis, args) = basis_of(line, &file);
         assert_eq!(
@@ -286,7 +274,6 @@ fn an_engine_of_the_same_name_that_serves_another_model_says_so_by_both_models_a
             .is_empty(),
         "a session that never moved has no model to compare"
     );
-    // A model name the server chose is cut and shown without the bytes a terminal must not get as themselves.
     let hostile = format!("m\u{1b}]52;c;x\u{7}{}", "z".repeat(200));
     let rows = engaged.notes(&engine_of(&hostile), Vec::new());
     let row = rows.first().expect("a row");
@@ -368,8 +355,6 @@ fn one_transition_moves_the_chat_and_every_reading_of_where_it_is_follows() {
     assert_eq!(placed.entry(), entry_of("second", "m-two"));
 }
 
-/// Two journals' worth of chats on one state directory: the first chat's harness holds the two servers' engines, the
-/// second's (a chat that never used `/model`) holds the first server's only.
 struct Chats {
     dir: TempDir,
     one: FakeServer,
@@ -390,7 +375,6 @@ impl Chats {
         }
     }
 
-    /// A chat's harness over the state directory as process `n`, holding the first server's engine.
     async fn harness(&self, n: u8) -> Harness {
         let engine = engine_on(&self.one).await;
         let id = engine.id().clone();
@@ -407,12 +391,10 @@ impl Chats {
         .expect("a harness")
     }
 
-    /// The last `engine` entry of the journal of `session`, read as the chat reads it before it opens one.
     async fn last(&self, session: SessionId) -> Option<EngineEntry> {
         last_entry(&DirStore::new(self.dir.path(), Holder::fixed(9)), session).await
     }
 
-    /// The journal's bytes.
     async fn bytes(&self, session: SessionId) -> Vec<u8> {
         DirStore::new(self.dir.path(), Holder::fixed(9))
             .read(&session)
@@ -420,11 +402,6 @@ impl Chats {
             .expect("the journal")
     }
 
-    /// A session moved to the second engine in a chat that is over: the id of it, stored in the directory as a journal no
-    /// `Session` has ever locked. A session made through a `Session` and dropped stays locked until every copy of its
-    /// lock's descriptor is closed, and a process another test of this binary forks holds a copy from its fork to its
-    /// exec, so the second chat's open of that one at once could be refused as locked, whatever the load
-    /// (`chat::tests::journals::stored`, 2026-12-11).
     async fn left_on_second(&self) -> SessionId {
         let harness = self.harness(1).await;
         let session = harness
@@ -457,7 +434,6 @@ impl Chats {
     }
 }
 
-/// How many entries (lines) a journal's bytes hold.
 fn entries_of(journal: &[u8]) -> usize {
     String::from_utf8_lossy(journal).lines().count()
 }
@@ -470,9 +446,6 @@ async fn engine_on(server: &FakeServer) -> OpenAi {
     .expect("connects")
 }
 
-/// The review's three steps, which left the journal saying the engine the session did not last run on: a session moved to
-/// the second engine in one chat; another chat that never used `/model` opens it and sends a request on the first; the
-/// journal's last entry must then say the first, so a reopening continues where the last request went.
 #[tokio::test]
 async fn a_session_moved_elsewhere_and_run_by_a_chat_that_never_moved_is_left_on_the_engine_that_ran_it()
  {
@@ -492,13 +465,11 @@ async fn a_session_moved_elsewhere_and_run_by_a_chat_that_never_moved_is_left_on
         name: EngineName::Named("first".to_owned()),
         engine: chats.first.clone(),
     };
-    // Step 2, the open: nothing was written.
     assert_eq!(
         chats.last(id).await.map(|entry| entry.name),
         Some(EngineName::Named("second".to_owned())),
         "opening the session changed nothing"
     );
-    // Step 3, the request: the rule runs first, then the request goes to the engine in force.
     placed.keep(&session).await.expect("kept");
     session
         .prompt(UserInput::typed("x"), CancellationToken::new())
@@ -561,7 +532,6 @@ async fn keeping_is_a_no_op_once_the_journal_says_so_and_for_a_session_that_neve
         before,
         "a chat that never moved adds nothing to the journals of the sessions it opens"
     );
-    // A chat that moved says it is not on the started engine, so a session with no entry gets one, once.
     let moved = Placed::Moved {
         name: "first".to_owned(),
         engine: chats.first.clone(),
@@ -585,7 +555,6 @@ async fn opening_a_session_to_read_it_writes_nothing_and_one_another_chat_holds_
     let harness = chats.harness(2).await;
     let session = harness.open_session(&id).await.expect("opens");
     assert!(session.tree().await.is_ok(), "read");
-    // A second chat over the same directory finds it held, by name, and the read before the open still works.
     let other = chats.harness(3).await;
     let refused = other
         .open_session(&id)
@@ -607,7 +576,6 @@ async fn opening_a_session_to_read_it_writes_nothing_and_one_another_chat_holds_
     );
 }
 
-/// A harness holding one scripted engine, and a session on it.
 async fn session_on_a_fake() -> (Harness, Session, FakeServer, TempDir) {
     let server = FakeServer::builder(Profile::Slot)
         .models(["m-one"])
@@ -663,9 +631,6 @@ async fn a_move_to_a_name_the_chat_holds_no_engine_for_is_refused_by_name_and_th
     );
 }
 
-/// A move onto an engine whose entry in the file says `vision` takes that word, as a session that started on the engine
-/// does: the sight is decided from the file's word and the server's declaration, and a server that declares nothing
-/// leaves the file's word alone. The first engine says nothing, so a session on it knows nothing of its sight.
 #[tokio::test]
 async fn a_move_onto_an_engine_the_file_says_takes_images_gives_the_session_that_sight() {
     let (harness, session, _one, dir) = session_on_a_fake().await;
@@ -699,9 +664,6 @@ async fn a_move_onto_an_engine_the_file_says_takes_images_gives_the_session_that
     );
 }
 
-/// A move onto an engine whose server has no model list, with the model named in its entry, is a move: the model is used as
-/// named, and what the move says about it is information (what the list would have told is unknown, said once), never a
-/// refusal that leaves the chat where it was. An engine with no model named is refused by the connect, as a start is.
 #[tokio::test]
 async fn a_move_onto_an_engine_with_no_model_list_goes_with_the_model_named_and_says_what_it_does_not_know()
  {
@@ -764,7 +726,6 @@ async fn a_move_onto_an_engine_with_no_model_list_goes_with_the_model_named_and_
     );
 }
 
-/// A fake server of the served model `model` that answers one request.
 async fn second_server(model: &str) -> FakeServer {
     FakeServer::builder(Profile::Slot)
         .models([model])
@@ -774,7 +735,6 @@ async fn second_server(model: &str) -> FakeServer {
         .expect("a fake server")
 }
 
-/// The requests `server` was asked a chat completion of.
 fn asked(server: &FakeServer) -> usize {
     server
         .requests()
@@ -908,8 +868,6 @@ async fn an_engine_whose_settings_cannot_be_used_is_refused_by_name_when_a_move_
     );
 }
 
-// ---- the rule `tongs run PROMPT` shares with the chat ------------------------------------------------
-
 #[test]
 fn a_session_that_cannot_continue_where_it_last_ran_says_why_in_one_sentence_the_chat_s_row_and_a_run_s_refusal_share()
  {
@@ -1007,14 +965,12 @@ async fn a_saved_session_the_command_line_put_on_an_engine_is_recorded_there_and
     let id = session.id();
     let name = EngineName::Named("first".to_owned());
     let before = entries_of(&chats.bytes(id).await);
-    // As started, a session with no entry is left as it is, however often it is kept.
     let started = Placed::AsStarted {
         name: name.clone(),
         engine: chats.first.clone(),
     };
     started.keep(&session).await.expect("kept");
     assert_eq!(entries_of(&chats.bytes(id).await), before);
-    // Asked for by the command line, it is written once.
     let asked = Placed::Asked {
         name,
         engine: chats.first.clone(),
@@ -1061,7 +1017,6 @@ fn a_start_is_recorded_as_asked_when_the_command_line_named_what_serves_and_a_re
             "{line}: the person named what serves, and the journal says it"
         );
     }
-    // A reopened session takes its own engine's place, and the command line stays what it was: named, or not.
     for (line, asked) in [("chat --model other", true), ("chat", false)] {
         let (mut basis, args) = basis_of(line, &file);
         assert_eq!(
@@ -1089,7 +1044,6 @@ fn a_start_is_recorded_as_asked_when_the_command_line_named_what_serves_and_a_re
     }
 }
 
-/// A start on an address alone: `$TONGS_ENDPOINT` holds it, no flag and no config file names an engine.
 fn address_only(line: &str) -> (Basis, ChatArgs) {
     let args = chat_args(line);
     let env = |name: &str| (name == "TONGS_ENDPOINT").then(|| OsString::from("http://h.test"));
@@ -1118,9 +1072,6 @@ fn a_session_left_on_an_address_goes_on_at_an_address_only_start_unless_another_
         None,
         "the same model answers: the session goes on and nothing is written"
     );
-    // The engine answering is told by the model it serves. The same model with another fingerprint is not another
-    // engine answering (the entry that records the new fingerprint before a request is the core's own rule, as it is
-    // for an engine of the file, and no row says it); a model with another name is.
     let mut rebuilt = engine_of("m");
     rebuilt.fingerprint = "rebuilt".to_owned();
     assert_eq!(
@@ -1143,8 +1094,6 @@ fn a_session_left_on_an_address_goes_on_at_an_address_only_start_unless_another_
         ),
         "the chat's row is the comparison a run refuses by, in the chat's words"
     );
-    // What the question is not asked of: a session whose last entry names an engine of the file, a start the command line
-    // named the model of, and no entry at all.
     assert_eq!(
         basis.engine_left_for_another(Some(&entry_of("second", "m")), &engine_of("other")),
         None
@@ -1193,11 +1142,6 @@ fn a_session_left_on_an_address_is_still_refused_where_the_start_is_an_engine_of
 #[test]
 fn an_address_the_variable_holds_is_a_start_on_an_address_alone_even_over_a_file_that_names_a_default_engine()
  {
-    // 2026-12-11: an address comes from three places, and one of them gives it without an engine.
-    // `--endpoint` names what serves. A file's `endpoint` is an engine's (`engines.NAME.endpoint`, with the engine that
-    // `--engine` or the file's `default` chose); the file has no `endpoint` of its own, and refuses that key by name
-    // (`config_unknown_key`). `$TONGS_ENDPOINT` is given by hand: the file's default is not chosen beside it, so the
-    // start names no engine, whatever the file holds.
     let dir = TempDir::new("engines-variable-address");
     let file = config_of(
         &dir,
@@ -1240,8 +1184,6 @@ fn an_address_the_variable_holds_is_a_start_on_an_address_alone_even_over_a_file
         other.what(),
         "this session last ran on an address the command line gave, where m served; the address this start was given, http://h.test, serves other"
     );
-    // A file's endpoint is an engine's: the same file with no variable, a start on its default, is a start on an engine
-    // of the file, which cannot tell and says so.
     let (mut file_start, file_args) = basis_of("chat", &file);
     assert_eq!(
         (file_start.chosen_words(), file_start.endpoint.as_str()),

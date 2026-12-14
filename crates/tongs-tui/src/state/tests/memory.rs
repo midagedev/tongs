@@ -1,13 +1,8 @@
-//! `/memory`: the command asks the host for the two notes files, and the answer is drawn in the transcript, a row a line,
-//! at any width, with nothing cut and nothing a note holds reaching the screen as itself.
-
 use super::super::*;
 use super::{committed, enter, event, state, type_text};
 
-/// What the host reads of two files: a heading and a path, then the lines, or `no notes`.
 const LISTING: &str = "notes for every folder: /state/memory/user.md\n- 2026-12-01 answer in Korean\n\nnotes for this folder: /state/memory/projects/ab12.md\nno notes\n";
 
-/// The rows `/memory` answers `text` with at `cols` columns, each as the text a person reads.
 fn answered(cols: u16, text: &str) -> Vec<String> {
     let mut s = state(cols, 24);
     type_text(&mut s, "/memory");

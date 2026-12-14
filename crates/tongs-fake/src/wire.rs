@@ -1,7 +1,3 @@
-//! The JSON the fake writes for a chat request: a completion and its stream chunks, in the shape of the dialect that
-//! serves them. The answers are structs, so field order is the wire order; the message of a completion is the one
-//! [`Answer::message`] writes, embedded. Both are deterministic (R23).
-
 use bytes::Bytes;
 use serde::Serialize;
 use serde_json::Value;
@@ -12,37 +8,23 @@ use crate::dialect::{Dialect, Emptiness, N_CTX, TimingsKeys};
 use crate::held::Measured;
 use crate::units::Tokens;
 
-/// The `created` field of every answer and listed model: fixed, so recorded answers are byte-deterministic (R18: no
-/// clock here).
 // PIN(2026-12-09): design value; the fake keeps no clock, so every answer is stamped with the epoch.
 pub(crate) const CREATED: u64 = 0;
 
-/// What the fake writes for a duration it did not spend: it does no work, so its `timings` hold zero milliseconds and
-/// a zero rate. A client reads the counts, never these.
 // PIN(2026-12-09): design value; the fake takes no time to prefill or to decode.
 const NO_TIME: f64 = 0.0;
 
-/// What every answer of one request shares.
 pub(crate) struct Meta {
-    /// The completion id.
     pub(crate) id: String,
-    /// The model name echoed from the request.
     pub(crate) model: String,
-    /// The prompt's counts.
     pub(crate) measured: Measured,
-    /// The tokens of the answer.
     pub(crate) completion: Tokens,
-    /// Which counts reach the client.
     pub(crate) counts: CountsMode,
-    /// The shape the answer is written in.
     pub(crate) dialect: Dialect,
-    /// The times its `timings` claim.
     pub(crate) spoken: Spoken,
-    /// The prompt rate to report in `timings`, in tokens a second, where the dialect carries rates.
     pub(crate) prompt_rate: Option<u64>,
 }
 
-/// A count as a `f64`, for the rate it makes with a time.
 #[expect(
     clippy::cast_precision_loss,
     reason = "a token count of a fake answer is far below 2^53, so it is exact"
@@ -51,7 +33,6 @@ fn exact(tokens: Tokens) -> f64 {
     tokens.get() as f64
 }
 
-/// `tokens` over `ms` milliseconds as tokens a second, and as milliseconds a token; zero for a time of zero.
 fn rate(tokens: Tokens, ms: u32) -> (f64, f64) {
     if ms == 0 || tokens.get() == 0 {
         return (NO_TIME, NO_TIME);
@@ -62,7 +43,6 @@ fn rate(tokens: Tokens, ms: u32) -> (f64, f64) {
 }
 
 impl Meta {
-    /// The model name of an answer whose request named none.
     pub(crate) fn model_or_default(model: Option<&str>) -> String {
         model.unwrap_or(DEFAULT_MODEL).to_owned()
     }
@@ -81,8 +61,6 @@ impl Meta {
         })
     }
 
-    /// `prompt_n` is what the server read again, so the prompt is `prompt_n + cache_n` (design §4.1). The keys are the
-    /// dialect's: the three counts, `llama-server`'s nine, or bloomery's twelve.
     fn timings(&self) -> Option<Timings> {
         self.counts.has_timings().then(|| {
             let (rates, bloomery) = match self.dialect.timings_keys() {
@@ -92,7 +70,6 @@ impl Meta {
             };
             let time = |wanted: bool| wanted.then_some(NO_TIME);
             let prompt_n = self.measured.prompt.saturating_sub(self.measured.cached);
-            // The times the test scripted, where the dialect has the keys: with the rates they make, or alone.
             let (prompt_ms, predicted_ms, with_rates) = match self.spoken {
                 Spoken::Nothing => (None, None, false),
                 Spoken::Rates {
@@ -113,7 +90,6 @@ impl Meta {
                 )
             };
             let (prompt_time, prompt_per_token, prompt_rate) = said(prompt_n, prompt_ms);
-            // A prompt rate a test set stands for the times it did not script.
             let (prompt_time, prompt_per_token, prompt_rate) = match self.prompt_rate {
                 Some(rate) if rates && matches!(self.spoken, Spoken::Nothing) => {
                     prompt_times(prompt_n, rate)
@@ -132,7 +108,6 @@ impl Meta {
                 predicted_per_token_ms: predicted_per_token,
                 predicted_per_second: predicted_rate,
                 n_ctx: bloomery.then_some(Tokens::new(N_CTX)),
-                // The last token sampled is not in the cache: the position after the prompt and the answer, less one.
                 n_past: bloomery.then(|| {
                     (self.measured.prompt + self.completion).saturating_sub(Tokens::new(1))
                 }),
@@ -143,7 +118,6 @@ impl Meta {
     }
 }
 
-/// The prompt's time in ms, per token in ms and per second, for `read` tokens at `rate` tokens a second.
 #[expect(
     clippy::cast_precision_loss,
     reason = "token counts and rates in a test are far below 2^52"
@@ -168,8 +142,6 @@ struct PromptDetails {
     cached_tokens: Tokens,
 }
 
-/// `timings`: `llama-server`'s keys are the nine from `prompt_n` to `predicted_per_second`, bloomery adds `n_ctx`,
-/// `n_past` and `cache_ms`; an OpenAI-shaped server has only the three counts. A key a dialect lacks is not written.
 #[derive(Serialize, Clone, Copy)]
 struct Timings {
     prompt_n: Tokens,
@@ -195,8 +167,6 @@ struct Timings {
     cache_ms: Option<f64>,
 }
 
-// ---- the non-stream answer ----
-
 #[derive(Serialize)]
 struct Completion<'a> {
     id: &'a str,
@@ -219,8 +189,6 @@ struct Choice {
     finish_reason: &'static str,
 }
 
-/// The JSON of a non-stream answer. `content` of an answer that is calls with no text is the dialect's: `""` on both
-/// captured servers, `null` on OpenAI's wire.
 pub(crate) fn completion_json(meta: &Meta, answer: &Answer) -> Result<Bytes, serde_json::Error> {
     let completion = Completion {
         id: &meta.id,
@@ -238,8 +206,6 @@ pub(crate) fn completion_json(meta: &Meta, answer: &Answer) -> Result<Bytes, ser
     };
     serde_json::to_vec(&completion).map(Bytes::from)
 }
-
-// ---- the stream ----
 
 #[derive(Serialize)]
 struct Chunk<'a> {
@@ -267,7 +233,6 @@ struct ChunkChoice<'a> {
 struct Delta<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     role: Option<&'static str>,
-    /// Absent, or present and `null` (the role chunk of the captured servers), or text.
     #[serde(skip_serializing_if = "Content::is_absent")]
     content: Content<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,7 +241,6 @@ struct Delta<'a> {
     tool_calls: Option<[ToolCallDelta<'a>; 1]>,
 }
 
-/// A delta's `content`: left out, written as `null`, or text.
 #[derive(Default, Clone, Copy)]
 enum Content<'a> {
     #[default]
@@ -317,7 +281,6 @@ struct FunctionDelta<'a> {
     arguments: &'a str,
 }
 
-/// One server-sent event: `data: <json>` and a blank line.
 fn event(
     meta: &Meta,
     choices: Vec<ChunkChoice<'_>>,
@@ -346,7 +309,6 @@ fn choice<'a>(delta: Delta<'a>, finish_reason: Option<&'static str>) -> Vec<Chun
     }]
 }
 
-/// The first event of a stream: the role, with the dialect's content (`null` on both captured servers).
 pub(crate) fn stream_role(meta: &Meta) -> Result<Bytes, serde_json::Error> {
     let content = match meta.dialect.role_chunk_content() {
         Emptiness::Null => Content::Null,
@@ -360,7 +322,6 @@ pub(crate) fn stream_role(meta: &Meta) -> Result<Bytes, serde_json::Error> {
     event(meta, choice(first, None), None, None)
 }
 
-/// The event of one delta of the answer.
 pub(crate) fn stream_piece(meta: &Meta, piece: &Piece) -> Result<Bytes, serde_json::Error> {
     let delta = match piece {
         Piece::Reasoning(text) => Delta {
@@ -405,7 +366,6 @@ fn call_delta(call: ToolCallDelta<'_>) -> Delta<'_> {
     }
 }
 
-/// The finish chunk, which carries `timings` when no usage chunk follows it.
 pub(crate) fn stream_finish(
     meta: &Meta,
     answer: &Answer,
@@ -420,12 +380,10 @@ pub(crate) fn stream_finish(
     )
 }
 
-/// The chunk with no choices that carries `usage` (and `timings` when the server sends them), after the finish chunk.
 pub(crate) fn stream_usage(meta: &Meta) -> Result<Bytes, serde_json::Error> {
     event(meta, Vec::new(), meta.usage(), meta.timings())
 }
 
-/// `[DONE]`.
 pub(crate) fn stream_done() -> Bytes {
     Bytes::from_static(b"data: [DONE]\n\n")
 }

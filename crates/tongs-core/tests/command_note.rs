@@ -1,8 +1,4 @@
 #![cfg(test)]
-//! The text the model reads for a command the person ran (`CommandEntry::note`): the output is the one part a program
-//! wrote, so it is enclosed between two lines tongs owns, and no output can close the enclosure early. The rule is a
-//! fence of backticks one longer than the longest run the output holds (at least three); a line that closes the
-//! enclosure is a line of only that many backticks, which no line of the output can be.
 
 use proptest::prelude::*;
 use tongs_core::entry::{CommandEnd, CommandEntry, fence_of};
@@ -15,8 +11,6 @@ fn entry(command: &str, output: &str) -> CommandEntry {
     }
 }
 
-/// What a reader of the note finds: the lines between the opening fence and the first later line that is only the fence,
-/// and whether that closing line is the note's last line.
 fn enclosed(note: &str) -> (String, bool) {
     let lines: Vec<&str> = note.split('\n').collect();
     let open = lines
@@ -40,7 +34,6 @@ fn enclosed(note: &str) -> (String, bool) {
     (text, close == lines.len() - 1)
 }
 
-/// Output that is mostly the characters that matter: backticks, line ends, the words an injection would use.
 fn hostile() -> impl Strategy<Value = String> {
     prop::collection::vec(
         prop_oneof![

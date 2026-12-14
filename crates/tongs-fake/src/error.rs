@@ -1,33 +1,19 @@
-//! The errors of running the fake server itself. A failure of one request is an HTTP answer, never one of these.
-
 use std::{fmt, io};
 
 use tokio::task::JoinError;
 
 use crate::reuse::ReuseModel;
 
-/// Why the fake server could not start, kept serving or stopped cleanly.
 #[derive(Debug)]
 pub enum FakeError {
-    /// The reuse model is one the fake cannot run: a doubling grid whose first checkpoint is 0 tokens, a granular
-    /// cache whose step is 0, or a live-append slot whose slack is 0.
     InvalidReuse {
-        /// The model that was asked for.
         reuse: ReuseModel,
-        /// What is wrong with it.
         reason: &'static str,
     },
-    /// The profile writes OpenAI's wire, for which no refusal of an image is captured, and the builder asked for a server
-    /// that refuses images.
     NoRefusalWords,
-    /// The profile writes OpenAI's wire, for which no `GET /props` document is captured, and the builder asked for the
-    /// route.
     NoPropsDocument,
-    /// The listener could not bind `127.0.0.1:0`, or could not report the address it got.
     Bind(io::Error),
-    /// Accepting a connection failed, and the server stopped serving.
     Accept(io::Error),
-    /// The serving task panicked or was cancelled before it could report its result.
     Task(JoinError),
 }
 
@@ -74,7 +60,6 @@ impl std::error::Error for FakeError {
 mod tests {
     use super::*;
 
-    /// R3: every message is `<name>: <what> — <next step>`.
     #[tokio::test]
     async fn every_message_is_a_name_what_and_a_next_step() {
         let io_error = || io::Error::other("the port is taken");

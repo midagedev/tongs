@@ -1,17 +1,3 @@
-//! `tongs config`: where the config file is, whether it is there, and the settings a command would run with, as
-//! `key value` lines (`-` for a setting that is not set). Nothing secret is printed: a key is shown by the name of the
-//! variable that holds it and whether that is set, and an MCP server by its command, the count of its arguments and the
-//! names of its variables.
-//!
-//! The last line says whether the current directory holds a project file (`AGENTS.md`), which a new session of
-//! `tongs chat` or `tongs run -p` in it would read into its system text (a script run never reads it).
-//!
-//! `tongs config --init` writes the starter file where the config goes, only if there is none.
-//!
-//! `tongs config --system` prints the system text a new session started here would send: to standard output exactly its
-//! bytes and nothing else, and to standard error one line for each part it is made of, with where it comes from and its
-//! byte length. `--no-tools` prints the text of a session with no tools.
-
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::Path;
@@ -39,8 +25,6 @@ use crate::printed::inert;
 use crate::state_dir::{self, Os};
 use crate::system::{self, Base, Carry, Listing, Parts};
 
-/// The lines of `tongs config` before those of `show`, in order, with what each says; `mcp.NAME.…` repeats for each
-/// server. [`lines`] is the whole table.
 const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
     ("config_path", "where the config file is, or would be"),
     (
@@ -279,7 +263,6 @@ const LINES_BEFORE_SHOW: &[(&str, &str)] = &[
     ),
 ];
 
-/// The lines of `tongs config` after those of `show`.
 const LINES_AFTER_SHOW: &[(&str, &str)] = &[
     (
         "shell_env",
@@ -376,8 +359,6 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
     ),
 ];
 
-/// The lines of `tongs config`, in order, with what each says. A choice of `show` has two, its value and its source,
-/// written from [`ShowKey::ALL`]. The table also writes `--help`, and a test holds it to what [`report`] writes.
 pub(crate) fn lines() -> Vec<(String, String)> {
     let owned = |(key, about): &(&str, &str)| ((*key).to_owned(), (*about).to_owned());
     let shown = ShowKey::ALL.into_iter().flat_map(|choice| {
@@ -404,13 +385,6 @@ pub(crate) fn lines() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Runs `tongs config`.
-///
-/// # Errors
-///
-/// [`Failure::ConfigFile`] when the file cannot be found, read or used, or `--init` cannot write; [`Failure::Output`]
-/// when a line cannot be written; with `--system`, [`Failure::SystemFile`] for a file the setting names that cannot be
-/// used and [`Failure::ProjectFile`] for a project file that cannot.
 pub(crate) fn show(
     args: &ConfigArgs,
     env: Env<'_>,
@@ -452,8 +426,6 @@ pub(crate) fn show(
     Ok(Exit::Ok)
 }
 
-/// `tongs config get|set|unset`: one key read, written or removed. `get` prints the value in force alone on `out` and what
-/// set it on `err`; `set` and `unset` change the config file by a splice (`edit`), and say what they did on `out`.
 fn edited(
     edit: &ConfigEdit,
     args: &ConfigArgs,
@@ -516,7 +488,6 @@ fn edited(
     }
 }
 
-/// The value and source `tongs config get` prints for `target`.
 fn read_setting(
     target: &Target,
     path: &str,
@@ -563,9 +534,6 @@ fn read_setting(
     }
 }
 
-/// Whether the settings the file `text` would be (at `path`) resolve and pass the checks a command makes of them when it
-/// uses them: the sandbox word and the theme. The file's shape is already checked; these are its values. No environment
-/// variable takes part, so a fault of the environment is not the change's.
 fn resolves(text: &str, path: &Path, key: &str) -> Result<(), Failure> {
     let refuse = |why: String| {
         Failure::ConfigFile(Error::EditRefused(EditRefused::Result {
@@ -590,9 +558,6 @@ fn resolves(text: &str, path: &Path, key: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-/// `tongs config --system`: the bytes a new session started here would send as its system text on `out`, and a line a
-/// part on `err`. The text is what [`Parts::text`] makes of the setting and this folder's project file, so it is the text
-/// the first request of a new chat or `tongs run` in this folder carries, byte for byte.
 fn show_system(
     args: &ConfigArgs,
     env: Env<'_>,
@@ -635,7 +600,6 @@ fn show_system(
     let pieces = parts.pieces(tools);
     let mut lines = String::new();
     for piece in &pieces {
-        // Writing to a `String` cannot fail.
         writeln!(lines, "{}: {} bytes", inert(&piece.from), piece.bytes).ok();
     }
     if pieces.is_empty() {
@@ -651,15 +615,10 @@ fn show_system(
     Ok(Exit::Ok)
 }
 
-/// One `key value` line; `text` with a control character in it is written with that character escaped
-/// ([`inert`]), so a line is always one line.
 fn line(out: &mut String, key: &str, text: &str) {
-    // Writing to a `String` cannot fail.
     writeln!(out, "{key} {}", inert(text)).ok();
 }
 
-/// The `project_file` line for the work folder `folder`: where its project file is, and what a new session would find:
-/// `found`, `absent`, or `refused (NAME)` with the refusal's name, whose full text a chat or run prints.
 fn project_line(out: &mut String, folder: &Path) {
     let (path, state) = match Presence::look(folder) {
         Ok(presence) => {
@@ -680,12 +639,10 @@ fn project_line(out: &mut String, folder: &Path) {
     line(out, "project_file", &format!("{} {state}", path.display()));
 }
 
-/// A line for a setting that may not be set.
 fn optional(out: &mut String, key: &str, text: Option<&str>) {
     line(out, key, text.unwrap_or("-"));
 }
 
-/// Where a setting's value came from, as `*_source` lines name it.
 fn source(origin: &Origin) -> String {
     match origin {
         Origin::Flag => "flag".to_owned(),
@@ -694,7 +651,6 @@ fn source(origin: &Origin) -> String {
     }
 }
 
-/// The `key_env` line and the `key_env_status` line: the variable's name, and whether it holds a key now.
 fn key_lines(out: &mut String, resolved: &Resolved, env: Env<'_>) {
     let key_env = resolved
         .key_env
@@ -714,8 +670,6 @@ fn key_lines(out: &mut String, resolved: &Resolved, env: Env<'_>) {
     );
 }
 
-/// The `system` setting as the two lines the report prints for it: what it is (`default` when nothing sets it) and what
-/// set it (`-` for nothing).
 fn system_lines(out: &mut String, resolved: &Resolved) {
     line(
         out,
@@ -736,8 +690,6 @@ fn system_lines(out: &mut String, resolved: &Resolved) {
     );
 }
 
-/// The `language` setting as the lines the report prints for it: what it is (`-` for nothing) and what set it, and, when
-/// the system text has none of its own to carry it (`system` is none), the line that says so.
 fn language_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     pair_lines(out, rows, "language");
     if resolved.language.is_some() && resolved.system_source() == system::Source::None {
@@ -745,8 +697,6 @@ fn language_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     }
 }
 
-/// The chosen engine's context window and the share of it at which `tongs chat` compacts, as the two lines the report
-/// prints for them: `-` for a window the file does not name.
 fn window_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     optional(
         out,
@@ -766,8 +716,6 @@ fn window_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     source_line(out, rows, "vision");
 }
 
-/// The `KEY_source` line of the setting `key`: what set it, or `-` for nothing. The rows are the ones `/config` lists, so
-/// the two say the same.
 fn source_line(out: &mut String, rows: &[Listed], key: &str) {
     let source = rows
         .iter()
@@ -776,7 +724,6 @@ fn source_line(out: &mut String, rows: &[Listed], key: &str) {
     optional(out, &format!("{key}_source"), source);
 }
 
-/// The `KEY` line and the `KEY_source` line of the setting `key`, both from the rows `/config` lists.
 fn pair_lines(out: &mut String, rows: &[Listed], key: &str) {
     if let Some(row) = rows.iter().find(|row| row.key == key) {
         line(out, key, &row.value);
@@ -784,7 +731,6 @@ fn pair_lines(out: &mut String, rows: &[Listed], key: &str) {
     source_line(out, rows, key);
 }
 
-/// The lines of the `permissions` rules: each list's count, then each rule as written, one line each.
 fn rule_lines(out: &mut String, rules: &Rules) {
     for sense in [Sense::Allow, Sense::Deny] {
         let listed = rules.of(sense);
@@ -799,7 +745,6 @@ fn rule_lines(out: &mut String, rules: &Rules) {
     }
 }
 
-/// The lines of a list of globs as written: `PREFIX_globs` is its count, then `PREFIX.N` is each one, in order.
 fn list_lines(out: &mut String, prefix: &str, items: &[String]) {
     line(out, &format!("{prefix}_globs"), &items.len().to_string());
     for (index, item) in items.iter().enumerate() {
@@ -807,18 +752,12 @@ fn list_lines(out: &mut String, prefix: &str, items: &[String]) {
     }
 }
 
-/// What the work folder of a chat started here holds of tongs's own, for the `sandbox_state` line.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum KeptHere {
-    /// The config file and the state directory that lie in it, maybe none.
     Places(Vec<Kept>),
-    /// A chat here would stop on this named error before its first prompt, not being able to place a place.
     Unsettled(&'static str),
 }
 
-/// The places of tongs's own that the work folder of a chat started here (the current directory, as a new chat takes
-/// it) holds: the config file in force, as the chat is given it, and the state directory no flag names, placed as the
-/// chat places them ([`Protected::new`]).
 fn kept_here(folder: &Path, resolved: &Resolved, env: Env<'_>, os: Os) -> KeptHere {
     let config = resolved.config_path.as_ref().map(|path| {
         if path.is_absolute() {
@@ -827,7 +766,7 @@ fn kept_here(folder: &Path, resolved: &Resolved, env: Env<'_>, os: Os) -> KeptHe
             folder.join(path)
         }
     });
-    // R4 reason: with no state directory to use a chat is refused as `no_state_dir` before it starts; there is then
+    // WHY: with no state directory to use a chat is refused as `no_state_dir` before it starts; there is then
     // no state place for this line to keep.
     let state = state_dir::resolve(os, None, env).ok();
     let placed = WorkFolder::new([folder])
@@ -838,8 +777,6 @@ fn kept_here(folder: &Path, resolved: &Resolved, env: Env<'_>, os: Os) -> KeptHe
     }
 }
 
-/// The four `sandbox` lines: the word and where it came from, what a chat here would run under, and what `probe` says
-/// this machine can enforce.
 fn sandbox_lines(out: &mut String, resolved: &Resolved, probe: &Probe, kept: &KeptHere) {
     let word = resolved
         .sandbox
@@ -870,10 +807,6 @@ fn sandbox_lines(out: &mut String, resolved: &Resolved, probe: &Probe, kept: &Ke
     line(out, "sandbox_machine", &machine);
 }
 
-/// The `browser_found` and `browser_found_source` lines: the program pages open in as the search finds it, and what found
-/// it; `-` and the names tried when none is found. The `browser` lines beside them are the setting as the file or the
-/// variable names it, which the chat's `/config` lists too; these are what the search made of it. The search only reads
-/// the file system, as a start's does.
 fn browser_found_lines(out: &mut String, resolved: &Resolved, browser: &Located) {
     match browser {
         Located::Found { browser, by } => {
@@ -899,7 +832,6 @@ fn browser_found_lines(out: &mut String, resolved: &Resolved, browser: &Located)
     }
 }
 
-/// The lines of the look: `theme` and its source, `reduced_motion` and its source.
 fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     optional(
         out,
@@ -922,9 +854,6 @@ fn look_lines(out: &mut String, resolved: &Resolved, rows: &[Listed]) {
     );
 }
 
-/// The `tongs config` text for what was `loaded` and `resolved`; `env` tells whether the key's variable is set, `probe`
-/// what this machine can enforce, `kept` what the work folder of a chat here holds of tongs's own, and `browser` what the
-/// search for the browser pages open in came to.
 fn report(
     loaded: &Loaded,
     resolved: &Resolved,
@@ -1051,8 +980,6 @@ fn report(
     out
 }
 
-/// The `checks` line: the rows the file adds to the parsers run after a write, each `EXTENSION=PROGRAM` (`EXTENSION=-` for a
-/// built-in row it takes away), comma-separated; `-` when it adds none.
 fn checks_line(out: &mut String, resolved: &Resolved) {
     let checks = resolved
         .checks
@@ -1067,8 +994,6 @@ fn checks_line(out: &mut String, resolved: &Resolved) {
     );
 }
 
-/// The two `stop_checks` lines: each check the file names as `NAME=COMMAND after WHEN; TIMEOUT s`, comma-separated, and
-/// where they came from; `-` when the file names none.
 fn stop_checks_lines(out: &mut String, resolved: &Resolved) {
     let checks: Vec<String> = resolved
         .stop_checks
@@ -1092,8 +1017,6 @@ fn stop_checks_lines(out: &mut String, resolved: &Resolved) {
     }
 }
 
-/// The two `hooks` lines: `off`, `-` when none, or each configured hook formatted with its event, name, matcher,
-/// program, timeout, and env variable names (never values!), plus where `hooks` came from.
 fn hooks_lines(out: &mut String, resolved: &Resolved) {
     let origin = resolved.origins.of("hooks").map(source);
     let specs = match &resolved.hooks {
@@ -1142,7 +1065,6 @@ fn hooks_lines(out: &mut String, resolved: &Resolved) {
     optional(out, "hooks_source", origin.as_deref());
 }
 
-/// The `trusted_project_hooks` line: `-` when none, else comma-separated `FOLDER=trusted|declined`.
 fn trusted_project_hooks_line(out: &mut String, resolved: &Resolved) {
     if resolved.trusted_project_hooks.is_empty() {
         optional(out, "trusted_project_hooks", None);
@@ -1159,8 +1081,6 @@ fn trusted_project_hooks_line(out: &mut String, resolved: &Resolved) {
     line(out, "trusted_project_hooks", &entries.join(","));
 }
 
-/// The `effort` lines, the `ask_budget` lines and the `add_dirs` line: what the requests ask for, whether a start may ask the
-/// server about a thinking budget, and the folders the file tools reach beside the work folder. `effort` and its source are the row `/config` lists, so `tongs config get effort` says the same.
 fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
     pair_lines(out, rows, "effort");
     optional(
@@ -1203,8 +1123,6 @@ fn granted_lines(out: &mut String, rows: &[Listed], resolved: &Resolved) {
     optional(out, "add_dirs", (!dirs.is_empty()).then_some(dirs.as_str()));
 }
 
-/// The three lines of each MCP server the file names: its command, how many arguments it has, and the names (never the
-/// values) of the variables it is given.
 fn mcp_lines(out: &mut String, resolved: &Resolved) {
     for server in &resolved.mcp_servers {
         let key = |field: &str| format!("mcp.{}.{field}", server.name);

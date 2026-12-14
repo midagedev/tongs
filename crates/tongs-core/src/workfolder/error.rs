@@ -1,6 +1,3 @@
-//! The work folder's error enum (R3): each variant has a name, the text for a person (`<name>: <what> — <next step>`,
-//! design §12) and a separate text for the model.
-
 use std::fmt;
 use std::io;
 
@@ -8,31 +5,17 @@ use thiserror::Error;
 
 use super::lexical::PathFault;
 
-/// Why a granted root cannot be used.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RootFault {
-    /// The root is not an absolute path.
     NotAbsolute,
-    /// The path is not valid UTF-8.
     NotUtf8,
-    /// The path names nothing that exists.
     Missing,
-    /// The path names something that is not a directory.
     NotADirectory,
-    /// The path is a form the limit refuses.
     Form(PathFault),
-    /// The file system refused to read it.
     Unreadable(io::ErrorKind),
-    /// Symbolic links lead in a circle.
     Loop,
-    /// The folder it leads to, written as a journal records a session's folder, would not read back as a folder
-    /// path ([`crate::entry::FolderPath`]), so a session started in it would leave a journal nothing can read.
     Unrecordable,
-    /// It is the same place as another granted folder, or lies inside it or holds it, and one of the two is read-only.
-    Overlaps {
-        /// The granted folder it overlaps.
-        with: String,
-    },
+    Overlaps { with: String },
 }
 
 impl fmt::Display for RootFault {
@@ -56,121 +39,62 @@ impl fmt::Display for RootFault {
     }
 }
 
-/// A refusal of the work-folder limit.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum WorkFolderError {
-    /// The session granted no folder at all.
     #[error(
         "not_granted: no work folder is granted — grant a folder to the session before using this tool"
     )]
     NotGranted,
-    /// The path resolves, symlinks followed, to a place under no granted root.
     #[error(
         "outside_work_folder: {requested} resolves to {resolved}, which is outside every granted folder ({}) — use a path inside one, or start tongs with `--add-dir PATH` to grant that folder (`--add-dir PATH:ro` to read it only)",
         .roots.join(", ")
     )]
     Outside {
-        /// The path as the call wrote it.
         requested: String,
-        /// Where it leads.
         resolved: String,
-        /// The granted roots.
         roots: Vec<String>,
     },
-    /// The path starts with `~`, the home folder, and the host gave this folder none to place it under.
     #[error(
         "no_home: {requested} starts with ~, the home folder, which this session does not know — use a path inside the work folder (a folder named ~ there is written ./~)"
     )]
-    NoHome {
-        /// The path as the call wrote it.
-        requested: String,
-    },
-    /// The path starts with `~` and a name: another user's home folder, which is not expanded.
+    NoHome { requested: String },
     #[error(
         "other_home: {requested} starts with ~ and a name, another user's home folder, which tongs does not expand — use the full path, or ./{requested} for a file or folder of that name in the work folder"
     )]
-    OtherHome {
-        /// The path as the call wrote it.
-        requested: String,
-    },
-    /// The path is under a root that was granted for reading only, and a tool was about to change it.
+    OtherHome { requested: String },
     #[error(
         "read_only_folder: {requested} is in {root}, which was granted read-only — write inside a read-write folder, or grant it without `:ro` (`--add-dir PATH`)"
     )]
-    ReadOnly {
-        /// The path as the call wrote it.
-        requested: String,
-        /// The granted root that holds it.
-        root: String,
-    },
-    /// The text is not a path the limit accepts.
+    ReadOnly { requested: String, root: String },
     #[error(
         "bad_path: {requested:?} cannot be used as a path ({fault}) — send a plain path inside the work folder"
     )]
-    BadPath {
-        /// The text as the call wrote it.
-        requested: String,
-        /// What is wrong with it.
-        fault: PathFault,
-    },
-    /// A symbolic link in the path points at something that is not a usable path.
+    BadPath { requested: String, fault: PathFault },
     #[error(
         "bad_link: the link at {link} points to a form the limit refuses ({fault}) — use the real path instead"
     )]
-    BadLink {
-        /// The link's own path.
-        link: String,
-        /// What is wrong with its target.
-        fault: PathFault,
-    },
-    /// More symbolic links than one lookup follows.
+    BadLink { link: String, fault: PathFault },
     #[error("symlink_loop: {requested} passes through too many symbolic links — use the real path")]
-    SymlinkLoop {
-        /// The path as the call wrote it.
-        requested: String,
-    },
-    /// A file was used where the path needs a directory.
+    SymlinkLoop { requested: String },
     #[error(
         "not_a_directory: {requested} goes through {at}, which is not a directory — fix the path"
     )]
-    NotADirectory {
-        /// The path as the call wrote it.
-        requested: String,
-        /// The path up to the file.
-        at: String,
-    },
-    /// The path leads somewhere else than when the call was planned.
+    NotADirectory { requested: String, at: String },
     #[error(
         "path_changed: {requested} leads somewhere else than when the call was approved — plan the call again"
     )]
-    Changed {
-        /// The path as the call wrote it.
-        requested: String,
-    },
-    /// A granted root cannot be used.
+    Changed { requested: String },
     #[error(
         "bad_root: {root} cannot be granted as a folder because {why} — grant an existing directory by its absolute path"
     )]
-    BadRoot {
-        /// The root as the host wrote it.
-        root: String,
-        /// Why not.
-        why: RootFault,
-    },
-    /// The file system refused to read a part of the path.
+    BadRoot { root: String, why: RootFault },
     #[error(
         "path_unreadable: {at} could not be read ({kind}) — check that it exists and may be read"
     )]
-    Unreadable {
-        /// The path the failing call was made on.
-        at: String,
-        /// The kind the operating system reported.
-        kind: io::ErrorKind,
-    },
+    Unreadable { at: String, kind: io::ErrorKind },
 }
 
 impl WorkFolderError {
-    /// The stable name of the refusal, the first word of its text.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
@@ -189,8 +113,6 @@ impl WorkFolderError {
         }
     }
 
-    /// The text the model reads: one sentence, what happened and what to do. It names the granted folders but not
-    /// where an outside path leads.
     #[must_use]
     pub fn for_model(&self) -> String {
         let name = self.name();

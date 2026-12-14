@@ -33,7 +33,6 @@ fn all_done() -> TodoList {
     ])
 }
 
-/// A chat whose session has the tool, `cols` × `rows`.
 fn chat(cols: u16, rows: u16) -> State {
     let mut s = state(cols, rows);
     event(
@@ -47,14 +46,12 @@ fn chat(cols: u16, rows: u16) -> State {
     s
 }
 
-/// The person sends a message and the run's first model turn starts.
 fn run(s: &mut State) {
     type_text(s, "go");
     enter(s);
     event(s, UiEvent::TurnStarted);
 }
 
-/// A run going whose model wrote `list`.
 fn live(cols: u16, rows: u16, list: TodoList) -> State {
     let mut s = chat(cols, rows);
     run(&mut s);
@@ -67,9 +64,6 @@ fn live(cols: u16, rows: u16, list: TodoList) -> State {
     s
 }
 
-/// Every way a run can end, as the screen is told of it: what the chat maps the core's `Stop` to (the model's
-/// `EndTurn` and a finished `Compacted` are `Done`; `Cancelled` is the person's; `Length` and `TurnLimit` are cuts), and
-/// a run that failed or lost its events, a refusal row (the `SlipLimit` and `RepeatLimit` stops, `RunFailed`, `Lagged`).
 fn ends() -> [(&'static str, UiEvent); 8] {
     let refusal = |reason: &str| UiEvent::Refusal {
         reason: reason.to_owned(),
@@ -120,8 +114,6 @@ fn ends() -> [(&'static str, UiEvent); 8] {
 
 const STOPPED: &str = "todo: stopped at \"fix the bound\" · 3 left";
 
-/// A run that wrote the list ends by `end`: the checklist is gone in the frame of the end, no run is going, and the one
-/// todo row the end writes is `wanted`.
 fn ends_saying(end: UiEvent, wanted: &str) {
     let mut s = live(80, 24, four());
     assert!(
@@ -151,7 +143,6 @@ fn ends_saying(end: UiEvent, wanted: &str) {
     );
 }
 
-/// The rows above the status rule: the live region without the rule, the composer and the hint row.
 fn region(s: &State) -> Vec<String> {
     let (rows, _) = screen(s);
     let rule = rows
@@ -238,13 +229,10 @@ fn every_run_end_takes_the_checklist_and_the_moving_mark_away_in_the_same_frame(
             "{name}: the checklist left the screen in the frame of the end: {:#?}",
             region(&s)
         );
-        // A turn that ended well goes on ticking for a moment for its own sake (the meter settles, Gleed's eyes shut);
-        // none of those ticks brings the checklist back, and once they are over nothing moves.
         let mut ticks = 0;
         while let Some(ms) = s.tick_interval() {
             ticks += 1;
             assert!(ticks <= 40, "{name}: the end's animations end");
-            // Whether the tick asked for a frame is the rows' to say below.
             let _ticked = s.tick(Mono(s.now.0 + ms));
             assert!(
                 !region(&s).iter().any(|row| row.contains("fix the bound")),
@@ -278,7 +266,6 @@ fn a_run_cut_off_says_where_it_stopped_and_how_many_are_left() {
             "{name}: {rows:#?}"
         );
     }
-    // With no doing item, it says only that it stopped.
     let mut s = live(80, 24, list(&[("a", Mark::Done), ("b", Mark::Pending)]));
     committed(&mut s);
     event(
@@ -297,7 +284,6 @@ fn a_run_cut_off_says_where_it_stopped_and_how_many_are_left() {
 
 #[test]
 fn a_run_that_ends_all_done_says_it_once() {
-    // The call's own row already says 2/2 done: the end writes nothing more.
     let mut s = live(80, 24, all_done());
     let first = committed(&mut s);
     assert!(
@@ -309,7 +295,6 @@ fn a_run_that_ends_all_done_says_it_once() {
         !committed(&mut s).iter().any(|row| row.contains("todo")),
         "said once"
     );
-    // A run that confirmed an all-done list it found wrote no row: its end says it.
     let mut s = chat(80, 24);
     event(
         &mut s,
@@ -554,9 +539,6 @@ fn a_terminal_too_short_draws_the_doing_row_only_and_a_tiny_one_none() {
     );
 }
 
-/// A card waits while the run works on the list: the card is whole with its choices in their row, the rule says it
-/// waits, and the checklist is not drawn beside it (the card is the one thing to read; the doing mark would be still,
-/// since nothing works while the person decides). Answered, the run goes on and the checklist is back.
 #[test]
 fn a_waiting_card_is_drawn_alone_and_the_checklist_comes_back_with_the_run() {
     let card = UiEvent::ApprovalRequested {
@@ -599,7 +581,6 @@ fn a_waiting_card_is_drawn_alone_and_the_checklist_comes_back_with_the_run() {
                 .any(|row| row.contains("waiting: approval")),
             "{cols}x{rows}: the rule says the run waits: {screen_rows:#?}"
         );
-        // The card takes its keys once armed (400 ms); `y` allows once, and the run goes on.
         let _ticked = s.tick(Mono(crate::approval::ARM_MS));
         type_text(&mut s, "y");
         assert!(
@@ -613,9 +594,6 @@ fn a_waiting_card_is_drawn_alone_and_the_checklist_comes_back_with_the_run() {
     }
 }
 
-// One test for each way a run can end: the live checklist is gone and the right row is written. A mutant that keeps the
-// checklist after a run ended (the list drawn as live with no run going) turns every one of them red.
-
 #[test]
 fn a_run_the_model_ended_writes_how_many_items_are_left() {
     ends_saying(UiEvent::TurnEnded { stop: Stop::Done }, "todo: 3 left");
@@ -623,7 +601,6 @@ fn a_run_the_model_ended_writes_how_many_items_are_left() {
 
 #[test]
 fn a_run_the_model_ended_by_a_finished_compaction_is_the_model_s_end() {
-    // The chat maps the core's `Compacted` stop to `Done`: it is no model turn, and ends as one that ended well.
     ends_saying(UiEvent::TurnEnded { stop: Stop::Done }, "todo: 3 left");
 }
 

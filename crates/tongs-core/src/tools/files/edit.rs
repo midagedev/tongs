@@ -1,5 +1,3 @@
-//! `edit`: replace one exact piece of text in a file.
-
 use memchr::memchr_iter;
 use memchr::memmem::Finder;
 use serde::Deserialize;
@@ -29,28 +27,16 @@ struct Args {
     new_text: String,
 }
 
-/// The `edit` tool.
 pub struct EditTool {
     spec: ToolSpec,
     checks: CheckTable,
 }
 
 impl EditTool {
-    /// The tool with its built-in spec.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn new() -> Result<Self, ToolError> {
         Self::with_checks(CheckTable::default())
     }
 
-    /// The tool with its built-in spec, and `checks` as the parsers that read a file after it is changed: the same as
-    /// [`WriteTool::with_checks`](super::WriteTool::with_checks).
-    ///
-    /// # Errors
-    ///
-    /// As [`EditTool::new`].
     pub fn with_checks(checks: CheckTable) -> Result<Self, ToolError> {
         Ok(Self {
             spec: ToolSpec::new(builtin_name("edit")?.as_str(), DESCRIPTION, SCHEMA)?,
@@ -85,11 +71,6 @@ impl Tool for EditTool {
         ))
     }
 
-    /// # Cancel safety
-    ///
-    /// The same as `write`: the file is untouched until the rename, a token or a drop before it leaves no change and no
-    /// temporary file, and the rename once started completes whole. After it the call is a success: the check of the
-    /// changed file ends on the token and the result is still the edit's.
     fn run<'a>(
         &'a self,
         plan: Plan,
@@ -167,7 +148,6 @@ impl Tool for EditTool {
     }
 }
 
-/// Where `needle` starts in `haystack`, every place including overlapping ones (so `aa` is ambiguous in `aaa`).
 fn match_starts(haystack: &str, needle: &str) -> Vec<usize> {
     let finder = Finder::new(needle.as_bytes());
     let bytes = haystack.as_bytes();
@@ -185,10 +165,7 @@ fn match_starts(haystack: &str, needle: &str) -> Vec<usize> {
     starts
 }
 
-/// Where `wanted` first stops being `text`'s: the longest prefix of it that occurs in `text` (found by halving, since a
-/// prefix of a prefix occurs too), its first place, and what each side has next.
 fn near(text: &str, wanted: &str) -> Near {
-    // Where each prefix of `wanted` ends, in bytes, shortest first.
     let ends: Vec<usize> = wanted
         .char_indices()
         .skip(1)
@@ -202,7 +179,6 @@ fn near(text: &str, wanted: &str) -> Near {
             .and_then(|&end| wanted.get(..end))
             .is_some_and(|prefix| text.contains(prefix))
     };
-    // The most characters of `wanted` that occur: `occurs` holds up to it and not beyond.
     let (mut fits, mut over) = (0, ends.len() + 1);
     while over - fits > 1 {
         let middle = fits + (over - fits) / 2;
@@ -234,7 +210,6 @@ fn near(text: &str, wanted: &str) -> Near {
     }
 }
 
-/// The 1-based line a byte offset is on.
 fn line_of(text: &str, offset: usize) -> usize {
     memchr_iter(b'\n', text.as_bytes().get(..offset).unwrap_or(&[])).count() + 1
 }

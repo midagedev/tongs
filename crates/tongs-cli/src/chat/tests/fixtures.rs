@@ -1,5 +1,3 @@
-//! Core events for the chat's tests, built as the core builds them.
-
 use std::sync::Arc;
 
 use tongs_core::engine::CallId;
@@ -12,7 +10,6 @@ use tongs_core::units::{Bytes, Millis, Tokens as CoreTokens};
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::UiEvent;
 
-/// A tool's name as the model wrote it.
 pub(crate) fn tool(name: &str) -> ToolName {
     ToolName::new(name)
 }
@@ -49,13 +46,11 @@ pub(crate) fn asked(call: &str, command: &str) -> Event {
     }
 }
 
-/// The effect of a file tool's call on `path`, in a work folder at the temporary folder.
 fn write_effects(path: &str) -> Vec<Effect> {
     let work = WorkFolder::new([std::env::temp_dir()]).unwrap();
     vec![Effect::Write(work.resolve(path).unwrap())]
 }
 
-/// `tool` (`write`, `edit`) planned on `path` with `arguments`.
 pub(crate) fn planned_file(call: &str, tool_name: &str, path: &str) -> Event {
     Event::CallPlanned {
         call: CallId::new(call),
@@ -64,7 +59,6 @@ pub(crate) fn planned_file(call: &str, tool_name: &str, path: &str) -> Event {
     }
 }
 
-/// `tool` (`write`, `edit`) on `path` with `arguments`, asked under the default policy.
 pub(crate) fn asked_file(call: &str, tool_name: &str, path: &str, arguments: &str) -> Event {
     let gate = ApprovalGate::new(Arc::new(AllowAll), ApprovalPolicy::default());
     let plan = Plan::new(
@@ -133,7 +127,6 @@ pub(crate) fn refusal(reason: &str, next_step: &str) -> UiEvent {
     }
 }
 
-/// The end of a run that stopped with `stop`, its last entry a typed prompt.
 pub(crate) fn run_end(stop: tongs_core::run::Stop) -> tongs_core::run::RunEnd {
     use tongs_core::entry::{Entry, EntryBody, Origin, UserEntry};
     tongs_core::run::RunEnd {

@@ -1,14 +1,3 @@
-//! TUI rendering and snapshot tests for lifecycle hooks at 100×30 and 40×12 (dark & light palettes):
-//! - Start row (`hooks: 3 (2 before tools, 1 at stop)`), no extra `session_start` context row.
-//! - `/hooks` listing (name, event in words, matcher, command cut with ellipsis, `failed last run` mark).
-//! - Denied tool call rendered as one single row (`⊘ shell <target> · denied by hook guard: rm forbidden`),
-//!   with no second hook row and no third reason row.
-//! - Sent-back `stop` row at normal tool weight (not dim, never hidden by `show.notes: false`).
-//! - Failed hook rows in plain words (no internal error identifiers or raw ms), visible even with `show.notes: false`.
-//! - Added-context dim row obeying `show.notes: false`.
-//! - Hook-forced approval card stating `hook review asks: confirm push` on its first body line with no `always`.
-//! - Hostile control characters / ANSI escapes neutralized cleanly.
-
 use std::num::NonZeroU16;
 
 use tongs_tui::{
@@ -107,7 +96,6 @@ fn play(msgs: &[Msg], cols: u16, rows: u16, theme: Theme) -> Term {
     term
 }
 
-/// Plays `msgs` in Dark and Light palettes, asserts identical text plane, and returns Dark's text plane.
 fn render_both_palettes(msgs: &[Msg], cols: u16, rows: u16) -> String {
     let mut dark = play(msgs, cols, rows, Theme::Dark);
     let mut light = play(msgs, cols, rows, Theme::Light);
@@ -301,7 +289,6 @@ fn snapshot_denied_call_is_exactly_one_row() {
 #[test]
 fn snapshot_sent_back_stop_is_normal_weight_not_dim() {
     let msgs = sent_back_stop_scene();
-    // Verify the sent-back row uses normal body text color (not dim ash).
     let dark = play(&msgs, 100, 30, Theme::Dark);
     let screen = dark.screen_rows();
     let row_idx = screen
@@ -309,7 +296,6 @@ fn snapshot_sent_back_stop_is_normal_weight_not_dim() {
         .position(|r| r.contains("hook verify sent the model back"))
         .expect("sent-back row must appear on screen");
     let row_u16 = u16::try_from(row_idx).unwrap();
-    // Column 2 is `'h'` of `"hook verify..."` after `"· "`.
     let cell = dark.cell(row_u16, 2).expect("cell must exist");
     assert_eq!(cell.contents(), "h");
     assert_eq!(
@@ -521,7 +507,6 @@ fn filtered_tool_row_and_inspect_show_hook_and_byte_counts() {
         "tool row must say `· filtered by <name>`:\n{text}"
     );
 
-    // Open `/inspect` (Ctrl-X) and verify the byte-count line with commas and arrow.
     msgs.push(Msg::Key(Key::ctrl('x')));
     msgs.push(Msg::Tick { at: Mono(250) });
     let inspect_text = render_both_palettes(&msgs, 100, 30);
@@ -662,7 +647,6 @@ fn rewritten_call_shows_rewritten_by_hook_on_approval_card_and_tool_row() {
         "approval card must show the rewritten target:\n{card_text}"
     );
 
-    // Finished tool row also carries the rewritten target and `· rewritten by hook <name>`.
     let mut done_msgs = open_msgs();
     done_msgs.push(ev(UiEvent::TurnStarted));
     done_msgs.push(ev(UiEvent::ToolStarted {

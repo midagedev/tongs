@@ -1,7 +1,3 @@
-//! A server that is not ready, is busy, or wants a key refuses every route, in the shapes the two captured
-//! servers document: that is what a client's connection states are read from. And the declarations a `/props` document may
-//! hold beyond the sight, and a prompt rate in `timings`.
-
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -10,7 +6,6 @@ use tongs_fake::{Caps, CountsMode, Declares, FakeServer, Profile, PropsRoute, Re
 
 use crate::support::{IO_LIMIT, Res, call, chat};
 
-/// `GET path` with an `Authorization: Bearer` header of `key`.
 async fn get_with_key(addr: std::net::SocketAddr, path: &str, key: &str) -> Res<(u16, String)> {
     let mut stream = TcpStream::connect(addr).await?;
     let request = format!(
@@ -210,8 +205,6 @@ async fn a_prompt_rate_puts_a_time_in_timings_that_matches_it() -> Res<()> {
     Ok(())
 }
 
-/// The prompt rate each request of a script reports, `None` for a request that was answered with an error, with a
-/// `displace()` before request `displaced` (counting from 0) when given.
 async fn rates_reported(script: Vec<Reply>, displaced: Option<usize>) -> Res<Vec<Option<f64>>> {
     let asked = script.len();
     let server = FakeServer::builder(Profile::Slot)
@@ -252,15 +245,12 @@ async fn rates_reported(script: Vec<Reply>, displaced: Option<usize>) -> Res<Vec
     Ok(reported)
 }
 
-/// A case of the start-up table: what the row says, the script, where the slot is displaced and the rate each request
-/// reports.
 type Row = (&'static str, Vec<Reply>, Option<usize>, Vec<Option<f64>>);
 
 #[tokio::test]
 async fn the_start_up_rate_is_the_first_prompt_the_server_reads_whatever_came_before_it() -> Res<()>
 {
     let busy = || Reply::error(StatusCode::SERVICE_UNAVAILABLE, "busy");
-    // (what the row says, the script, where the slot is displaced, the rate each request reports)
     let rows: Vec<Row> = vec![
         (
             "the first request reads the first prompt",

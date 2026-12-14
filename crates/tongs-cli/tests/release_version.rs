@@ -1,9 +1,4 @@
 #![cfg(test)]
-//! Where the version `tongs --version` prints comes from, and that a release cannot carry the placeholder 0.0.0.
-//!
-//! The one source is `[workspace.package]`'s `version` in the root `Cargo.toml`: the binary reads it through
-//! `CARGO_PKG_VERSION`, and the release scripts read the same line. These tests read the manifest as text, so a version
-//! written into the binary by hand, or a script that reads another line, is a different number from the one here.
 
 #[expect(
     dead_code,
@@ -18,13 +13,11 @@ use std::process::Command;
 
 use common::{DEADLINE, Res, tongs};
 
-/// The root manifest, as the release scripts read it.
 const MANIFEST: &str = include_str!("../../../Cargo.toml");
 const PLAN: &str = include_str!("../../../tools/release/plan.sh");
 const PACKAGE: &str = include_str!("../../../tools/release/package.sh");
 const CHANGELOG_SECTION: &str = include_str!("../../../tools/release/changelog-section.sh");
 
-/// The first `version = "..."` line of the manifest: `[workspace.package]`'s, which every crate inherits.
 fn workspace_version() -> Res<&'static str> {
     MANIFEST
         .lines()
@@ -55,8 +48,6 @@ async fn the_version_line_is_the_workspace_manifest_s_and_is_not_the_placeholder
     Ok(())
 }
 
-/// A tree of its own with `scripts` copied to `tools/release/`, a manifest of `version` and a changelog, in a
-/// directory of the temporary one; removed when it drops.
 struct Tree(PathBuf);
 
 impl Tree {
@@ -78,7 +69,6 @@ impl Tree {
         for (name, text) in scripts {
             let path = root.join("tools/release").join(name);
             fs::write(&path, text)?;
-            // `plan.sh` runs `changelog-section.sh` itself, not through `bash`.
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -92,12 +82,10 @@ impl Tree {
         &self.0
     }
 
-    /// `bash tools/release/<script> <args>` in the tree: the exit code and the standard error.
     fn run(&self, script: &str, args: &[&str]) -> Res<(Option<i32>, String, String)> {
         self.run_with(script, args, &[])
     }
 
-    /// [`Tree::run`] with `env` set, as a workflow sets `GITHUB_REF_TYPE` and `GITHUB_REF_NAME` on a tag.
     fn run_with(
         &self,
         script: &str,
@@ -155,8 +143,6 @@ fn the_release_plan_refuses_the_placeholder_version_by_name_and_prints_a_real_on
 #[test]
 fn the_package_script_refuses_the_placeholder_version_before_it_builds_anything() -> Res<()> {
     let scripts = [("package.sh", PACKAGE)];
-    // Control: a real version gets past the version check and stops at the first file the tree lacks, so a refusal
-    // below is the version's and not a script that cannot run here.
     let real = Tree::new("package-real", "0.1.0", &scripts)?;
     let (code, _, err) = real.run("package.sh", &["x86_64-unknown-linux-gnu"])?;
     assert_eq!(
@@ -218,7 +204,6 @@ fn the_release_plan_refuses_a_tag_that_is_not_the_manifest_s_version_by_name() -
         );
     }
 
-    // A tag that is the version, over a changelog with no section for it.
     fs::write(
         tree.path().join("CHANGELOG.md"),
         "## 0.0.9\n\nAn older change.\n",
@@ -235,7 +220,6 @@ fn the_release_plan_refuses_a_tag_that_is_not_the_manifest_s_version_by_name() -
         "the refusal names the file and the heading: {err}"
     );
 
-    // Without a tag (a manual run) the tag's name is not asked for.
     let (code, out, _) = tree.run("plan.sh", &[])?;
     assert_eq!(
         (code, out.as_str()),

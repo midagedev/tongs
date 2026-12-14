@@ -1,6 +1,3 @@
-//! The work folder's overview the first context note carries (`tongs_core::tools::overview`): the lines `list` writes
-//! for the top level, by the same walk, bounded, and nothing for a folder with nothing in it.
-
 use std::fs;
 
 use serde_json::json;
@@ -100,7 +97,6 @@ async fn a_name_that_could_break_the_notes_lines_is_counted_not_shown() {
     dir.file("plain.txt", "");
     let odd = dir.path().join("two\nlines.txt");
     if fs::write(&odd, "").is_err() {
-        // A file system that refuses the name cannot hold it, so there is nothing to show.
         return;
     }
     dir.file(&"l".repeat(81), "");

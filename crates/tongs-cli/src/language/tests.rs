@@ -51,7 +51,6 @@ fn a_line_break_or_another_control_character_inside_is_refused_before_the_length
         "Korean\u{85}English",
         "Korean\u{2028}English",
         "Korean\u{2029}English",
-        // Over the length and holding a break: the break is what is named.
         &format!("{}\n{}", "x".repeat(30), "y".repeat(30)),
     ] {
         assert_eq!(

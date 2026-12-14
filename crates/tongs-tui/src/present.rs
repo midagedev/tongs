@@ -1,22 +1,3 @@
-//! The presenter: frames and committed lines in, terminal bytes out. No I/O.
-//!
-//! The conversation lives in the terminal's own scrollback; the UI owns only a *live region* at the bottom of the
-//! text: the streaming tail, the status line, the composer. The presenter keeps what the terminal shows of that region
-//! (`front`) and writes only the cells that differ. Three rules make it safe on any terminal:
-//!
-//! - **Rows are relative.** The region's absolute row is never known (no cursor-position query races the input
-//!   reader); the presenter moves with "up n" and "down n" from where it left the cursor, which the terminal clamps
-//!   at the screen's edges, and positions columns absolutely.
-//! - **A frame is one synchronized update** and one write: the terminal shows the old frame or the new one.
-//! - **Committed lines are final.** A line the core commits is written once above the region and never touched again;
-//!   the region is erased and redrawn below it. Rows are never padded with spaces: a changed tail is erased with
-//!   "erase to end of line", so a terminal that re-wraps its rows on a narrower window has no trailing blanks to wrap.
-//!
-//! What the presenter believes of the terminal is one value, `Screen`: the main screen with the region on it, or the
-//! alternate screen an overlay fills with the main screen's region waiting under it. Each belief owns exactly the data
-//! that exists in it (the lines committed under an overlay exist only while it is up), and every change of belief is
-//! one function from the belief and what happened to the next belief.
-
 use std::mem;
 
 use crate::buffer::Buffer;
@@ -24,42 +5,33 @@ use crate::esc;
 use crate::style::{Color, Style};
 use crate::text::Line;
 
-/// What a screen of the UI is: how many rows of the buffer are the live region, where the caret goes and whether it
-/// is a full-screen overlay (drawn on the alternate screen) rather than the inline region.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Frame {
-    /// The number of rows of the buffer that make the screen (inline: the live region; overlay: the whole screen).
     pub rows: u16,
-    /// Where the terminal's own cursor goes (column, row of the buffer); `None` hides it.
     pub cursor: Option<(u16, u16)>,
-    /// Whether this is an overlay on the alternate screen.
     pub overlay: bool,
 }
 
-/// Whether the terminal draws its cursor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Visibility {
     Shown,
     Hidden,
 }
 
-/// The screen the terminal is on, and what the presenter believes of it.
 #[derive(Debug)]
 enum Screen {
-    /// The main screen: the inline region is on it.
-    Main { region: Region, cursor: Visibility },
-    /// The alternate screen, which an overlay fills. The cursor is hidden for as long as it is up; the main screen's
-    /// region waits under it exactly as it was.
+    Main {
+        region: Region,
+        cursor: Visibility,
+    },
     Alt {
         under: Region,
         painted: Painted,
-        /// Lines committed while the overlay is up: written when the inline region returns, or when the session ends.
         held: Vec<Line>,
     },
 }
 
 impl Default for Screen {
-    /// A terminal that has shown nothing of ours yet, its cursor drawn.
     fn default() -> Screen {
         Screen::Main {
             region: Region::Stale { rows: 0, row: 0 },
@@ -68,33 +40,20 @@ impl Default for Screen {
     }
 }
 
-/// The inline region as the main screen shows it. Rows are counted from the region's top; the screen's own row is never
-/// known.
 #[derive(Debug)]
 enum Region {
-    /// None of it is on the screen, and the cursor is at the start of the row where it will begin: the session ended
-    /// below the last one, or lines were written where it was.
     Empty,
-    /// Its rows are on the screen as drawn.
     Shown(Shown),
-    /// What the terminal shows of it may not be what was drawn (a resize; at first, nothing of ours has been drawn and
-    /// `rows` is 0): the next frame erases from the cursor, `row` rows below the region's top, and draws it again. A
-    /// session that ends over a stale region leaves it stale.
     Stale { rows: u16, row: u16 },
 }
 
-/// A region on the screen as drawn, and where the terminal's cursor is within it.
 #[derive(Debug)]
 struct Shown {
-    /// The rows as the terminal shows them; its height is the rows the region owns.
     front: Buffer,
-    /// The terminal cursor's row, counted from the region's top row.
     row: u16,
-    /// The terminal cursor's column; `None` once cells were written, until the cursor is moved to a known one.
     col: Option<u16>,
 }
 
-/// The bytes that move the terminal cursor from row `from` to row `to`, counted from the region's top row.
 fn move_rows(out: &mut Vec<u8>, from: u16, to: u16) {
     if to < from {
         esc::up(out, from - to);
@@ -104,7 +63,6 @@ fn move_rows(out: &mut Vec<u8>, from: u16, to: u16) {
 }
 
 impl Shown {
-    /// A region of no rows, with the cursor at its start.
     fn none(cols: u16) -> Shown {
         Shown {
             front: Buffer::new(cols, 0),
@@ -120,7 +78,6 @@ impl Shown {
 }
 
 impl Region {
-    /// The terminal cursor's row, counted from the region's top row.
     fn row(&self) -> u16 {
         match self {
             Region::Empty => 0,
@@ -129,7 +86,6 @@ impl Region {
         }
     }
 
-    /// The terminal changed size: what it shows of the region is not to be trusted.
     fn resized(self) -> Region {
         match self {
             Region::Empty => Region::Stale { rows: 0, row: 0 },
@@ -142,16 +98,12 @@ impl Region {
     }
 }
 
-/// What the alternate screen shows.
 #[derive(Debug)]
 enum Painted {
-    /// Not what was drawn (the overlay just opened, or the terminal changed size): erase it and draw it all.
     Stale,
-    /// The rows as the terminal shows them.
     Shown(Buffer),
 }
 
-/// Turns frames into bytes and remembers what the terminal shows.
 #[derive(Debug)]
 pub struct Presenter {
     cols: u16,
@@ -160,7 +112,6 @@ pub struct Presenter {
 }
 
 impl Presenter {
-    /// A presenter for a terminal of `cols` by `rows`, which has shown nothing of ours yet.
     #[must_use]
     pub fn new(cols: u16, rows: u16) -> Presenter {
         Presenter {
@@ -170,12 +121,6 @@ impl Presenter {
         }
     }
 
-    /// The terminal changed size. The next frame erases the old region from where the cursor is and redraws it;
-    /// what is already in the scrollback stays as it is.
-    ///
-    /// The erase assumes the terminal keeps the region's rows as they were (an xterm-style resize, the model the tests
-    /// check). A terminal that re-wraps long rows on a narrower window may leave rows of the old region above the new
-    /// one; that is checked by hand on real terminals, not here.
     pub fn resize(&mut self, cols: u16, rows: u16) {
         self.cols = cols;
         self.rows = rows;
@@ -192,8 +137,6 @@ impl Presenter {
         };
     }
 
-    /// Writes `scrollback` lines above the region (they are final) and brings the terminal to `frame`, which is the
-    /// first `frame.rows` rows of `buf`. Returns the bytes, or nothing when the terminal already shows this.
     pub fn present(&mut self, scrollback: &[Line], buf: &Buffer, frame: Frame) -> Vec<u8> {
         if self.cols == 0 || self.rows == 0 || buf.width() != self.cols {
             return Vec::new();
@@ -213,10 +156,6 @@ impl Presenter {
         out
     }
 
-    /// The bytes that leave the terminal to another program (the person's editor): the live region erased from its top
-    /// down, the cursor at the start of the row where it was, shown. The next frame draws the region again from where the
-    /// cursor is then, with the lines committed meanwhile written above it. On the alternate screen it writes nothing
-    /// and changes nothing: an overlay is not put back by a return, so the host does not hand the terminal over then.
     pub fn suspend(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
         self.screen = match mem::take(&mut self.screen) {
@@ -240,8 +179,6 @@ impl Presenter {
         out
     }
 
-    /// The bytes that end the session: the overlay closed and the lines committed under it written, the cursor below
-    /// the region and shown, attributes reset.
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
         let (region, held) = match mem::take(&mut self.screen) {
@@ -261,9 +198,6 @@ impl Presenter {
         out
     }
 
-    /// The session ends over `region`, with `held` lines still to write. Lines to write take the region's place (the
-    /// last frame is gone, and the shell's prompt follows the lines); otherwise the cursor goes below the region and
-    /// the region stays as it is.
     fn ended(&self, region: Region, held: &[Line], out: &mut Vec<u8>) -> Region {
         if !held.is_empty() {
             move_rows(out, region.row(), 0);
@@ -337,8 +271,6 @@ impl Presenter {
         out.extend_from_slice(b"\r\n");
     }
 
-    /// The inline region is drawn: the overlay, if one was up, is closed and the lines committed under it are written
-    /// with `scrollback`; the region is erased and drawn again when lines are written or when it is stale.
     fn inlined(
         &self,
         screen: Screen,
@@ -430,8 +362,6 @@ impl Presenter {
         }
     }
 
-    /// An overlay is drawn on the alternate screen, which is entered (cursor hidden) when the screen was the main
-    /// one. Lines committed meanwhile are held until the inline region returns.
     fn overlaid(
         &self,
         screen: Screen,
@@ -474,7 +404,6 @@ impl Presenter {
     }
 }
 
-/// Where a row changed: the first column to write, one past the last cell to emit, and whether to erase to end of line.
 #[derive(Clone, Copy)]
 struct DiffSpan {
     start: u16,
@@ -482,10 +411,6 @@ struct DiffSpan {
     erase_tail: bool,
 }
 
-/// Finds the changed range of row `y` in `old_buf` vs `new_buf`; `None` when the rows are identical.
-///
-/// A wide cluster is always written whole (its head and, by position, its continuation), a continuation is never
-/// written alone, and a changed tail of blanks is erased to the end of the row instead of being printed.
 fn diff_span(old_buf: &Buffer, new_buf: &Buffer, y: u16) -> Option<DiffSpan> {
     let old = old_buf.row(y);
     let new = new_buf.row(y);
@@ -527,7 +452,6 @@ fn diff_span(old_buf: &Buffer, new_buf: &Buffer, y: u16) -> Option<DiffSpan> {
     })
 }
 
-/// Writes the cells described by `span` straight into `out`, with no per-row intermediate buffer.
 fn write_patch(new_buf: &Buffer, y: u16, span: DiffSpan, out: &mut Vec<u8>) {
     let new = new_buf.row(y);
     let start = usize::from(span.start);
@@ -617,7 +541,6 @@ mod tests {
         );
     }
 
-    /// Reads `bytes` as a host that only sees the bytes does, and fails unless that is the screen the presenter holds.
     fn agrees(pres: &Presenter, seen: &mut esc::Surface, bytes: &[u8], what: &str) {
         *seen = seen.after(bytes);
         let believed = match &pres.screen {
@@ -928,7 +851,6 @@ mod tests {
             ),
             "live buffer wraps link in OSC 8 open and close"
         );
-        // Same visible text, different href -> diff must detect the href change and re-emit!
         let mut updated = Buffer::new(24, 4);
         let mut line2 = Line::new();
         line2.push_link("site", Style::DEFAULT, "https://example.com/b");

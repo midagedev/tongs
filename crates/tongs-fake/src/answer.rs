@@ -1,27 +1,19 @@
-//! What a scripted model says: reasoning, text and calls, and the message a client sends back for it.
-
 use serde_json::{Map, Value, json};
 
 use crate::dialect::{Emptiness, FirstCallDelta};
 use crate::units::{Tokens, Unit};
 
-/// Characters of reasoning, text or an argument string sent in one stream event.
 // PIN(2026-12-09): design value; small enough that a short reply spans several events, so a cut lands mid-answer.
 const PIECE_CHARS: usize = 8;
 
-/// One tool call the model "made", exactly as a server returns it: the arguments are a string and stay one (R24).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCallReply {
-    /// The call id the client answers with in its `tool` message.
     pub id: String,
-    /// The tool's name.
     pub name: String,
-    /// The arguments as the server returns them: a JSON text the client must not rewrite.
     pub arguments: String,
 }
 
 impl ToolCallReply {
-    /// A call with this id, tool name and argument text.
     #[must_use]
     pub fn new(
         id: impl Into<String>,
@@ -36,22 +28,13 @@ impl ToolCallReply {
     }
 }
 
-/// Why an answer ended.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Finish {
-    /// The model stopped: `stop`, or `tool_calls` when the answer holds calls.
     #[default]
     Natural,
-    /// A token limit cut the model off: `length`, with whatever text or calls were whole by then (bloomery answers 200
-    /// and `length` for a limit that falls inside a call).
     Length,
 }
 
-/// What a scripted model says in one answer: reasoning, then text, then tool calls.
-///
-/// A plain string is a text answer (`Answer::from("hello")`), and the `with_*` methods add the rest. Streamed, the
-/// answer goes out in pieces of eight characters: reasoning pieces first, then text pieces, then each call as a header
-/// event and argument pieces.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Answer {
     reasoning: String,
@@ -61,7 +44,6 @@ pub struct Answer {
 }
 
 impl Answer {
-    /// An answer of this text and nothing else.
     #[must_use]
     pub fn text(content: impl Into<String>) -> Self {
         Self {
@@ -70,27 +52,23 @@ impl Answer {
         }
     }
 
-    /// An answer of one tool call and no text.
     #[must_use]
     pub fn tool_call(call: ToolCallReply) -> Self {
         Self::default().with_call(call)
     }
 
-    /// This answer with `reasoning` before its text: what a thinking model streams as `reasoning_content`.
     #[must_use]
     pub fn with_reasoning(mut self, reasoning: impl Into<String>) -> Self {
         self.reasoning = reasoning.into();
         self
     }
 
-    /// This answer with one more call, after those it has.
     #[must_use]
     pub fn with_call(mut self, call: ToolCallReply) -> Self {
         self.calls.push(call);
         self
     }
 
-    /// This answer ending as `finish` says: [`Finish::Length`] for an answer a token limit cut.
     #[must_use]
     pub fn with_finish(mut self, finish: Finish) -> Self {
         self.finish = finish;
@@ -104,27 +82,22 @@ impl From<&str> for Answer {
     }
 }
 
-/// One delta of a streamed answer, in the order the stream sends them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Piece {
     Reasoning(String),
     Text(String),
-    /// The header of call number `index`: its id and name, and the first piece of its arguments where the dialect puts
-    /// it in the header (otherwise empty).
     CallStart {
         index: usize,
         id: String,
         name: String,
         arguments: String,
     },
-    /// A piece of the arguments of call number `index`.
     CallArgs {
         index: usize,
         piece: String,
     },
 }
 
-/// `text` in pieces of [`PIECE_CHARS`] characters, split on character boundaries.
 fn pieces_of(text: &str) -> Vec<String> {
     let chars: Vec<char> = text.chars().collect();
     chars
@@ -134,8 +107,6 @@ fn pieces_of(text: &str) -> Vec<String> {
 }
 
 impl Answer {
-    /// The answer as the deltas a stream sends. The one owner of their order: the wire and the held sequence both
-    /// read it. `header` says where the first piece of a call's arguments goes.
     pub(crate) fn pieces(&self, header: FirstCallDelta) -> Vec<Piece> {
         let mut pieces: Vec<Piece> = pieces_of(&self.reasoning)
             .into_iter()
@@ -159,8 +130,6 @@ impl Answer {
         pieces
     }
 
-    /// What `pieces` say: the answer a client holds when a stream stops after them. Its finish is the natural one: a
-    /// stream that stopped early never said why it ended.
     pub(crate) fn said(pieces: &[Piece]) -> Self {
         let mut said = Self::default();
         for piece in pieces {
@@ -178,7 +147,6 @@ impl Answer {
                     arguments: arguments.clone(),
                 }),
                 Piece::CallArgs { index, piece } => {
-                    // `pieces` opens a call before its arguments, so the call is always there.
                     if let Some(call) = said.calls.get_mut(*index) {
                         call.arguments.push_str(piece);
                     }
@@ -188,7 +156,6 @@ impl Answer {
         said
     }
 
-    /// `length` when a limit cut the answer, else `tool_calls` when it holds calls, else `stop`.
     pub(crate) fn finish_reason(&self) -> &'static str {
         match (self.finish, self.calls.is_empty()) {
             (Finish::Length, _) => "length",
@@ -197,10 +164,6 @@ impl Answer {
         }
     }
 
-    /// The assistant message of a non-stream answer, which is also what a client sends back for it (design §3.4):
-    /// `reasoning_content` is there only when it is not empty, and each call has its `id`, `type` and `function`.
-    /// `call_only` is what `content` is for calls with no text: the captured servers send `""` and OpenAI sends `null`
-    /// [u]. The one place that writes the message: the wire embeds it and the held answer's unit is made from it.
     pub(crate) fn message(&self, call_only: Emptiness) -> Value {
         let mut message = Map::new();
         message.insert("role".to_owned(), json!("assistant"));
@@ -230,13 +193,10 @@ impl Answer {
         Value::Object(message)
     }
 
-    /// The unit this answer is in the next prompt. A unit reads a null content as `""`, so it is the same whichever of
-    /// the two a client sends back.
     pub(crate) fn unit(&self) -> Unit {
         Unit::of_message(&self.message(Emptiness::EmptyString))
     }
 
-    /// The tokens of the answer: what its unit costs in the next prompt.
     pub(crate) fn completion_tokens(&self) -> Tokens {
         self.unit().tokens()
     }

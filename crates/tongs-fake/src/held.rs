@@ -1,5 +1,3 @@
-//! The sequence the server holds: the last prompt it read and as much of its answer as it has sent.
-
 use std::mem;
 use std::sync::Arc;
 use std::vec;
@@ -8,50 +6,36 @@ use crate::answer::{Answer, Piece};
 use crate::config::Config;
 use crate::units::{Prompt, Tokens, Unit};
 
-/// The counts of one request: its prompt, and the part of it the server held already.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Measured {
-    /// The whole prompt, as the server processed it.
     pub(crate) prompt: Tokens,
-    /// The leading part of it the server did not read again.
     pub(crate) cached: Tokens,
 }
 
-/// How far a delivered frame takes the answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Progress {
-    /// The frame says nothing of the answer: the role chunk, a usage chunk, an error.
     Nothing,
-    /// The frame carries one more delta of the answer.
     Delta,
-    /// The frame ends the answer: its finish chunk, or a whole non-stream body.
     Finished,
 }
 
-/// The answer the held sequence ends in, as far as the server sent it. One value says how far, and each state holds
-/// what exists in it: a stream that has not begun has all its deltas to send, one that has begun holds the deltas it
-/// sent and those still to send, and a finished answer is the whole answer.
 #[derive(Debug)]
 enum Sent {
-    /// No delta went out and the finish did not. `pieces` are the deltas its stream sends, in order.
     Unsent {
         answer: Arc<Answer>,
         pieces: vec::IntoIter<Piece>,
     },
-    /// At least one delta went out and the finish did not: a client that leaves now has `said`. `unsent` are the
-    /// deltas not sent yet, none once the stream ended without its finish (cut, stalled or in error).
     Streaming {
         answer: Arc<Answer>,
         said: Vec<Piece>,
         unsent: vec::IntoIter<Piece>,
     },
-    /// The finish went out (a stream's finish chunk, or a whole non-stream body): the whole answer is held, whatever
-    /// deltas went before it.
-    Finished { answer: Arc<Answer> },
+    Finished {
+        answer: Arc<Answer>,
+    },
 }
 
 impl Sent {
-    /// `answer`, none of it sent, whose stream sends `pieces`.
     fn unsent(answer: Arc<Answer>, pieces: Vec<Piece>) -> Self {
         Self::Unsent {
             answer,
@@ -59,7 +43,6 @@ impl Sent {
         }
     }
 
-    /// The answer's unit, or `None` when nothing of it was sent (a finished answer is a unit even when empty).
     fn unit(&self) -> Option<Unit> {
         match self {
             Self::Unsent { .. } => None,
@@ -68,9 +51,6 @@ impl Sent {
         }
     }
 
-    /// The state after one frame that `progress` places in the answer. `Finished` is the end: a frame after it leaves
-    /// the whole answer held. A delta the answer has no piece for (its stream sends one frame for each piece, so none
-    /// does) takes nothing from it.
     fn after(self, progress: Progress) -> Self {
         match (self, progress) {
             (sent, Progress::Nothing) => sent,
@@ -108,21 +88,18 @@ impl Sent {
     }
 }
 
-/// What the server holds.
 #[derive(Debug, Default)]
 enum Slot {
-    /// Nothing, and no prompt was ever read: a server that has just started.
     #[default]
     Cold,
-    /// Nothing: [`Held::displace`] dropped the sequence, as another client's request would take the slot. That request
-    /// was read, so this server is not one that has just started.
     Empty,
-    /// A request's prompt and its answer, as far as it was sent.
-    Holding { prompt: Vec<Unit>, answer: Sent },
+    Holding {
+        prompt: Vec<Unit>,
+        answer: Sent,
+    },
 }
 
 impl Slot {
-    /// The slot after one frame of the answer it holds.
     fn after(self, progress: Progress) -> Self {
         match self {
             Self::Cold => Self::Cold,
@@ -135,31 +112,18 @@ impl Slot {
     }
 }
 
-/// Whether the prompt that took the slot was the first one this server read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Start {
-    /// The slot had never held a prompt: a server that has just started reads this one slowly
-    /// ([`Config::start_up_rate`](crate::config::Config)).
     Cold,
-    /// A prompt was read before, or another client took the slot since.
     Warm,
 }
 
-/// The sequence a request took the slot with: its epoch, and whether it was the first prompt the server read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Sequence {
-    /// Names the sequence ([`Held::epoch`]).
     pub(crate) epoch: u64,
-    /// What the slot was when the sequence took it.
     pub(crate) start: Start,
 }
 
-/// The one sequence the server holds, and which request's it is.
-///
-/// One sequence, not a list: a request that answers replaces what was held. The answer part grows as the server hands
-/// out the answer's frames, so a client that leaves mid-stream leaves the prompt and the deltas sent so far (design
-/// §15.1). `epoch` names the sequence: a stream that outlives its sequence (another request replaced it, or
-/// [`Held::displace`] dropped it) no longer adds to it.
 #[derive(Debug, Default)]
 pub(crate) struct Held {
     epoch: u64,
@@ -167,7 +131,6 @@ pub(crate) struct Held {
 }
 
 impl Held {
-    /// The counts of `prompt` against what is held now (design §4.3, steps 2 and 3, as the engine behaves).
     pub(crate) fn measure(&self, prompt: &Prompt, config: &Config) -> Measured {
         let total = prompt.tokens();
         let Some(reuse) = config.reuse else {
@@ -188,10 +151,7 @@ impl Held {
             .take_while(|(ours, theirs)| ours.same_as(theirs))
             .count();
         let shared_tokens: Tokens = prompt.units().iter().take(shared).map(Unit::tokens).sum();
-        // The request holds the whole sequence when it starts with every held unit (vacuously so when none is held).
         let holds_all = shared == held.len();
-        // The answer's last `short_by` tokens do not render back the way the model wrote them. The cut is held to the
-        // answer's own unit, so it never reaches into the prompt before it.
         let short = match &answer {
             Some(unit) if holds_all => config.echo.short_by.min(unit.tokens()),
             Some(_) | None => Tokens::new(0),
@@ -203,8 +163,6 @@ impl Held {
         }
     }
 
-    /// Holds `prompt` and an answer not sent yet (`pieces` are the deltas its stream sends), in place of what was held.
-    /// Returns the new sequence: its epoch, and whether the slot it took had never held a prompt.
     pub(crate) fn replace(
         &mut self,
         prompt: Prompt,
@@ -226,14 +184,11 @@ impl Held {
         }
     }
 
-    /// Drops the sequence, as another client's request would take the slot.
     pub(crate) fn displace(&mut self) {
         self.epoch += 1;
         self.slot = Slot::Empty;
     }
 
-    /// Takes the answer of sequence `epoch` as far as `progress` says. A sequence that was replaced since is left
-    /// alone.
     pub(crate) fn advance(&mut self, epoch: u64, progress: Progress) {
         if epoch != self.epoch {
             return;
@@ -241,7 +196,6 @@ impl Held {
         self.slot = mem::take(&mut self.slot).after(progress);
     }
 
-    /// The sequence the next `replace` or `displace` will follow, for a stream that starts now.
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch
     }
@@ -288,7 +242,6 @@ mod tests {
         ReuseModel::LiveAppend { slack: t(1) }
     }
 
-    /// `held.replace` for a text answer, with the deltas its stream sends.
     fn replace(held: &mut Held, prompt: Prompt, text: &str) -> u64 {
         let answer = Answer::text(text);
         let pieces = answer.pieces(FirstCallDelta::EmptyArguments);
@@ -343,7 +296,6 @@ mod tests {
         held.advance(stale, Progress::Delta);
         let fresh = replace(&mut held, prompt(&[("user", "hi")])?, "abcdefgh");
         assert_ne!(stale, fresh, "a replacement is a new sequence");
-        // The first request's stream is still being delivered: its frames must not reach the second's answer.
         held.advance(stale, Progress::Delta);
         held.advance(stale, Progress::Finished);
         let extension = prompt(&[("user", "hi"), ("assistant", "abcdefgh"), ("user", "more")])?;
@@ -361,15 +313,12 @@ mod tests {
         Ok(())
     }
 
-    /// A stream the client leaves after one delta of two leaves the prompt and the first delta: a 12-character answer
-    /// is sent as `abcdefgh` and `ijkl`.
     #[test]
     fn an_answer_sent_in_part_is_held_as_far_as_it_was_sent() -> Res<()> {
         let mut held = Held::default();
         let epoch = replace(&mut held, prompt(&[("user", "hi")])?, "abcdefghijkl");
         held.advance(epoch, Progress::Delta);
         let extension = prompt(&[("user", "hi"), ("assistant", "abcdefgh"), ("user", "more")])?;
-        // {"content":"abcdefgh","role":"assistant"} is 41 bytes: 11 tokens.
         assert_eq!(
             held.measure(&extension, &config(slot(), 0)).cached,
             t(8 + 11),
@@ -404,8 +353,8 @@ mod tests {
         Ok(())
     }
 
-    /// RE-PIN(2026-12-09): the repeat of a held prompt used to read 8 of 8 on `Whole`. Every request re-reads its last
-    /// token (design §4.3 step 1), so the repeat reads 7 of 8; the first fake let `Whole` skip that rule.
+    // RE-PIN(2026-12-09): the repeat of a held prompt used to read 8 of 8 on `Whole`. Every request re-reads its last
+    // token (design §4.3 step 1), so the repeat reads 7 of 8; the first fake let `Whole` skip that rule.
     #[test]
     fn an_unsent_answer_is_no_unit_and_a_finished_empty_one_is_a_unit() -> Res<()> {
         let mut held = Held::default();
@@ -438,7 +387,6 @@ mod tests {
         let epoch = replace(&mut held, prompt(&[("user", "hi")])?, "a");
         held.advance(epoch, Progress::Finished);
         let extension = prompt(&[("user", "hi"), ("assistant", "a"), ("user", "more")])?;
-        // The answer unit {"content":"a","role":"assistant"} is 34 bytes: 9 tokens.
         assert_eq!(
             held.measure(&extension, &config(slot(), 3)).cached,
             t(8 + 9 - 3),
@@ -458,9 +406,7 @@ mod tests {
         Ok(())
     }
 
-    /// The state a sequence of frames leads to: its name, and how many deltas the stream has sent.
     fn state_after(frames: &[Progress]) -> (&'static str, usize) {
-        // A 12-character answer is sent as `abcdefgh` and `ijkl`: two deltas.
         let answer = Answer::text("abcdefghijkl");
         let pieces = answer.pieces(FirstCallDelta::EmptyArguments);
         let sent = frames
@@ -526,8 +472,6 @@ mod tests {
         }
     }
 
-    /// Both deltas sent and no finish is where a cut, a stall and a stream error end: held as the whole answer says it,
-    /// and still not a finished one.
     #[test]
     fn a_stream_that_sent_every_delta_but_no_finish_holds_the_answer_and_a_delta_past_it_changes_nothing()
     -> Res<()> {
@@ -538,7 +482,6 @@ mod tests {
             ("assistant", "abcdefghijkl"),
             ("user", "more"),
         ])?;
-        // {"content":"abcdefghijkl","role":"assistant"} is 45 bytes: 12 tokens.
         for sent in 1..=4 {
             held.advance(epoch, Progress::Delta);
             let expected = if sent == 1 { t(8) } else { t(8 + 12) };

@@ -1,12 +1,9 @@
-//! Speed on the screen: `done in` with the rates beside it as the row narrows, and `/stats`'s card.
-
 use super::super::*;
 use super::{at, committed, delta, enter, event, screen, type_text};
 use crate::esc::Keys;
 use crate::event::{DecodeRate, Figures, RateSource, StatsCard, StatsRequest, StatsSession};
 use crate::style::{Depth, Theme};
 
-/// A state whose turns end in their settled words at once (reduced motion), `cols` wide.
 fn settled(cols: u16) -> State {
     State::new(Config {
         cols,
@@ -18,7 +15,6 @@ fn settled(cols: u16) -> State {
     })
 }
 
-/// The figures of a run that was measured on the clock for decode and the engine's own for the prompt.
 fn measured() -> Figures {
     Figures {
         decode: Some(DecodeRate {
@@ -32,8 +28,6 @@ fn measured() -> Figures {
     }
 }
 
-/// The status rule's text once a turn of `took_ms` ended well with `figures` said, on a screen `cols` wide: the row that
-/// starts `done in`, or none when the rule says nothing of the turn.
 fn rule_after(cols: u16, figures: Option<Figures>, took_ms: u64) -> Option<String> {
     let mut s = settled(cols);
     type_text(&mut s, "q");
@@ -48,7 +42,6 @@ fn rule_after(cols: u16, figures: Option<Figures>, took_ms: u64) -> Option<Strin
     rows.into_iter().find(|row| row.starts_with("done in"))
 }
 
-/// The status rule's text once a 17 s turn ended well with `figures` said, on a screen `cols` wide.
 fn done_row(cols: u16, figures: Option<Figures>) -> String {
     rule_after(cols, figures, 17_000)
         .unwrap_or_else(|| panic!("no `done in` row at {cols} columns"))
@@ -56,7 +49,6 @@ fn done_row(cols: u16, figures: Option<Figures>) -> String {
 
 #[test]
 fn the_end_of_turn_line_carries_the_rates_and_gives_them_up_before_the_time() {
-    // The rows are `done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s` and then the rule's cells.
     let cases = [
         (
             100,
@@ -66,7 +58,6 @@ fn the_end_of_turn_line_carries_the_rates_and_gives_them_up_before_the_time() {
             80,
             "done in 17s · ~142 tok/s · pp 2.1k tok/s · first token 0.4s",
         ),
-        // 60 columns: the line and its rule (59 + 1 + 4 = 64) do not fit, so the last part goes.
         (60, "done in 17s · ~142 tok/s · pp 2.1k tok/s"),
     ];
     for (cols, wanted) in cases {
@@ -117,7 +108,6 @@ fn request(reused: u64, computed: u64, wrote: u64, figures: Figures, wall_ms: u6
     }
 }
 
-/// The rows `/stats` answers `card` with at `cols` columns, each as the text a person reads.
 fn answered(cols: u16, card: StatsCard) -> Vec<String> {
     let mut s = super::state(cols, 24);
     type_text(&mut s, "/stats");
@@ -135,7 +125,6 @@ fn answered(cols: u16, card: StatsCard) -> Vec<String> {
     committed(&mut s)
 }
 
-/// The rows without their trailing blanks, and without the blank row that ends a card.
 fn trimmed(rows: &[String]) -> Vec<&str> {
     let mut shown: Vec<&str> = rows.iter().map(|row| row.trim_end()).collect();
     while shown.last() == Some(&"") {
@@ -263,7 +252,6 @@ fn the_card_wraps_at_forty_columns_and_cuts_no_figure() {
 
 #[test]
 fn a_sample_is_not_on_the_end_of_turn_line_and_the_wait_stays() {
-    // A rate over too few tokens is not said on the line; the rest of the line is as before.
     let sampled = Figures {
         decode: Some(DecodeRate {
             milli: 54_000,
@@ -281,7 +269,6 @@ fn a_sample_is_not_on_the_end_of_turn_line_and_the_wait_stays() {
     );
 }
 
-/// The engine's own figures of a quick turn: 224 tokens a second over 56 tokens, 3 676 a second over 1 838 prompt tokens.
 fn quick() -> Figures {
     Figures {
         decode: Some(DecodeRate {
@@ -297,7 +284,6 @@ fn quick() -> Figures {
 
 #[test]
 fn a_turn_under_a_second_says_its_line_when_it_measured_a_rate_that_is_no_sample() {
-    // The owner needs the speed on every turn: a quick turn speaks for the speed, in tenths of a second.
     let row = rule_after(100, Some(quick()), 400).expect("a quick turn with rates says its line");
     assert!(
         row.starts_with("done in 0.4s · 224 tok/s · pp 3.7k tok/s · first token 2ms")
@@ -306,7 +292,6 @@ fn a_turn_under_a_second_says_its_line_when_it_measured_a_rate_that_is_no_sample
                 .all(|c| c == ' ' || c == '─'),
         "{row:?}"
     );
-    // One rate is enough, and a turn of 85 ms is said in milliseconds: no `done in 0s` and no `0.0s` can be made.
     let decode_only = Figures {
         prompt_milli: None,
         first_token_ms: None,
@@ -314,7 +299,6 @@ fn a_turn_under_a_second_says_its_line_when_it_measured_a_rate_that_is_no_sample
     };
     let row = rule_after(100, Some(decode_only), 85).expect("one rate that is no sample is enough");
     assert!(row.starts_with("done in 85ms · 224 tok/s "), "{row:?}");
-    // The prompt rate alone speaks as well, and the decode rate being a sample does not silence it.
     let prompt_only = Figures {
         decode: Some(DecodeRate {
             milli: 224_000,
@@ -329,7 +313,6 @@ fn a_turn_under_a_second_says_its_line_when_it_measured_a_rate_that_is_no_sample
         row.starts_with("done in 0.4s · pp 3.7k tok/s · first token 2ms"),
         "the sample is left out of the line, the prompt rate is not: {row:?}"
     );
-    // A row too narrow for any rate keeps the words and the time.
     let narrow = rule_after(40, Some(quick()), 400).expect("the time is said");
     assert!(
         narrow.starts_with("done in 0.4s") && !narrow.contains("tok/s"),
@@ -370,7 +353,6 @@ fn a_turn_under_a_second_with_only_samples_or_no_rate_stays_silent_as_before() {
         None,
         "a quick turn the host sent no figures for says nothing, as it always did"
     );
-    // The edge of the rule: a turn of a second still says its time with samples only, as it always did.
     let said =
         rule_after(100, Some(samples), 1_000).expect("a second is said whatever it measured");
     assert!(said.starts_with("done in 1s "), "{said:?}");

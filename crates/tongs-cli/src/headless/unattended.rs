@@ -1,31 +1,18 @@
-//! The approver of a run with nobody to ask. The core's gate decides, for the chat and for `tongs run PROMPT` alike,
-//! which calls run, which are refused and which ask ([`ApprovalGate::judge_under`](tongs_core::tools::ApprovalGate)): this
-//! is only the seat that answers an ask. The chat's answers with a card; this one answers with a refusal the model reads,
-//! so the run goes on and nothing waits for a key that cannot come.
-//!
-//! The refusal is named (`needs_approval`) and says which mode or rule would have let the call run, in the words the
-//! command line and the config file use, so the model (and the person reading the journal) can say what to change.
-
 use tongs_core::tools::{
     ApprovalError, ApprovalMode, ApprovalRequest, Approver, BUILTIN, BoxFuture, Decision, Effect,
     Guard, Rule,
 };
 
-/// The name of a refusal for want of someone to ask: the model reads it, the summary counts it, a script matches on it.
 pub(crate) const NEEDS_APPROVAL: &str = "needs_approval";
 
-/// The name of a refusal for a frozen read-only path (`--freeze` / `permissions.frozen`) in an unattended run.
 pub(crate) const FROZEN: &str = "frozen";
 
-/// Leading prefix of an unattended frozen-path refusal (`frozen: <path> is read-only in this run`).
 pub(crate) const FROZEN_PREFIX: &str = "frozen: ";
 
-/// The most characters of a call's description the refusal quotes.
 // PIN(2026-12-11): design value [d]: one line of a tool result; a long command is cut with an ellipsis and the journal
 // keeps it whole.
 const SHOWN: usize = 160;
 
-/// The approver that refuses every call it is asked about.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Unattended;
 
@@ -43,8 +30,6 @@ impl Approver for Unattended {
     }
 }
 
-/// What the call would do, in one line: the effects as the approval card describes them, and the protected place when it
-/// touches one.
 fn what(request: &ApprovalRequest) -> String {
     let effects: Vec<String> = request.effects().iter().map(Effect::describe).collect();
     let mut text = if effects.is_empty() {
@@ -61,9 +46,6 @@ fn what(request: &ApprovalRequest) -> String {
     }
 }
 
-/// The allow rule that would let this call run, in the config file's words: a command is `shell(<the command>)`, any other
-/// tool is its name. `None` when no rule can cover it: a command with an operator (`;`, `&&`, a pipe, a redirect) is never
-/// matched by an allow rule, and a protected place asks whatever the rules say.
 fn rule_for(request: &ApprovalRequest) -> Option<String> {
     if request.guard().is_some() {
         return None;
@@ -87,9 +69,6 @@ fn rule_for(request: &ApprovalRequest) -> Option<String> {
     Rule::allow(&text, &BUILTIN).ok().map(|_| text)
 }
 
-/// The ways to let the call run, as the refusal lists them: the mode that lets its effects through without asking
-/// (`edits` for a write or a move, never for a command or an MCP call), `all`, and an allow rule. A protected place has
-/// `all` alone.
 fn ways(request: &ApprovalRequest) -> Vec<String> {
     let mut ways = Vec::new();
     let edits = request.guard().is_none()
@@ -108,7 +87,6 @@ fn ways(request: &ApprovalRequest) -> Vec<String> {
     ways
 }
 
-/// `a`, `a or b`, `a, b, or c`.
 fn joined_with_or(ways: &[String]) -> String {
     match ways {
         [] => String::new(),
@@ -118,7 +96,6 @@ fn joined_with_or(ways: &[String]) -> String {
     }
 }
 
-/// The target path(s) of a frozen-path refusal, formatted for the model as shown relative to the work folder.
 fn frozen_target(request: &ApprovalRequest) -> String {
     let mut paths: Vec<String> = Vec::new();
     for effect in request.effects() {
@@ -148,10 +125,6 @@ fn frozen_target(request: &ApprovalRequest) -> String {
     }
 }
 
-/// The refusal the model reads for a call that would have asked:
-/// - for a frozen path (`Guard::Frozen`), `frozen: <path> is read-only in this run` (whatever hook verdict accompanied
-///   it), so the model can take another route while the run continues;
-/// - otherwise `needs_approval: <what> asks, and a headless run has no one to ask — run with <ways>`.
 pub(crate) fn refusal(request: &ApprovalRequest) -> String {
     if request.guard() == Some(Guard::Frozen) {
         return format!(

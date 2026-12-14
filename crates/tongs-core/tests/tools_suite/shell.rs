@@ -1,6 +1,3 @@
-//! `shell` on fixed commands, on a real `sh` (design §7.5). Every command is a literal in this file; no test lets a
-//! model choose one (AGENTS.md "Never run a model-chosen command"). Process-group tests prove a grandchild is gone by
-//! asking `ps` about the pid the command wrote into the temporary directory.
 #![cfg(unix)]
 
 use std::fs;
@@ -20,7 +17,6 @@ use tongs_core::workfolder::WorkFolder;
 
 use crate::support::{TEST_GRACE, TEST_PATH, TempDir, bounded, cx_with, shell_config};
 
-/// A folder, a context and the tool.
 struct Rig {
     dir: TempDir,
     cx: ToolCx,
@@ -46,7 +42,6 @@ impl Rig {
         self.tool.plan(&args.to_string(), &self.cx)
     }
 
-    /// Runs `command` and returns the typed report, failing the test instead of hanging when it takes too long.
     async fn run(&self, args: serde_json::Value) -> ShellReport {
         let plan = self.plan(&args).expect("the call plans");
         let cancel = CancellationToken::new();
@@ -64,7 +59,6 @@ impl Rig {
     }
 }
 
-/// Waits until `path` holds a pid and returns it.
 async fn pid_in(path: &Path) -> i32 {
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -83,7 +77,6 @@ async fn pid_in(path: &Path) -> i32 {
     }
 }
 
-/// Waits until the file `path` exists.
 async fn file_exists(path: &Path) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !path.exists() {
@@ -96,7 +89,6 @@ async fn file_exists(path: &Path) {
     }
 }
 
-/// Whether process `pid` still runs. A zombie that nobody has collected yet is not running.
 fn running(pid: i32) -> bool {
     let out = std::process::Command::new("ps")
         .args(["-o", "stat=", "-p", &pid.to_string()])
@@ -109,7 +101,6 @@ fn running(pid: i32) -> bool {
     !state.is_empty() && !state.starts_with('Z')
 }
 
-/// Waits up to 5 s for `pid` to be gone.
 async fn gone_within_5s(pid: i32) -> bool {
     let deadline = Instant::now() + Duration::from_secs(5);
     while Instant::now() < deadline {
@@ -121,10 +112,7 @@ async fn gone_within_5s(pid: i32) -> bool {
     false
 }
 
-/// A command that starts a long sleeper in its own background, writes the sleeper's pid, and waits.
 const SLEEPER: &str = "sleep 300 & echo $! > gc.pid; wait";
-
-// ---- the clauses of §7.5 -----------------------------------------------------------------------------------------
 
 #[tokio::test]
 async fn the_command_runs_through_sh_dash_c() {
@@ -253,7 +241,6 @@ async fn a_working_directory_swapped_for_a_link_after_the_plan_is_refused_at_the
 #[tokio::test]
 async fn standard_input_is_closed() {
     let rig = Rig::new("stdin_closed");
-    // `cat` reads standard input to its end; an open input would hold it until the timeout, and the result would say so.
     let report = rig
         .run(json!({"command": "cat; echo after-cat", "timeout_s": 10}))
         .await;
@@ -325,9 +312,9 @@ async fn the_timeout_is_never_above_the_hosts_limit() {
         Some(Millis::new(3_600_000)),
         "and the report remembers what was asked"
     );
-    // Re-pinned 2026-12-13: a result that ended on the timeout ends with the line that names which limit it was
-    // and what to do next, so a model that ran into the longest limit is told to split the job. Red before the change:
-    // nothing followed "before\n". Every line it had is still there, in its place.
+    // RE-PIN(2026-12-13): a result that ended on the timeout ends with the line that names which limit it was and what
+    // to do next, so a model that ran into the longest limit is told to split the job. Red before the change: nothing
+    // followed "before\n". Every line it had is still there, in its place.
     assert_eq!(
         report.render(),
         "exit_code: none (timed_out after 1 s; the command and the processes it started were ended)\nnote: timeout_s 3600 s is above the limit; 1 s was used\nbefore\nnote: 1 s is the longest a command may run. Split the job into steps that each finish in time.\n",
@@ -362,8 +349,8 @@ async fn a_timeout_ends_the_command_and_keeps_its_output_so_far() {
         .run(json!({"command": "echo started; echo oops >&2; sleep 300"}))
         .await;
     assert_eq!(report.ended, Ended::TimedOut, "timed_out is named");
-    // Re-pinned 2026-12-13, as above: the result ends with which limit it was (here the default, since the
-    // call named none) and what to do next. Red before the change: the result ended at "oops\n".
+    // RE-PIN(2026-12-13): as above: the result ends with which limit it was (here the default, since the call named
+    // none) and what to do next. Red before the change: the result ended at "oops\n".
     assert_eq!(
         report.render(),
         "exit_code: none (timed_out after 400 ms; the command and the processes it started were ended)\nstarted\noops\nnote: no timeout_s was given, so the default of 400 ms ended it. A command that needs longer takes timeout_s, up to 600 s; a job that needs more than that must be split into steps that each finish in time.\n",
@@ -443,7 +430,6 @@ async fn a_command_that_ended_on_its_own_is_told_nothing_of_limits() {
 
 #[test]
 fn the_tools_description_names_the_limits_a_call_gets_by_default() {
-    // The numbers are the constants `ShellConfig` starts from; a description that said others would be a second list.
     let config = shell_config(&[]);
     let tool = ShellTool::for_model().expect("the built-in spec is valid");
     let description = tool.spec().description();
@@ -605,7 +591,6 @@ async fn terminate_comes_before_kill_so_a_command_can_clean_up() {
 #[tokio::test]
 async fn a_command_that_ignores_terminate_is_killed_after_the_grace_period() {
     let rig = Rig::new("term_ignored");
-    // The trap is the first statement, so it is set when the pid is written; the sleeper inherits it.
     let command = "trap '' TERM; sleep 300 & echo $! > gc.pid; while :; do sleep 1; done";
     let plan = rig.plan(&json!({"command": command})).expect("plans");
     let cancel = CancellationToken::new();
@@ -630,13 +615,8 @@ async fn a_command_that_ignores_terminate_is_killed_after_the_grace_period() {
     );
 }
 
-/// The last line of a result whose command ended on its own with a process it started still in its group (issue #19):
-/// what became of it, no pid, and the two ways to get the job done. The recipe is one that works on Linux and on macOS
-/// (which has no `setsid` program): perl is in `/usr/bin` on both.
 const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
 
-/// The recipe of [`LEFT_RUNNING`], with a job in place of `JOB`: the job runs in a session of its own, and the command
-/// ends only once it has left the command's process group.
 const DETACHED_JOB: &str = "perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' sh -c 'sleep 1; echo done > detached.done' > job.log 2>&1";
 
 #[tokio::test]
@@ -645,9 +625,9 @@ async fn a_command_that_leaves_a_background_process_does_not_keep_the_call_waiti
     let report = rig
         .run(json!({"command": "sleep 300 & echo $! > gc.pid; echo started", "timeout_s": 60}))
         .await;
-    // RE-PIN 2026-12-13, issue #19: the result ended at "started\n", so a model took exit 0 for the job having
-    // started while what the command left in its group had been killed with it. The red line before the re-pin:
-    // `left: "exit_code: 0\nstarted\n"`.
+    // RE-PIN(2026-12-13): issue #19: the result ended at "started\n", so a model took exit 0 for the job having started
+    // while what the command left in its group had been killed with it. The red line before the re-pin: `left:
+    // "exit_code: 0\nstarted\n"`.
     assert_eq!(
         report.render(),
         format!("exit_code: 0\nstarted\n{LEFT_RUNNING}\n"),
@@ -662,10 +642,6 @@ async fn a_command_that_leaves_a_background_process_does_not_keep_the_call_waiti
 
 #[tokio::test]
 async fn a_job_left_running_for_later_never_runs_and_the_result_says_it_was_stopped() {
-    // The issue's own form, `(sleep 5; touch its.log) &`: the job's log is never made, because the subshell is ended
-    // before its first sleep does. Measured the same way before the change, on macOS 27.2.1 and on Linux aarch64 with
-    // `sh` as dash, by a stand-in for the executor's discipline (own group, kill the group at the reap): exit 0,
-    // `started`, the subshell gone, no log.
     let rig = Rig::new("background_job");
     let report = rig
         .run(json!({"command": "(sleep 5; touch its.log) & echo $! > job.pid; echo started"}))
@@ -688,10 +664,6 @@ async fn a_job_left_running_for_later_never_runs_and_the_result_says_it_was_stop
 
 #[tokio::test]
 async fn parallel_nested_background_subshells_never_leave_a_grandchild_holding_output() {
-    // Regression for the macOS (XNU) mid-fork race where a background subshell's grandchild
-    // (`(sleep 5; touch its.log) &`) enters the process group right after one SIGKILL at the
-    // reap and holds the output pipe open past DRAIN_WAIT. Running twelve concurrently under
-    // parallel fork contention proves re-killing until ESRCH/EPERM closes the pipe cleanly.
     let mut set = tokio::task::JoinSet::new();
     for i in 0..12_usize {
         set.spawn(async move {
@@ -722,9 +694,6 @@ async fn parallel_nested_background_subshells_never_leave_a_grandchild_holding_o
 
 #[tokio::test]
 async fn a_job_started_in_a_session_of_its_own_outlives_the_call_and_is_not_said_to_be_stopped() {
-    // The recipe the note gives. The launcher is the command's main process, so it is not ended by a `&`: it ends
-    // only once the job wrote to it from a session of its own. Nothing of the command is in its group then, so there is
-    // no such line; the job's output is in its log, so nothing holds the command's output either.
     let rig = Rig::new("background_detached");
     let plan = rig
         .plan(&json!({"command": DETACHED_JOB, "timeout_s": 60}))
@@ -751,8 +720,6 @@ async fn a_job_started_in_a_session_of_its_own_outlives_the_call_and_is_not_said
 #[tokio::test]
 async fn nothing_a_command_leaves_behind_can_add_output_after_its_exit() {
     let rig = Rig::new("no_late_output");
-    // The subshell would print once the test makes `go`, which it does after the exit was delivered. Ending the group at
-    // the exit ends the subshell first, so the result is what was written up to the exit and the subshell is gone.
     let mut command = start(
         &rig,
         TEST_GRACE,
@@ -773,33 +740,19 @@ async fn nothing_a_command_leaves_behind_can_add_output_after_its_exit() {
     );
 }
 
-// ---- a process that left the group ---------------------------------------------------------------------------------
-//
-// `setsid` is how a daemon leaves its parent's process group, and what leaves cannot be ended with the group. The macOS
-// shell has no `setsid` program and perl is in `/usr/bin` on both platforms, so perl does it. Each stray writes its pid
-// in `stray.pid` after it left, and the main process waits for that file, so the exit never comes before the leaving.
-
-/// A background perl that leaves the group and writes for ever, as fast as it can, in blocks as large as a pipe holds.
 const STRAY_WRITER: &str = r#"perl -e 'use POSIX (); POSIX::setsid(); open(my $f, ">", "stray.pid") or exit 2; print $f "$$\n"; close($f); $| = 1; my $block = "x" x 65536; while (1) { print $block }' &"#;
 
-/// A background perl that leaves the group and only holds the output open.
 const STRAY_HOLDER: &str = r#"perl -e 'use POSIX (); POSIX::setsid(); open(my $f, ">", "stray.pid") or exit 2; print $f "$$\n"; close($f); sleep 300' &"#;
 
-/// The main process waits for the stray to have left.
 const UNTIL_THE_STRAY_LEFT: &str = "until [ -s stray.pid ]; do sleep 0.02; done";
 
-/// How long a call that must end by itself may take before the test calls it a hang. A call under test ends in a few
-/// hundred milliseconds; this bound only turns a hang into a failure.
 const NEVER_ENDS: Duration = Duration::from_secs(15);
 
-/// Ends the stray by the pid it wrote when the test ends, passing or not: it left the command's group, so nothing else
-/// would end it.
 struct Stray {
     pid_file: PathBuf,
 }
 
 impl Stray {
-    /// The stray of the rig's folder; make it before the call starts, so it is dropped before the folder.
     fn of(rig: &Rig) -> Self {
         Self {
             pid_file: rig.dir.join("stray.pid"),
@@ -813,14 +766,12 @@ impl Drop for Stray {
             && let Ok(pid) = text.trim().parse::<i32>()
             && is_a_running_perl(pid)
         {
-            // It may have gone since the check; then there is nothing to end.
+            // WHY: it may have gone since the check; then there is nothing to end.
             kill(Pid::from_raw(pid), Signal::SIGKILL).ok();
         }
     }
 }
 
-/// Whether `pid` is a perl that still runs: a zombie, or a pid another program took since, is not. (macOS runs a
-/// versioned perl behind `/usr/bin/perl`, so the program's name contains "perl" and need not end with it.)
 fn is_a_running_perl(pid: i32) -> bool {
     let out = std::process::Command::new("ps")
         .args(["-o", "stat=,comm=", "-p", &pid.to_string()])
@@ -873,9 +824,6 @@ async fn a_writer_that_left_the_group_cannot_keep_the_call_from_ending() {
     );
 }
 
-/// A background perl that leaves the group, holds the output open without writing, and once the file `go` exists writes
-/// a byte every 20 ms until a write fails, then makes the file `broken`. A write fails only when no process holds the
-/// read end any more, so `broken` is the evidence that the read end was closed.
 const STRAY_THAT_WRITES_ON_COMMAND: &str = r#"perl -e 'use POSIX (); POSIX::setsid(); open(my $f, ">", "stray.pid") or exit 2; print $f "$$\n"; close($f); $SIG{PIPE} = "IGNORE"; $| = 1; select(undef, undef, undef, 0.02) until -e "go"; select(undef, undef, undef, 0.02) while print "x"; open(my $g, ">", "broken") or exit 3; close($g)' &"#;
 
 #[tokio::test]
@@ -892,9 +840,6 @@ async fn the_end_of_the_drain_closes_the_read_end_so_a_writer_outside_the_group_
         (b"".as_slice(), ExitReport::Code(3), OutputEnd::HeldOpen),
         "the main process's exit, no output, and the wait for the end ran out on the held pipe"
     );
-    // The exit was delivered, so the read end is closed. Only now may the stray write; a write fails once no process
-    // holds the read end (a child that another test is starting holds a copy only until its exec), so the stray is
-    // told at once or within a few writes, and the test waits for the fact it makes, not for a length of time.
     rig.dir.file("go", "");
     file_exists(&rig.dir.join("broken")).await;
     drop(stray);
@@ -903,7 +848,6 @@ async fn the_end_of_the_drain_closes_the_read_end_so_a_writer_outside_the_group_
 #[tokio::test]
 async fn a_command_with_no_writer_outside_its_group_reports_its_output_closed() {
     let rig = Rig::new("output_closed");
-    // A block as large as a pipe holds, written before the exit: all of it is read, and the output ended on its own.
     let mut command = start(&rig, TEST_GRACE, "head -c 65536 /dev/zero; echo done").await;
     let (bytes, exit, output) = bounded("the exit", to_the_end(command.as_mut())).await;
     assert_eq!(
@@ -959,7 +903,6 @@ async fn a_cancel_that_comes_after_the_command_exited_leaves_the_exit_the_comman
                 gone_within_5s(main).await,
                 "the main process (pid {main}) exits once the stray left the group"
             );
-            // The main process is gone and the stray still holds the output: the cancel arrives while it is read out.
             trigger.cancel();
         }
     );
@@ -1000,7 +943,7 @@ async fn output_under_the_cap_is_whole_even_when_it_is_longer_than_half_of_it() 
         ..shell_config(&[])
     };
     let rig = Rig::with("cap_under", config);
-    let line = "0123456789012345678901234567890123456789012345678901234567890123456789"; // 70 bytes
+    let line = "0123456789012345678901234567890123456789012345678901234567890123456789";
     assert_eq!(
         rig.text(&format!("echo {line}")).await,
         format!("exit_code: 0\n{line}\n"),
@@ -1195,8 +1138,6 @@ async fn bad_shell_arguments_are_named_before_anything_runs() {
     );
 }
 
-// ---- the executor seat -------------------------------------------------------------------------------------------
-
 #[tokio::test]
 async fn the_local_executor_names_what_it_cannot_start() {
     let rig = Rig::new("executor_errors");
@@ -1261,7 +1202,6 @@ async fn a_finished_command_says_so_if_asked_again() {
     );
 }
 
-/// Starts `script` under `sh -c` in the rig's folder through a local executor with `grace`.
 async fn start(rig: &Rig, grace: Millis, script: &str) -> Box<dyn RunningCommand> {
     let request = ExecRequest {
         argv: vec!["/bin/sh".to_owned(), "-c".to_owned(), script.to_owned()],
@@ -1275,7 +1215,6 @@ async fn start(rig: &Rig, grace: Millis, script: &str) -> Box<dyn RunningCommand
         .expect("starts")
 }
 
-/// Reads events up to the exit: the bytes that came first, how the main process ended, and how the output did.
 async fn to_the_end(command: &mut dyn RunningCommand) -> (Vec<u8>, ExitReport, OutputEnd) {
     let mut seen = Vec::new();
     loop {
@@ -1286,33 +1225,20 @@ async fn to_the_end(command: &mut dyn RunningCommand) -> (Vec<u8>, ExitReport, O
     }
 }
 
-/// The same, without the output's end: for a command whose group may hold the pipe for a moment after the exit (a
-/// member that is being killed), so that the end of the output is not what the test is about.
 async fn to_the_exit(command: &mut dyn RunningCommand) -> (Vec<u8>, ExitReport) {
     let (seen, exit, _) = to_the_end(command).await;
     (seen, exit)
 }
 
-/// The signal a command that ended on `terminate` reports (the same number on every Unix).
 const SIGTERM: i32 = 15;
 
-/// The main process dies of the first terminate; a grandchild in its group ignores it and keeps the group alive.
-///
-/// The grandchild says it ignores terminate (the file `ready`) before the pids are written, so a test that ends the
-/// group when the pids appear never races the grandchild's `trap`. The main process's pid is in `main.pid` and written
-/// before the grandchild's.
 const SURVIVOR: &str = "(trap '' TERM; : > ready; exec sleep 300) & until [ -e ready ]; do sleep 0.02; done; echo $$ > main.pid; echo $! > gc.pid; wait";
 
-/// The same, but the output is closed first, in the main process and in the grandchild.
 const SURVIVOR_AFTER_THE_OUTPUT_CLOSED: &str = "(trap '' TERM; : > ready; exec sleep 300 >&- 2>&-) & until [ -e ready ]; do sleep 0.02; done; echo $$ > main.pid; echo $! > gc.pid; exec >&- 2>&-; wait";
 
-/// A command whose output is closed while its main process waits, with a sleeper in its group.
 const SLEEPER_AFTER_THE_OUTPUT_CLOSED: &str =
     "sleep 300 >&- 2>&- & P=$!; exec >&- 2>&-; echo $P > gc.pid; wait";
 
-/// Cuts `end` off while it winds the group down, in the same place every run. Its first poll sends terminate and waits
-/// for the main process; once that process is gone (`main`, which the test waits for), its second poll reaps it and
-/// goes on to wait for the rest of the group, and it is dropped there. No clock decides where.
 async fn cut_off_end_after_the_main_process_exits(command: &mut dyn RunningCommand, main: i32) {
     let mut end = std::pin::pin!(command.end());
     assert!(
@@ -1329,7 +1255,6 @@ async fn cut_off_end_after_the_main_process_exits(command: &mut dyn RunningComma
     );
 }
 
-/// Polls `future` once; whether it finished in that poll.
 async fn polled_to_the_end<F: std::future::Future + ?Sized>(future: std::pin::Pin<&mut F>) -> bool {
     tokio::select! {
         biased;
@@ -1396,9 +1321,6 @@ async fn when_end_returns_no_member_of_the_group_is_left_alive() {
     );
 }
 
-/// The main process dies of terminate at once; a grandchild takes terminate, works for a moment (its handler), says it
-/// is done (the file `cleaned`) and exits. Its loop runs a short foreground command, so the handler starts only when that
-/// one ends: killing the group right after the main process died would come first.
 const WINDS_DOWN_AFTER_THE_MAIN_PROCESS: &str = "(trap 'sleep 0.05; : > cleaned; exit 0' TERM; : > ready; while :; do sleep 0.02; done) & until [ -e ready ]; do sleep 0.02; done; wait";
 
 #[tokio::test]
@@ -1421,7 +1343,6 @@ async fn members_of_the_group_get_the_grace_to_wind_down_after_the_main_process_
     );
 }
 
-/// A command that closes its output, says so (the file `closed`), and exits when the test makes the file `go`.
 const CLOSES_ITS_OUTPUT_THEN_WAITS: &str =
     "exec >&- 2>&-; : > closed; until [ -e go ]; do sleep 0.02; done; exit 3";
 

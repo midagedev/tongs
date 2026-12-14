@@ -1,5 +1,3 @@
-//! The project file: what is read and what is refused, the system text made of it, and the text of each refusal.
-
 use std::fs;
 
 use super::{Asker, Error, FALLBACK, LIMIT, NAME, Name, Presence, Project};
@@ -7,17 +5,14 @@ use crate::app::tests::dir::TempDir;
 use crate::args::ProjectFile;
 use crate::exit::Exit;
 
-/// The size of the limit as a length.
 fn limit() -> usize {
     usize::try_from(LIMIT).unwrap_or_else(|error| panic!("{error}"))
 }
 
-/// What the folder's project file gives as a project, when it is read.
 fn read(dir: &TempDir) -> Result<Project, Error> {
     Project::read(ProjectFile::Read, dir.path())
 }
 
-/// The file found in the folder.
 fn found(dir: &TempDir) -> String {
     match Presence::look(dir.path()) {
         Ok(Presence::Found(found)) => found.text,
@@ -25,7 +20,6 @@ fn found(dir: &TempDir) -> String {
     }
 }
 
-/// The refusal the folder's file gives.
 fn refused(dir: &TempDir) -> Error {
     match Presence::look(dir.path()) {
         Err(error) => error,
@@ -249,7 +243,6 @@ fn the_two_names_are_the_two_the_help_and_the_headings_name() {
     assert_eq!((NAME, FALLBACK), ("AGENTS.md", "CLAUDE.md"));
 }
 
-/// Two names of one file: the text was read, so no file was left unread, whichever name is the link.
 #[cfg(unix)]
 #[test]
 fn two_names_of_one_file_are_one_file_and_nothing_is_said_to_be_unread() {
@@ -266,7 +259,6 @@ fn two_names_of_one_file_are_one_file_and_nothing_is_said_to_be_unread() {
         None,
         "both names lead to the file that was read"
     );
-    // AGENTS.md a link to CLAUDE.md, and the other way round.
     fs::remove_file(dir.path().join(NAME)).unwrap_or_else(|error| panic!("{error}"));
     fs::remove_file(dir.path().join(FALLBACK)).unwrap_or_else(|error| panic!("{error}"));
     let claude = dir.write(FALLBACK, "CLAUDE.md is the file.\n");
@@ -304,7 +296,6 @@ fn a_file_of_exactly_the_limit_is_read_and_one_byte_more_is_refused_not_cut() {
         matches!(refused(&dir), Error::TooLarge { .. }),
         "one byte over is refused"
     );
-    // Far over the limit: refused as well, and never read whole (the read stops one byte past the limit).
     dir.write(NAME, "a".repeat(limit() * 8));
     assert!(matches!(refused(&dir), Error::TooLarge { .. }));
 }
@@ -312,7 +303,6 @@ fn a_file_of_exactly_the_limit_is_read_and_one_byte_more_is_refused_not_cut() {
 #[test]
 fn the_limit_counts_bytes_not_characters() {
     let dir = TempDir::new("project-bytes");
-    // 2-byte characters: half the limit in characters is the limit in bytes, and one more is over.
     dir.write(NAME, "é".repeat(limit() / 2));
     assert_eq!(found(&dir).len(), limit());
     dir.write(NAME, "é".repeat(limit() / 2 + 1));
@@ -328,7 +318,6 @@ fn a_file_that_is_not_utf8_is_refused_with_the_offset_of_the_first_bad_byte() {
         panic!("{error:?}")
     };
     assert_eq!(*valid_up_to, 3);
-    // The size check comes first: a long file of bad bytes is a long file.
     dir.write(NAME, vec![0xff; limit() + 1]);
     assert!(matches!(refused(&dir), Error::TooLarge { .. }));
 }
@@ -337,7 +326,6 @@ fn a_file_that_is_not_utf8_is_refused_with_the_offset_of_the_first_bad_byte() {
 fn a_name_that_is_not_a_file_is_refused_by_name() {
     let dir = TempDir::new("project-folder");
     fs::create_dir(dir.path().join(NAME)).unwrap_or_else(|error| panic!("{error}"));
-    // Opening a folder succeeds on Unix and fails on Windows; either way it is a refusal and not a project file.
     assert!(
         matches!(
             refused(&dir),
@@ -357,8 +345,6 @@ fn a_named_pipe_is_refused_by_name_not_waited_for() {
         .status()
         .unwrap_or_else(|error| panic!("mkfifo: {error}"));
     assert!(made.success(), "mkfifo");
-    // Opening a pipe for reading waits until someone opens it for writing, so the look is made on a thread: if it
-    // waited here, this test would wait with it (and be found by the CI job's limit, not by a clock of its own).
     let (sent, answered) = std::sync::mpsc::channel();
     let folder = dir.path().to_path_buf();
     std::thread::spawn(move || sent.send(Presence::look(&folder).map(|_| ())).ok());
@@ -371,7 +357,6 @@ fn a_named_pipe_is_refused_by_name_not_waited_for() {
 #[test]
 fn a_folder_that_cannot_be_looked_in_is_unreadable_not_absent() {
     let dir = TempDir::new("project-unreadable");
-    // The "folder" is a file, so nothing can be opened below it: not `NotFound`, which would be "absent".
     let file = dir.write("plain", "x");
     match Presence::look(&file) {
         Err(Error::Unreadable { path, .. }) => assert_eq!(path, file.join(NAME)),
@@ -392,8 +377,6 @@ fn without_the_file_policy_nothing_is_looked_at_so_nothing_is_refused() {
 
 #[test]
 fn the_system_text_is_the_file_untouched_its_line_ends_and_trailing_blank_lines_too() {
-    // Behaviour change (a script run no longer reads the project file; the first-hour review, 2026-12-10): a script run no longer reads the file, so there is no script text to join
-    // after it, and the blank-line separator is gone with it. What remains is the file as it is.
     let dir = TempDir::new("project-order");
     for text in ["Project rules.\n", "Project rules.\n\n\n", "Project rules."] {
         dir.write(NAME, text);
@@ -426,7 +409,6 @@ fn a_missing_file_makes_no_system_message() {
     assert_eq!(absent.system_text(), None);
 }
 
-/// A link named [`NAME`] in the folder, to `target`.
 #[cfg(unix)]
 fn link(dir: &TempDir, target: &std::path::Path) {
     std::os::unix::fs::symlink(target, dir.path().join(NAME))
@@ -437,7 +419,6 @@ fn link(dir: &TempDir, target: &std::path::Path) {
 #[test]
 fn a_link_whose_target_is_missing_is_refused_by_name_and_names_the_target_not_read_as_no_file() {
     let dir = TempDir::new("project-dangling");
-    // The example of the review: `AGENTS.md -> CLAUDE.md`, and `CLAUDE.md` is gone.
     link(&dir, std::path::Path::new("CLAUDE.md"));
     let error = refused(&dir);
     let Error::DanglingLink { path, target } = &error else {
@@ -453,7 +434,6 @@ fn a_link_whose_target_is_missing_is_refused_by_name_and_names_the_target_not_re
         "{text}"
     );
     assert_eq!(error.exit(), Exit::Config);
-    // With a file at the target the same link is read: the refusal was about the missing target.
     dir.write("CLAUDE.md", "now there");
     assert_eq!(found(&dir), "now there");
 }

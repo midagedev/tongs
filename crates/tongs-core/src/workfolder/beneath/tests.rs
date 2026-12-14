@@ -1,8 +1,4 @@
 #![cfg(unix)]
-//! `Dir` on Unix: a name below a held directory is opened with nothing followed, at every place a link can stand, by both
-//! walks (the one `openat2` call Linux makes and the component walk macOS makes, which a test runs on Linux too), and a
-//! swap between the resolve and the use is a refusal. Every swap here happens between two statements of the test, so
-//! nothing depends on timing.
 
 use std::fs;
 use std::io::{self, Read as _, Write as _};
@@ -17,7 +13,6 @@ use rustix::fs::{CWD, Mode, OFlags, openat};
 use super::{Dir, Kind, Opened, Special, link_in_the_way};
 use crate::workfolder::WorkFolder;
 
-/// A temporary folder with a work folder `root` and a sibling `outside` that holds a file no tool may reach.
 struct Scratch {
     top: PathBuf,
     root: PathBuf,
@@ -40,7 +35,6 @@ impl Scratch {
         }
     }
 
-    /// The work folder, held open, by the walk `by_component` says.
     fn dir(&self, by_component: bool) -> Dir {
         let dir = Dir::root(self.root.to_str().expect("a UTF-8 path")).expect("the root opens");
         if by_component {
@@ -50,8 +44,6 @@ impl Scratch {
         }
     }
 
-    /// Replaces the directory `name` in the work folder by a link to the folder outside, keeping the directory as
-    /// `name.moved`: what a process that swaps them does between a check and a use.
     fn swap_for_a_link(&self, name: &str) {
         fs::rename(
             self.root.join(name),
@@ -83,7 +75,6 @@ impl Drop for Scratch {
     }
 }
 
-/// Runs `check` with each walk: the single `openat2` where there is one, and the walk by component.
 fn on_both_walks(check: impl Fn(bool)) {
     check(false);
     check(true);
@@ -228,9 +219,7 @@ fn a_directory_swapped_for_a_link_after_the_resolve_is_refused_and_nothing_outsi
             ["real", "file.txt"],
             "the resolver's list of names"
         );
-        // The directory is swapped for a link to the folder outside: after the check, before the use.
         scratch.swap_for_a_link("real");
-        // Each use below starts from the root and opens by descriptor; the walk the path takes is the one under test.
         let dir = |p: &crate::workfolder::WorkPath| {
             let root = p.root_dir().expect("the root opens");
             if by_component {
@@ -424,12 +413,9 @@ fn a_rename_between_two_held_folders_moves_the_name_and_stat_says_what_is_there(
     });
 }
 
-/// How long a test lets an `open` run before it calls it blocked: far longer than any open of a local name.
 const OPEN_GUARD: Duration = Duration::from_secs(20);
 
-/// A named pipe at `at`.
 fn make_pipe(at: &Path) {
-    // `rustix` has no `mknodat` on Apple targets, where this suite runs too.
     let made = std::process::Command::new("mkfifo")
         .arg(at)
         .status()
@@ -437,8 +423,6 @@ fn make_pipe(at: &Path) {
     assert!(made.success(), "mkfifo made the pipe at {at:?}: {made}");
 }
 
-/// What `names` below the work folder opens as, asked on a thread, so a call that waits for a writer fails this test by the
-/// guard and does not hang it; the thread is then let go by a writer that does not wait.
 fn opened_within_the_guard(scratch: &Scratch, by_component: bool, names: &[&str]) -> Opened {
     let dir = scratch.dir(by_component);
     let owned: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
@@ -448,7 +432,6 @@ fn opened_within_the_guard(scratch: &Scratch, by_component: bool, names: &[&str]
         sender.send(dir.open(&names)).ok();
     });
     let Ok(opened) = receiver.recv_timeout(OPEN_GUARD) else {
-        // A reader that waits for a writer is let through by a writer that does not wait; it finds none otherwise.
         let at = scratch.root.join(names.join("/"));
         openat(CWD, &at, OFlags::WRONLY | OFlags::NONBLOCK, Mode::empty()).ok();
         panic!("opening {names:?} did not return within {OPEN_GUARD:?}: it waits for a writer");

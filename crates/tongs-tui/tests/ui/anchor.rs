@@ -1,6 +1,3 @@
-//! The composer on the terminal's last rows: from the first frame, wherever the shell left its cursor, and through
-//! every commit, closing card, overlay and resize. Checked on the emulator's screen, a frame at a time.
-
 use super::scenes;
 use super::snapshots::SIZES;
 use super::support::Term;
@@ -17,7 +14,6 @@ fn ui(cols: u16, rows: u16) -> Ui {
     })
 }
 
-/// A terminal a shell has used: `above` rows of its output, the cursor under them.
 fn used(cols: u16, rows: u16, above: u16) -> Term {
     let mut term = Term::new(cols, rows);
     for n in 0..above {
@@ -26,9 +22,6 @@ fn used(cols: u16, rows: u16, above: u16) -> Term {
     term
 }
 
-/// Whether the live region ends on the terminal's last row. From eight rows up its last row is the hint row, which
-/// may be blank (a turn that is stopping has no keys to offer), under a composer row that never is; below that the
-/// composer or a queued message is the last row.
 fn on_the_last_row(term: &Term) -> bool {
     let rows = term.screen_rows();
     let filled = |back: usize| {

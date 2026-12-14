@@ -1,9 +1,3 @@
-//! The requests the fake refuses, and how it words the refusal: a 400 in the captured error shape.
-//!
-//! Two sets of refusals (see `request.rs`): the ones every profile makes (the captured `40-bad-messages` and
-//! `41-bad-json`, and the type checks bloomery's source makes), and the ones only the OpenAI-wire profiles make
-//! (`Plain`, `Hosted`: a tool spec, a tool call's arguments, a tool result), which no captured server makes.
-
 use serde_json::{Value, json};
 use tongs_fake::{ErrorCode, ErrorObject, Profile, Reply, StatusCode};
 
@@ -18,8 +12,6 @@ const ALL: [Profile; 4] = [
     Profile::Bloomery,
 ];
 
-/// What `param` an error of this profile carries for a refusal that names `field`: bloomery and OpenAI's wire name it,
-/// `llama-server` never does.
 fn expected_param(profile: Profile, field: Option<&str>) -> Option<Value> {
     match (profile, field) {
         (Profile::Slot, _) | (Profile::Bloomery, None) => None,
@@ -32,7 +24,6 @@ fn call_of(id: &str) -> Value {
     json!({"id": id, "type": "function", "function": {"name": "f", "arguments": "{}"}})
 }
 
-/// Each malformed request, the field it names, and a word of why it is refused.
 fn refusals() -> Vec<(&'static str, String, Option<&'static str>)> {
     let hi = json!([{"role": "user", "content": "hi"}]);
     vec![
@@ -177,7 +168,6 @@ async fn the_openai_wire_also_holds_a_request_to_openai_s_tool_schema() -> Res<(
             );
             server.shutdown().await?;
         }
-        // The captured servers' sources do not refuse these, so their profiles take them.
         for profile in [Profile::Slot, Profile::Bloomery] {
             let server = start_as(profile, |builder| builder, [Reply::text("served")]).await?;
             let answer = chat(server.addr(), &body).await?;
@@ -190,7 +180,6 @@ async fn the_openai_wire_also_holds_a_request_to_openai_s_tool_schema() -> Res<(
         }
     }
 
-    // And a well-formed exchange passes on every profile.
     let whole = json!({"messages": [hi,
         {"role": "assistant", "content": "", "tool_calls": [call_of("c1")]},
         {"role": "tool", "tool_call_id": "c1", "content": "ok"}],
@@ -207,9 +196,6 @@ async fn the_openai_wire_also_holds_a_request_to_openai_s_tool_schema() -> Res<(
     Ok(())
 }
 
-/// A chat template reads an empty tool list as no tools [u: the Qwen templates test `tools` for truth; no capture sends
-/// one], so `tools: []` and no `tools` are one prompt and share a prefix. Before, the empty list made a header unit of
-/// its own and the two requests shared nothing.
 #[tokio::test]
 async fn an_empty_tool_list_is_no_tools() -> Res<()> {
     let server = start_as(

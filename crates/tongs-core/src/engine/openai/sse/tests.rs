@@ -1,16 +1,11 @@
-//! The decoder against a table of streams, each split at every byte offset, at every pair of offsets, and one byte at a
-//! time: the events must not depend on where the chunk boundaries fall.
-
 use std::cell::Cell;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
 use super::*;
 
-/// An event as the tests compare it: its name and its data, as text.
 type Seen = (Option<String>, String);
 
-/// What the decoder dispatches for `chunks`, fed in order; `finish` ends the body after the last one.
 fn decode(chunks: &[&[u8]], finish: bool) -> Vec<Seen> {
     let mut decoder = SseDecoder::default();
     let mut seen = Vec::new();
@@ -34,13 +29,10 @@ fn decode(chunks: &[&[u8]], finish: bool) -> Vec<Seen> {
     seen
 }
 
-/// A stream and what it holds.
 struct Fixture {
     name: &'static str,
     bytes: &'static [u8],
-    /// The events once the body has ended.
     events: &'static [(Option<&'static str>, &'static str)],
-    /// The events that blank lines alone dispatch, before the body ends.
     before_end: &'static [(Option<&'static str>, &'static str)],
 }
 
@@ -264,7 +256,6 @@ fn one_byte_at_a_time_changes_nothing() {
 
 #[test]
 fn a_cr_ending_one_chunk_and_an_lf_opening_the_next_are_one_line_end() {
-    // Read as two line ends the LF would be a blank line, and "data: a" would be dispatched before "data: b" joined it.
     assert_eq!(
         decode(&[b"data: a\r", b"\ndata: b\r\n\r\n"], true),
         owned(&[(None, "a\nb")]),
@@ -279,7 +270,6 @@ fn a_cr_ending_one_chunk_and_an_lf_opening_the_next_are_one_line_end() {
 
 #[test]
 fn the_edge_moves_by_the_table_and_no_other_way() {
-    // `open_chunk`: only a chunk with a first byte settles a CR that ended the last one, and only an LF is skipped.
     let opened = [
         (Edge::Fresh, Some(b'\n'), (Edge::Fresh, 0)),
         (Edge::Fresh, Some(b'x'), (Edge::Fresh, 0)),
@@ -298,7 +288,6 @@ fn the_edge_moves_by_the_table_and_no_other_way() {
             "{edge:?} opening a chunk that starts with {first:?}"
         );
     }
-    // `read_line`: a mark is possible on the first line only, and only a CR ending a chunk leaves one waiting.
     for edge in [Edge::Fresh, Edge::Clean, Edge::AfterCr] {
         let bom = if edge == Edge::Fresh {
             Bom::Possible
@@ -414,9 +403,6 @@ fn data_lines_without_a_blank_line_cannot_grow_without_bound() {
     );
 }
 
-/// A line of 1 MiB fed one byte at a time, each byte its own chunk, as a slow server could send it: the event's `data`
-/// after `data: `, the closing blank line sent whole. Calls `check(fed, scanned)` before each 4096th byte, with how many
-/// bytes the decoder has been fed and how many it has been asked to scan, and returns the bytes of the event's `data`.
 fn fed_one_byte_at_a_time(mut check: impl FnMut(usize, usize)) -> usize {
     let scanned = Cell::new(0_usize);
     let mut scan = |haystack: &[u8]| {
@@ -448,9 +434,6 @@ fn fed_one_byte_at_a_time(mut check: impl FnMut(usize, usize)) -> usize {
 
 #[test]
 fn a_long_line_fed_one_byte_at_a_time_is_scanned_once() {
-    // Scanning the tail again at every byte would look at a million times half a million bytes: minutes. Counted, not
-    // timed: the decoder is asked to scan each byte it is fed once, so the count at any point is the bytes fed so far.
-    // A decoder that rescans is over it at the first check, 4096 bytes in, and the loop stops there.
     let count = fed_one_byte_at_a_time(|fed, scanned| {
         assert_eq!(
             scanned, fed,
@@ -463,9 +446,6 @@ fn a_long_line_fed_one_byte_at_a_time_is_scanned_once() {
 #[test]
 #[ignore = "wall-clock budget: run on a quiet machine, `just budgets`"]
 fn a_long_line_fed_one_byte_at_a_time_stays_inside_the_budget() {
-    // The count above is what "scanned once" stands for; this is the time of the same feed, for a decoder whose scan
-    // is cheap per byte and wrong in another way. The bound is far above a linear scan (tens of milliseconds) and far
-    // below a rescan (minutes), for a slow shared runner.
     const BUDGET: Duration = Duration::from_secs(5);
     let started = Instant::now();
     let count = fed_one_byte_at_a_time(|fed, _| {
@@ -480,7 +460,6 @@ fn a_long_line_fed_one_byte_at_a_time_stays_inside_the_budget() {
 
 #[test]
 fn memory_follows_the_largest_event_not_the_length_of_the_stream() {
-    // 4 MiB of 150-byte events in network-sized chunks: nothing the decoder keeps grows with the stream.
     let event = format!("data: {}\n\n", "x".repeat(140));
     let stream = event.repeat(4 * 1024 * 1024 / event.len());
     let mut decoder = SseDecoder::default();

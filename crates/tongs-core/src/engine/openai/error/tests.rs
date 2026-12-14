@@ -1,5 +1,3 @@
-//! The error object in each shape servers send it, and the retry class of each failure (design §6.3).
-
 use super::*;
 
 fn http(status: u16, kind: Option<&str>, message: &str, retry_after: Option<u64>) -> OpenAiError {
@@ -213,10 +211,10 @@ fn each_http_failure_has_the_class_design_6_3_gives_it() {
         ),
         ("501", http(501, None, "", None), Retry::Final),
         ("401", http(401, None, "", None), Retry::Final),
-        // RE-PIN 2026-12-12: 429 was `Final` under the name "429 is not in the table": design §6.3 listed no rate limit,
-        // and a run that met one ended at once (a hosted service's burst of 429s ended
-        // a run at 0.5 s with exit 75). The class is `Transient` now, with the server's delay. FAIL-first: before the
-        // change this row read `Retry::Final`.
+        // RE-PIN(2026-12-12): 429 was `Final` under the name "429 is not in the table": design §6.3 listed no rate
+        // limit, and a run that met one ended at once (a hosted service's burst of 429s ended a run at 0.5 s with exit
+        // 75). The class is `Transient` now, with the server's delay. FAIL-first: before the change this row read
+        // `Retry::Final`.
         (
             "429 is transient and carries the delay",
             http(429, None, "", Some(1000)),

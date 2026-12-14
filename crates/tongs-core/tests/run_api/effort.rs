@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! `reasoning_effort`, a request field a host may set (design §3.4): a session that sets none sends the request every
-//! earlier build sent; one that sets it sends it in every request, records it in each `assistant` entry's request
-//! fields, and a reopened session goes on with the one its last request was sent with until the host says another.
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::run::{Session, SessionSpec, UserInput};
@@ -16,8 +13,6 @@ async fn ask(session: &Session, text: &str) {
         .unwrap();
 }
 
-/// The reasoning fields each request the engine saw carried, in order: the `reasoning_effort` word, or `thinking:` and the
-/// switch's `type`.
 fn efforts(rig: &Rig) -> Vec<Option<String>> {
     rig.engine
         .seen()

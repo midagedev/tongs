@@ -2,39 +2,28 @@ use std::sync::{Arc, Mutex};
 
 use super::*;
 
-/// Whether `error` is the refusal of a write to a terminal that is handed over.
 fn is_handed_over(error: &io::Error) -> bool {
     matches!(error.get_ref(), Some(inner) if inner.is::<HandedOver>())
 }
 
-/// The terminal's attributes as the fake models them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Attr {
-    /// As the shell gave them: what the chat found when it started.
     #[default]
     Cooked,
-    /// What raw mode sets.
     Raw,
-    /// What a program that was killed in the middle of its work left (not the chat's, and not raw mode's).
     Left,
 }
 
-/// What a fake terminal was asked, in order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Asked {
     Wrote(Vec<u8>),
     RawOn,
     RawOff,
     FlushInput,
-    /// The attributes were read.
     Cooked,
-    /// The attributes were set to these.
     Restore(Attr),
 }
 
-/// A terminal that records, and can be told to fail its writes. Its attributes behave as crossterm's raw mode does to a
-/// real terminal's: entering raw mode remembers what it finds as the attributes to restore (unless it is on already),
-/// and leaving it sets them and forgets them.
 #[derive(Default)]
 struct Fake {
     log: Arc<Mutex<Vec<Asked>>>,
@@ -62,12 +51,10 @@ impl Fake {
             .collect()
     }
 
-    /// The attributes the terminal has now.
     fn attributes(&self) -> Attr {
         self.attributes.lock().map(|attr| *attr).unwrap_or_default()
     }
 
-    /// What a program running on the terminal does to its attributes.
     fn left(&self, attr: Attr) {
         if let Ok(mut attributes) = self.attributes.lock() {
             *attributes = attr;
@@ -82,7 +69,6 @@ impl Tty for Fake {
         if self.fails {
             return Err(io::Error::from(io::ErrorKind::BrokenPipe));
         }
-        // As the real one: no bytes, no write(2).
         if bytes.is_empty() {
             return Ok(());
         }
@@ -330,7 +316,6 @@ fn the_alternate_screen_is_left_first_and_only_when_the_bytes_written_entered_it
 
 #[test]
 fn whoever_gives_the_terminal_back_first_writes_the_undoing_and_the_second_writes_nothing() {
-    // The loop's end first, then the panic hook of another thread.
     let loop_first = held(Keys::Disambiguated);
     loop_first.give_back(b"last", &[]).expect("the loop's end");
     let after_loop = loop_first.tty.log();
@@ -343,7 +328,6 @@ fn whoever_gives_the_terminal_back_first_writes_the_undoing_and_the_second_write
         "the hook after the loop's end writes nothing: no second undoing, no fresh line"
     );
 
-    // The hook first, then the loop's end.
     let hook_first = held(Keys::Disambiguated);
     hook_first.give_back(&[], FRESH).expect("the hook");
     let after_hook = hook_first.tty.log();
@@ -404,11 +388,8 @@ fn every_step_of_giving_back_is_tried_whatever_an_earlier_one_did() {
     );
 }
 
-/// What a fake terminal answers to the keyboard question.
 type Answer = fn() -> io::Result<bool>;
 
-/// Takes a fake terminal that answers the keyboard question with `answer`; returns it, the keys its answer gave, and
-/// what the fake had been asked when the question came.
 fn taken(answer: Answer) -> (Shared<Fake>, Keys, Vec<Asked>) {
     let at_the_question = Mutex::new(Vec::new());
     let (shared, keys) = Shared::take(Fake::default(), |tty| {
@@ -441,8 +422,6 @@ fn a_terminal_that_answers_yes_is_taken_with_the_first_level_pushed_and_gives_it
 
 #[test]
 fn a_terminal_that_answers_no_or_cannot_be_asked_is_taken_with_nothing_pushed_and_nothing_popped() {
-    // `Ok(false)`: the device attributes came and no flags. `Err`: no answer within crossterm's wait, or a tty that
-    // cannot be asked. Both are the keys a terminal without the protocol has, and neither writes a byte of its stack.
     let answers: [(&str, Answer); 2] = [
         ("no", || Ok(false)),
         ("no answer", || {
@@ -475,8 +454,6 @@ fn a_terminal_that_answers_no_or_cannot_be_asked_is_taken_with_nothing_pushed_an
 
 #[test]
 fn the_question_is_asked_with_raw_mode_on_and_before_any_byte_is_written() {
-    // Raw mode, so the answer arrives as bytes the terminal does not echo; and before the setup, so a terminal that
-    // never answers has had nothing pushed.
     for answer in [(|| Ok(true)) as Answer, || Ok(false)] {
         let (_, _, at_the_question) = taken(answer);
         assert_eq!(at_the_question, [Asked::RawOn]);
@@ -505,10 +482,6 @@ fn a_first_write_that_fails_is_the_error_and_leaves_raw_mode_off_again() {
     );
 }
 
-/// What the editor finds when it is handed the terminal: the UI's erase of its region, then the modes undone in the order
-/// a give back has them (the keyboard level popped first), then cooked, the attributes read once it is. What the chat finds
-/// when it takes it back: the attributes it kept set, raw mode, the unread input thrown away, then the modes set as they
-/// were.
 #[test]
 fn handing_the_terminal_over_undoes_the_modes_in_the_order_of_a_give_back_and_taking_it_back_sets_them_once()
  {
@@ -542,7 +515,6 @@ fn handing_the_terminal_over_undoes_the_modes_in_the_order_of_a_give_back_and_ta
             out,
             "{keys:?}: erase, modes off, cooked, the attributes kept; then the attributes set, raw, flush, modes on: each once, in that order"
         );
-        // Held again: a frame is drawn, and the terminal can be handed over a second time (a second edit).
         shared.write(b"again").expect("held again");
         shared.hand_over(&[]).expect("handed over a second time");
         shared
@@ -611,11 +583,6 @@ fn a_hand_over_from_the_alternate_screen_is_refused_and_writes_nothing() {
     shared.write(b"frame").expect("still held");
 }
 
-/// A panic, an error's end or a drop while the editor has the terminal: the chat's own modes are undone already, so
-/// the give back writes no second undoing of them and does not leave raw mode again. The editor is ended with the
-/// chat, so what it may have left is repaired as after an editor that was killed (the attributes of the hand-over
-/// set, the terminal scrubbed), and then what the caller asked for is written (the UI's last bytes, the panic hook's
-/// fresh line), once.
 #[test]
 fn a_give_back_while_the_terminal_is_handed_over_repairs_it_undoes_nothing_twice_and_writes_what_the_caller_asked()
  {
@@ -676,9 +643,6 @@ fn a_hand_over_whose_write_fails_gives_the_terminal_back_and_the_error_is_return
     );
 }
 
-/// A program that was killed on the terminal leaves it in whatever mode it had set, and raw mode's own memory of the
-/// attributes to restore is whatever it finds when it is entered again: the chat sets the attributes it found first.
-/// A real editor killed in raw mode is the pty test's; this one pins the order and the owner of the value.
 #[test]
 fn the_attributes_given_back_at_the_end_are_the_ones_the_chat_found_even_when_the_editor_left_the_terminal_raw()
  {
@@ -690,7 +654,6 @@ fn the_attributes_given_back_at_the_end_are_the_ones_the_chat_found_even_when_th
         Attr::Cooked,
         "the editor finds the attributes the chat found"
     );
-    // The editor is killed in the middle of its work.
     shared.tty.left(Attr::Left);
     shared
         .take_back(Parting::Abrupt)
@@ -802,8 +765,6 @@ fn editor_round_trip_pushes_and_pops_terminal_title_once_per_cycle() {
     set_title.extend(title::set("tongs · work"));
     shared.write(&set_title).expect("initial title");
 
-    // Three editor round trips: each hand_over pops, take_back does not push a duplicate, and the
-    // controller's next frame pushes + sets the title once (issue #28).
     for _ in 0..3 {
         shared.hand_over(&[]).expect("hand over");
         shared.take_back(Parting::Clean).expect("take back");

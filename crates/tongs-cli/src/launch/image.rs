@@ -1,6 +1,3 @@
-//! The two images of one process (Linux and macOS): the first hands the environment over and starts the program again,
-//! the second receives it. See the module above for why.
-
 use std::convert::Infallible;
 use std::ffi::OsString;
 use std::io;
@@ -15,12 +12,6 @@ use super::handoff::{self, MAX};
 use super::{LaunchError, MARKER, RETAINED, Start, carrier};
 use crate::launch::Environment;
 
-/// The descriptor the marker names, when this process was started by a first image. A marker that is not a number a
-/// handoff could be on (0, 1 and 2 are the standard streams) is refused by name: it is a variable somebody set.
-///
-/// # Errors
-///
-/// [`LaunchError::Marker`] for a value that is not a descriptor above 2.
 pub(super) fn marker(vars: &[(OsString, OsString)]) -> Result<Option<i32>, LaunchError> {
     let Some((_, value)) = vars.iter().find(|(name, _)| name == MARKER) else {
         return Ok(None);
@@ -35,7 +26,6 @@ pub(super) fn marker(vars: &[(OsString, OsString)]) -> Result<Option<i32>, Launc
         })
 }
 
-/// The variables of `vars` that the second image's own environment holds ([`RETAINED`]), where set.
 pub(super) fn retained(vars: &[(OsString, OsString)]) -> Vec<(&OsString, &OsString)> {
     RETAINED
         .iter()
@@ -47,13 +37,6 @@ pub(super) fn retained(vars: &[(OsString, OsString)]) -> Vec<(&OsString, &OsStri
         .collect()
 }
 
-/// The first image: hands `vars` over in an anonymous object ([`carrier`]) and starts `start.program` again with a small
-/// environment and the marker. It does not return on success.
-///
-/// # Errors
-///
-/// A [`LaunchError`] when the handoff is too large, the object could not be made or filled, or the program could not be
-/// started.
 pub(super) fn first(
     vars: &[(OsString, OsString)],
     start: &Start,
@@ -65,7 +48,6 @@ pub(super) fn first(
             room: MAX,
         });
     }
-    // Filled whole before the second image exists, and left open across `exec`: it was made without close-on-exec.
     let handover = carrier::make(&payload)?;
     let mut command = Command::new(&start.program);
     if let Some((name, rest)) = start.argv.split_first() {
@@ -83,13 +65,6 @@ pub(super) fn first(
     })
 }
 
-/// The second image: reads the handoff from `descriptor`, closes it, and takes the dump rights away before the
-/// variables are parsed into memory.
-///
-/// # Errors
-///
-/// A [`LaunchError`] when the descriptor cannot be opened, is not what the first image makes, cannot be read or closed,
-/// holds what is not a handoff for this process, or the system refuses to make the process undumpable.
 pub(super) fn second(descriptor: i32) -> Result<Environment, LaunchError> {
     let receive = |op| {
         move |error: Errno| LaunchError::Receive {
@@ -97,9 +72,6 @@ pub(super) fn second(descriptor: i32) -> Result<Environment, LaunchError> {
             error: io::Error::from(error),
         }
     };
-    // A descriptor cannot be adopted by its number without `unsafe` (R1), so it is opened again by name: the same object,
-    // a second descriptor of this process that the program owns and closes on `exec` (for a memory file a new open of it,
-    // read from its start). The inherited one is closed below.
     let held = open(
         format!("/dev/fd/{descriptor}"),
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
@@ -115,9 +87,6 @@ pub(super) fn second(descriptor: i32) -> Result<Environment, LaunchError> {
     let mut chunk = [0_u8; 8192];
     loop {
         match read(&held, &mut chunk[..]) {
-            // The first image filled the object and closed its end before it started this one, so nothing more is coming:
-            // the end of the file or stream, or a read that would wait, is the end of what there is, and a handoff that
-            // stops short is refused by its length.
             Ok(0) | Err(Errno::AGAIN) => break,
             Ok(count) => {
                 bytes.extend_from_slice(chunk.get(..count).unwrap_or_default());
@@ -142,9 +111,6 @@ pub(super) fn second(descriptor: i32) -> Result<Environment, LaunchError> {
     Ok(Environment::new(vars))
 }
 
-/// Gives up being dumpable (Linux): the files of `/proc/PID` that show this process's environment and memory are then
-/// the system's to read, not the same user's. `exec` sets the attribute again, so it is set here, in the image that keeps
-/// the variables.
 #[cfg(target_os = "linux")]
 fn harden() -> Result<(), LaunchError> {
     use rustix::process::{DumpableBehavior, set_dumpable_behavior};
@@ -152,8 +118,6 @@ fn harden() -> Result<(), LaunchError> {
         .map_err(|error| LaunchError::Hardening(io::Error::from(error)))
 }
 
-/// macOS reads another process's environment through `sysctl`, which the first image's small environment already answers;
-/// its memory is not readable by a process that holds no debugging right.
 #[cfg(not(target_os = "linux"))]
 fn harden() -> Result<(), LaunchError> {
     Ok(())

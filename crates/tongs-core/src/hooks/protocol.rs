@@ -1,6 +1,3 @@
-//! JSON wire protocol between `tongs` and command hooks: stdin payload encoding and strict exit-code / stdout / stderr
-//! decoding.
-
 use serde_json::{Map, Value, json};
 
 use super::types::{
@@ -10,29 +7,21 @@ use super::types::{
 };
 use crate::tools::Effect;
 
-/// Outcome of a single executed hook process before protocol interpretation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RawOutput {
-    /// Exit status code (`None` if terminated by signal; handled before reaching here).
     pub(super) code: i32,
-    /// Captured stdout bytes (up to `stdout_limit`).
     pub(super) stdout: Vec<u8>,
-    /// Whether stdout exceeded `stdout_limit`.
     pub(super) stdout_truncated: bool,
-    /// Byte limit applied to stdout capture (`OUTPUT_MAX_BYTES` or `FILTER_OUTPUT_MAX_BYTES`).
     pub(super) stdout_limit: usize,
-    /// Captured stderr bytes (up to `OUTPUT_MAX_BYTES`).
     pub(super) stderr: Vec<u8>,
 }
 
-/// Decoded single-hook outcome for `session_start`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SingleSessionStart {
     Pass,
     Add(String),
 }
 
-/// Decoded single-hook outcome for `user_prompt`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SingleUserPrompt {
     Pass,
@@ -40,11 +29,6 @@ pub(super) enum SingleUserPrompt {
     Block(String),
 }
 
-/// Decoded single-hook outcome for `pre_tool`.
-///
-/// Has no `Allow` variant: any `"allow"` string in JSON maps directly to [`Self::Pass`] so a hook can never widen
-/// admission past the approval gate.
-/// Whether a `pre_tool` rewrite also forced an interactive approval ask.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum RewriteAsk {
     No,
@@ -59,30 +43,24 @@ pub(super) enum SinglePreTool {
     Rewrite { arguments: String, ask: RewriteAsk },
 }
 
-/// Decoded single-hook outcome for `post_tool`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct SinglePostTool {
-    /// Optional shorter-or-equal replacement for the tool result text the model reads.
     pub(super) replace: Option<String>,
-    /// Optional bounded feedback text added after the turn's tool results.
     pub(super) feedback: Option<String>,
 }
 
-/// Decoded single-hook outcome for `stop`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SingleStop {
     Pass,
     Continue(String),
 }
 
-/// Decoded single-hook outcome for `pre_compact`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SinglePreCompact {
     Pass,
     Instruction(String),
 }
 
-/// Common base JSON map for every hook's stdin payload.
 fn base_object(event: HookEvent, ctx: &HookContext) -> Map<String, Value> {
     let folder = ctx.work_folder.to_string_lossy().into_owned();
     let mut map = Map::new();
@@ -94,21 +72,18 @@ fn base_object(event: HookEvent, ctx: &HookContext) -> Map<String, Value> {
     map
 }
 
-/// Encodes `session_start` stdin JSON bytes.
 pub(super) fn encode_session_start(input: &SessionStartInput) -> Vec<u8> {
     let mut map = base_object(HookEvent::SessionStart, &input.ctx);
     map.insert("source".to_owned(), json!(input.source.name()));
     Value::Object(map).to_string().into_bytes()
 }
 
-/// Encodes `user_prompt` stdin JSON bytes.
 pub(super) fn encode_user_prompt(input: &UserPromptInput) -> Vec<u8> {
     let mut map = base_object(HookEvent::UserPrompt, &input.ctx);
     map.insert("prompt".to_owned(), json!(input.prompt));
     Value::Object(map).to_string().into_bytes()
 }
 
-/// Encodes `pre_tool` stdin JSON bytes.
 pub(super) fn encode_pre_tool(input: &PreToolInput) -> Vec<u8> {
     let mut map = base_object(HookEvent::PreTool, &input.ctx);
     let effects: Vec<String> = input.plan.effects().iter().map(Effect::describe).collect();
@@ -120,7 +95,6 @@ pub(super) fn encode_pre_tool(input: &PreToolInput) -> Vec<u8> {
     Value::Object(map).to_string().into_bytes()
 }
 
-/// Encodes `post_tool` stdin JSON bytes.
 pub(super) fn encode_post_tool(input: &PostToolInput) -> Vec<u8> {
     let mut map = base_object(HookEvent::PostTool, &input.ctx);
     let effects: Vec<String> = input.plan.effects().iter().map(Effect::describe).collect();
@@ -151,7 +125,6 @@ pub(super) fn encode_post_tool(input: &PostToolInput) -> Vec<u8> {
     Value::Object(map).to_string().into_bytes()
 }
 
-/// Encodes `stop` stdin JSON bytes.
 pub(super) fn encode_stop(input: &StopInput) -> Vec<u8> {
     let mut map = base_object(HookEvent::Stop, &input.ctx);
     map.insert("stop_reason".to_owned(), json!(input.stop_reason));
@@ -165,7 +138,6 @@ pub(super) fn encode_stop(input: &StopInput) -> Vec<u8> {
     Value::Object(map).to_string().into_bytes()
 }
 
-/// Encodes `pre_compact` stdin JSON bytes.
 pub(super) fn encode_pre_compact(input: &PreCompactInput) -> Vec<u8> {
     let mut map = base_object(HookEvent::PreCompact, &input.ctx);
     map.insert("trigger".to_owned(), json!(input.trigger.name()));
@@ -173,14 +145,12 @@ pub(super) fn encode_pre_compact(input: &PreCompactInput) -> Vec<u8> {
     Value::Object(map).to_string().into_bytes()
 }
 
-/// Encodes `session_end` stdin JSON bytes.
 pub(super) fn encode_session_end(input: &SessionEndInput) -> Vec<u8> {
     let mut map = base_object(HookEvent::SessionEnd, &input.ctx);
     map.insert("reason".to_owned(), json!(input.reason.name()));
     Value::Object(map).to_string().into_bytes()
 }
 
-/// Encodes `notify` stdin JSON bytes (`kind`, `session_name`, one-line `reason`, plus compat aliases).
 pub(super) fn encode_notify(input: &NotifyInput) -> Vec<u8> {
     let mut map = base_object(HookEvent::Notify, &input.ctx);
     let reason = head_line(&input.reason);
@@ -192,24 +162,15 @@ pub(super) fn encode_notify(input: &NotifyInput) -> Vec<u8> {
     Value::Object(map).to_string().into_bytes()
 }
 
-/// Exit-0 stdout decoded for events that accept plain-text context (`session_start`, `user_prompt`).
 enum ContextStdout {
     Empty,
     Json(Map<String, Value>),
     PlainText(String),
 }
 
-/// Parses stdout on exit 0 for `session_start` and `user_prompt`:
-/// - Empty or whitespace-only stdout is [`ContextStdout::Empty`] (`pass`).
-/// - Trimmed text starting with `{` is parsed strictly as a JSON object (broken JSON or truncated JSON fails loudly as
-///   [`HookFailureKind::BadOutput`], never falling back to plain text — R4).
-/// - Any other valid UTF-8 text is treated as plain-text context bounded by the [`CONTEXT_MAX_BYTES`] (4 KiB) head,
-///   matching other harnesses' `SessionStart` / `UserPromptSubmit` hook conventions.
 fn parse_context_stdout(raw: &RawOutput) -> Result<ContextStdout, HookFailure> {
     let text = match std::str::from_utf8(&raw.stdout) {
         Ok(text) => text,
-        // When pipe capture cut a multi-byte UTF-8 character at `stdout_limit`, keep the valid prefix so plain-text
-        // hooks that emit > 64 KiB still yield their 4 KiB head (JSON objects still fail the truncation check below).
         Err(error) if raw.stdout_truncated && error.error_len().is_none() => {
             let prefix = raw.stdout.get(..error.valid_up_to()).unwrap_or_default();
             std::str::from_utf8(prefix).map_err(|_| {
@@ -251,7 +212,6 @@ fn parse_context_stdout(raw: &RawOutput) -> Result<ContextStdout, HookFailure> {
     ))
 }
 
-/// Parses stdout on exit 0 into an optional JSON object (returning `Ok(None)` for empty/whitespace stdout).
 fn parse_stdout_object(raw: &RawOutput) -> Result<Option<Map<String, Value>>, HookFailure> {
     if raw.stdout_truncated {
         return Err(HookFailure::new(
@@ -278,13 +238,11 @@ fn parse_stdout_object(raw: &RawOutput) -> Result<Option<Map<String, Value>>, Ho
     }
 }
 
-/// Extracts bounded trimmed UTF-8 text from stderr.
 fn stderr_text(raw: &RawOutput) -> String {
     let lossy = String::from_utf8_lossy(&raw.stderr);
     truncate_utf8(lossy.trim(), CONTEXT_MAX_BYTES).0
 }
 
-/// Formats a non-zero exit failure with optional stderr snippet.
 fn exit_failure(raw: &RawOutput) -> HookFailure {
     let err = stderr_text(raw);
     let detail = if err.is_empty() {
@@ -295,7 +253,6 @@ fn exit_failure(raw: &RawOutput) -> HookFailure {
     HookFailure::new(HookFailureKind::Exit, detail)
 }
 
-/// Validates that `map` contains only keys in `allowed`, rejecting any unknown key with a clear error.
 fn check_keys(map: &Map<String, Value>, allowed: &[&str], place: &str) -> Result<(), HookFailure> {
     for key in map.keys() {
         if !allowed.contains(&key.as_str()) {
@@ -316,7 +273,6 @@ fn check_keys(map: &Map<String, Value>, allowed: &[&str], place: &str) -> Result
     Ok(())
 }
 
-/// Reads an optional string field from `map`, rejecting non-string values.
 fn opt_string(map: &Map<String, Value>, key: &str) -> Result<Option<String>, HookFailure> {
     match map.get(key) {
         None | Some(Value::Null) => Ok(None),
@@ -328,7 +284,6 @@ fn opt_string(map: &Map<String, Value>, key: &str) -> Result<Option<String>, Hoo
     }
 }
 
-/// Reads and validates optional `hookSpecificOutput` object, checking `hookEventName` against `event`.
 fn specific_object<'a>(
     map: &'a Map<String, Value>,
     event: HookEvent,
@@ -356,7 +311,6 @@ fn specific_object<'a>(
     Ok(Some(sub))
 }
 
-/// Joins non-empty bounded context strings from primary + compat fields (rejecting duplicate conflicting values).
 fn one_text(
     first: Option<String>,
     second: Option<String>,
@@ -380,7 +334,6 @@ fn one_text(
     Ok(found)
 }
 
-/// Decodes a `session_start` hook's raw process output.
 pub(super) fn decode_session_start(raw: &RawOutput) -> Result<SingleSessionStart, HookFailure> {
     if raw.code != 0 {
         return Err(exit_failure(raw));
@@ -419,7 +372,6 @@ pub(super) fn decode_session_start(raw: &RawOutput) -> Result<SingleSessionStart
     })
 }
 
-/// Decodes a `user_prompt` hook's raw process output.
 pub(super) fn decode_user_prompt(
     hook: &str,
     raw: &RawOutput,
@@ -501,7 +453,6 @@ pub(super) fn decode_user_prompt(
     })
 }
 
-/// Decodes a `pre_tool` hook's raw process output.
 pub(super) fn decode_pre_tool(hook: &str, raw: &RawOutput) -> Result<SinglePreTool, HookFailure> {
     if raw.code == 2 {
         let err = stderr_text(raw);
@@ -578,7 +529,6 @@ pub(super) fn decode_pre_tool(hook: &str, raw: &RawOutput) -> Result<SinglePreTo
                 None => SinglePreTool::Pass,
             })
         }
-        // Explicitly mapped to Pass (or Rewrite with no forced ask): a hook can NEVER widen admission past the gate.
         Some("pass" | "allow") => Ok(match rewrite {
             Some(arguments) => SinglePreTool::Rewrite {
                 arguments,
@@ -603,8 +553,6 @@ pub(super) fn decode_pre_tool(hook: &str, raw: &RawOutput) -> Result<SinglePreTo
     }
 }
 
-/// Extracts replacement JSON arguments from top-level `arguments`, top-level `updatedInput`, or
-/// `hookSpecificOutput.updatedInput` (at most one per response).
 fn extract_rewrite_arguments(
     map: &Map<String, Value>,
     sub: Option<&Map<String, Value>>,
@@ -637,7 +585,6 @@ fn extract_rewrite_arguments(
         .map_err(|err| HookFailure::new(HookFailureKind::BadRewrite, err.to_string()))
 }
 
-/// Decodes a `post_tool` hook's raw process output.
 pub(super) fn decode_post_tool(raw: &RawOutput) -> Result<SinglePostTool, HookFailure> {
     if raw.code == 2 {
         let err = stderr_text(raw);
@@ -733,7 +680,6 @@ pub(super) fn decode_post_tool(raw: &RawOutput) -> Result<SinglePostTool, HookFa
     Ok(SinglePostTool { replace, feedback })
 }
 
-/// Decodes a `stop` hook's raw process output.
 pub(super) fn decode_stop(hook: &str, raw: &RawOutput) -> Result<SingleStop, HookFailure> {
     if raw.code == 2 {
         let err = stderr_text(raw);
@@ -783,7 +729,6 @@ pub(super) fn decode_stop(hook: &str, raw: &RawOutput) -> Result<SingleStop, Hoo
     }
 }
 
-/// Decodes a `pre_compact` hook's raw process output.
 pub(super) fn decode_pre_compact(raw: &RawOutput) -> Result<SinglePreCompact, HookFailure> {
     if raw.code != 0 {
         return Err(exit_failure(raw));
@@ -829,7 +774,6 @@ pub(super) fn decode_pre_compact(raw: &RawOutput) -> Result<SinglePreCompact, Ho
     })
 }
 
-/// Decodes a `session_end` hook's raw process output (observe only).
 pub(super) fn decode_session_end(raw: &RawOutput) -> Result<(), HookFailure> {
     if raw.code != 0 {
         return Err(exit_failure(raw));
@@ -841,7 +785,6 @@ pub(super) fn decode_session_end(raw: &RawOutput) -> Result<(), HookFailure> {
     Ok(())
 }
 
-/// Decodes a `notify` hook's raw process output (observation only: stdout is ignored on exit 0; non-zero exit fails).
 pub(super) fn decode_notify(raw: &RawOutput) -> Result<(), HookFailure> {
     if raw.code != 0 {
         return Err(exit_failure(raw));

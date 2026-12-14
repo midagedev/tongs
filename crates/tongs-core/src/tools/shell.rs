@@ -1,14 +1,3 @@
-//! The `shell` tool (design §7.5): `sh -c <command>` in a directory under a granted root, stdin closed, only the
-//! environment the host lists, a timeout that always exists, the whole process group ended at the timeout or on cancel,
-//! and a bounded, deterministic result: stdout and stderr in arrival order under a byte cap that keeps head and tail,
-//! invalid UTF-8 replaced and said so, the exit always in it, a line when a process the command left behind still
-//! held the output at the end, so that output that may be incomplete is never silent, and a line when the command
-//! ended on its own with a process it started still in its group, so that its exit code is never read as the job
-//! having started (issue #19).
-//!
-//! Approval belongs to the host: the plan carries one `Effect::Process` with the command as received, which the default
-//! policy asks about. Where the command runs is the [`Executor`] seat.
-
 mod capture;
 mod executor;
 mod local;
@@ -48,10 +37,6 @@ use super::support::{blocking, parse_args, push_fmt};
 use crate::entry::CommandEnd;
 use crate::workfolder::WorkPath;
 
-/// What the model reads of the tool. The two limits in it are the constants `ShellConfig` starts from, written once, so
-/// the words cannot drift from what a call gets. A process a command leaves running is ended with the command (the
-/// group is ended at its exit), so the way past the longest limit is steps that each finish in time, never a job left
-/// running to be polled.
 fn description() -> String {
     format!(
         "Run a shell command with sh -c and get its output and exit code. It runs in the work folder or in cwd, with no input, and is ended when timeout_s seconds pass. A command with no timeout_s is ended after {} and none runs longer than {}, and a process it leaves running is ended with it, so split a longer job into steps that each finish in time. Output is cut in the middle if it is long, and the result says how much. Prefer the file tools for reading and changing files.",
@@ -70,27 +55,15 @@ struct Args {
     timeout_s: Option<u64>,
 }
 
-/// How a command ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
-    /// It exited with this code.
-    Exited {
-        /// The exit code.
-        code: i32,
-    },
-    /// A signal ended it (not one tongs sent).
-    Signaled {
-        /// The signal's number.
-        signal: i32,
-    },
-    /// The timeout passed and the process group was ended.
+    Exited { code: i32 },
+    Signaled { signal: i32 },
     TimedOut,
-    /// The call was cancelled and the process group was ended.
     Cancelled,
 }
 
 impl From<ExitReport> for Ended {
-    /// A command's own exit.
     fn from(exit: ExitReport) -> Self {
         match exit {
             ExitReport::Code(code) => Self::Exited { code },
@@ -99,46 +72,22 @@ impl From<ExitReport> for Ended {
     }
 }
 
-/// The line that tells the model its output may be incomplete ([`OutputEnd::HeldOpen`]).
 const OUTPUT_HELD_OPEN: &str =
     "[output may be incomplete: a process the command left behind still holds its output]";
 
-/// The line that says the command ended on its own with a process it started still in its group, which was ended with
-/// it ([`LeftBehind::Running`]). It names no pid: a job that was killed has none to show for. The second way out is
-/// one that works on Linux and on macOS, which has no `setsid` program: the launcher is the command's main process, it
-/// forks the job into a session of its own and ends only once the job is there, so the job is out of the group before
-/// the command ends. A plain `setsid … &` or `nohup … &` is not that: the job is still in the group when `sh` exits,
-/// and it is ended before it leaves it [m: 2026-12-13, Linux aarch64, a stand-in for the executor's discipline (own
-/// group, one look and the kill at the reap): 0 of 20 jobs survived either plain form, the recipe's 20 of 20].
 const LEFT_RUNNING: &str = "note: a background process was still running when the command ended and was stopped. Run the job in the foreground with a timeout_s that covers it, or, to leave it running past the call, start it in a session of its own and end the command only then: perl -e 'use POSIX (); pipe(my $r, my $w); if (fork // exit 2) { close $w; <$r>; exit 0 } close $r; POSIX::setsid() or exit 3; print $w 1; close $w; exec @ARGV' JOB > job.log 2>&1";
 
-/// What a person is told when a command they ran ended on its own with a process it started still in its group, which
-/// was stopped with it (issue #19): the facts of the model's `note: ` line, without what the model is told to do.
 pub const STOPPED_BACKGROUND_NOTICE: &str =
     "a background process was still running when the command ended and was stopped";
 
-/// Where the timeout a call ran under came from, against the longest the host allows: what a result that ended on the
-/// timeout says of it, and what the model can do next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
-    /// The call named none and the host's default applied, which is below the longest a call may have.
-    Default {
-        /// The longest timeout a call may have.
-        ceiling: Millis,
-    },
-    /// The call's own `timeout_s` applied, below the longest a call may have.
-    Asked {
-        /// The longest timeout a call may have.
-        ceiling: Millis,
-    },
-    /// The longest the host allows applied: the default or the call's own was that, or (the report's `clamped_from`) more.
+    Default { ceiling: Millis },
+    Asked { ceiling: Millis },
     Ceiling,
 }
 
 impl Limit {
-    /// The limit for a call that asked for `asked` (`None`: no `timeout_s`) under `config`, with the timeout that applies
-    /// and what the call asked for when that was more than the host allows. The one place the default and the longest
-    /// timeout are applied.
     fn settle(asked: Option<Millis>, config: &ShellConfig) -> (Millis, Option<Millis>, Self) {
         let ceiling = config.max_timeout;
         match asked {
@@ -152,9 +101,6 @@ impl Limit {
         }
     }
 
-    /// The line a result that ended on `timeout` ends with: which limit it was and what to do about it. Only the model's
-    /// result carries it ([`ShellReport::render`]); a command's journal line says how it ended and no more
-    /// ([`CommandEnd::status`]).
     fn advice(self, timeout: Millis) -> String {
         match self {
             Self::Default { ceiling } => format!(
@@ -175,34 +121,19 @@ impl Limit {
     }
 }
 
-/// What a command did: everything the result text is made of.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShellReport {
-    /// How it ended.
     pub ended: Ended,
-    /// The output, bounded.
     pub output: Captured,
-    /// How the output ended: read to its end, or cut while a process the command left behind still held it. Not a
-    /// count of dropped bytes: the cap's cut is in [`Captured::dropped_bytes`], this one is the pipe's.
     pub output_end: OutputEnd,
-    /// The timeout that applied.
     pub timeout: Millis,
-    /// The timeout the call asked for when it was more than the host allows.
     pub clamped_from: Option<Millis>,
-    /// Where the timeout that applied came from.
     pub limit: Limit,
-    /// The sandbox whose hint the result ends with: set when the command ran confined, exited with a non-zero code,
-    /// and its output holds a phrase that may be the sandbox's refusal (`Sandbox::may_be_denial`). Never set for a
-    /// command that ran unconfined.
     pub denial_hint: Option<Sandbox>,
-    /// Whether a process the command started was still in its group when its main process ended, as the executor saw
-    /// it ([`LeftBehind`]). The result makes the model's text of it ([`ShellReport::render`]);
-    /// [`ShellReport::stopped_background`] is what a host reads to tell the person.
     pub left: LeftBehind,
 }
 
 impl ShellReport {
-    /// The text the model reads. Deterministic: the same command output gives the same bytes.
     #[must_use]
     pub fn render(&self) -> String {
         let mut out = format!("{}\n", self.end().status());
@@ -224,9 +155,6 @@ impl ShellReport {
         out
     }
 
-    /// What a person is told beside a failed command's row: the sandbox's hint in the forms a screen has of it when the
-    /// result carries its hint, else the last non-empty line the command wrote; nothing for a command that exited 0, ran
-    /// out of time or was cancelled (the row says so). The model's text ([`ShellReport::render`]) is not made from this.
     #[must_use]
     pub fn said(&self) -> Said {
         match self.ended {
@@ -236,7 +164,6 @@ impl ShellReport {
         if let Some(forms) = self.denial_hint.and_then(Sandbox::hint_forms) {
             return Said::Sandbox(forms);
         }
-        // What was kept ends in the tail when the cap cut the middle out, else in the head.
         [&self.output.tail, &self.output.head]
             .into_iter()
             .find_map(|part| {
@@ -248,7 +175,6 @@ impl ShellReport {
             .map_or(Said::Nothing, Said::line)
     }
 
-    /// How the command ended, as the journal's [`CommandEnd`] says it (the timeout that applied rides with a timeout).
     #[must_use]
     pub fn end(&self) -> CommandEnd {
         match self.ended {
@@ -261,18 +187,12 @@ impl ShellReport {
         }
     }
 
-    /// Whether the command ended on its own (an exit or a signal, not the timeout or a cancel) while a process it started
-    /// was still in its group, so the group was ended with it ([`LeftBehind::Running`]): the model's result says so on
-    /// its last `note: ` line, and a host tells the person ([`STOPPED_BACKGROUND_NOTICE`]).
     #[must_use]
     pub const fn stopped_background(&self) -> bool {
         matches!(self.ended, Ended::Exited { .. } | Ended::Signaled { .. })
             && matches!(self.left, LeftBehind::Running)
     }
 
-    /// The output alone, as the model reads it after the exit line: what [`ShellReport::render`] has there, except that
-    /// a command that wrote nothing gives an empty text (the result says `(no output)`). A person's command keeps this
-    /// in its journal entry ([`crate::entry::CommandEntry::output`]).
     #[must_use]
     pub fn output_text(&self) -> String {
         let mut out = String::new();
@@ -283,7 +203,6 @@ impl ShellReport {
         out
     }
 
-    /// The line that says the output may be incomplete, when a process the command left behind still held it.
     fn push_held_open(&self, out: &mut String) {
         match self.output_end {
             OutputEnd::Closed => {}
@@ -296,8 +215,6 @@ impl ShellReport {
         }
     }
 
-    /// For a command the timeout ended, the line that says which limit it was and what to do about it, on a line of its
-    /// own after everything the command's output is made of.
     fn push_timeout_advice(&self, out: &mut String) {
         let Ended::TimedOut = self.ended else {
             return;
@@ -309,10 +226,6 @@ impl ShellReport {
         out.push('\n');
     }
 
-    /// The line that says a process the command started was ended with it, when the command ended on its own with
-    /// one still in its group. A command the timeout or a cancel ended says so in its first line, which already
-    /// names the processes it started, so it gets no second line; and a person's `!` line keeps the command's own
-    /// bytes ([`Self::output_text`]), as it keeps no advice of the tool's.
     fn push_left_running(&self, out: &mut String) {
         if self.stopped_background() {
             if !out.ends_with('\n') {
@@ -323,7 +236,6 @@ impl ShellReport {
         }
     }
 
-    /// The line that says the output may be incomplete, when a process the command left behind still held it.
     #[must_use]
     pub fn held_open(&self) -> Option<&'static str> {
         if self.output_end == OutputEnd::HeldOpen {
@@ -333,7 +245,6 @@ impl ShellReport {
         }
     }
 
-    /// The sandbox's hint, on a line of its own after everything the command's output is made of.
     fn push_denial_hint(&self, out: &mut String) {
         if let Some(hint) = self.denial_hint.and_then(Sandbox::hint) {
             if !out.ends_with('\n') {
@@ -344,8 +255,6 @@ impl ShellReport {
         }
     }
 
-    /// The output as the model reads it: the head, the cut in the middle and the tail when the cap dropped bytes, and
-    /// the note about bytes that are not UTF-8.
     fn push_output(&self, out: &mut String) {
         if self.output.total_bytes == 0 {
             out.push_str("(no output)");
@@ -373,39 +282,20 @@ impl ShellReport {
     }
 }
 
-/// What the tool is doing with one running command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// Events are read, and the cancel token and the deadline are listened to.
     Running,
-    /// The command was asked to end, once, for this cause, and was still running. Only what is left of its output and
-    /// its exit are read; a second cause is not listened to, so the first one stands.
     Ending(Cause),
-    /// A cause came after the command had exited on its own, so nothing was ended and the cause is not the result: only
-    /// what is left of its output and its own exit are read.
     Finishing,
 }
 
-/// Why the tool asked a command to end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cause {
-    /// The call's cancel token fired.
     Cancelled,
-    /// The deadline passed.
     TimedOut,
 }
 
 impl Phase {
-    /// The transition out of `Running` when a cause came and the command was asked to end: what the command said it
-    /// found ([`EndOutcome`]) decides whose exit the result is, and the winner is named by the command's look when it
-    /// was asked to end: the main process had exited by then, or it had not. A command that was running at the look
-    /// is ended for the cause, and the exit that follows is the cause's, even when the process went by itself a moment
-    /// before the signal landed; one that had exited before the look finishes with its own exit.
-    ///
-    /// | cause, and what the end found | the phase | the result when the exit comes |
-    /// |---|---|---|
-    /// | cancel or deadline, `Signalled` | `Ending(cause)` | the cause, whatever the exit |
-    /// | cancel or deadline, `AlreadyExited` | `Finishing` | the command's own exit |
     fn caused(cause: Cause, outcome: EndOutcome) -> Self {
         match outcome {
             EndOutcome::Signalled => Self::Ending(cause),
@@ -413,8 +303,6 @@ impl Phase {
         }
     }
 
-    /// How the command ended, given the exit it reported in this phase: its own exit unless the tool ended it for a
-    /// cause.
     fn ended(self, exit: ExitReport) -> Ended {
         match self {
             Self::Running | Self::Finishing => Ended::from(exit),
@@ -424,8 +312,6 @@ impl Phase {
     }
 }
 
-/// How a run came out: how the command ended, how its output did, and whether a process it started was still in its
-/// group and was ended with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Done {
     pub(crate) ended: Ended,
@@ -433,17 +319,12 @@ pub(crate) struct Done {
     pub(crate) left: LeftBehind,
 }
 
-/// What the tool heard first while the command runs.
 enum Heard {
     Cancelled,
     DeadlinePassed,
     Event(Result<Event, ExecError>),
 }
 
-/// Waits for the first of the cancel token, the deadline and the command's next event. The winner of inputs that are
-/// ready together is named by the order of the three polls below, at every poll: the cancel, then the deadline, then
-/// the event. A `select!` picks the branch it starts with at random unless it is told not to; here the order is the
-/// text and cannot be dropped.
 async fn hear(
     running: &mut dyn RunningCommand,
     cancel: &CancellationToken,
@@ -463,20 +344,6 @@ async fn hear(
     .await
 }
 
-/// Reads `running` into `capture` until it exits, and says how it ended.
-///
-/// Three inputs can be ready at once while the command runs, and the winner is named by order, never by scheduling:
-/// `cancel` beats `deadline` beats an event ([`hear`]). The winner of the first two asks the command to end once, and
-/// what the command says it found decides the phase ([`Phase::caused`]): if it was running, the command is
-/// [`Phase::Ending`] and its exit, read after the end, is reported as the cause; if it had exited before the cause was
-/// acted on, the cause is dropped and its own exit stands ([`Phase::Finishing`]). From then on only events are read, so
-/// a later cancel or deadline changes nothing. An event that was ready at the same poll as the cause is read after the
-/// end was asked for. The deadline is a future the caller passes in. The command's exit says how its output ended
-/// ([`OutputEnd`]), and the result carries that on.
-///
-/// # Cancel safety
-///
-/// Not meant to be cancelled part way: dropped, it leaves `running` to its owner, and dropping that kills the group.
 async fn drive(
     running: &mut dyn RunningCommand,
     capture: &mut Capture,
@@ -513,19 +380,6 @@ async fn drive(
     }
 }
 
-/// Starts `request` on the context's executor and reads it to its end: the one place a command of the host's is started,
-/// driven, bounded and ended on a deadline or a cancel. `shell` runs its calls through it, and so does the check that
-/// follows a write ([`crate::tools`]'s `check`), which is a command like any other and runs under the same sandbox, in
-/// the same process-group discipline.
-///
-/// # Errors
-///
-/// [`ToolError::Exec`] when the command could not be started or its output read.
-///
-/// # Cancel safety
-///
-/// On `cancel` the whole process group is ended and the result comes back with `Ended::Cancelled` and the output so
-/// far. Dropped, the running command's guard kills the group at once and nothing outlives the future.
 pub(crate) async fn launch(
     cx: &ToolCx,
     request: &ExecRequest,
@@ -540,26 +394,18 @@ pub(crate) async fn launch(
     Ok((done, capture.finish()))
 }
 
-/// The `shell` tool, which runs the model's calls ([`ShellTool::for_model`]) and the lines a person types
-/// ([`ShellTool::for_person`]). The two differ in one thing, the environment a command gets, and that is the tool's
-/// whose-it-is, fixed by the constructor.
 pub struct ShellTool {
     spec: ToolSpec,
     whose: Whose,
 }
 
-/// Whose commands a [`ShellTool`] runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Whose {
-    /// The model's: a command gets the variables the host lists ([`ShellConfig::env`]) and nothing else.
     Model,
-    /// The person's: a command gets the environment the host holds for them ([`ShellConfig::person_env`]): by default
-    /// that of the process that runs the chat, whole.
     Person,
 }
 
 impl Whose {
-    /// The environment a command of this owner gets, where `config` is the host's.
     fn env(self, config: &ShellConfig) -> ExecEnv {
         match self {
             Self::Model => ExecEnv::Only(config.env.clone()),
@@ -572,23 +418,10 @@ impl Whose {
 }
 
 impl ShellTool {
-    /// The model's tool with its built-in spec: a call runs with the host's allow-list of variables.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadSchema`] if the built-in spec stopped passing the checks (a test covers it).
     pub fn for_model() -> Result<Self, ToolError> {
         Self::made(Whose::Model)
     }
 
-    /// The person's tool, for the lines they type (`!cmd` in the chat): a command gets the person's environment, whole
-    /// (their `SSH_AUTH_SOCK`, cloud credentials, proxies), because it is their own command: the host's
-    /// [`ShellConfig::person_env`], by default the environment of the process that runs the chat. Everything else is the
-    /// model's tool's: the same process group, output bound and cancel.
-    ///
-    /// # Errors
-    ///
-    /// As [`ShellTool::for_model`].
     pub fn for_person() -> Result<Self, ToolError> {
         Self::made(Whose::Person)
     }
@@ -600,18 +433,6 @@ impl ShellTool {
         })
     }
 
-    /// Runs a planned call and returns the typed report, which [`Tool::run`] renders.
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::WorkFolder`] when `cwd` now leads elsewhere, [`ToolError::NotADirectory`] when it is not a
-    /// directory, [`ToolError::Exec`] when the command could not be started or its output read.
-    ///
-    /// # Cancel safety
-    ///
-    /// On `cancel` the whole process group is ended (terminate, then kill after the grace period) and the report comes
-    /// back with `Ended::Cancelled` and the output so far. Dropped, the running command's guard kills the group at
-    /// once and nothing outlives the future.
     pub async fn execute(
         &self,
         plan: &Plan,
@@ -651,13 +472,6 @@ impl ShellTool {
         })
     }
 
-    /// How a command of this tool's is confined: the model's are held to the session's sandbox ([`ShellConfig::sandbox`]),
-    /// the person's own lines never are (`!cmd` stays outside the sandbox; docs/permissions.md).
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::Exec`] with [`ExecError::Sandbox`] when the sandbox was asked for by name and this machine cannot
-    /// enforce it: the command does not run.
     fn confinement(&self, cx: &ToolCx) -> Result<Confine, ToolError> {
         match self.whose {
             Whose::Model => cx
@@ -670,10 +484,6 @@ impl ShellTool {
     }
 }
 
-/// The hint a confined command's result ends with: the level's, when the command exited with a non-zero code and what it
-/// wrote holds a phrase the sandbox's refusal would also produce, unless the command only executed remotely (`ssh`,
-/// `sftp`, `mosh`) with no local write redirection. A command that exited 0, was ended by a signal, a timeout or a
-/// cancel, or ran unconfined, gets none.
 fn denial_hint(command: &str, level: Sandbox, ended: Ended, output: &Captured) -> Option<Sandbox> {
     let failed = matches!(ended, Ended::Exited { code } if code != 0);
     if !failed || level.hint().is_none() || Sandbox::is_remote_command(command) {
@@ -684,20 +494,6 @@ fn denial_hint(command: &str, level: Sandbox, ended: Ended, output: &Captured) -
 }
 
 impl ShellTool {
-    /// Runs `command`, a line the person typed (`!cmd` in the chat), as a call of this tool is run: planned like a call
-    /// (the line must hold something; it runs in the work folder's first root), then executed by [`ShellTool::execute`]
-    /// on the context's executor, with its environment, its output cap and the process group ended on cancel. It is
-    /// never asked of the approver: the person typed it. The timeout is the host's longest (the person can stop the
-    /// command at any time, so the model's default is not applied to them).
-    ///
-    /// # Errors
-    ///
-    /// [`ToolError::BadArguments`] for a line with nothing in it, [`ToolError::WorkFolder`] when the work folder cannot
-    /// be resolved, and the errors of [`ShellTool::execute`].
-    ///
-    /// # Cancel safety
-    ///
-    /// As [`ShellTool::execute`]'s.
     pub async fn run_line(
         &self,
         command: &str,
@@ -711,7 +507,6 @@ impl ShellTool {
     }
 }
 
-/// The argument vector that runs `command` through the platform's shell.
 fn shell_argv(command: &str) -> Vec<String> {
     if cfg!(windows) {
         vec!["cmd".to_owned(), "/C".to_owned(), command.to_owned()]
@@ -720,7 +515,6 @@ fn shell_argv(command: &str) -> Vec<String> {
     }
 }
 
-/// Resolves the planned directory again and checks it is one.
 async fn recheck_directory(
     cx: &ToolCx,
     planned: &WorkPath,
@@ -730,7 +524,6 @@ async fn recheck_directory(
     let planned = planned.clone();
     blocking(cancel, move |_| {
         let path = work.recheck(&planned)?;
-        // The folder is opened below its root with no link followed: a file in its place is `NotADirectory`.
         match path.open_dir() {
             Ok(_) => Ok(path),
             Err(error) => Err(super::support::io_error("run in", &path, &error)),
@@ -757,8 +550,6 @@ impl Tool for ShellTool {
             return Err(bad("timeout_s must be at least 1"));
         }
         let cwd = cx.work().resolve(args.cwd.as_deref().unwrap_or("."))?;
-        // A session that asked for the sandbox by name on a machine that cannot enforce it runs nothing, and says so
-        // before the person is asked to approve a command that cannot run.
         self.confinement(cx)?;
         Ok(Plan::new(
             self.spec.name().clone(),
@@ -799,31 +590,18 @@ mod tests {
 
     use super::*;
 
-    /// One thing a scripted command does when it is asked for its next event.
     enum Step {
-        /// Gives this event.
         Give(Event),
-        /// Fires this token, then goes on to the next step in the same call: an input that arrives while the event is
-        /// being handed over.
         Fire(CancellationToken),
     }
 
-    /// A command that runs its script and never touches a clock or a process: what it gives, and when the cancel
-    /// token or the deadline fires, are the test's steps.
     struct Scripted {
-        /// Read while the command runs.
         running: VecDeque<Step>,
-        /// When `running` is empty and the command was not ended, `next` waits instead of giving anything.
         parks: bool,
-        /// Held back until `end` is called, then read after what is left of `running`.
         after: VecDeque<Step>,
-        /// Fired, in order, when `end` is called.
         on_end: Vec<CancellationToken>,
-        /// How many times `end` was called.
         ends: usize,
-        /// What `end` says it found: the command was running, or had exited before.
         end_outcome: EndOutcome,
-        /// What `end` returns instead of `Ok`.
         end_error: Option<ExecError>,
     }
 
@@ -840,7 +618,6 @@ mod tests {
             }
         }
 
-        /// A command with nothing to give until it is ended, then `after`.
         fn parked(after: Vec<Step>) -> Self {
             Self {
                 parks: true,
@@ -891,7 +668,6 @@ mod tests {
         })
     }
 
-    /// An exit whose output was cut while something outside the command's group still held it.
     fn exits_held_open(exit: ExitReport) -> Step {
         Step::Give(Event::Exited {
             exit,
@@ -900,7 +676,6 @@ mod tests {
         })
     }
 
-    /// An exit that says a process the command started was still in its group and was ended with it.
     fn exits_leaving(exit: ExitReport) -> Step {
         Step::Give(Event::Exited {
             exit,
@@ -909,8 +684,6 @@ mod tests {
         })
     }
 
-    /// What `drive` made of the command: how it ended, how its output did, and the output it read. A deadline that
-    /// never comes is a token nobody fires.
     async fn driven_whole(
         command: &mut Scripted,
         cancel: &CancellationToken,
@@ -926,7 +699,6 @@ mod tests {
         Ok((done, capture.finish().head))
     }
 
-    /// The same, without the output's end.
     async fn driven(
         command: &mut Scripted,
         cancel: &CancellationToken,
@@ -1334,8 +1106,6 @@ mod tests {
 
     #[tokio::test]
     async fn the_end_looks_decides_whose_exit_is_the_result_in_every_order() {
-        // The end's look is the one input that names the winner: an exit after it is the cause's, whatever status the
-        // process had; an exit before it is the command's own. Each cause, each look, each kind of exit.
         for cause in [Cause::Cancelled, Cause::TimedOut] {
             for exit in [
                 ExitReport::Code(0),
@@ -1413,7 +1183,6 @@ mod tests {
         );
     }
 
-    /// A report of a command that exited with code 0, with `output` and the pipe's end as given.
     fn report(output: Captured, output_end: OutputEnd) -> ShellReport {
         ShellReport {
             ended: Ended::Exited { code: 0 },
@@ -1539,7 +1308,6 @@ mod tests {
         );
     }
 
-    /// `report` as a command that ended as `ended`.
     fn ended(ended: Ended, output: Captured) -> ShellReport {
         ShellReport {
             ended,

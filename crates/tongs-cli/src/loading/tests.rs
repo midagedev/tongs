@@ -52,7 +52,6 @@ fn the_line_of_a_run_names_the_wait_it_will_make() {
     );
 }
 
-/// A configuration whose first-byte limit is `seconds`.
 fn config(seconds: u64) -> OpenAiConfig {
     let endpoint = Endpoint::parse(SERVER).expect("a literal endpoint");
     OpenAiConfig::new(endpoint)
@@ -88,7 +87,6 @@ fn a_run_waits_as_long_as_the_transport_does_unless_timeout_is_shorter() {
     );
 }
 
-/// The connect's own failure, with no address to say where it came from.
 fn own(error: ConnectError) -> Failure {
     Failure::Connect { error, from: None }
 }

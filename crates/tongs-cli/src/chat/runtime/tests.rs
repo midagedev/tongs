@@ -6,12 +6,10 @@ use super::*;
 use crate::chat::term::given_back;
 use crate::mcp::Off;
 
-/// The owner of a chat started with `--no-mcp`: these tests open sessions that list no MCP tool.
 fn no_servers() -> Servers {
     Servers::off(Off::NoMcp)
 }
 
-/// A runtime on this thread, as the chat's, to run `body` on.
 fn on_one_thread<T>(body: impl Future<Output = T>) -> T {
     tokio::runtime::Builder::new_current_thread()
         .build()
@@ -19,14 +17,10 @@ fn on_one_thread<T>(body: impl Future<Output = T>) -> T {
         .block_on(body)
 }
 
-/// A set holding a task that has panicked (the panic's message goes to the test's captured output) and one that
-/// returned.
 async fn a_set_with_a_panic() -> Tasks {
     let mut tasks = Tasks::new();
     tasks.spawn(async { Done::Listed(Ok(Listing::default())) });
     tasks.spawn(async { panic!("a task of the chat panicked") });
-    // The tasks run on this thread when it yields, and a panic is caught where it happens, so their ends are in the
-    // set once this returns.
     yield_now().await;
     tasks
 }
@@ -102,20 +96,17 @@ async fn a_saved_session_opens_only_as_an_admitted_one_with_its_replay_and_the_h
 
     use crate::chat::tests::journals::{Dir, harness, stored};
 
-    // Written before the run: with no reuse fact the core reports no count, and the picture is unknown under both. What
-    // the decision (`engine_holds`) changes is pinned where it is made, by the controller's test of the opening action
-    // and `held_by_price`'s table. So each row is one reuse fact.
-    // RE-PIN 2026-12-11: with the reuse fact `live-append:1` the tip of a one-turn session is priced
-    // `floor 8, reread 10` on the slot fake (the next prompt is 18 tokens: no system text, no tools), and the picture is
-    // cold by the word's rule, `kept >= reread` (8 is under 10): more than half of this prompt is read again. On main it
-    // was cold for another reason (any count above zero was); under `kept > 0`, tried first in this round, it read Warm.
-    // FAIL-first: that Warm pin read `left: Cold` against the rule. The numbers are asserted below, so a move of the
-    // fake's counts moves this pin by a failure and not by chance. This call passes `engine_holds` true; the table pins
-    // false.
-    //
-    // The session under test is never locked before the open under test (`journals::stored`): the journal is written
-    // by one harness in one directory, whose session is not reopened, and stored whole in a second directory that no
-    // `Session` has locked.
+    // RE-PIN(2026-12-11): Written before the run: with no reuse fact the core reports no count, and the picture is
+    // unknown under both. What the decision (`engine_holds`) changes is pinned where it is made, by the controller's
+    // test of the opening action and `held_by_price`'s table. So each row is one reuse fact. With the reuse fact
+    // `live-append:1` the tip of a one-turn session is priced `floor 8, reread 10` on the slot fake (the next prompt is
+    // 18 tokens: no system text, no tools), and the picture is cold by the word's rule, `kept >= reread` (8 is under
+    // 10): more than half of this prompt is read again. On main it was cold for another reason (any count above zero
+    // was); under `kept > 0`, tried first in this round, it read Warm. FAIL-first: that Warm pin read `left: Cold`
+    // against the rule. The numbers are asserted below, so a move of the fake's counts moves this pin by a failure and
+    // not by chance. This call passes `engine_holds` true; the table pins false. The session under test is never locked
+    // before the open under test (`journals::stored`): the journal is written by one harness in one directory, whose
+    // session is not reopened, and stored whole in a second directory that no `Session` has locked.
     for (name, reuse, expected) in [
         ("open-cold", Some("live-append:1"), Held::Cold),
         ("open-unknown", None, Held::Unknown),
@@ -174,10 +165,6 @@ async fn a_tree_read_that_has_not_run_holds_no_lock_on_the_session_it_was_read_f
 
     use crate::chat::tests::journals::harness_over;
 
-    // The chat leaves a session for another and comes back to it (Ctrl-O, A to B to A). The read the chat's refresh
-    // started on A is a closure the blocking pool has not run: here the test holds it, which is the gate, and runs it
-    // after the second open. The store is a `MemStore`, whose lock is the handles alive and no descriptor: a read that
-    // kept a handle would be refused as locked at once, and no process another test starts can do that to this one.
     let fake = FakeServer::builder(Profile::Slot)
         .replies([Reply::text("First.")])
         .start()
@@ -231,12 +218,6 @@ async fn a_reopened_session_is_warm_where_the_engine_holds_it_and_cold_once_the_
 
     use crate::chat::tests::journals::{Dir, harness, stored};
 
-    // The only tip a reopened session can have that no reuse model re-reads a token of is a request the session sent
-    // twice: a head moved back to the user's message, where the next request is the one that was answered (the floor
-    // is then the whole prompt, which the hosted cache's `granular:0:1` keeps whole). The reuse fact is a configured
-    // fact, not what the fake reports: a request sent once re-reads at least its last token under every other model,
-    // so the first test's rows are cold. What `engine_holds` decides is the floor: held, the picture is warm; once the
-    // chat sent the engine another session's request, the floor is gone and the whole prompt is read again.
     for (name, engine_holds, expected) in [
         ("held-warm", true, Held::Warm),
         ("elsewhere-cold", false, Held::Cold),
@@ -289,7 +270,6 @@ async fn a_reopened_session_is_warm_where_the_engine_holds_it_and_cold_once_the_
     }
 }
 
-/// A directory for a history file, removed when it drops.
 struct Scratch(std::path::PathBuf);
 
 impl Scratch {
@@ -321,9 +301,9 @@ async fn a_write_waits_for_the_one_asked_before_it_and_the_end_waits_for_the_las
     let (begun, first_has_begun) = tokio::sync::oneshot::channel::<()>();
     let first = Arc::clone(&order);
     tasks.spawn_write(async move {
-        // R4 reason: the receiver is this test's, held until it has seen the write begin.
+        // WHY: the receiver is this test's, held until it has seen the write begin.
         begun.send(()).ok();
-        // R4 reason: the gate's sender is this test's, dropped only after it sent.
+        // WHY: the gate's sender is this test's, dropped only after it sent.
         gate.await.ok();
         first.lock().unwrap_or_else(PoisonError::into_inner).push(1);
         Ok(0)
@@ -336,9 +316,6 @@ async fn a_write_waits_for_the_one_asked_before_it_and_the_end_waits_for_the_las
             .push(2);
         Ok(0)
     });
-    // The first write has begun and waits at its gate. On a runtime of one thread every task that can run runs each time
-    // this one yields, and the second write has no wait of its own: had it not been chained behind the first it would
-    // have run to its end in the first of these.
     first_has_begun
         .await
         .expect("the first write ran to its beginning");
@@ -382,7 +359,6 @@ async fn the_wait_for_the_last_write_is_bounded_when_the_write_never_ends_and_sa
         Flushed::Expired,
         "a write still out when the wait ran out is said, not dropped without a word"
     );
-    // With no write out the wait is no wait.
     assert_eq!(
         tasks.writes_done(Duration::from_secs(60)).await,
         Flushed::Expired,
@@ -428,9 +404,6 @@ async fn a_chat_with_no_write_out_has_nothing_to_say_and_a_failed_write_is_named
 async fn a_prompt_over_the_bound_whose_write_the_loop_did_not_read_is_said_by_the_chat_s_end() {
     use tongs_core::store::ENTRY_MAX;
 
-    // The loop reads a write's end as `Wake::Remembered`, and a prompt the write left out for its length is a row
-    // (`composing::kept_event`). The end of a write the loop never read is read here instead, and it says the same of
-    // that prompt: which of the two read the end decides where the person is told, never whether they are.
     let mut tasks = Tasks::new();
     tasks.spawn_write(async { Ok(2) });
     tasks.spawn_write(async { Ok(0) });
@@ -497,7 +470,6 @@ async fn keep_appends_in_order_counts_the_prompts_over_the_bound_and_names_a_fai
         "the others are written, in order"
     );
 
-    // A root that is a file: no folder can be made under it, by any user.
     let file = scratch.0.join("a-file");
     std::fs::write(&file, "x").expect("a file");
     let broken = store_in(&file);
@@ -508,9 +480,6 @@ async fn keep_appends_in_order_counts_the_prompts_over_the_bound_and_names_a_fai
     );
 }
 
-/// A session whose first request asked for `reasoning_effort` high (and whose first header holds `enable_thinking: false`
-/// when `header_off`), written by one harness and opened by a second that has locked nothing: what the chat's own opening
-/// is given, and what keeps it all alive.
 async fn opened_asking_high(
     tag: &str,
     header_off: bool,
@@ -528,7 +497,6 @@ async fn opened_asking_high(
     .await
 }
 
-/// [`opened_asking_high`] for a session whose first request asked for `asked`, whatever it is.
 async fn opened_asking(
     tag: &str,
     asked: tongs_core::wire::Reasoning,
@@ -625,7 +593,6 @@ async fn a_session_opened_in_a_chat_is_told_when_its_first_header_lacks_the_effo
     assert!(row.starts_with("session_effort_in_header: "), "{row}");
 }
 
-/// The settled ask of an engine declared as `reasoning_budget` when nothing is set: the default.
 fn budget_default() -> crate::effort::Settled {
     use crate::config::Resolved;
     use crate::effort::{EffortField, settle};
@@ -637,7 +604,6 @@ fn budget_default() -> crate::effort::Settled {
     .unwrap()
 }
 
-/// The settled ask of an engine declared as `reasoning_budget` when a flag asked for `effort`.
 fn budget_asked(effort: crate::effort::Effort) -> crate::effort::Settled {
     use crate::config::{Origin, Resolved};
     use crate::effort::{EffortField, settle};
@@ -657,9 +623,6 @@ fn capped(tokens: u32) -> tongs_core::wire::Reasoning {
     }
 }
 
-// 2026-12-12: the engine's default is under a session's own: a session that carried a budget keeps it when nothing is set,
-// and one that carried nothing is given the default, in a chat and in a run, and the line that says the default says only
-// what the session carries.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_budget_keeps_it() {
     use crate::effort::{apply, carry, default_row};
@@ -693,7 +656,6 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
     apply(&run_held, &default).unwrap();
     assert_eq!(run_held.reasoning().unwrap(), capped(16_384));
 
-    // A person's ask wins over what the session carried, as every ask does.
     let (_alive, asked) = opened_asking("default-asked", capped(16_384), false).await;
     let low = budget_asked(crate::effort::Effort::Level(
         tongs_core::wire::ReasoningEffort::Low,
@@ -703,8 +665,6 @@ async fn a_session_that_carried_nothing_gets_the_default_and_one_that_carried_a_
     assert_eq!(default_row(&asked, &low).unwrap(), None);
 }
 
-// 2026-12-13: an engine nothing says takes a thinking budget is sent none, and the row that says so is said of a session that
-// carries none; a session that carries a budget of its own is not told it, and a run that reopens it is refused by name.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_engine_nothing_says_takes_a_budget_is_sent_none_and_the_row_is_said_of_a_session_that_carries_none()
  {
@@ -767,7 +727,6 @@ async fn a_session_started_with_thinking_off_is_given_no_default_and_no_budget()
         "{refused}"
     );
 
-    // The same session takes off again, and a session without that header is refused the off, as `template_kwargs` is.
     let again = budget_asked(Effort::Off);
     assert_eq!(carry(&off, &again).unwrap(), None);
     let (_alive, plain) = opened_asking("header-lacks-off", Reasoning::default(), false).await;

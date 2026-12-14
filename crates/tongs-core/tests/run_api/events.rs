@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! The event stream (design §12): the grammar of one run, and back-pressure: a reader that never reads loses events
-//! with one exact `lagged` count, the run never waits for it, and the journal keeps everything.
 
 use tongs_core::clock::Clock;
 use tongs_core::engine::CancellationToken;
@@ -99,7 +97,6 @@ async fn a_reader_that_never_reads_loses_events_never_the_journal() {
         .unwrap();
     assert_eq!(end.stop, Stop::EndTurn);
 
-    // run_started, turn_started, waiting, first_token, 50 deltas, turn_ended, run_ended: 56 sent, 8 kept.
     let sent = PIECES as u64 + 6;
     let read = drain(&mut slow);
     assert_eq!(read[0], Event::Lagged { dropped: sent - 8 });

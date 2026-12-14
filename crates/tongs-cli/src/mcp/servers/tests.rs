@@ -1,7 +1,3 @@
-//! The owner of the MCP servers, on the outcomes that need no process: a start that failed or was cancelled. A running
-//! server is a process, so what it adds (its tools, its card, its shutdown) is read in `tests/chat_pty.rs` and
-//! `tests/cli.rs` against the fake server.
-
 use std::io;
 
 use tongs_core::tools::{BUILTIN, Rules};
@@ -12,7 +8,6 @@ fn name(text: &str) -> ServerName {
     ServerName::new(text).expect("a server name")
 }
 
-/// The failure of a start whose program is not there.
 fn spawn_failed(server: &str) -> McpError {
     McpError::Spawn {
         server: name(server),
@@ -28,7 +23,6 @@ fn entry(server: &str, outcome: Outcome) -> Entry {
     }
 }
 
-/// `files` failed to start and `notes` was cancelled.
 fn two_that_did_not_start() -> Servers {
     Servers::listed(vec![
         entry("files", Outcome::Failed(spawn_failed("files"))),
@@ -125,9 +119,6 @@ fn a_tool_named_by_two_servers_heads_is_never_given_to_one_of_them() {
         entry("a", Outcome::Cancelled),
         entry("a__b", Outcome::Failed(spawn_failed("a__b"))),
     ]);
-    // 2026-12-11: the header holds the joined name only. `mcp__a__b__read` is the tool `b__read` of `a` and the tool `read`
-    // of `a__b`; the owner used to be the longer head, which a row then named as the server that had lost the tool when it
-    // may have been the other. Both are named now, each with how it stands.
     assert_eq!(
         servers.owner_of("mcp__a__b__read"),
         Owner::Several(vec![
@@ -159,7 +150,6 @@ fn a_tool_named_by_two_servers_heads_is_never_given_to_one_of_them() {
     );
 }
 
-/// The row text, for the tests of what each owner says.
 fn rows_for(servers: &Servers, names: &[&str]) -> Vec<String> {
     servers.session_rows(&InSession::new(
         Vec::new(),
@@ -311,7 +301,6 @@ async fn a_name_the_client_refuses_is_named_and_starts_nothing() {
     );
 }
 
-/// The rules `allow` and `deny` as the config file lists them.
 fn rules(allow: &[&str], deny: &[&str]) -> Rules {
     let own = |list: &[&str]| {
         list.iter()
@@ -323,8 +312,6 @@ fn rules(allow: &[&str], deny: &[&str]) -> Rules {
 
 #[test]
 fn a_rule_for_an_mcp_tool_that_is_not_here_gets_a_row_and_a_deny_rule_says_it_protects_nothing() {
-    // 2026-12-11: this listed `files` as a server that did not start; a rule for a tool of such a server has its start row
-    // and no `rule_matches_no_tool` (the next test), so the rows here are for a server the file does not list.
     let servers = Servers::listed(Vec::new());
     let held = vec!["shell".to_owned(), "mcp__files__read".to_owned()];
     let rows = servers.rule_rows(
@@ -346,8 +333,6 @@ fn a_rule_for_an_mcp_tool_that_is_not_here_gets_a_row_and_a_deny_rule_says_it_pr
 
 #[test]
 fn a_rule_for_a_tool_of_a_server_that_did_not_start_has_that_start_row_and_no_row_of_its_own() {
-    // Review F6, 2026-12-11: an exact tool rule for `files` (failed) and for `notes` (cancelled) got `rule_matches_no_tool`
-    // beside `mcp_start_failed`; the person is told once, by the start row.
     let servers = two_that_did_not_start();
     let rows = servers.rule_rows(
         &rules(
@@ -361,14 +346,12 @@ fn a_rule_for_a_tool_of_a_server_that_did_not_start_has_that_start_row_and_no_ro
         "the start rows say why these tools are not here: {rows:?}"
     );
     assert_eq!(servers.start_rows().len(), 2, "and they are said");
-    // A name no server of the file heads is not explained by any start row.
     let rows = servers.rule_rows(&rules(&["mcp__ghost__read"], &[]), &[]);
     assert_eq!(rows.len(), 1, "{rows:?}");
 }
 
 #[test]
 fn a_server_wildcard_has_a_row_only_for_a_server_the_file_does_not_list() {
-    // `files` is listed (it failed to start: its own start row says so), `ghost` is not.
     let rows = two_that_did_not_start().rule_rows(
         &rules(&["mcp__ghost__*"], &["mcp__files__*", "mcp__ghost__*"]),
         &[],
@@ -379,7 +362,6 @@ fn a_server_wildcard_has_a_row_only_for_a_server_the_file_does_not_list() {
             && rows[1].starts_with("rule_matches_no_tool: allow rule \"mcp__ghost__*\" "),
         "{rows:?}"
     );
-    // With MCP off no server is listed: every server rule matches nothing.
     let off = Servers::off(Off::NoMcp).rule_rows(&rules(&[], &["mcp__files__*"]), &[]);
     assert_eq!(off.len(), 1, "{off:?}");
 }

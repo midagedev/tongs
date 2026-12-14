@@ -9,7 +9,6 @@ use crate::app::tests::dir::TempDir;
 use crate::exit::Exit;
 use crate::failure::{Asker, Failure};
 
-/// A current directory that is not valid UTF-8: it reads, and it cannot be a work folder. The disk is never asked.
 #[cfg(unix)]
 fn not_utf8() -> PathBuf {
     use std::ffi::OsString;

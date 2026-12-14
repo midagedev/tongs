@@ -1,7 +1,3 @@
-//! The permission mode as the screen knows it: the four words, what the status rule says of the one in force and of the
-//! sandbox beside it, and the rows `/mode` answers with. The UI holds no policy: the host owns the mode and tells the UI which one is in force
-//! ([`crate::UiEvent::ModeIs`]); the UI asks for a change ([`crate::Effect::CycleMode`], [`crate::Effect::SetMode`]).
-
 use serde::{Deserialize, Serialize};
 
 use crate::menu::{Mark, Rows, option_row};
@@ -9,25 +5,18 @@ use crate::msg::{Key, KeyCode, Mods};
 use crate::style::{Palette, Role, Style};
 use crate::text::Line;
 
-/// How much the chat may do without asking. The words are the ones a person types (`/mode edits`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ApprovalMode {
-    /// Everything but a read asks. The default.
     Ask,
-    /// A file write or move inside the work folder runs without asking; a command and an MCP call still ask.
     Edits,
-    /// Nothing that changes anything runs, and nobody is asked: the model is told the chat is in plan mode.
     Plan,
-    /// Nothing asks. The chat must have been started to allow it.
     All,
 }
 
 impl ApprovalMode {
-    /// The modes, in the order the cycle and `/mode` list them.
     pub const MODES: [Self; 4] = [Self::Ask, Self::Edits, Self::Plan, Self::All];
 
-    /// The word of the mode.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -38,13 +27,11 @@ impl ApprovalMode {
         }
     }
 
-    /// The mode `word` names, when it names one: lower case, exactly as [`ApprovalMode::word`] writes it.
     #[must_use]
     pub fn parse(word: &str) -> Option<Self> {
         Self::MODES.into_iter().find(|mode| mode.word() == word)
     }
 
-    /// What the mode lets the chat do, in a phrase.
     #[must_use]
     pub const fn means(self) -> &'static str {
         match self {
@@ -55,7 +42,6 @@ impl ApprovalMode {
         }
     }
 
-    /// The colour of the mode's word: the word says it, the colour only helps.
     const fn role(self) -> Role {
         match self {
             Self::Ask => Role::Dim,
@@ -66,7 +52,6 @@ impl ApprovalMode {
     }
 }
 
-/// Whether `key` is Shift-Tab: the one key that cycles the mode, with no other modifier.
 pub(crate) fn cycles_mode(key: Key) -> bool {
     key.code == KeyCode::Tab
         && key.mods
@@ -77,40 +62,27 @@ pub(crate) fn cycles_mode(key: Key) -> bool {
             }
 }
 
-/// What the status rule says of the mode: nothing when the host offers none (a chat with no tools has nothing to ask
-/// about), or the mode in force.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum ModeShown {
-    /// The host has not said: the chat has no modes (`--no-tools`), or no session has opened yet.
     #[default]
     Hidden,
-    /// The host said this one is in force.
     Is(ApprovalMode),
 }
 
-/// What the status rule says of the sandbox that holds the `shell` tool's commands to the work folder: nothing while it
-/// works or was switched off by the person, and loudly, by name, when this machine could not give it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SandboxShown {
-    /// Nothing to say: the sandbox works, the person asked for none, or the chat has no tools.
     #[default]
     Quiet,
-    /// Nothing was asked, the machine cannot enforce the default, and commands run unconfined: `no sandbox` and why.
     Unconfined {
-        /// The named reason (`sandbox_kernel_too_old`), as the core names it.
         reason: String,
     },
-    /// The sandbox was asked for by name, the machine cannot enforce it, and no command runs: `sandbox refused` and why.
     Refused {
-        /// The named reason, as the core names it.
         reason: String,
     },
 }
 
 impl SandboxShown {
-    /// The status rule's words for this state, widest first: `no sandbox: sandbox_kernel_too_old`, then `no sandbox`.
-    /// Empty when there is nothing to say. Never faint: the words are the signal, so they read on a screen with no colour.
     pub(crate) fn forms(&self, palette: Palette) -> Vec<Line> {
         let (head, reason) = match self {
             Self::Quiet => return Vec::new(),
@@ -125,11 +97,6 @@ impl SandboxShown {
     }
 }
 
-/// The right end of the status rule: the sandbox's words (`forms`, widest first) beside the mode label, in `room` cells.
-/// The longest sandbox form that fits beside the label is used. A row too narrow for both keeps the sandbox's words and
-/// drops the mode word (a commands-unconfined state is the one to read, and `/mode` still names the mode); a row too
-/// narrow for even the short form keeps the label alone. The reserve the caller keeps for the shortest form is what
-/// makes the words stay on a narrow row.
 pub(crate) fn with_sandbox(
     forms: &[Line],
     mode: Option<Line>,
@@ -157,15 +124,11 @@ pub(crate) fn with_sandbox(
     }
 }
 
-/// The cells of ` · ` between the sandbox's words and the mode word.
 pub(crate) const SEPARATOR: u16 = 3;
 
-/// The width from which the status rule says `mode ask` and not `ask`.
 // PIN(2026-12-11): the full form is 6 to 10 cells; at 40 columns it leaves the left words 25 to 29 of them.
 const FULL_FORM_FROM: u16 = 40;
 
-/// The status rule's right end for `mode`, in the forms it can take, widest first: `mode edits`, then `edits`. Never
-/// faint: the word is the signal, so it reads on a screen with no colour.
 pub(crate) fn mode_forms(mode: ApprovalMode, palette: Palette) -> [Line; 2] {
     let style = if mode == ApprovalMode::Ask {
         palette.style(mode.role())
@@ -178,21 +141,17 @@ pub(crate) fn mode_forms(mode: ApprovalMode, palette: Palette) -> [Line; 2] {
     [full, bare]
 }
 
-/// The form of the label a row of `width` cells carries when nothing else claims the row: `mode edits` from
-/// [`FULL_FORM_FROM`] columns, the word alone below.
 pub(crate) fn mode_line(mode: ApprovalMode, width: u16, palette: Palette) -> Line {
     let [full, bare] = mode_forms(mode, palette);
     if width >= FULL_FORM_FROM { full } else { bare }
 }
 
-/// The widest form of the label that fits in `room` cells, when one does.
 pub(crate) fn mode_fitting(mode: ApprovalMode, room: u16, palette: Palette) -> Option<Line> {
     mode_forms(mode, palette)
         .into_iter()
         .find(|form| form.width() <= room)
 }
 
-/// The position of `mode` among [`ApprovalMode::MODES`].
 pub(crate) fn mode_index(mode: ApprovalMode) -> usize {
     ApprovalMode::MODES
         .iter()
@@ -200,8 +159,6 @@ pub(crate) fn mode_index(mode: ApprovalMode) -> usize {
         .unwrap_or(0)
 }
 
-/// One option row a mode, each with what it means, each cut to `width`, marked as `mark` says of each index of
-/// [`ApprovalMode::MODES`]: the one place the mode rows are built, for the menu and for the transcript's answer.
 fn mode_options(mark: impl Fn(usize) -> Mark, width: u16, palette: Palette) -> Vec<Line> {
     ApprovalMode::MODES
         .into_iter()
@@ -220,7 +177,6 @@ fn mode_options(mark: impl Fn(usize) -> Mark, width: u16, palette: Palette) -> V
         .collect()
 }
 
-/// `/mode`'s title: `mode edits`, the word and the mode in force.
 fn mode_title(shown: ApprovalMode, width: u16, palette: Palette) -> Line {
     let mut title = Line::styled("  ", Style::DEFAULT);
     title.push_text("mode", palette.style(Role::Dim));
@@ -231,9 +187,6 @@ fn mode_title(shown: ApprovalMode, width: u16, palette: Palette) -> Line {
     title.truncated(width)
 }
 
-/// `/mode`'s menu for the mode in force, the cursor on the option `cursor` (an index of [`ApprovalMode::MODES`]) and the
-/// mode in force marked `✓` when the cursor is elsewhere: a title that names the mode in force, and one option row a mode,
-/// each with what it means, each cut to `width`.
 pub(crate) fn mode_menu(shown: ApprovalMode, cursor: usize, width: u16, palette: Palette) -> Rows {
     let in_force = Some(mode_index(shown));
     Rows {
@@ -244,8 +197,6 @@ pub(crate) fn mode_menu(shown: ApprovalMode, cursor: usize, width: u16, palette:
     }
 }
 
-/// `/mode`'s answer as the rows the transcript keeps: the title, then one row a mode, the mode in force marked. A
-/// transcript has no cursor, so the mark is the answer's ([`Mark::Answered`]) and no row is selected.
 pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Vec<Line> {
     let in_force = mode_index(shown);
     let mut rows = vec![mode_title(shown, width, palette)];
@@ -263,7 +214,6 @@ pub(crate) fn mode_rows(shown: ApprovalMode, width: u16, palette: Palette) -> Ve
     rows
 }
 
-/// The refusal of `/mode` given a word that is no mode.
 pub(crate) fn unknown_mode_refusal(word: &str) -> (String, String) {
     (
         format!("/mode {word}: not a mode"),
@@ -274,7 +224,6 @@ pub(crate) fn unknown_mode_refusal(word: &str) -> (String, String) {
     )
 }
 
-/// The refusal of `/mode` and of Shift-Tab in a chat that has no modes.
 pub(crate) fn no_modes_refusal() -> (String, String) {
     (
         "this chat has no permission modes".to_owned(),

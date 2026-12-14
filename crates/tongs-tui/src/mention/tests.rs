@@ -13,7 +13,6 @@ fn word(text: &str) -> Option<Word> {
     Word::at(text, text.len())
 }
 
-/// The paths of `list` that match `query`, in the order the row reads them.
 fn matching(list: &FileList, query: &str) -> Vec<String> {
     let hits = Hits::of(list, query);
     (0..hits.len())
@@ -272,7 +271,6 @@ fn a_failure_reason_is_neutralised_flat_and_bounded() {
     assert_eq!(long.chars().count(), REASON_CHARS, "a long reason is cut");
 }
 
-/// The mention over `text` as it stands before any list has arrived: no matches.
 fn open(text: &str) -> Mention {
     Mention::Open {
         word: word(text).expect("a word"),
@@ -281,7 +279,6 @@ fn open(text: &str) -> Mention {
     }
 }
 
-/// No list has arrived.
 const NONE: Files = Files::NotAsked;
 
 #[test]
@@ -450,7 +447,6 @@ fn the_last_form_always_fits_and_keeps_the_end_of_a_wide_path() {
     );
 }
 
-/// The names the invisible-format list names, one of each group, and what each is.
 const INVISIBLE: [(char, &str); 14] = [
     ('\u{200b}', "zero-width space"),
     ('\u{e0041}', "a tag character"),
@@ -525,7 +521,6 @@ fn a_list_that_arrives_equal_does_not_move_the_pick_and_another_keeps_it_on_its_
     };
     assert_eq!(hits.get(*picked), Some("c/x.rs"), "the third is picked");
 
-    // The same list: nothing the mention shows is made again.
     let same = list(&["a/x.rs", "b/x.rs", "c/x.rs", "d/x.rs"]);
     let (files, landed) = before.clone().arrived(Arrival::Listed(same));
     assert_eq!(landed, Landed::Same);
@@ -534,7 +529,6 @@ fn a_list_that_arrives_equal_does_not_move_the_pick_and_another_keeps_it_on_its_
         Files::Listed(list(&["a/x.rs", "b/x.rs", "c/x.rs", "d/x.rs"]))
     );
 
-    // Another list, the picked path now first by length: the pick follows the path.
     let other = list(&["c/x.rs", "aa/x.rs", "bb/x.rs", "cc/x.rs", "dd/x.rs"]);
     let (files, landed) = before.clone().arrived(Arrival::Listed(other));
     assert_eq!(landed, Landed::Changed);
@@ -548,7 +542,6 @@ fn a_list_that_arrives_equal_does_not_move_the_pick_and_another_keeps_it_on_its_
         "the picked path is still among the matches, wherever it stands now"
     );
 
-    // Another list without the picked path: the first match.
     let without = list(&["z/x.rs", "y/x.rs"]);
     let (files, _) = before.arrived(Arrival::Listed(without));
     let relisted = m.relisted(&files);
@@ -571,7 +564,6 @@ fn a_pick_that_moves_with_its_path_to_another_place_stays_on_it() {
         panic!("open");
     };
     assert_eq!(hits.get(*picked), Some("bb/m.rs"));
-    // `b/m.rs` and `a/m.rs` are shorter than `bb/m.rs`: it stands third in the new list.
     let (files, _) = before.arrived(Arrival::Listed(list(&[
         "a/m.rs", "b/m.rs", "bb/m.rs", "cc/m.rs",
     ])));
@@ -588,8 +580,6 @@ fn a_pick_that_moves_with_its_path_to_another_place_stays_on_it() {
 
 #[test]
 fn the_row_reads_the_matches_it_is_given_and_does_not_work_them_out_again() {
-    // The matches are computed when the word or the list changes. The row is made from them: handed matches that are not
-    // the list's own, it shows those, so a draw of a frame searches nothing.
     let shown = Files::Listed(list(&["a/one.rs", "a/two.rs"]));
     let w = word("@").expect("a word");
     let given = Hits::over(&Files::Listed(list(&["b/other.rs"])), w.query());

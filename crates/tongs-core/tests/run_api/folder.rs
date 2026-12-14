@@ -1,7 +1,4 @@
 #![cfg(test)]
-//! What a session records of the folder it was started in (design §3.1): the first header holds it, written once with
-//! the session; a journal from before the field reads as unrecorded and opens as it did; a reopen rewrites nothing;
-//! and how a recorded folder stands to the folder a host works in is one function, compared as text.
 
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{Folder, FolderPath, Standing};
@@ -14,12 +11,10 @@ use tongs_core::workfolder::WorkFolder;
 
 use super::support::{Step, TempDir, rig};
 
-/// The text of session `id`'s journal in `store`.
 async fn journal(store: &dyn Store, id: &SessionId) -> String {
     String::from_utf8(store.read(id).await.unwrap()).unwrap()
 }
 
-/// The path `dir` is written as in a journal.
 fn text_of(dir: &TempDir) -> String {
     dir.path().to_str().unwrap().to_owned()
 }
@@ -63,8 +58,6 @@ async fn a_new_session_records_the_folder_it_was_started_in_in_its_first_header_
     );
     drop(session);
 
-    // The session is reopened in another folder and goes on: its journal grows by appends only, so the header's bytes
-    // and the folder they hold stay what the session was made with.
     let session = rig
         .harness
         .open_session_with(&id, WorkFolder::new([elsewhere.path()]).unwrap())
@@ -108,7 +101,6 @@ async fn a_session_made_with_no_work_folder_records_none_rather_than_an_empty_on
     );
 }
 
-/// A journal as this build's first release wrote it: the header and one question, with no `folder` key anywhere.
 const OLD_JOURNAL: &str = concat!(
     r#"{"v":1,"id":"00000000000000000000000000000001","parent":null,"at":1765000000000,"kind":"header","system":"You are terse.","wire":{"version":1,"reasoning":"send"},"why":"start"}"#,
     "\n",
@@ -216,7 +208,6 @@ fn a_link_a_trailing_slash_and_a_dot_name_the_folder_their_target_does_and_a_sib
         );
     }
 
-    // A session started through the link records the target, so it is found from the target too.
     let through_link = Folder::started_in(&granted(&dir.join("link")));
     assert_eq!(
         through_link.standing(&granted(&real)),
@@ -224,7 +215,6 @@ fn a_link_a_trailing_slash_and_a_dot_name_the_folder_their_target_does_and_a_sib
         "what a link recorded is its target"
     );
 
-    // A folder that is another folder, here a sibling, is elsewhere.
     std::fs::create_dir(&sibling).unwrap();
     assert!(
         matches!(

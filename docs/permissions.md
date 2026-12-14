@@ -219,7 +219,8 @@ run -p` and `--script` have no tools and use no rule, but they read the same fil
 
 ## The order
 
-Stated once, in the doc comment of `ApprovalGate::judge_under`; the first step that applies decides.
+Stated once, here; the first step that applies decides. `ApprovalGate::judge_under` is where it runs, and the tests in
+`crates/tongs-core/tests/tools_suite/` (`modes.rs`, `protected.rs`) and `crates/tongs-core/src/tools/approval/` name each step.
 
 1. **A deny rule matches:** the call is refused as `denied_by_rule`, naming the rule. The model is told which rule and
    not to repeat the call; the transcript row reads `denied by rule`. Nobody is asked, in any mode.

@@ -1,5 +1,3 @@
-//! A recorded session replays to the same bytes every time, and the demo's log is such a session.
-
 use super::scenes;
 use super::snapshots::{play, play_with, style_plane};
 use tongs_tui::{
@@ -8,7 +6,6 @@ use tongs_tui::{
 
 const DEMO: &str = include_str!("../../demo/session.jsonl");
 
-/// The clock's last reading in a script.
 fn last_tick(msgs: &[Msg]) -> u64 {
     msgs.iter()
         .rev()
@@ -55,7 +52,6 @@ fn the_scripted_scenes_render_byte_identical_twice() {
     }
 }
 
-/// The reason of the first tool call a log closes, when it has one.
 fn first_reason(msgs: &[Msg]) -> Option<Reason> {
     msgs.iter().find_map(|msg| {
         if let Msg::Event(UiEvent::ToolFinished { reason, .. }) = msg {
@@ -88,7 +84,6 @@ fn a_sandbox_reason_is_logged_with_both_of_its_forms_and_reads_with_one() {
         }),
         "and reads back with both"
     );
-    // A log written before the shorter form existed holds the one form and no `shorter` field.
     let earlier = log.replace(&format!(",\"shorter\":\"{SHORTER}\""), "");
     assert!(
         earlier.len() < log.len() && earlier.contains("\"says\":\"sandbox\""),
@@ -202,12 +197,8 @@ fn the_demo_log_is_the_demo_script() {
     );
 }
 
-/// A bundled log of the todo list in one state: its file's name under `demo/` (without `.jsonl`), its bytes, and the
-/// scene whose script writes it.
 type TodoDemo = (&'static str, &'static str, fn() -> Vec<Msg>);
 
-/// The todo list in each of its states, as the demo's `--todo` plays it: a log a state, under `demo/`, each the script of
-/// the snapshot scene of its name.
 fn todo_demos() -> [TodoDemo; 6] {
     [
         (
@@ -243,7 +234,6 @@ fn todo_demos() -> [TodoDemo; 6] {
     ]
 }
 
-/// Each log of the todo list is the script of its scene, so the demo's `--todo` plays what the snapshots hold.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -368,7 +358,6 @@ fn after_the_demo_control_c_quits() {
     );
 }
 
-/// The ticks of one second after a scene, counting the frames that wrote anything.
 fn changed_frames(msgs: &[Msg], motion: Motion) -> usize {
     let mut ui = Ui::new(Config {
         cols: 80,
@@ -383,7 +372,6 @@ fn changed_frames(msgs: &[Msg], motion: Motion) -> usize {
         ui.render();
     }
     let last = last_tick(msgs);
-    // The first tick may commit what was waiting to be final; count from the next.
     ui.apply(Msg::Tick {
         at: tongs_tui::Mono(last + 80),
     });
@@ -398,9 +386,6 @@ fn changed_frames(msgs: &[Msg], motion: Motion) -> usize {
         .count()
 }
 
-/// With reduced motion a tick moves nothing but a clock: over a second of ticks a screen changes at most once for
-/// each elapsed counter it shows (working, thinking, waiting), never frame by frame. Full motion does animate, so
-/// the bound means something.
 #[test]
 fn with_reduced_motion_a_second_of_ticks_moves_only_the_clocks() {
     let mut most_full = 0;

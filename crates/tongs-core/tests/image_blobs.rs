@@ -1,14 +1,4 @@
 #![cfg(test)]
-//! The images of a session on disk (the vision design §b): the blob store's contract on both stores, and the journal's
-//! side of it.
-//!
-//! - a blob is `blobs/<SHA-256 of its bytes>` in the session's directory, written whole or not at all, never rewritten
-//!   while intact, replaced when damaged, read back only if its bytes hash to its name, and private to the user (mode 0700
-//!   and 0600 on Unix);
-//! - the blob is written before the line that names it ([`JournalError::ImageNotPut`] otherwise), so a crash leaves a blob
-//!   no line names, which the next open or settle removes and counts in `Repair::blobs_removed`;
-//! - a blob that is missing or damaged does not fail the open: the image is recorded unavailable, and a store that does
-//!   not verify cannot hand over wrong bytes.
 
 #[path = "common/disk.rs"]
 #[expect(
@@ -60,7 +50,6 @@ fn green() -> CheckedImage {
     fixture("px_green_6x8.png")
 }
 
-/// A store of one kind with one session in it, and where that kind keeps a blob.
 trait Kept: Store + BlobStore + 'static {}
 impl<T: Store + BlobStore + 'static> Kept for T {}
 
@@ -80,7 +69,6 @@ fn header_entry(ids: &SeqIds, clock: &FixedClock) -> Entry {
     }
 }
 
-/// A session of `store` made through a journal, which is dropped (its lock released): the session's id, and the header's.
 async fn session_in<S: Kept>(store: &Arc<S>) -> SessionId {
     let (ids, clock) = (
         SeqIds::new(),
@@ -93,7 +81,6 @@ async fn session_in<S: Kept>(store: &Arc<S>) -> SessionId {
     id
 }
 
-/// What the two stores do the same: the contract of [`BlobStore`].
 async fn contract(store: Arc<impl Kept>) {
     let session = session_in(&store).await;
     let (red, green) = (red(), green());
@@ -145,7 +132,6 @@ async fn contract(store: Arc<impl Kept>) {
         "a blob that is not there is already removed, and the other stays"
     );
 
-    // `SeqIds` counts from the same start each time, so the session made above is not the second one it gives.
     let ids = SeqIds::new();
     assert_eq!(
         ids.session(),
@@ -310,10 +296,6 @@ async fn only_a_hash_is_a_blob_name_and_a_dead_write_leaves_nothing_behind() {
     );
 }
 
-// ---- the journal's side ----------------------------------------------------------------------------------------
-
-/// The entries after the header: a user entry, an assistant entry with call `c1`, and a tool entry for it holding
-/// `images`.
 fn turn_entries(
     ids: &SeqIds,
     clock: &FixedClock,
@@ -394,8 +376,6 @@ fn assistant_with_call() -> EntryBody {
     })
 }
 
-/// A journal over `store` that keeps its images in `blobs`, with the header and the user and assistant entries of a
-/// turn; the tool entry is made by the caller.
 async fn journal_with(
     store: &Arc<MemStore>,
     blobs: Option<Arc<dyn BlobStore>>,
@@ -494,7 +474,6 @@ async fn an_image_with_nowhere_to_keep_it_is_a_named_error_and_not_a_line() {
     );
 }
 
-/// Opens session `session` of `store` with blobs in `blobs`.
 async fn reopen(
     store: &Arc<MemStore>,
     blobs: Option<Arc<dyn BlobStore>>,
@@ -529,7 +508,6 @@ async fn a_blob_no_line_names_is_removed_at_open_and_counted() {
         )
         .await
         .unwrap();
-    // The crash between a blob and the line that names it: the blob of `green` is written, its line never is.
     journal.put_image(&green).await.unwrap();
     let session = journal.session();
     drop(journal);
@@ -677,8 +655,6 @@ async fn a_blob_that_is_missing_or_damaged_does_not_fail_the_open() {
     );
 }
 
-/// A blob store that hands every read the same bytes without checking them against the hash: a host's store that does
-/// not verify.
 struct Careless(Vec<u8>);
 
 impl BlobStore for Careless {
@@ -739,7 +715,6 @@ async fn a_store_that_does_not_verify_cannot_hand_over_wrong_bytes() {
     );
 }
 
-/// What the tests read of a tool entry's images.
 trait BodyImages {
     fn body_images(&self) -> tongs_core::image::ImageRef;
 }
@@ -753,10 +728,6 @@ impl BodyImages for Entry {
     }
 }
 
-// ---- the memory bound and the images a request renders (the review's F5) --------------------------------------------
-
-/// A whole png of `len` bytes, 8×6 as the red fixture is, whose one `IDAT` chunk holds `len - 57` bytes of `salt`: its
-/// SHA-256 is its own, and the check walks the chunks without decoding them.
 fn png_of_len(len: usize, salt: u8) -> CheckedImage {
     let red = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/images/px_red_8x6.png"),
@@ -773,7 +744,6 @@ fn png_of_len(len: usize, salt: u8) -> CheckedImage {
     CheckedImage::check(png, &ImageLimits::default()).unwrap()
 }
 
-/// A journal over `store` with blobs in it and a header, and the header.
 async fn bare_journal(store: &Arc<MemStore>) -> (Journal, SeqIds, FixedClock, Entry) {
     let (ids, clock) = (
         SeqIds::new(),
@@ -792,13 +762,10 @@ async fn bare_journal(store: &Arc<MemStore>) -> (Journal, SeqIds, FixedClock, En
     (journal, ids, clock, root)
 }
 
-/// The held image bytes of a journal, as a number.
 fn held(journal: &Journal) -> u64 {
     journal.tree().images().held_bytes().get()
 }
 
-/// The review's E6: 22 images of 3.7 MB, one to a turn, put and appended on one path. Before the fix every one was held:
-/// 81 400 000 B against the 78 643 200 B a session may hold, live and after a reopen.
 #[tokio::test]
 async fn a_session_never_holds_more_image_bytes_than_the_bound_by_any_way_an_image_is_added() {
     let store = Arc::new(MemStore::new());
@@ -851,8 +818,6 @@ async fn a_session_never_holds_more_image_bytes_than_the_bound_by_any_way_an_ima
         "E6 live: {} B held after 22 puts, 2 refused",
         held(&journal)
     );
-    // What the closed messages of the same path keep besides the blobs: the base64 of every image whose message is closed
-    // (the last turn's images are in the open run, which is made when a request is).
     let projection =
         Projection::with_images(journal.tree().path(), journal.tree().images()).unwrap();
     let closed: usize = projection
@@ -871,9 +836,6 @@ async fn a_session_never_holds_more_image_bytes_than_the_bound_by_any_way_an_ima
     );
 }
 
-/// A session of two long paths, each of `per` turns that hold one picture of 3.7 MB of their own, written without a
-/// session: `main`, and `side`, which forks at `main`'s first user entry and is the head the journal ends on. Returns the
-/// session's id and the blob of `main`'s last picture.
 async fn left_with_two_long_paths(store: &Arc<MemStore>, per: u8) -> (SessionId, BlobHash) {
     let (mut journal, ids, clock, root) = bare_journal(store).await;
     let mut parent = root;
@@ -921,7 +883,6 @@ async fn left_with_two_long_paths(store: &Arc<MemStore>, per: u8) -> (SessionId,
             vec![ToolImage::new(label, image.image_ref())],
         );
         if parent.is_none() {
-            // The first turn of `side` answers `main`'s first user entry: its own user entry is not written.
             turn.remove(0);
             turn[0].parent = Some(first_user.id);
         }
@@ -936,7 +897,6 @@ async fn left_with_two_long_paths(store: &Arc<MemStore>, per: u8) -> (SessionId,
     (journal.session(), last.unwrap())
 }
 
-/// A harness over `store` that keeps its images there, on an engine that is never asked anything.
 async fn harness_over(store: &Arc<MemStore>) -> (Harness, FakeServer) {
     let server = FakeServer::start(Vec::<Reply>::new()).await.unwrap();
     let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url()).unwrap()))
@@ -951,17 +911,11 @@ async fn harness_over(store: &Arc<MemStore>) -> (Harness, FakeServer) {
     (Harness::new(config).unwrap(), server)
 }
 
-/// The review's refused move: the move to another head reads that head's pictures beside the ones of the head in use (at
-/// most 2 x the bound while it is made), and when the path cannot be sent the move is refused with nothing written, and
-/// the pictures it read were left held on top of the head in use's own (3 x the bound with a call's pictures pending).
-/// Now a refusal lets them go, down to the bound.
 #[tokio::test]
 async fn a_refused_move_of_the_head_lets_go_of_the_pictures_it_read_and_a_session_holds_at_most_twice_the_bound()
  {
     let store = Arc::new(MemStore::new());
-    // 12 pictures a path: 44 400 000 B each, 88 800 000 B of both, over the 78 643 200 B of one request.
     let (id, lost) = left_with_two_long_paths(&store, 12).await;
-    // `main`'s last picture is lost: the move reads its other eleven, and then the path is refused by name.
     store.remove_blob(&id, lost).await.unwrap();
     let (harness, server) = harness_over(&store).await;
     let session = harness.open_session(&id).await.unwrap();
@@ -1005,9 +959,6 @@ async fn a_refused_move_of_the_head_lets_go_of_the_pictures_it_read_and_a_sessio
     server.shutdown().await.unwrap();
 }
 
-/// A session written under another bound (or by another build): 22 images of 3.7 MB named by one `tool` entry, whose
-/// lines and blobs are written without a journal. Opening it holds none of them, and the path is refused by name when
-/// it is sent, where before the fix the open read them all (81 400 000 B).
 #[tokio::test]
 async fn a_path_whose_images_alone_are_over_the_bound_is_not_held_and_is_refused_by_name_when_sent()
 {
@@ -1022,7 +973,6 @@ async fn a_path_whose_images_alone_are_over_the_bound_is_not_held_and_is_refused
         tool_images.push(ToolImage::new(format!("Image {n}"), image.image_ref()));
     }
     let entries = turn_entries(&ids, &clock, &root, tool_images);
-    // A second turn after the pictures, so that a compaction has a turn to keep and the first one to summarize.
     let second = turn_entries(&ids, &clock, entries.last().unwrap(), Vec::new());
     let mut lines = Vec::new();
     for entry in entries.iter().chain(&second) {
@@ -1057,7 +1007,7 @@ async fn a_path_whose_images_alone_are_over_the_bound_is_not_held_and_is_refused
         ),
         "{refused}"
     );
-    // Re-pinned 2026-12-11 (the second review of image input, item 5): the advice names what can succeed in this state.
+    // RE-PIN(2026-12-11): (the second review of image input, item 5): the advice names what can succeed in this state.
     // It used to say "compact", and a compaction cannot run here: it renders the turns it summarizes, the pictures are
     // before the turn it keeps, and none of them is held (measured below).
     assert!(
@@ -1090,8 +1040,6 @@ async fn a_path_whose_images_alone_are_over_the_bound_is_not_held_and_is_refused
     );
 }
 
-/// The images before a compaction's cut are in no request: opening reads none of them, and their blobs stay in their
-/// files (a line names them).
 #[tokio::test]
 async fn the_images_before_a_compactions_cut_are_not_read_when_the_session_opens() {
     let store = Arc::new(MemStore::new());
@@ -1171,8 +1119,6 @@ async fn the_images_before_a_compactions_cut_are_not_read_when_the_session_opens
         .expect("a path whose only picture is before the cut projects without it");
 }
 
-/// The count of images in a request is bounded whether or not a `context` is configured: the journal says so before a
-/// blob is written.
 #[tokio::test]
 async fn a_request_that_carries_twenty_images_has_no_room_for_one_more() {
     let store = Arc::new(MemStore::new());
@@ -1198,7 +1144,6 @@ async fn a_request_that_carries_twenty_images_has_no_room_for_one_more() {
         "19 are carried: a 20th has room"
     );
 
-    // The same path with 20 carried.
     let store = Arc::new(MemStore::new());
     let blobs: Arc<dyn BlobStore> = Arc::clone(&store) as _;
     let (mut journal, ids, clock, entries) = journal_with(&store, Some(blobs)).await;
@@ -1222,9 +1167,9 @@ async fn a_request_that_carries_twenty_images_has_no_room_for_one_more() {
         matches!(&refused, JournalError::ImagesFull(room) if *room == full),
         "{refused}"
     );
-    // Re-pinned 2026-12-11 (the second review of image input, item 5): the advice names what can succeed. A compaction
-    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it says
-    // (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
+    // RE-PIN(2026-12-11): (the second review of image input, item 5): the advice names what can succeed. A compaction
+    // keeps the last turn whole, so right after the reads it frees nothing; `tests/vision.rs` measures the order it
+    // says (`after_twenty_reads_in_one_turn_a_compaction_frees_nothing_and_after_one_more_message_it_makes_room`).
     assert_eq!(
         refused.to_string(),
         "too_many_images: the request already carries 20 images and one request carries at most 20, so the images this call returned were not kept — ask the user to send one more message and then run /compact (it keeps the last turn whole, so it frees only the images of earlier turns), or to branch back before an earlier image; then read the image again"
@@ -1236,9 +1181,6 @@ async fn a_request_that_carries_twenty_images_has_no_room_for_one_more() {
     );
 }
 
-// ---- the writer and the reader agree (the review's F4) --------------------------------------------------------------
-
-/// A user entry of `origin` that carries `image`, or none.
 fn user_with(
     ids: &SeqIds,
     clock: &FixedClock,
@@ -1258,8 +1200,6 @@ fn user_with(
     }
 }
 
-/// Before the fix the writer wrote a typed entry with an image, and the same build refused the line when it read it back:
-/// the session did not open.
 #[tokio::test]
 async fn an_entry_the_reader_would_refuse_is_refused_by_the_writer_and_nothing_is_written() {
     let store = Arc::new(MemStore::new());
@@ -1288,7 +1228,6 @@ async fn an_entry_the_reader_would_refuse_is_refused_by_the_writer_and_nothing_i
         "a refusal writes nothing, so the journal is as it was"
     );
 
-    // The attachment entry the format means is written, and the session opens with it and without the refused one.
     let attachment = user_with(&ids, &clock, &root, Origin::Attachment, true);
     journal
         .append(attachment.clone(), Durability::Synced)
@@ -1308,8 +1247,6 @@ async fn an_entry_the_reader_would_refuse_is_refused_by_the_writer_and_nothing_i
     );
 }
 
-/// For every origin with and without an image: what `write_line` writes `from_line` reads back, and what `write_line`
-/// refuses is a line `from_line` refuses too.
 #[test]
 fn the_writer_writes_exactly_what_the_reader_reads() {
     let (ids, clock) = (
@@ -1336,7 +1273,6 @@ fn the_writer_writes_exactly_what_the_reader_reads() {
                         matches!(error, FormatError::Unwritable { .. }),
                         "{origin:?} image {image}: {error}"
                     );
-                    // The line the entry would have been: an attachment's, with the origin the writer refused.
                     let valid = user_with(&ids, &clock, &root, Origin::Attachment, image);
                     let mut text = Vec::new();
                     valid.write_line(&mut text).unwrap();

@@ -1,6 +1,3 @@
-//! Which engine a server is, from the model lists and `/props` documents two real servers answered, and from the
-//! lists and refusals a server that declares less would send.
-
 use serde_json::{Value, json};
 
 use super::{IdentityError, identify, identify_unlisted};
@@ -10,7 +7,6 @@ use crate::engine::openai::tests::shapes::read;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
-/// The ids a captured `/v1/models` lists.
 fn listed(set: &str) -> Res<Vec<String>> {
     let document: Value = serde_json::from_slice(&read(set, "02-models.body")?)?;
     let data = document["data"].as_array().ok_or("no data array")?;

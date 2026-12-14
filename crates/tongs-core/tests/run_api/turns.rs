@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! One turn, calls and their slips, limits, counts in each mode, a cut and an in-stream error, resume, busy, and the
-//! harness's own refusals.
 
 use std::sync::Arc;
 
@@ -72,7 +70,6 @@ async fn an_input_of_parts_is_one_user_message() {
     session.prompt(input, token()).await.unwrap();
     let entries = rig.entries(session.id()).await;
     assert_eq!(kinds(&entries), ["header", "user", "user", "assistant"]);
-    // No system text: the request is the one merged user message.
     assert_eq!(rig.engine.seen()[0].messages, 1);
     assert!(rig.engine.seen()[0].last.contains("first\\n\\nsecond"));
 }
@@ -116,7 +113,6 @@ async fn each_call_gets_unknown_tool_and_two_slips_in_a_row_end_the_run() {
             "the entry keeps the text after the name, which the tool message writes first: {message}"
         );
     }
-    // The second request carries the first turn's call and its result, the error's name written once.
     let seen = rig.engine.seen();
     assert_eq!(seen[1].messages, 3);
     assert!(seen[1].last.contains("\"tool_call_id\":\"c1\""));
@@ -398,7 +394,6 @@ async fn a_cut_stream_journals_a_partial_and_resume_sends_the_list_again() {
     let EntryBody::Assistant(assistant) = &end.last.body else {
         panic!("an assistant entry");
     };
-    // c = P for the repeat; the floor is P − slack.
     assert_eq!(
         assistant.verdict,
         Verdict::Met {
@@ -463,7 +458,6 @@ async fn a_call_from_a_clone_while_a_run_is_on_is_busy_and_never_waits() {
         let (session, cancel) = (session.clone(), cancel.clone());
         async move { session.prompt(typed("Describe the sea."), cancel).await }
     });
-    // The run is streaming once its first delta is an event.
     within(async { while !matches!(events.next().await, Some(Event::TextDelta { .. })) {} }).await;
 
     let other = session.clone();
@@ -475,14 +469,12 @@ async fn a_call_from_a_clone_while_a_run_is_on_is_busy_and_never_waits() {
         other.resume_run(token()).await,
         Err(RunError::Busy { .. })
     ));
-    // Readers and the id never touch the run's state.
     let _late = other.events();
     assert_eq!(other.id(), session.id());
 
     cancel.cancel();
     let end = run.await.unwrap().unwrap();
     assert_eq!((end.stop, end.turns), (Stop::Cancelled, 1));
-    // The refused calls wrote nothing.
     assert_eq!(
         kinds(&rig.entries(session.id()).await),
         ["header", "user", "partial"]
@@ -582,7 +574,6 @@ async fn the_runs_last_write_is_synced_however_it_ends() {
             .store(Arc::clone(&store) as Arc<dyn Store>)
             .build(steps);
         let session = rig.harness.new_session(SessionSpec::new()).await.unwrap();
-        // The outcome does not matter here, only the last write.
         let _ended = session.prompt(typed("Go."), token()).await;
         let appends = store.appends();
         let written: Vec<&(usize, Durability)> =
@@ -599,7 +590,6 @@ async fn the_runs_last_write_is_synced_however_it_ends() {
 #[tokio::test]
 async fn a_run_a_store_failure_ends_still_syncs_the_lines_it_had_written() {
     let store = Failing::new();
-    // The input and the answer are written; the slip's `tool` entry, the third append, is refused by the disk.
     store.fail_on(3);
     let rig = rig()
         .store(Arc::clone(&store) as Arc<dyn Store>)
@@ -626,7 +616,6 @@ async fn a_run_a_store_failure_ends_still_syncs_the_lines_it_had_written() {
          line, so it cannot tear one (design §3.3: a run's last entry is synced however the run ends)"
     );
 
-    // The next call settles the journal first, and goes on.
     let end = session.prompt(typed("Again."), token()).await.unwrap();
     assert_eq!(end.stop, Stop::EndTurn);
     rig.path_is_whole(session.id()).await;
@@ -659,7 +648,6 @@ async fn session_extra_fields_flow_to_wire_survive_reopen_and_reject_budget_coll
     let id = session.id();
     session.prompt(typed("One."), token()).await.unwrap();
 
-    // Update extra fields on the live session before the second turn.
     let mut updated = BTreeMap::new();
     updated.insert(
         ExtraField::new("cache").unwrap(),
@@ -673,7 +661,6 @@ async fn session_extra_fields_flow_to_wire_survive_reopen_and_reject_budget_coll
     );
     session.prompt(typed("Two."), token()).await.unwrap();
 
-    // Reopen restores the last request's extra fields from the journal.
     drop(session);
     let reopened = rig.harness.open_session(&id).await.unwrap();
     assert_eq!(
@@ -713,7 +700,6 @@ async fn session_extra_fields_flow_to_wire_survive_reopen_and_reject_budget_coll
         "turn 3 after reopen keeps cache extra field from the journal"
     );
 
-    // Colliding with a custom budget_field is refused by new_session, set_extra_fields, and set_reasoning.
     let collision_spec = SessionSpec::new()
         .reasoning(Reasoning {
             effort: None,

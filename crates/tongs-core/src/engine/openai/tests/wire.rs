@@ -1,6 +1,3 @@
-//! The client against a raw socket server: what the fake cannot show, and the departures a test must wait for as events
-//! (a server that sees the client leave says so down a channel).
-
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,7 +12,6 @@ use super::super::{
 use super::raw::{Conn, RawServer};
 use super::support::{GENEROUS, Recorder, Res, ask, transport, transport_draining, transport_with};
 
-/// One streamed event with this content, as the body of a chunk.
 fn event(content: &str) -> String {
     format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{content}\"}}}}]}}\n\n")
 }
@@ -23,9 +19,6 @@ fn event(content: &str) -> String {
 const FINISH: &str =
     "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
 
-/// Serves one complete streamed answer of `pieces` and leaves the body open. The events and `[DONE]` are one HTTP
-/// chunk,
-/// written at once, so a client reads them whole: the read that delivers the last piece has `[DONE]` too.
 async fn answer_open(conn: &mut Conn, pieces: &[&str]) -> std::io::Result<()> {
     conn.start_stream().await?;
     let mut whole = String::new();
@@ -36,7 +29,6 @@ async fn answer_open(conn: &mut Conn, pieces: &[&str]) -> std::io::Result<()> {
     conn.chunk(&whole).await
 }
 
-/// A whole answer whose body closes at once.
 async fn answer(conn: &mut Conn, pieces: &[&str]) -> std::io::Result<()> {
     conn.start_stream().await?;
     for piece in pieces {
@@ -46,8 +38,6 @@ async fn answer(conn: &mut Conn, pieces: &[&str]) -> std::io::Result<()> {
     conn.end_chunks().await
 }
 
-/// A sink that records like [`Recorder`] and says, once, when the text it has been given is `said`: the test waits for
-/// that and for nothing else, so how long the server takes to send does not decide what a test sees.
 struct Watching<'a> {
     record: &'a mut Recorder,
     said: &'a str,
@@ -69,11 +59,6 @@ impl Sink for Watching<'_> {
     }
 }
 
-/// Reads `stream` until `sink` has been given the text `said`, and drops the read at that point. The read is dropped
-/// while it waits for what comes next, which is the next chunk or, when the chunk that held the last piece held
-/// `[DONE]`, the body's end: a read that came back before then is a failure. Every piece of one HTTP chunk is read by
-/// the poll that reads the chunk, so what a chunk holds after the last piece of `said` is in the stream when this
-/// returns.
 async fn read_until_said(stream: &mut ChatStream, sink: &mut Recorder, said: &str) {
     let heard = Notify::new();
     let mut watching = Watching {
@@ -90,9 +75,6 @@ async fn read_until_said(stream: &mut ChatStream, sink: &mut Recorder, said: &st
     }
 }
 
-/// Reads `stream` to its end. When `sink` has been given the text `said`, with the read still waiting for what comes
-/// next, `release` is notified, and the read goes on: what the server does after the client has read `said` is its
-/// own order of events, not a delay.
 async fn read_released_when_said(
     stream: &mut ChatStream,
     sink: &mut Recorder,
@@ -120,8 +102,6 @@ async fn read_released_when_said(
 
 #[tokio::test]
 async fn dropping_the_stream_closes_the_connection() -> Res<()> {
-    // A server that sends its piece and keeps the body open sees the client leave, and says so down a channel the test
-    // awaits: the departure is an event the test waits for, not a record it polls.
     let (left_tx, left_rx) = tokio::sync::oneshot::channel();
     let left_tx = Arc::new(Mutex::new(Some(left_tx)));
     let server = RawServer::start(move |_, mut conn| {
@@ -146,7 +126,6 @@ async fn dropping_the_stream_closes_the_connection() -> Res<()> {
     .await?;
     let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
     let mut sink = Recorder::default();
-    // The server went quiet after its piece, so the read is still waiting when the sink has the piece.
     read_until_said(&mut stream, &mut sink, "one two ").await;
     assert_eq!(
         stream.partial().expect("the stream is still reading").text,
@@ -186,7 +165,6 @@ async fn dropping_the_call_before_the_head_closes_the_connection_too() -> Res<()
     })
     .await?;
     let client = transport(&server.url())?;
-    // The call is dropped once the server has the request and has answered nothing: the server says when it has it.
     tokio::select! {
         biased;
         call = client.chat(ask("hi")) => {
@@ -211,8 +189,6 @@ async fn a_read_dropped_mid_wait_loses_nothing_and_a_later_read_carries_on() -> 
             if conn.request().await.ok().flatten().is_none() {
                 return;
             }
-            // The first half ends in the middle of an event: a cancel there must not lose or repeat a byte of it. It is
-            // one HTTP chunk, so the read that takes the whole events in it also takes the cut one and then waits.
             let half = event("alpha beta ");
             let (head, tail) = half.split_at(half.len() - 9);
             let sent = async {
@@ -224,15 +200,13 @@ async fn a_read_dropped_mid_wait_loses_nothing_and_a_later_read_carries_on() -> 
                 conn.chunk(FINISH).await?;
                 conn.end_chunks().await
             };
-            // A failed write means the client is gone; there is nothing to report to.
+            // WHY: a failed write means the client is gone; there is nothing to report to.
             sent.await.ok();
         }
     })
     .await?;
     let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
     let mut sink = Recorder::default();
-    // The read is dropped while it waits for the rest of the event: the sink has `first ` and the server holds the
-    // rest.
     read_until_said(&mut stream, &mut sink, "first ").await;
     assert_eq!(
         stream.partial().expect("the stream is still reading").text,
@@ -262,7 +236,6 @@ async fn an_event_split_across_tcp_writes_is_read_whole() -> Res<()> {
         let whole = format!("{}{}", event("in the middle"), FINISH);
         let sent = async {
             conn.start_stream().await?;
-            // One byte-range per HTTP chunk and a pause between, so each lands in its own read: an event in many parts.
             for part in whole.as_bytes().chunks(11) {
                 conn.chunk(std::str::from_utf8(part).unwrap_or_default())
                     .await?;
@@ -281,20 +254,13 @@ async fn an_event_split_across_tcp_writes_is_read_whole() -> Res<()> {
     Ok(())
 }
 
-/// What a server does after `[DONE]`.
 #[derive(Clone, Copy)]
 enum Closing {
-    /// Ends the body at once.
     AtOnce,
-    /// Ends the body when the test releases it, which it does once the client has read `[DONE]`: the body's closing
-    /// bytes come after the client has the answer, with no delay for the wait to outlast.
     OnRelease,
-    /// Leaves the body open for good.
     Never,
 }
 
-/// Serves `turns` requests, each answered `ok` and then closed as `closing` says, to a client whose finished streams
-/// wait `drain` for the body's end, and returns the number of connections the client opened for them.
 async fn connections_for(turns: usize, closing: Closing, drain: Duration) -> Res<usize> {
     let accepted = Arc::new(Mutex::new(0_usize));
     let count = Arc::clone(&accepted);
@@ -351,9 +317,6 @@ async fn a_second_request_reuses_the_connection_the_first_finished_on() -> Res<(
 
 #[tokio::test]
 async fn a_body_that_closes_after_done_still_returns_its_connection() -> Res<()> {
-    // Real servers end the body right after [DONE], but not always in the same TCP segment: stopping at [DONE] would
-    // drop the connection on the turns where the closing bytes come later. Here they come after the client has read
-    // `[DONE]` and been told so, and the wait for them is as long as the test is: only the body's end can end it.
     let opened = connections_for(3, Closing::OnRelease, GENEROUS).await?;
     assert_eq!(
         opened, 1,
@@ -364,8 +327,6 @@ async fn a_body_that_closes_after_done_still_returns_its_connection() -> Res<()>
 
 #[tokio::test]
 async fn a_body_that_never_closes_after_done_does_not_hold_the_read() -> Res<()> {
-    // The wait is a timer here, and its length decides nothing: the body never ends, so the wait is over when it runs
-    // out, at 20 ms or at 20 s. A wait with no limit would hold the read until the guard in `connections_for`.
     let opened = connections_for(2, Closing::Never, Duration::from_millis(20)).await?;
     assert_eq!(
         opened, 2,
@@ -486,7 +447,7 @@ async fn an_html_error_page_is_an_http_error_with_its_start_as_the_message() -> 
     let server = RawServer::start(|_, mut conn| async move {
         if conn.request().await.ok().flatten().is_some() {
             let page = b"<html><body><h1>502 Bad Gateway</h1></body></html>";
-            // A failed write means the client is gone.
+            // WHY: a failed write means the client is gone.
             conn.respond("502 Bad Gateway", &["content-type: text/html"], page)
                 .await
                 .ok();
@@ -596,7 +557,6 @@ async fn a_redirect_is_an_error_and_is_not_followed() -> Res<()> {
 async fn a_server_that_accepts_and_says_nothing_times_out_on_the_first_byte() -> Res<()> {
     let server = RawServer::start(|_, mut conn| async move {
         conn.request().await.ok();
-        // Held open and silent until the test ends.
         sleep(GENEROUS).await;
     })
     .await?;
@@ -702,7 +662,6 @@ async fn the_model_list_refuses_what_is_not_a_list() -> Res<()> {
 
 #[tokio::test]
 async fn a_body_that_ends_before_its_first_byte_is_a_cut_not_a_hang() -> Res<()> {
-    // Chunked with its closing chunk first, and `Content-Length: 0`: the two ways a 200 body is empty.
     for chunked in [true, false] {
         let server = RawServer::start(move |_, mut conn| async move {
             if conn.request().await.ok().flatten().is_none() {
@@ -717,7 +676,7 @@ async fn a_body_that_ends_before_its_first_byte_is_a_cut_not_a_hang() -> Res<()>
                         .await
                 }
             };
-            // A failed write means the client is gone; there is nothing to report to.
+            // WHY: a failed write means the client is gone; there is nothing to report to.
             sent.await.ok();
         })
         .await?;
@@ -736,17 +695,12 @@ async fn a_body_that_ends_before_its_first_byte_is_a_cut_not_a_hang() -> Res<()>
     Ok(())
 }
 
-/// A server that serves one whole answer, `one two`, in one HTTP chunk with `[DONE]`, holds the body's end back until
-/// the
-/// returned `Notify` is notified, and then serves the connection's next request the same way. A client that has read
-/// the answer is in its wait for the body's end, whatever time it took to get there.
 async fn whole_answer_then_gated_body() -> Res<(RawServer, Arc<Notify>)> {
     let release = Arc::new(Notify::new());
     let gate = Arc::clone(&release);
     let server = RawServer::start(move |_, mut conn| {
         let gate = Arc::clone(&gate);
         async move {
-            // A body that ends returns its connection to the client's pool, so a next request may come on this one.
             while let Ok(Some(_)) = conn.request().await {
                 let sent = async {
                     answer_open(&mut conn, &["one ", "two"]).await?;
@@ -767,7 +721,6 @@ async fn whole_answer_then_gated_body() -> Res<(RawServer, Arc<Notify>)> {
 async fn a_read_dropped_after_done_leaves_the_whole_answer_in_the_stream_for_the_next_read()
 -> Res<()> {
     let (server, release) = whole_answer_then_gated_body().await?;
-    // The wait for the body's end is as long as the test: the read is dropped in it, not by it.
     let mut stream = transport_draining(&server.url(), GENEROUS)?
         .chat(ask("hi"))
         .await?;
@@ -830,9 +783,6 @@ async fn a_finished_answer_is_taken_whole_from_a_stream_whose_read_was_cancelled
 
 #[tokio::test]
 async fn a_spent_stream_holds_no_answer() -> Res<()> {
-    // Each connection's body ends when released, which is before the read: a permit left by `notify_one` is taken by
-    // the
-    // server task when it gets to its gate, and a read cannot end before then.
     let (server, release) = whole_answer_then_gated_body().await?;
     let client = transport_draining(&server.url(), GENEROUS)?;
     let mut sink = Recorder::default();
@@ -871,7 +821,6 @@ async fn a_stream_still_reading_hands_over_what_arrived_when_its_read_was_cancel
     .await?;
     let mut stream = transport(&server.url())?.chat(ask("hi")).await?;
     let mut sink = Recorder::default();
-    // The server went quiet before [DONE], so the read is still waiting when the sink has the piece.
     read_until_said(&mut stream, &mut sink, "one ").await;
     assert_eq!(
         stream.partial().expect("the stream is still reading").text,
@@ -914,7 +863,6 @@ async fn a_stream_that_failed_is_spent() -> Res<()> {
         let sent = async {
             conn.start_stream().await?;
             conn.chunk(&event("partial ")).await?;
-            // A body that ends with neither a finish reason nor [DONE]: a cut.
             conn.end_chunks().await
         };
         if sent.await.is_ok() {
@@ -950,8 +898,6 @@ async fn a_stream_that_failed_is_spent() -> Res<()> {
 #[tokio::test]
 async fn a_done_without_its_line_end_and_then_the_end_of_the_body_still_ends_the_stream() -> Res<()>
 {
-    // The decoder hands `[DONE]` out only when the body ends, so the stream finishes on the body's end and the wait
-    // for the body's end that follows finds it over.
     let server = RawServer::start(|_, mut conn| async move {
         if conn.request().await.ok().flatten().is_none() {
             return;
@@ -970,8 +916,6 @@ async fn a_done_without_its_line_end_and_then_the_end_of_the_body_still_ends_the
         }
     })
     .await?;
-    // The wait for the body's end has no limit here (`Duration::MAX` sets no timer), so the read comes back only
-    // because the body ended: it did not run out a wait.
     let mut stream = transport_draining(&server.url(), Duration::MAX)?
         .chat(ask("hi"))
         .await?;
@@ -1014,10 +958,6 @@ async fn the_cache_refusal_of_the_last_chunk_reaches_the_caller_with_the_answer(
 
 #[tokio::test]
 async fn the_drain_of_the_timeouts_is_the_wait_a_finished_stream_makes() -> Res<()> {
-    // The wiring, which the paused-clock tests of `stream.rs` cannot see: that `Timeouts::drain` reaches the stream.
-    // A body left open after [DONE] ends the wait only by its limit, so the read lasts the drain. The bound is a floor
-    // and nothing more: a timer never fires early, and a loaded machine only lengthens the read, so the assertion
-    // cannot go red under load. A transport that sent a shorter drain (the old 100 ms, or none) reads in less.
     const DRAIN: Duration = Duration::from_millis(300);
     let server = RawServer::start(|_, mut conn| async move {
         while let Ok(Some(_)) = conn.request().await {

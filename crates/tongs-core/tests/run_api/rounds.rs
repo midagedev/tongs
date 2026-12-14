@@ -3,11 +3,6 @@
     clippy::wildcard_enum_match_arm,
     reason = "a test reads the one kind of entry or event it looks for"
 )]
-//! A run that compacts its own tool loop (design §8, "Inside a run"): between two rounds, once the last request's
-//! prompt reached the line, the rounds between the turn's opening and its open round go into a summary; the opening and
-//! the open round are sent as they stand. A summary that fails, or a compaction that leaves the next request at the
-//! line, stops the run's compactions and the run goes on. The token and a dropped future at the summary's wait leave
-//! nothing written (R17).
 
 use std::sync::Arc;
 
@@ -22,25 +17,19 @@ use tongs_core::units::Tokens;
 
 use super::support::{Rig, Step, TempDir, drain, kinds, rig, tool_spec, wait_for, within};
 
-/// The line every test arms: 60 % of a 10 000-token window, 6000 tokens; a summary may take 2670 of it (`Line::limit`).
 fn armed() -> Upkeep {
     Upkeep::Armed(Line::new(Tokens::new(10_000), 60).unwrap())
 }
 
-/// A round: one `read` of `<id>.txt`, whose request the engine counted as `prompt` tokens.
 fn round(id: &'static str, prompt: u64) -> Step {
     Step::reply(&[]).calls(&[(id, "read")]).usage(prompt, 0)
 }
 
-/// The summary a compaction request is answered with.
 fn summary() -> Step {
-    // 2026-12-13: lengthened from "Read r1 and r2; both said hello." (26 characters other than white space) to pass
-    // the rule that a summary holds at least 40; the red lines are in `run_api/compaction.rs`'s `SUMMARY`.
     Step::reply(&["Read r1 and r2; both said hello. Nothing else was asked and nothing is open."])
         .usage(6500, 6400)
 }
 
-/// A folder with the files the rounds read, and a session in it with the tools, its runs compacting at [`armed`].
 async fn session(rig: &Rig, dir: &TempDir) -> Session {
     for id in ["r1", "r2", "r3", "r4"] {
         dir.file(&format!("{id}.txt"), "hello\n");
@@ -50,14 +39,12 @@ async fn session(rig: &Rig, dir: &TempDir) -> Session {
     session
 }
 
-/// The messages of the request the engine saw `at`.
 fn messages(rig: &Rig, at: usize) -> Vec<Value> {
     let seen = rig.engine.seen();
     let body: Value = serde_json::from_slice(&seen[at].body).unwrap();
     body["messages"].as_array().unwrap().clone()
 }
 
-/// The messages without the system message, which every request opens with.
 fn after_system(messages: &[Value]) -> Vec<Value> {
     messages
         .iter()
@@ -70,9 +57,7 @@ fn after_system(messages: &[Value]) -> Vec<Value> {
 async fn a_run_compacts_its_tool_loop_and_sends_the_opening_the_summary_and_the_open_round() {
     let dir = TempDir::new("rounds-compact");
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![
-        // At the line already, but nothing stands between the opening and this open round: no compaction.
         round("r1", 7000),
-        // At the line, with r1's round before it: the compaction.
         round("r2", 8000),
         summary(),
         Step::reply(&["Both say hello."]).usage(3000, 0),
@@ -137,7 +122,6 @@ async fn a_run_compacts_its_tool_loop_and_sends_the_opening_the_summary_and_the_
         "the kept tail starts at the open round's answer"
     );
 
-    // The summary request is the list of the request the open round answered, and the instruction.
     let asked = messages(&rig, 1);
     let summary_request = messages(&rig, 2);
     assert_eq!(
@@ -151,7 +135,6 @@ async fn a_run_compacts_its_tool_loop_and_sends_the_opening_the_summary_and_the_
         "and adds the instruction alone"
     );
 
-    // The request after it: the opening and the summary as one user message, then the open round as it stood.
     let next = after_system(&messages(&rig, 3));
     assert_eq!(
         next.len(),
@@ -233,7 +216,6 @@ async fn a_reopened_session_sends_what_the_compacted_run_sent_and_a_later_compac
         before[..],
         "a session read back from its journal sends the bytes the run sent"
     );
-    // A compaction between turns now: the turn the run compacted is summarized whole, the new one kept.
     let end = session
         .compact(None, CancellationToken::new())
         .await
@@ -257,7 +239,6 @@ async fn a_summary_that_fails_stops_the_runs_compactions_and_the_run_goes_on() {
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![
         round("r1", 1000),
         round("r2", 8000),
-        // The summary is cut, asked once more for a shorter one, and cut again: that ends the run's compactions.
         Step::reply(&["Read r1 and"]).finish("length"),
         Step::reply(&["Read r1 and"]).finish("length"),
         round("r3", 9000),
@@ -339,7 +320,6 @@ async fn a_summary_that_is_a_call_is_asked_again_without_tools_inside_a_run_and_
     let rig = rig().tools(Arc::new(AllowAll)).build(vec![
         round("r1", 1000),
         round("r2", 8000),
-        // The summary request lists the tools, and the model calls one: never run, asked again without them.
         Step::reply(&[]).calls(&[("c9", "read")]).usage(8100, 8000),
         summary(),
         Step::reply(&["Both say hello."]).usage(3000, 0),
@@ -402,7 +382,6 @@ async fn a_compaction_that_leaves_the_next_request_at_the_line_is_the_runs_last(
         round("r1", 1000),
         round("r2", 8000),
         summary(),
-        // The request after the compaction is still at the line.
         round("r3", 7000),
         round("r4", 9000),
         Step::reply(&["Done."]).usage(9500, 9000),
@@ -457,7 +436,6 @@ async fn a_run_whose_session_is_not_armed_never_compacts() {
     assert_eq!(rig.engine.left(), 0, "three turns and no summary request");
 }
 
-/// A run held at its summary request's wait: the token fires there, or the future is dropped there.
 async fn at_the_summary_wait(dropped: bool) {
     let dir = TempDir::new(if dropped {
         "rounds-drop"
@@ -511,7 +489,6 @@ async fn at_the_summary_wait(dropped: bool) {
             .any(|entry| matches!(entry.body, EntryBody::Header(_))),
         "nothing is written for a summary that did not come (dropped: {dropped})"
     );
-    // The next call sees the path the open round left and runs on from it.
     let end = within(session.resume_run(CancellationToken::new()))
         .await
         .unwrap();

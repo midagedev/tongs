@@ -23,7 +23,6 @@ const TREE: Facts = Facts {
     tree_key: TreeKey::Opens,
 };
 
-/// The keys a person presses most, each plain or with a modifier.
 fn keys() -> Vec<Key> {
     let mut keys = vec![
         Key::plain(KeyCode::Enter),

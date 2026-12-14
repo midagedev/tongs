@@ -147,7 +147,6 @@ fn rejects_malformed_schema_unresolved_ref_and_unsupported_keywords() {
         matches!(empty_enum, SchemaError::InvalidSchema { .. }),
         "empty enum returns InvalidSchema: {empty_enum:?}"
     );
-    // R4: unsupported validation keywords must be refused up front, never silently ignored.
     for (kw, doc) in [
         ("pattern", r#"{"type":"string","pattern":"^[a-z]+$"}"#),
         ("multipleOf", r#"{"type":"integer","multipleOf":5}"#),

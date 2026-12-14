@@ -1,6 +1,3 @@
-//! [`MemStore`]: journals in memory. Each operation completes in its first poll, so a dropped future has done its
-//! write whole or not at all, never torn.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -15,43 +12,31 @@ use crate::ids::SessionId;
 use crate::image::{BlobHash, CheckedImage, Unavailability};
 use crate::units::Bytes;
 
-/// Journals in memory, shared by every clone: a test holds one clone to read what a session wrote through another.
 #[derive(Clone, Debug, Default)]
 pub struct MemStore {
-    /// Each session's journal and whether its lock is held; shared by clones, so a mutex (R9: a shared handle).
     sessions: Arc<Mutex<BTreeMap<SessionId, MemJournal>>>,
-    /// Each engine's fact file, as written: the bytes `DirStore` would hold, so a read checks them as it does.
     facts: Arc<Mutex<BTreeMap<EngineId, Vec<u8>>>>,
-    /// Each session's blobs by hash, as written: the bytes `DirStore` would hold in its files, so a read checks them as
-    /// it does.
     blobs: Arc<Mutex<BlobMap>>,
 }
 
-/// Blobs as written, by session and hash.
 type BlobMap = BTreeMap<(SessionId, BlobHash), Vec<u8>>;
 
-/// One session in memory.
 #[derive(Debug, Default)]
 struct MemJournal {
-    /// The journal's bytes.
     bytes: Vec<u8>,
-    /// Whether a [`StoreLock`] for it is alive.
     locked: bool,
 }
 
 impl MemStore {
-    /// An empty store.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// The sessions, recovering the map if a panicking test poisoned it (nothing here panics).
     fn sessions(&self) -> MutexGuard<'_, BTreeMap<SessionId, MemJournal>> {
         self.sessions.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Runs `op` on session `id`'s journal, or fails with `NotFound`.
     fn with<T>(
         &self,
         id: &SessionId,
@@ -65,11 +50,8 @@ impl MemStore {
     }
 }
 
-/// Releases a [`MemStore`] session's lock when dropped.
 struct MemLock {
-    /// The store's sessions.
     sessions: Arc<Mutex<BTreeMap<SessionId, MemJournal>>>,
-    /// The locked session.
     id: SessionId,
 }
 
@@ -174,8 +156,6 @@ impl Store for MemStore {
         Box::pin(async move {
             self.with(id, |journal| {
                 if journal.locked {
-                    // Every handle of a `MemStore` is one process's, so there is no other holder to name or to tell
-                    // from this one: a second take is `Locked`, with no pid.
                     return Err(StoreError::Locked {
                         session: *id,
                         holder: None,
@@ -197,7 +177,6 @@ impl Store for MemStore {
 }
 
 impl MemStore {
-    /// Writes `bytes` as `engine`'s fact file, as they are: a host's or a test's own file, read as `DirStore` reads one.
     pub fn plant_facts(&self, engine: &EngineId, bytes: &[u8]) {
         self.facts
             .lock()
@@ -238,13 +217,10 @@ impl FactStore for MemStore {
 }
 
 impl MemStore {
-    /// The blobs, recovering the map if a panicking test poisoned it (nothing here panics).
     fn blob_map(&self) -> MutexGuard<'_, BlobMap> {
         self.blobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes `bytes` as session `session`'s blob `hash`, as they are and whether or not they hash to it: a test's
-    /// own damaged or foreign blob, read as `DirStore` reads one.
     pub fn plant_blob(&self, session: SessionId, hash: BlobHash, bytes: &[u8]) {
         self.blob_map().insert((session, hash), bytes.to_vec());
     }

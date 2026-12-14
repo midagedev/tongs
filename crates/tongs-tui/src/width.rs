@@ -1,22 +1,13 @@
-//! Text hygiene and display width: the one place that decides what a character costs on screen.
-//!
-//! Everything the UI draws passes through [`clean`] once, when a [`crate::Span`] is made, so layout code downstream
-//! can trust that a string holds no control character, is in NFC and has widths that agree with the cell grid.
-
 use std::borrow::Cow;
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// Whether every byte of `text` is printable ASCII (`0x20..=0x7e`): no control characters, no tabs, no wide or
-/// combining sequences, and already NFC. One tight byte check unlocks zero-allocation fast paths across layout,
-/// cleaning and grid painting.
 pub(crate) fn is_printable_ascii(text: &str) -> bool {
     text.bytes().all(|b| (0x20..=0x7e).contains(&b))
 }
 
-/// The width in cells of one grapheme cluster: 0 for a cluster that draws nothing, 1 or 2 otherwise.
 pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
     if is_printable_ascii(grapheme) {
         return u16::try_from(grapheme.len().min(2)).unwrap_or(2);
@@ -30,7 +21,6 @@ pub(crate) fn grapheme_width(grapheme: &str) -> u16 {
     u16::try_from(width.min(2)).unwrap_or(2)
 }
 
-/// The width in cells of a string, saturating at `u16::MAX`.
 pub(crate) fn display_width(text: &str) -> u16 {
     if is_printable_ascii(text) {
         return u16::try_from(text.len()).unwrap_or(u16::MAX);
@@ -44,34 +34,11 @@ pub(crate) fn display_width(text: &str) -> u16 {
     })
 }
 
-/// Whether `c` must never reach a terminal as itself: a control character (C0, DEL and C1, a tab and a newline among
-/// them), which a terminal acts on, and a bidirectional override or isolate (U+202A to U+202E, U+2066 to U+2069), which
-/// reorders the text around it on screen. This is the one policy: the UI's text cleaning replaces what it names in what the UI draws,
-/// and a command that prints text it did not write (a path from a journal or the disk) writes it out.
 #[must_use]
 pub fn is_terminal_hazard(c: char) -> bool {
     c.is_control() || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
-/// Whether `c` is a format character that draws nothing (or a blank) and so lets a text say what its reader cannot see.
-/// The one list of them: a name the `@` mention offers is left out when it holds one ([`crate::mention`]), and a widening
-/// of [`is_terminal_hazard`] reuses this function instead of writing the list again.
-///
-/// The groups, each with what it is for:
-///
-/// - **Tags** (U+E0000 to U+E007F): an invisible alphabet that can spell a whole sentence no terminal draws.
-/// - **Zero-width and directional marks** (U+200B zero-width space, U+200E and U+200F left-to-right and right-to-left
-///   marks, U+061C Arabic letter mark): draw nothing and move nothing, or reorder what is next to them.
-/// - **Invisible operators** (U+2060 to U+2064: word joiner, the function, times, separator and plus signs): draw nothing.
-/// - **Byte order mark** (U+FEFF): a zero-width no-break space in the middle of a text.
-/// - **Soft hyphen** (U+00AD): drawn only where a line breaks.
-/// - **Mongolian vowel separator** (U+180E) and **combining grapheme joiner** (U+034F): draw nothing.
-/// - **Fillers** (U+115F and U+1160 Hangul choseong and jungseong, U+3164 Hangul filler, U+FFA0 halfwidth Hangul
-///   filler): blank letters that read as spaces or as nothing.
-///
-/// The zero-width joiner (U+200D) and non-joiner (U+200C) are not on the list: emoji sequences, Persian and the Indic
-/// scripts spell words with them. Nor is the rest of the Unicode category of format characters, nor the variation
-/// selectors: this is the list of these groups, not a claim that no other character draws as nothing.
 #[must_use]
 pub(crate) fn is_invisible_format(c: char) -> bool {
     matches!(
@@ -93,8 +60,6 @@ pub(crate) fn is_invisible_format(c: char) -> bool {
     )
 }
 
-/// Replaces what must never reach a terminal as itself ([`is_terminal_hazard`]) and puts the text in NFC, borrowing
-/// without allocation when `text` is already printable ASCII.
 pub(crate) fn clean_cow(text: &str) -> Cow<'_, str> {
     if is_printable_ascii(text) {
         return Cow::Borrowed(text);
@@ -118,16 +83,10 @@ pub(crate) fn clean_cow(text: &str) -> Cow<'_, str> {
     }
 }
 
-/// Replaces what must never reach a terminal as itself ([`is_terminal_hazard`]) and puts the text in NFC.
-///
-/// Model output, tool output and labels can hold escape sequences (an OSC 52 would write the clipboard), so every
-/// control character is shown as its visible symbol (U+2400 block), C1 controls and bidirectional overrides as
-/// U+FFFD, and a tab as four spaces. A newline is a control character here: callers split lines first.
 pub(crate) fn clean(text: &str) -> String {
     clean_cow(text).into_owned()
 }
 
-/// The longest prefix of `text` that fits in `max` cells without splitting a grapheme.
 pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
     if is_printable_ascii(text) {
         return text.get(..usize::from(max).min(text.len())).unwrap_or("");
@@ -145,7 +104,6 @@ pub(crate) fn prefix_within(text: &str, max: u16) -> &str {
     text.get(..end).unwrap_or("")
 }
 
-/// The longest suffix of `text` that fits in `max` cells, cut at a grapheme boundary.
 #[must_use]
 pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
     if is_printable_ascii(text) {
@@ -165,7 +123,6 @@ pub(crate) fn suffix_within(text: &str, max: u16) -> &str {
     text.get(start..).unwrap_or("")
 }
 
-/// Fills rows with the words of one line of text: greedy, spaces collapsed, a word longer than a row cut by cells.
 pub(crate) fn wrap_words(text: &str, width: u16) -> Vec<String> {
     let width = width.max(1);
     let mut rows: Vec<String> = Vec::new();

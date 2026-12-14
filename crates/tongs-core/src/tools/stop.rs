@@ -1,11 +1,3 @@
-//! The stop checks a person configures (the config key `stop_checks`): the rows the stop check runs before it accepts
-//! the end of a turn (design §7.10, `run::check`). This is the seat, as [`super::PageSeat`] is: what a row is, the rule
-//! a row must keep, and what a session remembers of the rows it could not pay. Which rows are due, how one runs and what
-//! a stop says are `run::check`'s.
-//!
-//! A row is a command the person named, run as a `shell` call of the model's is. Nothing is guessed from the folder and
-//! nothing is installed.
-
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -15,34 +7,20 @@ use super::cx::ShellConfig;
 use super::glob::{GlobOverride, Match};
 use crate::units::Millis;
 
-/// The most characters a check's name has.
 // PIN(2026-12-13): design value: a line and a note name a check by it, and 32 holds `typecheck` four times over.
 pub const NAME_MAX: usize = 32;
 
-/// The stop checks a person configured, in the order written. The default is none: a session made without one checks
-/// pages as it always did and nothing else.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct StopChecks {
     rows: Vec<Arc<StopCheckSpec>>,
 }
 
 impl StopChecks {
-    /// No stop check.
     #[must_use]
     pub const fn none() -> Self {
         Self { rows: Vec::new() }
     }
 
-    /// This table with a row after its last: `command` runs through `sh -c` when a file `when` names changed, for at most
-    /// `timeout`, under the name `name`.
-    ///
-    /// # Errors
-    ///
-    /// [`StopCheckError::Name`] for a name that is empty, over [`NAME_MAX`] or holds another character than a letter, a
-    /// digit, `_` or `-`; [`StopCheckError::Twice`] for a name the table has; [`StopCheckError::Command`] for a command
-    /// that is blank; [`StopCheckError::When`] for a glob that is blank or not a glob, and [`StopCheckError::Exclude`]
-    /// for one that starts with `!`; [`StopCheckError::Timeout`] for a time that is not whole seconds from 1 s to
-    /// [`ShellConfig::MAX_TIMEOUT`].
     pub fn with(
         mut self,
         name: &str,
@@ -76,20 +54,16 @@ impl StopChecks {
         Ok(self)
     }
 
-    /// The rows, in the order written.
     pub fn rows(&self) -> impl Iterator<Item = &Arc<StopCheckSpec>> {
         self.rows.iter()
     }
 
-    /// Whether no row is configured.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 }
 
-/// Whether `timeout` is a time a stop check's command may take: whole seconds from 1 to the ceiling a `shell` call has,
-/// so a stop check never runs longer than a `shell` call may.
 fn kept_time(timeout: Millis) -> Result<(), StopCheckError> {
     let millis = timeout.get();
     if millis == 0 || !millis.is_multiple_of(1000) || millis > ShellConfig::MAX_TIMEOUT.get() {
@@ -101,7 +75,6 @@ fn kept_time(timeout: Millis) -> Result<(), StopCheckError> {
     Ok(())
 }
 
-/// Whether `name` is a name a check keeps: 1 to [`NAME_MAX`] of ASCII letters, digits, `_` and `-`.
 fn kept_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= NAME_MAX
@@ -110,7 +83,6 @@ fn kept_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
-/// One configured stop check of the command kind: what it runs, for which files, and how long it may take.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StopCheckSpec {
     name: String,
@@ -120,40 +92,32 @@ pub struct StopCheckSpec {
 }
 
 impl StopCheckSpec {
-    /// The name a line and a note give this check.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    /// The command, as the person wrote it: `sh -c` runs it.
     #[must_use]
     pub fn command(&self) -> &str {
         &self.command
     }
 
-    /// The glob of the files whose change makes this check due, as it was written.
     #[must_use]
     pub fn glob(&self) -> &str {
         self.when.source()
     }
 
-    /// Whether a change of the file at `path` (relative to the folder that holds it) makes this check due.
     #[must_use]
     pub fn names(&self, path: &str) -> bool {
         self.when.names(path)
     }
 
-    /// How long the command may run before it is ended: what a `shell` call gets for `timeout_s`.
     #[must_use]
     pub const fn timeout(&self) -> Millis {
         self.timeout
     }
 }
 
-/// The files whose change makes a stop check due: one glob, relative to the folder that holds them, in the syntax
-/// `grep` takes its `glob` (a line of `.gitignore`: `*` stops at `/`, `**` crosses it, a line with no `/` matches at
-/// any depth, and `src/` matches a folder only, so a folder's files are written `src/**`).
 #[derive(Clone, Debug)]
 struct When {
     source: String,
@@ -161,12 +125,6 @@ struct When {
 }
 
 impl When {
-    /// The glob `text` names.
-    ///
-    /// # Errors
-    ///
-    /// [`StopCheckError::When`] for a glob that is blank or does not parse; [`StopCheckError::Exclude`] for one that
-    /// starts with `!`.
     fn new(text: &str) -> Result<Self, StopCheckError> {
         if text.trim().is_empty() {
             return Err(StopCheckError::When {
@@ -187,12 +145,10 @@ impl When {
         })
     }
 
-    /// Whether the file at `path` is one the glob names.
     fn names(&self, path: &str) -> bool {
         self.glob.matched_rel(path, false) == Match::Whitelist
     }
 
-    /// The glob as it was written.
     fn source(&self) -> &str {
         &self.source
     }
@@ -206,64 +162,36 @@ impl PartialEq for When {
 
 impl Eq for When {}
 
-/// Why a row of stop checks was refused.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum StopCheckError {
-    /// The name is empty, too long or holds another character than a letter, a digit, `_` or `-`.
     #[error(
         "stop_check_name: `{name}` is not a name for a stop check — write 1 to {} of letters, digits, `_` or `-`",
         NAME_MAX
     )]
-    Name {
-        /// What was given.
-        name: String,
-    },
-    /// Two rows have the name.
+    Name { name: String },
     #[error(
         "stop_check_name_twice: `{name}` is named twice — give each stop check a name of its own"
     )]
-    Twice {
-        /// The name.
-        name: String,
-    },
-    /// The command is blank.
+    Twice { name: String },
     #[error(
         "stop_check_command: the command of the stop check `{name}` is blank — write the command tongs runs with sh -c"
     )]
-    Command {
-        /// The row's name.
-        name: String,
-    },
-    /// The glob is blank or is not one.
+    Command { name: String },
     #[error(
         "stop_check_when: `{when}` is not a glob of files — write it as grep takes its glob, for example src/** or *.rs"
     )]
-    When {
-        /// What was given.
-        when: String,
-    },
-    /// The glob starts with `!`, which leaves files out.
+    When { when: String },
     #[error(
         "stop_check_when: `{when}` starts with `!`, which leaves files out — write the files the stop check is due for"
     )]
-    Exclude {
-        /// What was given.
-        when: String,
-    },
-    /// The time is not whole seconds from 1 s to the ceiling of a `shell` call.
+    Exclude { when: String },
     #[error(
         "stop_check_timeout: {given} is not a time a stop check may take — write whole seconds from 1 s to {ceiling}"
     )]
-    Timeout {
-        /// What was given.
-        given: Millis,
-        /// The most, the ceiling of a `shell` call.
-        ceiling: Millis,
-    },
+    Timeout { given: Millis, ceiling: Millis },
 }
 
 impl StopCheckError {
-    /// The stable name, the first word of its text.
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
@@ -276,26 +204,18 @@ impl StopCheckError {
     }
 }
 
-/// What a session remembers of the stop checks it could not pay, so that each is said once and none is paid for at every
-/// turn: a check the gate held is said once for a reason, and a check that could not be started is not tried again. A
-/// handle shared by every clone of the context, as the checks of written files are.
 #[derive(Debug, Default)]
 pub(crate) struct Unpaid {
     said: Mutex<BTreeMap<String, Owed>>,
 }
 
-/// What was said of a check.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Owed {
-    /// The gate held it for this reason, and the line was given.
     Held(String),
-    /// It could not be started, and the line was given.
     NotStarted,
 }
 
 impl Unpaid {
-    /// Whether a check the gate holds for `reason` was said in this session: `false` when it was, for this same reason.
-    /// Remembers it otherwise.
     pub(crate) fn held(&self, name: &str, reason: &str) -> bool {
         let mut said = self.said.lock().unwrap_or_else(PoisonError::into_inner);
         if matches!(said.get(name), Some(Owed::Held(said)) if said == reason) {
@@ -305,7 +225,6 @@ impl Unpaid {
         true
     }
 
-    /// Remembers that the check `name` could not be started: it is not tried again in this session.
     pub(crate) fn not_started(&self, name: &str) {
         self.said
             .lock()
@@ -313,7 +232,6 @@ impl Unpaid {
             .insert(name.to_owned(), Owed::NotStarted);
     }
 
-    /// Whether the check `name` could not be started in this session.
     pub(crate) fn is_unstarted(&self, name: &str) -> bool {
         matches!(
             self.said

@@ -1,6 +1,5 @@
 use super::*;
 
-/// A fixture written by `tests/fixtures/images/make.py`.
 fn fixture(name: &str) -> Vec<u8> {
     std::fs::read(format!(
         "{}/../../tests/fixtures/images/{name}",
@@ -353,12 +352,8 @@ const SENDABLE_FIXTURES: [&str; 5] = [
     "px_progressive_16x10.jpg",
 ];
 
-/// A screenshot tool writes a file in pieces; a crash leaves a prefix. Whatever the prefix holds of the header, it is
-/// not an image to send: the server would fail to decode it, and the journal, which only grows, would carry it into
-/// every later request (the image-input review's F3).
 #[test]
 fn a_file_cut_anywhere_is_never_a_checked_image() {
-    // No bounds, so the wide fixture (2049 px) is judged by its end alone.
     let limits = ImageLimits::none();
     for name in SENDABLE_FIXTURES {
         let whole = fixture(name);
@@ -396,7 +391,7 @@ fn a_file_cut_anywhere_is_never_a_checked_image() {
 fn a_header_with_junk_after_it_is_not_an_image() {
     let limits = ImageLimits::default();
     let red = fixture("px_red_8x6.png");
-    // The review's two inputs: a header and nothing else, and a header whose body is not an image.
+    // WHY: the review's two inputs: a header and nothing else, and a header whose body is not an image.
     let mut junk = red.get(..33).unwrap_or_default().to_vec();
     junk.resize(4096, 0xab);
     for (what, bytes) in [
@@ -428,7 +423,6 @@ fn a_header_with_junk_after_it_is_not_an_image() {
     );
 }
 
-/// A png is stricter than a jpeg: PNG 3rd edition §15.3.1 says no chunk or other content follows `IEND`.
 #[test]
 fn bytes_after_a_pngs_end_chunk_are_refused_by_name_and_counted() {
     let limits = ImageLimits::default();
@@ -452,9 +446,6 @@ fn bytes_after_a_pngs_end_chunk_are_refused_by_name_and_counted() {
     }
 }
 
-/// The review's item 3: a phone's motion photo or a multi-picture file is a jpeg that ends with its end-of-image marker
-/// and goes on (ITU T.81 asks of the image only that it end with the marker), and it was refused as `image_not_whole`.
-/// It is accepted, and the bytes are the file as it is: none is cut.
 #[test]
 fn a_jpeg_with_bytes_after_its_end_marker_is_sent_as_the_file_is() {
     let limits = ImageLimits::default();
@@ -484,8 +475,6 @@ fn a_jpeg_with_bytes_after_its_end_marker_is_sent_as_the_file_is() {
     }
 }
 
-/// The trailer is part of what is sent, so it counts against the byte bound, and the bounds are judged before the
-/// end: a file over them is `image_too_large` and says so, whatever follows its end marker.
 #[test]
 fn a_file_over_the_byte_bound_is_too_large_and_not_not_whole_whatever_follows_its_end() {
     let jpeg = fixture("px_baseline_16x10.jpg");
@@ -536,10 +525,6 @@ fn a_file_over_the_byte_bound_is_too_large_and_not_not_whole_whatever_follows_it
     );
 }
 
-/// `HEAD_BYTES` is derived, not measured: a jpeg's frame header is found in the head when at most fifteen marker
-/// segments of the largest size come before it. This builds both sides of the claim from the pin's arithmetic and
-/// reads each head as the `read` tool does: the start-of-image marker, `n` segments of 65 535 bytes (a 16-bit length
-/// that counts itself) with their marker bytes, and then the frame header.
 #[test]
 fn a_jpegs_frame_header_is_in_the_head_after_fifteen_segments_of_the_largest_size_and_not_after_sixteen()
  {
@@ -549,7 +534,6 @@ fn a_jpegs_frame_header_is_in_the_head_after_fifteen_segments_of_the_largest_siz
             bytes.extend_from_slice(&[0xff, 0xe1, 0xff, 0xff]);
             bytes.resize(bytes.len() + 65_533, 0);
         }
-        // SOF0: marker, length 11, precision 8, height 3, width 4, one component.
         bytes.extend_from_slice(&[
             0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0x03, 0x00, 0x04, 0x01, 0x01, 0x11, 0x00,
         ]);
@@ -586,8 +570,6 @@ fn a_jpegs_frame_header_is_in_the_head_after_fifteen_segments_of_the_largest_siz
 #[test]
 fn a_nested_end_marker_is_not_the_files_end_and_stuffed_bytes_are_not_markers() {
     let limits = ImageLimits::default();
-    // SOI, an APP1 segment whose data holds an FF D9 (an embedded thumbnail's end), SOF0 for 4x3, SOS with a two-byte
-    // header, entropy-coded bytes holding a stuffed FF 00, a restart marker FF D0 and fill bytes, then EOI.
     let jpeg = |tail: &[u8]| {
         let mut bytes = vec![
             0xff, 0xd8, 0xff, 0xe1, 0x00, 0x06, 0xff, 0xd9, 0x01, 0x02, 0xff, 0xc0, 0x00, 0x0b,

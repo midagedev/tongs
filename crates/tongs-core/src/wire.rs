@@ -1,25 +1,3 @@
-//! The wire function (design §3.4, §4.1): the bytes a request sends, written by this module and nowhere else.
-//!
-//! - [`WireProfile`]: the wire version and the reasoning rule; both are frozen for a series, and a change of either is
-//!   a `wire` break.
-//! - [`WireHeader`]: what a template renders before the first message (`"tools":[…]` then
-//!   `,"chat_template_kwargs":{…}`, each only when set), made from a header entry's [`ToolSpecs`] and
-//!   [`RenderSettings`], which keep the bytes the host gave.
-//! - [`WireMessage`]: one message, compact JSON with its keys in a fixed order: `role`; `content` (`null` for an
-//!   assistant turn of calls with no text); `reasoning_content` when non-empty and the rule sends it; `tool_calls` when
-//!   non-empty (`id`, `type`, `function` {`name`, `arguments`}); `tool_call_id`. Strings are escaped by one rule
-//!   ([`write_json_str`]): `"` and `\` and the control characters, nothing else, so a byte change is always a rule
-//!   change and never a dependency's. Only a user message carries an image (a `UserPart`): its `content` is then an
-//!   array, the texts between two images joined by a blank line into one `{"type":"text","text":…}` part and each
-//!   image one `{"type":"image_url","image_url":{"url":"data:<media>;base64,…"}}` part, with no `detail`; a user
-//!   message of texts only is the string it always was.
-//! - [`ChatRequest`]: a header, the messages and the per-request [`RequestFields`], with the [`PrefixDigest`] of
-//!   exactly the header and message bytes its [`ChatRequest::body`] writes. The body is built by concatenation: the
-//!   messages are shared, reference-counted byte strings, and building a request copies none of them.
-//!
-//! A change to any byte this module writes bumps [`WireVersion`] and adds a [`PREFIX_MOVES`] entry in the same change
-//! (R22, design §15.2).
-
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -35,24 +13,19 @@ use crate::entry::ToolResult;
 use crate::image::SentImage;
 use crate::units::Tokens;
 
-/// The version of the wire function: which bytes a message, a header and a body are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct WireVersion(u32);
 
 impl WireVersion {
-    /// The first wire, frozen at M0.
     pub const V1: Self = Self(1);
-    /// The version this build writes and the only one it renders.
     pub const CURRENT: Self = Self::V1;
 
-    /// Wraps a version number read from a journal; whether this build renders it is the projection's question.
     #[must_use]
     pub const fn new(version: u32) -> Self {
         Self(version)
     }
 
-    /// The version as a number.
     #[must_use]
     pub const fn get(self) -> u32 {
         self.0
@@ -65,16 +38,12 @@ impl fmt::Display for WireVersion {
     }
 }
 
-/// One deliberate move of the wire bytes: the version it introduced and why (design §15.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PrefixMove {
-    /// The wire version the move introduced.
     pub version: WireVersion,
-    /// Why the bytes moved.
     pub reason: &'static str,
 }
 
-/// Every wire version, oldest first, with its reason. The last entry's version is [`WireVersion::CURRENT`].
 pub const PREFIX_MOVES: &[PrefixMove] = &[PrefixMove {
     version: WireVersion::V1,
     reason: "the first wire: message keys role, content, reasoning_content, tool_calls, tool_call_id; consecutive user \
@@ -82,19 +51,15 @@ pub const PREFIX_MOVES: &[PrefixMove] = &[PrefixMove {
              (a tool message never holds one, an addition that moves no byte of a text-only request)",
 }];
 
-/// What happens to an assistant turn's reasoning on the way back to the engine (design §3.4, D11).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReasoningRule {
-    /// `reasoning_content` carries what the server sent; the template decides what it renders.
     #[default]
     Send,
-    /// No `reasoning_content` is sent: for a server that refuses the field.
     Drop,
 }
 
 impl ReasoningRule {
-    /// The rule a word names: `send` or `drop`, the words a header and a config file spell it with.
     #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
         match word {
@@ -104,7 +69,6 @@ impl ReasoningRule {
         }
     }
 
-    /// The word the rule is spelled with.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -114,40 +78,28 @@ impl ReasoningRule {
     }
 }
 
-/// How much a model is asked to reason before it answers: the words of the OpenAI field `reasoning_effort`, which the
-/// request carries as `reasoning_effort` when a host asked for one (design §3.4). It is a request field, never part of
-/// the prefix digest, so a session may change it between requests, and the `assistant` entry of each request records
-/// the one it was sent with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ReasoningEffort {
-    /// `low`.
     #[serde(rename = "low")]
     Low,
-    /// `medium`.
     #[serde(rename = "medium")]
     Medium,
-    /// `high`.
     #[serde(rename = "high")]
     High,
-    /// `xhigh`.
     #[serde(rename = "xhigh")]
     Xhigh,
-    /// `max`.
     #[serde(rename = "max")]
     Max,
 }
 
 impl ReasoningEffort {
-    /// Every level, lowest first.
     pub const ALL: [Self; 5] = [Self::Low, Self::Medium, Self::High, Self::Xhigh, Self::Max];
 
-    /// The level a word names: `low`, `medium`, `high`, `xhigh` or `max`.
     #[must_use]
     pub fn from_word(word: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|level| level.word() == word)
     }
 
-    /// The word the level is spelled with, in a config file and on the wire.
     #[must_use]
     pub const fn word(self) -> &'static str {
         match self {
@@ -160,31 +112,19 @@ impl ReasoningEffort {
     }
 }
 
-/// The other way a host switches a model's thinking off through a request field: `thinking`, which an endpoint declared to
-/// take it reads as `{"type":"disabled"}` (design §3.4). A request field like [`ReasoningEffort`]:
-/// in no digest, recorded by the `assistant` entry of each request that carried it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Thinking {
-    /// `{"type":"disabled"}`.
     #[serde(rename = "disabled")]
     Disabled,
 }
 
-/// How many tokens of thinking a request allows before the server closes the thought and answers: the request field
-/// `reasoning_budget`, for a server a host knows takes it (design §3.4). A request field like [`ReasoningEffort`]: in no
-/// digest, recorded by the `assistant` entry of each request that carried it, so a session opened again goes on with
-/// the budget its last request was sent with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReasoningBudget {
-    /// `-1`: no cap. It is written out and never left out, so a cap that was lifted and a cap that was never set are not
-    /// the same request.
     Unbounded,
-    /// At most this many tokens of thinking; the server closes the thought when they are spent.
     Tokens(u32),
 }
 
 impl ReasoningBudget {
-    /// The budget an integer of the request names: `-1`, or a count from 0 that fits in 32 bits.
     #[must_use]
     pub fn from_wire(value: i64) -> Option<Self> {
         if value == -1 {
@@ -193,7 +133,6 @@ impl ReasoningBudget {
         u32::try_from(value).ok().map(Self::Tokens)
     }
 
-    /// The integer the request carries.
     #[must_use]
     pub fn wire(self) -> i64 {
         match self {
@@ -204,7 +143,6 @@ impl ReasoningBudget {
 }
 
 impl fmt::Display for ReasoningBudget {
-    /// `unbounded`, or the count of tokens.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unbounded => f.write_str("unbounded"),
@@ -231,20 +169,14 @@ impl<'de> Deserialize<'de> for ReasoningBudget {
     }
 }
 
-/// The request field name that carries [`ReasoningBudget`] on the wire: `"reasoning_budget"` by default, or another
-/// server's field name (such as `"reasoning_budget_tokens"` for Strata), set per engine and never guessed from the
-/// server's name or address (design §3.4).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct BudgetField(String);
 
 impl BudgetField {
-    /// The default field name, sent whenever no engine entry overrides it.
     pub const DEFAULT: &'static str = "reasoning_budget";
 
-    /// The longest accepted field name.
     const MAX_LEN: usize = 64;
 
-    /// Top-level keys [`ChatRequest::body`] already writes, which a budget field name must not collide with.
     const RESERVED: [&'static str; 12] = [
         "model",
         "max_tokens",
@@ -260,12 +192,6 @@ impl BudgetField {
         "messages",
     ];
 
-    /// A budget field name checked against the identifier and collision rules.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError::BadBudgetField`] when `name` is empty, longer than 64 characters, holds a character outside ASCII
-    /// letters, digits, `_` and `-`, or names one of the request's own fixed keys.
     pub fn new(name: &str) -> Result<Self, WireError> {
         let len = name.chars().count();
         let valid_chars = name
@@ -286,13 +212,11 @@ impl BudgetField {
         Ok(Self(name.to_owned()))
     }
 
-    /// The field name as written on the wire.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
     }
 
-    /// Whether this is the default field name (`"reasoning_budget"`).
     #[must_use]
     pub fn is_default(&self) -> bool {
         self.0 == Self::DEFAULT
@@ -324,7 +248,6 @@ impl<'de> Deserialize<'de> for BudgetField {
     }
 }
 
-/// Whether `field` is absent or the default `"reasoning_budget"`, so default journal lines omit it.
 #[expect(
     clippy::ref_option,
     reason = "serde's `skip_serializing_if` passes a reference to the field type"
@@ -333,17 +256,12 @@ fn is_default_budget_field(field: &Option<BudgetField>) -> bool {
     field.as_ref().is_none_or(BudgetField::is_default)
 }
 
-/// One host-supplied extra top-level JSON field name on a chat request (`output_lang`, `cache`,
-/// `timings_per_token`, `response_format`, …): checked against the identifier and reserved-key rules so it can
-/// never collide with the request's own fields, `stream`, the header keys, or `messages` (design §3.2, §3.4).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct ExtraField(String);
 
 impl ExtraField {
-    /// The longest accepted extra field name.
     const MAX_LEN: usize = 64;
 
-    /// Top-level keys [`ChatRequest::body`] or [`RequestFields`] already own, which an extra field must not shadow.
     const RESERVED: [&'static str; 14] = [
         "model",
         "max_tokens",
@@ -361,12 +279,6 @@ impl ExtraField {
         "messages",
     ];
 
-    /// An extra field name checked against the identifier and collision rules.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError::BadExtraField`] when `name` is empty, longer than 64 characters, holds a character outside ASCII
-    /// letters, digits, `_` and `-`, or names one of the request's own reserved keys.
     pub fn new(name: &str) -> Result<Self, WireError> {
         let len = name.chars().count();
         let valid_chars = name
@@ -387,7 +299,6 @@ impl ExtraField {
         Ok(Self(name.to_owned()))
     }
 
-    /// The field name as written on the wire.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
@@ -413,22 +324,15 @@ impl<'de> Deserialize<'de> for ExtraField {
     }
 }
 
-/// What a host asks of a model's reasoning through request fields: a level, the switch, a budget (and the wire field
-/// name that carries it when not the default), any of them or none. None is the request every earlier build wrote.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Reasoning {
-    /// `reasoning_effort`.
     pub effort: Option<ReasoningEffort>,
-    /// `thinking`.
     pub thinking: Option<Thinking>,
-    /// Thinking budget value (`-1` or token count).
     pub budget: Option<ReasoningBudget>,
-    /// Wire field name for `budget` when not [`BudgetField::DEFAULT`]; ignored when `budget` is `None`.
     pub budget_field: Option<BudgetField>,
 }
 
 impl Reasoning {
-    /// The JSON field name that carries `budget` on the wire (`"reasoning_budget"` when unset).
     #[must_use]
     pub fn budget_field_name(&self) -> &str {
         self.budget_field
@@ -436,8 +340,6 @@ impl Reasoning {
             .map_or(BudgetField::DEFAULT, BudgetField::as_str)
     }
 
-    /// These reasoning asks with `field` carrying any budget they hold (normalising the default name to `None`, and
-    /// leaving `budget_field` as `None` when no budget is asked).
     #[must_use]
     pub fn with_budget_field(mut self, field: Option<BudgetField>) -> Self {
         self.budget_field = self
@@ -447,13 +349,10 @@ impl Reasoning {
     }
 }
 
-/// The wire version and reasoning rule a header fixes for its series.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WireProfile {
-    /// Which bytes a message is.
     pub version: WireVersion,
-    /// Whether reasoning is sent back.
     pub reasoning: ReasoningRule,
 }
 
@@ -463,67 +362,36 @@ impl Default for WireVersion {
     }
 }
 
-/// A value that cannot go on the wire as given.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum WireError {
-    /// The text is not one JSON value.
     #[error("not_json: {detail} — pass the value as JSON text, or build it with serde")]
-    NotJson {
-        /// What the JSON reader said.
-        detail: String,
-    },
-    /// Tool specs must be one JSON array.
+    NotJson { detail: String },
     #[error(
         "not_an_array: tool specs are `{found}`, not a JSON array — pass the list of tool specs"
     )]
-    NotAnArray {
-        /// The value's first character.
-        found: char,
-    },
-    /// Render settings must be one JSON object.
+    NotAnArray { found: char },
     #[error(
         "not_an_object: render settings are `{found}`, not a JSON object — pass the `chat_template_kwargs` object"
     )]
-    NotAnObject {
-        /// The value's first character.
-        found: char,
-    },
-    /// The JSON text holds a line break between its tokens, which would split a journal line.
+    NotAnObject { found: char },
     #[error(
         "line_break: the JSON text holds a line break — pass it compact (serde_json::to_string writes it so)"
     )]
     LineBreak,
-    /// A temperature that JSON cannot carry.
     #[error(
         "not_finite: temperature {value} is not a finite number — pass a finite temperature or none"
     )]
-    NotFinite {
-        /// The value as given.
-        value: f64,
-    },
-    /// A thinking-budget field name that is not a valid or allowed request key.
+    NotFinite { value: f64 },
     #[error(
         "bad_budget_field: `{given}` {why} — pass 1 to 64 ASCII letters, digits, `_` or `-`, not a reserved request field"
     )]
-    BadBudgetField {
-        /// The value as given.
-        given: String,
-        /// Why it was refused.
-        why: &'static str,
-    },
-    /// A host-supplied extra request field name that is invalid, reserved, or collides with the active budget field.
+    BadBudgetField { given: String, why: &'static str },
     #[error(
         "bad_extra_field: `{given}` {why} — pass 1 to 64 ASCII letters, digits, `_` or `-`, not a reserved or active budget request field"
     )]
-    BadExtraField {
-        /// The value as given.
-        given: String,
-        /// Why it was refused.
-        why: &'static str,
-    },
+    BadExtraField { given: String, why: &'static str },
 }
 
-/// Parses `text` as one JSON value kept byte for byte, refusing line breaks (a journal holds one entry a line).
 fn raw_json(text: &str) -> Result<Box<RawValue>, WireError> {
     if text.contains(['\n', '\r']) {
         return Err(WireError::LineBreak);
@@ -533,12 +401,10 @@ fn raw_json(text: &str) -> Result<Box<RawValue>, WireError> {
     })
 }
 
-/// The first character of a raw JSON value, for a shape check and an error message.
 fn first_char(raw: &RawValue) -> char {
     raw.get().chars().next().unwrap_or(' ')
 }
 
-/// Defines a raw-JSON newtype of one shape (`[` or `{`): the bytes the host gave, compact, kept exactly.
 macro_rules! raw_json_type {
     ($(#[$doc:meta])* $name:ident, $open:literal, $error:ident) => {
         $(#[$doc])*
@@ -546,11 +412,6 @@ macro_rules! raw_json_type {
         pub struct $name(Box<RawValue>);
 
         impl $name {
-            /// Serialises `value` compactly, as `serde_json::to_string` writes it.
-            ///
-            /// # Errors
-            ///
-            #[doc = concat!("[`WireError::NotJson`] when `value` does not serialise; [`WireError::", stringify!($error), "`] when it is another shape.")]
             pub fn new<T: Serialize + ?Sized>(value: &T) -> Result<Self, WireError> {
                 let raw = serde_json::value::to_raw_value(value).map_err(|error| WireError::NotJson {
                     detail: error.to_string(),
@@ -558,22 +419,15 @@ macro_rules! raw_json_type {
                 Self::checked(raw)
             }
 
-            /// Keeps `text` byte for byte: what a host sends is what the journal keeps and the wire carries.
-            ///
-            /// # Errors
-            ///
-            #[doc = concat!("[`WireError::NotJson`] when `text` is not one JSON value; [`WireError::LineBreak`] when it holds a line break; [`WireError::", stringify!($error), "`] when it is another shape.")]
             pub fn from_json(text: &str) -> Result<Self, WireError> {
                 Self::checked(raw_json(text)?)
             }
 
-            /// The JSON text, exactly as kept.
             #[must_use]
             pub fn as_json(&self) -> &str {
                 self.0.get()
             }
 
-            /// Accepts `raw` when it has this type's shape and no line break.
             fn checked(raw: Box<RawValue>) -> Result<Self, WireError> {
                 if raw.get().contains(['\n', '\r']) {
                     return Err(WireError::LineBreak);
@@ -613,36 +467,19 @@ macro_rules! raw_json_type {
     };
 }
 
-raw_json_type!(
-    /// A session's tool specs as the JSON array sent in `tools`, byte for byte (design §3.1, §7.6).
-    ToolSpecs,
-    '[',
-    NotAnArray
-);
+raw_json_type!(ToolSpecs, '[', NotAnArray);
 
-raw_json_type!(
-    /// A session's render settings as the JSON object sent in `chat_template_kwargs`, byte for byte.
-    RenderSettings,
-    '{',
-    NotAnObject
-);
+raw_json_type!(RenderSettings, '{', NotAnObject);
 
-/// What a template renders before the first message: `"tools":[…]`, then `,"chat_template_kwargs":{…}`, each only
-/// when set; empty when neither is. It enters the digest's `d₀` exactly as [`ChatRequest::body`] writes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WireHeader {
-    /// The bytes the digest and the body hold.
     bytes: Arc<[u8]>,
-    /// Whether the tool list holds a tool.
     lists_tools: bool,
 }
 
 impl WireHeader {
-    /// The header for these tool specs and render settings.
     #[must_use]
     pub fn new(tools: Option<&ToolSpecs>, settings: Option<&RenderSettings>) -> Self {
-        // The host's bytes are kept as given, so an empty list may be `[]` or `[ ]`: a list holds a tool when more than
-        // brackets and white space is in it.
         let lists_tools = tools.is_some_and(|tools| {
             !tools
                 .as_json()
@@ -667,41 +504,32 @@ impl WireHeader {
         }
     }
 
-    /// The header's bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.bytes
     }
 
-    /// Whether the header lists a tool: a request with this header can be answered with a call.
     #[must_use]
     pub const fn lists_tools(&self) -> bool {
         self.lists_tools
     }
 }
 
-/// One message's bytes, made once when the entry that closes it is written and shared by every request that sends
-/// it. Only this module makes one, so every message follows the wire function.
 #[derive(Clone, PartialEq, Eq)]
 pub struct WireMessage(Arc<[u8]>);
 
 impl WireMessage {
-    /// The message's bytes.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
 
-    /// The system message: `{"role":"system","content":…}`.
     pub(crate) fn system(text: &str) -> Self {
         let mut out = open("system", text.len());
         write_json_str(&mut out, text);
         close(out)
     }
 
-    /// One user message: `parts` in order. All texts, the content is one string, the texts joined by a blank line
-    /// (design §3.4, D12). With an image among them it is an array: a run of texts is one text part, joined the same
-    /// way, and an image is one `image_url` part.
     pub(crate) fn user(parts: &[UserPart<'_>]) -> Self {
         if parts.iter().all(UserPart::is_text) {
             Self::user_text(parts)
@@ -710,7 +538,6 @@ impl WireMessage {
         }
     }
 
-    /// A user message of texts only.
     fn user_text(parts: &[UserPart<'_>]) -> Self {
         let mut out = open("user", parts.iter().map(UserPart::size).sum::<usize>() + 2);
         out.push(b'"');
@@ -719,7 +546,6 @@ impl WireMessage {
         close(out)
     }
 
-    /// A user message whose content is an array of parts.
     fn user_array(parts: &[UserPart<'_>]) -> Self {
         let mut out = open("user", parts.iter().map(UserPart::size).sum::<usize>() + 64);
         out.push(b'[');
@@ -744,8 +570,6 @@ impl WireMessage {
         close(out)
     }
 
-    /// An assistant message: its text (`null` when there are calls and no text), its reasoning when the rule sends
-    /// it and it is not empty, and its calls with their argument strings as received.
     pub(crate) fn assistant(answer: &Answer, rule: ReasoningRule) -> Self {
         let size = answer.text.len()
             + answer.reasoning.len()
@@ -783,7 +607,6 @@ impl WireMessage {
         close(out)
     }
 
-    /// A tool message: the result's text and the call it answers.
     pub(crate) fn tool(call: &CallId, result: &ToolResult) -> Self {
         let content = tool_content(result);
         let mut out = open("tool", content.len() + call.as_str().len() + 20);
@@ -794,24 +617,17 @@ impl WireMessage {
     }
 }
 
-/// One piece of a user message: a text, or an image whose bytes were checked against their hash. The only
-/// constructor of a message that takes an image is [`WireMessage::user`]; the system, assistant and tool messages take
-/// texts, so an image in one of those, or an unchecked one anywhere, cannot be built.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum UserPart<'a> {
-    /// A text.
     Text(&'a str),
-    /// An image.
     Image(&'a SentImage),
 }
 
 impl UserPart<'_> {
-    /// Whether the part is a text.
     const fn is_text(&self) -> bool {
         matches!(self, Self::Text(_))
     }
 
-    /// About how many bytes the part writes, for the buffer's size.
     fn size(&self) -> usize {
         match self {
             Self::Text(text) => text.len() + 2,
@@ -820,8 +636,6 @@ impl UserPart<'_> {
     }
 }
 
-/// Writes the texts of `run`, joined by a blank line, as the inside of a JSON string; a part that is an image has no
-/// text and is left out (a run holds none).
 fn write_text_run(out: &mut Vec<u8>, run: &[UserPart<'_>]) {
     let texts = run.iter().filter_map(|part| match part {
         UserPart::Text(text) => Some(*text),
@@ -841,7 +655,6 @@ impl fmt::Debug for WireMessage {
     }
 }
 
-/// Starts a message: `{"role":<role>,"content":`, with room for about `size` more bytes.
 fn open(role: &str, size: usize) -> Vec<u8> {
     let mut out = Vec::with_capacity(size + 40);
     out.extend_from_slice(b"{\"role\":");
@@ -850,14 +663,11 @@ fn open(role: &str, size: usize) -> Vec<u8> {
     out
 }
 
-/// Ends a message and freezes its bytes.
 fn close(mut out: Vec<u8>) -> WireMessage {
     out.push(b'}');
     WireMessage(Arc::from(out))
 }
 
-/// The text a tool message carries for each result (design §3.1's `tool` row). A result other than output names
-/// itself first, so the model reads what happened by a name it can repeat.
 pub(crate) fn tool_content(result: &ToolResult) -> Cow<'_, str> {
     match result {
         ToolResult::Output { text, .. } => Cow::Borrowed(text),
@@ -874,8 +684,6 @@ pub(crate) fn tool_content(result: &ToolResult) -> Cow<'_, str> {
     }
 }
 
-/// Writes `text` as a JSON string: `"` and `\` escaped, `\b \f \n \r \t` by their short forms, every other control
-/// character as `\u00xx` (lowercase hex), everything else as its UTF-8 bytes. This is the wire's one string rule.
 pub fn write_json_str(out: &mut Vec<u8>, text: &str) {
     out.reserve(text.len() + 2);
     out.push(b'"');
@@ -883,7 +691,6 @@ pub fn write_json_str(out: &mut Vec<u8>, text: &str) {
     out.push(b'"');
 }
 
-/// The inside of a JSON string for `text`, by [`write_json_str`]'s rule.
 fn escape_into(out: &mut Vec<u8>, text: &str) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let bytes = text.as_bytes();
@@ -913,8 +720,6 @@ fn escape_into(out: &mut Vec<u8>, text: &str) {
     out.extend_from_slice(bytes.get(start..).unwrap_or_default());
 }
 
-/// Writes `value` as compact JSON using [`write_json_str`] for every string and object key so string escaping and
-/// sorted object key order stay deterministic and independent of a dependency's formatting choices.
 fn write_json_value(out: &mut Vec<u8>, value: &serde_json::Value) {
     match value {
         serde_json::Value::Null => out.extend_from_slice(b"null"),
@@ -934,8 +739,6 @@ fn write_json_value(out: &mut Vec<u8>, value: &serde_json::Value) {
         }
         serde_json::Value::Object(entries) => {
             out.push(b'{');
-            // Fast path when keys are already sorted (serde_json's default BTreeMap); fall back to sorting
-            // via crate::sort::by if a linking host enables `serde_json/preserve_order` (R42).
             if entries.keys().is_sorted() {
                 for (index, (key, entry)) in entries.iter().enumerate() {
                     if index > 0 {
@@ -964,16 +767,10 @@ fn write_json_value(out: &mut Vec<u8>, value: &serde_json::Value) {
     }
 }
 
-/// A sampling temperature: a finite number, so JSON can carry it.
 #[derive(Clone, Copy, Debug)]
 pub struct Temperature(f64);
 
 impl Temperature {
-    /// A temperature of `value`.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError::NotFinite`] for NaN or an infinity.
     pub fn new(value: f64) -> Result<Self, WireError> {
         if value.is_finite() {
             Ok(Self(value))
@@ -982,7 +779,6 @@ impl Temperature {
         }
     }
 
-    /// The temperature as a number.
     #[must_use]
     pub const fn get(self) -> f64 {
         self.0
@@ -1009,60 +805,40 @@ impl<'de> Deserialize<'de> for Temperature {
     }
 }
 
-/// Which tool calls the request allows or requires.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ToolChoice {
-    /// `"auto"`: the model decides.
     Auto,
-    /// `"none"`: no call.
     None,
-    /// `"required"`: at least one call.
     Required,
-    /// `{"type":"function","function":{"name":…}}`: this tool.
     Function(ToolName),
 }
 
-/// A request's own fields: they go in the body and the `assistant` entry, never in the digest (design §3.2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RequestFields {
-    /// The served model's name, as `model` sends it.
     pub model: ModelName,
-    /// `max_tokens`, when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<Tokens>,
-    /// `temperature`, when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<Temperature>,
-    /// `tool_choice`, when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<ToolChoice>,
-    /// `parallel_tool_calls`, when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parallel_tool_calls: Option<bool>,
-    /// `reasoning_effort`, when a host asked for one: a request without it is the request every earlier build wrote.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// `thinking`, when a host asked for it, after `reasoning_effort`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<Thinking>,
-    /// `reasoning_budget`, when a host asked for one, after `thinking`: `-1` or a count of tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_budget: Option<ReasoningBudget>,
-    /// The JSON field name that carries `reasoning_budget` on the wire when not [`BudgetField::DEFAULT`]. Absent when
-    /// the default name is used, so default requests and journal lines stay byte for byte unchanged.
     #[serde(default, skip_serializing_if = "is_default_budget_field")]
     pub budget_field: Option<BudgetField>,
-    /// Host-supplied extra top-level JSON fields (`output_lang`, `cache`, `timings_per_token`, `response_format`, …),
-    /// written in sorted key order after the built-in fields and before `stream`. Empty by default and omitted when
-    /// empty so default requests and journal lines stay byte for byte unchanged.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub extra: BTreeMap<ExtraField, serde_json::Value>,
 }
 
 impl RequestFields {
-    /// The fields of a request that sets only `model`.
     #[must_use]
     pub fn model(model: ModelName) -> Self {
         Self {
@@ -1079,11 +855,6 @@ impl RequestFields {
         }
     }
 
-    /// Adds or replaces one host-supplied extra top-level JSON field on this request.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError::BadExtraField`] when `name` collides with this request's active `budget_field`.
     pub fn with_extra(
         mut self,
         name: ExtraField,
@@ -1094,11 +865,6 @@ impl RequestFields {
         Ok(self)
     }
 
-    /// Merges `extra` into this request's extra top-level JSON fields.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError::BadExtraField`] when any key collides with this request's active `budget_field`.
     pub fn with_extras(
         mut self,
         extra: BTreeMap<ExtraField, serde_json::Value>,
@@ -1110,11 +876,6 @@ impl RequestFields {
         Ok(self)
     }
 
-    /// Replaces this request's extra top-level JSON fields with `extra`.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError::BadExtraField`] when any key collides with this request's active `budget_field`.
     pub fn replace_extras(
         mut self,
         extra: BTreeMap<ExtraField, serde_json::Value>,
@@ -1126,13 +887,11 @@ impl RequestFields {
         Ok(self)
     }
 
-    /// The host-supplied extra top-level JSON fields carried by this request.
     #[must_use]
     pub const fn extra_fields(&self) -> &BTreeMap<ExtraField, serde_json::Value> {
         &self.extra
     }
 
-    /// Checks whether `name` collides with an active custom `budget_field` on this request.
     fn check_extra_collision(&self, name: &ExtraField) -> Result<(), WireError> {
         let collides = self
             .budget_field
@@ -1148,8 +907,6 @@ impl RequestFields {
         Ok(())
     }
 
-    /// These fields with `reasoning` as the request's reasoning fields. When `extra` may already hold a key matching
-    /// `reasoning`'s custom `budget_field`, prefer [`RequestFields::try_reasoning`] so collisions are refused by name.
     #[must_use]
     pub fn reasoning(self, reasoning: Reasoning) -> Self {
         let budget_field = reasoning
@@ -1164,13 +921,6 @@ impl RequestFields {
         }
     }
 
-    /// These fields with `reasoning` as the request's reasoning fields, refusing a custom `budget_field` that collides
-    /// with an existing key in `extra`.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError::BadExtraField`] when `reasoning.budget` is set and its wire field name matches an existing key in
-    /// `self.extra`.
     pub fn try_reasoning(self, reasoning: Reasoning) -> Result<Self, WireError> {
         if reasoning.budget.is_some() {
             let budget_name = reasoning.budget_field_name();
@@ -1184,7 +934,6 @@ impl RequestFields {
         Ok(self.reasoning(reasoning))
     }
 
-    /// The reasoning fields the request carries.
     #[must_use]
     pub fn reasoning_of(&self) -> Reasoning {
         Reasoning {
@@ -1197,7 +946,6 @@ impl RequestFields {
         }
     }
 
-    /// The JSON field name that carries `reasoning_budget` on the wire (`"reasoning_budget"` by default).
     #[must_use]
     pub fn budget_field_name(&self) -> &str {
         self.budget_field
@@ -1205,7 +953,6 @@ impl RequestFields {
             .map_or(BudgetField::DEFAULT, BudgetField::as_str)
     }
 
-    /// Writes `"model":…` and each set field, comma-separated, in the order the fields are declared.
     fn write(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(b"\"model\":");
         write_json_str(out, self.model.as_str());
@@ -1214,7 +961,6 @@ impl RequestFields {
             out.extend_from_slice(max_tokens.get().to_string().as_bytes());
         }
         if let Some(temperature) = self.temperature {
-            // Rust's shortest round-trip form: never an exponent, never NaN (the type is finite).
             out.extend_from_slice(b",\"temperature\":");
             out.extend_from_slice(temperature.get().to_string().as_bytes());
         }
@@ -1250,8 +996,6 @@ impl RequestFields {
             out.extend_from_slice(budget.wire().to_string().as_bytes());
         }
         for (name, value) in &self.extra {
-            // Defensive duplicate-key guard if a caller bypassed `with_extra`/`try_reasoning` via direct `pub` field
-            // mutation or infallible `reasoning(...)` after setting `extra`.
             if self.reasoning_budget.is_some() && name.as_str() == self.budget_field_name() {
                 continue;
             }
@@ -1263,29 +1007,17 @@ impl RequestFields {
     }
 }
 
-/// One chat request: the header, the system message then the projection, the request's fields, and the digest of
-/// exactly the header and message bytes [`ChatRequest::body`] writes.
-///
-/// The messages are the session's shared byte strings (`Arc<[u8]>`): a request holds one pointer a message and copies
-/// no message bytes; the body is the one copy, made when it is sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChatRequest {
-    /// The header, as `d₀` hashed it.
     header: WireHeader,
-    /// The system message, then the projection.
     messages: Vec<WireMessage>,
-    /// `model` and the set fields.
     fields: RequestFields,
-    /// The chain's last value over `header` and `messages`.
     digest: PrefixDigest,
 }
 
-/// The fixed bytes between the fields and the header.
 const STREAM: &[u8] = b",\"stream\":true,\"stream_options\":{\"include_usage\":true}";
 
 impl ChatRequest {
-    /// A request whose digest is computed here, over every message. The projection builds its requests with the
-    /// chain it keeps, hashing only new messages; this is for a request made outside a session.
     #[must_use]
     pub fn new(
         version: WireVersion,
@@ -1300,7 +1032,6 @@ impl ChatRequest {
         Self::from_parts(header, messages, fields, digest)
     }
 
-    /// A request from a digest the caller computed over exactly `header` and `messages`.
     pub(crate) fn from_parts(
         header: WireHeader,
         messages: Vec<WireMessage>,
@@ -1315,16 +1046,11 @@ impl ChatRequest {
         }
     }
 
-    /// The same messages under other fields: the digest does not change, since no field enters it.
     #[must_use]
     pub fn with_fields(self, fields: RequestFields) -> Self {
         Self { fields, ..self }
     }
 
-    /// This request with `tool_choice` `none`, when its header lists tools: the server is asked to answer with text and
-    /// no call, and nothing else moves (the digest and the messages are the same, and so is every other field). A
-    /// request that lists none is returned as it is: OpenAI's chat protocol refuses `tool_choice` on a request with no
-    /// `tools`, and there is no call to refuse.
     #[must_use]
     pub fn without_calls(self) -> Self {
         if !self.header.lists_tools() {
@@ -1343,33 +1069,26 @@ impl ChatRequest {
         Self::from_parts(header, messages, fields, digest)
     }
 
-    /// The header.
     #[must_use]
     pub fn header(&self) -> &WireHeader {
         &self.header
     }
 
-    /// The system message, then the projection.
     #[must_use]
     pub fn messages(&self) -> &[WireMessage] {
         &self.messages
     }
 
-    /// The request's own fields.
     #[must_use]
     pub fn fields(&self) -> &RequestFields {
         &self.fields
     }
 
-    /// The prefix digest of the header and messages (design §3.2).
     #[must_use]
     pub fn digest(&self) -> PrefixDigest {
         self.digest
     }
 
-    /// The request body: `{"model":…,<fields>,"stream":true,"stream_options":{"include_usage":true},<header>,
-    /// "messages":[m₀,m₁,…]}`, the header and its comma left out when empty. One allocation of the exact size: the
-    /// fields, then each part copied once.
     #[must_use]
     pub fn body(&self) -> Vec<u8> {
         let mut fields = Vec::with_capacity(self.fields.model.as_str().len() + 96);
@@ -1521,8 +1240,6 @@ mod tests {
         }
     }
 
-    // 2026-12-12: `reasoning_effort` is a request field a host may set; unset, the body is the one every earlier build wrote
-    // (the test below pins those bytes), set, it follows `parallel_tool_calls` and precedes `stream`.
     #[test]
     fn a_reasoning_effort_is_sent_after_the_other_fields_and_only_when_set() {
         let body = |effort: Option<ReasoningEffort>| {
@@ -1564,7 +1281,6 @@ mod tests {
             assert_eq!(ReasoningEffort::from_word(level.word()), Some(level));
         }
         assert_eq!(ReasoningEffort::from_word("extreme"), None);
-        // The switch is its own field, after the level when both are asked for, and its own bytes.
         let fields = RequestFields {
             thinking: Some(Thinking::Disabled),
             ..RequestFields::model(ModelName::new("m"))
@@ -1579,8 +1295,6 @@ mod tests {
         );
     }
 
-    /// The body of a request that asks for `budget`, and for nothing else of reasoning: the whole bytes, as the engine reads
-    /// them.
     fn budget_body(budget: Option<ReasoningBudget>) -> String {
         let fields = RequestFields {
             model: ModelName::new("m"),
@@ -1609,9 +1323,6 @@ mod tests {
         String::from_utf8(request.body()).unwrap()
     }
 
-    // 2026-12-12: `reasoning_budget` is a request field a host may set, as `reasoning_effort` is: unset, the body is the one
-    // every earlier build wrote (`one_whole_body_has_its_exact_bytes` pins those bytes); set, it follows the other fields and
-    // precedes `stream`, and `-1` is written out, never left out.
     #[test]
     fn a_reasoning_budget_has_its_exact_bytes_and_is_sent_only_when_set() {
         assert_eq!(
@@ -1642,7 +1353,6 @@ mod tests {
             budget_body(Some(ReasoningBudget::Tokens(0))),
             "a budget of 0 is a budget, and is written"
         );
-        // Beside the other reasoning fields it comes last of them, whatever else is asked.
         let fields = RequestFields {
             reasoning_effort: Some(ReasoningEffort::High),
             thinking: Some(Thinking::Disabled),
@@ -1706,7 +1416,6 @@ mod tests {
             back.reasoning_of().budget,
             Some(ReasoningBudget::Tokens(4096))
         );
-        // Setting the default name explicitly omits `budget_field` from the journal too.
         let explicit_default = RequestFields::model(ModelName::new("m")).reasoning(Reasoning {
             budget: Some(ReasoningBudget::Tokens(4096)),
             budget_field: Some(BudgetField::default()),
@@ -1717,7 +1426,6 @@ mod tests {
             r#"{"model":"m","reasoning_budget":4096}"#,
             "explicit default budget_field writes the same journal bytes as unset"
         );
-        // A custom field name changes only the field name on the wire and round-trips in the journal.
         let custom_field = BudgetField::new("reasoning_budget_tokens").unwrap();
         let custom = RequestFields::model(ModelName::new("m")).reasoning(Reasoning {
             budget: Some(ReasoningBudget::Tokens(4096)),
@@ -1753,7 +1461,6 @@ mod tests {
         let custom_back: RequestFields = serde_json::from_str(&custom_line).unwrap();
         assert_eq!(custom_back, custom);
         assert_eq!(custom_back.reasoning_of().budget_field, Some(custom_field));
-        // Invalid and reserved field names are refused by name.
         for bad in [
             "",
             "has space",
@@ -1811,7 +1518,6 @@ mod tests {
         );
     }
 
-    /// A request of model `m` with `max_tokens` 64 and the tool list `tools`.
     fn request_listing(tools: Option<&str>) -> ChatRequest {
         let tools = tools.map(|tools| ToolSpecs::from_json(tools).unwrap());
         ChatRequest::new(
@@ -1929,7 +1635,6 @@ mod tests {
             );
         }
 
-        // Colliding with a custom budget_field is refused explicitly.
         let with_custom_budget = RequestFields::model(ModelName::new("m")).reasoning(Reasoning {
             effort: None,
             thinking: None,
@@ -2017,7 +1722,6 @@ mod tests {
         let round_trip: RequestFields = serde_json::from_str(&json_line).unwrap();
         assert_eq!(round_trip, fields, "extra fields round-trip in journal");
 
-        // Deserializing an invalid extra field key from JSON is refused by ExtraField::new.
         let bad_json = r#"{"model":"m","extra":{"messages":[]}}"#;
         assert!(
             serde_json::from_str::<RequestFields>(bad_json).is_err(),

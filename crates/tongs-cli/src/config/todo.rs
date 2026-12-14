@@ -1,21 +1,13 @@
-//! The `todo` and `todo_nudge` settings: whether sessions list the `todo` tool, and whether a run the model ends with
-//! items left asks it once more.
-
 use tongs_core::todo::Nudge;
 
-/// Whether a new session lists the `todo` tool. Off, the tool is not in the request at all (its definition costs
-/// nothing), and the chat draws no part of the list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TodoListing {
-    /// A new session with tools lists it.
     #[default]
     On,
-    /// No session lists it.
     Off,
 }
 
 impl TodoListing {
-    /// The setting a word names, when it names one.
     pub(crate) fn word(word: &str) -> Option<Self> {
         match word {
             "on" => Some(Self::On),
@@ -24,7 +16,6 @@ impl TodoListing {
         }
     }
 
-    /// The word of this setting: the inverse of [`TodoListing::word`].
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::On => "on",
@@ -33,19 +24,14 @@ impl TodoListing {
     }
 }
 
-/// Whether a run the model ends with todo items left asks it once more. Off by default: what it does to a run has not
-/// been measured.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum TodoNudge {
-    /// The run ends when the model ends it.
     #[default]
     Off,
-    /// Once a run, the model is shown the list and asked to go on or say why the task stops.
     Once,
 }
 
 impl TodoNudge {
-    /// The setting a word names, when it names one.
     pub(crate) fn word(word: &str) -> Option<Self> {
         match word {
             "off" => Some(Self::Off),
@@ -54,7 +40,6 @@ impl TodoNudge {
         }
     }
 
-    /// The word of this setting: the inverse of [`TodoNudge::word`].
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::Off => "off",
@@ -62,7 +47,6 @@ impl TodoNudge {
         }
     }
 
-    /// The core's setting of a session.
     pub(crate) const fn nudge(self) -> Nudge {
         match self {
             Self::Off => Nudge::Off,

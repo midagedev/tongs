@@ -37,14 +37,11 @@ use crate::sessions::Admitted;
 const COLS: u16 = 80;
 const ROWS: u16 = 24;
 
-/// A controller on an 80×24 terminal, its screen, and the clock the test moves.
 struct Rig {
     chat: Controller,
     screen: Screen,
     now: u64,
-    /// The shell lines the controller asked to run (with their tokens) that [`Rig::prompts`] has seen.
     shells: Vec<(String, CancellationToken)>,
-    /// The connections the controller asked for, as the shell lines are kept: the engine's name and the token.
     connects: Vec<(String, CancellationToken)>,
 }
 
@@ -79,7 +76,6 @@ impl Rig {
         }
     }
 
-    /// Moves the clock past the frame cap and draws what changed.
     fn draw(&mut self) -> String {
         self.now += FRAME_MS + 1;
         self.chat.clock(Mono(self.now));
@@ -98,7 +94,6 @@ impl Rig {
         self.chat.wake(Wake::Signal(exit), now);
     }
 
-    /// A message the terminal sent, read at `at` and applied now.
     fn read(&mut self, message: Msg, at: u64) {
         let now = self.at();
         self.chat.wake(
@@ -110,10 +105,6 @@ impl Rig {
         );
     }
 
-    /// What the runtime's loop does while it waits on input: each pass reads the clock, draws a frame when one is due,
-    /// and sleeps as long as the controller says; it ends when the controller would sleep on input alone. Returns the
-    /// screen then, and says the terminal was left showing what the UI is (a render now has nothing to write): the last
-    /// frame of every movement was drawn.
     fn run_until_quiet(&mut self) -> String {
         for _ in 0..1_000 {
             self.chat.clock(Mono(self.now));
@@ -132,7 +123,6 @@ impl Rig {
         panic!("the clock never goes quiet");
     }
 
-    /// Moves the clock `ms` on without drawing.
     fn tick(&mut self, ms: u64) {
         self.now += ms;
         self.chat.clock(Mono(self.now));
@@ -142,7 +132,6 @@ impl Rig {
         self.read(Msg::Paste { text: text.into() }, self.now);
     }
 
-    /// Types `text` a key at a time, as a person does (where [`Rig::typed`] pastes it).
     fn keyed(&mut self, text: &str) {
         for c in text.chars() {
             self.key(Key::char(c));
@@ -154,8 +143,6 @@ impl Rig {
         self.chat.wake(Wake::Core(event.clone()), now);
     }
 
-    /// What the controller asked of the runtime since the last call, in order, but for its tree reads: each is answered
-    /// with an empty tree, and the answer may ask for more.
     fn asked_of_runtime(&mut self) -> Vec<Action> {
         let mut asked = Vec::new();
         loop {
@@ -176,8 +163,6 @@ impl Rig {
         }
     }
 
-    /// The prompts the controller asked to run since the last call, with their tokens; the shell lines and the
-    /// connections it asked for are kept in [`Rig::shells`] and [`Rig::connects`].
     fn prompts(&mut self) -> Vec<(String, CancellationToken)> {
         let mut prompts = Vec::new();
         for action in self.asked_of_runtime() {
@@ -208,7 +193,6 @@ impl Rig {
         prompts
     }
 
-    /// Types `text`, sends it, and returns the token of the run it started.
     fn send(&mut self, text: &str) -> CancellationToken {
         self.typed(text);
         self.key(Key::plain(KeyCode::Enter));
@@ -224,7 +208,6 @@ impl Rig {
         cancel
     }
 
-    /// The run ends as the core ends one: its last events, then its future's result.
     fn end(&mut self, stop: Stop) {
         self.core(&Event::RunEnded { stop, turns: 1 });
         self.chat.run_done(Finish::Returned(Ok(run_end(stop))));
@@ -377,10 +360,8 @@ fn a_failed_run_leaves_a_queued_message_in_the_composer_unsent() {
     );
 }
 
-/// The UI's arming of an approval card: keys that decide wait this long after it shows.
 const ARMING_MS: u64 = 400;
 
-/// Shows the call's prompt, and returns the approver's half of the question.
 fn ask(rig: &mut Rig) -> oneshot::Receiver<Decision> {
     rig.core(&planned("c1", "ls"));
     rig.core(&asked("c1", "ls"));
@@ -528,7 +509,6 @@ fn an_unreadable_call_is_a_row_and_the_run_it_does_not_end_stays_on_and_stoppabl
         let text = rig.draw();
         assert!(text.contains("unreadable_call"), "named:\n{text}");
         if stop_first {
-            // Before the model's next answer: the run is still on screen, so Esc stops it.
             rig.key(Key::plain(KeyCode::Esc));
             assert!(
                 cancel.is_cancelled(),
@@ -642,7 +622,6 @@ fn esc_on_a_queued_message_that_waits_for_the_run_to_return_drops_it_unsent() {
     rig.send("first");
     rig.typed("second");
     rig.key(Key::plain(KeyCode::Enter));
-    // The run's end event: the UI sends the queued message, which waits for the run's future to return.
     rig.core(&Event::RunEnded {
         stop: Stop::EndTurn,
         turns: 1,
@@ -681,8 +660,6 @@ fn node(id: u64, parent: Option<u64>, label: &str, turn: u32) -> TreeNode {
     }
 }
 
-/// The tree after two turns, where the conversation is: the root (Enter: a branch at entry 8), turn one (Enter:
-/// `first`; `e`: branch at entry 8; `r`: retry from entry 9), and turn two (the active node).
 fn two_turns(first: &Target) -> Shown {
     let at = |active| Shown {
         snapshot: TreeSnapshot {
@@ -724,7 +701,6 @@ fn two_turns(first: &Target) -> Shown {
     at(2)
 }
 
-/// [`two_turns`] standing at turn one.
 fn at_one(first: &Target) -> Shown {
     let mut shown = two_turns(first);
     shown.snapshot.active = NodeId(1);
@@ -738,7 +714,6 @@ fn no_floor() -> Price {
     }
 }
 
-/// The session numbered `n`.
 fn session(n: u8) -> SessionId {
     let mut bytes = [0; 16];
     bytes[15] = n;
@@ -762,12 +737,10 @@ fn opening(began: Began) -> Opening {
 }
 
 impl Rig {
-    /// A rig whose first refresh brought `shown`.
     fn with_tree(shown: Shown) -> Self {
         Self::with_tree_in(Motion::Reduced, shown)
     }
 
-    /// [`Rig::with_tree`] on a terminal that moves as `motion` says.
     fn with_tree_in(motion: Motion, shown: Shown) -> Self {
         let mut rig = Self::with_motion(motion);
         rig.chat.open(opening(Began::New));
@@ -792,7 +765,6 @@ impl Rig {
         rig
     }
 
-    /// Opens the tree, moves `up` rows up from the active node, and presses `key` there.
     fn choose(&mut self, up: usize, key: Key) {
         self.key(Key::ctrl('t'));
         for _ in 0..up {
@@ -913,7 +885,6 @@ fn e_on_a_turn_sends_the_edited_message_on_a_branch_with_one_rule() {
     );
 }
 
-/// Whether the status rule ends with the breadcrumb `crumb`.
 fn crumb(text: &str, crumb: &str) -> bool {
     text.lines()
         .any(|line| line.trim_end_matches(['─', ' ']).ends_with(crumb) && line.contains('─'))
@@ -1122,7 +1093,6 @@ fn a_reopened_session_shows_its_card_title_and_context_known_or_not() {
     }
 }
 
-/// The rows under the meters that say what a move's first request re-read.
 fn move_rows(text: &str) -> Vec<&str> {
     text.lines()
         .map(str::trim_end)
@@ -1131,8 +1101,6 @@ fn move_rows(text: &str) -> Vec<&str> {
 }
 
 impl Rig {
-    /// A run of `requests` on the open move's next prompt: each request's counts, tool calls between them, then its
-    /// end.
     fn requests(&mut self, requests: &[Usage]) {
         for (n, usage) in requests.iter().enumerate() {
             let finish = if n + 1 == requests.len() {
@@ -1333,7 +1301,6 @@ fn a_session_opened_from_the_list_owes_nothing_for_a_move_made_in_the_one_it_lef
     rig.chat
         .opened(Ok((chosen, Replay::default(), Held::Empty)));
     rig.chat.actions();
-    // Its tree cannot be read, so no resume card owes a row of its own.
     rig.chat.refreshed(Err(SessionError::UnknownHead {
         session: chosen,
         head: head("main"),
@@ -1438,7 +1405,6 @@ fn a_refresh_asked_while_one_is_out_is_asked_once_when_it_comes_back() {
     assert!(rig.chat.actions().is_empty(), "and only once");
 }
 
-/// A list of the sessions numbered `numbers`, newest first, each card titled by its number.
 fn listing_of(numbers: &[u8]) -> Listing {
     Listing {
         cards: numbers
@@ -1466,13 +1432,11 @@ fn listing_of(numbers: &[u8]) -> Listing {
 
 const BELL: &[u8] = b"\x07";
 
-/// Whether the actions are the bell alone.
 fn rang(actions: &[Action]) -> bool {
     matches!(actions, [Action::Bytes(bytes)] if bytes.bytes() == BELL)
 }
 
 impl Rig {
-    /// Ctrl-O, and the list's read it asks for: the session it leaves out and the one sent last.
     fn list(&mut self) -> (SessionId, Option<SessionId>) {
         self.key(Key::ctrl('o'));
         let actions = self.chat.actions();
@@ -1482,7 +1446,6 @@ impl Rig {
         }
     }
 
-    /// The list of one session priced `reread` lands, and Enter on its card asks to open that session.
     fn pick_priced(&mut self, reread: Option<u64>) -> SessionId {
         let mut listing = listing_of(&[2]);
         for card in &mut listing.cards {
@@ -1501,7 +1464,6 @@ impl Rig {
         }
     }
 
-    /// The list of `numbers` lands, and Enter on its card at `place` asks to open that session.
     fn pick(&mut self, numbers: &[u8], place: usize) -> SessionId {
         self.chat.listed(Ok(listing_of(numbers)));
         for _ in 0..place {
@@ -1542,7 +1504,6 @@ fn ctrl_o_lists_the_other_sessions_and_enter_opens_one_in_this_one_s_place() {
         matches!(actions.as_slice(), [Action::Open { session: chosen, .. }] if chosen.session() == session(2)),
         "Enter opens the selected card's session: {actions:?}"
     );
-    // A message sent while it opens waits for it, and goes to it, drawn below its transcript.
     rig.typed("hi");
     rig.key(Key::plain(KeyCode::Enter));
     assert!(
@@ -1735,7 +1696,6 @@ fn once_another_session_s_request_was_sent_the_opened_one_s_floors_are_gone() {
 
 #[test]
 fn ctrl_o_while_the_tree_is_read_lists_beside_the_read_whichever_lands_first() {
-    // The pty test's order: a new chat draws `^O sessions` while its first tree read is out.
     for list_first in [false, true] {
         let mut rig = Rig::new();
         rig.chat.open(opening(Began::New));
@@ -1899,7 +1859,6 @@ fn a_stop_returns_the_queue_to_the_composer_whatever_end_the_core_gives_the_turn
         rig.key(Key::plain(KeyCode::Enter));
         rig.key(Key::plain(KeyCode::Esc));
         assert!(cancel.is_cancelled(), "Esc fires the run's token");
-        // The core's turn ended before it read the token: the run ends as the model ended it.
         rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
         rig.end(stop);
         assert!(
@@ -1917,7 +1876,6 @@ fn a_stop_returns_the_queue_to_the_composer_whatever_end_the_core_gives_the_turn
     }
 }
 
-/// Where `needle` first is in `text`, which must hold it.
 fn place(text: &str, needle: &str) -> usize {
     text.find(needle)
         .unwrap_or_else(|| panic!("{needle:?} is on screen:\n{text}"))
@@ -1925,7 +1883,6 @@ fn place(text: &str, needle: &str) -> usize {
 
 #[test]
 fn a_message_typed_while_a_switch_is_out_is_drawn_below_the_path_it_went_to_and_sent_once() {
-    // Typed while the switch is out, or once it is done while the read that draws it is out.
     for during_read in [false, true] {
         let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
         rig.choose(1, Key::plain(KeyCode::Enter));
@@ -2121,7 +2078,6 @@ fn a_run_whose_end_events_were_lost_still_ends_its_turn_on_screen_stopped_once_i
             rig.key(Key::plain(KeyCode::Esc));
             assert!(cancel.is_cancelled(), "Esc fires the run's token");
         }
-        // The events of its end were lost: only its future's end says the run is over.
         let stop = if esc { Stop::Cancelled } else { Stop::EndTurn };
         rig.chat.run_done(Finish::Returned(Ok(run_end(stop))));
         let text = rig.draw();
@@ -2357,12 +2313,6 @@ fn esc_while_an_edit_s_branch_is_made_ends_its_turn_and_the_branch_stands_drawn(
     assert!(rig.chat.facts().turn == Turn::Idle, "no run is on");
 }
 
-// A key the person pressed is never dropped because something else happened to be out: a move or an opening asked
-// while a tree read, a run's end or an opening is out waits in the hold, bound to what the screen showed, and goes
-// once the session is free, only checked then (the bell, and what was typed behind it as a draft, where it no longer
-// means anything). Each pair is written in both orders.
-
-/// The tree after a run: turn one's Enter switches to head `b1`.
 fn switched() -> Refreshed {
     Refreshed {
         shown: two_turns(&Target::Switch(head("b1"))),
@@ -2372,7 +2322,6 @@ fn switched() -> Refreshed {
 }
 
 impl Rig {
-    /// A run whose end the UI has drawn and whose future has not returned.
     fn run_end_drawn(&mut self) {
         drop(self.send("x"));
         self.core(&Event::RunEnded {
@@ -2385,7 +2334,6 @@ impl Rig {
         );
     }
 
-    /// A run that has returned, whose tree read is out.
     fn run_read_out(&mut self) {
         drop(self.send("x"));
         self.end(Stop::EndTurn);
@@ -2399,7 +2347,6 @@ impl Rig {
         );
     }
 
-    /// The switch to `b1` lands, and the read that draws it: what waited for it is handed on.
     fn switch_lands(&mut self) {
         self.core(&Event::HeadSwitched {
             from: head("main"),
@@ -2546,7 +2493,6 @@ fn a_waiting_move_wrong_once_its_turn_comes_rings_and_gives_what_was_typed_back_
         rig.chat.actions().is_empty(),
         "the branch to the root waits"
     );
-    // The read brings no free head name: there is nowhere to branch to.
     let mut shown = two_turns(&Target::Branch(entry(12)));
     shown.unused = None;
     rig.chat.refreshed(Ok(Refreshed {
@@ -2984,11 +2930,6 @@ fn a_quit_after_the_runtime_took_the_run_waits_for_it_even_before_the_core_says_
     assert_eq!(rig.chat.ending(), Some(Exit::Terminated));
 }
 
-// A request means what the screen showed when its key was pressed (bound then, only re-checked at its turn); what was
-// typed behind a request that did not happen comes back as a draft; a list asked for keeps the keys that move in it;
-// a quit waits behind held text and for a move out. Each race is written in both orders.
-
-/// Whether the actions move the session or run anything: a switch, a branch, a run or a resumed request.
 fn acts(actions: &[Action]) -> bool {
     actions.iter().any(|action| {
         matches!(
@@ -3002,7 +2943,6 @@ fn acts(actions: &[Action]) -> bool {
     })
 }
 
-/// Session 2's tree: other labels; turn one's Enter switches to `s2side` and its retry branches at entry 40.
 fn session_two_tree() -> Refreshed {
     let mut shown = two_turns(&Target::Switch(head("s2side")));
     for (node, label) in shown
@@ -3025,7 +2965,6 @@ fn session_two_tree() -> Refreshed {
 }
 
 impl Rig {
-    /// Ctrl-O, and Enter on session 2's card: its opening is out.
     fn opening_two(&mut self) {
         self.list();
         assert_eq!(self.pick(&[2], 0), session(2));
@@ -3091,9 +3030,6 @@ fn a_tree_opened_as_another_session_opens_shows_only_its_tree_and_enter_acts_on_
                 "the tree read shows in the overlay up"
             );
         }
-        // Enter acts on the row the screen shows it on: turn one of the opened session's tree when it was read
-        // first; else ↑ moved in the empty tree, the tree read put the selection where the conversation is, and Enter
-        // there goes nowhere.
         rig.key(Key::plain(KeyCode::Enter));
         let actions = rig.chat.actions();
         if read_first {
@@ -3108,7 +3044,6 @@ fn a_tree_opened_as_another_session_opens_shows_only_its_tree_and_enter_acts_on_
 }
 
 impl Rig {
-    /// The drawn run's future returns, and the tree read after it brings [`three_turns`]: what that asked.
     fn run_back(&mut self) -> Vec<Action> {
         self.chat
             .run_done(Finish::Returned(Ok(run_end(Stop::EndTurn))));
@@ -3119,7 +3054,6 @@ impl Rig {
     }
 }
 
-/// The tree after one more run on `main`: turn three is where the conversation is, and turn two branches.
 fn three_turns() -> Refreshed {
     let mut shown = two_turns(&Target::Branch(entry(12)));
     shown.snapshot.nodes.push(node(3, Some(2), "three", 3));
@@ -3151,7 +3085,6 @@ fn enter_on_where_the_conversation_is_does_nothing_whether_the_run_s_read_lands_
             let before = rig.run_back();
             assert!(!acts(&before), "{before:?}");
         }
-        // The tree opens on where the conversation is, as the screen shows it; Enter there.
         rig.choose(0, Key::plain(KeyCode::Enter));
         let mut actions = rig.chat.actions();
         if !read_first {
@@ -3260,7 +3193,6 @@ fn ctrl_o_and_a_key_that_moves_typed_behind_a_switch_show_the_list_moved() {
 
 #[test]
 fn keys_held_for_a_list_go_with_it_when_it_cannot_be_read_and_a_key_that_types_withdraws_it() {
-    // The list could not be read: the ↑ that waited for it does not reach the composer (where it would recall).
     let mut rig = Rig::with_tree(Shown::default());
     drop(rig.send("recalled"));
     rig.end(Stop::EndTurn);
@@ -3277,7 +3209,6 @@ fn keys_held_for_a_list_go_with_it_when_it_cannot_be_read_and_a_key_that_types_w
         text.contains("locked: session") && text.matches("› recalled").count() == 1,
         "the refusal, and the key dropped with the list (the message is on screen once, as sent):\n{text}"
     );
-    // A key that types after a key that moves: the list is withdrawn and the key that moved goes with it.
     let mut rig = Rig::with_tree(Shown::default());
     rig.list();
     rig.key(Key::plain(KeyCode::Down));
@@ -3292,7 +3223,6 @@ fn keys_held_for_a_list_go_with_it_when_it_cannot_be_read_and_a_key_that_types_w
 
 #[test]
 fn a_quit_key_typed_behind_held_text_waits_with_it_and_is_judged_on_the_screen_it_lands_on() {
-    // Text, then Ctrl-C: Ctrl-C clears the text once it is on screen, and the chat goes on.
     let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
     rig.choose(1, Key::plain(KeyCode::Enter));
     drop(rig.chat.actions());
@@ -3302,8 +3232,6 @@ fn a_quit_key_typed_behind_held_text_waits_with_it_and_is_judged_on_the_screen_i
     rig.switch_lands();
     assert_eq!(rig.chat.ending(), None, "handed on, it clears the text");
     assert!(!rig.draw().contains("› abc"), "{}", rig.screen.text());
-    // A message and its Enter, then Ctrl-D on the composer that empties: the quit ends the chat before the run is
-    // taken, and the screen says the message was not sent.
     let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
     rig.choose(1, Key::plain(KeyCode::Enter));
     drop(rig.chat.actions());
@@ -3325,8 +3253,6 @@ fn a_quit_key_typed_behind_held_text_waits_with_it_and_is_judged_on_the_screen_i
 fn a_quit_key_before_any_held_text_ends_the_chat_as_it_comes() {
     for (before, what) in [
         (None, "nothing"),
-        // 2026-12-11: Up left this case. It may recall text (`KeyUse::Recalls`), so a quit waits behind it, as it does
-        // behind typing (the next test); Left moves the caret and nothing else.
         (Some(Key::plain(KeyCode::Left)), "a key that does not type"),
     ] {
         let mut rig = Rig::with_tree(Shown::default());
@@ -3350,7 +3276,6 @@ fn a_quit_key_before_any_held_text_ends_the_chat_as_it_comes() {
     }
 }
 
-/// Where the retry `r` asked lands: the entry its branch starts at, among `actions`.
 fn branched_at(actions: &[Action]) -> Option<EntryId> {
     actions.iter().find_map(|action| match action {
         Action::Branch { at, .. } => Some(*at),
@@ -3379,11 +3304,7 @@ fn branched_at(actions: &[Action]) -> Option<EntryId> {
 
 #[test]
 fn r_where_the_conversation_is_and_r_on_a_chosen_turn_retry_the_same_answer_in_every_order() {
-    // The run's end is drawn and its read is out. The keys are the same in every arm; the read lands in a different
-    // gap between them. A selection left where the tree opened means where the conversation is (turn three once the
-    // read lands); one moved up a row means the turn it was moved to on screen (turn one).
     let cases = [
-        // (rows moved up, where the read lands: before Ctrl-T, before `r`, after `r`)
         (0, 0, entry(17)),
         (0, 1, entry(17)),
         (0, 2, entry(17)),
@@ -3420,8 +3341,6 @@ fn r_where_the_conversation_is_and_r_on_a_chosen_turn_retry_the_same_answer_in_e
 
 #[test]
 fn a_draft_gives_back_the_text_and_never_replays_a_quit_or_a_tree_key() {
-    // "xyz", Enter, Ctrl-C behind a switch: refused, the text is the draft and the chat goes on; landed, it is sent and
-    // the Ctrl-C stops its run, as on the screen it landed on.
     for refused in [true, false] {
         let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
         rig.choose(1, Key::plain(KeyCode::Enter));
@@ -3450,8 +3369,6 @@ fn a_draft_gives_back_the_text_and_never_replays_a_quit_or_a_tree_key() {
             assert_eq!(sent, ["xyz"], "landed, the message goes");
         }
     }
-    // Keys meant for the tree behind a refused switch: none acts, and the text typed after the tree closed is the
-    // draft.
     for tree_keys in [
         vec![Key::ctrl('t'), Key::char('r')],
         vec![
@@ -3513,9 +3430,9 @@ fn each_kind_of_held_input_is_given_back_or_dropped_as_its_place_reads_it() {
             "{message:?}"
         );
     }
-    // Re-pinned 2026-12-10 (tongs71): ↑ and ↓ were `Dropped`, which made a held ↑ in a multi-line draft a no-op where
-    // typing it moves a row. The composer's table says they move the caret, so a draft replays them (the sequences
-    // test below, over every key the composer binds, holds the equivalence).
+    // RE-PIN(2026-12-10): (tongs71): ↑ and ↓ were `Dropped`, which made a held ↑ in a multi-line draft a no-op where
+    // typing it moves a row. The composer's table says they move the caret, so a draft replays them (the sequences test
+    // below, over every key the composer binds, holds the equivalence).
     for message in [
         plain(KeyCode::Left),
         plain(KeyCode::Up),
@@ -3542,8 +3459,6 @@ fn each_kind_of_held_input_is_given_back_or_dropped_as_its_place_reads_it() {
             "{message:?}"
         );
     }
-    // 2026-12-11: Esc and Ctrl-C left the dropped keys. They are replayed when a turn runs by the time they are
-    // replayed ([`Drafted::Interrupt`]) and dropped when none does: the controller decides that, against the screen.
     for message in [key(Key::ctrl('c')), plain(KeyCode::Esc)] {
         assert_eq!(
             drafted(&message, composer),
@@ -3582,7 +3497,6 @@ fn each_kind_of_held_input_is_given_back_or_dropped_as_its_place_reads_it() {
 
 #[test]
 fn a_quit_leaves_a_row_on_every_message_on_screen_it_will_never_send() {
-    // A message sent after a run's end is drawn waits for the run's future; the quit's exit comes with it.
     let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
     rig.run_end_drawn();
     rig.typed("next");
@@ -3598,7 +3512,6 @@ fn a_quit_leaves_a_row_on_every_message_on_screen_it_will_never_send() {
         text.contains("› next") && text.contains("not_sent"),
         "the echo is marked as never sent:\n{text}"
     );
-    // An edit whose branch is out: the quit gives the move its grace, and the edit's text is never sent.
     let mut rig = Rig::with_tree(two_turns(&Target::Branch(entry(12))));
     rig.choose(1, Key::char('e'));
     rig.typed(" again");
@@ -3647,7 +3560,6 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
             "the row that says why is on screen, no overlay over it (key first: {key_first}):\n{text}"
         );
     }
-    // With a turn on screen the row would end it: Ctrl-T opens the tree, which is read again after the run.
     let mut rig = Rig::new();
     rig.chat.open(opening(Began::New));
     drop(rig.chat.actions());
@@ -3662,7 +3574,6 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
         text.contains("reading the tree…") && rig.chat.facts().turn == Turn::Running,
         "the overlay opens and the run goes on:\n{text}"
     );
-    // Enter in the empty tree closes it, with nowhere to go and no bell.
     let mut rig = Rig::new();
     rig.chat.open(opening(Began::New));
     drop(rig.chat.actions());
@@ -3672,18 +3583,11 @@ fn a_tree_whose_first_read_failed_shows_why_and_an_empty_one_says_it_is_read() {
     assert!(!rig.draw().contains("reading the tree…"), "closed");
 }
 
-/// Gleed's four rows in each pose, the first ten columns of the opening's rows 1 to 4: the design sheet's cells placed
-/// from column 1, which `tongs-tui` derives and pins (its `cards` tests). Written here from the sheet, not read from the
-/// crate, so a pose that changes there fails here by name.
-///
-/// 2026-12-11 (the vision verdict on the header): re-pinned to the sheet's new cells, the idle row 3
-/// ` ▟ ▗▗▙` and the failed row 1 `  ▝▖`, each with a blank before it for column 0.
 const GLEED_IDLE: [&str; 4] = ["     ▗▘   ", "   ▗▟ ▐   ", "  ▟ ▗▗▙   ", "  ▜   ▛   "];
 const GLEED_DONE: [&str; 4] = ["     ▗    ", "   ▗▟ ▐   ", "  ▟ ╺╺▙   ", "  ▜   ▛   "];
 const GLEED_WAITING: [&str; 4] = ["     ▐    ", "   ▗▟ ▐   ", "  ▟ ▐▐▙   ", "  ▜   ▛   "];
 const GLEED_FAILED: [&str; 4] = ["   ▝▖     ", "   ▗▟ ▐   ", "  ▟ ╺╺▙   ", "  ▜   ▛   "];
 
-/// The four rows of Gleed in the last header on `text`, found by the wordmark's top row, which is beside Gleed's second.
 fn gleed(text: &str) -> Vec<String> {
     const WORDMARK_TOP: &str = "▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘";
     let lines: Vec<&str> = text.lines().collect();
@@ -3704,8 +3608,6 @@ fn gleed(text: &str) -> Vec<String> {
 
 #[test]
 fn the_header_and_the_resume_card_of_one_opening_say_what_that_opening_read() {
-    // The list card was priced at Ctrl-O; the open read the session again before Enter's session was opened. The
-    // header and the card are of that opening alone, so each row's header and card agree with the open, not the list.
     let warm = UiEvent::Resumed {
         turns: 2,
         warm: Some(Tokens(8_800)),
@@ -3771,8 +3673,6 @@ fn a_chat_that_starts_on_a_reopened_session_draws_gleed_as_its_opening_says() {
     }
 }
 
-/// A turn of 3 s ended well with `usage`, on a rig that moves as `motion` says (and has lost the window's focus when
-/// not `focused`), run until the loop would sleep on input.
 fn turn_of_3s(motion: Motion, focused: bool, usage: Usage, verdict: Verdict) -> String {
     let mut rig = Rig::with_motion(motion);
     if !focused {
@@ -3788,9 +3688,6 @@ fn turn_of_3s(motion: Motion, focused: bool, usage: Usage, verdict: Verdict) -> 
 
 #[test]
 fn the_tick_that_ends_the_cooling_ember_draws_the_words_it_leaves_with_or_without_counts() {
-    // The expectations are written before the run. A turn of 3 s says `done in 3s` once its ember has cooled; the
-    // tick that ends the cooling is the last one the clock is asked for, so its frame is drawn or never. Unfocused,
-    // the ticks are a second apart and the first of them ends it.
     let silent = || Usage {
         reused: Reused::NotReported,
         completion: None,
@@ -3811,8 +3708,6 @@ fn the_tick_that_ends_the_cooling_ember_draws_the_words_it_leaves_with_or_withou
 
 #[test]
 fn the_last_screen_of_a_moving_terminal_is_the_screen_of_one_that_does_not_move() {
-    // The meter settles and the ember cools on a terminal that moves; reduced motion draws their end states at once.
-    // Where the clock goes quiet the two terminals show the same thing, as their last frame.
     for (prompt, cached) in [(120, 100), (130, 120)] {
         let moving = turn_of_3s(
             Motion::Full,
@@ -3835,9 +3730,6 @@ fn the_last_screen_of_a_moving_terminal_is_the_screen_of_one_that_does_not_move(
 
 #[test]
 fn the_breadcrumb_glows_for_a_move_and_its_last_frame_is_drawn() {
-    // Changed 2026-12-10 (tongs71, item 9): the `contains("switched to turn 1 · one")` this test ended on was true of any
-    // screen after the move (the row is in the scrollback at once), so it said nothing of the glow. The glow is the
-    // clock the UI asks for after the move, and its last step is a frame written.
     let mut rig = Rig::with_tree_in(Motion::Full, two_turns(&Target::Branch(entry(12))));
     rig.choose(1, Key::plain(KeyCode::Enter));
     drop(rig.chat.actions());
@@ -3869,8 +3761,6 @@ fn the_breadcrumb_glows_for_a_move_and_its_last_frame_is_drawn() {
         written.push(rig.chat.frame(now.mono).is_some());
         assert!(written.len() < 1_000, "the glow never ends");
     }
-    // A tick that changes nothing the view shows wants no frame (the glow's steps are not all visible ones), but the
-    // one that ends the glow does: after it the UI asks for no clock, so its frame is drawn then or never.
     assert_eq!(
         written.last(),
         Some(&true),
@@ -3884,8 +3774,6 @@ fn the_breadcrumb_glows_for_a_move_and_its_last_frame_is_drawn() {
 
 #[test]
 fn a_turn_starts_when_the_person_sent_it_not_at_the_last_tick_before_the_pause() {
-    // The window sleeps on input alone while the person thinks: the UI's clock reads the instant of the key that sent
-    // the message before it applies it. Ten seconds of thought, then Enter, then a turn of 2 s: it took 2 s.
     for motion in [Motion::Reduced, Motion::Full] {
         let mut rig = Rig::with_motion(motion);
         rig.typed("hello");
@@ -3917,10 +3805,6 @@ fn a_turn_starts_when_the_person_sent_it_not_at_the_last_tick_before_the_pause()
 #[test]
 fn the_opening_and_the_resume_card_of_a_session_read_one_engine_state_whichever_request_the_chat_sent_last()
  {
-    // The action that opens a session carries the session whose request this chat sent the engine last, and the opening's
-    // header is priced from it where the runtime opens the session; the resume card that follows is priced by the
-    // controller from the same fact. Both are the one predicate, so they say warm or cold together: a chat that sent
-    // session 1's request and then opens session 2 sees both cold; a chat that sent nothing sees both warm.
     for (sent_first, engine_holds_two) in [(false, true), (true, false)] {
         let mut rig = Rig::with_tree(Shown::default());
         if sent_first {
@@ -3941,9 +3825,6 @@ fn the_opening_and_the_resume_card_of_a_session_read_one_engine_state_whichever_
         else {
             panic!("Enter opens the card's session: {actions:?}");
         };
-        // Changed with the decision's move (2026-12-10): the action carried `sent`, the session whose request
-        // the chat sent last, and the runtime decided; it now carries the decision, made here, and the runtime only
-        // passes it on. The same two rows, the same answers: warm where nothing was sent, cold once it was.
         assert_eq!(
             (opened.session(), *engine_holds),
             (session(2), engine_holds_two),
@@ -3971,9 +3852,6 @@ fn the_opening_and_the_resume_card_of_a_session_read_one_engine_state_whichever_
     }
 }
 
-/// Every key the terminal can send, as far as the composer tells keys apart: each code with the eight combinations of
-/// Shift, Ctrl and Alt, and the letters a to z and a space for a character. A binding added to the composer is in
-/// this set without a line here.
 fn every_key() -> Vec<Key> {
     let codes = ('a'..='z').chain([' ']).map(KeyCode::Char).chain([
         KeyCode::Enter,
@@ -4004,8 +3882,6 @@ fn every_key() -> Vec<Key> {
         .collect()
 }
 
-/// The screen after `sequence` is typed behind a move that the engine then refuses, or (`held` false) typed after the
-/// refusal: the same keys, with and without the input being held back when they come.
 fn typed_behind_a_refusal(sequence: &[Key], held: bool) -> String {
     let mut rig = Rig::with_tree(two_turns(&Target::Switch(head("b1"))));
     rig.choose(1, Key::plain(KeyCode::Enter));
@@ -4031,8 +3907,6 @@ fn typed_behind_a_refusal(sequence: &[Key], held: bool) -> String {
 
 #[test]
 fn a_draft_replays_every_key_the_composer_binds_as_typing_it_would_and_none_it_does_not() {
-    // "abc def", a new line, "ghi jkl", the key, "X": the X lands where the key left the caret, so one screen says the
-    // text and the caret. Typed with nothing held, and typed behind a refused move whose draft is given back.
     let around = |key: Key| -> Vec<Key> {
         let mut keys: Vec<Key> = "abc def".chars().map(Key::char).collect();
         keys.push(Key::ctrl('j'));
@@ -4044,7 +3918,6 @@ fn a_draft_replays_every_key_the_composer_binds_as_typing_it_would_and_none_it_d
     let (mut bound, mut unbound) = (0, 0);
     for key in every_key() {
         if tongs_tui::key_use(key) == Some(tongs_tui::KeyUse::Sends) {
-            // A key that would send is not sent from a draft: where text follows it, it is the new line.
             bound += 1;
             let sent = around(key);
             let mut newline = sent.clone();
@@ -4065,8 +3938,6 @@ fn a_draft_replays_every_key_the_composer_binds_as_typing_it_would_and_none_it_d
                 "{key:?}: the composer binds it, so the draft holds what typing it gives"
             );
         } else if !(key.code == KeyCode::Char('t') && key.mods.ctrl) {
-            // Ctrl-T opens the tree, which takes the keys after it (a test of its own); every other key the composer
-            // does not use is not replayed: the draft is what the keys around it type.
             unbound += 1;
             let mut without = around(key);
             without.retain(|kept| *kept != key);
@@ -4084,8 +3955,6 @@ fn a_draft_replays_every_key_the_composer_binds_as_typing_it_would_and_none_it_d
     );
 }
 
-/// How long the breadcrumb glows after a move whose tree read took `refresh_ms`: the clock runs as the UI asks for it
-/// from the instant the read's end is taken, until it asks for none.
 fn glow_after_a_refresh_taking(refresh_ms: u64) -> u64 {
     let mut rig = Rig::with_tree_in(Motion::Full, two_turns(&Target::Branch(entry(12))));
     rig.choose(1, Key::plain(KeyCode::Enter));
@@ -4121,9 +3990,6 @@ fn glow_after_a_refresh_taking(refresh_ms: u64) -> u64 {
 
 #[test]
 fn the_glow_after_a_slow_refresh_lasts_its_whole_length() {
-    // Enter on a turn, the move lands, its tree is read for 2 s, and the end of the read is a wake taken 2 s after
-    // the last one: the glow lights at that instant, not at the last clock the UI had, so it is as long as one that
-    // follows a read that took no time.
     let quick = glow_after_a_refresh_taking(0);
     assert!(quick > 0, "a move lights the breadcrumb: {quick} ms");
     assert_eq!(
@@ -4135,10 +4001,6 @@ fn the_glow_after_a_slow_refresh_lasts_its_whole_length() {
 
 #[test]
 fn a_key_typed_before_the_card_armed_is_not_a_decision_however_late_it_is_applied() {
-    // The loop was blocked on a frame write for 500 ms: a `y` typed while the card was arming waited behind it. Both
-    // orders in which the loop can take the two wakes that follow, and both sides of the arming instant. Clock first:
-    // the card has armed on the clock by the time the key is applied, so only the key's own instant can refuse it.
-    // Key first: the key's wake moves the clock no further than the key, and the card is still arming.
     for clock_first in [true, false] {
         for (typed_after, decides) in [(ARMING_MS - 1, false), (ARMING_MS, true)] {
             let mut rig = Rig::new();
@@ -4162,14 +4024,10 @@ fn a_key_typed_before_the_card_armed_is_not_a_decision_however_late_it_is_applie
     }
 }
 
-/// A wake of one kind, named, made fresh for each use.
 type MadeWake = (&'static str, fn() -> Wake);
 
 #[test]
 fn every_wake_moves_the_clock_to_its_instant_before_it_is_handled() {
-    // One wake of each kind the loop takes at its own instant, on a chat with a session open and nothing else out:
-    // the controller's clock is the instant the loop took it at after it, whatever the wake did. (A message of the
-    // terminal's is read where the input thread read it: the arming test above.)
     let wakes: [MadeWake; 10] = [
         ("a timer", || Wake::Timer),
         ("a signal", || Wake::Signal(Exit::Terminated)),
@@ -4236,7 +4094,6 @@ fn an_opening_refused_because_this_process_still_holds_the_session_says_so_and_g
     );
 }
 
-/// A command line typed as a person types it, and Enter.
 fn command(rig: &mut Rig, line: &str) {
     rig.keyed(line);
     rig.key(Key::plain(KeyCode::Enter));
@@ -4383,8 +4240,6 @@ fn a_new_session_that_cannot_be_made_is_refused_and_what_was_typed_comes_back_as
         &"project_file_unreadable: AGENTS.md is a directory — fix it and send /new again",
     )));
     assert_eq!(rig.chat.ending(), None, "the held command did not run");
-    // 2026-12-11: the held `/quit` Enter has nothing after it and goes nowhere, which rings the bell once (it vanished
-    // silently before); nothing else is asked, and the session open stays as it is.
     let actions = rig.chat.actions();
     assert!(
         matches!(actions.as_slice(), [Action::Bytes(bell)] if bell.bytes() == b"\x07"),
@@ -4404,8 +4259,6 @@ fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     rig.chat
         .engines(vec!["fast".to_owned(), "local".to_owned()], None);
     command(&mut rig, "/model");
-    // 2026-12-13: with several engines `/model` is a menu while the chat is idle; Esc writes it into the transcript as
-    // the rows the answer always was.
     rig.key(Key::plain(KeyCode::Esc));
     assert!(
         rig.chat.actions().is_empty(),
@@ -4418,7 +4271,6 @@ fn model_lists_the_config_s_engines_the_chat_was_told_of() {
     );
 }
 
-/// A rig whose chat has opened and whose first read of the tree failed: Ctrl-T has no tree to open.
 fn rig_with_an_unreadable_tree() -> Rig {
     let mut rig = Rig::with_motion(Motion::Reduced);
     rig.chat.open(opening(Began::New));
@@ -4477,7 +4329,6 @@ fn slash_tree_opens_the_overlay_when_the_tree_is_read_as_ctrl_t_does() {
 
 #[test]
 fn a_command_kept_back_sends_nothing_that_was_held_after_it() {
-    // `/quit⏎` then `hello⏎`: the first Enter is kept back, so the second must not send the two lines as one message.
     let mut rig = Rig::with_tree(Shown::default());
     command(&mut rig, "/new");
     drop(rig.chat.actions());
@@ -4501,7 +4352,6 @@ fn a_command_kept_back_sends_nothing_that_was_held_after_it() {
 
 #[test]
 fn a_message_held_before_a_command_is_sent_and_the_command_stays_for_the_person() {
-    // `hello⏎` then `/quit⏎`: the message goes as it always did, and only the command is kept back.
     let mut rig = Rig::with_tree(Shown::default());
     command(&mut rig, "/new");
     drop(rig.chat.actions());
@@ -4509,7 +4359,6 @@ fn a_message_held_before_a_command_is_sent_and_the_command_stays_for_the_person(
     command(&mut rig, "/quit");
     rig.chat.made(Ok((session(2), Replay::default())));
     let actions = rig.chat.actions();
-    // 2026-12-11: the kept-back `/quit` Enter has nothing after it and rings the bell once, after the message's send.
     assert!(
         matches!(actions.as_slice(), [Action::Refresh { .. }, Action::Prompt { text, .. }, Action::Bytes(bell)] if text == "hello" && bell.bytes() == b"\x07"),
         "the message is sent to the new session, and the command's vanished Enter rings once: {actions:?}"
@@ -4524,8 +4373,6 @@ fn a_message_held_before_a_command_is_sent_and_the_command_stays_for_the_person(
 
 #[test]
 fn a_command_kept_back_is_followed_by_what_the_draft_does_with_what_comes_after() {
-    // `/quit⏎` then text and another Enter, then more text and a third Enter: every Enter after the kept one is a new
-    // line where text follows it and nothing where none does, so nothing is sent and nothing is lost.
     let mut rig = Rig::with_tree(Shown::default());
     command(&mut rig, "/new");
     drop(rig.chat.actions());
@@ -4570,7 +4417,7 @@ fn model_names_the_engine_of_the_config_the_chat_is_on_and_says_nothing_for_a_ch
         Some("local".to_owned()),
     );
     command(&mut named, "/model");
-    named.key(Key::plain(KeyCode::Esc)); // 2026-12-13: the menu into the transcript, as in the test above.
+    named.key(Key::plain(KeyCode::Esc));
     let text = named.draw();
     assert!(
         text.contains("model m · engine fake (config: local) · engines in the config: fast, local"),
@@ -4595,12 +4442,10 @@ mod queued;
 mod composing;
 mod todo;
 
-/// The person's editor: Ctrl-G and `/edit` hand the terminal over and take it back, through the controller alone.
 mod editing {
     use super::*;
     use crate::chat::editor::{CommandLine, Editor, Outcome, Passed, Unusable, Variable, Word};
 
-    /// A rig whose person has the editor `ed`.
     fn rig() -> Rig {
         let mut rig = Rig::new();
         let line = CommandLine::split("ed -x")
@@ -4610,8 +4455,6 @@ mod editing {
         rig
     }
 
-    /// The edit the controller asked for since the last call: what the composer held and the bytes that took the region
-    /// off the screen; `None` when it asked for none.
     fn edit(rig: &mut Rig) -> Option<(String, Vec<u8>)> {
         rig.chat
             .actions()
@@ -4641,7 +4484,6 @@ mod editing {
             })
     }
 
-    /// The editor ends at the rig's clock, with `outcome`; the terminal is the chat's again.
     fn back(rig: &mut Rig, outcome: Outcome) {
         let now = rig.at();
         rig.chat.wake(
@@ -4828,9 +4670,6 @@ mod editing {
     #[test]
     fn an_approval_that_arrives_while_the_editor_is_out_is_armed_only_from_the_return_in_both_orders()
      {
-        // The card arrives (its question and its event, in either order) while the editor has the terminal, and is
-        // armed by the clock long before the person is back. A `y` read at the return instant is no decision; one read
-        // ARMING_MS after it is. Both orders of the approver's question and the core's event.
         for question_first in [true, false] {
             let mut rig = rig();
             rig.send("run it");
@@ -4903,9 +4742,6 @@ mod editing {
         );
     }
 
-    /// Ctrl-O with the list's read out, then Ctrl-G (which the list's hold lets through), an approval card, and the list
-    /// landing: the list cannot open over the card, which rings the bell. Returns what the chat asked of the runtime when
-    /// the list landed. `editor` says whether the Ctrl-G opens the editor (it does not when the person has none).
     fn list_lands_over_a_card(with_editor: bool) -> (Rig, Vec<Action>) {
         let mut rig = Rig::with_tree(Shown::default());
         if with_editor {
@@ -4922,8 +4758,6 @@ mod editing {
                 "the Ctrl-G the list let through opens the editor"
             );
         }
-        // A run that was started before the Ctrl-O could be the person's (a message queued behind a read whose Enter
-        // was pressed first): its events arrive, and its tool's approval card with them.
         rig.core(&Event::RunStarted {
             how: RunStart::Prompt,
             engine: engine(),
@@ -4942,8 +4776,6 @@ mod editing {
     #[test]
     fn a_list_that_lands_over_an_approval_card_while_the_editor_is_out_asks_nothing_of_the_terminal()
      {
-        // The control: with no editor out the same landing rings the bell, so the path the review traced does produce
-        // one; with the editor out nothing is written to its terminal, and what is drawn waits for the return.
         let (_, ours) = list_lands_over_a_card(false);
         assert!(
             rang(&ours),
@@ -5082,13 +4914,9 @@ mod editing {
     }
 }
 
-/// What is held while a session opens is replayed, with an Enter that would run a command kept back: the interrupt
-/// rule, the bell of an Enter that goes nowhere, and the Ctrl-G that is never replayed.
 mod held {
     use super::*;
 
-    /// A rig whose `/new` is out (the session is being made), so what is typed next is held; `held` types it, and the
-    /// session is made.
     fn replayed(held: impl FnOnce(&mut Rig)) -> (Rig, Vec<Action>) {
         let mut rig = Rig::with_tree(Shown::default());
         command(&mut rig, "/new");
@@ -5099,7 +4927,6 @@ mod held {
         (rig, actions)
     }
 
-    /// The token of the run the replay started, when it started one.
     fn started(actions: &[Action]) -> Option<&CancellationToken> {
         actions.iter().find_map(|action| match action {
             Action::Prompt { cancel, .. } => Some(cancel),
@@ -5133,8 +4960,6 @@ mod held {
             .count()
     }
 
-    /// The rule: an interrupt held behind what did not happen is replayed when a turn runs by the time it is replayed,
-    /// whatever else was held, and dropped when none does. Both orders against the kept-back Enter.
     #[test]
     fn an_interrupt_held_stops_the_turn_a_held_message_started_before_or_after_a_kept_back_command()
     {
@@ -5231,10 +5056,7 @@ mod held {
 
     #[test]
     fn a_ctrl_g_held_behind_a_kept_back_command_rings_the_bell_once_as_a_released_one_does() {
-        // The draft path (a command's Enter was kept back): the Ctrl-G behind it is dropped with a sign, and the sign is
-        // one bell however many keys went, the kept-back Enter's included.
         for (what, keys) in [
-            // The Enter becomes a new line here (text follows it), so only the Ctrl-G is dropped: its bell is the one.
             (
                 "a command, an Enter that is a new line, then Ctrl-G",
                 &["/quit", "\r", "more", "\x07"][..],
@@ -5263,8 +5085,6 @@ mod held {
         }
     }
 
-    /// The keys a list asked for holds are replayed with the instants they were read, as every held key is: the list
-    /// lands later, and the instant is what an approval card's arming judges a key by.
     #[test]
     fn a_key_held_for_the_list_keeps_the_instant_it_was_read() {
         use super::super::job::{ForList, List, Typed};
@@ -5307,21 +5127,14 @@ mod held {
     }
 }
 
-/// The notice a person away from the window gets, as the frame's bytes: window (focus) x event x `notify` setting, under
-/// both motions. The rule itself is the UI's ([`tongs_tui`]'s window table); what is held here is that the controller
-/// writes the setting's bytes, in the frame's one write, for exactly the cells that ring.
 mod notices {
     use super::*;
     use tongs_tui::Notify;
 
-    /// What the person was doing about the window when the event came.
     #[derive(Clone, Copy, Debug)]
     enum Focus {
-        /// The terminal reported nothing: the window is read as seen.
         Unreported,
-        /// The terminal reported that focus was lost.
         Lost,
-        /// Focus was lost and then gained.
         Regained,
     }
 
@@ -5331,7 +5144,6 @@ mod notices {
         Card,
     }
 
-    /// The bytes of the frame drawn after `event` came while the window stood as `focus` says.
     fn frame_after(motion: Motion, notify: Notify, focus: Focus, event: Event2) -> Vec<u8> {
         let mut rig = Rig::with_motion(motion);
         rig.chat.notify(notify);
@@ -5344,7 +5156,6 @@ mod notices {
             }
         }
         rig.send("go");
-        // What the send drew is not the event's.
         drop(rig.draw());
         match event {
             Event2::TurnEnd => {
@@ -5359,7 +5170,6 @@ mod notices {
         rig.chat.frame(Mono(rig.now)).unwrap_or_default()
     }
 
-    /// What the setting writes for a notice: nothing, a bell or an OSC 9 text.
     fn written(notify: Notify, event: Event2) -> Vec<u8> {
         match (notify, event) {
             (Notify::Off, Event2::TurnEnd | Event2::Card) => Vec::new(),
@@ -5369,8 +5179,6 @@ mod notices {
         }
     }
 
-    /// Whether the rule rings for the event with the window as `focus` left it: the UI's table, read as the person
-    /// sees it (away rings, a window in view or one that never said otherwise is quiet).
     const fn rings(focus: Focus) -> bool {
         match focus {
             Focus::Lost => true,
@@ -5402,7 +5210,6 @@ mod notices {
                         };
                         let cell = format!("{motion:?} {notify:?} {focus:?} {event:?}");
                         if wanted.is_empty() {
-                            // No frame can hold the setting's bytes of a quiet cell: none of them is in it.
                             assert_eq!(
                                 count(&bytes, b"\x1b]9;"),
                                 0,
@@ -5440,7 +5247,6 @@ mod notices {
         rig.core(&delta("done"));
         rig.core(&turn_ended(reported(10, 0), Verdict::NoFloor, answered()));
         rig.end(Stop::EndTurn);
-        // The frame cap has not passed since the last frame: nothing is written, the notice included.
         assert_eq!(
             rig.chat.frame(Mono(rig.now)),
             None,
@@ -5495,9 +5301,6 @@ mod title;
 mod workspace;
 
 mod shell_line {
-    //! A shell line (`!cmd`): the job it makes, what holds while it runs, how it ends on screen, and what a stop, a quit and
-    //! a command that did not run do with it.
-
     use tongs_core::entry::{CommandEnd, CommandEntry};
     use tongs_core::journal::JournalError;
     use tongs_core::run::{CommandError, CommandOutcome};
@@ -5514,7 +5317,6 @@ mod shell_line {
         }
     }
 
-    /// What the session returns for a command that ran and left nothing running behind it.
     fn outcome(ended: CommandEnd, output: &str) -> CommandOutcome {
         CommandOutcome {
             entry: entry(ended, output),
@@ -5522,7 +5324,6 @@ mod shell_line {
         }
     }
 
-    /// A rig that has typed `!ls` and pressed Enter: the shell action asked for, and the token it was given.
     fn running() -> (Rig, CancellationToken) {
         let mut rig = Rig::with_tree(Shown::default());
         rig.typed("!ls");
@@ -5576,7 +5377,6 @@ mod shell_line {
                 .any(|action| matches!(action, Action::Refresh { .. })),
             "the entry is a node of the tree: it is read again"
         );
-        // And what follows is an ordinary prompt.
         drop(rig.send("and now?"));
     }
 
@@ -5619,7 +5419,6 @@ mod shell_line {
         let mut rig = Rig::with_tree(Shown::default());
         rig.typed("!ls");
         rig.key(Key::plain(KeyCode::Enter));
-        // The runtime has not drained the actions: the command was never started.
         rig.chat.wake(Wake::Signal(Exit::Terminated), rig.at());
         assert_eq!(
             rig.chat.ending(),
@@ -5737,8 +5536,6 @@ mod shell_line {
         assert_eq!(rig.chat.out.turn(), Turn::Idle);
     }
 
-    /// The UI queues a second line behind a running command, so none reaches the controller; one that does is refused by
-    /// name (a refusal ends the UI's run) and nothing starts beside the first.
     #[test]
     fn a_shell_line_asked_while_a_command_is_out_is_refused_by_name_and_starts_nothing() {
         let (mut rig, cancel) = running();
@@ -5755,9 +5552,6 @@ mod shell_line {
         assert!(text.contains("busy"), "{text}");
     }
 
-    /// A session that opens holds what the terminal sends, so a line the UI started a run for does not come while one is
-    /// out; one that does is refused by name, as a message is (`not_sent`): the refusal ends the UI's run, which would
-    /// otherwise stay on screen for a command that never started.
     #[test]
     fn a_shell_line_asked_while_an_opening_is_out_is_refused_by_name_and_starts_nothing() {
         let mut rig = Rig::with_tree(Shown::default());
@@ -5789,16 +5583,11 @@ mod shell_line {
 }
 
 mod model_switch {
-    //! `/model NAME` (a move to another engine of the config file): the job it makes, what holds while the host connects,
-    //! how it ends on screen, and what a stop, a quit, a failure and a busy chat do with it.
-
     use super::super::Out;
     use super::*;
     use crate::chat::context::Context;
     use crate::chat::engines::{Connected, Moved};
 
-    /// A rig that was told the engines `fast` (the one it is on), `local` and `zai`, has typed `/model zai` and pressed
-    /// Enter: the connect action asked for, and the token it was given.
     fn connecting() -> (Rig, CancellationToken) {
         let mut rig = Rig::with_tree(Shown::default());
         rig.chat.engines(
@@ -5868,7 +5657,6 @@ mod model_switch {
                 .any(|action| matches!(action, Action::Refresh { .. })),
             "the tree is read again"
         );
-        // The chat is on zai now: asking for it again is answered on screen, and asks the runtime for nothing.
         command(&mut rig, "/model zai");
         assert!(
             rig.chat
@@ -5878,12 +5666,9 @@ mod model_switch {
         );
         let text = rig.draw();
         assert!(text.contains("already on zai"), "{text}");
-        // And what follows is an ordinary prompt.
         drop(rig.send("and now?"));
     }
 
-    /// What a move says about the window it found is information beside the turn, not a refusal that ends it: the line
-    /// the person typed while the engine connected goes out when the move ends, as after a move that said nothing.
     // RE-PIN(2026-12-12): the row was a refusal-grammar `context: …` note drawn as `refused:`; it is a sentence
     // drawn as dim information (the first-run audit). What stays true is what this pins: no turn ends, the
     // queued line goes.
@@ -5918,8 +5703,6 @@ mod model_switch {
         }
     }
 
-    /// A move to an engine that is not on this machine says so in its rows, as the start of a chat does, and the chat's own
-    /// `show.endpoint` decides whether it is drawn: `/set` may have changed it since the start.
     #[test]
     fn a_move_to_an_engine_that_is_not_on_this_machine_says_so_unless_the_chat_chose_not_to_show_it()
      {
@@ -5946,7 +5729,6 @@ mod model_switch {
             moved.reach = Some(line.clone());
             rig.chat
                 .connected(Finish::Returned(Connected::Moved(moved)));
-            // The refusal-free sentence wraps at the screen's width: read it as one line.
             let text = rig.draw().split_whitespace().collect::<Vec<_>>().join(" ");
             assert!(text.contains("now on zai"), "{set:?}: {text}");
             assert_eq!(
@@ -6084,8 +5866,6 @@ mod model_switch {
         assert!(text.contains("busy"), "{text}");
     }
 
-    /// The UI refuses `/model NAME` while its turn runs, so none reaches the controller beside a command; one that does is
-    /// refused by name and nothing connects.
     #[test]
     fn a_move_asked_while_a_shell_line_is_out_is_refused_by_name_and_starts_nothing() {
         let mut rig = Rig::with_tree(Shown::default());
@@ -6105,8 +5885,6 @@ mod model_switch {
         assert!(text.contains("busy"), "{text}");
     }
 
-    /// A session that opens holds what the terminal sends, so `/model NAME` does not come while one is out; one that does is
-    /// refused by name, as a message is (`not_sent`), and nothing connects.
     #[test]
     fn a_move_asked_while_an_opening_is_out_is_refused_by_name_and_starts_nothing() {
         let mut rig = Rig::with_tree(Shown::default());
@@ -6156,7 +5934,6 @@ mod shed_tree {
             "initial refresh with tree closed uses full: false: {initial:?}"
         );
 
-        // Deliver a shed live-window refresh (as produced after compaction).
         rig.chat.refreshed(Ok(Refreshed {
             shown: two_turns(&Target::Branch(entry(9))),
             tip: Some(entry(20)),
@@ -6164,7 +5941,6 @@ mod shed_tree {
             ..Refreshed::default()
         }));
 
-        // Opening `/tree` (Ctrl-T) while shed triggers a full reload (`full: true`).
         rig.key(Key::ctrl('t'));
         assert!(rig.chat.ui.state().tree_open(), "tree overlay opens");
         let actions = rig.chat.actions();
@@ -6173,7 +5949,6 @@ mod shed_tree {
             "opening /tree on a shed tree asks for full reload: {actions:?}"
         );
 
-        // If full reload fails with EntryUnavailable, the overlay closes and shows the named error.
         rig.chat
             .refreshed(Err(SessionError::Journal(JournalError::EntryUnavailable {
                 session: SessionId::from_bytes([1; 16]),
@@ -6192,7 +5967,6 @@ mod shed_tree {
             "refusal row names entry_unavailable:\n{text}"
         );
 
-        // Pressing Ctrl-T again retries full reload (`tree_shed` is still true); succeeding clears `tree_shed`.
         rig.key(Key::ctrl('t'));
         let retry_actions = rig.chat.actions();
         assert!(
@@ -6213,7 +5987,6 @@ mod shed_tree {
             "tree stays open after reload"
         );
 
-        // Closing and reopening `/tree` once hydrated does NOT trigger another full reload.
         rig.key(Key::plain(KeyCode::Esc));
         rig.key(Key::ctrl('t'));
         let reopened_actions = rig.chat.actions();

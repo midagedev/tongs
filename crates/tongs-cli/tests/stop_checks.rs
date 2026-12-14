@@ -1,6 +1,4 @@
 #![cfg(test)]
-//! `stop_checks` in the config file as the command reads it: `tongs config` lists each row and where the key came from,
-//! and a row the file cannot use is refused by its key path before anything else is read.
 
 #[expect(
     dead_code,
@@ -12,7 +10,6 @@ use std::ffi::OsStr;
 
 use common::{DEADLINE, Ran, Res, Tmp, tongs};
 
-/// `tongs config --config FILE` for a file of `text`.
 async fn config(text: &str) -> Res<Ran> {
     let tmp = Tmp::new()?;
     let file = tmp.path().join("c.json");
@@ -29,7 +26,6 @@ async fn config(text: &str) -> Res<Ran> {
     .await
 }
 
-/// The line of the report that starts with `key `.
 fn line<'a>(ran: &'a Ran, key: &str) -> Option<&'a str> {
     let start = format!("{key} ");
     ran.lines()
