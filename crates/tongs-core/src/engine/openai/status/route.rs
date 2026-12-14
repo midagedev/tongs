@@ -1,4 +1,5 @@
 use hyper::Uri;
+use tokio::time::Instant;
 
 use crate::engine::openai::endpoint::{Endpoint, SetupError};
 use crate::engine::openai::units::Millis;
@@ -6,16 +7,16 @@ use crate::engine::openai::units::Millis;
 // PIN(2026-12-14): design value; a page is a small JSON document or a page of metric lines; the captured /props
 // documents are 14 KB with an 11 KB chat template (tests/shapes/*/03-props.body), and a server lists tens of models at
 // about 200 bytes each.
-const MAX_PAGE_BODY: usize = 1024 * 1024;
+pub(crate) const MAX_PAGE_BODY: usize = 1024 * 1024;
 
 // PIN(2026-12-14): design value; llama-server answers /slots and /metrics between decode batches, so a long prompt
 // batch can hold an answer for seconds; a reading that waits longer is not a reading.
 pub(crate) const SHORT_BOUND: Millis = Millis::new(10_000);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PageBound {
-    Transport,
-    Short,
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Bound {
+    FirstByte,
+    Until(Instant),
     Unbounded,
 }
 
@@ -102,28 +103,6 @@ impl Route {
             Self::LmStudioModels => "the /api/v1/models answer",
             Self::InputTokens => "the input token count",
         }
-    }
-
-    pub(crate) const fn bound(self) -> PageBound {
-        match self {
-            Self::Models => PageBound::Transport,
-            Self::InputTokens => PageBound::Unbounded,
-            Self::Health
-            | Self::Props
-            | Self::Slots
-            | Self::Metrics
-            | Self::Cache
-            | Self::CacheFiles
-            | Self::OllamaVersion
-            | Self::OllamaPs
-            | Self::OllamaShow
-            | Self::LmStudioModels => PageBound::Short,
-        }
-    }
-
-    pub(crate) const fn size_limit(self) -> usize {
-        let _ = self;
-        MAX_PAGE_BODY
     }
 }
 

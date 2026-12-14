@@ -10,8 +10,10 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 
+use super::super::super::pages::{self, Models, PageError, Unreachable};
+use super::super::super::status::Bound;
 use super::super::super::tls::{config_for, provider};
-use super::super::super::{Endpoint, OpenAiError, SetupError, Sink, Timeouts};
+use super::super::super::{Endpoint, SetupError, Sink, Timeouts};
 use super::super::{ClientConfig, Transport};
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -110,7 +112,10 @@ async fn a_certificate_in_the_trust_store_gives_an_https_answer() -> Res<()> {
         .with_no_client_auth();
     let transport = Transport::with_tls(&endpoint(addr)?, None, short(), config)?;
     assert_eq!(
-        transport.models().await?,
+        pages::get::<Models>(&transport, None, Bound::FirstByte)
+            .await
+            .map_err(|err| format!("{err:?}"))?
+            .0,
         ["m1"],
         "the model list came over TLS 1.2 or 1.3 from the ring provider"
     );
@@ -130,12 +135,11 @@ async fn the_platforms_trust_refuses_a_certificate_it_does_not_know() -> Res<()>
     )
     .await?;
     let transport = Transport::new(&endpoint(addr)?, None, short())?;
-    let error = transport
-        .models()
+    let error = pages::get::<Models>(&transport, None, Bound::FirstByte)
         .await
         .expect_err("an unknown certificate is not trusted");
-    let OpenAiError::Connect { detail, .. } = &error else {
-        panic!("a refused handshake is Connect, got {error:?}");
+    let PageError::Unreachable(Unreachable::Connect { detail }) = &error else {
+        panic!("a refused handshake is Unreachable::Connect, got {error:?}");
     };
     assert!(
         detail.to_lowercase().contains("certificate")

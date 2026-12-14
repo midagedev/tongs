@@ -5,6 +5,8 @@ use tongs_fake::{
     ToolCallReply,
 };
 
+use super::super::pages::{self, Models};
+use super::super::status::Bound;
 use super::super::{Delta, Millis, OpenAiError, Retry, RetryAfter, Reused, Tokens, Transport};
 use super::super::{Sink, Timeouts};
 use super::support::{GENEROUS, Recorder, Res, ask, chat_body, transport, transport_with};
@@ -405,7 +407,10 @@ async fn the_body_goes_out_byte_for_byte() -> Res<()> {
 #[tokio::test]
 async fn the_model_list_is_the_ids_in_the_servers_order() -> Res<()> {
     let one = FakeServer::start([]).await?;
-    let ids = transport(&one.url())?.models().await?;
+    let ids = pages::get::<Models>(&transport(&one.url())?, None, Bound::FirstByte)
+        .await
+        .map_err(|err| format!("{err:?}"))?
+        .0;
     assert_eq!(ids.len(), 1, "the fake lists one model by default: {ids:?}");
 
     let many = FakeServer::builder(Profile::Slot)
@@ -413,7 +418,10 @@ async fn the_model_list_is_the_ids_in_the_servers_order() -> Res<()> {
         .start()
         .await?;
     assert_eq!(
-        transport(&many.url())?.models().await?,
+        pages::get::<Models>(&transport(&many.url())?, None, Bound::FirstByte)
+            .await
+            .map_err(|err| format!("{err:?}"))?
+            .0,
         ["alpha", "beta", "gamma"],
         "all three, in order"
     );

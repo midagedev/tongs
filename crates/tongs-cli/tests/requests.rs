@@ -76,6 +76,13 @@ fn counts(requests: &[RecordedRequest]) -> BTreeMap<String, usize> {
     counts
 }
 
+fn expected(pairs: &[(&str, usize)]) -> BTreeMap<String, usize> {
+    pairs
+        .iter()
+        .map(|(route, count)| ((*route).to_owned(), *count))
+        .collect()
+}
+
 fn before_the_first_chat(server: &FakeServer) -> BTreeMap<String, usize> {
     let requests = server.requests();
     let first = requests
@@ -85,34 +92,99 @@ fn before_the_first_chat(server: &FakeServer) -> BTreeMap<String, usize> {
     counts(&requests[..first])
 }
 
-fn said(label: &str, counts: &BTreeMap<String, usize>) {
-    let line: Vec<String> = counts
-        .iter()
-        .map(|(path, count)| format!("{path} x{count}"))
-        .collect();
-    eprintln!("REQUESTS {label}: {}", line.join(", "));
-}
-
 #[tokio::test]
-async fn how_many_requests_each_command_sends_before_its_first_chat_request() -> Res<()> {
-    for (style, builder) in [("llama", llama()), ("ollama", ollama())] {
+async fn run_reads_each_connect_page_once_and_never_asks_lmstudio_on_ollama() -> Res<()> {
+    let cases = [
+        (
+            "llama",
+            llama(),
+            expected(&[("GET /props", 1), ("GET /v1/models", 1)]),
+        ),
+        (
+            "ollama",
+            ollama(),
+            expected(&[("GET /api/ps", 1), ("GET /props", 1), ("GET /v1/models", 1)]),
+        ),
+    ];
+    for (style, builder, want) in cases {
         let fake = builder.replies([Reply::text("Done.")]).start().await?;
         let (ran, _) = tongs_in(&fake, "run", &["--no-tools", "--json"], &["say hi"]).await?;
         assert_eq!(ran.code, Some(0), "{style} run stderr: {}", ran.stderr);
-        said(&format!("run on {style}"), &before_the_first_chat(&fake));
+        assert_eq!(before_the_first_chat(&fake), want, "{style} run reads");
         fake.shutdown().await?;
     }
-    for (style, builder) in [("llama", llama()), ("ollama", ollama())] {
+    Ok(())
+}
+
+#[tokio::test]
+async fn doctor_reads_each_connect_page_once_before_its_probes() -> Res<()> {
+    let cases = [
+        (
+            "llama",
+            llama(),
+            expected(&[
+                ("GET /props", 1),
+                ("GET /v1/models", 1),
+                ("POST /v1/chat/completions", 3),
+                ("POST /v1/chat/completions/input_tokens", 1),
+            ]),
+        ),
+        (
+            "ollama",
+            ollama(),
+            expected(&[
+                ("GET /api/ps", 1),
+                ("GET /props", 1),
+                ("GET /v1/models", 1),
+                ("POST /v1/chat/completions", 3),
+                ("POST /v1/chat/completions/input_tokens", 1),
+            ]),
+        ),
+    ];
+    for (style, builder, want) in cases {
         let fake = builder.replies([Reply::text("Done.")]).start().await?;
         let (_, _) = tongs_in(&fake, "doctor", &[], &[]).await?;
-        said(&format!("doctor on {style}"), &counts(&fake.requests()));
+        assert_eq!(counts(&fake.requests()), want, "{style} doctor requests");
         fake.shutdown().await?;
     }
-    for (style, builder) in [("llama", llama()), ("ollama", ollama())] {
+    Ok(())
+}
+
+#[tokio::test]
+async fn server_reads_six_routes_on_llama_and_eight_on_ollama() -> Res<()> {
+    let cases = [
+        (
+            "llama",
+            llama(),
+            expected(&[
+                ("GET /cache", 1),
+                ("GET /cache/files", 1),
+                ("GET /health", 1),
+                ("GET /metrics", 1),
+                ("GET /props", 1),
+                ("GET /slots", 1),
+            ]),
+        ),
+        (
+            "ollama",
+            ollama(),
+            expected(&[
+                ("GET /api/ps", 1),
+                ("GET /api/version", 1),
+                ("GET /cache", 1),
+                ("GET /cache/files", 1),
+                ("GET /health", 1),
+                ("GET /metrics", 1),
+                ("GET /props", 1),
+                ("GET /slots", 1),
+            ]),
+        ),
+    ];
+    for (style, builder, want) in cases {
         let fake = builder.start().await?;
         let (ran, _) = tongs_in(&fake, "server", &[], &[]).await?;
         assert_eq!(ran.code, Some(0), "{style} server stderr: {}", ran.stderr);
-        said(&format!("server on {style}"), &counts(&fake.requests()));
+        assert_eq!(counts(&fake.requests()), want, "{style} server reads");
         fake.shutdown().await?;
     }
     Ok(())

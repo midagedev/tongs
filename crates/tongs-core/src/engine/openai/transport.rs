@@ -25,8 +25,8 @@ use super::answer::Answer;
 use super::endpoint::{Bearer, Endpoint, SetupError};
 use super::error::{OpenAiError, Overflow, RetryAfter, ServerError, chain, connect_detail};
 use super::http_date;
-use super::pages::{self, Models, PageError, Unreachable, Unreadable};
-use super::status::{PageBound, Remembered, Route, SHORT_BOUND, ServerStatus, Urls};
+use super::pages::{PageError, Unreachable, Unreadable};
+use super::status::{Bound, MAX_PAGE_BODY, Remembered, Route, SHORT_BOUND, ServerStatus, Urls};
 use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
@@ -275,39 +275,6 @@ impl Transport {
         self.timeouts.first_byte
     }
 
-    pub async fn models(&self) -> Result<Vec<String>, OpenAiError> {
-        let fetched = pages::get::<Models>(self, None, None).await;
-        match fetched.and_then(|models| models.ids().map_err(|why| PageError::Unreadable { why })) {
-            Ok(listed) => Ok(listed),
-            Err(PageError::Unreachable(Unreachable::Connect { detail })) => {
-                Err(OpenAiError::Connect {
-                    url: self.urls.get(Route::Models).to_string(),
-                    detail,
-                })
-            }
-            Err(PageError::Unreachable(Unreachable::TimedOut { waited })) => {
-                Err(OpenAiError::FirstTokenTimeout { waited })
-            }
-            Err(PageError::Refused {
-                status,
-                error,
-                retry_after,
-            }) => Err(OpenAiError::Http {
-                status,
-                error: *error,
-                retry_after,
-            }),
-            Err(PageError::NotOffered { status, error }) => Err(OpenAiError::Http {
-                status,
-                error: *error,
-                retry_after: None,
-            }),
-            Err(PageError::Unreadable { why }) => {
-                Err(malformed(format!("the body is not a model list ({why})")))
-            }
-        }
-    }
-
     pub async fn status(&self, remembered: &mut Remembered) -> ServerStatus {
         super::status::read(self, remembered).await
     }
@@ -321,38 +288,29 @@ impl Transport {
         &self,
         route: Route,
         body: Option<Bytes>,
-        deadline: Option<Instant>,
+        bound: Bound,
     ) -> Result<Vec<u8>, PageError> {
         let (method, payload) = match body {
             Some(payload) => (Method::POST, payload),
             None => (Method::GET, Bytes::new()),
         };
         let request = self.request(method, self.urls.get(route), payload, "application/json");
-        let reading = self.read_page_body(request, route.size_limit(), route.answer());
+        let reading = self.read_page_body(request, MAX_PAGE_BODY, route.answer());
         let started = Instant::now();
-        match route.bound() {
-            PageBound::Transport => match timeout(self.timeouts.first_byte, reading).await {
+        match bound {
+            Bound::FirstByte => match timeout(self.timeouts.first_byte, reading).await {
                 Ok(read) => read,
                 Err(_elapsed) => Err(PageError::Unreachable(Unreachable::TimedOut {
                     waited: Millis::from_duration(started.elapsed()),
                 })),
             },
-            PageBound::Short => {
-                let bounded = if let Some(until) = deadline {
-                    timeout_at(until, reading).await
-                } else {
-                    let limit =
-                        Duration::from_millis(SHORT_BOUND.get()).min(self.timeouts.first_byte);
-                    timeout(limit, reading).await
-                };
-                match bounded {
-                    Ok(read) => read,
-                    Err(_elapsed) => Err(PageError::Unreachable(Unreachable::TimedOut {
-                        waited: SHORT_BOUND,
-                    })),
-                }
-            }
-            PageBound::Unbounded => reading.await,
+            Bound::Until(until) => match timeout_at(until, reading).await {
+                Ok(read) => read,
+                Err(_elapsed) => Err(PageError::Unreachable(Unreachable::TimedOut {
+                    waited: SHORT_BOUND,
+                })),
+            },
+            Bound::Unbounded => reading.await,
         }
     }
 
@@ -464,21 +422,12 @@ impl Transport {
                 }
                 Ok(None) => return Ok(body),
                 Err(broken) => {
-                    return Err(PageError::Unreadable {
-                        why: Unreadable::Body {
-                            what: format!("the connection broke inside {what}: {}", chain(&broken)),
-                        },
-                    });
+                    return Err(PageError::Unreachable(Unreachable::Cut {
+                        what: format!("the connection broke inside {what}: {}", chain(&broken)),
+                    }));
                 }
             }
         }
-    }
-}
-
-fn malformed(what: String) -> OpenAiError {
-    OpenAiError::Malformed {
-        what,
-        partial: Answer::default(),
     }
 }
 

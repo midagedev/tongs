@@ -1,4 +1,4 @@
-use super::pages::{LmStudio, Ps, PsEntry, Show};
+use super::pages::{LmStudio, OllamaModel, OllamaModels, Show};
 use super::status::Route;
 use crate::engine::ModelName;
 use crate::units::Tokens;
@@ -42,8 +42,8 @@ pub struct Loaded {
     pub route: WindowRoute,
 }
 
-pub(crate) fn from_ps(ps: &Ps, model: &ModelName) -> Option<Loaded> {
-    ps.entries
+pub(crate) fn from_ps(ps: &OllamaModels, model: &ModelName) -> Option<Loaded> {
+    ps.models
         .iter()
         .filter(|entry| listed_as(entry, model))
         .find_map(|entry| positive(entry.context_length))
@@ -94,11 +94,13 @@ fn with_tag(name: &str) -> String {
     }
 }
 
-fn listed_as(entry: &PsEntry, model: &ModelName) -> bool {
+fn listed_as(entry: &OllamaModel, model: &ModelName) -> bool {
     let asked = with_tag(model.as_str());
-    [&entry.model, &entry.name]
+    entry
+        .model
+        .as_deref()
         .into_iter()
-        .flatten()
+        .chain([entry.name.as_str()])
         .any(|name| with_tag(name) == asked)
 }
 

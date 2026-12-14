@@ -8831,29 +8831,30 @@ fn reads_of(server: &FakeServer) -> std::collections::BTreeMap<String, usize> {
     counts
 }
 
-#[expect(
-    clippy::print_stderr,
-    reason = "measurement harness prints request counts under --nocapture"
-)]
-fn said_reads(label: &str, counts: &std::collections::BTreeMap<String, usize>) {
-    let line: Vec<String> = counts
+fn read_counts(pairs: &[(&str, usize)]) -> std::collections::BTreeMap<String, usize> {
+    pairs
         .iter()
-        .map(|(path, count)| format!("{path} x{count}"))
-        .collect();
-    eprintln!("REQUESTS {label}: {}", line.join(", "));
+        .map(|(route, count)| ((*route).to_owned(), *count))
+        .collect()
 }
 
 #[test]
 fn how_many_requests_a_chat_sends_at_start_on_a_switch_and_for_one_server_reading() -> Res<()> {
+    let connect_reads = read_counts(&[
+        ("GET /api/ps", 1),
+        ("GET /api/v1/models", 1),
+        ("GET /props", 1),
+        ("GET /v1/models", 1),
+    ]);
     let pair = Pair::new("request-counts", vec![], vec![])?;
     let mut chat = pair.chat(&[])?;
-    said_reads("chat start", &reads_of(&pair.one));
+    assert_eq!(reads_of(&pair.one), connect_reads, "chat start reads");
     chat.keys(b"/model second\r")?;
     chat.until("the move drawn", |text| {
         one_line(text).contains("now on second")
     })?;
     let switched = reads_of(&pair.two);
-    said_reads("model switch", &switched);
+    assert_eq!(switched, connect_reads, "model switch reads");
     chat.keys(b"/server\r")?;
     chat.until("the rows of the reading", |text| {
         one_line(text).contains("cache_files")
@@ -8865,7 +8866,19 @@ fn how_many_requests_a_chat_sends_at_start_on_a_switch_and_for_one_server_readin
         }
     }
     reading.retain(|_, count| *count > 0);
-    said_reads("one /server", &reading);
+    assert_eq!(
+        reading,
+        read_counts(&[
+            ("GET /api/version", 1),
+            ("GET /cache", 1),
+            ("GET /cache/files", 1),
+            ("GET /health", 1),
+            ("GET /metrics", 1),
+            ("GET /props", 1),
+            ("GET /slots", 1),
+        ]),
+        "one /server reading"
+    );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())

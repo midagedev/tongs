@@ -10,35 +10,9 @@ pub const N_DECODED: &str = "n_decoded";
 
 const SLOT_N_CTX: &str = "n_ctx";
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct HealthPage {
-    pub(crate) status: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Health {
     pub status: String,
-}
-
-impl Health {
-    pub(crate) fn of(page: HealthPage) -> Result<Self, Unreadable> {
-        let status = page.status.ok_or(Unreadable::Missing { field: STATUS })?;
-        Ok(Self { status })
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SlotPage {
-    pub(crate) id: Option<u64>,
-    pub(crate) is_processing: Option<bool>,
-    pub(crate) n_ctx: Option<Tokens>,
-    pub(crate) n_decoded: Option<u64>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct SlotsPage {
-    pub(crate) slots: Vec<SlotPage>,
-    pub(crate) malformed: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -55,51 +29,10 @@ pub struct SlotsView {
     pub unreadable: usize,
 }
 
-impl SlotsView {
-    pub(crate) fn of(page: SlotsPage) -> Self {
-        let total = page.slots.len();
-        let slots: Vec<SlotView> = page
-            .slots
-            .into_iter()
-            .filter_map(|slot| {
-                Some(SlotView {
-                    id: slot.id?,
-                    is_processing: slot.is_processing,
-                    n_ctx: slot.n_ctx,
-                    n_decoded: slot.n_decoded,
-                })
-            })
-            .collect();
-        let unreadable = page.malformed + (total - slots.len());
-        Self { slots, unreadable }
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct CacheRam {
     pub limit_bytes: Bytes,
     pub used_bytes: Bytes,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CacheEntryPage {
-    pub(crate) id: Option<String>,
-    pub(crate) kind: Option<String>,
-    pub(crate) tokens: Option<Tokens>,
-    pub(crate) state: Option<String>,
-    pub(crate) name: Option<String>,
-    pub(crate) pinned: Option<bool>,
-    pub(crate) age_ms: Option<Millis>,
-    pub(crate) ttl_left_ms: Option<Millis>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CachePage {
-    pub(crate) ram_limit: Option<Bytes>,
-    pub(crate) ram_used: Option<Bytes>,
-    pub(crate) ttl_ms: Option<Millis>,
-    pub(crate) entries: Vec<CacheEntryPage>,
-    pub(crate) malformed: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -122,58 +55,6 @@ pub struct CacheView {
     pub unreadable: usize,
 }
 
-impl CacheView {
-    pub(crate) fn of(page: CachePage) -> Self {
-        let ram = match (page.ram_limit, page.ram_used) {
-            (Some(limit_bytes), Some(used_bytes)) => Some(CacheRam {
-                limit_bytes,
-                used_bytes,
-            }),
-            _ => None,
-        };
-        let total = page.entries.len();
-        let entries: Vec<CacheEntry> = page
-            .entries
-            .into_iter()
-            .filter_map(|entry| {
-                Some(CacheEntry {
-                    id: entry.id?,
-                    kind: entry.kind,
-                    tokens: entry.tokens,
-                    state: entry.state,
-                    name: entry.name,
-                    pinned: entry.pinned,
-                    age_ms: entry.age_ms,
-                    ttl_left_ms: entry.ttl_left_ms,
-                })
-            })
-            .collect();
-        let unreadable = page.malformed + (total - entries.len());
-        Self {
-            ram,
-            ttl_ms: page.ttl_ms,
-            entries,
-            unreadable,
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CacheFilePage {
-    pub(crate) file: Option<String>,
-    pub(crate) loadable: Option<bool>,
-    pub(crate) reason: Option<String>,
-    pub(crate) entries: Option<usize>,
-    pub(crate) tokens: Option<Tokens>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CacheFilesPage {
-    pub(crate) files: Vec<CacheFilePage>,
-    pub(crate) malformed: usize,
-    pub(crate) next: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CacheFile {
     pub file: String,
@@ -190,66 +71,40 @@ pub struct CacheFilesView {
     pub more: bool,
 }
 
-impl CacheFilesView {
-    pub(crate) fn of(page: CacheFilesPage) -> Self {
-        let total = page.files.len();
-        let files: Vec<CacheFile> = page
-            .files
-            .into_iter()
-            .filter_map(|file| {
-                Some(CacheFile {
-                    file: file.file?,
-                    loadable: file.loadable,
-                    reason: file.reason,
-                    entries: file.entries,
-                    tokens: file.tokens,
-                })
-            })
-            .collect();
-        let unreadable = page.malformed + (total - files.len());
-        Self {
-            files,
-            unreadable,
-            more: page.next.is_some(),
-        }
-    }
-}
-
-impl Page for HealthPage {
+impl Page for Health {
     const ROUTE: Route = Route::Health;
 
     fn read(body: &[u8]) -> Result<Self, Unreadable> {
         let document = fields::document(body)?;
         let top = fields::object(&document)?;
-        Ok(Self {
-            status: fields::text(top, STATUS),
-        })
+        let status = fields::text(top, STATUS).ok_or(Unreadable::Missing { field: STATUS })?;
+        Ok(Self { status })
     }
 }
 
-fn slot_page(slot: &Object) -> SlotPage {
-    SlotPage {
-        id: fields::whole(slot, "id"),
+fn slot_view(slot: &Object) -> Option<SlotView> {
+    Some(SlotView {
+        id: fields::whole(slot, "id")?,
         is_processing: fields::flag(slot, "is_processing"),
         n_ctx: fields::tokens(slot, SLOT_N_CTX),
         n_decoded: fields::within(slot, "next_token")
             .and_then(|next| fields::whole(next, N_DECODED)),
-    }
+    })
 }
 
-impl Page for SlotsPage {
+impl Page for SlotsView {
     const ROUTE: Route = Route::Slots;
 
     fn read(body: &[u8]) -> Result<Self, Unreadable> {
         let document = fields::document(body)?;
-        let (slots, malformed) = fields::each(fields::array(&document)?, slot_page);
-        Ok(Self { slots, malformed })
+        let (slots, unreadable) = fields::each(fields::array(&document)?, slot_view);
+        Ok(Self { slots, unreadable })
     }
 }
 
-fn cache_entry_page(entry: &Object) -> CacheEntryPage {
-    CacheEntryPage {
-        id: fields::text(entry, "id"),
+fn cache_entry(entry: &Object) -> Option<CacheEntry> {
+    Some(CacheEntry {
+        id: fields::text(entry, "id")?,
         kind: fields::text(entry, "kind"),
         tokens: fields::tokens(entry, "tokens"),
         state: fields::text(entry, "state"),
@@ -257,54 +112,58 @@ fn cache_entry_page(entry: &Object) -> CacheEntryPage {
         pinned: fields::flag(entry, "pinned"),
         age_ms: fields::seconds(entry, "age_s"),
         ttl_left_ms: fields::seconds(entry, "ttl_left_s"),
-    }
+    })
 }
 
-impl Page for CachePage {
+impl Page for CacheView {
     const ROUTE: Route = Route::Cache;
 
     fn read(body: &[u8]) -> Result<Self, Unreadable> {
         let document = fields::document(body)?;
         let top = fields::object(&document)?;
-        let (entries, malformed) = fields::each(fields::list(top, "entries")?, cache_entry_page);
-        let ram = fields::within(top, "ram");
+        let (entries, unreadable) = fields::each(fields::list(top, "entries")?, cache_entry);
+        let ram = fields::within(top, "ram").and_then(|ram| {
+            Some(CacheRam {
+                limit_bytes: fields::bytes(ram, "limit_bytes")?,
+                used_bytes: fields::bytes(ram, "used_bytes")?,
+            })
+        });
         Ok(Self {
-            ram_limit: ram.and_then(|ram| fields::bytes(ram, "limit_bytes")),
-            ram_used: ram.and_then(|ram| fields::bytes(ram, "used_bytes")),
+            ram,
             ttl_ms: fields::seconds(top, "ttl_s"),
             entries,
-            malformed,
+            unreadable,
         })
     }
 }
 
-fn cache_file_page(file: &Object) -> CacheFilePage {
+fn cache_file(file: &Object) -> Option<CacheFile> {
     let held = fields::items(file, "entries");
     let tokens = held.and_then(|list| {
         list.iter().try_fold(Tokens::new(0), |sum, entry| {
             sum.checked_add(fields::tokens(entry.as_object()?, "tokens")?)
         })
     });
-    CacheFilePage {
-        file: fields::text(file, "file"),
+    Some(CacheFile {
+        file: fields::text(file, "file")?,
         loadable: fields::flag(file, "loadable"),
         reason: fields::text(file, "reason"),
         entries: held.map(<[_]>::len),
         tokens,
-    }
+    })
 }
 
-impl Page for CacheFilesPage {
+impl Page for CacheFilesView {
     const ROUTE: Route = Route::CacheFiles;
 
     fn read(body: &[u8]) -> Result<Self, Unreadable> {
         let document = fields::document(body)?;
         let top = fields::object(&document)?;
-        let (files, malformed) = fields::each(fields::list(top, "files")?, cache_file_page);
+        let (files, unreadable) = fields::each(fields::list(top, "files")?, cache_file);
         Ok(Self {
             files,
-            malformed,
-            next: fields::text(top, "next"),
+            unreadable,
+            more: fields::text(top, "next").is_some(),
         })
     }
 }

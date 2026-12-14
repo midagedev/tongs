@@ -1,15 +1,15 @@
 use std::fmt;
 
 use bytes::Bytes;
-use tokio::time::Instant;
 
 use super::error::{RetryAfter, ServerError};
-use super::status::Route;
+use super::status::{Bound, Route};
 use super::transport::Transport;
 use super::units::Millis;
 
 mod fields;
 mod llama;
+mod metrics;
 mod ollama;
 mod openai;
 mod props;
@@ -18,13 +18,13 @@ mod reading;
 pub use llama::{
     CacheEntry, CacheFile, CacheFilesView, CacheRam, CacheView, Health, SlotView, SlotsView,
 };
-pub(crate) use llama::{CacheFilesPage, CachePage, HealthPage, SlotsPage};
-pub(crate) use ollama::{LmStudio, Ps, PsEntry, Show, VersionPage};
+pub use metrics::{Known, MetricsView, NotFinite, Sample, Unit};
+pub(crate) use ollama::{LmStudio, Show};
 pub use ollama::{OllamaModel, OllamaModels, OllamaVersion};
 pub(crate) use openai::{InputTokens, Models};
 pub(crate) use props::Props;
 pub use props::{Declaration, PropsView};
-pub(crate) use reading::Reading;
+pub(crate) use reading::{Reading, StatusCore};
 
 pub mod key {
     pub use super::llama::{N_DECODED, STATUS};
@@ -45,6 +45,7 @@ pub(crate) trait Page: Sized {
 pub(crate) enum Unreachable {
     Connect { detail: String },
     TimedOut { waited: Millis },
+    Cut { what: String },
 }
 
 impl fmt::Display for Unreachable {
@@ -52,6 +53,7 @@ impl fmt::Display for Unreachable {
         match self {
             Self::Connect { detail } => f.write_str(detail),
             Self::TimedOut { waited } => write!(f, "no answer in {waited}"),
+            Self::Cut { what } => f.write_str(what),
         }
     }
 }
@@ -68,6 +70,8 @@ pub(crate) enum Unreadable {
     Shape { wanted: &'static str },
     #[error("the body has no {field}")]
     Missing { field: &'static str },
+    #[error("the /props body is not a JSON object ({0})")]
+    NotProps(String),
     #[error("the body holds no metric lines")]
     NoMetrics,
     #[error("none of its {lines} metric lines could be read")]
@@ -94,8 +98,8 @@ pub(crate) enum PageError {
 pub(crate) async fn get<P: Page>(
     transport: &Transport,
     body: Option<Bytes>,
-    deadline: Option<Instant>,
+    bound: Bound,
 ) -> Result<P, PageError> {
-    let raw = transport.fetch_page(P::ROUTE, body, deadline).await?;
+    let raw = transport.fetch_page(P::ROUTE, body, bound).await?;
     P::read(&raw).map_err(|why| PageError::Unreadable { why })
 }

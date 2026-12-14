@@ -12,6 +12,10 @@ pub(super) fn document(body: &[u8]) -> Result<Value, Unreadable> {
     serde_json::from_slice(body).map_err(Unreadable::NotJson)
 }
 
+pub(super) fn props_document(body: &[u8]) -> Result<Value, Unreadable> {
+    serde_json::from_slice(body).map_err(|source| Unreadable::NotProps(source.to_string()))
+}
+
 pub(super) fn object(document: &Value) -> Result<&Object, Unreadable> {
     document.as_object().ok_or(Unreadable::Shape {
         wanted: "a JSON object",
@@ -78,11 +82,11 @@ pub(super) fn seconds(object: &Object, field: &str) -> Option<Millis> {
         .then_some(Millis::new(millis.trunc() as u64))
 }
 
-pub(super) fn each<T>(list: &[Value], read: impl Fn(&Object) -> T) -> (Vec<T>, usize) {
+pub(super) fn each<T>(list: &[Value], read: impl Fn(&Object) -> Option<T>) -> (Vec<T>, usize) {
     let mut kept = Vec::new();
     let mut unreadable = 0;
     for entry in list {
-        match entry.as_object().map(&read) {
+        match entry.as_object().and_then(&read) {
             Some(item) => kept.push(item),
             None => unreadable += 1,
         }

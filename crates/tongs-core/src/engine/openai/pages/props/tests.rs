@@ -231,10 +231,7 @@ fn a_body_that_is_not_a_props_object_is_refused_by_name() {
     ] {
         let refused = Props::read(body);
         assert!(
-            matches!(
-                &refused,
-                Err(Unreadable::NotJson(_) | Unreadable::Shape { .. })
-            ),
+            matches!(&refused, Err(Unreadable::NotProps(_))),
             "{:?} is not a props document: {refused:?}",
             String::from_utf8_lossy(body)
         );
@@ -245,7 +242,7 @@ fn a_body_that_is_not_a_props_object_is_refused_by_name() {
 fn the_refusal_says_what_the_body_was() {
     let refused = Props::read(b"<html>").map_err(|why| why.to_string());
     assert!(
-        matches!(&refused, Err(text) if text.starts_with("not JSON (")),
+        matches!(&refused, Err(text) if text.starts_with("the /props body is not a JSON object (")),
         "{refused:?}"
     );
 }

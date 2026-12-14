@@ -1043,6 +1043,14 @@ async fn an_optional_probe_that_drops_the_connection_leaves_the_fact_unknown_and
                 {
                     return;
                 }
+            } else if req.head.starts_with("GET /props ") {
+                if conn
+                    .respond("404 Not Found", &["content-type: application/json"], b"{}")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
             } else {
                 conn.hang_up().await;
                 return;
@@ -1057,8 +1065,8 @@ async fn an_optional_probe_that_drops_the_connection_leaves_the_fact_unknown_and
     Ok(())
 }
 
-#[tokio::test]
-async fn an_optional_probe_that_never_answers_times_out_to_unknown_without_failing_connect()
+#[tokio::test(start_paused = true)]
+async fn an_optional_probe_that_never_answers_times_out_at_the_short_bound_without_failing_connect()
 -> Res<()> {
     let server = RawServer::start(|_, mut conn| async move {
         while let Ok(Some(req)) = conn.request().await {
@@ -1071,21 +1079,171 @@ async fn an_optional_probe_that_never_answers_times_out_to_unknown_without_faili
                 {
                     return;
                 }
+            } else if req.head.starts_with("GET /props ") {
+                if conn
+                    .respond("404 Not Found", &["content-type: application/json"], b"{}")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
             } else {
-                conn.client_left_within(LEAVE).await;
+                std::future::pending::<()>().await;
+            }
+        }
+    })
+    .await?;
+    let began = tokio::time::Instant::now();
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    assert_eq!(engine.id().served_model.as_str(), "m");
+    assert_eq!(engine.id().backend, "unknown");
+    assert_eq!(engine.loaded_window(), None);
+    let elapsed = began.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(10) && elapsed < Duration::from_secs(60),
+        "bounded by the 10 s short read bound, not the 600 s first-byte ceiling: {elapsed:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unreachable_or_silent_props_fails_connect_under_the_first_byte_bound() -> Res<()> {
+    let dropper = RawServer::start(|_, mut conn| async move {
+        while let Ok(Some(req)) = conn.request().await {
+            if req.head.starts_with("GET /v1/models ") {
+                let body = br#"{"object":"list","data":[{"id":"m"}]}"#;
+                if conn
+                    .respond("200 OK", &["content-type: application/json"], body)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                conn.hang_up().await;
                 return;
             }
         }
     })
     .await?;
-    let config = OpenAiConfig::new(Endpoint::parse(&server.url())?).timeouts(
-        Timeouts::default()
-            .with_connect(GENEROUS)
-            .with_first_byte(Duration::from_millis(150)),
+    let failed = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&dropper.url())?))
+        .await
+        .expect_err("a dropped /props fails connect");
+    assert!(
+        matches!(failed, ConnectError::Unreachable { .. }),
+        "dropped /props is Unreachable: {failed:?}"
     );
-    let engine = OpenAi::connect(config).await?;
-    assert_eq!(engine.id().served_model.as_str(), "m");
-    assert_eq!(engine.id().backend, "unknown");
-    assert_eq!(engine.loaded_window(), None);
+
+    let silent = RawServer::start(|_, mut conn| async move {
+        while let Ok(Some(req)) = conn.request().await {
+            if req.head.starts_with("GET /v1/models ") {
+                let body = br#"{"object":"list","data":[{"id":"m"}]}"#;
+                if conn
+                    .respond("200 OK", &["content-type: application/json"], body)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                std::future::pending::<()>().await;
+            }
+        }
+    })
+    .await?;
+    let began = tokio::time::Instant::now();
+    let timed = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&silent.url())?))
+        .await
+        .expect_err("a silent /props fails connect");
+    assert!(
+        matches!(timed, ConnectError::TimedOut { .. }),
+        "silent /props is TimedOut: {timed:?}"
+    );
+    assert!(
+        began.elapsed() >= Duration::from_secs(600),
+        "/props uses the 600 s first-byte bound, not 10 s: {:?}",
+        began.elapsed()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn models_and_props_at_connect_and_status_routes_go_out_together() -> Res<()> {
+    let props_seen = Arc::new(tokio::sync::Notify::new());
+    let gate = Arc::clone(&props_seen);
+    let server = RawServer::start(move |_, mut conn| {
+        let gate = Arc::clone(&gate);
+        async move {
+            while let Ok(Some(req)) = conn.request().await {
+                if req.head.starts_with("GET /v1/models ") {
+                    let arrived = timeout(Duration::from_secs(2), gate.notified()).await;
+                    if arrived.is_err() {
+                        conn.hang_up().await;
+                        return;
+                    }
+                    let body = br#"{"object":"list","data":[{"id":"m"}]}"#;
+                    if conn
+                        .respond("200 OK", &["content-type: application/json"], body)
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                } else if req.head.starts_with("GET /props ") {
+                    gate.notify_waiters();
+                    let body =
+                        br#"{"model_alias":"m","default_generation_settings":{"n_ctx":4096}}"#;
+                    if conn
+                        .respond("200 OK", &["content-type: application/json"], body)
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                } else if req.head.starts_with("GET /health ") {
+                    let arrived = timeout(Duration::from_secs(2), gate.notified()).await;
+                    if arrived.is_err() {
+                        conn.hang_up().await;
+                        return;
+                    }
+                    if conn
+                        .respond(
+                            "200 OK",
+                            &["content-type: application/json"],
+                            br#"{"status":"ok"}"#,
+                        )
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                } else if conn
+                    .respond("404 Not Found", &["content-type: application/json"], b"{}")
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+    })
+    .await?;
+    let config = OpenAiConfig::new(Endpoint::parse(&server.url())?);
+    let engine = OpenAi::connect(config.clone()).await?;
+    assert_eq!(
+        engine.context_window(),
+        Some(crate::units::Tokens::new(4096)),
+        "/v1/models waited for /props, so connect must send them concurrently"
+    );
+    let transport = config.status_transport()?;
+    let status = transport
+        .status(&mut super::super::Remembered::default())
+        .await;
+    assert_eq!(
+        status.health.answered().map(|h| h.status.as_str()),
+        Some("ok"),
+        "/health waited for /props, so status must send them concurrently: {:?}",
+        status.health
+    );
     Ok(())
 }

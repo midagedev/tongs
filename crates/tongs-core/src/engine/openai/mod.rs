@@ -24,13 +24,12 @@ pub use endpoint::{Bearer, Endpoint, Reach, SetupError};
 pub use error::{OpenAiError, Overflow, Retry, RetryAfter, ServerError, ServerState};
 pub use identity::IdentityError;
 pub use pages::{
-    CacheEntry, CacheFile, CacheFilesView, CacheRam, CacheView, Declaration, Health, OllamaModel,
-    OllamaModels, OllamaVersion, PropsView, SlotView, SlotsView, key,
+    CacheEntry, CacheFile, CacheFilesView, CacheRam, CacheView, Declaration, Health, Known,
+    MetricsView, NotFinite, OllamaModel, OllamaModels, OllamaVersion, PropsView, Sample, SlotView,
+    SlotsView, Unit, key,
 };
 pub use ready::{Loading, POLL, Wait};
-pub use status::{
-    Kind, Known, MetricsView, NotFinite, Remembered, Route, Sample, Section, ServerStatus, Unit,
-};
+pub use status::{Kind, Remembered, Route, Section, ServerStatus};
 pub use stream::ChatStream;
 pub use transport::{Timeouts, Transport};
 pub use units::{Millis, Tokens, UnixMillis};

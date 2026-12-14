@@ -5,17 +5,15 @@ use serde::ser::{SerializeMap, Serializer};
 
 use super::error::ServerState;
 use super::pages::{
-    CacheFilesView, CacheView, Health, OllamaModels, OllamaVersion, PageError, PropsView, Reading,
-    SlotsView, Unreadable,
+    CacheFilesView, CacheView, Health, MetricsView, OllamaModels, OllamaVersion, PageError,
+    PropsView, Reading, SlotsView, StatusCore, Unreachable,
 };
 use super::transport::Transport;
 
-mod metrics;
 mod route;
 
-pub use metrics::{Known, MetricsView, NotFinite, Sample, Unit};
 pub use route::Route;
-pub(super) use route::{PageBound, SHORT_BOUND, Urls};
+pub(super) use route::{Bound, MAX_PAGE_BODY, SHORT_BOUND, Urls};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -118,6 +116,9 @@ impl Trouble {
                     Self::Refused { status: *status }
                 }
             },
+            PageError::Unreachable(Unreachable::Cut { what }) => {
+                Self::Unreadable { what: what.clone() }
+            }
             PageError::Unreachable(why) => Self::Unreachable {
                 what: why.to_string(),
             },
@@ -140,27 +141,10 @@ impl<T> From<Trouble> for Section<T> {
     }
 }
 
-fn section<P, V>(fetched: Option<Result<P, PageError>>, derive: impl FnOnce(P) -> V) -> Section<V> {
+fn section<T>(fetched: Result<T, PageError>) -> Section<T> {
     match fetched {
-        None => Section::NotOffered,
-        Some(Ok(page)) => Section::Answered(derive(page)),
-        Some(Err(error)) => Trouble::of(&error).into(),
-    }
-}
-
-fn section_checked<P, V>(
-    fetched: Option<Result<P, PageError>>,
-    derive: impl FnOnce(P) -> Result<V, Unreadable>,
-) -> Section<V> {
-    match fetched {
-        None => Section::NotOffered,
-        Some(Ok(page)) => match derive(page) {
-            Ok(view) => Section::Answered(view),
-            Err(why) => Section::Unreadable {
-                what: why.to_string(),
-            },
-        },
-        Some(Err(error)) => Trouble::of(&error).into(),
+        Ok(view) => Section::Answered(view),
+        Err(error) => Trouble::of(&error).into(),
     }
 }
 
@@ -243,9 +227,16 @@ impl Remembered {
 }
 
 pub(crate) async fn read(transport: &Transport, remembered: &mut Remembered) -> ServerStatus {
-    let mut reading = Reading::for_status(transport, remembered);
-    reading.status_round().await;
-    let props = section(reading.take_props(), |props| PropsView::of(&props));
+    let reading = Reading::new(transport);
+    let StatusCore {
+        health,
+        props,
+        slots,
+        metrics,
+        cache,
+        cache_files,
+    } = reading.status_core(remembered).await;
+    let props = section(props.map(|props| PropsView::of(&props)));
     let (ollama_version, ollama_ps) = match props {
         Section::Answered(_) => (Section::NotOffered, Section::NotOffered),
         Section::NotOffered
@@ -253,29 +244,20 @@ pub(crate) async fn read(transport: &Transport, remembered: &mut Remembered) -> 
         | Section::Refused { .. }
         | Section::Unreadable { .. }
         | Section::Unreachable { .. } => {
-            reading.ollama_version().await;
-            let version = section_checked(reading.take_ollama_version(), OllamaVersion::of);
-            let models = match version {
-                Section::Answered(_) => {
-                    reading.ps().await;
-                    section(reading.take_ps(), |ps| OllamaModels::of(&ps))
-                }
-                Section::NotOffered
-                | Section::Loading
-                | Section::Refused { .. }
-                | Section::Unreadable { .. }
-                | Section::Unreachable { .. } => Section::NotOffered,
-            };
-            (version, models)
+            let (version, models) = reading.ollama_status(remembered).await;
+            (
+                section(version),
+                models.map_or(Section::NotOffered, section),
+            )
         }
     };
     let status = ServerStatus {
-        health: section_checked(reading.take_health(), Health::of),
+        health: section(health),
         props,
-        slots: section(reading.take_slots(), SlotsView::of),
-        metrics: section(reading.take_metrics(), |view| view),
-        cache: section(reading.take_cache(), CacheView::of),
-        cache_files: section(reading.take_cache_files(), CacheFilesView::of),
+        slots: section(slots),
+        metrics: section(metrics),
+        cache: section(cache),
+        cache_files: section(cache_files),
         ollama_version,
         ollama_ps,
     };

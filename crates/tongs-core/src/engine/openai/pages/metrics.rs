@@ -3,17 +3,18 @@ use std::fmt;
 
 use serde::{Serialize, Serializer};
 
-use super::Route;
-use crate::engine::openai::pages::{Page, Unreadable};
+use super::{Page, Unreadable};
+use crate::engine::openai::status::Route;
 
 // PIN(2026-12-14): design value; llama-server's README lists 15 series, so a page this long is not a metrics page.
 const MAX_METRIC_LINES: usize = 4096;
 
 // PIN(2026-12-14): 22, the largest power of ten an f64 holds exactly. With at most 2^53 in the digits, one
 // multiplication or one division by it is correctly rounded (Clinger, 1990), so no float parser is linked for a sample;
-// the one the standard library brings was 13.5 KB [m: aarch64 release, `core::num::dec2flt`]. Values whose net power of
-// ten is past 22 are kept as text under `Sample::Text`, and `whole()`/`thousandths()` read the digits directly in
-// integer arithmetic so no printed row drifts by a unit in the last place.
+// the one the standard library brings was 13.5 KB [m: aarch64 release, `core::num::dec2flt`]. Past 2^53 the digits
+// are rounded once more on the way into `f64`, so a `--json` number is within one unit in the last place [d]
+// (9.7 % of 17-digit rates differ by 1 ulp in `--json`); printed rows read the digits directly in integer arithmetic
+// so no printed row drifts, and values whose net power of ten is past 22 stay as text under `Sample::Text`.
 const MAX_POWER: usize = 22;
 
 const POWERS_OF_TEN: [f64; MAX_POWER + 1] = [

@@ -117,8 +117,9 @@ impl Page for Props {
     const ROUTE: Route = Route::Props;
 
     fn read(body: &[u8]) -> Result<Self, Unreadable> {
-        let document = fields::document(body)?;
-        let top = fields::object(&document)?;
+        let document = fields::props_document(body)?;
+        let top = fields::object(&document)
+            .map_err(|_| Unreadable::NotProps("it is another JSON value".to_owned()))?;
         let engine = fields::within(top, "engine");
         let caps = fields::within(top, "chat_template_caps");
         let flag = |name: &str| caps.and_then(|caps| fields::flag(caps, name));

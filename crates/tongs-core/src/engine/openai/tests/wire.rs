@@ -5,6 +5,8 @@ use bytes::Bytes;
 use tokio::sync::Notify;
 use tokio::time::{sleep, timeout};
 
+use super::super::pages::{self, Models, PageError, Unreachable};
+use super::super::status::Bound;
 use super::super::stream::Cancelled;
 use super::super::{
     Bearer, ChatStream, Completion, Delta, Endpoint, OpenAiError, Retry, Sink, Timeouts, Transport,
@@ -374,7 +376,14 @@ async fn the_headers_are_the_ones_the_contract_names() -> Res<()> {
         .await?
         .read(&mut Recorder::default())
         .await?;
-    assert_eq!(with_token.models().await?, ["m1"], "the model list");
+    assert_eq!(
+        pages::get::<Models>(&with_token, None, Bound::FirstByte)
+            .await
+            .map_err(|err| format!("{err:?}"))?
+            .0,
+        ["m1"],
+        "the model list"
+    );
     let without = Transport::new(&endpoint, None, timeouts)?;
     without
         .chat(body.clone())
@@ -571,12 +580,11 @@ async fn a_server_that_accepts_and_says_nothing_times_out_on_the_first_byte() ->
         matches!(error, OpenAiError::FirstTokenTimeout { .. }),
         "the limit ran out: {error:?}"
     );
-    let listed = client
-        .models()
+    let listed = pages::get::<Models>(&client, None, Bound::FirstByte)
         .await
         .expect_err("no answer to the model list either");
     assert!(
-        matches!(listed, OpenAiError::FirstTokenTimeout { .. }),
+        matches!(listed, PageError::Unreachable(Unreachable::TimedOut { .. })),
         "the same limit bounds the model list: {listed:?}"
     );
     Ok(())
@@ -649,14 +657,10 @@ async fn the_model_list_refuses_what_is_not_a_list() -> Res<()> {
         }
     })
     .await?;
-    let error = transport(&server.url())?
-        .models()
+    let error = pages::get::<Models>(&transport(&server.url())?, None, Bound::FirstByte)
         .await
         .expect_err("not a list");
-    assert!(
-        matches!(&error, OpenAiError::Malformed { what, .. } if what.contains("not a model list")),
-        "{error:?}"
-    );
+    assert!(matches!(&error, PageError::Unreadable { .. }), "{error:?}");
     Ok(())
 }
 
