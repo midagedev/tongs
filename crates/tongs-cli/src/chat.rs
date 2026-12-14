@@ -500,10 +500,7 @@ impl Prepared {
         );
         let work = chosen.folder().clone();
         let root = work.roots().into_iter().next().unwrap_or_default();
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(Failure::Runtime)?;
+        let runtime = crate::app::build_runtime()?;
         let journal = state.join(SESSIONS);
         let start = start(
             &args.opening,

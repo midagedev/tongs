@@ -163,10 +163,7 @@ pub(crate) fn run(
         here,
         &basis.settings.frozen,
     )?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(Failure::Runtime)?;
+    let runtime = crate::app::build_runtime()?;
     let journal = state.join(SESSIONS);
     let start = chat::start(
         &args.opening,

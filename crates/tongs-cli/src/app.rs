@@ -5,6 +5,7 @@ pub(crate) mod project;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use tongs_core::clock::SystemClock;
 use tongs_core::engine::openai::{
@@ -36,6 +37,23 @@ use crate::system::{self, Base, Listing, Parts};
 use crate::{chat, doctor, eventlog, headless, help, loading, mail, memory, sessions};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+// PIN(2026-12-14): derived [d] from concurrent blocking lanes in a CLI process (1 active turn/tool/journal/DNS + 1
+// history append + 1 UI refresh/branch/mention/list + 1 inbox/overlap; zero nested blocking waits).
+pub(crate) const MAX_BLOCKING_THREADS: usize = 4;
+
+// PIN(2026-12-14): derived [d] from Linux futex FIFO round-robin timeout so burst workers shrink within 1 s and idle
+// workers exit between turns, returning chat to 2 threads and headless runs to 1 thread.
+pub(crate) const BLOCKING_KEEP_ALIVE: Duration = Duration::from_secs(1);
+
+pub(crate) fn build_runtime() -> Result<tokio::runtime::Runtime, Failure> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(MAX_BLOCKING_THREADS)
+        .thread_keep_alive(BLOCKING_KEEP_ALIVE)
+        .build()
+        .map_err(Failure::Runtime)
+}
 
 const BUILD: Option<(&str, &str)> = match (
     option_env!("TONGS_BUILD_COMMIT"),
@@ -348,10 +366,7 @@ fn run(
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
     let work = cwd.work().cloned();
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(Failure::Runtime)?;
+    let runtime = build_runtime()?;
     let (show, lines) = layout(args);
     let mut printer = Printer::new(out, err, show, args.events, lines, stdout);
     runtime.block_on(async {

@@ -6,6 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 
 use tongs_core::store::Holder;
 use tongs_core::tools::{HeldEnv, Kept};
@@ -15,7 +16,8 @@ use super::current::Current;
 use super::input::{Input, STDIN_LIMIT};
 use super::project::NAME;
 use super::{
-    BUILD, Here, Process, VERSION, execute, execute_with, kept_of, sandbox_refusal, version_line,
+    BUILD, Here, MAX_BLOCKING_THREADS, Process, VERSION, build_runtime, execute, execute_with,
+    kept_of, sandbox_refusal, version_line,
 };
 use crate::args::Attached;
 use crate::exit::Exit;
@@ -858,5 +860,60 @@ fn the_pipe_is_never_read_when_the_run_is_a_script_or_has_no_endpoint() {
         ran.err.starts_with("tongs: missing_flag: --endpoint"),
         "the address is checked before standard input is read: {}",
         ran.err
+    );
+}
+
+#[test]
+fn cli_runtime_caps_concurrent_blocking_workers_and_drains_queued_work() {
+    let runtime = build_runtime().expect("CLI runtime builds");
+    let limit = MAX_BLOCKING_THREADS;
+    let total = limit + 4;
+    let state = Arc::new((Mutex::new((0_usize, 0_usize, false)), Condvar::new()));
+
+    runtime.block_on(async {
+        let mut handles = Vec::with_capacity(total);
+        for _ in 0..total {
+            let shared = Arc::clone(&state);
+            handles.push(tokio::task::spawn_blocking(move || {
+                let (lock, cv) = &*shared;
+                let mut guard = lock.lock().unwrap();
+                guard.0 += 1;
+                guard.1 = guard.1.max(guard.0);
+                if guard.0 == limit {
+                    cv.notify_all();
+                }
+                while !guard.2 {
+                    guard = cv.wait(guard).unwrap();
+                }
+                guard.0 -= 1;
+            }));
+        }
+        let active_at_gate = {
+            let (lock, cv) = &*state;
+            let mut guard = lock.lock().unwrap();
+            while guard.1 < limit {
+                guard = cv.wait(guard).unwrap();
+            }
+            let active = guard.0;
+            guard.2 = true;
+            cv.notify_all();
+            active
+        };
+        for handle in handles {
+            handle
+                .await
+                .expect("queued blocking work completes cleanly");
+        }
+        assert_eq!(
+            active_at_gate, limit,
+            "active blocking workers never exceed MAX_BLOCKING_THREADS"
+        );
+    });
+
+    let (active, peak, _) = *state.0.lock().unwrap();
+    assert_eq!(active, 0, "all blocking tasks exited cleanly");
+    assert_eq!(
+        peak, limit,
+        "peak concurrent blocking workers stays capped at MAX_BLOCKING_THREADS"
     );
 }

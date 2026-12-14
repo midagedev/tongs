@@ -48,10 +48,7 @@ pub(crate) fn list(
         work: current.work(),
         home: home.as_deref(),
     };
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(Failure::Runtime)?;
+    let runtime = crate::app::build_runtime()?;
     let listed = runtime.block_on(read_held(&state.join(SESSIONS), holder))?;
     for (session, lock) in listed.iter().filter(|(listed, _)| is_listed(listed)) {
         writeln!(out, "{}", line(session, *lock, &viewpoint)).map_err(Failure::Output)?;
@@ -68,10 +65,7 @@ pub(crate) fn export(
     let Process { os, holder, .. } = *process;
     let state =
         state_dir::resolve(os, args.state_dir.as_deref(), env).map_err(Failure::StateDir)?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(Failure::Runtime)?;
+    let runtime = crate::app::build_runtime()?;
     let store = DirStore::new(state.join(SESSIONS), holder);
     let document = runtime.block_on(document_of(&store, args))?;
     out.write_all(document.as_bytes())

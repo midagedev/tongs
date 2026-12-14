@@ -321,10 +321,7 @@ pub(crate) fn send(
             let session = id.parse::<SessionId>().map_err(Failure::SessionId)?;
             let state = state_dir::resolve(process.os, args.state_dir.as_deref(), env)
                 .map_err(Failure::StateDir)?;
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .map_err(Failure::Runtime)?;
+            let runtime = crate::app::build_runtime()?;
             runtime
                 .block_on(recorded(&state, session, process))
                 .map_err(Failure::Mail)?
