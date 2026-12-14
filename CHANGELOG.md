@@ -16,7 +16,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 Lifecycle hooks; read-only paths (`--freeze`, `permissions.frozen`) and schema-checked answers
 (`tongs run --output-schema FILE`); lower memory in long sessions; a smaller, faster binary. The x86_64 Linux release
-binary is 9,826,752 bytes, 173,248 under the 10,000,000-byte release gate that 0.1.1 was over, with `panic = "unwind"`
+binary is 9,821,496 bytes, 178,504 under the 10,000,000-byte release gate that 0.1.1 was over, with `panic = "unwind"`
 kept for RAII cleanup. Paired speedups across `grep` (2.84× wall), `edit8` (2.64× CPU), `view_session` (−17.1 %),
 `switch` (−21.7 %) and `Session::prices` (6.26×) (`docs/size.md`); hosted cache probing
 (`tongs doctor --hosted-cache`), session export (`tongs sessions export`), shell completions (`tongs completions`) and

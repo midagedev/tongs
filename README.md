@@ -3,9 +3,19 @@
 <img src="docs/assets/gleed.svg" alt="Gleed, tongs' mascot: a teardrop flame with two eyes and its tip bent to one side" width="128" align="right">
 
 tongs is an agent harness for the terminal, written in Rust: a chat and a headless runner that let a model read and edit
-files, run commands and call MCP tools in a folder you choose.
-It is for people who run a local model server (`llama-server`, `bloomery-serve`, Strata), and for anyone with an
-OpenAI-compatible endpoint, local or hosted.
+files, run commands and call MCP tools in a folder you choose. It is built for people who run their own model server
+(`llama-server`, `bloomery-serve`, Strata), and it works with any OpenAI-compatible endpoint, local or hosted.
+
+- **It shows what the server's cache kept.** Each turn ends with the prompt tokens the server reused and the ones it
+  read again, and `tongs doctor` checks a server's usage counts, cache reuse and tool calls before your first session.
+- **It asks first.** By default every write shows its line-numbered diff and every command shows itself before it
+  runs, and an OS sandbox keeps a command's writes inside the work folder.
+- **Hooks and skills.** Your own commands can run at eight points of a session, and a hook can never widen what a call
+  may do. Agent Skills (`SKILL.md` folders) load when the model or you call them.
+- **One binary, no runtime.** A release gate holds every target under 10,000,000 bytes; the x86_64 Linux binary of 0.1.2
+  is 9,821,496 bytes.
+- **Sessions are plain files.** Each is an append-only journal that every request is made from. A reopened session
+  keeps its exact system text and tool list, so a server that still holds that prefix can reuse it.
 
 <img src="docs/assets/chat.gif" alt="A tongs session in a terminal, at real speed: the question, the model reading a file, the line-numbered diff it asks to apply, and the meter of how much of the server's cache the turn reused" width="820">
 
@@ -51,71 +61,81 @@ tongs chat --endpoint http://127.0.0.1:8080 -c
 A hosted API also takes `--model NAME --key-env VARIABLE`: the key is read from that variable and is never a flag
 ([`docs/servers.md`](docs/servers.md)). A server you use every day can get a name in a config file, and
 `tongs config --init` writes a starter ([`docs/config.md`](docs/config.md)). [`docs/guide.md`](docs/guide.md) goes from
-a server address to a first useful session, and [`docs/run.md`](docs/run.md) covers scripts, CI and exit codes.
+a server address to a first useful session.
 
-## Why tongs
+## What you get
 
-- One binary of 7.7 to 9.7 MB by target, with no runtime to install ([`docs/size.md`](docs/size.md)).
-- Keeps the server's prompt cache warm from turn to turn, with a meter of how much was reused ([`docs/chat.md`](docs/chat.md)).
-- `tongs doctor` asks a server what it does before you trust it ([`docs/doctor.md`](docs/doctor.md)).
-- Asks before every change by default; an OS sandbox keeps `shell` writes inside the work folder ([`docs/permissions.md`](docs/permissions.md)).
-- A thinking budget, sent by default where the server takes one ([`docs/servers.md`](docs/servers.md)).
-- The conversation is a tree: edit an earlier message to branch, reopen it where it stopped ([`docs/chat.md`](docs/chat.md)).
+**Watching the model work** ([`docs/chat.md`](docs/chat.md))
+- Its thinking streams in place as it arrives and stays in the scrollback when the thought ends; `/thinking` switches
+  to one line or to none.
+- An approval card shows the diff with line numbers, and every applied edit leaves its diff in the transcript.
+- Each turn ends with a speed line: decode and prompt rates and the wait for the first token, each from a named source.
+- The model keeps a short todo list, drawn above the status line while it works; `/todo` edits it between runs.
+- Gleed's eyes in the status line wink while the model works and narrow when the chat waits for you.
+
+**Staying in control** ([`docs/permissions.md`](docs/permissions.md))
+- Four modes, `ask` (the default), `edits`, `plan` and `all` (Shift-Tab cycles the first three), and allow and deny
+  rules in the config file.
+- `--freeze GLOB` or `permissions.frozen` marks paths such as `tests/**`: a write to them asks in every mode but `all`.
+- Hooks can add context to a prompt, deny or ask before a tool call, rewrite its arguments, filter its result to text no
+  longer than the original, and send the model back when it would stop. A hook can never widen what a call may do, and
+  a repository's hooks run only after you trust the file by its SHA-256 ([`docs/hooks.md`](docs/hooks.md)).
+- The conversation is a tree: `Ctrl-T` opens it, editing an earlier message branches there, and each place shows the
+  most the server would read again ([`docs/chat.md`](docs/chat.md)).
+
+**Teaching it your ways** ([`docs/model-context.md`](docs/model-context.md))
+- `AGENTS.md`, else `CLAUDE.md`, is read into a new session.
+- Agent Skills from the project (`.tongs/skills`, `.agents/skills`, `.claude/skills`) or from your user skill folders:
+  the model loads one when it needs it, and `/<name>` calls one.
+- Notes that outlive a session, in two plain text files you own; the model saves one with `remember`, which asks as a
+  file edit does.
+
+**Running it unattended** ([`docs/run.md`](docs/run.md))
+- `tongs run` does a task with nobody to ask: a call that would ask is refused by name and counted, `--max-turns` and
+  `--timeout` bound the run, and its exit codes are named.
+- `--json` writes one event a line and a last `result`; `--output-schema FILE` checks the final answer against a JSON
+  Schema, with at most one repair turn ([`docs/cli.md`](docs/cli.md)).
+
+**Knowing your server** ([`docs/doctor.md`](docs/doctor.md))
+- `tongs doctor` checks usage counts, cached tokens, speed, the reuse rule and tool calls in at most four small
+  requests; `--save` keeps what it measured.
+- A server still loading its model is waited for, and a busy or rate-limited answer is sent again up to five times,
+  with the wait on screen ([`docs/servers.md`](docs/servers.md)).
 
 ## Measured
 
-[`docs/benchmarks.md`](docs/benchmarks.md) holds the page-building runs and the Terminal-Bench 2.1 runs, each with its
-method and its limits. [`docs/size.md`](docs/size.md) and [`docs/compared.md`](docs/compared.md) give the binary's size,
-start-up and idle cost beside other agent programs. [`docs/servers.md`](docs/servers.md#which-servers-and-models-it-was-run-against)
-and [`docs/records`](docs/records/) name the servers and models it was run against, with the output of each run.
+- **Size and start-up.** The 0.1.2 binary for x86_64 Linux is 9,821,496 bytes ([`CHANGELOG.md`](CHANGELOG.md)).
+  [`docs/size.md`](docs/size.md) has 0.1.0 by target, and [`docs/compared.md`](docs/compared.md) start-up and idle
+  cost beside other agent programs, each table with its date and every version.
+- **Memory in a long session.** One chat held open for 97 minutes and 1,728 turns against a fake server on x86_64 Linux:
+  a development build of 0.1.2, before hooks landed, held 9.0 MiB of anonymous memory, where 0.1.0 held 71.1 MiB.
+  Memory still rises slowly with history (2.9 MiB per hour in that run).
+- **Tasks.** Terminal-Bench 2.1, 16 tasks once each, beside two other harnesses on one local model (2026-12-13, build
+  `b32c9e1`): tongs passed 11 of 16, and at 16 tasks it is not separable from either
+  ([`docs/benchmarks.md`](docs/benchmarks.md)).
 
 ## Status
 
-The first release is 0.1.0. Before 1.0 a minor version may change the journal format, the bytes a request sends and the
-API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)). tongs is checked against `llama-server` and `bloomery-serve`: the
-answers of `llama-server` at llama.cpp commit `79fb3077` (`b13129-79fb30779`) and of `bloomery-serve` 0.4.6, captured on
-2026-12-09, are what its adapter is read against, and it was run against `llama-server` at commit `59b7165`
-(`b1-59b7165`) and `bloomery-serve` 0.4.6 on 2026-12-12. It was run against Strata 0.2.30 on 2026-12-13: a tool task and
-the chat worked, and its thinking budget and two `tongs doctor` rows did not
-([record](docs/records/2026-12-13-strata.md)). It was run on five hosted models through OpenRouter, and is
-used for its own development against a hosted GLM-5.4
-([`docs/servers.md`](docs/servers.md#which-servers-and-models-it-was-run-against)); another server that speaks the
-OpenAI chat protocol may work and is not tested here.
+The current release is 0.1.2. Before 1.0 a minor version may change the journal format, the bytes a request sends and
+the API of `tongs-core` ([`CHANGELOG.md`](CHANGELOG.md)); a session that used hooks does not open in 0.1.1 or earlier.
 
-Works today:
+tongs was run against `llama-server` at llama.cpp commit `59b7165` and `bloomery-serve` 0.4.6 on 2026-12-12, against
+`bloomery-serve` 0.4.7 on 2026-12-14 before hooks landed, and on five hosted models through OpenRouter. tongs 0.1.0 ran
+against Strata 0.2.30 on 2026-12-13: a tool task and the chat worked, and its thinking budget and two `tongs doctor`
+rows did not. Each run is in [`docs/servers.md`](docs/servers.md#which-servers-and-models-it-was-run-against) and
+[`docs/records`](docs/records/); another server that speaks the OpenAI chat protocol may work and is not tested here.
 
-- File, search and `shell` tools, and MCP tools
-- A syntax check after each write and edit
-- A look at the pages it made (experimental)
-- Approval first: four modes, allow and deny rules
-- A conversation tree, and sessions you can reopen
-- A reuse meter and speed line each turn
-- Waits and retries when a server is busy
-- Headless runs: bounds, JSON events, exit codes
-- Notes that outlive a session, Agent Skills (`SKILL.md`), and compaction
-- Lifecycle hooks in your user config file and trusted repositories ([`docs/hooks.md`](docs/hooks.md))
-- A todo list the model keeps and you can edit
-
-Does not exist yet:
-
-- A Windows build
-- An ACP or RPC mode, or sub-agents
-- Plugins, background jobs
-- Git awareness beyond `.gitignore`
-- Web fetch and search, IDE integration
-- Undoing file changes when you switch branches
-- Saved or forked server cache states
-
-[`docs/features.md`](docs/features.md) has the long form of both lists, and [`docs/ideas.md`](docs/ideas.md) what is
-planned and not built.
+Not built yet: a Windows build, an ACP or RPC mode, sub-agents, plugins, background jobs, git awareness beyond
+`.gitignore`, web fetch and search, IDE integration, undoing file changes when you switch branches, and saved or forked
+server cache states. [`docs/features.md`](docs/features.md) has the full lists of what works and what does not, and
+[`docs/ideas.md`](docs/ideas.md) what is planned.
 
 ## Security
 
 A `shell` command runs as you: where the machine can enforce it, a sandbox holds its writes to the work folder and a
-temp folder, but not its reads or the network, and the whole request, every file the model read included, goes to the
-engine you configured. [`SECURITY.md`](SECURITY.md) lists the limits in full and how to report a vulnerability, and
-[`docs/permissions.md`](docs/permissions.md) gives the modes, the rules and the sandbox. An adversarial review of 0.1.0
-found two problems, both fixed, and lists what it did not test
+temp folder, but not its reads or the network. A hook runs as you too, outside the sandbox. The whole request, every
+file the model read included, goes to the engine you configured. [`SECURITY.md`](SECURITY.md) lists the limits and how
+to report a vulnerability. An adversarial review of 0.1.0 found two problems, both fixed, and lists what it did not test
 ([`docs/security-review-2026-12.md`](docs/security-review-2026-12.md)).
 
 ## Reference
@@ -126,12 +146,12 @@ found two problems, both fixed, and lists what it did not test
 | every `tongs` command and flag | [`docs/cli.md`](docs/cli.md) |
 | the slash commands, the editor, `@` and `!` | [`docs/commands.md`](docs/commands.md), [`docs/chat.md`](docs/chat.md) |
 | config keys, `/set`, where the file is | [`docs/config.md`](docs/config.md) |
-| permission modes, rules, the sandbox | [`docs/permissions.md`](docs/permissions.md) |
+| permission modes, rules, frozen paths, the sandbox | [`docs/permissions.md`](docs/permissions.md) |
 | lifecycle hooks | [`docs/hooks.md`](docs/hooks.md) |
 | MCP servers | [`docs/mcp.md`](docs/mcp.md) |
 | attaching to a server, a hosted API, retries | [`docs/servers.md`](docs/servers.md), [`docs/doctor.md`](docs/doctor.md) |
 | scripts, CI, exit codes, `AGENTS.md` | [`docs/run.md`](docs/run.md) |
-| the system text, notes and memory | [`docs/model-context.md`](docs/model-context.md) |
+| the system text, skills, the todo list and memory | [`docs/model-context.md`](docs/model-context.md) |
 | what is kept on disk | [`docs/sessions.md`](docs/sessions.md), [`SECURITY.md`](SECURITY.md) |
 | how it is designed, and the code rules | [`docs/design.md`](docs/design.md), [`docs/rust-quality.md`](docs/rust-quality.md), [`AGENTS.md`](AGENTS.md) |
 | size, optimization patterns and comparisons | [`docs/size.md`](docs/size.md), [`docs/optimization.md`](docs/optimization.md), [`docs/compared.md`](docs/compared.md) |
@@ -140,11 +160,11 @@ found two problems, both fixed, and lists what it did not test
 
 ## Contributing
 
-The crates are `tongs-core` (the library: journal tree, run loop, tools, approval, events), `tongs-tui` (the terminal UI as
-a pure crate: events in, frames out) and `tongs-cli` (the `tongs` command over both). A bug or a request goes in an issue;
-the templates ask for `tongs --version`, the platform, the server and the steps. The tests run in CI on Linux (x86_64 and
-aarch64) and on macOS (arm64). [`CONTRIBUTING.md`](CONTRIBUTING.md) says how a change is checked and what a pull request
-must show, and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) says how we treat each other. Written with AI help (Claude),
-reviewed and directed by the maintainer.
+The crates are `tongs-core` (the library: journal tree, run loop, tools, approval, events), `tongs-tui` (the terminal UI
+as a pure crate: events in, frames out) and `tongs-cli` (the `tongs` command over both). A bug or a request goes in an
+issue; the templates ask for `tongs --version`, the platform, the server and the steps. The tests run in CI on Linux
+(x86_64 and aarch64) and on macOS (arm64). [`CONTRIBUTING.md`](CONTRIBUTING.md) says how a change is checked and what a
+pull request must show, and [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) says how we treat each other. Written with AI
+help (Claude), reviewed and directed by the maintainer.
 
 MIT.
