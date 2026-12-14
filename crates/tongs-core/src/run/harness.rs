@@ -17,8 +17,9 @@ use crate::journal::{Journal, JournalError};
 use crate::sight::Sight;
 use crate::store::{BlobStore, FactStore, Store};
 use crate::tools::{
-    AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, ModeSeat, NoExecutor,
-    PageSeat, Protected, Registry, Rules, ShellConfig, StopChecks, ToolCx, Toolbox,
+    AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, FrozenBounds,
+    FrozenMode, ModeSeat, NoExecutor, PageSeat, Protected, Registry, Rules, ShellConfig,
+    StopChecks, ToolCx, Toolbox,
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::{Millis, Tokens};
@@ -131,6 +132,8 @@ pub struct Toolset {
     page: PageSeat,
     stop: StopChecks,
     home: Option<String>,
+    frozen_mode: FrozenMode,
+    frozen_bounds: FrozenBounds,
 }
 
 impl Toolset {
@@ -153,6 +156,8 @@ impl Toolset {
             page: PageSeat::default(),
             stop: StopChecks::default(),
             home: None,
+            frozen_mode: FrozenMode::default(),
+            frozen_bounds: FrozenBounds::default(),
         }
     }
 
@@ -215,6 +220,29 @@ impl Toolset {
         self
     }
 
+    #[must_use]
+    pub const fn frozen_mode(mut self, mode: FrozenMode) -> Self {
+        self.frozen_mode = mode;
+        self
+    }
+
+    #[must_use]
+    pub const fn frozen_bounds(mut self, bounds: FrozenBounds) -> Self {
+        self.frozen_bounds = bounds;
+        self
+    }
+
+    pub(crate) fn protected_places(&self) -> &Arc<Protected> {
+        &self.protected
+    }
+
+    pub(crate) const fn frozen_mode_setting(&self) -> FrozenMode {
+        self.frozen_mode
+    }
+
+    pub(crate) const fn frozen_bounds_setting(&self) -> FrozenBounds {
+        self.frozen_bounds
+    }
     pub(crate) fn registry(&self) -> &Registry {
         &self.registry
     }

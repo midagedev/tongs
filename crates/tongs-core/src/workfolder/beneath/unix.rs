@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -6,8 +6,8 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{
-    AtFlags, CWD, Dir as Listing, FileType, Mode, OFlags, fchmod, mkdirat, openat, renameat,
-    statat, unlinkat,
+    AtFlags, CWD, Dir as Listing, FileType, Mode, OFlags, fchmod, mkdirat, openat, readlinkat,
+    renameat, statat, symlinkat, unlinkat,
 };
 use rustix::io::Errno;
 
@@ -32,10 +32,29 @@ pub(crate) struct Made {
     pub(crate) above: Vec<Dir>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    pub(crate) len: u64,
+    pub(crate) mtime_sec: i64,
+    pub(crate) mtime_nsec: i64,
+    pub(crate) ctime_sec: i64,
+    pub(crate) ctime_nsec: i64,
+    pub(crate) ino: u64,
+    pub(crate) mode: Mode,
+}
+
+fn to_i64<T: TryInto<i64>>(value: T) -> i64 {
+    value.try_into().unwrap_or(0)
+}
+
+fn to_u64<T: TryInto<u64>>(value: T) -> u64 {
+    value.try_into().unwrap_or(0)
+}
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Meta {
     pub(crate) kind: Kind,
     pub(crate) len: u64,
+    pub(crate) stamp: FileStamp,
     mode: Mode,
 }
 
@@ -216,10 +235,21 @@ impl Dir {
 
     pub(crate) fn stat(&self, name: &str) -> io::Result<Meta> {
         let stat = statat(&self.file, check(name)?, AtFlags::SYMLINK_NOFOLLOW)?;
+        let len = to_u64(stat.st_size);
+        let mode = Mode::from_raw_mode(stat.st_mode);
         Ok(Meta {
             kind: kind_of(FileType::from_raw_mode(stat.st_mode)),
-            len: u64::try_from(stat.st_size).unwrap_or(0),
-            mode: Mode::from_raw_mode(stat.st_mode),
+            len,
+            stamp: FileStamp {
+                len,
+                mtime_sec: to_i64(stat.st_mtime),
+                mtime_nsec: to_i64(stat.st_mtime_nsec),
+                ctime_sec: to_i64(stat.st_ctime),
+                ctime_nsec: to_i64(stat.st_ctime_nsec),
+                ino: to_u64(stat.st_ino),
+                mode,
+            },
+            mode,
         })
     }
 
@@ -238,6 +268,18 @@ impl Dir {
         unlinkat(&self.file, check(name)?, AtFlags::empty()).map_err(io::Error::from)
     }
 
+    pub(crate) fn remove_dir(&self, name: &str) -> io::Result<()> {
+        unlinkat(&self.file, check(name)?, AtFlags::REMOVEDIR).map_err(io::Error::from)
+    }
+
+    pub(crate) fn read_link(&self, name: &str) -> io::Result<OsString> {
+        let target = readlinkat(&self.file, check(name)?, Vec::new()).map_err(io::Error::from)?;
+        Ok(OsString::from_vec(target.into_bytes()))
+    }
+
+    pub(crate) fn symlink(&self, target: &OsStr, name: &str) -> io::Result<()> {
+        symlinkat(target, &self.file, check(name)?).map_err(io::Error::from)
+    }
     pub(crate) fn sync(&self) -> io::Result<Durable> {
         sync_held(&self.file)
     }

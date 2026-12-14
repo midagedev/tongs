@@ -38,7 +38,12 @@ pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
     list_work_files, overview,
 };
-pub use guard::{FrozenGlobError, FrozenRules, Guard, Protected};
+pub use guard::{
+    FROZEN_ERROR_NAME, FROZEN_MAX_BYTES, FROZEN_MAX_FILES, FROZEN_RESTORE_FAILED_NAME,
+    FrozenBounds, FrozenGlobError, FrozenMode, FrozenRestoreError, FrozenRules, FrozenWatchError,
+    Guard, Protected,
+};
+pub(crate) use guard::{FrozenVerdict, FrozenWatch};
 pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;
@@ -69,6 +74,7 @@ pub use skill::{SKILL_TOOL_DESCRIPTION, SKILL_TOOL_NAME, SkillTool};
 pub use spec::ToolSpec;
 pub(crate) use stop::Unpaid;
 pub use stop::{NAME_MAX, StopCheckError, StopCheckSpec, StopChecks};
+pub(crate) use support::blocking;
 pub(crate) use support::push_fmt;
 pub use tell::TellTool;
 pub use todo::TodoTool;

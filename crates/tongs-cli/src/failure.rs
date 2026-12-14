@@ -421,7 +421,7 @@ fn of_run(error: &RunError) -> Exit {
         RunError::Engine(error) | RunError::EngineWithImages { error, .. } => of_engine(error),
         RunError::RateLimited { .. } | RunError::EngineUnavailable { .. } => Exit::TryAgain,
         RunError::Journal(_) | RunError::EngineNotRecorded { .. } => Exit::CantCreate,
-        RunError::Memory(_) | RunError::Inbox(_) => Exit::Config,
+        RunError::Memory(_) | RunError::Inbox(_) | RunError::FrozenBaseline(_) => Exit::Config,
         RunError::NothingToResume { .. }
         | RunError::ContextFull { .. }
         | RunError::ImagesNeedSight { .. }
@@ -438,7 +438,8 @@ fn of_run(error: &RunError) -> Exit {
         | RunError::SummaryCalled { .. }
         | RunError::SummaryEmpty
         | RunError::SummaryShort { .. }
-        | RunError::SummaryCut => Exit::Internal,
+        | RunError::SummaryCut
+        | RunError::FrozenRestore(_) => Exit::Internal,
     }
 }
 

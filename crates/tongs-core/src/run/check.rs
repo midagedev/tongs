@@ -659,6 +659,7 @@ impl Run<'_, '_> {
         {
             Commands::Ran(ran) => ran,
             Commands::Cancelled => return Ok(Checked::Accepted),
+            Commands::Failed(error) => return Err(error),
         };
         if reports.is_empty() && ran.is_empty() {
             return Ok(Checked::Accepted);
@@ -711,16 +712,39 @@ impl Run<'_, '_> {
         };
         for (spec, plan) in &plans {
             let started = self.ctx.seats.clock.now();
-            match shell.execute(plan.plan(), toolbox.cx(), cancel).await {
+            let exec = shell.execute(plan.plan(), toolbox.cx(), cancel).await;
+            let frozen = match self.verify_frozen(None).await {
+                Ok(verdict) => verdict,
+                Err(restore_err) => {
+                    return Commands::Failed(RunError::FrozenRestore(restore_err));
+                }
+            };
+            match exec {
                 Ok(report) if matches!(report.ended, Ended::Cancelled) => {
                     return Commands::Cancelled;
                 }
-                Ok(report) => ran.push(command::Ran::new(
-                    Arc::clone(spec),
-                    report,
-                    started,
-                    self.ctx.seats.clock.now(),
-                )),
+                Ok(mut report) => {
+                    if let Some(msg) = frozen.model_message() {
+                        if matches!(report.ended, Ended::Exited { code: 0 }) {
+                            report.ended = Ended::Exited { code: 1 };
+                        }
+                        if !report.output.tail.is_empty() && !report.output.tail.ends_with('\n') {
+                            report.output.tail.push('\n');
+                        }
+                        let line = format!("frozen: {msg}\n");
+                        report.output.total_bytes = report
+                            .output
+                            .total_bytes
+                            .saturating_add(u64::try_from(line.len()).unwrap_or(0));
+                        report.output.tail.push_str(&line);
+                    }
+                    ran.push(command::Ran::new(
+                        Arc::clone(spec),
+                        report,
+                        started,
+                        self.ctx.seats.clock.now(),
+                    ));
+                }
                 Err(ToolError::Cancelled { .. }) => return Commands::Cancelled,
                 Err(error) => {
                     let why = NotChecked::Failed(format!("could not be started ({error})"));
@@ -750,6 +774,7 @@ impl Run<'_, '_> {
 enum Commands {
     Ran(Vec<command::Ran>),
     Cancelled,
+    Failed(RunError),
 }
 
 fn reason_words(why: &NotChecked) -> String {

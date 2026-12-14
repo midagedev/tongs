@@ -246,6 +246,8 @@ impl Unworked {
                 | RunError::Unreadable { .. }
                 | RunError::ApprovalTransport { .. }
                 | RunError::PromptBlocked { .. }
+                | RunError::FrozenBaseline(_)
+                | RunError::FrozenRestore(_)
                 | RunError::Name(_) => Self::Unusable,
             }),
             Finish::Dropped => Some(Self::Unusable),

@@ -9,9 +9,9 @@ mod portable;
 mod unix;
 
 #[cfg(not(unix))]
-pub(crate) use portable::{Dir, Made, Meta, link_in_the_way};
+pub(crate) use portable::{Dir, FileStamp, Made, Meta, link_in_the_way};
 #[cfg(unix)]
-pub(crate) use unix::{Dir, Made, Meta, link_in_the_way};
+pub(crate) use unix::{Dir, FileStamp, Made, Meta, link_in_the_way};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Kind {

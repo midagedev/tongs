@@ -9,7 +9,7 @@ use crate::journal::JournalError;
 use crate::memory::MemoryError;
 use crate::sight::Sight;
 use crate::todo::TodoError;
-use crate::tools::ToolError;
+use crate::tools::{FrozenRestoreError, FrozenWatchError, ToolError};
 use crate::wire::WireError;
 
 #[derive(Debug, thiserror::Error)]
@@ -218,6 +218,10 @@ pub enum RunError {
         "engine_not_recorded: the journal could not record which engine the session runs on: {error} — nothing was sent; send the message, the retry or /compact again"
     )]
     EngineNotRecorded { error: SwitchError },
+    #[error(transparent)]
+    FrozenBaseline(#[from] FrozenWatchError),
+    #[error(transparent)]
+    FrozenRestore(#[from] FrozenRestoreError),
 }
 
 #[derive(Debug, thiserror::Error)]

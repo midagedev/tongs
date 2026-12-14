@@ -1,3 +1,10 @@
+mod watch;
+
+pub use watch::{
+    FROZEN_ERROR_NAME, FROZEN_MAX_BYTES, FROZEN_MAX_FILES, FROZEN_RESTORE_FAILED_NAME,
+    FrozenBounds, FrozenMode, FrozenRestoreError, FrozenWatchError,
+};
+pub(crate) use watch::{FrozenVerdict, FrozenWatch};
 use std::fmt;
 use std::io::{self, Read};
 use std::path::Path;
@@ -276,6 +283,32 @@ impl Protected {
         frozen
     }
 
+    pub(crate) fn matches_frozen_rel_path(&self, rel: &str, is_dir: bool) -> bool {
+        let kind = if is_dir {
+            PathKind::Dir
+        } else {
+            PathKind::File
+        };
+        self.matches_frozen_rel(rel, kind)
+    }
+
+    pub(crate) fn subtree_may_contain_frozen(&self, dir_rel: &str) -> bool {
+        if self.frozen.is_empty() {
+            return false;
+        }
+        if !dir_rel.is_empty() && self.matches_frozen_rel(dir_rel, PathKind::Dir) {
+            return true;
+        }
+        let mut may_contain_frozen = false;
+        for matcher in &self.frozen {
+            match matcher.subtree_effect(dir_rel) {
+                SubtreeMatch::MayMatch => may_contain_frozen = true,
+                SubtreeMatch::UnmatchesAll => may_contain_frozen = false,
+                SubtreeMatch::None => {}
+            }
+        }
+        may_contain_frozen
+    }
     fn matches_frozen_path(&self, path: &WorkPath) -> bool {
         if self.frozen.is_empty() {
             return false;
@@ -285,22 +318,8 @@ impl Protected {
     }
 
     fn moves_frozen_subtree(&self, path: &WorkPath) -> bool {
-        if self.frozen.is_empty() {
-            return false;
-        }
         let rel = path.below().join("/");
-        if !rel.is_empty() && self.matches_frozen_rel(&rel, PathKind::Dir) {
-            return true;
-        }
-        let mut may_contain_frozen = false;
-        for matcher in &self.frozen {
-            match matcher.subtree_effect(&rel) {
-                SubtreeMatch::MayMatch => may_contain_frozen = true,
-                SubtreeMatch::UnmatchesAll => may_contain_frozen = false,
-                SubtreeMatch::None => {}
-            }
-        }
-        may_contain_frozen
+        self.subtree_may_contain_frozen(&rel)
     }
 }
 

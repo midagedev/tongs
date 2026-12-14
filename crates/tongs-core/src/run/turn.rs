@@ -40,8 +40,10 @@ use crate::projection::ProjectionError;
 use crate::speed::{Arrival, Observed, Speed, Timing};
 use crate::store::Durability;
 use crate::todo::{self, Nudged};
+use crate::tools::{FrozenRestoreError, FrozenVerdict, FrozenWatch, FrozenWatchError, ToolError};
 use crate::units::{Millis, Tokens};
 use crate::wire::{ChatRequest, RequestFields, ToolChoice};
+use crate::workfolder::WorkPath;
 
 pub(crate) struct Ctx<'a> {
     pub(crate) seats: &'a Seats,
@@ -361,6 +363,7 @@ pub(super) struct Run<'s, 'c> {
     pub(super) made: Made,
     pub(super) nudged: Nudged,
     pub(super) stop_hook_returns: u32,
+    pub(super) frozen: Option<FrozenWatch>,
 }
 
 impl<'s, 'c> Run<'s, 'c> {
@@ -372,6 +375,77 @@ impl<'s, 'c> Run<'s, 'c> {
             made: Made::default(),
             nudged: Nudged::NotNudged,
             stop_hook_returns: 0,
+            frozen: None,
+        }
+    }
+
+    pub(super) async fn capture_frozen_baseline(
+        &mut self,
+        cancel: &CancellationToken,
+    ) -> Result<bool, RunError> {
+        let Some(seat) = self.ctx.seats.tools.as_ref() else {
+            return Ok(true);
+        };
+        let protected = Arc::clone(seat.set.protected_places());
+        if !protected.has_frozen() {
+            return Ok(true);
+        }
+        let work = self.state.tools.work().clone();
+        if work.writable_roots().is_empty() {
+            return Ok(true);
+        }
+        let mode = seat.set.frozen_mode_setting();
+        let bounds = seat.set.frozen_bounds_setting();
+        let captured = crate::tools::blocking(cancel, move |stop| {
+            Ok(FrozenWatch::capture(
+                &work,
+                protected,
+                mode,
+                bounds,
+                Some(stop),
+            ))
+        })
+        .await;
+        match captured {
+            Ok(Ok(watch)) => {
+                self.frozen = watch;
+                Ok(true)
+            }
+            Ok(Err(FrozenWatchError::Cancelled)) | Err(ToolError::Cancelled { .. }) => Ok(false),
+            Ok(Err(error)) => Err(RunError::FrozenBaseline(error)),
+            Err(error) => Err(RunError::FrozenBaseline(FrozenWatchError::Read {
+                path: "<frozen>".to_owned(),
+                detail: error.to_string(),
+            })),
+        }
+    }
+
+    pub(super) async fn verify_frozen(
+        &mut self,
+        approved_targets: Option<Vec<WorkPath>>,
+    ) -> Result<FrozenVerdict, FrozenRestoreError> {
+        let Some(mut watch) = self.frozen.take() else {
+            return Ok(FrozenVerdict::Clean);
+        };
+        let token = CancellationToken::new();
+        let ran = crate::tools::blocking(&token, move |_stop| {
+            let refreshed = match approved_targets.as_deref() {
+                Some(targets) => watch.refresh_approved(targets),
+                None => Ok(()),
+            };
+            let checked = refreshed.and_then(|()| watch.check_and_restore());
+            Ok((watch, checked))
+        })
+        .await;
+        match ran {
+            Ok((watch, result)) => {
+                self.frozen = Some(watch);
+                result
+            }
+            Err(error) => Err(FrozenRestoreError {
+                path: "<frozen>".to_owned(),
+                detail: error.to_string(),
+            }),
         }
     }
 
@@ -526,6 +600,13 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Result<Arc<Entry>, RunEnd>, RunError> {
         let mut last = self.tip_entry()?;
         self.sendable_to_engine()?;
+        if !self.capture_frozen_baseline(cancel).await? {
+            return Ok(Err(RunEnd {
+                stop: Stop::Cancelled,
+                turns: 0,
+                last,
+            }));
+        }
         let prompt_additions = match &input {
             Some(user_input)
                 if user_input.mode() == TurnMode::Normal

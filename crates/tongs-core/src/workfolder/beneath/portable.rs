@@ -1,3 +1,4 @@
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,10 +17,16 @@ pub(crate) struct Made {
     pub(crate) above: Vec<Dir>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    pub(crate) len: u64,
+    pub(crate) modified: Option<std::time::SystemTime>,
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Meta {
     pub(crate) kind: Kind,
     pub(crate) len: u64,
+    pub(crate) stamp: FileStamp,
     permissions: fs::Permissions,
 }
 
@@ -153,9 +160,14 @@ impl Dir {
 
     pub(crate) fn stat(&self, name: &str) -> io::Result<Meta> {
         let meta = fs::symlink_metadata(self.joined(&[name])?)?;
+        let len = meta.len();
         Ok(Meta {
             kind: kind_of(&meta),
-            len: meta.len(),
+            len,
+            stamp: FileStamp {
+                len,
+                modified: meta.modified().ok(),
+            },
             permissions: meta.permissions(),
         })
     }
@@ -172,6 +184,20 @@ impl Dir {
         fs::remove_file(self.joined(&[name])?)
     }
 
+    pub(crate) fn remove_dir(&self, name: &str) -> io::Result<()> {
+        fs::remove_dir(self.joined(&[name])?)
+    }
+
+    pub(crate) fn read_link(&self, name: &str) -> io::Result<OsString> {
+        fs::read_link(self.joined(&[name])?).map(PathBuf::into_os_string)
+    }
+
+    pub(crate) fn symlink(&self, _target: &OsStr, _name: &str) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "symlinks are not supported on this platform",
+        ))
+    }
     pub(crate) fn sync(&self) -> io::Result<Durable> {
         sync_dir(&self.path)
     }
