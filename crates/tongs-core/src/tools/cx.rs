@@ -24,11 +24,9 @@ impl ShellEnv {
         K: Into<String>,
         V: Into<String>,
     {
-        Self(
-            vars.into_iter()
-                .map(|(k, v)| (k.into(), v.into()))
-                .collect(),
-        )
+        Self(crate::sort::sorted_map(
+            vars.into_iter().map(|(k, v)| (k.into(), v.into())),
+        ))
     }
 
     pub fn vars(&self) -> impl Iterator<Item = (&str, &str)> {

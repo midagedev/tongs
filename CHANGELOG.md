@@ -39,6 +39,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   says how long it has waited (`queued 12s, sends when this turn ends`). Reduced motion keeps all of them: a counter
   turns on the second.
 
+### Binary size
+
+- **Duplicated code removed (−131,072 bytes of the file, −114,372 bytes of allocated sections on `aarch64-unknown-linux-gnu`, no speed or output change):** the page tool's future was built twice, once in `tongs-core` and once in the `tongs` crate that reaches it through the stop check; `tools::page::open` now returns a boxed future that is built once (−79,396 allocated bytes). Eight code paths that are not timed (the shell environment, the check table, the chat's engine table, the engine and MCP server lists of the config file, the two maps of the `--json` result, the editor's leftover sweep) build their `BTreeMap` or `BTreeSet` by insertion (`crate::sort::sorted_map`, `sorted_set`) and no longer instantiate a sort for each key type (−34,976 allocated bytes). Journal and request bytes are the same; the budget tests are unchanged (`docs/size.md`, "The duplicate budget").
+- **A budget for duplicated code:** `tools/release/size-dups.sh` builds the release profile unstripped with v0 symbol names, adds up the bytes of the tongs functions that exist in more than three copies, and holds the sum to a pin per target (`tools/check-size.sh --dups`); a change that raises it fails by name and lists the functions that grew. It is a step of the release checklist (`docs/releasing.md`), since it is a second build.
+
 ### Fixes
 
 - **CLI Tokio blocking pool bounded so idle threads return between turns (#31):**

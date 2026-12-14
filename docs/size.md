@@ -456,6 +456,83 @@ judged by the same runner on its own build.
   The x86_64 Linux band, 9.21 to 9.41 MB, is for the release workflow to confirm, and the owner's 9.3 MB is inside
   it. Its room under the limit, 0.59 to 0.79 MB, holds the 0.2 to 0.4 MB guessed for the features landing.
 
+### The duplicate budget
+
+**Why, and what the copies are.** An `nm` listing of the release binary showed the same generic function many times (`TopFields::read_as` 19 times, `DeserializeSeed::deserialize` 84, `parse_args` 9,
+`DirStore::blocking` 16, `FnOnce` vtable shims 72). Measured on 2026-12-14 on the tree `f3f09e4e`
+(`aarch64-unknown-linux-gnu`, rustc 1.93.1, an unstripped build with `-C symbol-mangling-version=v0`, whose names carry the
+type arguments), nearly all of those are different bodies of one generic function, one per type: 19 entry types' derived
+readers (83,112 bytes; the glue they share is about 0x150 bytes each), 69 types behind the 84 seed readers (a type has two only
+in `engine::openai::chunk`), nine `Args` visitors, 16 store operations, 11 `act` async blocks. A wrapper cannot make them one,
+and routing them through `serde_json::Value` would keep the visitor count, move the work onto the journal read and change the
+text of the `Malformed` and `BadArguments` errors, so none of it was taken. What is a copy is the same instance built twice:
+`tongs-core` is built at `opt-level = 3` and the `tongs` crate at `"z"`, and a closure or an `async fn` body is inlined across
+crates, so the `tongs` crate builds its own copy of the future of a `tongs-core` `async fn` that it reaches. At `f3f09e4e`
+110,284 bytes of tongs functions were such twins (`tools::page` 45,812, `engine::openai` 34,556, the rest under 3,400 each).
+
+**What was taken, step by step** (one build per row, the same commands as the baseline: `cargo build --release --locked -p
+tongs-cli`, stripped by the profile; "code" is the sum of the sizes of the function symbols of the v0 build of the same tree):
+
+| Step | File | Alloc | Code | Result |
+|---|---:|---:|---:|---|
+| baseline `f3f09e4e` | 8,590,344 | 8,532,018 | 5,701,776 | |
+| `tools::page::open` returns a boxed future | 8,459,272 (−131,072) | 8,452,622 (−79,396) | 5,648,680 (−53,096) | the 132 page-chain symbols that the `tongs` crate built were 47,636 bytes; the page twins are gone |
+| `sorted_map` and `sorted_set` (or an insert loop) at eight cold sites | 8,459,272 | 8,417,646 (−34,976) | 5,622,908 (−25,772) | `slice::sort` instances 205 to 156, 117,456 to 97,832 bytes; `BTreeMap::insert` stays 18 copies |
+| total | −131,072 | −114,372 | −78,868 | |
+
+The file of this target moves in steps of 64 KiB, so the allocated sections are the finer measure. Not taken, each under the
+3 KB that was the floor for a step, or not a copy: the generic shell of `DirStore::blocking` moved into a non-generic `launch` (16
+state machines 21,672 to 19,120 bytes, −2.5 KB; reverted), the same for `tools::support::blocking` (−340 bytes), `read_as` and
+`parse_args` (distinct bodies), the 69 seed readers, the 72 `FnOnce` shims (the work bodies of two families already erased:
+19 in `tools::support::blocking`, 17 in `DirStore::blocking`), the 11 `act` closures, and direct `spawn_blocking` sites through the
+erased helpers (predicted under 3 KB from the two experiments above). What was left, and is not ours to change in this round:
+the 34,600 bytes of `engine::openai` twins (the chunk types' readers, built in both crates; measured and left, in files another
+change was editing); and 151,392 bytes of duplicated names of dependencies (`core::slice::sort`, `hyper`, `rustls`
+instances), each under 8 KB.
+
+Hot paths on the same host (a 20-core arm64 machine; load average 1.08 to 2.03 at the readings before the runs), the three
+budget tests with their ignored tests, on one test thread. `B` is `f3f09e4e`, `N` is this change, and `C` is a copy of `B`'s
+own test file, which is the ruler: what two runs of identical code differ by on this machine. Ten blocks of `B N C C N B`
+(20 runs of each file), medians:
+
+| Metric | `B` | `N` | `C` | `N / B` | `C / B` |
+|---|---:|---:|---:|---:|---:|
+| `overhead` request p50 (ms) | 0.009 | 0.009 | 0.009 | 1.000 | 1.000 |
+| `overhead` whole turn p50 (ms) | 0.014 | 0.014 | 0.014 | 1.000 | 1.000 |
+| `overhead` run-API whole turn p50 (ms) | 0.019 | 0.020 | 0.019 | 1.053 | 1.000 |
+| `overhead` `DirStore` synced append p50 (ms) | 4.498 | 4.530 | 4.700 | 1.007 | 1.045 |
+| `loop_overhead` per run p50 (ms) | 0.5865 | 0.5895 | 0.532 | 1.005 | 0.907 |
+| `loop_overhead` per model turn p50 (ms) | 0.293 | 0.295 | 0.266 | 1.007 | 0.908 |
+| `loop_overhead` tool plan+run p50 (ms) | 9.479 | 8.476 | 9.622 | 0.894 | 1.015 |
+| `tree_overhead` `open_session` / `view_session` / `switch` p50 (ms) | 22.16 / 12.27 / 7.951 | 22.17 / 12.24 / 7.951 | 22.17 / 12.25 / 7.971 | 1.000 / 0.998 / 1.000 | 1.000 / 0.999 / 1.003 |
+| `tree_overhead` `Session::tree` / `Session::prices` p50 (ms) | 2.312 / 10.91 | 2.312 / 10.89 | 2.316 / 10.90 | 1.000 / 0.998 | 1.002 / 0.999 |
+
+`N / B` is inside `C / B` wherever the ruler is wide (the loop rows: identical code differs by 9 %, with runs from 0.287 to
+0.715 ms in one arm). The `run-API` turn shows two levels in all three files, 0.019 to 0.020 ms and 0.041 to 0.044 ms (4 of 20
+runs of `B`, 4 of 20 of `C`, 2 of 20 of `N` at the higher one), so its 5 % is the step between two 1 µs readings. An earlier
+paired `B N N B` × 3 run of a tree that also changed the always-allow key and the stop check's map (both since put back) gave
+the same picture, with a `DirStore` append of 5.746 ms for `B` and 6.342 ms for `N`, which the ruler of the later run
+(4.498, 4.530, 4.700 ms) did not reproduce; `store/dir.rs` is the same file in every arm. The append is an `fsync`, the device's
+wait and not the CPU's, so a wrapper's few nanoseconds are under it.
+
+**The guard.** `tools/release/size-dups.sh` builds the release profile unstripped with v0 names in `target/size-dups`
+(`RUSTFLAGS="-C symbol-mangling-version=v0" cargo rustc … -- -C strip=none`), lists it with GNU `nm` (`-S -C`, sizes in decimal), and
+`tools/check-size.sh --dups TRIPLE LISTING` adds up the sizes of the tongs functions that exist in more than three copies:
+a symbol is a tongs one when its name or its type arguments have a `tongs`, `tongs_core` or `tongs_tui` path; two symbols are
+copies of one function when their names are equal with every generic argument cut; `drop_in_place` is left out, because the glue
+of a type is one copy by nature. The sum is pinned per target (`DUPS_PIN_AARCH64_LINUX` in `tools/check-size.sh`,
+`PIN(2026-12-14)`) with the table behind it (`tools/release/size-dups.aarch64-unknown-linux-gnu.tsv`: bytes, copies, function). A
+change that raises the sum fails with exit 1 and names each function that grew (bytes and copies, now and in the table) or is
+new. A new entry kind, tool or store operation adds one reader, visitor or shim and so moves the sum: that is the point, and
+the move is a new pin with a dated `PIN` line and the reason. A target with no pin (x86_64 and the macOS ones are not measured
+here) is refused by name, exit 2. The budget counts copies of one function name, so a two-copy twin, which is what `tools::page::open` was, is outside it
+(64,676 bytes of tongs functions with a name that appears twice remain, 34,600 of them in `engine::openai`), and its pin is this tree's: a change merged beside it needs the script's repin mode and a new pin. The listing needs GNU `nm`, which reads v0 names, so it runs on Linux. The script took 84 s on the 20-core arm64 build host from an empty `target/size-dups`, dependencies
+included (the stripped release build of the same tree took 78 s there); a CI runner's time was not measured, and it is a second
+full build, so it is a step of the release checklist (`docs/releasing.md`, `just size-dups`) and not of every pull request. Two builds
+of the same tree, in two target directories, gave the same 647,608 bytes.
+The self-test of `tools/check-size.sh` plants listings (a grown copy, a fifth copy, a function the table does not know, a function
+that falls to three copies, a listing that is not v0, a table that does not sum to its pin, a target with no pin) and needs no build.
+
 ## 2026-12-14 — Release profile on x86_64 Linux (`opt-level = 3` on `tongs-core` and `tongs-tui`, `panic = "unwind"`)
 
 Conditions: 64-core `x86_64-unknown-linux-gnu` host, comparing `770d4c4` (`B`, the `0.1.1` baseline before the

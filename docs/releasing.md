@@ -41,6 +41,7 @@ tools/strip-comments.py --self-test
    tools/check-text.sh
    tools/check-shape.sh
    tools/check-size.sh --self-test
+   tools/release/size-dups.sh                # the duplicate budget (docs/size.md), on the build host of aarch64-unknown-linux-gnu
    cargo deny check                          # all four checks, advisories included
    tools/third-party-licenses.sh --check     # THIRD-PARTY-LICENSES is what the generator makes now
    tools/release/test-install.sh sh dash bash

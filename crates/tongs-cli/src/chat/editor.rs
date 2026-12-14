@@ -522,10 +522,11 @@ pub(crate) fn sweep(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
-    let stems: BTreeSet<Stem> = entries
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str().and_then(Stem::of))
-        .collect();
+    let stems: BTreeSet<Stem> = tongs_core::sort::sorted_set(
+        entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str().and_then(Stem::of)),
+    );
     for stem in stems {
         stem.sweep(dir);
     }

@@ -113,6 +113,29 @@ In `tongs-core` (`crates/tongs-core/src/sort.rs`) and `tongs-tui` (`crates/tongs
 It is a compact, zero-allocation, checked-arithmetic heapsort (`O(N log N)`) that avoids `driftsort` bloat. Add an
 `if !slice.is_sorted()` fast path first when inputs are usually already ordered (for example, `DirStore::read_ranges`).
 
+`collect()` into a `BTreeMap` or `BTreeSet` sorts too: `FromIterator` instantiates a stable sort and a bulk build for
+every key and value type. In `tongs-core` code nobody waits on, build the map with `crate::sort::sorted_map(items)` and
+the set with `crate::sort::sorted_set(items)` (an insert loop). `insert` keeps the first of two equal keys and `collect` the last, so use them for a key type whose equal keys are the same value (a derived `Ord`); the later value wins in both.
+Measured on `aarch64-unknown-linux-gnu`, 8 sites moved: `slice::sort` instances 205 -> 156 and 117,456 -> 97,832 bytes of
+code, allocated sections −34,976 bytes (`docs/size.md`, "The duplicate budget"). The maps of the session tree
+(`chat::tree`, `EntryId` keys) and of the TUI tree model stay `collect()`: they are timed and are not cold.
+
+### 3.4 An `async fn` that two crates await is built twice
+
+A closure or an `async fn` body can be inlined across crates, so a caller in `tongs` (`opt-level = "z"`) builds its own copy
+of the future of a `tongs-core` (`opt-level = 3`) `async fn` that it reaches, next to the copy `tongs-core` built for
+itself. Two copies of the same function are in the binary, and the bigger the future, the bigger the waste: `tools::page::open`
+was awaited from `PageTool::run` and, through `Session::run`, from `run::check::stop_check`, and 45,812 bytes of the
+`tools::page` chain were built twice. A `pub(crate)` function that returns `BoxFuture` (`#[inline(never)]`, the body in an
+`async fn` of its own that it boxes) is built once, in `tongs-core`; the call pays one allocation, which a page open (a
+browser round trip) does not feel. Use it for an `async fn` that a second crate reaches through a generic or a closure and
+that is not on a path somebody waits on.
+
+> **Measured, not taken (2026-12-14):** splitting the generic part of `DirStore::blocking` into a non-generic `launch`
+> took 2.5 KB off 16 instances, and the same split of `tools::support::blocking` took 340 bytes off 19: the wrappers are
+> as thin as they get. What is left of those instances is the work bodies (`FnOnce` vtable shims, 19 and 17 of them), one
+> per operation, and no wrapper can make them one.
+
 ---
 
 ## 4. Dependency discipline and PIE relocation cost
@@ -220,6 +243,9 @@ compacted session stays under 2 MiB total accounted heap (`1.21 MiB`, `0.62 KiB/
 |---|---|---|
 | Call `tokio::task::spawn_blocking` | Use `DirStore::blocking`, `tools::support::blocking`, or `chat::runtime::run_blocking` | Avoids monomorphizing a new tokio task harness per closure; drops guards before `tx.send` |
 | Call `slice::sort*` in `tongs-core` or `tongs-tui` | Call `crate::sort::{by, by_key, ord}` (after `!is_sorted()` if mostly sorted) | Avoids instantiating `driftsort` per type |
+| `collect()` into a `BTreeMap` or `BTreeSet` in cold `tongs-core` or `tongs` code | Call `crate::sort::{sorted_map, sorted_set}` | `FromIterator` instantiates a stable sort and a bulk build per key and value type |
+| Write an `async fn` that a generic, a closure or a second crate reaches, on a path nobody waits on | Return `BoxFuture` from a `#[inline(never)]` function (`tools::page::open`) | The `tongs` crate builds its own copy of an `async fn` it awaits |
+| Add an entry kind, a tool or a store operation | Run `tools/release/size-dups.sh`; a pin that moves needs a dated `PIN` line | Each one adds a reader, an `Args` visitor or a vtable shim, one per type, and the duplicate budget counts them |
 | Add a new `Option<T>` or `bool` to `Tree::Slot` | Pack into `Slot::flags` or a sparse side `Vec<(u32, T)>` | Keeps `Tree::slot_size() <= 80 B` and per-turn heap bounded |
 | Add a new `PolicyEvent` or side entry | Check whether shed slots need a flag in `Tree::Slot` to reload it | Prevents silent data loss after entry shedding |
 | Add a new crate dependency | Audit size (`cargo bloat`), PIE relocations, `cargo tree -d`, `cargo deny`, and consider a small internal module | Keeps release binaries well under 10,000,000 B (R43) |

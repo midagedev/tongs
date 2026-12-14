@@ -276,7 +276,17 @@ pub(crate) enum Opened {
     NoBrowser(Missing),
 }
 
-pub(crate) async fn open(
+// WHY: an `async fn` is built again in every crate that awaits it, and a boxed future is built once, here.
+#[inline(never)]
+pub(crate) fn open<'a>(
+    target: &'a Target,
+    cx: &'a ToolCx,
+    cancel: &'a CancellationToken,
+) -> BoxFuture<'a, Result<Opened, ToolError>> {
+    Box::pin(opened(target, cx, cancel))
+}
+
+async fn opened(
     target: &Target,
     cx: &ToolCx,
     cancel: &CancellationToken,

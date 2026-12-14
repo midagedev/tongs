@@ -18,6 +18,7 @@ A machine holds these: its check fails the change, and the R-number's text is in
 | Run a live test without `TONGS_LIVE=1` and `TONGS_ENDPOINT` (design §15.4) | `#[ignore]`; `live_gate_closed` in `crates/tongs-cli/tests/live.rs` |
 | Hand `shell` the whole environment: it gets a fixed list and the names a person lists, never a pattern, "all" or a value in a record; a person's program starts through `launch::person_command` (design §7.5) | `crates/tongs-cli/tests/environment.rs`; `clippy.toml` |
 | Take a released target's binary to 10 MB (R43) | `tools/check-size.sh` |
+| Raise the duplicate budget (bytes of tongs functions in more than three copies) without a dated `PIN` | `tools/release/size-dups.sh`, a step of the release checklist (a second build, not run by CI) |
 | Add global state (R18) | `clippy.toml`; `tools/check-asserts.sh` |
 | Add a dependency without its licence and a one-line reason (R35) | `cargo deny`; `tools/check-shape.sh` |
 | Write a comment that is not one `WHY:` line, a `SAFETY:` note or a dated `PIN(`; write any doc comment (R44) | `tools/check-comments.sh` (strict) |

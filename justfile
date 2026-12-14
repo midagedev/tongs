@@ -18,6 +18,10 @@ check:
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 
+# the duplicate budget of the release binary (docs/size.md, "The duplicate budget"): an unstripped second build, Linux only
+size-dups:
+    tools/release/size-dups.sh
+
 # Every wall budget of design §12 is an `#[ignore]`d test whose name ends in `inside_the_budget`. It prints its p50 and
 # p99 and fails past ten times its budget. A time is what the machine did on one run, so a budget gates nothing: this is
 # not part of `check` and CI has no step for it, and what a budget stands for is counted in `cargo test --workspace`.

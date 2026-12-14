@@ -1187,10 +1187,11 @@ impl Reader<'_> {
     }
 
     fn engines(&self, value: &Value, key: &Key) -> Result<BTreeMap<Name, Engine>, Error> {
-        self.named(value, key, Name::new)?
-            .into_iter()
-            .map(|(name, at, member)| Ok((name, self.engine(member, &at)?)))
-            .collect()
+        let mut engines = BTreeMap::new();
+        for (name, at, member) in self.named(value, key, Name::new)? {
+            engines.insert(name, self.engine(member, &at)?);
+        }
+        Ok(engines)
     }
 
     fn engine(&self, value: &Value, key: &Key) -> Result<Engine, Error> {
@@ -1424,11 +1425,10 @@ impl Reader<'_> {
     }
 
     fn mcp_servers(&self, value: &Value, key: &Key) -> Result<Vec<McpServer>, Error> {
-        let servers: BTreeMap<String, McpServer> = self
-            .named(value, key, mcp_server_name)?
-            .into_iter()
-            .map(|(name, at, member)| Ok((name.clone(), self.mcp_server(name, member, &at)?)))
-            .collect::<Result<_, Error>>()?;
+        let mut servers = BTreeMap::new();
+        for (name, at, member) in self.named(value, key, mcp_server_name)? {
+            servers.insert(name.clone(), self.mcp_server(name, member, &at)?);
+        }
         Ok(servers.into_values().collect())
     }
 

@@ -51,7 +51,7 @@ const DOCS: [(&str, &str, bool); 21] = [
     ("docs/install.md", INSTALL, true),
 ];
 
-const FOREIGN: [(&str, &str); 22] = [
+const FOREIGN: [(&str, &str); 23] = [
     (
         "--no-reasoning-preserve",
         "llama-server's, in `docs/servers.md`'s section on attaching to it",
@@ -100,6 +100,10 @@ const FOREIGN: [(&str, &str); 22] = [
         "the install script's own, in `docs/install.md`",
     ),
     ("--wait", "an editor's, in `VISUAL='code --wait'`"),
+    (
+        "--dups",
+        "`tools/check-size.sh`'s, in the changelog's and `docs/size.md`'s duplicate budget",
+    ),
     (
         "--output",
         "git diff's, in the example of an open allow rule",

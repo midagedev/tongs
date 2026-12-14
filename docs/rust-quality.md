@@ -31,7 +31,7 @@ The rule in a line, and the check that fails the change.
 | **R28** A glob import is `use super::*` in a test module, a `pub use …::*`, or an enum glob in the matching function | `wildcard_imports`, `enum_glob_use` |
 | **R30** A test assertion carries a message (what broke and why is review); outside tests there are no assertions | `missing_assert_message`; `tools/check-asserts.sh` |
 | **R34** `cargo fmt` with defaults; no `rustfmt.toml`, `#![feature]`, `RUSTC_BOOTSTRAP`; one pinned stable release that `rust-version` follows | CI `fmt`; `tools/check-shape.sh` |
-| **R43** Every released target's `tongs` binary is under 10,000,000 bytes (the owner's rule, 2026-12-13) | `tools/check-size.sh`: CI on every pull request, the release workflow on every archive |
+| **R43** Every released target's `tongs` binary is under 10,000,000 bytes (the owner's rule, 2026-12-13) | `tools/check-size.sh`: CI on every pull request, the release workflow on every archive; the duplicate budget of the same binary: `tools/release/size-dups.sh` in the release checklist |
 | **R44** Comments: one `WHY:` line for a reason the code cannot state, no doc comment, no narration | `tools/check-comments.sh`, strict (`tools/comments.policy`) |
 
 ## 1. Safety and failure

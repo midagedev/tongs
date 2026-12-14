@@ -113,10 +113,10 @@ impl CheckTable {
             ("bash", bash),
         ];
         Self {
-            rows: rows
-                .into_iter()
-                .map(|(extension, row)| (extension.to_owned(), Some(row)))
-                .collect(),
+            rows: crate::sort::sorted_map(
+                rows.into_iter()
+                    .map(|(extension, row)| (extension.to_owned(), Some(row))),
+            ),
         }
     }
 

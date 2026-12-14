@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
 enum Step {
     Less(usize, usize),
@@ -67,6 +68,22 @@ pub(crate) fn ord<T: Ord>(slice: &mut [T]) {
     by(slice, Ord::cmp);
 }
 
+pub fn sorted_set<T: Ord>(items: impl IntoIterator<Item = T>) -> BTreeSet<T> {
+    let mut set = BTreeSet::new();
+    for item in items {
+        set.insert(item);
+    }
+    set
+}
+
+pub fn sorted_map<K: Ord, V>(items: impl IntoIterator<Item = (K, V)>) -> BTreeMap<K, V> {
+    let mut map = BTreeMap::new();
+    for (key, value) in items {
+        map.insert(key, value);
+    }
+    map
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,5 +117,33 @@ mod tests {
             b.sort_unstable();
             assert_eq!(a, b, "heapsort matches std sort for len={len}");
         }
+    }
+
+    #[test]
+    fn sorted_map_and_set_read_as_collect_does() {
+        let pairs = [("b", 1), ("a", 2), ("c", 3), ("a", 4), ("b", 5), ("d", 6)];
+        let built = sorted_map(pairs);
+        let collected: BTreeMap<&str, i32> = pairs.into_iter().collect();
+        assert_eq!(
+            built, collected,
+            "equal keys: the later value wins, as collect does"
+        );
+        assert_eq!(
+            built.iter().map(|(k, v)| (*k, *v)).collect::<Vec<_>>(),
+            [("a", 4), ("b", 5), ("c", 3), ("d", 6)],
+            "keys come back in order with the last value of each"
+        );
+        let empty: BTreeMap<u8, u8> = sorted_map(Vec::new());
+        assert!(empty.is_empty(), "no pairs, no entries");
+
+        let items = [5_u8, 1, 5, 3, 1];
+        let set = sorted_set(items);
+        let collected: BTreeSet<u8> = items.into_iter().collect();
+        assert_eq!(set, collected, "a set holds each item once");
+        assert_eq!(
+            set.into_iter().collect::<Vec<_>>(),
+            [1, 3, 5],
+            "items come back in order"
+        );
     }
 }

@@ -482,23 +482,18 @@ impl Engines {
             .engine
             .as_ref()
             .map(|chosen| chosen.name.to_string());
-        let by_name = start
-            .settings
-            .engines
-            .iter()
-            .map(|name| {
-                let prepared = if started.as_deref() == Some(name) {
-                    Ok(Prepared::of(start))
-                } else {
-                    let flags = Flags {
-                        engine: Some(name),
-                        ..Flags::default()
-                    };
-                    Basis::resolve(os, file, &flags, env).map(|basis| Prepared::of(&basis))
+        let by_name = tongs_core::sort::sorted_map(start.settings.engines.iter().map(|name| {
+            let prepared = if started.as_deref() == Some(name) {
+                Ok(Prepared::of(start))
+            } else {
+                let flags = Flags {
+                    engine: Some(name),
+                    ..Flags::default()
                 };
-                (name.clone(), prepared)
-            })
-            .collect();
+                Basis::resolve(os, file, &flags, env).map(|basis| Prepared::of(&basis))
+            };
+            (name.clone(), prepared)
+        }));
         Self { by_name }
     }
 }

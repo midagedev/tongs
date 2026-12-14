@@ -1,0 +1,85 @@
+113764	63	<core::marker::PhantomData as serde_core::de::DeserializeSeed>::deserialize::
+83112	19	<tongs_core::entry::line::TopFields as >::read_as::
+55316	19	<tongs_core::tools::support::blocking::{closure#0}::{closure#0} as core::ops::function::FnOnce>::call_once::{shim:vtable#0}
+48228	17	<::blocking::{closure#0}::{closure#1} as core::ops::function::FnOnce>::call_once::{shim:vtable#0}
+27988	11	<alloc::collections::btree::map::BTreeMap as >::insert
+26300	16	tokio::runtime::task::raw::poll::
+26292	9	tongs_core::tools::support::parse_args::
+23156	34	<serde_json::ser::Compound as serde_core::ser::SerializeStruct>::serialize_field::
+21672	16	<tongs_core::store::dir::DirStore as >::blocking::::{closure#0}
+14368	6	<futures_util::future::future::Map as core::future::future::Future>::poll
+12072	9	<alloc::collections::btree::node::Handle as >::remove_leaf_kv::
+11640	8	core::slice::sort::stable::quicksort::quicksort::
+11588	14	<alloc::collections::btree::map::BTreeMap as core::clone::Clone>::clone::clone_subtree::
+11228	4	<&mut serde_core::de::value::MapDeserializer as serde_core::de::MapAccess>::next_value::
+9876	11	<hashbrown::raw::RawTable as >::reserve_rehash::
+9756	4	<&mut serde_json::de::Deserializer as serde_core::de::Deserializer>::deserialize_struct::
+8252	22	<::deserialize::__FieldVisitor as serde_core::de::Visitor>::visit_str::
+8196	7	std::sys::backtrace::__rust_begin_short_backtrace::
+8136	8	core::slice::sort::stable::drift::sort::
+8016	63	<alloc::sync::Arc as >::drop_slow
+7392	18	<core::iter::adapters::map::Map as core::iter::traits::iterator::Iterator>::next
+6264	21	<alloc::collections::btree::map::IntoIter as >::dying_next
+5844	13	<core::iter::adapters::GenericShunt as core::iter::traits::iterator::Iterator>::next
+5368	14	<core::iter::adapters::filter_map::FilterMap as core::iter::traits::iterator::Iterator>::next
+5212	7	<core::iter::adapters::flatten::FlatMap as core::iter::traits::iterator::Iterator>::next
+5036	63	<alloc::raw_vec::RawVec as >::grow_one
+4632	20	tongs_core::sort::by::::{closure#0}
+4420	7	<alloc::collections::btree::node::BalancingContext as >::bulk_steal_left
+4252	7	<alloc::collections::btree::node::BalancingContext as >::bulk_steal_right
+4200	17	<alloc::vec::Vec as core::clone::Clone>::clone
+3344	5	<tokio::sync::oneshot::Receiver as core::future::future::Future>::poll
+3284	16	tokio::runtime::task::raw::try_read_output::
+3180	23	<alloc::collections::btree::node::Handle as >::insert_fit
+3028	16	<tokio::runtime::task::harness::Harness as >::complete
+2948	7	<alloc::vec::Vec as alloc::vec::spec_from_iter_nested::SpecFromIterNested>::from_iter
+2468	16	tokio::runtime::task::raw::drop_join_handle_slow::
+2340	5	<tokio::sync::oneshot::Sender as >::send
+2100	16	tokio::runtime::task::raw::shutdown::
+1948	14	<tokio::runtime::task::core::Core as >::set_stage
+1796	5	<std::thread::lifecycle::spawn_unchecked::{closure#1} as core::ops::function::FnOnce>::call_once::{shim:vtable#0}
+1616	6	<serde_json::error::Error as serde_core::de::Error>::custom::
+1560	8	core::slice::sort::stable::driftsort_main::
+1508	59	<::deserialize::__Visitor as serde_core::de::Expected>::fmt
+1364	4	<tokio::sync::mpsc::list::Rx as >::pop
+1364	11	tokio::runtime::task::harness::cancel_task::
+1276	5	<tokio::sync::mpsc::list::Tx as >::find_block
+1212	9	<serde_json::de::SeqAccess as serde_core::de::SeqAccess>::next_element::
+1148	6	<tongs_core::engine::openai::status::Section as >::of
+1148	6	core::slice::sort::shared::pivot::median3_rec::
+1016	4	core::slice::sort::shared::smallsort::sort4_stable::
+948	4	<std::hash::random::RandomState as core::hash::BuildHasher>::hash_one::
+924	8	<alloc::vec::Vec as >::push_mut
+916	5	tokio::sync::oneshot::channel::
+872	12	<alloc::vec::Vec as >::push
+748	4	<core::option::Option as core::clone::Clone>::clone
+696	5	<alloc::collections::btree::map::BTreeMap as >::get::
+672	24	<::visit_enum::__Visitor as serde_core::de::Expected>::fmt
+640	4	<core::iter::adapters::filter::Filter as core::iter::traits::iterator::Iterator>::next
+636	9	<alloc::collections::btree::node::NodeRef as >::from_new_internal::
+620	5	alloc::collections::btree::mem::replace::
+604	5	<core::iter::adapters::chain::Chain as core::iter::traits::iterator::Iterator>::size_hint
+596	16	tokio::runtime::task::raw::drop_abort_handle::
+560	15	<alloc::collections::btree::node::Handle as >::drop_key_val
+556	4	core::slice::sort::shared::smallsort::insert_tail::
+528	6	<alloc::sync::Arc as >::new
+476	17	<alloc::collections::btree::node::NodeRef as >::deallocate_and_ascend::
+468	9	<tokio::runtime::task::core::Core as >::store_output
+428	16	tokio::runtime::task::raw::dealloc::
+396	9	<tokio::runtime::task::harness::Harness as >::drop_reference
+396	5	alloc::collections::btree::node::slice_insert::
+376	9	<alloc::collections::btree::node::InternalNode as >::new::
+368	9	<alloc::collections::btree::node::LeafNode as >::new::
+360	9	<tokio::runtime::task::harness::Harness as >::dealloc
+352	8	<alloc::collections::btree::node::NodeRef as >::new::
+316	4	<core::result::Result as >::map_err::
+308	9	<alloc::vec::Vec as >::reserve
+288	8	alloc::collections::btree::node::move_to_slice::
+260	9	<tokio::runtime::task::core::Core as >::drop_future_or_output
+256	4	<::deserialize::Text as serde_core::de::Expected>::fmt
+224	4	<core::iter::adapters::enumerate::Enumerate as core::iter::traits::iterator::Iterator>::next
+172	5	<core::option::Option as >::map::
+160	5	<hashbrown::raw::RawTable as >::find_or_find_insert_index::::{closure#0}
+104	4	<hashbrown::raw::RawTable as >::reserve_rehash::::{closure#0}
+80	4	<alloc::vec::Vec as >::clear
+80	5	core::slice::sort::stable::drift::stable_quicksort::

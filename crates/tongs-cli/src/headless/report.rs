@@ -183,16 +183,20 @@ impl Report<'_> {
 
     pub(crate) fn result_json(&self) -> String {
         let tally = self.tally;
-        let kinds: serde_json::Map<String, Value> = tally
-            .refusals_by_kind()
-            .into_iter()
-            .map(|(kind, count)| (kind.name().to_owned(), json!(count)))
-            .chain([("total".to_owned(), json!(tally.refusals()))])
-            .collect();
-        let cache: serde_json::Map<String, Value> = tally
-            .verdicts()
-            .map(|(name, count)| (name.to_owned(), json!(count)))
-            .collect();
+        let mut kinds = serde_json::Map::new();
+        kinds.extend(
+            tally
+                .refusals_by_kind()
+                .into_iter()
+                .map(|(kind, count)| (kind.name().to_owned(), json!(count)))
+                .chain([("total".to_owned(), json!(tally.refusals()))]),
+        );
+        let mut cache = serde_json::Map::new();
+        cache.extend(
+            tally
+                .verdicts()
+                .map(|(name, count)| (name.to_owned(), json!(count))),
+        );
         let compaction = match &self.compaction {
             Compaction::NotDue => Value::Null,
             Compaction::Done => json!({"outcome": "done"}),
