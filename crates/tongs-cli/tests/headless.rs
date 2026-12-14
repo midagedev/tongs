@@ -5915,3 +5915,132 @@ async fn a_frozen_glob_blocks_writes_even_in_edits_while_reads_and_unfrozen_writ
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn output_schema_validates_fenced_json_repairs_once_and_rejects_mismatch_or_bad_file()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let schema_path = rig.tmp.path().join("summary.schema.json");
+    fs::write(
+        &schema_path,
+        r#"{
+  "type": "object",
+  "properties": {
+    "status": { "type": "string", "enum": ["ok", "fail"] },
+    "count": { "type": "integer", "minimum": 1 }
+  },
+  "required": ["status", "count"],
+  "additionalProperties": false
+}"#,
+    )?;
+    let schema_arg = schema_path.display().to_string();
+
+    // 1. Two-phase happy path: unconstrained tool call first, then fenced JSON answer extracted cleanly on stdout.
+    fs::write(rig.work().join("info.txt"), "hello\n")?;
+    let server = fake(vec![
+        call("c1", "read", &json!({"path": "info.txt"})),
+        Reply::text("Here is the result:\n```json\n{\"status\":\"ok\",\"count\":2}\n```"),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--quiet", "--output-schema", &schema_arg],
+            "read info.txt and summarize",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(OK),
+        "phase-1 fenced JSON passes: {}",
+        ran.stderr
+    );
+    let parsed: Value = serde_json::from_str(ran.stdout.trim())?;
+    assert_eq!(parsed, json!({"status": "ok", "count": 2}));
+
+    // 2. Bounded single repair turn: invalid JSON on turn 1 -> repair prompt -> valid JSON on turn 2.
+    let server = fake(vec![
+        Reply::text(r#"{"status":"unknown","count":0}"#),
+        Reply::text(r#"{"status":"ok","count":3}"#),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--quiet", "--output-schema", &schema_arg],
+            "summarize",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(OK),
+        "repair turn recovers cleanly: {}",
+        ran.stderr
+    );
+    let parsed: Value = serde_json::from_str(ran.stdout.trim())?;
+    assert_eq!(parsed, json!({"status": "ok", "count": 3}));
+    let chat_reqs: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.path.ends_with("/chat/completions"))
+        .collect();
+    assert_eq!(
+        chat_reqs.len(),
+        2,
+        "one initial turn plus one bounded repair turn"
+    );
+    let repair_body: Value = serde_json::from_str(&chat_reqs[1].body)?;
+    assert_eq!(
+        repair_body["tool_choice"], "none",
+        "phase-2 repair turn disables tool calls via tool_choice = none"
+    );
+
+    // 3. Persistent mismatch after one repair turn exits 79 (Incomplete) naming schema_mismatch.
+    let server = fake(vec![
+        Reply::text("not json at all"),
+        Reply::text(r#"{"status":"ok","count":0}"#),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &["--quiet", "--output-schema", &schema_arg],
+            "summarize",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(79),
+        "persistent mismatch exits 79: {}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains("schema_mismatch:")
+            && !ran.stderr.contains("schema_mismatch: schema_mismatch:"),
+        "stderr names schema_mismatch once without duplicating the error name: {}",
+        ran.stderr
+    );
+
+    // 4. Malformed schema file is refused up front with exit 78 before any request is sent.
+    let bad_schema = rig.tmp.path().join("bad.schema.json");
+    fs::write(&bad_schema, r#"{"type": "not-a-type"}"#)?;
+    let bad_arg = bad_schema.display().to_string();
+    let server = fake(vec![]).await?;
+    let ran = rig
+        .run(&server.url(), &["--output-schema", &bad_arg], "summarize")
+        .await?;
+    assert_eq!(ran.code, Some(78), "bad schema exits 78: {}", ran.stderr);
+    assert!(
+        ran.stderr.contains("bad_output_schema:") && ran.stderr.matches(" — ").count() == 1,
+        "stderr names bad_output_schema with exactly one next-step separator: {}",
+        ran.stderr
+    );
+    assert!(
+        server
+            .requests()
+            .iter()
+            .all(|r| !r.path.ends_with("/chat/completions")),
+        "no chat request sent when schema fails to parse"
+    );
+    Ok(())
+}

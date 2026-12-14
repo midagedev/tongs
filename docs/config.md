@@ -300,6 +300,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--json` | none |
 | `--json-deltas` | none |
 | `--quiet` | none |
+| `--output-schema` | none |
 | `--session` | none |
 | `--here` | none |
 | `--continue` | none |

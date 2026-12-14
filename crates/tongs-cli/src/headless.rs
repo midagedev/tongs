@@ -33,7 +33,7 @@ mod tally;
 mod unattended;
 
 use std::future::Future;
-use std::io::Write;
+use std::io::{self, Read as _, Write};
 use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -52,12 +52,13 @@ use tongs_core::memory::Notebook;
 use tongs_core::run::{
     Deadline, Harness, Limits, RunEnd, RunError, STREAM_IDLE, Session, Stop, TokioTimer, UserInput,
 };
+use tongs_core::schema::{JsonSchema, MAX_SCHEMA_BYTES, SchemaError};
 use tongs_core::sight::Sight;
 use tongs_core::skills::SkillCatalog;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::todo::Nudge;
 use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
-use tongs_core::units::Millis;
+use tongs_core::units::{Bytes, Millis};
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{ToolOutcome, UiEvent};
@@ -194,6 +195,11 @@ pub(crate) fn run(
         return Err(Failure::Args(crate::args::missing_endpoint()));
     }
     let prompt = prompt_of(&args.said, input)?;
+    let output_schema = args
+        .output_schema
+        .as_deref()
+        .map(|path| load_output_schema(path, here))
+        .transpose()?;
     let chosen = chat::work_folder(args.work.as_deref(), here, &settings.add_dirs)?;
     let mail = Mail::of(
         args.inbox.as_deref(),
@@ -299,6 +305,7 @@ pub(crate) fn run(
         bounds,
         limits,
         stdout,
+        output_schema,
     };
     let sailed = runtime.block_on(sail(basis.config.clone(), &mcp, tools, afloat, out, err));
     chat::end_runtime(runtime, chat::BLOCKING_GRACE);
@@ -351,6 +358,50 @@ fn place_of(
     }
 }
 
+/// Reads and validates `--output-schema FILE` up front before any server request is sent, capping the read at
+/// [`MAX_SCHEMA_BYTES`] + 1 byte so a huge file is refused without unbounded allocation.
+fn load_output_schema(path: &Path, here: Here<'_>) -> Result<JsonSchema, Failure> {
+    let resolved = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        here()
+            .map_err(|error| Failure::CurrentDir {
+                error,
+                asker: Asker::Chat,
+            })?
+            .join(path)
+    };
+    let file = std::fs::File::open(&resolved).map_err(|error| Failure::OutputSchemaRead {
+        path: resolved.clone(),
+        error,
+    })?;
+    let cap = MAX_SCHEMA_BYTES.get().saturating_add(1);
+    let mut bytes = Vec::new();
+    file.take(cap)
+        .read_to_end(&mut bytes)
+        .map_err(|error| Failure::OutputSchemaRead {
+            path: resolved.clone(),
+            error,
+        })?;
+    if Bytes::of_len(bytes.len()) > MAX_SCHEMA_BYTES {
+        return Err(Failure::OutputSchema {
+            path: resolved,
+            error: SchemaError::TooLarge {
+                bytes: Bytes::of_len(bytes.len()),
+                limit: MAX_SCHEMA_BYTES,
+            },
+        });
+    }
+    let text = String::from_utf8(bytes).map_err(|_| Failure::OutputSchemaRead {
+        path: resolved.clone(),
+        error: io::Error::new(io::ErrorKind::InvalidData, "file is not valid UTF-8"),
+    })?;
+    JsonSchema::parse(&text).map_err(|error| Failure::OutputSchema {
+        path: resolved,
+        error,
+    })
+}
+
 /// Discovers Agent Skills for a headless `tongs run`.
 fn discover_skills(
     setting: crate::config::Skills,
@@ -397,6 +448,8 @@ struct Afloat<'a> {
     limits: Limits,
     /// Where the run's standard output goes: the answer is written out for a terminal.
     stdout: Stdout,
+    /// Parsed `--output-schema` for two-phase final-output validation, when requested.
+    output_schema: Option<JsonSchema>,
 }
 
 /// The part that needs the runtime: the engine's connect, the servers' start, the run and the servers' end, with the
@@ -432,6 +485,7 @@ async fn sail(
             sandbox: &sandbox,
             tally: &tally,
             show,
+            validated_json: None,
         };
         match output {
             Output::Json => writeln!(out, "{}", report.result_json()).map_err(Failure::Output)?,
@@ -473,9 +527,7 @@ async fn sail(
     };
     // From here the servers run, and every way out of this block ends them gracefully: the part that can fail returns its
     // result, whatever it is, and the shutdown follows it. (A panic ends them as their handles are dropped.)
-    let ran = afloat
-        .go(tools, engine, &servers, &mut signals, out, err)
-        .await;
+    let ran = Box::pin(afloat.go(tools, engine, &servers, &mut signals, out, err)).await;
     let quiet = output == Output::Quiet;
     let shutdown = servers
         .shutdown_until(&mut signals, |waiting| {
@@ -1031,9 +1083,10 @@ impl Afloat<'_> {
                 &notes,
             )
             .map_err(play)?;
+        let prompt_text = schema_prompt(self.prompt, self.output_schema.as_ref());
         let prompt = {
             let (session, cancel) = (session.clone(), driver.cancel.clone());
-            let (prompt, place, timed) = (self.prompt, self.place, driver.deadline);
+            let (prompt, place, timed) = (prompt_text, self.place, driver.deadline);
             let nudge = self.basis.settings.todo_nudge.nudge();
             // The journal is made to name the engine the request goes to first, as the chat's is; one that cannot be
             // written sends nothing and ends the run as any run's journal failure does.
@@ -1048,32 +1101,24 @@ impl Afloat<'_> {
                     .await
             }
         };
-        let (ended, whole, failed) =
-            match driver.drive(prompt, Place::Prompt).await.map_err(play)? {
-                Driven::Forced(exit) => {
-                    driver.cause = Some(Cause::Signal(exit));
-                    (
-                        Ended::Stopped(Stop::Cancelled),
-                        Err(Incomplete::Stopped(Stop::Cancelled)),
-                        None,
-                    )
-                }
-                Driven::Ended(Err(error)) => {
-                    let failure = Failure::Play(Box::new(PlayError::Run {
-                        at: Place::Prompt,
-                        error,
-                    }));
-                    (Ended::Failed, Ok(()), Some(failure))
-                }
-                Driven::Ended(Ok(end)) => {
-                    (Ended::Stopped(end.stop), Incomplete::of_end(&end), None)
-                }
-            };
-        let compaction = if failed.is_none()
-            && driver.cause.is_none()
-            && ended == Ended::Stopped(Stop::EndTurn)
-            && whole.is_ok()
-        {
+        let (mut ended, mut whole, mut failed) =
+            drive_turn(&mut driver, prompt).await.map_err(play)?;
+        let validated_json = match self.output_schema.as_ref() {
+            Some(schema) if is_clean_turn(failed.as_ref(), driver.cause, ended, &whole) => {
+                Box::pin(validate_or_repair(
+                    &mut driver,
+                    &session,
+                    schema,
+                    &mut ended,
+                    &mut whole,
+                    &mut failed,
+                ))
+                .await
+                .map_err(play)?
+            }
+            _ => None,
+        };
+        let compaction = if is_clean_turn(failed.as_ref(), driver.cause, ended, &whole) {
             compacted(&mut driver, &session, context)
                 .await
                 .map_err(play)?
@@ -1094,9 +1139,95 @@ impl Afloat<'_> {
             sandbox: &self.sandbox,
             tally: &driver.tally,
             show: self.basis.settings.show,
+            validated_json: validated_json.as_deref(),
         };
         finish(&mut driver.sink, &report, line.as_deref()).map_err(play)?;
         Ok(exit)
+    }
+}
+
+/// Appends the output schema instruction to the Phase 1 prompt only when `--output-schema` was passed.
+fn schema_prompt(prompt: String, schema: Option<&JsonSchema>) -> String {
+    match schema {
+        Some(schema) => format!(
+            "{prompt}\n\nWhen you finish, format your final answer as JSON matching this JSON Schema:\n{}",
+            schema.text()
+        ),
+        None => prompt,
+    }
+}
+
+/// Whether a turn ended cleanly with a whole answer and no error or external stop cause.
+fn is_clean_turn(
+    failed: Option<&Failure>,
+    cause: Option<Cause>,
+    ended: Ended,
+    whole: &Result<(), Incomplete>,
+) -> bool {
+    failed.is_none() && cause.is_none() && ended == Ended::Stopped(Stop::EndTurn) && whole.is_ok()
+}
+
+/// Drives one turn future to completion, mapping forced signals, run errors, and stop reasons into the verdict tuple.
+async fn drive_turn(
+    driver: &mut Driver<'_>,
+    task: impl Future<Output = Result<RunEnd, RunError>> + Send + 'static,
+) -> Result<(Ended, Result<(), Incomplete>, Option<Failure>), PlayError> {
+    Ok(match driver.drive(task, Place::Prompt).await? {
+        Driven::Forced(exit) => {
+            driver.cause = Some(Cause::Signal(exit));
+            (
+                Ended::Stopped(Stop::Cancelled),
+                Err(Incomplete::Stopped(Stop::Cancelled)),
+                None,
+            )
+        }
+        Driven::Ended(Err(error)) => {
+            let failure = Failure::Play(Box::new(PlayError::Run {
+                at: Place::Prompt,
+                error,
+            }));
+            (Ended::Failed, Ok(()), Some(failure))
+        }
+        Driven::Ended(Ok(end)) => (Ended::Stopped(end.stop), Incomplete::of_end(&end), None),
+    })
+}
+
+/// Phase 2 of `--output-schema`: validates the final answer text against `schema`, running at most one bounded repair
+/// turn on failure. Returns the serialized validated JSON on success, or sets `whole` to [`Incomplete::SchemaMismatch`].
+async fn validate_or_repair(
+    driver: &mut Driver<'_>,
+    session: &Session,
+    schema: &JsonSchema,
+    ended: &mut Ended,
+    whole: &mut Result<(), Incomplete>,
+    failed: &mut Option<Failure>,
+) -> Result<Option<String>, PlayError> {
+    let first_err = match schema.validate_text(driver.tally.text()) {
+        Ok(value) => return Ok(Some(value.to_string())),
+        Err(error) => error,
+    };
+    let repair_text = schema.repair_prompt(&first_err);
+    let repair = {
+        let (session, cancel) = (session.clone(), driver.cancel.clone());
+        async move {
+            session
+                .prompt(UserInput::typed(repair_text).answer_only(), cancel)
+                .await
+        }
+    };
+    let (r_ended, r_whole, r_failed) = drive_turn(driver, repair).await?;
+    *ended = r_ended;
+    *whole = r_whole;
+    *failed = r_failed;
+    if !is_clean_turn(failed.as_ref(), driver.cause, *ended, whole) {
+        return Ok(None);
+    }
+    match schema.validate_text(driver.tally.text()) {
+        Ok(value) => Ok(Some(value.to_string())),
+        Err(second_err) => {
+            *whole = Err(Incomplete::SchemaMismatch(second_err.summary()));
+            Ok(None)
+        }
     }
 }
 
@@ -1264,7 +1395,7 @@ fn finish(
     match sink.output {
         Output::Json => sink.stdout_line(&report.result_json())?,
         Output::Human | Output::Quiet => {
-            let text = report.tally.text();
+            let text = report.text();
             if !text.is_empty() {
                 let end = if text.ends_with('\n') { "" } else { "\n" };
                 write!(sink.out, "{}{end}", sink.stdout.text(text))

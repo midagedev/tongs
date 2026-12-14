@@ -15,6 +15,7 @@ use tongs_core::ids::{IdsError, ParseIdError, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::mcp::McpError;
 use tongs_core::run::{ConfigError, RunError, SessionError};
+use tongs_core::schema::SchemaError;
 use tongs_core::store::StoreError;
 use tongs_core::tools::{FrozenGlobError, ToolError, Unavailable};
 use tongs_core::units::Bytes;
@@ -154,6 +155,10 @@ pub(crate) enum Failure {
     /// after it was taken in; the config file's and the flag's are each refused by name where they are read, so this is
     /// the core's refusal of a pattern that passed both.
     FrozenGlob(FrozenGlobError),
+    /// `--output-schema FILE` could not be read from disk before the run started.
+    OutputSchemaRead { path: PathBuf, error: io::Error },
+    /// `--output-schema FILE` was not a valid JSON Schema document (or exceeded the size bound).
+    OutputSchema { path: PathBuf, error: SchemaError },
     /// The notes files cannot be used by `tongs memory`: a file that cannot be read or made, or an editor that cannot run.
     Memory(memory::Failed),
     /// The inbox or the outbox cannot be used, or `tongs send` cannot write its line.
@@ -564,6 +569,8 @@ impl Failure {
             | Self::SessionEngine(_)
             | Self::NotATerminal
             | Self::Memory(_)
+            | Self::OutputSchemaRead { .. }
+            | Self::OutputSchema { .. }
             // The inbox the person named cannot be read at its end.
             | Self::Session(SessionError::Inbox(_))
             | Self::DumbTerminal { .. } => Exit::Config,
@@ -969,6 +976,8 @@ impl fmt::Display for Failure {
             Self::Work { error, asker } => f.write_str(&inert(&work_refusal(error, *asker))),
             Self::Protect(error) => f.write_str(&protect_refusal(error)),
             Self::FrozenGlob(error) => write!(f, "{}", inert(&error.to_string())),
+            Self::OutputSchemaRead { path, error } => output_schema_read(f, path, error),
+            Self::OutputSchema { path, error } => output_schema_bad(f, path, error),
             Self::Memory(error) => error.fmt(f),
             Self::Mail(error) => error.fmt(f),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
@@ -988,6 +997,28 @@ impl fmt::Display for Failure {
 }
 
 impl std::error::Error for Failure {}
+
+fn output_schema_read(f: &mut fmt::Formatter<'_>, path: &Path, error: &io::Error) -> fmt::Result {
+    write!(
+        f,
+        "output_schema_unreadable: could not read `{}`: {error} — pass an existing UTF-8 JSON Schema file to --output-schema",
+        inert(&path.display().to_string())
+    )
+}
+
+fn output_schema_bad(f: &mut fmt::Formatter<'_>, path: &Path, error: &SchemaError) -> fmt::Result {
+    let raw = error.to_string();
+    let text = inert(&raw);
+    let raw_path = path.display().to_string();
+    let path_text = inert(&raw_path);
+    match text.split_once(" — ") {
+        Some((what, next)) => write!(f, "{what} (`{path_text}`) — {next}"),
+        None => write!(
+            f,
+            "{text} (`{path_text}`) — fix the JSON Schema file passed to --output-schema"
+        ),
+    }
+}
 
 #[cfg(test)]
 mod tests;

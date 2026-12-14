@@ -152,7 +152,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 38] = [
+pub(crate) const RUN_FLAGS: [Flag; 39] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -350,6 +350,12 @@ pub(crate) const RUN_FLAGS: [Flag; 38] = [
         short: None,
         value: Some("FILE"),
         about: "with a PROMPT: a text file the model's `tell` tool appends one JSON line to, `{\"at\":...,\"session\":...,\"turn\":...,\"text\":...}`, for whoever started this run to read while it works; without it the model has no such tool (a new session only: rules below)",
+    },
+    Flag {
+        name: "--output-schema",
+        short: None,
+        value: Some("FILE"),
+        about: "with a PROMPT: a JSON Schema file the final answer must match (two-phase: tools run unconstrained, then the final answer is validated with at most one bounded repair turn; a mismatch exits 79 as `schema_mismatch`)",
     },
     Flag {
         name: "--sandbox",
@@ -1114,6 +1120,8 @@ pub(crate) struct Agent {
     pub(crate) inbox: Option<PathBuf>,
     /// `--outbox`, as written: the file the `tell` tool appends to; with it the tool is listed.
     pub(crate) outbox: Option<PathBuf>,
+    /// `--output-schema`, as written: JSON Schema file validated against the final answer in phase 2.
+    pub(crate) output_schema: Option<PathBuf>,
 }
 
 /// The arguments of `tongs run`, checked for shape; their values are checked where they are used.
@@ -1861,7 +1869,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 24] = [
+const AGENT_ONLY: [&str; 25] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1886,6 +1894,7 @@ const AGENT_ONLY: [&str; 24] = [
     "--freeze",
     "--inbox",
     "--outbox",
+    "--output-schema",
 ];
 
 /// The flags only a script or `-p` run has, which `tongs run PROMPT` refuses by name.
@@ -2073,6 +2082,7 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         language: language_of(given)?,
         inbox: given.value("--inbox").map(PathBuf::from),
         outbox: given.value("--outbox").map(PathBuf::from),
+        output_schema: given.value("--output-schema").map(PathBuf::from),
     })
 }
 

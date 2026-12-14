@@ -103,6 +103,7 @@ fn report(tally: &crate::headless::tally::Tally) -> Report<'_> {
         sandbox: &Sandboxing::Enforced,
         tally,
         show: Show::default(),
+        validated_json: None,
     }
 }
 

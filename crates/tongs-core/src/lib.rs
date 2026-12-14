@@ -64,6 +64,7 @@ pub mod outcome;
 pub mod probe;
 pub mod projection;
 pub mod run;
+pub mod schema;
 pub mod sight;
 pub mod skills;
 pub mod sort;

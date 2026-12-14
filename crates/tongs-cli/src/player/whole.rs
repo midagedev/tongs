@@ -30,6 +30,8 @@ pub(crate) enum Incomplete {
     /// The run ended its turn with no answer of the model to read; the run's own record says there is one, so this is
     /// a defect in tongs.
     NoAnswer,
+    /// `--output-schema`: the final answer did not conform to the schema, even after one bounded repair turn.
+    SchemaMismatch(String),
 }
 
 impl Incomplete {
@@ -78,6 +80,7 @@ impl Incomplete {
             Self::Stopped(_) | Self::Finish(_) | Self::Empty | Self::EmptyTwice => {
                 "incomplete_answer"
             }
+            Self::SchemaMismatch(_) => "schema_mismatch",
             Self::NoAnswer => "internal",
         }
     }
@@ -85,7 +88,11 @@ impl Incomplete {
     /// The exit code: an answer that is not whole is its own code; a run with no answer to read is a defect.
     pub(crate) const fn exit(&self) -> Exit {
         match self {
-            Self::Stopped(_) | Self::Finish(_) | Self::Empty | Self::EmptyTwice => Exit::Incomplete,
+            Self::Stopped(_)
+            | Self::Finish(_)
+            | Self::Empty
+            | Self::EmptyTwice
+            | Self::SchemaMismatch(_) => Exit::Incomplete,
             Self::NoAnswer => Exit::Internal,
         }
     }
@@ -155,6 +162,10 @@ impl fmt::Display for Incomplete {
             ),
             Self::NoAnswer => f.write_str(
                 "the run ended with no answer of the model to read — this is a defect in tongs; report it",
+            ),
+            Self::SchemaMismatch(detail) => write!(
+                f,
+                "{detail} — adjust the prompt or schema passed to --output-schema and run again"
             ),
         }
     }

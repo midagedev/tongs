@@ -344,7 +344,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--idle-timeout SECONDS] [--json [--json-deltas WORD] | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
     out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--no-skills] [--no-page-check] [--sandbox NAME]\n");
     out.push_str("                 [--shell-env NAME]... [--effort WORD] [--language NAME] [--add-dir PATH]... [--freeze GLOB]...\n");
-    out.push_str("                 [--inbox FILE] [--outbox FILE]\n\n");
+    out.push_str("                 [--inbox FILE] [--outbox FILE] [--output-schema FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
     flag_rows(&mut out, &RUN_FLAGS);
     out.push('\n');

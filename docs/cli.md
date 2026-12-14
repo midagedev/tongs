@@ -99,6 +99,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--no-page-check` | with a PROMPT: as `tongs chat --no-page-check` |
 | `--inbox FILE` | with a PROMPT: a file whoever started the run appends messages to, one JSON line each; the run reads them between requests, and goes on instead of ending when one is waiting |
 | `--outbox FILE` | with a PROMPT: give the model of a new session a `tell` tool that appends one JSON line to this file, for whoever started the run; not with `--no-tools` |
+| `--output-schema FILE` | with a PROMPT: validate the final answer against the JSON Schema in FILE (two-phase: tools run unconstrained, then the final answer is validated with at most one bounded repair turn; exits 79 as `schema_mismatch` on mismatch) |
 | `--sandbox NAME` | with a PROMPT: `work-folder` or `off`, as `tongs chat --sandbox`; `work-folder` asked for by name where this machine cannot enforce it ends the run before its first request (exit 78) |
 | `--shell-env NAME` | with a PROMPT: repeatable, as `tongs chat --shell-env` |
 | `--effort WORD` | with a PROMPT: as `tongs chat --effort` |

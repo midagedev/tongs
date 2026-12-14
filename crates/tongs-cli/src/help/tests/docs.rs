@@ -611,6 +611,12 @@ const FLAGS: &[(&str, Link)] = &[
     ),
     ("--quiet", Link::PerCommand("the output form of one run")),
     (
+        "--output-schema",
+        Link::PerCommand(
+            "validates the final answer of one `tongs run PROMPT` against a JSON Schema",
+        ),
+    ),
+    (
         "--session",
         Link::PerCommand("which session this command opens"),
     ),

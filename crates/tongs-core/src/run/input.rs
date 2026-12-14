@@ -4,6 +4,27 @@ use std::sync::Arc;
 
 use crate::entry::{Entry, NoteEntry, Origin, UserEntry};
 
+/// How a turn runs: normally (allowing tool calls up to the session limit) or as a single synthesis turn with no tool
+/// execution (`tool_choice: "none"` when tools are listed).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum TurnMode {
+    /// Standard turn loop with tools enabled up to the harness turn limit.
+    #[default]
+    Normal,
+    /// Single-turn answer only: sets `tool_choice: "none"` when tools are listed and never executes tool calls.
+    AnswerOnly,
+}
+
+impl TurnMode {
+    /// Effective maximum turn count for this mode given the harness's configured `limit`.
+    pub(crate) const fn max_turns(self, limit: u32) -> u32 {
+        match self {
+            Self::Normal => limit,
+            Self::AnswerOnly => 1,
+        }
+    }
+}
+
 /// One input to [`super::Session::prompt`]: one or more parts, each written as a `user` entry; consecutive user
 /// entries render as one message, their texts joined by a blank line (design §3.4). The host may put notes before
 /// the parts ([`UserInput::noted`]): each is written as a `note` entry first, and joins the same message.
@@ -13,6 +34,8 @@ pub struct UserInput {
     notes: Vec<NoteEntry>,
     /// The parts in order; never empty.
     parts: Vec<UserEntry>,
+    /// Whether this prompt runs a normal tool loop or a single answer-only turn.
+    mode: TurnMode,
 }
 
 impl UserInput {
@@ -32,6 +55,7 @@ impl UserInput {
                 origin,
                 image: None,
             }],
+            mode: TurnMode::Normal,
         }
     }
 
@@ -64,6 +88,19 @@ impl UserInput {
     #[must_use]
     pub fn notes(&self) -> &[NoteEntry] {
         &self.notes
+    }
+
+    /// Bounds this prompt to a single answer-only turn: sets `tool_choice` to `none` when tools are listed and never
+    /// executes tool calls (for example, a structured-output repair turn).
+    #[must_use]
+    pub fn answer_only(mut self) -> Self {
+        self.mode = TurnMode::AnswerOnly;
+        self
+    }
+
+    /// The execution mode for this prompt.
+    pub(crate) const fn mode(&self) -> TurnMode {
+        self.mode
     }
 
     /// The notes and then the parts, to be written in that order.

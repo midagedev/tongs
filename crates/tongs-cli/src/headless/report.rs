@@ -224,9 +224,16 @@ pub(crate) struct Report<'a> {
     pub(crate) tally: &'a Tally,
     /// What the summary line shows of the speed (`show.speed`): the result and `/stats` carry every figure whatever it is.
     pub(crate) show: Show,
+    /// Validated JSON string extracted under `--output-schema`, overriding raw `tally.text()` on stdout and `result.text`.
+    pub(crate) validated_json: Option<&'a str>,
 }
 
 impl Report<'_> {
+    /// The final text emitted on stdout and as `result.text`: validated JSON when `--output-schema` matched, else the
+    /// last turn's text.
+    pub(crate) fn text(&self) -> &str {
+        self.validated_json.unwrap_or_else(|| self.tally.text())
+    }
     /// The word for what stopped the run beyond the run itself: `timeout`, `signal`, or none.
     const fn cause_name(&self) -> Option<&'static str> {
         match self.cause {
@@ -261,7 +268,7 @@ impl Report<'_> {
             "exit": self.exit.name(),
             "code": self.exit.code(),
             "session": self.session.map(|id| id.to_string()),
-            "text": tally.text(),
+            "text": self.text(),
             "turns": tally.turns(),
             "tool_calls": tally.calls(),
             "refusals": kinds,

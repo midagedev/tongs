@@ -15,7 +15,7 @@ use super::calls::{Answering, Halt, Open, TurnCalls};
 use super::compact::Summarized;
 use super::error::RunError;
 use super::idle::{Pulse, idle_within};
-use super::input::{RunEnd, Stop, UserInput};
+use super::input::{RunEnd, Stop, TurnMode, UserInput};
 use super::price;
 use super::repeats::Repeats;
 use super::requests::{ThisRequest, reported};
@@ -513,6 +513,19 @@ impl<'s, 'c> Run<'s, 'c> {
         }
     }
 
+    /// Builds the wire request for one turn, stripping tool calls when `mode` is [`TurnMode::AnswerOnly`].
+    fn turn_request(&self, ask: Ask, mode: TurnMode) -> Result<ChatRequest, JournalError> {
+        let request = self
+            .state
+            .projection
+            .request(ask.fields(self.state.fields.clone()))
+            .map_err(JournalError::from)?;
+        Ok(match mode {
+            TurnMode::Normal => request,
+            TurnMode::AnswerOnly => request.without_calls(),
+        })
+    }
+
     /// The run from its input to its end, before the closing sync: the input appended, then turn after turn until an
     /// answer without calls, a limit, the token or a failure.
     async fn turns(
@@ -525,11 +538,13 @@ impl<'s, 'c> Run<'s, 'c> {
         // not the input, not a policy.
         self.sendable_to_engine()?;
         self.policy_start().await?;
+        let mode = input.as_ref().map_or(TurnMode::Normal, UserInput::mode);
         if let Some(input) = input {
             last = self.enter(input, last).await?;
         }
         let ctx = self.ctx;
         let limits = &ctx.seats.limits;
+        let max_turns = mode.max_turns(limits.turns);
         let mut turns: u32 = 0;
         let mut slips = Slips::NONE;
         let mut cuts = Cuts::NONE;
@@ -542,7 +557,7 @@ impl<'s, 'c> Run<'s, 'c> {
             }
             // The last turn is asked for after the limit was reached: it is the one request past the limit.
             let last_turn = ask == Ask::Limit;
-            if turns >= limits.turns && !last_turn {
+            if turns >= max_turns && !last_turn {
                 break Stop::TurnLimit;
             }
             // A turn boundary (design §7.8): what waits in the inbox is written before the request is built. The one
@@ -553,17 +568,13 @@ impl<'s, 'c> Run<'s, 'c> {
                 last = self.tell_time(last).await?;
             }
             if last_turn {
-                let note = NoteEntry::of(NoteKind::Limit, limit_note(limits.turns));
+                let note = NoteEntry::of(NoteKind::Limit, limit_note(max_turns));
                 last = self.append_note(note).await?;
             }
             turns = turns.saturating_add(1);
             self.made.begin(turns);
             ctx.events.send(Event::TurnStarted { turn: turns });
-            let request = self
-                .state
-                .projection
-                .request(ask.fields(self.state.fields.clone()))
-                .map_err(JournalError::from)?;
+            let request = self.turn_request(ask, mode)?;
             let sent = self.sent(&request);
             let sending = self.complete(&request, cancel, Asking::Turn).await;
             self.earlier = self.earlier.after(&sending);
@@ -571,7 +582,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 Sending::Answered(heard) => {
                     let asked = Asked {
                         ask,
-                        room: Room::after(turns, limits.turns, cancel.is_cancelled()),
+                        room: Room::after(turns, max_turns, cancel.is_cancelled()),
                     };
                     self.answered(turns, &request, sent, *heard, asked).await?
                 }
@@ -604,9 +615,9 @@ impl<'s, 'c> Run<'s, 'c> {
                 }
                 Next::Stop(stop) => break stop,
             };
-            if last_turn {
+            if last_turn || mode == TurnMode::AnswerOnly {
                 // None of its calls runs: each is answered `turn_limit`, and the run ends.
-                last = self.limited(calls, limits.turns).await?;
+                last = self.limited(calls, max_turns).await?;
                 break Stop::TurnLimit;
             }
             let prompt = prompt_of(&decided.entry);
@@ -639,7 +650,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 Upkept::Cancelled => break Stop::Cancelled,
             }
             // The limit is reached with the last turn's calls answered: one more request, to say where the run stands.
-            if turns >= limits.turns {
+            if turns >= max_turns {
                 ask = Ask::Limit;
             }
         };

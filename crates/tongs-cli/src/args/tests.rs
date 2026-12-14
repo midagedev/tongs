@@ -154,6 +154,7 @@ fn the_flag_table_and_the_parser_agree() {
             // 2026-12-12: the inbox and the outbox of `tongs run PROMPT`, in the order `--help` lists them.
             "--inbox",
             "--outbox",
+            "--output-schema",
             // 2026-12-11: the sandbox level, the one flag a prompt run took from the chat's table.
             "--sandbox",
             // 2026-12-12: the variables the shell is handed by name, repeatable, beside the sandbox that confines it.
@@ -1447,6 +1448,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             language: None,
             inbox: None,
             outbox: None,
+            output_schema: None,
         }
     );
 }
@@ -1455,7 +1457,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
 fn every_flag_of_a_prompt_run_is_read() {
     let args = agent(
         "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --idle-timeout 120 --json --work /w \
-         --session 0a --here --no-mcp --no-memory --no-skills --no-page-check --sandbox work-folder --no-project-file --system none",
+         --session 0a --here --no-mcp --no-memory --no-skills --no-page-check --sandbox work-folder --no-project-file --system none --output-schema out.schema.json",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -1495,6 +1497,7 @@ fn every_flag_of_a_prompt_run_is_read() {
             language: None,
             inbox: None,
             outbox: None,
+            output_schema: Some(PathBuf::from("out.schema.json")),
         }
     );
     let quiet = agent("run --endpoint http://h:1 x -c --quiet --no-tools")
