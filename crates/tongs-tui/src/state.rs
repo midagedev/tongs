@@ -48,7 +48,7 @@ use crate::style::{Depth, Palette, Theme};
 use crate::text::Line;
 use crate::todo::{End, TodoList};
 use crate::tree::TreeModel;
-use crate::view::{needed, plan};
+use crate::view::{LIVE_THOUGHT_DELAY_MS, needed, plan};
 pub(crate) use mode::{
     Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, Reasoning, Run, RunningTool,
     Stage, Work,
@@ -567,11 +567,17 @@ impl State {
             } => None,
             Activity::Deciding { card, .. } => Some(card.since),
         };
+        let delay = run.reasoning.iter().filter_map(|thought| {
+            LIVE_THOUGHT_DELAY_MS
+                .checked_sub(self.now.since(thought.since))
+                .filter(|&wait| wait > 0)
+        });
         status
             .into_iter()
             .chain(run.tools.iter().map(|tool| tool.since))
             .chain(run.reasoning.iter().map(|thought| thought.since))
             .map(|since| COUNTER_MS - self.now.since(since) % COUNTER_MS)
+            .chain(delay)
             .min()
             .unwrap_or(COUNTER_MS)
     }
@@ -720,6 +726,7 @@ impl State {
     }
 
     fn thought_row(&mut self, reasoning: &Reasoning) {
+        let expanded = self.thought_all;
         self.thought_all = false;
         if reasoning.full().trim().is_empty() {
             return;
@@ -730,9 +737,13 @@ impl State {
         let lines = match self.show.thinking() {
             Thinking::Full => {
                 let mut rows = thought_rows(reasoning.full(), self.cols, self.palette);
-                let cut = rows.len().saturating_sub(THOUGHT_ROWS);
-                let kept = rows.split_off(cut);
-                let earlier = cut.saturating_add(reasoning.dropped());
+                let (earlier, kept) = if expanded {
+                    (reasoning.dropped(), rows)
+                } else {
+                    let cut = rows.len().saturating_sub(THOUGHT_ROWS);
+                    let kept = rows.split_off(cut);
+                    (cut.saturating_add(reasoning.dropped()), kept)
+                };
                 std::iter::once(thought_head(took, earlier, self.cols, self.palette))
                     .chain(kept)
                     .collect()
@@ -2160,7 +2171,7 @@ mod tests {
     };
     use crate::msg::{Decision, Mods};
     use crate::testutil::Lcg;
-    use crate::view::view;
+    use crate::view::{LIVE_THOUGHT_MIN_ROWS, view};
 
     fn queued(s: &State) -> Vec<String> {
         s.mode.run().map_or_else(Vec::new, |run| {
@@ -3377,6 +3388,99 @@ mod tests {
         assert!(
             !rows.last().is_some_and(|row| row.contains("^E")),
             "no hint for a key the composer has: {rows:?}"
+        );
+    }
+
+    #[test]
+    fn ctrl_e_expanded_thought_stays_expanded_when_committed() {
+        let mut s = state(80, 24);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        let line = "a row of the thought, long enough to be a row of its own\n";
+        event(
+            &mut s,
+            UiEvent::ReasoningDelta {
+                text: line.repeat(30),
+            },
+        );
+        at(&mut s, 1_000);
+        assert_eq!(
+            reduce(&mut s, Msg::Key(Key::ctrl('e'))),
+            [],
+            "Ctrl-E toggles expanded thought locally with no host effect"
+        );
+        event(&mut s, delta("Answer."));
+        let shown = committed(&mut s);
+        let body_rows = shown.iter().filter(|row| row.starts_with("  ")).count();
+        assert_eq!(
+            body_rows, 30,
+            "expanded thought commits all 30 rows instead of collapsing to 10: {shown:?}"
+        );
+        assert!(
+            shown[0].starts_with("· thought for 1s") && !shown[0].contains("earlier lines"),
+            "expanded thought head reports no cut lines: {:?}",
+            shown[0]
+        );
+    }
+
+    #[test]
+    fn short_thought_does_not_flash_live_section_before_delay_and_commits_cleanly() {
+        let mut s = state(66, 24);
+        type_text(&mut s, "q");
+        enter(&mut s);
+        committed(&mut s);
+        event(
+            &mut s,
+            UiEvent::ReasoningDelta {
+                text: "Quick check.\nOnly two rows.".to_owned(),
+            },
+        );
+        at(&mut s, 300);
+        let (rows, _) = screen(&s);
+        assert!(
+            !rows.iter().any(|row| row.contains("· thinking…")),
+            "1-2 row thought under {LIVE_THOUGHT_DELAY_MS} ms must not flash open the live section: {rows:?}",
+        );
+        event(&mut s, delta("Done."));
+        let shown = committed(&mut s);
+        assert!(
+            shown.iter().any(|row| row.contains("Quick check.")),
+            "short thought still commits cleanly on end: {shown:?}"
+        );
+
+        let mut slow = state(66, 24);
+        type_text(&mut slow, "q");
+        enter(&mut slow);
+        committed(&mut slow);
+        event(
+            &mut slow,
+            UiEvent::ReasoningDelta {
+                text: "Brief line.".to_owned(),
+            },
+        );
+        at(&mut slow, LIVE_THOUGHT_DELAY_MS);
+        let (rows, _) = screen(&slow);
+        assert!(
+            rows.iter().any(|row| row.contains("· thinking…")),
+            "short thought reaching {LIVE_THOUGHT_DELAY_MS} ms opens the live section: {rows:?}",
+        );
+
+        let mut tall = state(66, 24);
+        type_text(&mut tall, "q");
+        enter(&mut tall);
+        committed(&mut tall);
+        event(
+            &mut tall,
+            UiEvent::ReasoningDelta {
+                text: "line 1\nline 2\nline 3".to_owned(),
+            },
+        );
+        at(&mut tall, 100);
+        let (rows, _) = screen(&tall);
+        assert!(
+            rows.iter().any(|row| row.contains("· thinking…")),
+            "thought exceeding {LIVE_THOUGHT_MIN_ROWS} rows opens immediately without delay: {rows:?}",
         );
     }
 

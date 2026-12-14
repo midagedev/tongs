@@ -106,6 +106,11 @@ fn wants(state: &State) -> Wants {
     }
 }
 
+// PIN(2026-12-14): [d] issue #32 — short 1-2 row thoughts finishing in 0.3 s in recorded sessions [r: issue #32]
+// flashed the live thinking section; delay opening below 500 ms unless the thought grows past 2 rows.
+pub(crate) const LIVE_THOUGHT_MIN_ROWS: usize = 2;
+pub(crate) const LIVE_THOUGHT_DELAY_MS: u64 = 500;
+
 fn thought_want(state: &State) -> u16 {
     let Some(reasoning) = state.mode.run().and_then(|run| run.reasoning.as_ref()) else {
         return 0;
@@ -115,6 +120,12 @@ fn thought_want(state: &State) -> u16 {
         Thinking::Line => 0,
         Thinking::Full => {
             let rows = thought_rows(reasoning.full(), state.cols, state.palette).len();
+            if !state.thought_all
+                && rows <= LIVE_THOUGHT_MIN_ROWS
+                && state.now.since(reasoning.since) < LIVE_THOUGHT_DELAY_MS
+            {
+                return 0;
+            }
             let room = if state.thought_all {
                 usize::MAX
             } else {
