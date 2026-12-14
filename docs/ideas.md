@@ -65,3 +65,5 @@ workers explore distinct optimization targets, hill-climb cheap fidelity-tested 
   opt-in content-hashed line-anchor edit mode (`line:hash|` tags on `read` output targeted by `edit`, eliminating
   verbatim whitespace reproduction loops on 8B–35B local models `[r: hashline 2026]`) `[u]`.
 - **Replay.** Run a journal again against another engine or model and show what changed; `tongs run` is half of it.
+
+See [local-llm-asks.md](local-llm-asks.md) for the survey these and the next features were chosen from.
