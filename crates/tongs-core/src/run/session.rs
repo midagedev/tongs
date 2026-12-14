@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::check;
 use super::compact;
-use super::counting::Counting;
+use super::counting::Countings;
 use super::deadline::{Deadline, Timing};
 use super::error::{RunError, SessionError};
 use super::harness::{Limits, ToolSeat};
@@ -78,7 +78,7 @@ pub(crate) struct State {
     pub(crate) recorded: Recorded,
     pub(crate) inbox: Wiring,
     pub(crate) upkeep: Upkeep,
-    pub(crate) counting: Counting,
+    pub(crate) countings: Countings,
     pub(crate) timing: Timing,
     pub(crate) nudge: Nudge,
     pub(crate) todo: TodoTracker,
@@ -114,7 +114,7 @@ impl State {
             recorded,
             inbox: Wiring::Off,
             upkeep: Upkeep::Off,
-            counting: Counting::Untried,
+            countings: Countings::default(),
             timing: Timing::Open,
             nudge: Nudge::Off,
             todo,

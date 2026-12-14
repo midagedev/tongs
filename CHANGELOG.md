@@ -29,14 +29,18 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   no other tag. A server that names none is said unknown once, and the configured number stands (`docs/servers.md`).
 - **A request near the compaction line is counted first.** Where the server offers
   `POST /v1/chat/completions/input_tokens`, a request is counted when the last prompt is within 8192 tokens of the line
-  (at most one count before each send, 2 s each), and compacted before it is sent when the count is over. A server whose answer
-  is `404` or `501` has no such route: that is named once and the last prompt's count is the estimate for the rest of
-  the session. A count that times out, cannot connect or answers otherwise is the estimate for that turn only, and the
-  next request near the line is counted again.
+  (at most one count before each turn, 2 s each; an ask again inside the turn after a compaction is not counted again),
+  and compacted before it is sent when the count is over. Whether an engine counts is that engine's own fact: after
+  `/model` the engine moved to is asked on its own route, and the one moved away from keeps what was found. A count route
+  that answers `404`, `405` or `501`, or `200` with a body that is not JSON, with no number, or with `input_tokens: 0`,
+  is no count route: that is named once (one row in the chat, one line on the standard error of `tongs run`, a
+  `context_counted` event in `--json`), the engine is asked no more, and the last prompt's count is the estimate for the
+  rest of the session on that engine. A count that times out, cannot connect or answers another status is the estimate
+  for that turn only, named each time, and the next request near the line is counted again.
 - **A refusal as too long is named, and tried once more.** A `400` of type `exceed_context_size_error` (with
   `n_prompt_tokens` and `n_ctx` where the server sends them), or an empty answer cut at `length` near the window, is a
-  row with both numbers; the run compacts once and asks again inside the same turn (`--max-turns 1` still sends it),
-  and a second one ends the turn with `context_full`.
+  row with both numbers; the run compacts once and asks again inside the same turn (`--max-turns 1` still sends it; the
+  empty cut is no turn of its own and does not count as a cut), and a second one ends the turn with `context_full`.
   `--json` has `context_overflow` and `context_counted` events.
 - **`tongs doctor` has a `window` row and a `count` row:** the loaded window and where it was read, the configured one,
   the verdict (`match`, `smaller`, `larger`, `loaded`, `unknown`), and whether the count route answers, at the path it

@@ -258,12 +258,13 @@ pub enum CountRefusal {
 
 impl CountRefusal {
     #[must_use]
-    pub const fn route_is_absent(&self) -> bool {
+    pub const fn ends_asking(&self) -> bool {
         match self {
-            Self::Status(404 | 501) | Self::NoRoute => true,
-            Self::Status(_)
+            Self::Status(404 | 405 | 501)
+            | Self::NoRoute
             | Self::NoCount
-            | Self::Malformed { .. }
+            | Self::Malformed { .. } => true,
+            Self::Status(_)
             | Self::Unreachable { .. }
             | Self::TimedOut { .. }
             | Self::Cancelled => false,

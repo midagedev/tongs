@@ -13,8 +13,8 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use tongs_fake::{
-    Answer, CountRoute, FakeServer, Finish, Profile, PropsRoute, RecordedRequest, Reply, Tokens,
-    ToolCallReply, WindowRoute,
+    Answer, CountRoute, ErrorCode, ErrorObject, FakeServer, Finish, Page, Profile, PropsRoute,
+    RecordedRequest, Reply, StatusCode, Tokens, ToolCallReply, WindowRoute,
 };
 
 use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
@@ -414,7 +414,7 @@ async fn a_count_is_at_most_one_request_a_turn_and_a_route_that_is_not_there_is_
     for (route, counts, said) in [(CountRoute::InputTokens, 2, 0), (CountRoute::Absent, 1, 1)] {
         let server = llama(
             32_768,
-            route,
+            route.clone(),
             vec![listing(), listing(), Reply::text("Done.")],
         )
         .await?;
@@ -440,6 +440,244 @@ async fn a_count_is_at_most_one_request_a_turn_and_a_route_that_is_not_there_is_
             .count();
         assert_eq!(refused, said, "{route:?}: {lines:?}");
     }
+    Ok(())
+}
+
+fn too_long() -> Reply {
+    Reply::Error {
+        status: StatusCode::BAD_REQUEST,
+        error: ErrorObject::new(
+            "exceed_context_size_error",
+            "request (17000 tokens) exceeds the available context size (16384 tokens), try increasing it",
+        )
+        .with_code(ErrorCode::Number(400))
+        .with_number("n_prompt_tokens", 17_000)
+        .with_number("n_ctx", 16_384),
+        retry_after: None,
+    }
+}
+
+#[tokio::test]
+async fn a_count_route_that_is_not_there_or_counts_nothing_is_named_once_on_stderr_and_asked_no_more()
+-> Res<()> {
+    let refused = r#"{"error":{"code":405,"message":"POST is not allowed here, use GET","type":"invalid_request_error"}}"#;
+    let cases = [
+        ("404", CountRoute::Absent, "http_404"),
+        (
+            "405",
+            CountRoute::Page(Page::status(StatusCode::METHOD_NOT_ALLOWED, refused)),
+            "http_405",
+        ),
+        (
+            "501",
+            CountRoute::Page(Page::status(
+                StatusCode::NOT_IMPLEMENTED,
+                r#"{"error":{"code":501,"message":"This server does not support the count endpoint.","type":"not_supported_error"}}"#,
+            )),
+            "http_501",
+        ),
+        (
+            "a 200 that is HTML",
+            CountRoute::Page(Page::Body {
+                content_type: "text/html; charset=utf-8".to_owned(),
+                body: "<html><body><h1>It works!</h1></body></html>".to_owned(),
+            }),
+            "count_malformed",
+        ),
+        (
+            "a 200 with no number",
+            CountRoute::Page(Page::json(r#"{"object":"response.input_tokens"}"#)),
+            "no_count",
+        ),
+        (
+            "a 200 that counts 0",
+            CountRoute::Page(Page::json(
+                r#"{"object":"response.input_tokens","input_tokens":0}"#,
+            )),
+            "count_malformed",
+        ),
+    ];
+    let mut report = Vec::new();
+    for (name, route, said) in cases {
+        let server = llama(
+            32_768,
+            route,
+            vec![listing(), listing(), Reply::text("Done.")],
+        )
+        .await?;
+        let rig = Rig::new()?;
+        let config = rig.config(&server.url(), Some(32_768))?;
+        let ran = rig.run(&config, &[], &bulk(18_000)).await?;
+        let mut problems = Vec::new();
+        if ran.code != Some(OK) {
+            problems.push(format!("the run exited with {:?}", ran.code));
+        }
+        let turns = requests(&server, CHAT).len();
+        if turns != 3 {
+            problems.push(format!("{turns} turns reached the server, not three"));
+        }
+        let asked = requests(&server, COUNT).len();
+        if asked != 1 {
+            problems.push(format!(
+                "the route was asked {asked} times, not once at the first turn near the line"
+            ));
+        }
+        let lines = ran.stderr.matches("context_count_absent").count();
+        if lines != 1 {
+            problems.push(format!("{lines} stderr lines named it, not one"));
+        }
+        if !ran.stderr.contains(&format!(
+            "context_count_absent: the server counted nothing ({said}"
+        )) {
+            problems.push(format!("no line names {said}"));
+        }
+        if !ran.stdout.contains("Done.") {
+            problems.push("the turn did not go on by the estimate".to_owned());
+        }
+        if !problems.is_empty() {
+            report.push(format!("{name}: {problems:?}"));
+        }
+    }
+    assert!(report.is_empty(), "{report:#?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_count_route_that_answers_5xx_is_asked_again_at_the_next_near_line_turn_and_named_each_time()
+-> Res<()> {
+    let loading = r#"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#;
+    let server = llama(
+        32_768,
+        CountRoute::Page(Page::status(StatusCode::SERVICE_UNAVAILABLE, loading)),
+        vec![listing(), listing(), Reply::text("Done.")],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(32_768))?;
+    let ran = rig.run(&config, &[], &bulk(18_000)).await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        requests(&server, COUNT).len(),
+        2,
+        "a 503 may pass, so each turn near the line asks again"
+    );
+    assert_eq!(
+        ran.stderr.matches("context_count_unavailable").count(),
+        2,
+        "each turn that counted nothing says so:\n{}",
+        ran.stderr
+    );
+    assert_eq!(
+        ran.stderr.matches("http_503").count(),
+        2,
+        "each line names the status:\n{}",
+        ran.stderr
+    );
+    assert_eq!(
+        ran.stderr.matches("context_count_absent").count(),
+        0,
+        "a 5xx is not a route that is not there:\n{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_retry_after_a_compaction_inside_the_turn_is_not_counted_again() -> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::InputTokens,
+        vec![
+            Reply::text("First."),
+            too_long(),
+            Reply::text(SUMMARY),
+            Reply::text("Second."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let first = rig.run(&config, JSON, &bulk(4_500)).await?;
+    assert_eq!(first.code, Some(OK), "{}\n{}", first.stdout, first.stderr);
+    let second = rig.run(&config, CONTINUE, "again").await?;
+    assert_eq!(
+        second.code,
+        Some(OK),
+        "{}\n{}",
+        second.stdout,
+        second.stderr
+    );
+    assert_eq!(
+        statuses(&server),
+        [200, 400, 200, 200],
+        "the first turn; the second counted under the line and sent, and refused by the server; the summary; the second again"
+    );
+    assert_eq!(
+        requests(&server, COUNT).len(),
+        1,
+        "one count for the one turn: the ask after the compaction is that turn's own and is not counted"
+    );
+    let lines = objects(&second.stdout)?;
+    let counted = of_kind(&lines, "context_counted");
+    assert_eq!(counted.len(), 1, "{lines:?}");
+    assert!(
+        counted[0]["tokens"]
+            .as_u64()
+            .is_some_and(|tokens| tokens < 12_288),
+        "the count was under the line, so the request went out: {lines:?}"
+    );
+    assert_eq!(of_kind(&lines, "turn_started").len(), 1, "{lines:?}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_overflow_asked_again_inside_its_turn_does_not_make_a_later_turn_s_overflow_a_second_one()
+-> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::Absent,
+        vec![
+            Reply::text("First."),
+            Reply::text("Second."),
+            too_long(),
+            Reply::text(SUMMARY),
+            listing(),
+            listing(),
+            too_long(),
+            Reply::text(SUMMARY),
+            Reply::text("Done."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    for prompt in ["one", "two"] {
+        let ran = rig.run(&config, &["--json"], prompt).await?;
+        assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    }
+    let third = rig.run(&config, &["--json", "-c"], "three").await?;
+    assert_eq!(third.code, Some(OK), "{}\n{}", third.stdout, third.stderr);
+    assert_eq!(
+        statuses(&server),
+        [200, 200, 400, 200, 200, 200, 400, 200, 200],
+        "two runs; then refused, the summary, the ask again, a turn, a turn, refused, a summary, the ask again"
+    );
+    let lines = objects(&third.stdout)?;
+    let remedies: Vec<&str> = of_kind(&lines, "context_overflow")
+        .iter()
+        .filter_map(|line| line["remedy"].as_str())
+        .collect();
+    assert_eq!(
+        remedies,
+        ["compacts", "compacts"],
+        "the turn after the retried one answered, so its overflow is the first of its own: {lines:?}"
+    );
+    assert_eq!(of_kind(&lines, "turn_started").len(), 3, "{lines:?}");
+    assert_eq!(
+        of_kind(&lines, "run_ended")[0]["stop"],
+        "end_turn",
+        "{lines:?}"
+    );
     Ok(())
 }
 
@@ -681,6 +919,61 @@ async fn an_empty_answer_cut_at_length_near_the_window_is_named_compacted_once_a
 }
 
 #[tokio::test]
+async fn an_empty_answer_cut_at_length_near_the_window_is_asked_again_inside_the_turn_so_one_turn_is_enough()
+-> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::Absent,
+        vec![
+            Reply::text("First."),
+            empty_at_length(),
+            Reply::text(SUMMARY),
+            Reply::text("Second."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let first = rig.run(&config, JSON, &bulk(7_000)).await?;
+    assert_eq!(first.code, Some(OK), "{}\n{}", first.stdout, first.stderr);
+    let second = rig.run(&config, CONTINUE_ONE_TURN, "again").await?;
+    assert_eq!(
+        statuses(&server),
+        [200, 200, 200, 200],
+        "the first run; then the empty cut, the summary, and the ask after the compaction, inside the one turn the run was \
+         given"
+    );
+    assert_eq!(
+        second.code,
+        Some(OK),
+        "{}\n{}",
+        second.stdout,
+        second.stderr
+    );
+    let lines = objects(&second.stdout)?;
+    assert_eq!(
+        of_kind(&lines, "turn_started").len(),
+        1,
+        "the ask after the compaction is the same turn: {lines:?}"
+    );
+    let overflows = of_kind(&lines, "context_overflow");
+    assert_eq!(overflows.len(), 1, "{lines:?}");
+    assert_eq!(overflows[0]["remedy"], "compacts", "{lines:?}");
+    assert!(
+        second.stdout.contains("Second."),
+        "the answer after the compaction arrived: {}",
+        second.stdout
+    );
+    let ended = of_kind(&lines, "run_ended");
+    assert_eq!(
+        (ended[0]["stop"].as_str(), ended[0]["turns"].as_u64()),
+        (Some("end_turn"), Some(1)),
+        "the turn ended with the answer, not as cut at length: {lines:?}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn an_empty_answer_cut_at_length_far_from_the_window_is_the_ordinary_cut_and_no_overflow_is_named()
 -> Res<()> {
     let server = llama(
@@ -847,7 +1140,7 @@ async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_coun
         count_row,
     } in cases
     {
-        let text = doctored(window, count, context, &[]).await?;
+        let text = doctored(window, count.clone(), context, &[]).await?;
         assert_eq!(text.code, Some(0), "{}\n{}", text.stdout, text.stderr);
         let shown = flat(&text.stdout);
         assert!(shown.contains(row), "{row}\n{shown}");

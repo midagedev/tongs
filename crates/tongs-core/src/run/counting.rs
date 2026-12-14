@@ -1,7 +1,7 @@
 use std::fmt;
 
 use super::timer::Timer;
-use crate::engine::{CancellationToken, CountRefusal, Counted, Engine};
+use crate::engine::{CancellationToken, CountRefusal, Counted, Engine, EngineId};
 use crate::units::{Millis, Tokens};
 use crate::wire::ChatRequest;
 
@@ -40,14 +40,47 @@ impl Counting {
     }
 
     pub(crate) fn after(&self, counted: &Counted) -> Self {
-        match (self, counted) {
-            (Self::Untried | Self::Server, Counted::Tokens(_))
-            | (Self::Server, Counted::Refused(_)) => Self::Server,
-            (Self::Untried, Counted::Refused(why)) if why.route_is_absent() => {
-                Self::Absent(why.clone())
-            }
-            (Self::Untried, Counted::Refused(_)) => Self::Untried,
-            (Self::Absent(_), Counted::Tokens(_) | Counted::Refused(_)) => self.clone(),
+        match counted {
+            Counted::Tokens(_) => Self::Server,
+            Counted::Refused(why) if why.ends_asking() => Self::Absent(why.clone()),
+            Counted::Refused(_) => match self {
+                Self::Server => Self::Server,
+                Self::Untried | Self::Absent(_) => self.clone(),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct Countings {
+    engines: Vec<CountedFor>,
+}
+
+#[derive(Debug)]
+struct CountedFor {
+    engine: EngineId,
+    counting: Counting,
+}
+
+impl Countings {
+    pub(crate) fn of(&self, engine: &EngineId) -> Counting {
+        self.engines
+            .iter()
+            .find(|for_engine| for_engine.engine == *engine)
+            .map_or(Counting::Untried, |for_engine| for_engine.counting.clone())
+    }
+
+    pub(crate) fn set(&mut self, engine: &EngineId, counting: Counting) {
+        match self
+            .engines
+            .iter_mut()
+            .find(|for_engine| for_engine.engine == *engine)
+        {
+            Some(for_engine) => for_engine.counting = counting,
+            None => self.engines.push(CountedFor {
+                engine: engine.clone(),
+                counting,
+            }),
         }
     }
 }

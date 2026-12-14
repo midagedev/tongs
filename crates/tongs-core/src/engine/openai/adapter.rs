@@ -545,6 +545,12 @@ impl Engine for OpenAi {
                 return Counted::Refused(CountRefusal::Cancelled);
             };
             match counted {
+                Ok(InputTokens(Some(tokens))) if tokens == Tokens::new(0) => {
+                    Counted::Refused(CountRefusal::Malformed {
+                        what: "the count is `input_tokens: 0`, and a request holds at least its header's tokens"
+                            .to_owned(),
+                    })
+                }
                 Ok(InputTokens(Some(tokens))) => Counted::Tokens(tokens),
                 Ok(InputTokens(None)) => Counted::Refused(CountRefusal::NoCount),
                 Err(error) => Counted::Refused(refused_page(error)),

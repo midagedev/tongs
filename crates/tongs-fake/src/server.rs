@@ -429,10 +429,11 @@ fn serve_request(
                 None => refuse(&ApiError::not_found(path), dialect, tap),
             }
         }
-        read_routes::INPUT_TOKENS_PATH if method == Method::POST => match config.count_route {
+        read_routes::INPUT_TOKENS_PATH if method == Method::POST => match &config.count_route {
             CountRoute::InputTokens => count(config, body, dialect, tap),
             CountRoute::Absent => refuse(&ApiError::not_found(path), dialect, tap),
             CountRoute::Stall => Served::of(delivery::scripted_page(&Page::Hold, dialect, tap)),
+            CountRoute::Page(page) => Served::of(delivery::scripted_page(page, dialect, tap)),
         },
         HEALTH_PATH if method == Method::GET => match read_routes::health_json(dialect) {
             Some(health) => Served::of(delivery::json_ok(health, dialect, tap)),

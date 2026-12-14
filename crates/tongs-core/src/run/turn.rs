@@ -297,6 +297,13 @@ enum Overflows {
 }
 
 impl Overflows {
+    const fn after(cause: Option<Overflowed>) -> Self {
+        match cause {
+            Some(_) => Self::Once,
+            None => Self::Clear,
+        }
+    }
+
     const fn spent(self) -> bool {
         match self {
             Self::Clear => false,
@@ -978,9 +985,10 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Option<Size>, RunError> {
         let estimated = last_prompt(self.state.projection.path());
         let size = Size::of(None, estimated);
+        let counting = self.state.countings.of(self.state.engine.id());
         let Some(line) = rounds
             .countable()
-            .filter(|line| self.state.counting.asks() && near_line(estimated, *line))
+            .filter(|line| counting.asks() && near_line(estimated, *line))
         else {
             return Ok(Some(size));
         };
@@ -988,10 +996,11 @@ impl<'s, 'c> Run<'s, 'c> {
         let engine = Arc::clone(&self.state.engine);
         let timer = self.ctx.seats.timer.as_ref();
         let counted = count_within(engine.as_ref(), &request, cancel, timer).await;
-        self.state.counting = self.state.counting.after(&counted);
+        self.state
+            .countings
+            .set(engine.id(), counting.after(&counted));
         let tokens = match counted {
             Counted::Refused(CountRefusal::Cancelled) => return Ok(None),
-            Counted::Refused(CountRefusal::NoRoute) => None,
             Counted::Tokens(tokens) => {
                 self.ctx.events.send(Event::ContextCounted { counted });
                 Some(tokens)
@@ -1065,7 +1074,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let sent = self.sent(request);
         let sending = self.complete(request, cancel, Asking::Turn).await;
         self.earlier = self.earlier.after(&sending);
-        Ok(Replied::Settled(match sending {
+        Ok(match sending {
             Sending::Answered(heard) => {
                 let asked = Asked {
                     ask,
@@ -1073,28 +1082,27 @@ impl<'s, 'c> Run<'s, 'c> {
                 };
                 let decided = self.answered(turns, request, sent, *heard, asked).await?;
                 if empty_at_length(&decided.entry) {
-                    self.emptied(decided, rounds, overflows, cancel).await?
-                } else {
-                    *overflows = Overflows::Clear;
-                    Heard::Decided(decided)
+                    return self.emptied(decided, rounds, last, overflows, cancel).await;
                 }
+                *overflows = Overflows::after(None);
+                Replied::Settled(Heard::Decided(decided))
             }
             Sending::GaveUp { error, why } => {
-                Heard::Returned(self.spent(turns, sent, error, why).await)
+                Replied::Settled(Heard::Returned(self.spent(turns, sent, error, why).await))
             }
-            Sending::Failed(error) => {
-                Heard::Returned(self.send_failed(turns, sent, error, Arc::clone(last)).await)
-            }
+            Sending::Failed(error) => Replied::Settled(Heard::Returned(
+                self.send_failed(turns, sent, error, Arc::clone(last)).await,
+            )),
             Sending::Unreadable { error, answer } => {
                 let unread = self.unreadable(turns, sent, answer, error, ask, last);
-                match unread.await? {
+                Replied::Settled(match unread.await? {
                     Some(next) => Heard::Ask(next),
                     None => Heard::Stop(Stop::TurnLimit),
-                }
+                })
             }
             Sending::ContextFull(too_long) => {
                 let again = overflows.spent();
-                *overflows = Overflows::Once;
+                *overflows = Overflows::after(Some(Overflowed::Refused));
                 let facts = (
                     size.reported(too_long.request),
                     Capacity::of(too_long.window, rounds.line().map(Line::window)),
@@ -1106,29 +1114,33 @@ impl<'s, 'c> Run<'s, 'c> {
                     Over::Retry { rounds: next, tip } => {
                         *rounds = next;
                         *last = tip;
-                        return Ok(Replied::Again);
+                        Replied::Again
                     }
-                    Over::Spent => Heard::Returned(Err(self.context_full(too_long.error))),
-                    Over::Cancelled => Heard::Stop(Stop::Cancelled),
+                    Over::Spent => {
+                        Replied::Settled(Heard::Returned(Err(self.context_full(too_long.error))))
+                    }
+                    Over::Cancelled => Replied::Settled(Heard::Stop(Stop::Cancelled)),
                 }
             }
-            Sending::Cancelled => Heard::Stop(Stop::Cancelled),
-        }))
+            Sending::Cancelled => Replied::Settled(Heard::Stop(Stop::Cancelled)),
+        })
     }
 
     async fn emptied(
         &mut self,
         decided: Decided,
         rounds: &mut Rounds,
+        last: &mut Arc<Entry>,
         overflows: &mut Overflows,
         cancel: &CancellationToken,
-    ) -> Result<Heard, RunError> {
+    ) -> Result<Replied, RunError> {
         let prompt = prompt_of(&decided.entry);
         let Some(line) = rounds.line().filter(|line| near_window(prompt, *line)) else {
-            return Ok(Heard::Decided(decided));
+            *overflows = Overflows::after(None);
+            return Ok(Replied::Settled(Heard::Decided(decided)));
         };
         let again = overflows.spent();
-        *overflows = Overflows::Once;
+        *overflows = Overflows::after(Some(Overflowed::EmptyAtLength));
         let facts = (
             Size::Unknown.reported(prompt),
             Capacity::Planned(line.window()),
@@ -1138,15 +1150,17 @@ impl<'s, 'c> Run<'s, 'c> {
                 .overflow(Overflowed::EmptyAtLength, facts, *rounds, again, cancel)
                 .await?
             {
-                Over::Retry { rounds: next, tip } => {
+                Over::Retry { rounds: next, .. } => {
                     *rounds = next;
-                    Heard::Decided(Decided {
-                        entry: tip,
-                        then: decided.then,
-                    })
+                    *last = self
+                        .append_note(NoteEntry::of(NoteKind::Length, length_note()))
+                        .await?;
+                    Replied::Again
                 }
-                Over::Spent => Heard::Returned(Err(self.context_full(empty_at_length_error()))),
-                Over::Cancelled => Heard::Stop(Stop::Cancelled),
+                Over::Spent => Replied::Settled(Heard::Returned(Err(
+                    self.context_full(empty_at_length_error())
+                ))),
+                Over::Cancelled => Replied::Settled(Heard::Stop(Stop::Cancelled)),
             },
         )
     }

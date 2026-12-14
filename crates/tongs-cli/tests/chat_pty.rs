@@ -18,8 +18,8 @@ use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 use rustix::pty::{OpenptFlags, grantpt, openpt, ptsname, unlockpt};
 use rustix::termios::{LocalModes, Winsize, tcgetattr, tcsetwinsize};
 use tongs_fake::{
-    Answer, Caps, Declares, FakeServer, ModelsRoute, Page, Profile, PropsRoute, RecordedRequest,
-    Reply, ReuseModel, Spoken, StatusCode, ToolCallReply, pages,
+    Answer, Caps, CountRoute, Declares, FakeServer, ModelsRoute, Page, Profile, PropsRoute,
+    RecordedRequest, Reply, ReuseModel, Spoken, StatusCode, ToolCallReply, pages,
 };
 
 #[expect(
@@ -8881,5 +8881,156 @@ fn how_many_requests_a_chat_sends_at_start_on_a_switch_and_for_one_server_readin
     );
     chat.keys(b"\x04")?;
     assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+fn serving_counted(
+    model: &str,
+    count: CountRoute,
+    replies: Vec<Reply>,
+) -> Res<(tokio::runtime::Runtime, FakeServer)> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Slot)
+            .models([model])
+            .count_route(count)
+            .replies(replies)
+            .start(),
+    )?;
+    Ok((runtime, server))
+}
+
+fn counts_asked(server: &FakeServer) -> usize {
+    server
+        .requests()
+        .iter()
+        .filter(|request| request.path == "/v1/chat/completions/input_tokens")
+        .count()
+}
+
+fn near_the_line(endpoint: &str) -> String {
+    format!(r#""endpoint":"{endpoint}","context":10000"#)
+}
+
+#[test]
+fn a_count_route_that_is_not_there_is_one_row_in_the_chat_said_once() -> Res<()> {
+    let dir = Tmp::new("count-absent")?;
+    let (runtime, server) = serving_counted(
+        "m-one",
+        CountRoute::Absent,
+        vec![
+            Reply::text("One says."),
+            Reply::text("One again."),
+            Reply::text("One more."),
+        ],
+    )?;
+    let config = dir.0.join("c.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"default":"fake","engines":{{"fake":{{{}}}}}}}"#,
+            near_the_line(&server.url())
+        ),
+    )?;
+    let config = config.display().to_string();
+    let how = Start {
+        more: &["--no-tools", "--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with("", &dir.0, &how)?;
+    chat.expect("send")?;
+    for (text, answer) in [
+        ("one", "One says."),
+        ("two", "One again."),
+        ("three", "One more."),
+    ] {
+        chat.keys(format!("{text}\r").as_bytes())?;
+        chat.expect(answer)?;
+        chat.turn_over()?;
+    }
+    let screen = one_line(&chat.text());
+    assert_eq!(
+        screen.matches("context_count_absent").count(),
+        1,
+        "said once, at the first turn near the line:\n{screen}"
+    );
+    assert!(
+        screen.contains("refused: context_count_absent: the server counted nothing (http_404"),
+        "the row names what the server answered:\n{screen}"
+    );
+    assert_eq!(
+        counts_asked(&server),
+        1,
+        "asked once, at the first turn near the line, and no more"
+    );
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    runtime.block_on(server.shutdown())?;
+    Ok(())
+}
+
+#[test]
+fn a_model_move_asks_the_new_engines_count_route_near_the_line() -> Res<()> {
+    let dir = Tmp::new("model-counts")?;
+    let (first_runtime, one) = serving_counted(
+        "m-one",
+        CountRoute::Absent,
+        vec![Reply::text("One says."), Reply::text("One again.")],
+    )?;
+    let (second_runtime, two) = serving_counted(
+        "m-two",
+        CountRoute::InputTokens,
+        vec![Reply::text("Two says."), Reply::text("Two again.")],
+    )?;
+    let config = dir.0.join("c.json");
+    fs::write(
+        &config,
+        format!(
+            r#"{{"default": "first", "engines": {{"first": {{"model": "m-one", {}}}, "second": {{"model": "m-two", {}}}}}}}"#,
+            near_the_line(&one.url()),
+            near_the_line(&two.url())
+        ),
+    )?;
+    let config = config.display().to_string();
+    let how = Start {
+        more: &["--no-tools", "--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with("", &dir.0, &how)?;
+    chat.expect("send")?;
+    for (text, answer) in [("hello", "One says."), ("again", "One again.")] {
+        chat.keys(format!("{text}\r").as_bytes())?;
+        chat.expect(answer)?;
+        chat.turn_over()?;
+    }
+    assert_eq!(
+        counts_asked(&one),
+        1,
+        "the engine the chat started on has no route: asked once"
+    );
+    chat.keys(b"/model second\r")?;
+    chat.until("the move drawn", |text| {
+        one_line(text).contains("now on second")
+    })?;
+    for answer in ["Two says.", "Two again."] {
+        chat.keys(b"and you?\r")?;
+        chat.expect(answer)?;
+        chat.turn_over()?;
+    }
+    assert_eq!(
+        counts_asked(&two),
+        2,
+        "the engine moved to has the route: each of its turns near the line is counted there"
+    );
+    assert_eq!(counts_asked(&one), 1, "and the first saw nothing more");
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    first_runtime.block_on(one.shutdown())?;
+    second_runtime.block_on(two.shutdown())?;
     Ok(())
 }

@@ -66,17 +66,24 @@ says; tongs does not start or stop one.
   loaded then stays unknown for the session. `docs/config.md`, "The config file", has the rule.
 - **Counting before sending, and the refusal.** Where a server offers `POST /v1/chat/completions/input_tokens`
   (`llama-server`'s `input_tokens` route, `bloomery-serve`), a request is counted once the last prompt's count is within
-  `COUNT_MARGIN` (8192 tokens) of the compaction line, at most one count before each send and 2 seconds each; a count over the
-  line compacts first, so a request over the loaded window is not sent. The first request of a session has no earlier
-  prompt to be near the line with, and a request that grows by more than the margin between two counts is not counted:
-  the server's own refusal meets it. A server whose count route answers `404` or `501` has none: that is named once
-  (`doctor` shows it too) and the last prompt's count is the estimate for the rest of the session. A count that times
-  out, cannot connect or answers another status or a body with no number is the estimate for that turn only, and the
-  next request near the line is counted again. A request refused as
+  `COUNT_MARGIN` (8192 tokens) of the compaction line, at most one count before each turn and 2 seconds each (an ask again
+  inside the turn, after a compaction, is not counted a second time); a count over the line compacts first, so a request
+  over the loaded window is not sent. The first request of a session has no earlier prompt to be near the line with, and
+  a request that grows by more than the margin between two counts is not counted: the server's own refusal meets it.
+  Whether an engine counts is the engine's own fact: after `/model` the engine moved to is asked on its own route, and
+  one moved away from keeps what was found. A count route that answers `404`, `405` or `501`, or `200` with a body that
+  is not JSON, with no `input_tokens` number, or with `input_tokens: 0` (a request holds at least its header's tokens),
+  will answer so every time: that is named once — one row in the chat, one line on the standard error of `tongs run`, a
+  `context_counted` event in `--json`; `doctor` shows it too — the engine is asked no more, and the last prompt's count
+  is the estimate for the rest of the session on that engine. A count that times out, cannot connect or answers any
+  other status (`5xx`, `429`, a refused key) is the estimate for that turn only, named each time, and the next request
+  near the line is counted again. A request refused as
   too long (`400`, type `exceed_context_size_error`, with `n_prompt_tokens` and `n_ctx` where the server sends them) is
-  named with both numbers, compacted once and sent again; a second refusal ends the turn with `context_full`. An answer
-  with no text that ended at `finish_reason: "length"` while the last prompt is within the margin of the window gets the
-  same naming and the same single retry.
+  named with both numbers, compacted once and sent again inside the same turn; a second refusal ends the turn with
+  `context_full`. An answer with no text that ended at `finish_reason: "length"` while the last prompt is within the
+  margin of the window gets the same naming and the same single retry inside the turn (`--max-turns 1` still asks
+  again, and the empty cut is no turn of its own and does not count as a cut); a second one ends the turn with
+  `context_full`.
 - **The thinking budget** (a cap on thinking in tokens, sent under `reasoning_budget` by default or under the engine's
   `budget_field`) is asked for when something says the server takes one, and tongs asks for `medium` (4096 tokens,
   `docs/config.md`, "Keys of an engine") when no effort is set. Four things can say it, in this order: the engine's
