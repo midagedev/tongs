@@ -25,6 +25,7 @@ pub use grep::GrepTool;
 pub use list::{ListTool, overview};
 pub use mv::MoveTool;
 pub use read::ReadTool;
+pub(crate) use tree::load_ignore;
 pub use work_files::{Reach, WalkBounds, WorkFiles, list_work_files};
 pub use write::WriteTool;
 

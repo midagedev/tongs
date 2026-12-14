@@ -15,7 +15,7 @@ const MAX_BRACE_EXPANSIONS: usize = 64;
 
 /// Whether a rule set ignores, whitelists, or has no opinion on a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Match {
+pub(crate) enum Match {
     /// No rule matched.
     None,
     /// A positive ignore rule (or negated override) matched.
@@ -192,7 +192,7 @@ impl Rule {
 
 /// A compiled `.gitignore` file rooted at `root`.
 #[derive(Clone, Debug)]
-pub(super) struct Gitignore {
+pub(crate) struct Gitignore {
     root: PathBuf,
     rules: Vec<Rule>,
 }
@@ -200,7 +200,7 @@ pub(super) struct Gitignore {
 impl Gitignore {
     /// Parses `.gitignore` lines rooted at `root`, skipping blank lines, comments, and malformed patterns just as git
     /// does.
-    pub(super) fn parse(root: PathBuf, text: &str) -> Self {
+    pub(crate) fn parse(root: PathBuf, text: &str) -> Self {
         let mut rules = Vec::new();
         for raw_line in text.lines() {
             if let Some(mut parsed) = parse_gitignore_line(raw_line) {
@@ -212,7 +212,7 @@ impl Gitignore {
 
     /// Evaluates `path` (which may be absolute under `root` or relative) against these rules; the last matching rule
     /// wins.
-    pub(super) fn matched(&self, path: &Path, is_dir: bool) -> Match {
+    pub(crate) fn matched(&self, path: &Path, is_dir: bool) -> Match {
         let rel = path.strip_prefix(&self.root).unwrap_or(path);
         let Some(rel_str) = rel.to_str() else {
             return Match::None;

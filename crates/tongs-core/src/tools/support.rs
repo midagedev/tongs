@@ -48,7 +48,7 @@ impl Stop {
 
 /// Spawns a type-erased closure on the blocking pool so every [`blocking`] call shares one tokio task harness.
 #[inline(never)]
-fn spawn_blocking_erased(work: Box<dyn FnOnce() + Send + 'static>) {
+pub(crate) fn spawn_blocking_erased(work: Box<dyn FnOnce() + Send + 'static>) {
     drop(tokio::task::spawn_blocking(work));
 }
 

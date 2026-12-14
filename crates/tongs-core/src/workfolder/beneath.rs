@@ -147,7 +147,7 @@ pub(crate) struct Entry {
 /// # Errors
 ///
 /// [`io::ErrorKind::InvalidInput`] for any other text.
-pub(super) fn check(name: &str) -> io::Result<&str> {
+pub(crate) fn check(name: &str) -> io::Result<&str> {
     let bad = name.is_empty()
         || name == "."
         || name == ".."

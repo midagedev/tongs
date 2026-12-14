@@ -482,6 +482,54 @@ impl WorkFolder {
         Ok(path)
     }
 
+    /// Places a `/`-separated relative path directly beneath the primary root without probing the filesystem (no
+    /// symlinks followed). Used by snapshot scanning and restore planning where every workspace access goes through
+    /// `beneath::Dir` (which never follows symlinks) and an ancestor on disk may currently be a regular file awaiting
+    /// replacement during a file-to-directory transition.
+    pub(crate) fn place_below_primary_lexical(
+        &self,
+        rel: &str,
+    ) -> Result<WorkPath, WorkFolderError> {
+        let Some(first) = self.roots.first() else {
+            return Err(WorkFolderError::NotGranted);
+        };
+        let requested = format!("./{rel}");
+        let bad_path = |fault| WorkFolderError::BadPath {
+            requested: requested.clone(),
+            fault,
+        };
+        let lexical = Lexical::parse(first.canonical.style(), &requested).map_err(bad_path)?;
+        let resolved = lexical.placed_under(&first.canonical).map_err(bad_path)?;
+        if !resolved.is_within(&first.canonical, first.case) {
+            return Err(WorkFolderError::Outside {
+                requested,
+                resolved: resolved.render(),
+                roots: self
+                    .roots
+                    .iter()
+                    .map(|held| held.canonical.render())
+                    .collect(),
+            });
+        }
+        let below = resolved.below(&first.canonical);
+        let shown = if self.roots.len() == 1 {
+            relative_shown(&below)
+        } else {
+            resolved.render()
+        };
+        Ok(WorkPath {
+            requested,
+            path: PathBuf::from(resolved.render()),
+            resolved,
+            root: 0,
+            below,
+            shown,
+            root_path: first.canonical.render(),
+            case: first.case,
+            access: first.access,
+        })
+    }
+
     /// Resolves `planned`'s words again and finds it where it was: the run's second check.
     ///
     /// # Errors

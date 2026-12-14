@@ -5,14 +5,15 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use super::{
-    BlobStore, ByteRange, Durability, FactStore, Put, Store, StoreError, StoreLock,
+    BlobStore, ByteRange, Durability, FactStore, Put, SnapshotStore, Store, StoreError, StoreLock,
     first_line_within_bound, slice_ranges,
 };
 use crate::BoxFuture;
 use crate::engine::EngineId;
 use crate::facts::EngineFacts;
-use crate::ids::SessionId;
+use crate::ids::{EntryId, SessionId};
 use crate::image::{BlobHash, CheckedImage, Unavailability};
+use crate::snapshot::BlobDigest;
 use crate::units::Bytes;
 
 /// Journals in memory, shared by every clone: a test holds one clone to read what a session wrote through another.
@@ -25,10 +26,18 @@ pub struct MemStore {
     /// Each session's blobs by hash, as written: the bytes `DirStore` would hold in its files, so a read checks them as
     /// it does.
     blobs: Arc<Mutex<BlobMap>>,
+    /// Each session's working-tree snapshot blobs by digest.
+    snapshot_blobs: Arc<Mutex<SnapshotBlobMap>>,
+    /// Each session's working-tree snapshot manifests by entry id.
+    snapshot_manifests: Arc<Mutex<SnapshotManifestMap>>,
 }
 
 /// Blobs as written, by session and hash.
 type BlobMap = BTreeMap<(SessionId, BlobHash), Vec<u8>>;
+/// Snapshot blobs as written, by session and digest.
+type SnapshotBlobMap = BTreeMap<(SessionId, BlobDigest), Vec<u8>>;
+/// Snapshot manifests as written, by session and entry id.
+type SnapshotManifestMap = BTreeMap<(SessionId, EntryId), Vec<u8>>;
 
 /// One session in memory.
 #[derive(Debug, Default)]
@@ -316,6 +325,120 @@ impl BlobStore for MemStore {
         Box::pin(async move {
             self.blob_map().remove(&(*session, hash));
             Ok(())
+        })
+    }
+}
+
+impl MemStore {
+    fn snapshot_blob_map(&self) -> MutexGuard<'_, SnapshotBlobMap> {
+        self.snapshot_blobs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn snapshot_manifest_map(&self) -> MutexGuard<'_, SnapshotManifestMap> {
+        self.snapshot_manifests
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes `bytes` as session `session`'s snapshot blob `digest` verbatim (for testing corrupt/tampered blobs).
+    pub fn plant_snapshot_blob(&self, session: SessionId, digest: BlobDigest, bytes: &[u8]) {
+        self.snapshot_blob_map()
+            .insert((session, digest), bytes.to_vec());
+    }
+
+    /// Removes session `session`'s snapshot blob `digest` (for testing missing blobs).
+    pub fn remove_snapshot_blob(&self, session: SessionId, digest: BlobDigest) {
+        self.snapshot_blob_map().remove(&(session, digest));
+    }
+
+    /// Writes `bytes` as session `session`'s snapshot manifest for `entry` verbatim (for testing corrupt manifests).
+    pub fn plant_snapshot_manifest(&self, session: SessionId, entry: EntryId, bytes: &[u8]) {
+        self.snapshot_manifest_map()
+            .insert((session, entry), bytes.to_vec());
+    }
+}
+
+impl SnapshotStore for MemStore {
+    fn has_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        Box::pin(async move { Ok(self.snapshot_blob_map().contains_key(&(*session, digest))) })
+    }
+
+    fn put_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<Put, StoreError>> {
+        Box::pin(async move {
+            if !self.sessions().contains_key(session) {
+                return Err(StoreError::NotFound { session: *session });
+            }
+            let mut map = self.snapshot_blob_map();
+            if map
+                .get(&(*session, digest))
+                .is_some_and(|held| BlobDigest::of_bytes(held) == digest)
+            {
+                return Ok(Put::Existed);
+            }
+            map.insert((*session, digest), bytes.to_vec());
+            Ok(Put::Written)
+        })
+    }
+
+    fn read_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
+        Box::pin(async move { Ok(self.snapshot_blob_map().get(&(*session, digest)).cloned()) })
+    }
+
+    fn put_snapshot_manifest<'a>(
+        &'a self,
+        session: &'a SessionId,
+        entry: EntryId,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            if !self.sessions().contains_key(session) {
+                return Err(StoreError::NotFound { session: *session });
+            }
+            self.snapshot_manifest_map()
+                .insert((*session, entry), bytes.to_vec());
+            Ok(())
+        })
+    }
+
+    fn read_snapshot_manifest<'a>(
+        &'a self,
+        session: &'a SessionId,
+        entry: EntryId,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .snapshot_manifest_map()
+                .get(&(*session, entry))
+                .cloned())
+        })
+    }
+
+    fn snapshot_entries<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<EntryId>, StoreError>> {
+        Box::pin(async move {
+            Ok(self
+                .snapshot_manifest_map()
+                .keys()
+                .filter(|(owner, _)| owner == session)
+                .map(|(_, entry)| *entry)
+                .collect())
         })
     }
 }

@@ -368,7 +368,7 @@ fn io_failed(at: &Path, error: &io::Error) -> ToolError {
 /// link followed (git itself no longer reads an ignore file that is a link); a file that cannot be read, and a
 /// malformed line in one, are skipped as git skips them. `.tongsignore` rules are appended after `.gitignore` so
 /// tongs-specific hides and `!` negations win at the same directory depth.
-fn load_ignore(dir: &Dir) -> Option<Gitignore> {
+pub(crate) fn load_ignore(dir: &Dir) -> Option<Gitignore> {
     let mut combined = String::new();
     for name in [".gitignore", ".tongsignore"] {
         // R4 reason: missing, symlinked, or non-regular ignore files are skipped as git skips them.

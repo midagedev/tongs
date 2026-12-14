@@ -37,8 +37,9 @@ pub use mem::MemStore;
 use crate::BoxFuture;
 use crate::engine::EngineId;
 use crate::facts::{EngineFacts, FactFileError};
-use crate::ids::SessionId;
+use crate::ids::{EntryId, SessionId};
 use crate::image::{BlobHash, CheckedImage, Unavailability};
+use crate::snapshot::BlobDigest;
 use crate::units::Bytes;
 
 /// The most bytes of a journal's first line, its newline included, that a store reads: the header's bound.
@@ -122,6 +123,18 @@ pub enum StoreOp {
     ListBlobs,
     /// Removing an image's blob file.
     RemoveBlob,
+    /// Checking whether a snapshot blob exists.
+    HasSnapshotBlob,
+    /// Writing a snapshot blob file.
+    PutSnapshotBlob,
+    /// Reading a snapshot blob file.
+    ReadSnapshotBlob,
+    /// Writing a snapshot manifest file.
+    PutSnapshotManifest,
+    /// Reading a snapshot manifest file.
+    ReadSnapshotManifest,
+    /// Listing a session's snapshot manifests.
+    ListSnapshots,
 }
 
 impl fmt::Display for StoreOp {
@@ -141,6 +154,12 @@ impl fmt::Display for StoreOp {
             Self::ReadBlob => "read the blob file in",
             Self::ListBlobs => "list the blob files in",
             Self::RemoveBlob => "remove the blob file in",
+            Self::HasSnapshotBlob => "check the snapshot blob in",
+            Self::PutSnapshotBlob => "write the snapshot blob in",
+            Self::ReadSnapshotBlob => "read the snapshot blob in",
+            Self::PutSnapshotManifest => "write the snapshot manifest in",
+            Self::ReadSnapshotManifest => "read the snapshot manifest in",
+            Self::ListSnapshots => "list the snapshots in",
         })
     }
 }
@@ -547,4 +566,86 @@ pub trait BlobStore: Send + Sync {
         session: &'a SessionId,
         hash: BlobHash,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
+}
+
+/// Where a session's working-tree snapshots live ("files follow the branch", `docs/ideas.md` §1): content-addressed
+/// file blobs keyed by [`BlobDigest`] and immutable per-entry JSON manifests keyed by [`EntryId`]. A sibling of
+/// [`Store`], so a host's own journal store need not keep snapshots and no global state is introduced (R18).
+///
+/// The crash-safe write order is the caller's: every blob referenced by a manifest is stored before the manifest
+/// itself is written, so a crash mid-capture never leaves a manifest pointing at a missing blob.
+///
+/// # Cancel safety
+///
+/// Dropped, a blob or manifest write has replaced its file whole or not at all (written under a temporary name, synced,
+/// renamed). Reads, existence checks, and listings change nothing.
+pub trait SnapshotStore: Send + Sync {
+    /// Whether session `session` already holds a blob file for `digest`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`] when the backing store cannot be queried.
+    fn has_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+    ) -> BoxFuture<'a, Result<bool, StoreError>>;
+
+    /// Stores `bytes` as session `session`'s snapshot blob named by `digest` (atomic temp, sync, rename). An intact
+    /// blob already present for `digest` returns [`Put::Existed`]; a newly written or repaired blob returns
+    /// [`Put::Written`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] when the session is not in the store; [`StoreError::Io`] when the disk refuses.
+    fn put_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<Put, StoreError>>;
+
+    /// Reads the raw bytes of snapshot blob `digest` for `session`, or `None` when absent.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`] when reading fails for a reason other than `NotFound`.
+    fn read_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
+
+    /// Stores the raw canonical JSON manifest bytes for `entry` in `session` atomically (temp, sync, rename).
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::NotFound`] when the session is not in the store; [`StoreError::Io`] when the disk refuses.
+    fn put_snapshot_manifest<'a>(
+        &'a self,
+        session: &'a SessionId,
+        entry: EntryId,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>>;
+
+    /// Reads the raw manifest bytes for `entry` in `session`, or `None` when absent.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`] when reading fails for a reason other than `NotFound`.
+    fn read_snapshot_manifest<'a>(
+        &'a self,
+        session: &'a SessionId,
+        entry: EntryId,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>>;
+
+    /// Lists every [`EntryId`] that has a stored snapshot manifest in `session`, sorted ascending.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Io`] when listing fails.
+    fn snapshot_entries<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<EntryId>, StoreError>>;
 }

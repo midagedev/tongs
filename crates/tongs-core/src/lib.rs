@@ -68,6 +68,7 @@ pub mod run;
 pub mod schema;
 pub mod sight;
 pub mod skills;
+pub mod snapshot;
 pub mod sort;
 pub mod speed;
 pub mod store;

@@ -28,15 +28,16 @@ use tokio::sync::Mutex as Gate;
 use ring::digest::{SHA256, digest};
 
 use super::{
-    BlobStore, ByteRange, Durability, FIRST_LINE_MAX, FactStore, Holder, Holding, Put, Store,
-    StoreError, StoreLock, StoreOp, first_line_within_bound,
+    BlobStore, ByteRange, Durability, FIRST_LINE_MAX, FactStore, Holder, Holding, Put,
+    SnapshotStore, Store, StoreError, StoreLock, StoreOp, first_line_within_bound,
 };
 use crate::BoxFuture;
 use crate::engine::EngineId;
 use crate::facts::EngineFacts;
 use crate::hex;
-use crate::ids::SessionId;
+use crate::ids::{EntryId, SessionId};
 use crate::image::{BlobHash, CheckedImage, Unavailability};
+use crate::snapshot::BlobDigest;
 use crate::units::Bytes;
 use durable::{Durable, sync_dir};
 
@@ -50,6 +51,10 @@ const TEMPORARY: &str = ".tmp-";
 const FACTS: &str = "facts";
 /// The directory of a session's image blobs, inside the session's own directory.
 const BLOBS: &str = "blobs";
+/// The directory of a session's working-tree snapshots, inside the session's own directory.
+const SNAPSHOTS: &str = "snapshots";
+/// The subdirectory holding per-entry snapshot manifests (`<entry_id>.json`).
+const SNAPSHOT_NODES: &str = "nodes";
 
 /// Sessions as directories under a root the host gives. The root is made on the first `create`; a missing root
 /// lists no sessions.
@@ -929,6 +934,258 @@ impl BlobStore for DirStore {
                 }),
             },
         ))
+    }
+}
+
+/// Ensures `session_dir/snapshots/<sub_dir>` exists (failing with `NotFound` if the session directory itself does not).
+fn ensure_snapshot_subdir(
+    session_dir: &Path,
+    id: SessionId,
+    op: StoreOp,
+    sub_dir: &str,
+) -> Result<PathBuf, StoreError> {
+    let at = |path: &Path| io_error(op, path, id);
+    let snapshots = session_dir.join(SNAPSHOTS);
+    if let Err(source) = private_dir(&snapshots, false)
+        && source.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(at(&snapshots)(source));
+    }
+    let dir = snapshots.join(sub_dir);
+    if let Err(source) = private_dir(&dir, false)
+        && source.kind() != io::ErrorKind::AlreadyExists
+    {
+        return Err(at(&dir)(source));
+    }
+    Ok(dir)
+}
+
+/// Syncs `dir`, the enclosing `snapshots/` folder, and `session_dir` so directory entries survive a crash.
+fn sync_snapshot_dirs(
+    session_dir: &Path,
+    dir: &Path,
+    id: SessionId,
+    op: StoreOp,
+) -> Result<(), StoreError> {
+    let at = |path: &Path| io_error(op, path, id);
+    sync_dir(dir).map_err(at(dir))?;
+    let snapshots = session_dir.join(SNAPSHOTS);
+    sync_dir(&snapshots).map_err(at(&snapshots))?;
+    sync_dir(session_dir).map_err(at(session_dir))?;
+    Ok(())
+}
+
+/// Atomically writes `bytes` to `dir/<name>` inside a session's snapshot directory (sweep stale temps, temp, sync,
+/// rename, `sync_dir`).
+fn write_snapshot_file_atomic(
+    session_dir: &Path,
+    dir: &Path,
+    id: SessionId,
+    op: StoreOp,
+    name: &str,
+    bytes: &[u8],
+) -> Result<(), StoreError> {
+    let at = |path: &Path| io_error(op, path, id);
+    sweep_blob_temporaries(dir);
+    let target = dir.join(name);
+    let temporary = dir.join(format!("{TEMPORARY}{name}"));
+    let written = create_private(&temporary)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .map_err(at(&temporary))
+        .and_then(|()| fs::rename(&temporary, &target).map_err(at(&target)));
+    if let Err(error) = written {
+        fs::remove_file(&temporary).ok();
+        return Err(error);
+    }
+    sync_snapshot_dirs(session_dir, dir, id, op)
+}
+
+fn put_snapshot_blob_file(
+    session_dir: &Path,
+    id: SessionId,
+    digest: BlobDigest,
+    bytes: &[u8],
+) -> Result<Put, StoreError> {
+    let blobs = ensure_snapshot_subdir(session_dir, id, StoreOp::PutSnapshotBlob, BLOBS)?;
+    let name = digest.to_string();
+    let target = blobs.join(&name);
+    let at = |path: &Path| io_error(StoreOp::PutSnapshotBlob, path, id);
+    match fs::read(&target) {
+        Ok(existing) if BlobDigest::of_bytes(&existing) == digest => {
+            sync_snapshot_dirs(session_dir, &blobs, id, StoreOp::PutSnapshotBlob)?;
+            return Ok(Put::Existed);
+        }
+        Ok(_) => {}
+        Err(source) if source.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => return Err(at(&target)(source)),
+    }
+    write_snapshot_file_atomic(
+        session_dir,
+        &blobs,
+        id,
+        StoreOp::PutSnapshotBlob,
+        &name,
+        bytes,
+    )?;
+    Ok(Put::Written)
+}
+
+fn list_snapshot_manifests(session_dir: &Path) -> Result<Vec<EntryId>, StoreError> {
+    let nodes = session_dir.join(SNAPSHOTS).join(SNAPSHOT_NODES);
+    let error = |source| StoreError::Io {
+        op: StoreOp::ListSnapshots,
+        path: nodes.clone(),
+        source,
+    };
+    let entries = match fs::read_dir(&nodes) {
+        Ok(entries) => entries,
+        Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => return Err(error(source)),
+    };
+    let mut ids = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(error)?;
+        let id = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_suffix(".json"))
+            .and_then(|stem| stem.parse::<EntryId>().ok());
+        if let Some(id) = id {
+            ids.push(id);
+        }
+    }
+    crate::sort::ord(&mut ids);
+    Ok(ids)
+}
+
+impl SnapshotStore for DirStore {
+    fn has_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        let (path, id) = (
+            self.session_dir(session)
+                .join(SNAPSHOTS)
+                .join(BLOBS)
+                .join(digest.to_string()),
+            *session,
+        );
+        Box::pin(self.blocking(
+            Some(id),
+            StoreOp::HasSnapshotBlob,
+            move || match fs::metadata(&path) {
+                Ok(meta) => Ok(meta.is_file()),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+                Err(source) => Err(StoreError::Io {
+                    op: StoreOp::HasSnapshotBlob,
+                    path,
+                    source,
+                }),
+            },
+        ))
+    }
+
+    fn put_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<Put, StoreError>> {
+        let (dir, id, bytes) = (self.session_dir(session), *session, bytes.to_vec());
+        Box::pin(self.blocking(Some(id), StoreOp::PutSnapshotBlob, move || {
+            put_snapshot_blob_file(&dir, id, digest, &bytes)
+        }))
+    }
+
+    fn read_snapshot_blob<'a>(
+        &'a self,
+        session: &'a SessionId,
+        digest: BlobDigest,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
+        let (path, id) = (
+            self.session_dir(session)
+                .join(SNAPSHOTS)
+                .join(BLOBS)
+                .join(digest.to_string()),
+            *session,
+        );
+        Box::pin(self.blocking(
+            Some(id),
+            StoreOp::ReadSnapshotBlob,
+            move || match fs::read(&path) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(source) => Err(StoreError::Io {
+                    op: StoreOp::ReadSnapshotBlob,
+                    path,
+                    source,
+                }),
+            },
+        ))
+    }
+
+    fn put_snapshot_manifest<'a>(
+        &'a self,
+        session: &'a SessionId,
+        entry: EntryId,
+        bytes: &'a [u8],
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let (dir, id, bytes) = (self.session_dir(session), *session, bytes.to_vec());
+        Box::pin(
+            self.blocking(Some(id), StoreOp::PutSnapshotManifest, move || {
+                let nodes =
+                    ensure_snapshot_subdir(&dir, id, StoreOp::PutSnapshotManifest, SNAPSHOT_NODES)?;
+                write_snapshot_file_atomic(
+                    &dir,
+                    &nodes,
+                    id,
+                    StoreOp::PutSnapshotManifest,
+                    &format!("{entry}.json"),
+                    &bytes,
+                )
+            }),
+        )
+    }
+
+    fn read_snapshot_manifest<'a>(
+        &'a self,
+        session: &'a SessionId,
+        entry: EntryId,
+    ) -> BoxFuture<'a, Result<Option<Vec<u8>>, StoreError>> {
+        let (path, id) = (
+            self.session_dir(session)
+                .join(SNAPSHOTS)
+                .join(SNAPSHOT_NODES)
+                .join(format!("{entry}.json")),
+            *session,
+        );
+        Box::pin(self.blocking(
+            Some(id),
+            StoreOp::ReadSnapshotManifest,
+            move || match fs::read(&path) {
+                Ok(bytes) => Ok(Some(bytes)),
+                Err(source) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(source) => Err(StoreError::Io {
+                    op: StoreOp::ReadSnapshotManifest,
+                    path,
+                    source,
+                }),
+            },
+        ))
+    }
+
+    fn snapshot_entries<'a>(
+        &'a self,
+        session: &'a SessionId,
+    ) -> BoxFuture<'a, Result<Vec<EntryId>, StoreError>> {
+        let (dir, id) = (self.session_dir(session), *session);
+        Box::pin(self.blocking(Some(id), StoreOp::ListSnapshots, move || {
+            list_snapshot_manifests(&dir)
+        }))
     }
 }
 

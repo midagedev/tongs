@@ -13,7 +13,7 @@ mod check;
 mod cx;
 mod error;
 mod files;
-mod glob;
+pub(crate) mod glob;
 mod guard;
 mod memory;
 mod mode;
@@ -44,6 +44,7 @@ pub use check::{
 };
 pub use cx::{CallSite, FileLimits, HeldEnv, PersonEnv, ShellConfig, ShellEnv, ToolCx};
 pub use error::{Near, ToolError};
+pub(crate) use files::load_ignore;
 pub use files::{
     EditTool, GrepTool, ListTool, MoveTool, Reach, ReadTool, WalkBounds, WorkFiles, WriteTool,
     list_work_files, overview,
@@ -79,7 +80,7 @@ pub use skill::{SKILL_TOOL_DESCRIPTION, SKILL_TOOL_NAME, SkillTool};
 pub use spec::ToolSpec;
 pub(crate) use stop::Unpaid;
 pub use stop::{NAME_MAX, StopCheckError, StopCheckSpec, StopChecks};
-pub(crate) use support::push_fmt;
+pub(crate) use support::{push_fmt, spawn_blocking_erased};
 pub use tell::TellTool;
 pub use todo::TodoTool;
 pub use toolbox::{Admitted, Executed, Prepared, Toolbox};
