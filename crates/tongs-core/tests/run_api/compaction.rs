@@ -889,7 +889,7 @@ fn budgets(rig: &Rig) -> Vec<Option<i64>> {
 }
 
 #[tokio::test]
-async fn a_summary_request_carries_the_sessions_thinking_budget_like_any_request() {
+async fn a_summary_request_carries_the_least_thinking_budget_and_the_asks_the_sessions() {
     let mut steps = three_turns();
     steps.push(call_alone());
     steps.push(summary());
@@ -914,19 +914,22 @@ async fn a_summary_request_carries_the_sessions_thinking_budget_like_any_request
     session.compact(None, token()).await.unwrap();
     assert_eq!(
         budgets(&rig),
-        [Some(4096); 5],
-        "the three turns, the summary request and the second ask all carry the session's budget: a summary cannot think without it"
+        [Some(4096), Some(4096), Some(4096), Some(1024), Some(1024)],
+        "the three turns carry the session's budget; the summary request and its second ask carry the least, 1024 \
+         (2026-12-14, #36: one with the session's unbounded budget thought its way to the length limit), so each \
+         ends on its own"
     );
     let body = String::from_utf8_lossy(&rig.engine.seen()[3].body).into_owned();
     let turn = String::from_utf8_lossy(&rig.engine.seen()[2].body).into_owned();
     let place = |body: &str| {
-        body.find("\"reasoning_budget\":4096")
+        body.find("\"reasoning_budget\":")
             .map(|at| body[..at].matches(',').count())
     };
     assert_eq!(
         place(&body),
         place(&turn),
-        "and in the same place among the request's own fields, so the request differs from an ordinary one by its messages alone"
+        "and in the same place among the request's own fields, so the request differs from an ordinary one by its \
+         messages and that one number alone"
     );
 }
 

@@ -116,7 +116,7 @@ impl Run<'_, '_> {
         if cancel.is_cancelled() {
             return Ok(Summarized::Cancelled);
         }
-        let mut fields = self.state.fields.clone();
+        let mut fields = self.state.fields.clone().with_least_reasoning();
         if let Some(limit) = limit {
             fields.max_tokens = Some(fields.max_tokens.map_or(limit, |own| own.min(limit)));
         }

@@ -710,7 +710,7 @@ impl Session {
   tools and the `Approver`. `SessionSpec`: system text, render settings, tool names, the EngineId, the wire profile and
   (M2a) the granted roots. Neither reads the environment (R18).
 - `RunEnd { stop }` with `Stop::{EndTurn, Length, TurnLimit, SlipLimit, RepeatLimit, Cancelled}`;
-  `RunError::{Engine, Store, Busy, NothingToResume, ContextFull, Unreadable, ApprovalTransport}`;
+  `RunError::{Engine, Store, Busy, NothingToResume, ContextFull, ContextNotSent, Unreadable, ApprovalTransport}`;
   `SessionError::{Store, Locked, Busy, NotABranchPoint, UnknownHead}`.
 - `branch(at)` takes a path entry where the conversation stands whole: a `header`, a `user`, an `assistant` without
   calls, or the `tool` entry answering its turn's last call; any other is `SessionError::NotABranchPoint { kind }`. A
@@ -1587,12 +1587,18 @@ and the longest instruction a try sends when smaller. The header is the same ent
 and the projection sends the opening, the summary (one user message with the opening) and the kept tail; a header whose
 `tail_start` is an answer is this kind, read from the path, so the journal format is unchanged. A build older than this
 reads such a journal and sends the summary without the opening: no refusal, a different list. The run's own state is
-one enum (`Rounds`: `Armed`, `Compacted`, `Off`) moved once a round: nothing to summarize yet (the turn's first round,
+one enum (`Rounds`: `Armed`, `Short`, `Compacted`, `Off`) moved once a round: nothing to summarize yet (the turn's first round,
 with no earlier turn sent) leaves it armed; a summary that cannot be had (`summary_failed`, `summary_too_long`,
 `summary_called`, `summary_empty`, `summary_short`, `summary_cut`), a window that leaves it no room (`summary_no_room`), or a compaction
 after which the next request is still at the line (`compaction_short`) puts it `Off` for the rest of the run, with one
 `compaction_stopped` event, and the run goes on. A request then too long for the context is refused by the engine as
-before (`context_full`); a compaction and a retry on that refusal is not built. Its cost [d]: the summary request
+before (`context_full`); a compaction and a retry on that refusal is not built. One `compaction_short` (2026-12-14,
+#36) is the exception: it puts the state `Short`, still counted before each request and still with a line, so a
+refusal as too long keeps its one compaction and retry, and a request the server counts at or over the window is
+compacted once more where a cut exists (`context_overflow`, cause `counted`) or ends the turn as `context_not_sent`
+without being sent; at the line and under the window the run goes on as before. The summary request sends at most 1024
+of a reasoning budget (`RequestFields::with_least_reasoning`) and the session's effort level, which a template can write
+into the prompt's head. Its cost [d]: the summary request
 re-reads only the instruction where the server's template renders the list as the engine last read it; a template that
 drops the reasoning of answers before the last user message re-renders the loop once (its answers without their
 reasoning) for the summary, and the request after it is a new series read once whole (the opening, the summary and the
@@ -1831,7 +1837,7 @@ snapshot tests, a demo mode and resume (the same function over the journal's eve
   a handle that was dropped has let the lock go, § 3.5): close the other handle.
   `busy`: wait for `run_ended`, or cancel.
   `nothing_to_resume`: send a prompt.
-  `context_full`: compact, or branch earlier. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,
+  `context_full`: compact, or branch earlier. `context_not_sent`: the same three where nothing is left to compact. `not_a_branch_point`: §6.1's kinds. `outside_work_folder`,
   `not_granted`: grant the folder. `no_home`, `other_home`: write the path out in full (§7.4). `unreadable`: try another model. `live_gate_closed`: §15.4.
   `no_state_dir`: pass `--state-dir`. `cannot_see`, `unsupported_image_format`, `image_too_large`, `image_header_damaged`,
   `image_not_whole`, `no_blob_store`, `too_many_images`: the result of a `read` that cannot show or keep its image (§4.2).

@@ -241,6 +241,7 @@ impl Unworked {
                 | RunError::Busy { .. }
                 | RunError::NothingToResume { .. }
                 | RunError::ContextFull { .. }
+                | RunError::ContextNotSent { .. }
                 | RunError::ImagesNeedSight { .. }
                 | RunError::ImageRefused { .. }
                 | RunError::Unreadable { .. }

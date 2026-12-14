@@ -429,6 +429,7 @@ fn of_run(error: &RunError) -> Exit {
         RunError::FrozenRestore(_) => Exit::FrozenRestore,
         RunError::NothingToResume { .. }
         | RunError::ContextFull { .. }
+        | RunError::ContextNotSent { .. }
         | RunError::ImagesNeedSight { .. }
         | RunError::ImageRefused { .. } => Exit::BadScript,
         RunError::Unreadable { .. } => Exit::Protocol,

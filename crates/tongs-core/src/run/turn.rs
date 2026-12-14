@@ -198,6 +198,7 @@ impl Ask {
 enum Rounds {
     Off,
     Armed(Line),
+    Short(Line),
     Compacted(Line),
 }
 
@@ -219,14 +220,14 @@ impl Rounds {
     const fn line(self) -> Option<Line> {
         match self {
             Self::Off => None,
-            Self::Armed(line) | Self::Compacted(line) => Some(line),
+            Self::Armed(line) | Self::Short(line) | Self::Compacted(line) => Some(line),
         }
     }
 
     const fn countable(self) -> Option<Line> {
         match self {
             Self::Off | Self::Compacted(_) => None,
-            Self::Armed(line) => Some(line),
+            Self::Armed(line) | Self::Short(line) => Some(line),
         }
     }
 
@@ -235,7 +236,12 @@ impl Rounds {
             (Self::Off, _) => Due::Nothing(Self::Off),
             (Self::Armed(line), Some(prompt)) if line.due(prompt) => Due::Compact(line),
             (Self::Compacted(line), Some(prompt)) if line.due(prompt) => Due::Short(line, prompt),
-            (Self::Armed(line) | Self::Compacted(line), _) => Due::Nothing(Self::Armed(line)),
+            (Self::Short(line), Some(prompt)) if line.due(prompt) => {
+                Due::Nothing(Self::Short(line))
+            }
+            (Self::Armed(line) | Self::Short(line) | Self::Compacted(line), _) => {
+                Due::Nothing(Self::Armed(line))
+            }
         }
     }
 }
@@ -243,8 +249,9 @@ impl Rounds {
 fn short_refusal(line: Line, prompt: Tokens) -> Refusal {
     Refusal::of(&format!(
         "compaction_short: the run compacted its tool loop, and the request after it still read {prompt}, at or \
-         over {}% of the {}-token window — the run goes on without compacting again; a request too long for the \
-         context is refused by the engine",
+         over {}% of the {}-token window — the run goes on and compacts no more at the line; a request the server \
+         counts at or over the window is compacted once more, and ends the turn unsent when nothing is left to \
+         compact",
         line.share(),
         line.window().get()
     ))
@@ -999,7 +1006,35 @@ impl<'s, 'c> Run<'s, 'c> {
             }
         };
         let size = Size::of(tokens, estimated);
-        if !size.tokens().is_some_and(|tokens| line.due(tokens)) {
+        if let Size::Counted(counted) = size
+            && counted >= line.window()
+        {
+            let facts = (Size::Counted(counted), Capacity::Planned(line.window()));
+            return Ok(
+                match self
+                    .overflow(Overflowed::Counted, facts, *rounds, false, cancel)
+                    .await?
+                {
+                    Over::Retry { rounds: next, tip } => {
+                        *rounds = next;
+                        *last = tip;
+                        Some(Size::Unknown)
+                    }
+                    Over::Spent => {
+                        return Err(RunError::ContextNotSent {
+                            counted,
+                            window: line.window(),
+                            relief: Relief::of(self.state.projection.path()),
+                        });
+                    }
+                    Over::Cancelled => None,
+                },
+            );
+        }
+        let Some(tokens) = size.tokens() else {
+            return Ok(Some(size));
+        };
+        if *rounds == Rounds::Short(line) || !line.due(tokens) {
             return Ok(Some(size));
         }
         match self
@@ -1188,9 +1223,10 @@ impl<'s, 'c> Run<'s, 'c> {
                 Upkept::Goes(next @ Rounds::Compacted(_), Some(tip)) => {
                     Over::Retry { rounds: next, tip }
                 }
-                Upkept::Goes(Rounds::Off | Rounds::Armed(_) | Rounds::Compacted(_), _) => {
-                    Over::Spent
-                }
+                Upkept::Goes(
+                    Rounds::Off | Rounds::Armed(_) | Rounds::Short(_) | Rounds::Compacted(_),
+                    _,
+                ) => Over::Spent,
                 Upkept::Cancelled => Over::Cancelled,
             },
         )
@@ -1203,13 +1239,15 @@ impl<'s, 'c> Run<'s, 'c> {
         cancel: &CancellationToken,
         scope: Scope,
     ) -> Result<Upkept, RunError> {
-        let stopped = |run: &Self, refusal: Refusal| {
+        let stopped = |run: &Self, refusal: Refusal, next: Rounds| {
             run.ctx.events.send(Event::CompactionStopped { refusal });
-            Ok(Upkept::Goes(Rounds::Off, None))
+            Ok(Upkept::Goes(next, None))
         };
         let line = match due {
             Due::Nothing(rounds) => return Ok(Upkept::Goes(rounds, None)),
-            Due::Short(line, prompt) => return stopped(self, short_refusal(line, prompt)),
+            Due::Short(line, prompt) => {
+                return stopped(self, short_refusal(line, prompt), Rounds::Short(line));
+            }
             Due::Compact(line) => line,
         };
         let Ok(cut) = cut_in(self.state.projection.path(), scope) else {
@@ -1217,7 +1255,7 @@ impl<'s, 'c> Run<'s, 'c> {
         };
         let prompt = prompt.unwrap_or_else(|| line.window());
         let Some(limit) = line.room(prompt) else {
-            return stopped(self, no_room_refusal(line, prompt));
+            return stopped(self, no_room_refusal(line, prompt), Rounds::Off);
         };
         match self
             .summarized(cut, Some(limit), CompactTrigger::Auto, cancel)
@@ -1234,7 +1272,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 | RunError::SummaryEmpty
                 | RunError::SummaryShort { .. }
                 | RunError::SummaryCut),
-            ) => stopped(self, Refusal::of_run(&error)),
+            ) => stopped(self, Refusal::of_run(&error), Rounds::Off),
             Err(error) => Err(error),
         }
     }

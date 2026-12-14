@@ -118,6 +118,8 @@ pub enum Thinking {
     Disabled,
 }
 
+const LEAST_REASONING: u32 = 1024;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ReasoningBudget {
     Unbounded,
@@ -853,6 +855,23 @@ impl RequestFields {
             budget_field: None,
             extra: BTreeMap::new(),
         }
+    }
+
+    // PIN(2026-12-14): the budget of tongs' lowest effort pair (`low`, 1024: `effort.rs` in tongs-cli, one measured model). A
+    // summary needs little thought [d]; one sent with the session's budget (4096) ran 32,768 tokens to its length limit before
+    // its retry (#36). Only the budget is lowered: an effort level can be part of the chat template's head (a system line the
+    // template writes), and changing it there would make the engine read the whole conversation again instead of its cached
+    // prefix.
+    #[must_use]
+    pub fn with_least_reasoning(mut self) -> Self {
+        if let Some(budget) = self.reasoning_budget {
+            let least = match budget {
+                ReasoningBudget::Unbounded => LEAST_REASONING,
+                ReasoningBudget::Tokens(tokens) => tokens.min(LEAST_REASONING),
+            };
+            self.reasoning_budget = Some(ReasoningBudget::Tokens(least));
+        }
+        self
     }
 
     pub fn with_extra(

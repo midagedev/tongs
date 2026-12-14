@@ -10,6 +10,7 @@ use crate::memory::MemoryError;
 use crate::sight::Sight;
 use crate::todo::TodoError;
 use crate::tools::{FrozenRestoreError, FrozenWatchError, ToolError};
+use crate::units::Tokens;
 use crate::wire::WireError;
 
 #[derive(Debug, thiserror::Error)]
@@ -187,6 +188,15 @@ pub enum RunError {
         relief.advice()
     )]
     ContextFull { error: ServerError, relief: Relief },
+    #[error(
+        "context_not_sent: the server counted the request at {counted} tokens over the {window}-token window, and the run sent nothing — {}",
+        relief.advice()
+    )]
+    ContextNotSent {
+        counted: Tokens,
+        window: Tokens,
+        relief: Relief,
+    },
     #[error(
         "images_need_sight: the path holds {count} images; {engine} takes none ({}) — switch back to an engine that takes images, or branch before entry {first}",
         sight.why()
@@ -383,7 +393,7 @@ impl RunError {
 
     #[must_use]
     pub const fn relief(&self) -> Option<Relief> {
-        if let Self::ContextFull { relief, .. } = self {
+        if let Self::ContextFull { relief, .. } | Self::ContextNotSent { relief, .. } = self {
             Some(*relief)
         } else {
             None

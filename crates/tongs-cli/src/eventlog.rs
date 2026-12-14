@@ -656,6 +656,7 @@ fn overflow_json(name: &str, overflow: &Overflow) -> Value {
         "cause": match overflow.cause {
             Overflowed::Refused => "refused",
             Overflowed::EmptyAtLength => "empty_at_length",
+            Overflowed::Counted => "counted",
         },
         "request_tokens": request.map(Tokens::get),
         "request_from": request_from,

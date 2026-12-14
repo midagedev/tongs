@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::entry::{Entry, EntryBody, Folder, HeaderEntry, Why};
+use crate::entry::{Entry, EntryBody, Folder, HeaderEntry, Origin, Why};
 use crate::hooks::HookEvent;
 use crate::ids::EntryId;
 use crate::image::ImageSource;
@@ -29,7 +29,9 @@ pub const SUMMARY_SHARE: u64 = 8;
 // the instruction's 600]. One model: another that thinks more or less moves the number; the cut summary's one more ask
 // ([`SummaryTry`]) is what a larger answer meets. The cap does not know the request's own thinking budget (`reasoning_budget`
 // is a request field and the cap is the window's, computed before the request is built), so it is sized for the measured
-// totals, which hold thinking and text. A summary request carries the session's `reasoning_budget` as every request does;
+// totals, which hold thinking and text. A summary request carried the session's `reasoning_budget` as every request did
+// (until 2026-12-14, #36: its budget is the least since, `RequestFields::with_least_reasoning`, 1024 at most, its effort level the session's; whether that cuts
+// more summaries of a thinking model is not measured [u]);
 // with 4096, 16 of 16 summary requests of a later record ended on their own, the most at 2,905 generated tokens [m: a run
 // record that is not public, 2026-12-13; one model, four cuts]. Red line: the table in
 // `tests::the_summary_cap_by_window_and_share`.
@@ -411,8 +413,8 @@ pub fn round_cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
             .all(|(at, entry)| match &entry.body {
                 EntryBody::Assistant(answer) => at == 0 && !answer.answer.calls.is_empty(),
                 EntryBody::Tool(_) | EntryBody::Note(_) | EntryBody::Hook(_) => true,
+                EntryBody::User(user) => user.origin == Origin::Note,
                 EntryBody::Header(_)
-                | EntryBody::User(_)
                 | EntryBody::Command(_)
                 | EntryBody::Cut(_)
                 | EntryBody::Partial(_)

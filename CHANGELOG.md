@@ -12,6 +12,22 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## Unreleased
+
+### Context window
+
+- **A request counted over the window is not sent.** Where the server's count says the next request is at or over the
+  window, the run compacts once more where a cut exists and asks again; where nothing is left to compact, the turn ends
+  as `context_not_sent` (both numbers on screen, one `context_overflow` event with cause `counted`) instead of sending
+  the request for the engine to refuse. A compaction after which the next request is still at the line
+  (`compaction_short`) no longer switches the run's compaction off for the rest of the turn: the next request is still
+  counted, and a refusal as too long keeps its one compaction (#36). An open round that ends in a note (after an
+  unreadable call) is cut like any other.
+- **The summary request thinks less.** Where a reasoning budget is set, a summary request sends at most 1024 tokens of
+  it; its effort level (which a chat template can write into the prompt's head, where a change would make the engine
+  read the whole conversation again) and its own `max_tokens` stay as they were. One sent with the session's budget ran
+  12 minutes to its length limit before its retry (#36).
+
 ## 0.1.4 — 2026-12-14
 
 ### Added

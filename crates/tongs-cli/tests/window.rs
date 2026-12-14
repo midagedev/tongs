@@ -1187,3 +1187,303 @@ async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_coun
     }
     Ok(())
 }
+
+fn reading(id: &str, path: &str) -> ToolCallReply {
+    ToolCallReply::new(id, "read", format!(r#"{{"path":"{path}"}}"#))
+}
+
+fn reading_two(first: (&str, &str), second: (&str, &str)) -> Reply {
+    Reply::Answer(
+        Answer::tool_call(reading(first.0, first.1)).with_call(reading(second.0, second.1)),
+    )
+}
+
+impl Rig {
+    fn files(&self, names: &[&str]) -> Res<()> {
+        for name in names {
+            fs::write(self.tmp.path().join("work").join(name), bulk(4_800))?;
+        }
+        Ok(())
+    }
+
+    fn effort_config(&self, endpoint: &str, context: u64) -> Res<PathBuf> {
+        let path = self.tmp.path().join("config.json");
+        fs::write(
+            &path,
+            json!({
+                "default": "fake",
+                "engines": {"fake": {
+                    "endpoint": endpoint,
+                    "context": context,
+                    "effort_field": "reasoning_effort",
+                    "effort_levels": ["low", "high"],
+                    "effort": "high",
+                }},
+            })
+            .to_string(),
+        )?;
+        Ok(path)
+    }
+}
+
+fn prompts_of(server: &FakeServer) -> Vec<usize> {
+    requests(server, CHAT).iter().map(prompt_of).collect()
+}
+
+fn summary_at(server: &FakeServer) -> Res<usize> {
+    requests(server, CHAT)
+        .iter()
+        .position(|request| request.body.contains("Summarize the conversation so far"))
+        .ok_or("no summary request reached the server".into())
+}
+
+#[tokio::test]
+async fn a_tool_loop_that_crosses_the_line_sends_after_its_summary_a_request_shorter_than_the_one_before()
+-> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::InputTokens,
+        vec![
+            Reply::tool_call(reading("c1", "one.txt")),
+            Reply::tool_call(reading("c2", "two.txt")),
+            Reply::text(SUMMARY),
+            Reply::text("Done."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    rig.files(&["one.txt", "two.txt"])?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let ran = rig
+        .run(
+            &config,
+            &["--json"],
+            "Read one.txt, then two.txt, then answer.",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    let chats = requests(&server, CHAT);
+    let at = summary_at(&server)?;
+    let counted = requests(&server, COUNT);
+    assert_eq!(
+        counted.len(),
+        1,
+        "one count, of the request the summary replaced"
+    );
+    let (replaced, after) = (prompt_of(&counted[0]), prompt_of(&chats[at + 1]));
+    assert!(
+        after < replaced,
+        "the request after the summary ({after} tokens) is shorter than the {replaced} the server counted for the \
+         request the summary replaced: {:?}",
+        prompts_of(&server)
+    );
+    assert_eq!(
+        of_kind(&objects(&ran.stdout)?, "compacted").len(),
+        1,
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        chats.iter().all(|request| prompt_of(request) <= 16_384),
+        "nothing over the window was sent: {:?}",
+        prompts_of(&server)
+    );
+    Ok(())
+}
+
+async fn twice_past_the_window(flags: &[&str]) -> Res<(Ran, FakeServer)> {
+    let server = llama(
+        16_384,
+        CountRoute::InputTokens,
+        vec![
+            reading_two(("c1", "one.txt"), ("c2", "two.txt")),
+            reading_two(("c3", "three.txt"), ("c4", "four.txt")),
+            Reply::text(SUMMARY),
+            reading_two(("c5", "five.txt"), ("c6", "six.txt")),
+            Reply::text(SUMMARY),
+            Reply::text("Done."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    rig.files(&[
+        "one.txt",
+        "two.txt",
+        "three.txt",
+        "four.txt",
+        "five.txt",
+        "six.txt",
+    ])?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let ran = rig
+        .run(
+            &config,
+            flags,
+            "Read one.txt with two.txt, then three.txt with four.txt, then five.txt with six.txt, then answer.",
+        )
+        .await?;
+    Ok((ran, server))
+}
+
+#[tokio::test]
+async fn a_tool_loop_that_grows_past_the_window_twice_in_a_turn_is_compacted_twice_and_nothing_over_the_window_is_sent()
+-> Res<()> {
+    let (ran, server) = twice_past_the_window(&["--json"]).await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        statuses(&server),
+        [200; 6],
+        "two rounds, a summary, the round after it, a second summary, the answer: {:?}",
+        prompts_of(&server)
+    );
+    assert!(
+        requests(&server, CHAT)
+            .iter()
+            .all(|request| prompt_of(request) <= 16_384),
+        "no request over the window reached the server: {:?}",
+        prompts_of(&server)
+    );
+    let lines = objects(&ran.stdout)?;
+    assert_eq!(of_kind(&lines, "compacted").len(), 2, "{lines:?}");
+    let stopped = of_kind(&lines, "compaction_stopped");
+    assert_eq!(
+        (
+            stopped.len(),
+            stopped.first().and_then(|line| line["name"].as_str()),
+        ),
+        (1, Some("compaction_short")),
+        "the first compaction left the next request at the line, and the run says so once: {lines:?}"
+    );
+    let overflows = of_kind(&lines, "context_overflow");
+    assert_eq!(
+        (
+            overflows.len(),
+            overflows.first().and_then(|line| line["cause"].as_str()),
+            overflows.first().and_then(|line| line["remedy"].as_str()),
+        ),
+        (1, Some("counted"), Some("compacts")),
+        "the second time the loop was over the window the run counted it, said so and compacted once more: {lines:?}"
+    );
+    assert_eq!(
+        of_kind(&lines, "run_ended")[0]["stop"],
+        "end_turn",
+        "{lines:?}"
+    );
+    let (seen, _) = twice_past_the_window(&[]).await?;
+    assert_eq!(seen.code, Some(OK), "{}", seen.stderr);
+    assert!(
+        seen.stderr.contains("compaction_short:"),
+        "a run without --json says it on screen:\n{}",
+        seen.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_counted_over_the_window_with_nothing_to_compact_ends_the_turn_unsent() -> Res<()>
+{
+    let server = llama(
+        16_384,
+        CountRoute::InputTokens,
+        vec![
+            Reply::tool_call(reading("c1", "one.txt")),
+            Reply::text("Done."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    rig.files(&["one.txt"])?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let ran = rig
+        .run(
+            &config,
+            &["--json"],
+            &format!("{} Read one.txt, then answer.", bulk(9_000)),
+        )
+        .await?;
+    assert_eq!(ran.code, Some(FAILED), "{}\n{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        statuses(&server),
+        [200],
+        "the request counted over the window was not sent for the engine to refuse: {:?}",
+        prompts_of(&server)
+    );
+    let lines = objects(&ran.stdout)?;
+    let overflows = of_kind(&lines, "context_overflow");
+    assert_eq!(
+        (
+            overflows.len(),
+            overflows.first().and_then(|line| line["cause"].as_str()),
+            overflows
+                .first()
+                .and_then(|line| line["request_from"].as_str()),
+            overflows.first().and_then(|line| line["remedy"].as_str()),
+        ),
+        (1, Some("counted"), Some("counted"), Some("nothing")),
+        "the count, its two numbers and that nothing is left to compact: {lines:?}"
+    );
+    assert!(
+        overflows[0]["request_tokens"]
+            .as_u64()
+            .is_some_and(|tokens| tokens > 16_384),
+        "{lines:?}"
+    );
+    assert_eq!(
+        of_kind(&lines, "run_failed")[0]["name"],
+        "context_not_sent",
+        "{lines:?}"
+    );
+    assert!(
+        ran.stderr.contains("context_not_sent:"),
+        "the end is the named error: {}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_summary_request_keeps_the_sessions_effort_level_and_its_length_limit() -> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::InputTokens,
+        vec![
+            Reply::tool_call(reading("c1", "one.txt")),
+            Reply::tool_call(reading("c2", "two.txt")),
+            Reply::text(SUMMARY),
+            Reply::text("Done."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    rig.files(&["one.txt", "two.txt"])?;
+    let config = rig.effort_config(&server.url(), 16_384)?;
+    let ran = rig
+        .run(
+            &config,
+            &["--json"],
+            "Read one.txt, then two.txt, then answer.",
+        )
+        .await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    let chats = requests(&server, CHAT);
+    let at = summary_at(&server)?;
+    let effort = |request: &RecordedRequest| -> Res<Value> {
+        let body: Value = serde_json::from_str(&request.body)?;
+        Ok(body["reasoning_effort"].clone())
+    };
+    // WHY: an effort level can sit in the chat template's head; a summary that changed it would make the engine read the whole conversation again.
+    for (index, request) in chats.iter().enumerate() {
+        assert_eq!(
+            effort(request)?,
+            json!("high"),
+            "request {index} (the summary is {at}) keeps the session's effort"
+        );
+    }
+    let body: Value = serde_json::from_str(&chats[at].body)?;
+    assert!(
+        body["max_tokens"].as_u64().is_some_and(|tokens| tokens > 0),
+        "the summary keeps its length limit: {}",
+        body["max_tokens"]
+    );
+    Ok(())
+}

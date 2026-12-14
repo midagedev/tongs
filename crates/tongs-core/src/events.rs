@@ -186,6 +186,7 @@ pub enum Event {
 pub enum Overflowed {
     Refused,
     EmptyAtLength,
+    Counted,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +225,9 @@ impl Overflow {
             Overflowed::Refused => "the server refused the request as too long for its context",
             Overflowed::EmptyAtLength => {
                 "the server ended an answer with nothing in it at its length limit, near its window"
+            }
+            Overflowed::Counted => {
+                "the server counted the request at or over the window, so the run sent nothing"
             }
         };
         format!(
