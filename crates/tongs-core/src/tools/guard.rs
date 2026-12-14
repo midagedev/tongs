@@ -1,14 +1,14 @@
 mod watch;
 
+use std::fmt;
+use std::io::{self, Read};
+use std::path::Path;
+use std::sync::Arc;
 pub use watch::{
     FROZEN_ERROR_NAME, FROZEN_MAX_BYTES, FROZEN_MAX_FILES, FROZEN_RESTORE_FAILED_NAME,
     FrozenBounds, FrozenMode, FrozenRestoreError, FrozenWatchError,
 };
 pub(crate) use watch::{FrozenVerdict, FrozenWatch};
-use std::fmt;
-use std::io::{self, Read};
-use std::path::Path;
-use std::sync::Arc;
 
 use super::glob::{GlobErrorKind, GlobOverride, Match, SubtreeMatch};
 use super::plan::Effect;

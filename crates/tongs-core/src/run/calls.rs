@@ -889,7 +889,7 @@ impl Run<'_, '_> {
         let refresh = ran.is_ok().then_some(approved_targets).flatten();
         match self.verify_frozen(refresh).await {
             Ok(FrozenVerdict::Clean) => {}
-            Ok(verdict @ FrozenVerdict::Violated { .. }) => {
+            Ok(verdict @ (FrozenVerdict::Restored { .. } | FrozenVerdict::DetectedOnly { .. })) => {
                 if let Some(named) = Named::frozen(&verdict)? {
                     if matches!(ran, Err(ToolError::Cancelled { .. })) {
                         let entry = self.failed(call, named, Some(took), effectful).await?;
