@@ -21,8 +21,8 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
     Scheme-quoted POSIX ERE regexes for wildcards such as `*.lock`) are denied before `.git` and tongs config/state
     denials so shell commands cannot modify or create frozen files up front.
   - On every OS (Linux always, macOS as a second line, `--sandbox off`, MCP tools, and stop checks), tongs captures a
-    bounded baseline at run start through `beneath::Dir` (default 10,000 files / 64 MiB; measured at 45.31 ms capture
-    and 11.20 ms median per-call check over 10,000 frozen files on x86_64 Linux), refuses over-bound sets by name
+    bounded baseline at run start through `beneath::Dir` (default 10,000 files / 64 MiB; measured at 35.90 ms capture
+    and 6.88 ms median per-call check over 10,000 frozen files on x86_64 Linux), refuses over-bound sets by name
     (`frozen_too_large`, exit 78) unless `--freeze-detect-only` opts into hash-only detection, verifies by `stat` first
     and SHA-256 on mismatch after every call, atomically puts modified/deleted frozen files back and removes newly
     created frozen files, replaces offending tool results with `frozen: the command changed <path>; it was put back`
