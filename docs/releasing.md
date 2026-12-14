@@ -36,6 +36,10 @@ On `main`, in a clean checkout.
    cargo test --workspace
    RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
    tools/check-asserts.sh
+   tools/check-comments.sh
+   tools/check-text.sh
+   tools/check-shape.sh
+   tools/check-size.sh --self-test
    cargo deny check                          # all four checks, advisories included
    tools/third-party-licenses.sh --check     # THIRD-PARTY-LICENSES is what the generator makes now
    tools/release/test-install.sh sh dash bash

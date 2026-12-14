@@ -93,8 +93,7 @@ strip = "symbols"
 [workspace.lints.rust]
 # R1: no unsafe anywhere; every crate root also says `#![forbid(unsafe_code)]`.
 unsafe_code = "forbid"
-# R16, R15: every public item is documented and nothing is `pub` without being reachable.
-missing_docs = "deny"
+# R15: nothing is `pub` without being reachable.
 unreachable_pub = "deny"
 unused_must_use = "deny"
 
@@ -142,9 +141,10 @@ derivable_impls = "deny"
 match_wildcard_for_single_variants = "deny"
 wildcard_enum_match_arm = "deny"
 
-# docs (R16)
-missing_errors_doc = "deny"
-missing_panics_doc = "deny"
+# docs (R16, R44): behaviour is a test's name, not a doc section, so no lint asks for docs: `missing_docs` (rustc) is off
+# by default and these two, in `pedantic`, are turned off here.
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
 
 # async and prefix bytes (R19, R23)
 await_holding_lock = "deny"

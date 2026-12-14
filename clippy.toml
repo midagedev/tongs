@@ -14,6 +14,8 @@ too-many-lines-threshold = 120
 
 # R32: domain words stay words, and a product name in a doc comment needs no backticks. `..` keeps clippy's own list.
 doc-valid-idents = ["OpenAI", ".."]
+# R32: an acronym in a CamelCase name is one word (`HttpError`, not `HTTPError`); the default only flags an all-caps name.
+upper-case-acronyms-aggressive = true
 
 # R18: no global state, and the environment is read at one named place per binary or live test, never in `tongs-core`.
 # That place carries `#[expect(clippy::disallowed_methods, reason = "...")]` (R33), so a new read is a visible decision.
@@ -24,6 +26,15 @@ disallowed-methods = [
     { path = "std::env::vars_os", reason = "R18: only the CLI or a live test reads the environment (under #[expect])" },
     { path = "std::env::set_var", reason = "R18: nothing changes the process environment" },
     { path = "std::env::remove_var", reason = "R18: nothing changes the process environment" },
+    # R18 (and R42): wall time is read at the `Clock` seat; another read says why under #[expect].
+    { path = "std::time::SystemTime::now", reason = "R18: wall time comes from the Clock seat (a read elsewhere is #[expect] with its reason)" },
+    # R20: every channel has a bound, so a slow reader slows the writer and does not grow memory.
+    { path = "tokio::sync::mpsc::unbounded_channel", reason = "R20: channels are bounded (a deliberate unbounded one is #[expect] with its reason)" },
+    # R18: no process-wide TLS provider; the HTTP client is given ring's explicitly (design §4.1). An unresolved path is
+    # skipped by a crate that does not depend on rustls.
+    { path = "rustls::crypto::CryptoProvider::install_default", reason = "R18: no process-wide TLS provider; the client is given ring's explicitly" },
+    # R2: a panic is not caught outside a test (`panic_any` is clippy::panic's already).
+    { path = "std::panic::catch_unwind", reason = "R2: only a test catches a panic (#[expect] there)" },
 ]
 disallowed-macros = [
     { path = "std::thread_local", reason = "R18: no global state" },

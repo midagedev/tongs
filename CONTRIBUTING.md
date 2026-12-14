@@ -24,9 +24,16 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 tools/check-asserts.sh
+tools/check-comments.sh
+tools/check-text.sh
+tools/check-shape.sh
+tools/check-size.sh --self-test
 ```
 
-The last line is a grep for `assert!`, `panic!`, `unwrap()` and the like outside tests (R2). CI runs the same on every
+The `tools/check-*.sh` lines are scans of the files: `assert!`, `panic!`, `unwrap()` and the like outside tests and the
+line rules no lint sees (R2 and others), the comment policy (R44), private details and TODOs, and the manifests and lint
+wiring. Each takes
+`--self-test`, which plants a violation and must fail on it; `just check` runs them all. CI runs the same on every
 pull request, on Linux and on macOS, and `cargo deny` (licences, bans and sources fail the run, advisories only warn;
 the rules are in `deny.toml`). The default tests run on the fake server in `crates/tongs-fake`: they reach no engine and no network, and
 they run no command that a model chose.

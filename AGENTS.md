@@ -4,55 +4,61 @@ An agent harness in Rust: a library a desktop app links (`tongs-core`), the term
 command (`tongs-cli`) over both. It works with any OpenAI-compatible chat endpoint. This file is the working contract
 for everyone who changes the code, people and their agents alike. What the program does is in `README.md`, which maps the
 files of `docs/`; the design is `docs/design.md` (part of it is not built: `docs/features.md` says which); the code-shape
-rules are `docs/rust-quality.md` (R1–R43); the size, speed and memory patterns are `docs/optimization.md`.
+rules are `docs/rust-quality.md` (R1–R44); the size, speed and memory patterns are `docs/optimization.md`.
 
 ## Never
 
-- **Never write `unsafe`.** Every crate root has `#![forbid(unsafe_code)]` (R1).
-- **Never `unwrap`, `expect`, `panic!`, `assert!`, `todo!`, `unimplemented!` or `unreachable!` outside tests**, in
-  `tongs-fake` too. A failure is a named error variant a caller can match (R2, R3).
+A machine holds these: its check fails the change, and the R-number's text is in `docs/rust-quality.md`.
+
+| Never | Held by |
+|---|---|
+| Write `unsafe` (R1) | `unsafe_code = "forbid"`; `tools/check-shape.sh` |
+| `unwrap`, `expect`, `panic!`, `assert!`, `todo!`, `unimplemented!`, `unreachable!` outside tests, `tongs-fake` too (R2, R3) | the failure lints; `tools/check-asserts.sh` |
+| Change what a request sends without a named break (R22) | `crates/tongs-cli/tests/prefix.rs` |
+| Run a live test without `TONGS_LIVE=1` and `TONGS_ENDPOINT` (design §15.4) | `#[ignore]`; `live_gate_closed` in `crates/tongs-cli/tests/live.rs` |
+| Hand `shell` the whole environment: it gets a fixed list and the names a person lists, never a pattern, "all" or a value in a record; a person's program starts through `launch::person_command` (design §7.5) | `crates/tongs-cli/tests/environment.rs`; `clippy.toml` |
+| Take a released target's binary to 10 MB (R43) | `tools/check-size.sh` |
+| Add global state (R18) | `clippy.toml`; `tools/check-asserts.sh` |
+| Add a dependency without its licence and a one-line reason (R35) | `cargo deny`; `tools/check-shape.sh` |
+| Write a comment that is not one `WHY:` line, a `SAFETY:` note or a dated `PIN(`; write any doc comment (R44) | `tools/check-comments.sh` (ratchet now, strict after the strip) |
+| Commit a local path with a person's name, a tailnet host, a private address or a credential; leave a `TODO` without `(#123)` | `tools/check-text.sh` |
+
+Held by review:
+
 - **Never fall back silently.** A refused fast path (a cache refusal, a missing capability, an engine error the harness
   routes around) emits a named event, and the plain path runs where the host can see it (R4).
-- **Never change what a request sends without a named break.** A change to the wire function, the header, the tool
-  order, the projection, compaction or context notes bumps the wire version, adds a `PREFIX_MOVES` entry and
-  re-records the goldens under `tests/golden/` in the same change (R22, design §3.4, §15.2).
-- **Never let the default test suite reach an engine or the network.** It runs on the fake server. Live tests are
-  `#[ignore]` and refuse by name (`live_gate_closed`) without `TONGS_LIVE=1` and `TONGS_ENDPOINT` (design §15.4).
+- **Never let the default test suite reach an engine or the network.** It runs on the fake server. Nothing stops a
+  default test from dialling out.
 - **Never run a model-chosen command on your own machine in a test.** The default suite runs `shell` on fixed commands
   in a temporary directory. A test that lets a model choose the command belongs in the VM lane (`tools/vm/`, design
   §15.5), whose guest sets `TONGS_VM_GUEST=1`. No such test exists yet, and nothing in the code refuses a run outside
-  the guest, so the rule is held by review.
-- **Never hand `shell` the whole environment.** It gets a short fixed list of variables (`SECURITY.md` has it) and the
-  names the person lists by `--shell-env` or the config file's `shell_env`, one name each; never a pattern, never "all",
-  never a value in a record (design §7.5). tongs's own environment holds only what a library reads, and the CLI starts a
-  program of the person's through `launch::person_command`, never by inheritance (design §7.5).
-- **Never open a file tool's path by its name.** A path a tool got from the model is opened through `workfolder::beneath::Dir`
-  (a descriptor of the granted folder, nothing followed), never with `std::fs` or `tokio::fs` on `WorkPath::as_path()`: a
-  name checked is not the place used later (design §7.4).
-- **Never land a change that takes a released target's binary to 10 MB or more; a feature round states the size before
-  and after.** The limit is 10,000,000 bytes of the unpacked `tongs` file on every target; `tools/check-size.sh` holds it
-  in CI and in the release workflow (R43, `docs/size.md`).
+  the guest.
+- **Never open a file tool's path by its name.** A path a tool got from the model is opened through
+  `workfolder::beneath::Dir` (a descriptor of the granted folder, nothing followed), never with `std::fs` or `tokio::fs`
+  on `WorkPath::as_path()`: a name checked is not the place used later (design §7.4).
 - **Never write a number you did not measure.** Mark it [m: source], [d], [r: source] or [u], as `docs/design.md` does.
-- **Never add global state.** No mutable statics, no `thread_local!`, no environment reads in `tongs-core` (R18).
-- **Never add a dependency without its licence and a one-line reason** in the change (MIT, Apache-2.0, BSD, ISC, Zlib or
-  Unicode; R35).
-- **Never commit a fixture with a local path, a user or machine name, a credential or a real conversation.**
+- **Never commit a fixture with a real conversation.**
 
 ## Verification
 
-Every change, before it is pushed (seconds to a few minutes):
+Every change, before it is pushed (seconds to a few minutes): `just check`, which runs
 
+    tools/check-asserts.sh                     # R2 and the line rules that no lint sees
+    tools/check-comments.sh                    # comments are minimal (R44): a ceiling per crate, then none
+    tools/check-text.sh                        # private details, TODOs
+    tools/check-shape.sh                       # manifests, lints, toolchain pin, dependency comments, check wiring
+    tools/check-size.sh --self-test            # the size gate's own plants (R43)
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace
     RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-    tools/check-asserts.sh                     # no `assert!` outside tests (R2)
-    tools/check-size.sh --self-test            # the size gate's own plants (R43)
+
+and each script's own `--self-test` first, which plants a violation and fails on it.
 
 A change that adds code or a dependency also builds the release binary (`cargo build --release --locked -p tongs-cli`),
 runs `tools/check-size.sh target/release/tongs`, and puts the size before and after in its description (R43).
-CI runs the same on every pull request, and `cargo deny` (R35). A change to `install.sh`, to `tools/check-size.sh` or to `tools/release/` also
-runs `tools/release/test-install.sh sh dash bash`, `tools/release/test-sign.sh`, `tools/release/test-formula.sh` and
+CI runs the same on every pull request, and `cargo deny` (R35). A change to `install.sh`, to `tools/check-size.sh` or to
+`tools/release/` also runs `tools/release/test-install.sh sh dash bash`, `tools/release/test-sign.sh`, `tools/release/test-formula.sh` and
 `shellcheck install.sh tools/check-size.sh tools/release/*.sh`; CI runs all four, and `actionlint` on the workflows. Then a review round on
 the diff, by another agent or person, reported as `path:line — R-number — one line — size` (R39); a change is not merged
 with an open finding that has no disposition.
@@ -83,9 +89,9 @@ workspace's tests in a disposable guest.
     tests/golden/        the request bodies each script sends on the fake, compared byte for byte (design §15.2)
     tests/mcp/           the stand-in MCP server and the numbers its tests read
     tests/shapes/        real servers' response shapes, captured by `tools/live/capture.sh`
-    tools/               `check-asserts.sh`, `check-size.sh`; `live/`, real servers for the live tests; `vm/`, the VM lane; `bench/`,
-                         the size and speed measurements; `release/`, the release archive, signing,
-                         Homebrew-formula and install-script scripts
+    tools/               the `check-*.sh` scans (asserts, text, shape, size); `live/`, real servers for the live tests;
+                         `vm/`, the VM lane; `bench/`, the size and speed measurements; `release/`, the release
+                         archive, signing, Homebrew-formula and install-script scripts
     docs/                what the program does, how it is built and what is planned, one file each
 
 ## Conventions
@@ -96,15 +102,18 @@ workspace's tests in a disposable guest.
   its source. Code branches on a fact, never on a server's name or URL (design §4.2).
 - **Common code first.** One owner per concept: the wire function, the prefix digest, the capability set, the error
   enums. An adapter holds only what its server's protocol forces.
-- **Async is tokio.** A trait a host holds as `dyn` returns `BoxFuture`. Cancellation is by token; every public async
-  function has a `# Cancel safety` doc section for the token and for a drop, each tested (R17, design §6.2).
+- **Async is tokio** (`cargo deny` bans the others). A trait a host holds as `dyn` returns `BoxFuture`. Cancellation is by
+  token; each public async function has a test for the token and one for a drop (R17, design §6.2).
+- **State is one enum** with a variant per phase and one transition function; a type per phase only at a public boundary
+  where a caller's wrong order must not compile; a stand-alone fact is a well-named `bool` (R40).
 - **Size, speed and memory discipline** (`docs/optimization.md`). Route blocking pool work through the existing
   type-erased helpers (`DirStore::blocking`, `tools::support::blocking`, `chat::runtime::run_blocking`) and always drop
-  any captured lock guard before waking a `oneshot` sender. Use `crate::sort::{by, by_key, ord}` instead of
-  `slice::sort*` in `tongs-core` and `tongs-tui`. Keep `Tree::Slot` packed (`<= 80 B`), flag any new policy/side event
-  that must survive entry shedding, and keep `[profile.release]` on `panic = "unwind"` so dropped guards end child
-  process groups and remove temporary files.
-- **Comments say what is true now.** A constant chosen from a measurement carries `// PIN(YYYY-MM-DD):` and its source
-  (R21). No `TODO` without a tracker item.
+  any captured lock guard before waking a `oneshot` sender. Sort through `crate::sort::{by, ord}` in `tongs-core` and
+  `tongs-tui` (`tools/check-asserts.sh`). Keep `Tree::Slot` packed (the test `slot_and_location_layouts_stay_compact`),
+  flag any new policy/side event that must survive entry shedding, and keep `[profile.release]` on `panic = "unwind"`
+  (`tools/check-shape.sh`) so dropped guards end child process groups and remove temporary files.
+- **Comments are minimal** (R44, `tools/check-comments.sh`). Meaning lives in names, types and the names of tests; a comment
+  is one `WHY:` line for a reason the code cannot state. A constant chosen from a measurement carries
+  `// PIN(YYYY-MM-DD):` and its source (R21).
 - **English** in code, docs and commit messages. A change made with AI help says so in its description.
 - **Small commits, one axis each** (R37); a refactor never shares a commit with a behaviour change (R38).

@@ -6,6 +6,10 @@ use super::*;
 use crate::app::tests::dir::TempDir;
 
 /// What the chat tells an editor that is not told anything: the sender is kept so the editor's end of it stays open.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the chat's own end is unbounded (R20); this stands in for it"
+)]
 fn silence() -> (mpsc::UnboundedSender<Word>, Words) {
     mpsc::unbounded_channel()
 }
@@ -449,6 +453,10 @@ fn a_dropped_session_removes_its_file() {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "one message a test, so nothing can pile up (R20)"
+    )]
     let (started, mut asked) = tokio::sync::mpsc::unbounded_channel();
     runtime.block_on(async {
         let never = Never(started);

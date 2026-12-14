@@ -52,6 +52,22 @@ multiple-versions = "warn"
 wildcards = "deny"
 allow-wildcard-paths = true
 highlight = "all"
+# Crates the tree must not carry, whoever asks for them (R35: "the list holds without exceptions"; R3). A crate added
+# here is one a rule names; a new entry says which rule and why.
+deny = [
+    { crate = "aws-lc-rs", reason = "R35: TLS is rustls with ring (design §4.1)" },
+    { crate = "aws-lc-sys", reason = "R35: TLS is rustls with ring (design §4.1)" },
+    { crate = "webpki-roots", reason = "R35: certificates come from the platform verifier" },
+    { crate = "option-ext", reason = "R35: MPL-2.0, what the directory crates pull; the state directory is found without one" },
+    { crate = "dirs", reason = "R35: the state directory is found without a directory crate" },
+    { crate = "dirs-sys", reason = "R35: the state directory is found without a directory crate" },
+    { crate = "directories", reason = "R35: the state directory is found without a directory crate" },
+    { crate = "anyhow", reason = "R3: an error is an enum a caller can match" },
+    { crate = "async-std", reason = "AGENTS.md: async is tokio" },
+    { crate = "smol", reason = "AGENTS.md: async is tokio" },
+    { crate = "async-global-executor", reason = "AGENTS.md: async is tokio" },
+    { crate = "ctor", reason = "R18: nothing runs before main" },
+]
 
 [sources]
 # crates.io only: no git dependency, no other registry.

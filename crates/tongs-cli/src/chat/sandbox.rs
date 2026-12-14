@@ -182,6 +182,10 @@ fn make_private(path: &Path) -> io::Result<()> {
 
 /// Nanoseconds since the epoch, for a name no other chat has: the clock before the epoch reads as 0 and the retry's
 /// counter tells the names apart.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the name of a scratch folder, not a record; the retry's counter tells names apart (R18)"
+)]
 fn clock_nanos() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

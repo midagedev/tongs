@@ -1,10 +1,17 @@
 # The checks of AGENTS.md "Verification". CI runs the same commands (.github/workflows/ci.yml).
 
-# the commands every change passes before it is pushed; the grep for R2 first, with its self-test, since it takes
+# the commands every change passes before it is pushed; the scans first, each with its self-test, since each takes
 # well under a second
 check:
     tools/check-asserts.sh --self-test
     tools/check-asserts.sh
+    tools/check-comments.sh --self-test
+    tools/check-comments.sh
+    tools/check-text.sh --self-test
+    tools/check-text.sh
+    tools/check-shape.sh --self-test
+    tools/check-shape.sh
+    tools/check-size.sh --self-test
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets --all-features -- -D warnings
     cargo test --workspace

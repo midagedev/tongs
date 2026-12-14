@@ -246,7 +246,7 @@ impl State {
         all_flagged.extend_from_slice(&policy_slots);
         all_flagged.extend_from_slice(&todo_slots);
         all_flagged.extend_from_slice(&check_slots);
-        all_flagged.sort_unstable();
+        crate::sort::ord(&mut all_flagged);
         all_flagged.dedup();
         let reloaded_flagged = crate::journal::reload_slots(
             store.as_ref(),

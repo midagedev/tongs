@@ -113,6 +113,10 @@ impl Today {
 }
 
 /// The UTC date by the machine's clock.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the date line is context for the model; no journal entry depends on it (R18)"
+)]
 fn clock_day() -> Date {
     // R4 reason: a clock set before 1970 reads as the epoch's day; the date is context for the model and nothing in the
     // journal depends on it.

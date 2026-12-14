@@ -269,6 +269,10 @@ fn a_test_names_the_day_through_the_seat_and_the_clock_is_the_machine_s() {
         "the seat returns what its function says"
     );
     let now = || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "this test compares the seat with the machine's own clock (R18)"
+        )]
         let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
         Date::of_unix_millis(u64::try_from(since.as_millis()).unwrap())
     };

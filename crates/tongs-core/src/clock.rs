@@ -17,6 +17,10 @@ pub trait Clock: Send + Sync {
 pub struct SystemClock;
 
 impl Clock for SystemClock {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the clock seat: the one place tongs-core reads the wall clock (R18)"
+    )]
     fn now(&self) -> UnixMillis {
         // A clock set before 1970 reads as the epoch: `at` is a record for people and orders ids, and nothing in the
         // journal's meaning depends on it (R4: the one-line reason for `unwrap_or_default`).

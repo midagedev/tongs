@@ -112,7 +112,15 @@ struct Harness {
 
 impl Harness {
     async fn start(routes: Routes, chat: Chat) -> Res<Self> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the harness records what the server saw, a few messages a test (R20)"
+        )]
         let (seen_tx, seen) = unbounded_channel();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the harness records what the server saw, a few messages a test (R20)"
+        )]
         let (left_tx, left) = unbounded_channel();
         let server = RawServer::start(move |_, conn| {
             serve(conn, routes.clone(), chat, seen_tx.clone(), left_tx.clone())

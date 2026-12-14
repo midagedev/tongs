@@ -1,8 +1,9 @@
-# The commands of AGENTS.md "Verification" (R2's grep with its self-test among them), the dependency policy (R35: licences,
-# advisories, bans, sources), the third-party notices, the release build with its size limit (R43) and smoke run,
-# `install.sh` with its tests and the lint of the shell scripts and workflows, on every pull request and every push to main. The toolchain is the one rust-toolchain.toml pins. The fake server runs in-process on loopback: no
-# engine and no network beyond crates.io (and, for the advisory database, GitHub). Every action is pinned by commit, the
-# release it is, in the comment.
+# The commands of AGENTS.md "Verification" (the scans of R2 and of the text and structure rules, each with its
+# self-test), the dependency policy (R35: licences, advisories, bans, sources), the third-party notices, the release
+# build with its size limit (R43) and smoke run, `install.sh` with its tests and the lint of the shell scripts and
+# workflows, on every pull request and every push to main. The toolchain is the one rust-toolchain.toml pins. The fake
+# server runs in-process on loopback: no engine and no network beyond crates.io (and, for the advisory database,
+# GitHub). Every action is pinned by commit, the release it is, in the comment.
 name: ci
 
 on:
@@ -31,6 +32,22 @@ jobs:
           persist-credentials: false
       - run: tools/check-asserts.sh --self-test
       - run: tools/check-asserts.sh
+      - run: tools/check-comments.sh --self-test
+      - run: tools/check-comments.sh
+
+  # The rules a scan of the files holds: private details and TODOs in any file (tools/check-text.sh), and the manifests,
+  # the lint wiring, the toolchain pin, the dependency comments and the checks' own wiring (tools/check-shape.sh). Each
+  # script's plants run first, so a scan that stopped finding is red here.
+  scans:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: tools/check-text.sh --self-test
+      - run: tools/check-text.sh
+      - run: tools/check-shape.sh --self-test
+      - run: tools/check-shape.sh
 
   fmt:
     runs-on: ubuntu-latest

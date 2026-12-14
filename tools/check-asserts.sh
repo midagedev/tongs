@@ -3,6 +3,12 @@
 # or `expect(` outside tests. Clippy denies all but the assertions already; nothing denies `assert!`, and a lint can be
 # silenced by an `#[expect]`, so this grep holds the rule for every form.
 #
+# The same walk over the same non-test lines holds the rules no clippy lint can see, one finding per line, tagged with
+# the rule: R5 (no `.partial_cmp(`: floats use `total_cmp`), R15 (no `#[doc(hidden)]`), R18 (no `static mut`, no static
+# holding a lock, an atomic, a cell or a lazy value, no `lazy_static!`), R32 (a declared type name has no run of three
+# capitals: `HttpError`, not `HTTPError`; clippy's `upper_case_acronyms` skips a `pub` type), R33 (no crate-wide
+# `#![allow]`, `#![expect]` or `#![warn]`) and AGENTS.md's sort rule (tongs-core and tongs-tui sort through `crate::sort`, not `slice::sort*`).
+#
 # It reads every `.rs` file under `crates/*/src`. Test code is skipped: a file named `tests.rs` or under a `tests/`
 # directory, a `#[cfg(test)]` module up to its closing brace (rustfmt puts that brace at the module's own indentation),
 # and a `#[cfg(test)]` one-line item (`use …;`, `mod tests;`). A `#[cfg(test)]` on any other item is refused, since
@@ -28,9 +34,12 @@ MARK='// check-asserts: debug seam — '
 
 # The scan, one awk program over every file; prints `path:line: R2: …` per finding and exits 1 when there is one.
 read -r -d '' SCAN <<'AWK' || true
-function finding(what) {
-    printf "%s:%d: R2: %s outside a test — move it into a #[cfg(test)] module or return an error variant\n", FILENAME, FNR, what
+function report(rule, text) {
+    printf "%s:%d: %s: %s\n", FILENAME, FNR, rule, text
     found++
+}
+function finding(what) {
+    report("R2", what " outside a test — move it into a #[cfg(test)] module or return an error variant")
 }
 function count(text, ch,    copy) {
     copy = text
@@ -92,6 +101,12 @@ FNR == 1 { state = "code"; pending = 0; dbg = 0; dbg_pending = 0; attr_depth = 0
             exempt = 1
         }
     }
+    if (trimmed ~ /^(pub(\([a-z]+\))? )?(struct|enum|trait|type|union) [A-Za-z0-9_]*[A-Z][A-Z][A-Z]/) report("R32", "an acronym in a type name is one word — `HttpError`, not `HTTPError`")
+    if (line ~ /[.]partial_cmp[(]/) report("R5", "`.partial_cmp(` — floats compare and sort with total_cmp")
+    if (line ~ /#\[doc\(hidden\)\]/) report("R15", "`#[doc(hidden)]` — test an internal through the public surface or inline, not through a hidden `pub`")
+    if (line ~ /^#!\[(allow|expect|warn)[(]/) report("R33", "a crate-wide lint suppression — suppress per item with #[expect(lint, reason = \"...\")]")
+    if (trimmed ~ /^(pub(\([a-z]+\))? )?static mut / || trimmed ~ /^(pub(\([a-z]+\))? )?static [A-Z_0-9]+ *:.*(Mutex|RwLock|Atomic|Once|Lazy|Cell)/ || trimmed ~ /lazy_static!/) report("R18", "global state — a static that changes or lazily initialises; pass the value in")
+    if (FILENAME ~ /^crates\/tongs-(core|tui)\/src\// && FILENAME !~ /\/sort[.]rs$/ && line ~ /[.]sort(_unstable)?(_by|_by_key|_by_cached_key)?[(]/) report("AGENTS", "`slice::sort*` in tongs-core or tongs-tui — use `crate::sort::{by, ord}`")
     if (line ~ /(^|[^A-Za-z0-9_])(debug_)?assert(_eq|_ne|_matches)?!/) finding("an assertion")
     else if (line ~ /(^|[^A-Za-z0-9_])(panic|todo|unimplemented|unreachable)!/) {
         if (!exempt) finding("a panicking macro")
@@ -121,7 +136,7 @@ check() {
         local seams
         # shellcheck disable=SC2086 # the list is paths without spaces, split on purpose
         seams=$(cd "$root" && grep -hF -- "$MARK" $list | wc -l | tr -d ' ')
-        echo "check-asserts: $(printf '%s\n' "$list" | wc -l | tr -d ' ') files, no assertion, panic, unwrap or expect outside tests (debug-seam exemptions: $seams)"
+        echo "check-asserts: $(printf '%s\n' "$list" | wc -l | tr -d ' ') files, no assertion, panic, unwrap or expect outside tests, and the line rules (R5 R15 R18 R32 R33, sort) hold (debug-seam exemptions: $seams)"
     fi
     return "$status"
 }
@@ -195,14 +210,41 @@ fn lone(armed: bool) {
     }
 }
 RS
+    # What the line rules let through: a doc block with the section, behind a multi-line attribute and a plain comment;
+    # a crate-private async fn without one; an immutable static; a sort outside tongs-core and tongs-tui; the sort
+    # module itself; the same words in a comment and in test code.
+    cat >"$dir/crates/a/src/rules.rs" <<'RS'
+pub async fn waits() {}
+
+pub(crate) async fn crate_private() {}
+
+pub struct OpenAi;
+pub enum HttpError {}
+
+static NAMES: [&str; 2] = ["a", "b"];
+
+fn sorted(mut v: Vec<u8>) -> Vec<u8> {
+    v.sort_unstable();
+    v
+}
+
+// `x.partial_cmp(&y)`, `#[doc(hidden)]` and `static mut N: u8` in a comment are not code.
+#[cfg(test)]
+mod tests {
+    static HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    pub async fn helper() {}
+}
+RS
+    mkdir -p "$dir/crates/tongs-core/src"
+    printf 'pub(crate) fn ord(v: &mut [u8]) {\n    v.sort_unstable();\n}\n' >"$dir/crates/tongs-core/src/sort.rs"
     if ! check "$dir" >"$dir/out" 2>&1; then
         echo "check-asserts self-test: FAIL — the clean tree was refused:" >&2
         cat "$dir/out" >&2
         return 1
     fi
 
-    # Each plant: the file's text, and the line the scan must name.
-    local plant line
+    # Each plant: the line the scan must name (`RULE@LINE` for a rule other than R2), and the file's text.
+    local plant line rule head
     for plant in \
         '2|fn a(ok: bool) {\n    assert!(ok);\n}' \
         '2|fn a(x: u8, y: u8) {\n    debug_assert_eq!(x, y);\n}' \
@@ -220,19 +262,46 @@ RS
         '5|#[cfg(debug_assertions)]\nfn a() {}\n\nfn b() {\n    panic!("no"); // check-asserts: debug seam — late\n}' \
         '3|#[cfg(debug_assertions)]\nfn a(x: Option<u8>) -> u8 {\n    x.unwrap() // check-asserts: debug seam — not for unwrap\n}' \
         '5|#[cfg(debug_assertions)]\nuse std::fmt;\n\nfn a() {\n    panic!("no"); // check-asserts: debug seam — a one-line item has no scope\n}' \
-        '4|#[cfg(debug_assertions)]\nfn a() {\n    // check-asserts: debug seam — on its own line it is no marker\n    panic!("no");\n}'; do
-        line=${plant%%|*}
+        '4|#[cfg(debug_assertions)]\nfn a() {\n    // check-asserts: debug seam — on its own line it is no marker\n    panic!("no");\n}' \
+        'R32@1|pub struct HTTPError;' \
+        'R32@1|pub(crate) enum SSEEvent {}' \
+        'R32@2|/// An agent.\ntrait ACP {}' \
+        'R5@1|fn a(x: f64, y: f64) -> bool { x.partial_cmp(&y).is_some() }' \
+        'R15@1|#[doc(hidden)]\npub fn a() {}' \
+        'R33@1|#![allow(dead_code)]' \
+        'R33@1|#![expect(dead_code, reason = "all")]' \
+        'R18@1|static mut N: u8 = 0;' \
+        'R18@1|static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);' \
+        'R18@2|use std::sync::Mutex;\nstatic M: Mutex<u8> = Mutex::new(0);' \
+        'R18@1|static CONFIG: OnceLock<String> = OnceLock::new();'; do
+        head=${plant%%|*}
+        rule=R2
+        line=$head
+        case "$head" in *@*) rule=${head%@*} line=${head#*@} ;; esac
         printf '%b\n' "${plant#*|}" >"$dir/crates/a/src/planted.rs"
         if check "$dir" >"$dir/out" 2>&1; then
             echo "check-asserts self-test: FAIL — the plant was not caught:" >&2
             cat "$dir/crates/a/src/planted.rs" >&2
             return 1
         fi
-        if ! grep -q "^crates/a/src/planted.rs:$line: R2: " "$dir/out"; then
-            echo "check-asserts self-test: FAIL — expected a finding at planted.rs:$line, got:" >&2
+        if ! grep -q "^crates/a/src/planted.rs:$line: $rule: " "$dir/out"; then
+            echo "check-asserts self-test: FAIL — expected a $rule finding at planted.rs:$line, got:" >&2
             cat "$dir/out" >&2
             return 1
         fi
+        plants=$((plants + 1))
+    done
+    # The sort rule is scoped to tongs-core and tongs-tui (the same line in crate `a` is clean, above).
+    local scoped
+    for scoped in tongs-core tongs-tui; do
+        mkdir -p "$dir/crates/$scoped/src"
+        printf 'fn a(mut v: Vec<u8>) {\n    v.sort_by_key(|x| *x);\n}\n' >"$dir/crates/$scoped/src/planted.rs"
+        if check "$dir" >"$dir/out" 2>&1 || ! grep -q "^crates/$scoped/src/planted.rs:2: AGENTS: " "$dir/out"; then
+            echo "check-asserts self-test: FAIL — a sort in $scoped was not caught:" >&2
+            cat "$dir/out" >&2
+            return 1
+        fi
+        rm "$dir/crates/$scoped/src/planted.rs"
         plants=$((plants + 1))
     done
     echo "check-asserts self-test: $plants plants caught at their lines; the clean tree, with test code, comments and debug-seam exemptions, passes"

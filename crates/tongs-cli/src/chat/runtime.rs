@@ -139,6 +139,10 @@ impl Clock {
 }
 
 /// Milliseconds since the epoch by the wall clock.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the stamp of a wait the chat shows; no journal entry depends on it (R18)"
+)]
 fn unix_now() -> u64 {
     // R4 reason: a wall clock before the epoch is a broken machine; its waits are then stamped as at the epoch.
     SystemTime::now()
@@ -1462,6 +1466,10 @@ fn hand_over(
             return Ok(Hand::None);
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a person's key presses, a few a second: the chat's key loop must never wait on a running editor (R20)"
+    )]
     let (words, mut heard) = mpsc::unbounded_channel();
     let (dir, holder) = (editing.dir.clone(), editing.holder);
     let spawn = Spawn {
