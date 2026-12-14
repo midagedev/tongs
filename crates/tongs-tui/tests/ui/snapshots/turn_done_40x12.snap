@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › why does the parser test fail?
 
-· thought
+· thought · ~17 tokens
   Look at the failing test first.
   It calls parse with an empty string.
 ✗ shell cargo test parser  exit 101  1s

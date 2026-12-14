@@ -1,5 +1,5 @@
 use super::super::*;
-use super::{at, committed, delta, enter, event, screen, type_text};
+use super::{at, committed, delta, ended, enter, event, screen, state, type_text};
 use crate::esc::Keys;
 use crate::event::{DecodeRate, Figures, Held, MoveKind, RateSource, RetryWhy, WaitKind};
 use crate::show::{Form, Part, ShowKey, SpeedParts};
@@ -43,6 +43,233 @@ fn measured() -> Figures {
 struct Seen {
     transcript: Vec<String>,
     rule: Option<String>,
+}
+
+const THOUGHT_LINE: &str = "Look at the failing test first.\n";
+
+fn thinking_turn(cols: u16, rows: u16, show: Show) -> State {
+    let mut s = state(cols, rows);
+    event(&mut s, UiEvent::ShowIs { show });
+    type_text(&mut s, "q");
+    enter(&mut s);
+    committed(&mut s);
+    s
+}
+
+fn row_starting(s: &State, start: &str) -> String {
+    screen(s)
+        .0
+        .into_iter()
+        .find(|row| row.starts_with(start))
+        .unwrap_or_default()
+}
+
+fn thought(s: &mut State, text: &str) {
+    event(
+        s,
+        UiEvent::ReasoningDelta {
+            text: text.to_owned(),
+        },
+    );
+    committed(s);
+}
+
+#[test]
+fn the_default_live_thinking_row_counts_seconds_and_estimated_tokens_as_the_thought_grows() {
+    let mut s = thinking_turn(100, 30, Show::default());
+    thought(&mut s, THOUGHT_LINE);
+    assert_eq!(
+        row_starting(&s, "· thinking"),
+        "",
+        "a short thought opens no live row in its first half second"
+    );
+    at(&mut s, 600);
+    assert_eq!(
+        row_starting(&s, "· thinking"),
+        "· thinking… · ~8 tokens",
+        "under a second no clock is drawn; the tokens are an estimate and say so"
+    );
+    at(&mut s, 12_000);
+    assert_eq!(
+        row_starting(&s, "· thinking"),
+        "· thinking… (12s) · ~8 tokens",
+        "twelve seconds in, the same estimate"
+    );
+    thought(&mut s, &THOUGHT_LINE.repeat(33));
+    at(&mut s, 75_000);
+    assert_eq!(
+        row_starting(&s, "· thinking"),
+        "· thinking… (1m15s) · ~272 tokens",
+        "the clock is the one every live row reads, and the estimate grows with the text"
+    );
+    event(&mut s, delta("Answer."));
+    assert_eq!(
+        committed(&mut s)[0],
+        "· thought for 1m15s · ~272 tokens (+24 earlier lines)",
+        "the finished row keeps the figure the live row last showed"
+    );
+    ended(&mut s, Stop::Done);
+    assert!(
+        committed(&mut s)
+            .iter()
+            .all(|row| !row.contains("thinking")),
+        "nothing of the live row is left behind"
+    );
+}
+
+#[test]
+fn the_live_thinking_row_gives_the_estimate_way_before_the_clock_and_the_clock_before_the_word() {
+    let line_mode = Show::default().thinking_cycled().thinking_cycled();
+    for (what, show, start, widths) in [
+        (
+            "whole",
+            Show::default(),
+            "· thinking",
+            [
+                (100, "thinking… (12s) · ~8 tokens"),
+                (29, "thinking… (12s) · ~8 tokens"),
+                (28, "thinking… (12s)"),
+                (16, "thinking…"),
+            ],
+        ),
+        (
+            "one row",
+            line_mode,
+            " thinking",
+            [
+                (
+                    100,
+                    "thinking (12s) · ~8 tokens · Look at the failing test first.",
+                ),
+                (28, "thinking (12s) · ~8 tokens"),
+                (27, "thinking (12s)"),
+                (16, "thinking (12s)"),
+            ],
+        ),
+    ] {
+        for (cols, wanted) in widths {
+            let mut s = thinking_turn(cols, 30, show);
+            thought(&mut s, THOUGHT_LINE.trim_end());
+            at(&mut s, 12_000);
+            let row = screen(&s)
+                .0
+                .into_iter()
+                .find(|row| row.contains(start))
+                .unwrap_or_default();
+            let row: String = row.chars().skip(2).collect();
+            assert_eq!(row, wanted, "{what}, {cols} columns");
+        }
+    }
+}
+
+#[test]
+fn a_thought_with_no_text_yet_shows_the_clock_alone() {
+    let mut s = thinking_turn(100, 30, Show::default());
+    thought(&mut s, "");
+    at(&mut s, 12_000);
+    assert_eq!(
+        row_starting(&s, "· thinking"),
+        "· thinking… (12s)",
+        "no text, no token figure: never a number nothing measured"
+    );
+}
+
+#[test]
+fn every_finished_form_of_a_thought_carries_the_same_estimate_and_the_colon_comes_once() {
+    let long = THOUGHT_LINE.repeat(34);
+    for (what, show, took, text, wanted) in [
+        (
+            "whole, with rows under it",
+            Show::default(),
+            12_000,
+            "Look at the failing test first.\nIt calls parse with an empty string.",
+            "· thought for 12s · ~17 tokens",
+        ),
+        (
+            "whole, under a second",
+            Show::default(),
+            400,
+            "Look at the failing test first.\nIt calls parse with an empty string.",
+            "· thought · ~17 tokens",
+        ),
+        (
+            "whole, the earlier rows left out",
+            Show::default(),
+            12_000,
+            long.as_str(),
+            "· thought for 12s · ~272 tokens (+24 earlier lines)",
+        ),
+        (
+            "one row, a preview and what is folded",
+            Show::default().thinking_cycled().thinking_cycled(),
+            12_000,
+            "Look at the failing test first.\nIt calls parse with an empty string.",
+            "· thought for 12s · ~17 tokens: Look at the failing test first. (+1 more)",
+        ),
+        (
+            "one row, a preview, under a second",
+            Show::default().thinking_cycled().thinking_cycled(),
+            400,
+            "Look at the failing test first.\nIt calls parse with an empty string.",
+            "· thought · ~17 tokens: Look at the failing test first. (+1 more)",
+        ),
+        (
+            "one row, a one-line thought, under a second",
+            Show::default().thinking_cycled().thinking_cycled(),
+            400,
+            "Look at it.",
+            "· thought · ~3 tokens: Look at it.",
+        ),
+    ] {
+        let mut s = thinking_turn(100, 30, show);
+        thought(&mut s, text);
+        at(&mut s, took);
+        event(&mut s, delta("Answer."));
+        assert_eq!(committed(&mut s)[0], wanted, "{what}");
+    }
+}
+
+#[test]
+fn a_finished_thought_gives_the_estimate_way_before_the_time_and_never_cuts_a_figure() {
+    let long = THOUGHT_LINE.repeat(34);
+    for (cols, wanted) in [
+        (100, "· thought for 12s · ~272 tokens (+24 earlier lines)"),
+        (40, "· thought for 12s · ~272 tokens (+24 ea…"),
+        (32, "· thought for 12s · ~272 tokens…"),
+        (31, "· thought for 12s (+58 earlier…"),
+        (17, "· thought for 12…"),
+    ] {
+        let mut s = thinking_turn(cols, 30, Show::default());
+        thought(&mut s, &long);
+        at(&mut s, 12_000);
+        event(&mut s, delta("Answer."));
+        assert_eq!(committed(&mut s)[0], wanted, "{cols} columns");
+    }
+}
+
+#[test]
+fn a_reopened_session_estimates_a_thought_from_its_text_as_the_live_chat_did() {
+    let text = THOUGHT_LINE.repeat(34);
+    let mut live = thinking_turn(100, 30, Show::default());
+    for piece in text.split_inclusive('\n') {
+        thought(&mut live, piece);
+    }
+    at(&mut live, 12_000);
+    event(&mut live, delta("Answer."));
+    let live = committed(&mut live)[0].clone();
+    let mut reopened = state(100, 30);
+    event(&mut reopened, UiEvent::TurnRestored);
+    event(&mut reopened, UiEvent::ReasoningDelta { text });
+    event(&mut reopened, delta("Answer."));
+    let reopened = committed(&mut reopened)[0].clone();
+    assert_eq!(
+        live, "· thought for 12s · ~272 tokens (+24 earlier lines)",
+        "the live row"
+    );
+    assert_eq!(
+        reopened, "· thought · ~272 tokens (+24 earlier lines)",
+        "the journal keeps no clock, as before; the estimate is the live one's"
+    );
 }
 
 fn scenario(show: Option<Show>, verdict: Option<UiVerdict>, took_ms: u64) -> Seen {
@@ -515,7 +742,7 @@ fn thinking_hidden_shows_the_turn_as_working_with_the_elapsed_time_still_countin
     let hidden = with(Show::default(), ShowKey::Thinking, "false");
     let shown = live(with(Show::default(), ShowKey::Thinking, "line"), 5_000);
     assert!(
-        shown.contains("thinking (5s) · weigh"),
+        shown.contains("thinking (5s) · ~2 tokens · weigh"),
         "the control: the default draws the reasoning live: {shown}"
     );
     for (millis, said) in [(5_000, "working (5s)"), (9_000, "working (9s)")] {

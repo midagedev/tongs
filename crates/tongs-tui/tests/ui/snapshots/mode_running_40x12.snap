@@ -9,7 +9,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 › why does the parser test fail?
 
-· thinking…
+· thinking… (2s) · ~16 tokens
   Look at the failing test first.
   It calls parse with an empty str
 2s ──────────────────────── mode edits ─
@@ -26,7 +26,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  1: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  2: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
  4: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 6: [0..2) faint [2..10) ash [10..11) Rgb(232, 98, 44)
+ 6: [0..2) faint [2..10) ash [10..11) Rgb(232, 98, 44) [11..16) ash [16..19) faint [19..29) ash
  7: [2..33) ash+italic
  8: [2..34) ash+italic
  9: [0..2) ash [3..5) Rgb(232, 98, 44) [5..7) Rgb(194, 65, 42) [7..9) Rgb(160, 64, 42) [9..14) faint [14..17) Rgb(160, 64, 42) [17..19) Rgb(194, 65, 42) [19..21) Rgb(232, 98, 44) [21..23) accent [23..24) Rgb(255, 196, 107) [24..25) Rgb(255, 235, 200) [25..26) accent [26..27) Rgb(194, 65, 42) [28..33) ash [33..38) accent+bold [38..40) faint
@@ -41,7 +41,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  1: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  2: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
  4: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 6: [0..2) faint [2..10) ash [10..11) Rgb(186, 82, 26)
+ 6: [0..2) faint [2..10) ash [10..11) Rgb(186, 82, 26) [11..16) ash [16..19) faint [19..29) ash
  7: [2..33) ash+italic
  8: [2..34) ash+italic
  9: [0..2) ash [3..5) Rgb(186, 82, 26) [5..7) Rgb(194, 94, 53) [7..9) Rgb(196, 122, 94) [9..14) faint [14..17) Rgb(196, 122, 94) [17..19) Rgb(194, 94, 53) [19..21) Rgb(186, 82, 26) [21..23) accent [23..24) Rgb(156, 58, 0) [24..25) hot [25..26) accent [26..27) Rgb(194, 94, 53) [28..33) ash [33..38) accent+bold [38..40) faint

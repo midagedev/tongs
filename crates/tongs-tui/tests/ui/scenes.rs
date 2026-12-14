@@ -271,6 +271,32 @@ pub(crate) fn thinking() -> Vec<Msg> {
     s.msgs
 }
 
+fn thinking_for(ms: u64) -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(160);
+    let lines: Vec<&str> = LONG_THOUGHT.split_inclusive('\n').collect();
+    let step = ms / u64::try_from(lines.len()).unwrap_or(1);
+    for line in lines {
+        s.think(line).wait(step);
+    }
+    s.msgs
+}
+
+pub(crate) fn thinking_0s() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.think("Look at the failing test first.\n");
+    s.msgs
+}
+
+pub(crate) fn thinking_12s() -> Vec<Msg> {
+    thinking_for(12_000)
+}
+
+pub(crate) fn thinking_75s() -> Vec<Msg> {
+    thinking_for(75_000)
+}
+
 pub(crate) fn thinking_all() -> Vec<Msg> {
     let mut s = Script::new();
     s.typed("why does the parser test fail?").enter().wait(160);
@@ -768,6 +794,9 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("typing_korean", typing_korean()),
         ("streaming_markdown", streaming_markdown()),
         ("thinking", thinking()),
+        ("thinking_0s", thinking_0s()),
+        ("thinking_12s", thinking_12s()),
+        ("thinking_75s", thinking_75s()),
         ("thinking_line", thinking_line()),
         ("thinking_all", thinking_all()),
         ("thought_done", thought_done()),

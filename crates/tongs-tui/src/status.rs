@@ -1,5 +1,5 @@
-use crate::event::{Mono, RetryWhy, WaitKind};
-use crate::meter::format_tokens;
+use crate::event::{Mono, RetryWhy, Tokens, WaitKind};
+use crate::meter::{format_tokens, push_estimate};
 use crate::show::SpeedParts;
 use crate::speed::{Figures, wait_words};
 use crate::style::{EMBER_HEAT, Palette, Role, Style, breath};
@@ -290,6 +290,7 @@ pub(crate) fn glowing_word(
 pub(crate) fn thinking_line(
     thought: &str,
     thought_ms: u64,
+    estimate: Option<Tokens>,
     now: Mono,
     motion: Motion,
     width: u16,
@@ -310,6 +311,14 @@ pub(crate) fn thinking_line(
         &format!("({})", elapsed(thought_ms)),
         palette.style(Role::Dim),
     );
+    let estimate_shown = push_estimate(
+        &mut line,
+        estimate,
+        width,
+        palette.style(Role::Dim),
+        palette,
+    );
+    let estimate_gave_way = estimate.is_some() && !estimate_shown;
     let room = width.saturating_sub(line.width() + 3);
     let whole = display_width(thought) <= room;
     let shown = if whole {
@@ -327,7 +336,7 @@ pub(crate) fn thinking_line(
         };
         tail.trim_start()
     };
-    if room >= 8 && !shown.is_empty() {
+    if !estimate_gave_way && room >= 8 && !shown.is_empty() {
         line.push_text(" · ", palette.style(Role::Faint));
         if !whole {
             line.push_text("…", palette.style(Role::Faint));
@@ -473,8 +482,8 @@ pub(crate) fn refusal_pieces(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::Tokens;
     use crate::gleed::Eyes;
+    use crate::meter::estimated_tokens;
     use crate::style::{Attrs, Color, Depth, Theme};
 
     fn lead(eyes: Eyes) -> Line {
@@ -652,7 +661,16 @@ mod tests {
     fn the_thinking_row_keeps_the_newest_words() {
         let thought = "Look at the failing test first, then at what scan returns for nothing";
         let row = |width| {
-            thinking_line(thought, 3_000, Mono(0), Motion::Reduced, width, palette()).plain()
+            thinking_line(
+                thought,
+                3_000,
+                None,
+                Mono(0),
+                Motion::Reduced,
+                width,
+                palette(),
+            )
+            .plain()
         };
         assert_eq!(
             row(100),
@@ -670,8 +688,18 @@ mod tests {
             "a narrow row keeps only the word and time"
         );
         for width in 0..=100u16 {
-            let line = thinking_line(thought, 3_000, Mono(0), Motion::Full, width, palette());
-            assert!(line.width() <= width, "width {width}: {:?}", line.plain());
+            for estimate in [None, estimated_tokens(thought.len())] {
+                let line = thinking_line(
+                    thought,
+                    3_000,
+                    estimate,
+                    Mono(0),
+                    Motion::Full,
+                    width,
+                    palette(),
+                );
+                assert!(line.width() <= width, "width {width}: {:?}", line.plain());
+            }
         }
     }
 
@@ -1025,6 +1053,7 @@ mod tests {
                 thinking_line(
                     "Look at the failing test.",
                     6_400,
+                    None,
                     Mono(0),
                     Motion::Full,
                     72,
@@ -1068,7 +1097,15 @@ mod tests {
             ),
             ("no thought yet", "", 72),
         ] {
-            let line = thinking_line(thought, 6_400, Mono(0), Motion::Full, width, palette());
+            let line = thinking_line(
+                thought,
+                6_400,
+                estimated_tokens(thought.len()),
+                Mono(0),
+                Motion::Full,
+                width,
+                palette(),
+            );
             assert_eq!(
                 line.fill(),
                 Color::Default,
@@ -1086,6 +1123,7 @@ mod tests {
         let line = thinking_line(
             "Look at the test.",
             6_400,
+            estimated_tokens("Look at the test.".len()),
             Mono(0),
             Motion::Full,
             72,
@@ -1093,8 +1131,8 @@ mod tests {
         );
         assert!(
             line.plain()
-                .starts_with("∙ thinking (6s) · Look at the test."),
-            "the glyph, the verb, the clock and the thought: {:?}",
+                .starts_with("∙ thinking (6s) · ~5 tokens · Look at the test."),
+            "the glyph, the verb, the clock, the estimate and the thought: {:?}",
             line.plain()
         );
     }

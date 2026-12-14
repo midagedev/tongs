@@ -14,6 +14,13 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ## Unreleased
 
+### Chat
+
+- **The thinking row says how long and about how many tokens:** while the model reasons, the live row reads
+  `· thinking… (12s) · ~340 tokens` (the clock once a second has passed; the figure is an estimate from the text that has
+  arrived, at four bytes a token, so it carries `~`), and the finished row keeps the figure (`· thought for 12s · ~340
+  tokens`) in every form, in a reopened session too. On a narrow terminal the token figure gives way before the clock
+  (`docs/chat.md`).
 ### Fixes
 
 - **CLI Tokio blocking pool bounded so idle threads return between turns (#31):**

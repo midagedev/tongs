@@ -744,14 +744,21 @@ impl State {
                     let kept = rows.split_off(cut);
                     (cut.saturating_add(reasoning.dropped()), kept)
                 };
-                std::iter::once(thought_head(took, earlier, self.cols, self.palette))
-                    .chain(kept)
-                    .collect()
+                std::iter::once(thought_head(
+                    took,
+                    earlier,
+                    reasoning.estimated_tokens(),
+                    self.cols,
+                    self.palette,
+                ))
+                .chain(kept)
+                .collect()
             }
             Thinking::Line => vec![reasoning_done(
                 reasoning.headline(),
                 reasoning.lines(),
                 took,
+                reasoning.estimated_tokens(),
                 self.cols,
                 self.palette,
             )],
@@ -3223,13 +3230,13 @@ mod tests {
         let (rows, _) = screen(&s);
         assert!(
             rows.iter()
-                .any(|r| r.ends_with(" thinking (2s) · third thou")),
-            "while it runs: how long, and the line being written: {rows:?}"
+                .any(|r| r.ends_with(" thinking (2s) · ~10 tokens · third thou")),
+            "while it runs: how long, about how many tokens, and the line being written: {rows:?}"
         );
         event(&mut s, delta("Answer."));
         assert_eq!(
             committed(&mut s),
-            ["· thought for 2s: first thought (+2 more)", ""],
+            ["· thought for 2s · ~10 tokens: first thought (+2 more)", ""],
             "when the answer starts it collapses to its first line, a blank row above the prose"
         );
     }
@@ -3320,7 +3327,7 @@ mod tests {
         event(&mut s, delta("Answer."));
         let shown = committed(&mut s);
         assert!(
-            shown[0].starts_with("· thought for 1s (+")
+            shown[0].starts_with("· thought for 1s · ~220 tokens (+")
                 && shown[0].ends_with(" earlier lines)")
                 && shown[1].starts_with("  ")
                 && shown.iter().filter(|row| row.starts_with("  ")).count() == 10,
@@ -4549,7 +4556,7 @@ mod tests {
                 "Let me look.",
                 "",
                 "✓ read  12 ms",
-                "· thought",
+                "· thought · ~3 tokens",
                 "  now run it",
                 "✓ shell  12 ms",
                 "",

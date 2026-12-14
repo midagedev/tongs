@@ -1422,12 +1422,15 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
     {
         match state.show.thinking() {
             Thinking::Full => {
-                buf.put_line(
-                    0,
-                    y,
-                    &thinking_head(state.now, state.motion, width, palette),
+                let head = thinking_head(
+                    state.now.since(reasoning.since),
+                    reasoning.estimated_tokens(),
+                    state.now,
+                    state.motion,
                     width,
+                    palette,
                 );
+                buf.put_line(0, y, &head, width);
                 y += 1;
                 let rows = thought_rows(reasoning.full(), width, palette);
                 let shown = usize::from(plan.reasoning)
@@ -1443,6 +1446,7 @@ pub fn view(state: &State, buf: &mut Buffer) -> Frame {
                 let line = thinking_line(
                     reasoning.shown(),
                     state.now.since(reasoning.since),
+                    reasoning.estimated_tokens(),
                     state.now,
                     state.motion,
                     width,

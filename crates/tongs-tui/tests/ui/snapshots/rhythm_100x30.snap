@@ -9,7 +9,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 › why does the parser test fail?
 
-· thought
+· thought · ~8 tokens
   Look at the failing test first.
 ✓ read tests/parse.rs  12 ms
 ✗ shell cargo test parser  exit 101  1s
@@ -43,7 +43,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 8: [0..2) faint [2..9) ash+italic
+ 8: [0..2) faint [2..9) ash+italic [9..12) faint [12..21) ash+italic
  9: [2..33) ash+italic
 10: [0..2) ok [2..6) bold [7..21) code [21..28) ash
 11: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold
@@ -62,7 +62,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash [35..38) faint [38..50) ash
  6: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 8: [0..2) faint [2..9) ash+italic
+ 8: [0..2) faint [2..9) ash+italic [9..12) faint [12..21) ash+italic
  9: [2..33) ash+italic
 10: [0..2) ok [2..6) bold [7..21) code [21..28) ash
 11: [0..2) error+bold [2..7) bold [8..25) code [25..39) error+bold

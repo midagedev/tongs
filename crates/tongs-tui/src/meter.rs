@@ -1,6 +1,41 @@
 use crate::event::{Tokens, UiVerdict};
 use crate::style::{EMBER_HEAT, Palette, Role, Style};
 use crate::text::Line;
+use crate::width::display_width;
+
+// PIN(2026-12-14): design value [d]: one token to 4 bytes of text, the ratio the fake server and the sizes of the notes
+// count by (design §15.1). It varies with the tokenizer and the language, so every figure made from it wears a `~`.
+const BYTES_PER_TOKEN: u64 = 4;
+
+pub(crate) fn estimated_tokens(text_bytes: usize) -> Option<Tokens> {
+    let text_bytes = u64::try_from(text_bytes).unwrap_or(u64::MAX);
+    (text_bytes > 0).then(|| Tokens(text_bytes.div_ceil(BYTES_PER_TOKEN)))
+}
+
+pub(crate) fn estimate_words(estimate: Tokens) -> String {
+    let noun = if estimate.0 == 1 { "token" } else { "tokens" };
+    format!("~{} {noun}", format_tokens(estimate))
+}
+
+pub(crate) fn push_estimate(
+    line: &mut Line,
+    estimate: Option<Tokens>,
+    end: u16,
+    words_style: Style,
+    palette: Palette,
+) -> bool {
+    let Some(estimate) = estimate else {
+        return false;
+    };
+    let words = estimate_words(estimate);
+    let needs = display_width(" · ").saturating_add(display_width(&words));
+    if needs > end.saturating_sub(line.width()) {
+        return false;
+    }
+    line.push_text(" · ", palette.style(Role::Faint));
+    line.push_text(&words, words_style);
+    true
+}
 
 pub(crate) fn at_most(tokens: Tokens) -> String {
     format!("up to {}", format_tokens(tokens))

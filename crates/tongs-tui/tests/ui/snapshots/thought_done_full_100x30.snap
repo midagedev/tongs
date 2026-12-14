@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › why does the parser test fail?
 
-· thought for 3s (+3 earlier lines)
+· thought for 3s · ~261 tokens (+3 earlier lines)
   So parse("") returns the error the scanner makes of an empty source, Err before the loop starts.
   Let me check the scanner: it reads the first grapheme and errors when there is none.
   The fix is an early return for an empty source, before the scanner is asked for anything.
@@ -36,7 +36,7 @@ cursor (2, 28)
 
 == styles, dark ==
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 2: [0..2) faint [2..16) ash+italic [16..35) ash
+ 2: [0..2) faint [2..16) ash+italic [16..19) faint [19..30) ash+italic [30..49) ash
  3: [2..98) ash+italic
  4: [2..86) ash+italic
  5: [2..91) ash+italic

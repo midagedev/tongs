@@ -6,6 +6,7 @@ use crate::cards::MoveRead;
 use crate::event::{Mono, NodeId, Price, Stop, Tokens, ToolFilter, WaitKind};
 use crate::gleed::Eyes;
 use crate::inspect::{InspectLog, InspectStep, InspectView};
+use crate::meter::estimated_tokens;
 use crate::msg::{Effect, Key, KeyCode};
 use crate::sessions::SessionsModel;
 use crate::speed::Figures;
@@ -527,6 +528,7 @@ pub(crate) struct Reasoning {
     pub(crate) first_done: String,
     full: String,
     dropped: usize,
+    bytes: usize,
 }
 
 const REASONING_LINE_CAP: usize = 4096;
@@ -543,10 +545,12 @@ impl Reasoning {
             first_done: String::new(),
             full: String::new(),
             dropped: 0,
+            bytes: 0,
         }
     }
 
     fn push(&mut self, text: &str) {
+        self.bytes = self.bytes.saturating_add(text.len());
         self.full.push_str(text);
         if self.full.len() > REASONING_FULL_CAP {
             let mut cut = self.full.len() - REASONING_FULL_CAP;
@@ -596,6 +600,10 @@ impl Reasoning {
 
     pub(crate) const fn dropped(&self) -> usize {
         self.dropped
+    }
+
+    pub(crate) fn estimated_tokens(&self) -> Option<Tokens> {
+        estimated_tokens(self.bytes)
     }
 
     pub(crate) fn shown(&self) -> &str {

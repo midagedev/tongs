@@ -3,7 +3,7 @@ use crate::event::{
     Cost, Held, KeptTurn, Mono, MoveKind, Price, Tail, Tokens, ToolOutcome, UiImage,
 };
 use crate::gleed::{self, GLEED_COLS, Pose};
-use crate::meter::{at_most, format_tokens};
+use crate::meter::{at_most, format_tokens, push_estimate};
 use crate::status::{Motion, elapsed, ember};
 use crate::style::{EMBER_HEAT, Palette, Role, Style, Tint};
 use crate::text::{Line, first_fitting};
@@ -1338,22 +1338,28 @@ pub(crate) fn reasoning_done(
     first_line: &str,
     lines: usize,
     took_ms: u64,
+    estimate: Option<Tokens>,
     width: u16,
     palette: Palette,
 ) -> Line {
     let dim = palette.style(Role::Dim).italic();
     let mut line = Line::styled("· ", palette.style(Role::Faint));
-    let took = if took_ms < 1_000 {
-        "thought: ".to_owned()
-    } else {
-        format!("thought for {}: ", elapsed(took_ms))
-    };
-    line.push_text(&took, dim);
+    line.push_text(&thought_words(took_ms), dim);
+    push_estimate(&mut line, estimate, width.saturating_sub(1), dim, palette);
+    line.push_text(": ", dim);
     line.push_text(first_line.trim(), dim);
     if lines > 1 {
         line.push_text(&format!(" (+{} more)", lines - 1), palette.style(Role::Dim));
     }
     line.truncated(width)
+}
+
+fn thought_words(took_ms: u64) -> String {
+    if took_ms < 1_000 {
+        "thought".to_owned()
+    } else {
+        format!("thought for {}", elapsed(took_ms))
+    }
 }
 
 // PIN(2026-12-13): design value (the user's, 2026-12-13), not a timing: ten rows of the newest text let a watcher
@@ -1386,23 +1392,51 @@ pub(crate) fn thought_rows(text: &str, width: u16, palette: Palette) -> Vec<Line
         .collect()
 }
 
-pub(crate) fn thinking_head(now: Mono, motion: Motion, width: u16, palette: Palette) -> Line {
+pub(crate) fn thinking_head(
+    thought_ms: u64,
+    estimate: Option<Tokens>,
+    now: Mono,
+    motion: Motion,
+    width: u16,
+    palette: Palette,
+) -> Line {
     let (_, ember) = ember(now, motion, palette);
+    let dim = palette.style(Role::Dim);
     let mut line = Line::styled("· ", palette.style(Role::Faint));
-    line.push_text("thinking", palette.style(Role::Dim));
+    line.push_text("thinking", dim);
     line.push_text("…", ember);
+    let timed = if thought_ms < 1_000 {
+        true
+    } else {
+        let clock = format!(" ({})", elapsed(thought_ms));
+        let fits = display_width(&clock) <= width.saturating_sub(line.width());
+        if fits {
+            line.push_text(&clock, dim);
+        }
+        fits
+    };
+    if timed {
+        push_estimate(&mut line, estimate, width, dim, palette);
+    }
     line.truncated(width)
 }
 
-pub(crate) fn thought_head(took_ms: u64, earlier: usize, width: u16, palette: Palette) -> Line {
+pub(crate) fn thought_head(
+    took_ms: u64,
+    earlier: usize,
+    estimate: Option<Tokens>,
+    width: u16,
+    palette: Palette,
+) -> Line {
     let dim = palette.style(Role::Dim).italic();
     let mut line = Line::styled("· ", palette.style(Role::Faint));
-    let took = if took_ms < 1_000 {
-        "thought".to_owned()
+    line.push_text(&thought_words(took_ms), dim);
+    let end = if earlier > 0 {
+        width.saturating_sub(1)
     } else {
-        format!("thought for {}", elapsed(took_ms))
+        width
     };
-    line.push_text(&took, dim);
+    push_estimate(&mut line, estimate, end, dim, palette);
     if earlier > 0 {
         let noun = if earlier == 1 { "line" } else { "lines" };
         line.push_text(
@@ -2554,7 +2588,7 @@ mod tests {
     #[test]
     fn reasoning_collapses_to_its_first_line() {
         assert_eq!(
-            reasoning_done("so the answer is 4", 5, 3_100, 60, palette()).plain(),
+            reasoning_done("so the answer is 4", 5, 3_100, None, 60, palette()).plain(),
             "· thought for 3s: so the answer is 4 (+4 more)",
             "the first line, and how much was folded"
         );
@@ -2602,16 +2636,19 @@ mod tests {
         assert_eq!(thought_room(24), 4);
         assert_eq!(thought_room(25), THOUGHT_ROWS);
         assert_eq!(
-            thought_head(3_100, 0, 60, palette()).plain(),
+            thought_head(3_100, 0, None, 60, palette()).plain(),
             "· thought for 3s",
             "nothing left out, nothing said of it"
         );
         assert_eq!(
-            thought_head(3_100, 12, 60, palette()).plain(),
+            thought_head(3_100, 12, None, 60, palette()).plain(),
             "· thought for 3s (+12 earlier lines)",
             "what the scrollback left out is said"
         );
-        assert_eq!(thought_head(400, 0, 60, palette()).plain(), "· thought");
+        assert_eq!(
+            thought_head(400, 0, None, 60, palette()).plain(),
+            "· thought"
+        );
     }
 
     #[test]

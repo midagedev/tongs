@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › clean the build
 
-· thought
+· thought · ~8 tokens
   The target directory is stale.
 • read Cargo.toml (2s)
 ╭─ shell wants to run
@@ -30,7 +30,7 @@ cursor (0, 23) hidden
 
 == styles, no colour ==
  0: [0..2) bold
- 2: [2..9) italic
+ 2: [2..9) italic [12..21) italic
  3: [2..32) italic
  4: [2..6) bold
  5: [0..8) bold

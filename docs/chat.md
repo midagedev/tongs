@@ -72,13 +72,20 @@ is built.
   arrive at all (tmux drops it without a word): use `bell` there. Focus reports are off while your editor has
   the terminal.
 - **Thinking you can read.** While the model reasons, its text is drawn as it arrives: dim, italic, two cells in under a
-  head row `· thinking…`, wrapped at words, in a section of ten rows that the newest text scrolls up through (the oldest
-  rows leave the top), on a terminal with more than 24 rows; four rows at 24 or fewer, two at 12 or fewer, and the head
-  row alone at 6 or fewer. When the thought ends, its last ten rows stay in the scrollback under `· thought for 3s`, which
-  says `(+K earlier lines)` when earlier rows were left out, between the tool rows as they are, with no blank row around
-  it. `show.thinking` in the config file chooses: `full` (the default) is this; `line` is one row a thought, the line being
-  written while it runs and its first line once it has ended (`· thought for 3s: Let me look at the failing test… (+2 more)`;
-  the first line, because it is what the thought set out to do and the title of its entry in `/inspect`); `off` draws
+  head row `· thinking… (12s) · ~340 tokens`, wrapped at words, in a section of ten rows that the newest text scrolls up
+  through (the oldest rows leave the top), on a terminal with more than 24 rows; four rows at 24 or fewer, two at 12 or
+  fewer, and the head row alone at 6 or fewer. The clock appears once a second has passed and is the one every live
+  row reads. The token figure is about the text that has arrived, at four bytes a token, and is marked with `~` because a
+  tokenizer and a language change the ratio; the server's own count is not used, since it arrives only when the turn ends.
+  A thought with no text yet shows the clock alone. On a narrow terminal the token figure gives way before the clock, and
+  the clock before the word; a figure is shown whole or not at all. When the thought ends, its last ten rows stay in the
+  scrollback under `· thought for 3s · ~340 tokens`, which says `(+K earlier lines)` when earlier rows were left out,
+  between the tool rows as they are, with no blank row around it. A reopened session shows the same figure, counted from
+  the thought's text in the journal, and no clock, as before. `show.thinking` in the config file chooses: `full` (the
+  default) is this; `line` is one row a thought, the line being written while it runs (`● thinking (12s) · ~340 tokens ·
+  Let me look at the failing test`) and its first line once it has ended (`· thought for 3s · ~340 tokens: Let me look at
+  the failing test… (+2 more)`; the first line, because it is what the thought set out to do and the title of its entry
+  in `/inspect`); `off` draws
   nothing (`true` and `false` in an older file are `line` and `off`). `/thinking` moves to the next value for this chat
   only. When the screen is short the thinking rows give up their rows first, before an approval card, the input line,
   the status rule and the tool rows. The whole thought is always in `/inspect` (Ctrl-X). `Ctrl-E` with nothing typed

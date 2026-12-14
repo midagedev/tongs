@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › why does the parser test fail?
 
-· thinking…
+· thinking… (2s) · ~261 tokens
   Then the answer says what the parser returned, what the
   test expected, and the fix with its code.
   The docs of the chat also say the test expects Ok for the
@@ -36,7 +36,7 @@ cursor (2, 28)
 
 == styles, dark ==
  0: [0..2) accent+bg:badge+bold [2..32) bg:badge
- 2: [0..2) faint [2..10) ash [10..11) Rgb(194, 65, 42)
+ 2: [0..2) faint [2..10) ash [10..11) Rgb(194, 65, 42) [11..16) ash [16..19) faint [19..30) ash
  3: [2..57) ash+italic
  4: [2..43) ash+italic
  5: [2..59) ash+italic

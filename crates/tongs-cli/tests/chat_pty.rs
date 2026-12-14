@@ -3189,6 +3189,68 @@ fn quit_ends_the_chat_as_ctrl_d_does_and_names_the_session_to_open_again() -> Re
     Ok(())
 }
 
+fn thought_of_272_tokens() -> String {
+    "Look at the failing test first.\n".repeat(34)
+}
+
+#[test]
+fn while_the_model_reasons_the_live_row_says_about_how_many_tokens_it_has_written() -> Res<()> {
+    let dir = Tmp::new("thinking-estimate")?;
+    let (_runtime, server) = fake(vec![Reply::stall(
+        Answer::text("").with_reasoning(thought_of_272_tokens()),
+    )])?;
+    let mut chat = Chat::start(&server.url(), &dir.0)?;
+    chat.expect("send")?;
+    chat.keys(b"why\r")?;
+    chat.until("the live thinking row with its estimate", |text| {
+        text.lines().any(|line| {
+            line.starts_with("· thinking") && line.trim_end().ends_with("· ~272 tokens")
+        })
+    })?;
+    chat.keys(b"\x03")?;
+    chat.until("the turn stopped", |text| text.contains("◌ stopped"))?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
+#[test]
+fn a_finished_thought_and_the_same_thought_in_a_reopened_session_carry_the_same_estimate() -> Res<()>
+{
+    let dir = Tmp::new("thought-estimate")?;
+    let (_runtime, server) = fake(vec![Reply::Answer(
+        Answer::text("Four.").with_reasoning(thought_of_272_tokens()),
+    )])?;
+    let start = Start {
+        more: &["--no-tools"],
+        ..PLAIN
+    };
+    let finished = |text: &str| {
+        text.lines()
+            .any(|line| line.starts_with("· thought") && line.contains("· ~272 tokens"))
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &start)?;
+    chat.expect("send")?;
+    chat.keys(b"why\r")?;
+    chat.expect("Four.")?;
+    chat.turn_over()?;
+    chat.until("the finished thought row with its estimate", finished)?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    let id = last_id(&chat.text())?;
+
+    let reopen = Start {
+        more: &["--no-tools", "--session", &id],
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &reopen)?;
+    chat.expect("resumed · 1 turn")?;
+    chat.until("the same thought row, from the journal", finished)?;
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}
+
 fn one_line(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }

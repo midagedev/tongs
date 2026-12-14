@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › why does the parser test fail?
 
-· thought for 3s (+24 earlier lines)
+· thought for 3s · ~261 tokens (+24 ear…
   test is right.
   Nothing else calls parse with an empty
   source, so the early return changes no
