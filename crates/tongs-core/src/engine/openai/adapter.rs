@@ -447,6 +447,47 @@ impl OpenAi {
         })
     }
 
+    /// Attaches without probing `/v1/models` or `/props`: for a host that already knows the server's [`EngineId`]
+    /// (its backend, served model, and fingerprint) and wants to send chat requests without discovery round-trips
+    /// (design §4.2). Any `model` set on `config` is ignored because `id.served_model` names the served model.
+    ///
+    /// # Errors
+    ///
+    /// [`SetupError`] when the endpoint, bearer token, or TLS client cannot be constructed.
+    pub fn direct(config: OpenAiConfig, id: EngineId) -> Result<Self, SetupError> {
+        let OpenAiConfig {
+            endpoint,
+            bearer,
+            model: _,
+            timeouts,
+        } = config;
+        let transport = Transport::new(&endpoint, bearer, timeouts)?;
+        Ok(Self {
+            id,
+            transport,
+            context: None,
+            vision: None,
+            unlisted: None,
+            declared: None,
+        })
+    }
+
+    /// Records the context window a host already knows for this engine (for example when constructed via
+    /// [`OpenAi::direct`] without probing `/props`).
+    #[must_use]
+    pub const fn with_context_window(mut self, tokens: Tokens) -> Self {
+        self.context = Some(tokens);
+        self
+    }
+
+    /// Records the vision capability declaration a host already knows for this engine (for example when constructed
+    /// via [`OpenAi::direct`] without probing `/props`).
+    #[must_use]
+    pub const fn with_declared_vision(mut self, vision: Declared) -> Self {
+        self.vision = Some(vision);
+        self
+    }
+
     /// Why the model list was not read, when it was not and the model named was used as named; `None` for a server
     /// whose list was read. What the list would have told (that the name is served) is unchecked until the first request.
     #[must_use]

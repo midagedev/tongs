@@ -16,6 +16,7 @@ use tongs_core::entry::{Entry, EntryBody, Folder, HeaderEntry, Origin, UserEntry
 use tongs_core::ids::{Ids, SeqIds};
 use tongs_core::outcome::Reused;
 use tongs_core::projection::Projection;
+use tongs_core::sight::{Declared, Route};
 use tongs_core::units::{Millis, Tokens, UnixMillis};
 use tongs_core::wire::{ChatRequest, RequestFields, WireProfile};
 use tongs_fake::{
@@ -538,6 +539,61 @@ async fn a_token_fired_in_the_sink_stops_a_stalled_stream_and_returns_what_arriv
         long.starts_with(&partial.text),
         "and a prefix of the scripted answer: {:?}",
         partial.text
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn direct_constructor_skips_models_and_props_probes_and_completes_a_turn() -> Res<()> {
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([Reply::text("Direct answer.")])
+        .start()
+        .await?;
+    let id = EngineId {
+        backend: "unknown".to_owned(),
+        served_model: ModelName::new("tongs-fake"),
+        fingerprint: "known-fp".to_owned(),
+    };
+    let declared_vision = Declared {
+        vision: true,
+        route: Route::Props,
+    };
+    let engine = OpenAi::direct(OpenAiConfig::new(Endpoint::parse(&fake.url())?), id.clone())?
+        .with_context_window(Tokens::new(32_768))
+        .with_declared_vision(declared_vision);
+
+    assert_eq!(engine.id(), &id, "direct engine keeps caller's EngineId");
+    assert_eq!(
+        engine.context_window(),
+        Some(Tokens::new(32_768)),
+        "with_context_window stores caller's context window"
+    );
+    assert_eq!(
+        engine.declared_vision(),
+        Some(declared_vision),
+        "with_declared_vision exposes caller's declared vision"
+    );
+    assert!(
+        fake.requests().is_empty(),
+        "OpenAi::direct sends zero HTTP probes before the first completion: {:?}",
+        fake.requests()
+    );
+
+    let (seen, done) = turn(&engine, &request("s", "hi", "tongs-fake")?).await;
+    let completion = done?;
+    assert_eq!(
+        completion.answer.text, "Direct answer.",
+        "direct engine completes chat turn"
+    );
+    assert_eq!(
+        seen.text, "Direct answer.",
+        "direct engine streams text deltas"
+    );
+    let paths: Vec<String> = fake.requests().into_iter().map(|r| r.path).collect();
+    assert_eq!(
+        paths,
+        vec!["/v1/chat/completions".to_owned()],
+        "only /v1/chat/completions was ever requested (no /v1/models or /props)"
     );
     Ok(())
 }
