@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use tongs_core::entry::EnvName;
 use tongs_core::ids::{ParseIdError, SessionId};
-use tongs_core::tools::{AllPermit, ApprovalMode, Protected};
+use tongs_core::tools::{AllPermit, ApprovalMode, FrozenMode, Protected};
 
 use crate::adddir::{AddDir, Empty};
 use crate::completions::Shell;
@@ -96,7 +96,7 @@ pub(crate) struct Flag {
     pub(crate) about: &'static str,
 }
 
-pub(crate) const RUN_FLAGS: [Flag; 41] = [
+pub(crate) const RUN_FLAGS: [Flag; 42] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -341,11 +341,17 @@ pub(crate) const RUN_FLAGS: [Flag; 41] = [
         name: "--freeze",
         short: None,
         value: Some("GLOB"),
-        about: "with a PROMPT: mark matching paths as protected (`protected: frozen path`) so writes, edits and moves are never allowed without approval in any mode, including `all` (in `tongs run`, refused to the model as `frozen: <path> is read-only in this run` while the run continues, counted under `refusals: frozen N`); repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
+        about: "with a PROMPT: mark matching paths as protected (`protected: frozen path`) so writes, edits and moves are never allowed without approval in any mode, including `all` (in `tongs run`, refused to the model as `frozen: <path> is read-only in this run` while the run continues, counted under `refusals: frozen N`); on macOS Seatbelt denies shell writes to frozen globs too, and on every OS tongs captures a bounded baseline at run start and undoes post-call changes (`frozen: the command changed <path>; it was put back`); repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
+    },
+    Flag {
+        name: "--freeze-detect-only",
+        short: None,
+        value: None,
+        about: "with a PROMPT: detect changes to frozen paths by SHA-256 without keeping restoration copies (allows frozen sets over the default 10,000-file or 64 MiB bound; changed frozen paths are reported to the model as frozen and not put back)",
     },
 ];
 
-pub(crate) const CHAT_FLAGS: [Flag; 33] = [
+pub(crate) const CHAT_FLAGS: [Flag; 34] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -512,7 +518,13 @@ pub(crate) const CHAT_FLAGS: [Flag; 33] = [
         name: "--freeze",
         short: None,
         value: Some("GLOB"),
-        about: "mark matching paths as protected (`protected: frozen path`) so writes, edits and moves ask one-shot in every mode, including `all` (never offering `always`); repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
+        about: "mark matching paths as protected (`protected: frozen path`) so writes, edits and moves ask one-shot in every mode, including `all` (never offering `always`); on macOS Seatbelt denies shell writes to frozen globs too, and on every OS tongs captures a bounded baseline at run start and undoes unapproved post-call changes (`frozen: the command changed <path>; it was put back`); repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
+    },
+    Flag {
+        name: "--freeze-detect-only",
+        short: None,
+        value: None,
+        about: "detect changes to frozen paths by SHA-256 without keeping restoration copies (allows frozen sets over the default 10,000-file or 64 MiB bound; changed frozen paths are reported as frozen and not put back)",
     },
     Flag {
         name: "--model",
@@ -983,6 +995,7 @@ pub(crate) struct Agent {
     pub(crate) effort: Option<Effort>,
     pub(crate) add_dirs: Vec<AddDir>,
     pub(crate) freeze: Vec<String>,
+    pub(crate) frozen_mode: FrozenMode,
     pub(crate) project: ProjectFile,
     pub(crate) system: Option<system::Source>,
     pub(crate) language: Option<Language>,
@@ -1085,6 +1098,7 @@ pub(crate) struct ChatArgs {
     pub(crate) effort: Option<Effort>,
     pub(crate) add_dirs: Vec<AddDir>,
     pub(crate) freeze: Vec<String>,
+    pub(crate) frozen_mode: FrozenMode,
     pub(crate) model: Option<String>,
     pub(crate) reuse: Option<String>,
     pub(crate) exclusive: bool,
@@ -1649,7 +1663,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
     Ok(given)
 }
 
-const AGENT_ONLY: [&str; 27] = [
+const AGENT_ONLY: [&str; 28] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1674,6 +1688,7 @@ const AGENT_ONLY: [&str; 27] = [
     "--language",
     "--add-dir",
     "--freeze",
+    "--freeze-detect-only",
     "--inbox",
     "--outbox",
     "--output-schema",
@@ -1864,6 +1879,11 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         effort: effort_of(given)?,
         add_dirs: add_dirs_of(given)?,
         freeze: freeze_of(given)?,
+        frozen_mode: if given.has("--freeze-detect-only") {
+            FrozenMode::DetectOnly
+        } else {
+            FrozenMode::Restore
+        },
         project: ProjectFile::of(given),
         system: system_of(given)?,
         language: language_of(given)?,
@@ -2019,6 +2039,11 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         effort: effort_of(&given)?,
         add_dirs: add_dirs_of(&given)?,
         freeze: freeze_of(&given)?,
+        frozen_mode: if given.has("--freeze-detect-only") {
+            FrozenMode::DetectOnly
+        } else {
+            FrozenMode::Restore
+        },
         model: given.text("--model")?,
         reuse: given.text("--reuse")?,
         exclusive: given.has("--exclusive"),

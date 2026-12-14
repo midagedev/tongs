@@ -93,15 +93,21 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
             None
         ]
     );
-    assert_eq!(tally.calls(), 9, "every finished call is a call");
-    assert_eq!(tally.refusals(), 6, "total refusals includes frozen");
+    assert_eq!(tally.see(&failed("frozen")), Some(Refusal::Frozen));
+    assert_eq!(tally.calls(), 10, "every finished call is a call");
+    assert_eq!(
+        tally.refusals(),
+        7,
+        "total refusals includes post-call frozen"
+    );
     assert_eq!(
         tally.exit_refusals(),
         5,
-        "frozen refusals do not force exit 80"
+        "post-call frozen refusals do not force exit 80"
     );
     for (kind, count) in tally.refusals_by_kind() {
-        assert_eq!(count, 1, "{}", kind.name());
+        let expected = if kind == Refusal::Frozen { 2 } else { 1 };
+        assert_eq!(count, expected, "{}", kind.name());
     }
 }
 

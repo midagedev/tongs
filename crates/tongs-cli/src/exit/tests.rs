@@ -33,6 +33,7 @@ fn the_numbers_are_the_ones_sysexits_names_and_79_to_81_for_the_cases_it_has_no_
         (Exit::Incomplete, 79),
         (Exit::Refused, 80),
         (Exit::TimedOut, 81),
+        (Exit::FrozenRestore, 82),
     ];
     assert_eq!(
         expected.len(),

@@ -253,7 +253,8 @@ impl Passed {
             | Exit::Interrupted
             | Exit::Incomplete
             | Exit::Refused
-            | Exit::TimedOut => None,
+            | Exit::TimedOut
+            | Exit::FrozenRestore => None,
         }
     }
 }

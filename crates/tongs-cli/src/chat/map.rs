@@ -900,6 +900,7 @@ pub(crate) fn failed_with_detail(name: &str, detail: &str) -> ToolOutcome {
             ToolOutcome::DeniedByHook { hook, reason }
         }
         Bar::PLAN_MODE => ToolOutcome::PlanMode,
+        tongs_core::tools::FROZEN_ERROR_NAME => ToolOutcome::Frozen,
         other => ToolOutcome::Failed {
             name: other.to_owned(),
         },
@@ -1078,6 +1079,11 @@ pub(crate) fn reason_of_said(said: &Said) -> Reason {
 pub(crate) fn reason_of_refusal(refusal: &Refusal) -> Reason {
     if refusal.name() == Some(Bar::PLAN_MODE) || refusal.name() == Some(Bar::DENIED_BY_HOOK) {
         return Reason::Unsaid;
+    }
+    if refusal.name() == Some(tongs_core::tools::FROZEN_ERROR_NAME) {
+        return Reason::Said {
+            line: refusal.what().lines().next().unwrap_or_default().to_owned(),
+        };
     }
     Reason::Said {
         line: said_of(refusal)

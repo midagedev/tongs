@@ -2,12 +2,10 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use tongs_core::ids::ParseIdError;
-use tongs_core::tools::AllPermit;
+use tongs_core::tools::{AllPermit, ApprovalMode, FrozenMode};
 
 use crate::language::Language;
 use crate::system;
-
-use tongs_core::tools::ApprovalMode;
 
 use super::{
     Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination, DoctorArgs,
@@ -149,7 +147,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--shell-env",
             "--effort",
             "--add-dir",
-            "--freeze"
+            "--freeze",
+            "--freeze-detect-only"
         ]
     );
     let switches: Vec<&str> = RUN_FLAGS
@@ -173,7 +172,8 @@ fn the_flag_table_and_the_parser_agree() {
             "--no-memory",
             "--no-skills",
             "--no-page-check",
-            "--no-hooks"
+            "--no-hooks",
+            "--freeze-detect-only"
         ]
     );
 }
@@ -543,6 +543,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
         ChatArgs {
             add_dirs: Vec::new(),
             freeze: Vec::new(),
+            frozen_mode: FrozenMode::Restore,
             effort: None,
             endpoint: None,
             engine: None,
@@ -588,6 +589,7 @@ fn every_chat_flag_is_read() {
         ChatArgs {
             add_dirs: Vec::new(),
             freeze: Vec::new(),
+            frozen_mode: FrozenMode::Restore,
             effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: Some("e".to_owned()),
@@ -654,6 +656,7 @@ fn every_chat_flag_is_read() {
             "--effort",
             "--add-dir",
             "--freeze",
+            "--freeze-detect-only",
             "--model",
             "--reuse",
             "--exclusive",
@@ -1381,6 +1384,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
         Agent {
             add_dirs: Vec::new(),
             freeze: Vec::new(),
+            frozen_mode: FrozenMode::Restore,
             effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: None,
@@ -1429,6 +1433,7 @@ fn every_flag_of_a_prompt_run_is_read() {
         Agent {
             add_dirs: Vec::new(),
             freeze: Vec::new(),
+            frozen_mode: FrozenMode::Restore,
             effort: None,
             endpoint: Some("http://h:1".to_owned()),
             engine: None,
@@ -2148,6 +2153,29 @@ fn freeze_may_be_given_more_than_once_takes_a_glob_and_goes_only_with_a_prompt_o
             Err(ArgError::NeedsPrompt { flag: "--freeze" })
         ),
         "a script or -p run has no tools to hold"
+    );
+    assert!(
+        matches!(
+            run("run --endpoint http://h:1 -p hi --freeze-detect-only"),
+            Err(ArgError::NeedsPrompt {
+                flag: "--freeze-detect-only"
+            })
+        ),
+        "a script or -p run refuses --freeze-detect-only"
+    );
+    assert_eq!(
+        chat("chat --freeze tests/** --freeze-detect-only")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .frozen_mode,
+        FrozenMode::DetectOnly,
+        "chat accepts --freeze-detect-only"
+    );
+    assert_eq!(
+        agent("run --endpoint http://h:1 --freeze tests/** --freeze-detect-only do-it")
+            .unwrap_or_else(|error| panic!("{error}"))
+            .frozen_mode,
+        FrozenMode::DetectOnly,
+        "run PROMPT accepts --freeze-detect-only"
     );
 }
 

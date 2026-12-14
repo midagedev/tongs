@@ -569,6 +569,12 @@ const FLAGS: &[(&str, Link)] = &[
     ("--shell-env", Link::Key("shell_env")),
     ("--add-dir", Link::Key("add_dirs")),
     ("--freeze", Link::Key("permissions.frozen")),
+    (
+        "--freeze-detect-only",
+        Link::PerCommand(
+            "opts a single run or chat into detect-only frozen tracking without restoration copies when a frozen set exceeds the default 10,000-file or 64 MiB bound",
+        ),
+    ),
     ("--effort", Link::Key("effort")),
     ("--config", Link::PerCommand("names the config file itself")),
     ("--script", Link::PerCommand("what to run: a task")),

@@ -796,6 +796,17 @@ fn a_reopened_plan_mode_row_and_every_other_result_say_nothing_under_the_row() {
         },
         "the name is put back before the model's text: the row is `<name>: <what>`"
     );
+    let frozen = ToolResult::Error {
+        name: ErrorName::new(tongs_core::tools::FROZEN_ERROR_NAME).unwrap(),
+        message: "the command changed tests/spec.txt; it was put back".to_owned(),
+    };
+    assert_eq!(
+        reason_of(&frozen, "shell"),
+        Reason::Said {
+            line: "the command changed tests/spec.txt; it was put back".to_owned(),
+        },
+        "a reopened frozen post-call refusal keeps plain-English one-line words, matching live"
+    );
     let failed_shell = ToolResult::Output {
         text: "exit_code: 2\na\nb\n".to_owned(),
         exit: Some(2),

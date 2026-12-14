@@ -48,9 +48,9 @@ use tongs_core::sight::Sight;
 use tongs_core::skills::SkillCatalog;
 use tongs_core::store::{DirStore, Holder};
 use tongs_core::tools::{
-    AllPermit, Approver, CheckTable, ForgetTool, HeldEnv, LocalExecutor, ModeSeat, PageCheck,
-    PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset, ShellConfig,
-    ShellEnv, SkillTool, StopChecks, TellTool, TodoTool, Toolbox,
+    AllPermit, Approver, CheckTable, ForgetTool, FrozenMode, HeldEnv, LocalExecutor, ModeSeat,
+    PageCheck, PageSeat, PersonEnv, Protected, RememberTool, Rules, RunsAs, SchemaSubset,
+    ShellConfig, ShellEnv, SkillTool, StopChecks, TellTool, TodoTool, Toolbox,
 };
 use tongs_core::wire::{ReasoningRule, WireProfile};
 use tongs_core::workfolder::{Access, WorkFolder};
@@ -613,7 +613,8 @@ pub(crate) fn chat(
         .remembering(memory.clone())
         .telling(mail.outbox())
         .with_skills(Some(Arc::clone(&skills)))
-        .holding(&process.person);
+        .holding(&process.person)
+        .with_frozen_mode(args.frozen_mode);
     let hook_manager = init_chat_hooks(args, settings, env, &root, err)?;
     let hooks = hook_manager.hooks();
     let hook_start_rows = hook_manager.start_rows();
@@ -956,6 +957,7 @@ pub(crate) struct Tools {
     all: AllPermit,
     rules: Rules,
     protected: Protected,
+    frozen_mode: FrozenMode,
     memory: Option<Arc<Notebook>>,
     outbox: Option<Arc<Outbox>>,
     todo: TodoListing,
@@ -984,6 +986,11 @@ impl Tools {
         self.shell.person_env = PersonEnv::Held(person.clone());
         self
     }
+
+    pub(crate) const fn with_frozen_mode(mut self, frozen_mode: FrozenMode) -> Self {
+        self.frozen_mode = frozen_mode;
+        self
+    }
 }
 
 pub(crate) fn tools_of(
@@ -1009,6 +1016,7 @@ pub(crate) fn tools_of(
         all,
         rules: settings.rules.clone(),
         protected,
+        frozen_mode: FrozenMode::Restore,
         memory: None,
         outbox: None,
         todo: settings.todo,
@@ -1125,6 +1133,7 @@ pub(crate) fn with_tools(
         all,
         rules,
         protected,
+        frozen_mode,
         memory,
         outbox,
         todo,
@@ -1176,7 +1185,8 @@ pub(crate) fn with_tools(
         .stop_checks(stop_checks)
         .mode(Arc::clone(&seat))
         .rules(rules)
-        .protected(protected);
+        .protected(protected)
+        .frozen_mode(frozen_mode);
     let toolset = match home {
         Some(home) => toolset.home(home),
         None => toolset,

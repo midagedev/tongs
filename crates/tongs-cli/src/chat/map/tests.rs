@@ -48,6 +48,16 @@ fn failed(name: &str) -> ToolOutcome {
 fn a_call_the_rules_or_plan_mode_refused_has_its_own_end_and_every_other_failure_keeps_its_name() {
     assert_eq!(failed("denied_by_rule"), ToolOutcome::DeniedByRule);
     assert_eq!(failed("plan_mode"), ToolOutcome::PlanMode);
+    assert_eq!(failed("frozen"), ToolOutcome::Frozen);
+    assert_eq!(
+        super::reason_of_refusal(&Refusal::of(
+            &"frozen: the command changed tests/spec.txt; it was put back — do not modify frozen paths"
+        )),
+        Reason::Said {
+            line: "the command changed tests/spec.txt; it was put back".to_owned(),
+        },
+        "frozen post-call refusal keeps plain-English one-line words without repeating the prefix"
+    );
     for name in [
         "outside_work_folder",
         "timeout",

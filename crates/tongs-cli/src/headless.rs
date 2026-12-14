@@ -208,7 +208,8 @@ pub(crate) fn run(
         .homed(chat::home_for(os, env))
         .remembering(memory.clone())
         .telling(mail.outbox())
-        .with_skills(Some(Arc::clone(&skills)));
+        .with_skills(Some(Arc::clone(&skills)))
+        .with_frozen_mode(args.frozen_mode);
     let sandboxing =
         Sandboxing::of(args.tooling.no_tools(), &sandbox.state()).map_err(Failure::SandboxRun)?;
     let (hooks, project_hooks_row) = resolve_hooks(args, &basis.settings, env, &root)?;

@@ -3056,6 +3056,33 @@ mod tests {
             ],
             "a deny rule's refusal names the rule, which its row does not"
         );
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                40,
+                "shell",
+                "echo x > tests/spec.txt",
+                ToolOutcome::Frozen,
+                said("the command changed tests/spec.txt; it was put back")
+            ),
+            [
+                "⊘ shell echo x > tests/spec.txt  frozen",
+                "  the command changed tests/spec.txt; it was put back"
+            ],
+            "a frozen violation says in one plain-English line what changed and was put back"
+        );
+        assert_eq!(
+            finished_rows(
+                &mut s,
+                41,
+                "write",
+                "tests/spec.txt",
+                ToolOutcome::Frozen,
+                Reason::Unsaid
+            ),
+            ["⊘ write tests/spec.txt  frozen"],
+            "a pre-run frozen refusal with no extra reason stays one row"
+        );
         for (id, outcome, why) in [
             (5, failed.clone(), Reason::Unsaid),
             (6, ToolOutcome::Done { exit: Some(0) }, said("stray")),

@@ -295,6 +295,7 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--shell-env` | `shell_env` |
 | `--add-dir` | `add_dirs` |
 | `--freeze` | `permissions.frozen` |
+| `--freeze-detect-only` | none |
 | `--effort` | `effort` |
 | `--config` | none |
 | `--script` | none |

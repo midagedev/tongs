@@ -1658,7 +1658,7 @@ no global state, reads no environment variable and takes every path from the hos
   variable that is unset, empty or not an absolute path is skipped; none left is `no_state_dir`. No directory crate:
   the common ones pull an MPL-2.0 dependency (`option-ext`, under `dirs-sys`).
 - **Exit codes** come from one enum, each named in `--help`; a refusal prints `tongs: <name>: <what> — <next step>`. The
-  numbers are `sysexits.h`'s where it has a name for the case, and the next free ones after its block (79, 80, 81) where
+  numbers are `sysexits.h`'s where it has a name for the case, and the next free ones after its block (79, 80, 81, 82) where
   it has none:
 
   | code | name | meaning |
@@ -1678,6 +1678,7 @@ no global state, reads no environment variable and takes every path from the hos
   | 79 | `incomplete` | `tongs run`: the answer is not whole (cut, empty, not a normal stop) or the run stopped at its own bound (`--max-turns`, the slip and repeat guards); `tongs doctor`: the tool question's answer was cut by its length limit, so the check could not judge it |
   | 80 | `refused` | `tongs run PROMPT`: the answer is whole, but a call was refused (it would have asked, a deny rule, plan mode) |
   | 81 | `timed_out` | `tongs run PROMPT`: `--timeout` ran out; the run and the tool it had running were stopped |
+  | 82 | `frozen_restore` | `tongs run PROMPT`: a command changed a frozen path and tongs could not put it back |
   | 129 | `hung_up` | SIGHUP: the chat or the run was cancelled first |
   | 130 | `interrupted` | SIGINT, likewise |
   | 131 | `quit` | SIGQUIT, likewise |

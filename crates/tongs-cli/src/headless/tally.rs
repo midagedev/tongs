@@ -52,6 +52,7 @@ impl Refusal {
                 Bar::DENIED_BY_RULE => Some(Self::DeniedByRule),
                 Bar::DENIED_BY_HOOK => Some(Self::DeniedByHook),
                 Bar::PLAN_MODE => Some(Self::PlanMode),
+                FROZEN => Some(Self::Frozen),
                 _ => None,
             },
             CallOutcome::Output { .. } | CallOutcome::Cancelled { .. } | CallOutcome::NotRun => {

@@ -288,13 +288,12 @@ impl ToolOutcome {
     pub const fn says_why(&self) -> bool {
         match self {
             Self::Done { exit: Some(code) } => *code != 0,
-            Self::Failed { .. } | Self::DeniedByRule => true,
+            Self::Failed { .. } | Self::DeniedByRule | Self::Frozen => true,
             Self::Done { exit: None }
             | Self::Rejected
             | Self::DeniedByHook { .. }
             | Self::PlanMode
             | Self::NeedsApproval
-            | Self::Frozen
             | Self::Cancelled
             | Self::Interrupted
             | Self::NotRun => false,

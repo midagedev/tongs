@@ -19,10 +19,11 @@ pub(crate) enum Exit {
     Incomplete,
     Refused,
     TimedOut,
+    FrozenRestore,
 }
 
 impl Exit {
-    pub(crate) const ALL: [Self; 19] = [
+    pub(crate) const ALL: [Self; 20] = [
         Self::Ok,
         Self::Usage,
         Self::BadScript,
@@ -42,6 +43,7 @@ impl Exit {
         Self::Incomplete,
         Self::Refused,
         Self::TimedOut,
+        Self::FrozenRestore,
     ];
 
     pub(crate) const fn code(self) -> u8 {
@@ -65,6 +67,7 @@ impl Exit {
             Self::Incomplete => 79,
             Self::Refused => 80,
             Self::TimedOut => 81,
+            Self::FrozenRestore => 82,
         }
     }
 
@@ -85,7 +88,8 @@ impl Exit {
             | Self::Config
             | Self::Incomplete
             | Self::Refused
-            | Self::TimedOut => false,
+            | Self::TimedOut
+            | Self::FrozenRestore => false,
         }
     }
 
@@ -110,6 +114,7 @@ impl Exit {
             Self::Incomplete => "incomplete",
             Self::Refused => "refused",
             Self::TimedOut => "timed_out",
+            Self::FrozenRestore => "frozen_restore",
         }
     }
 
@@ -159,6 +164,9 @@ impl Exit {
             }
             Self::TimedOut => {
                 "run PROMPT: --timeout ran out; the run and the tool it had running were stopped"
+            }
+            Self::FrozenRestore => {
+                "run PROMPT: a command changed a frozen path and tongs could not put it back; inspect and restore the file manually"
             }
         }
     }
