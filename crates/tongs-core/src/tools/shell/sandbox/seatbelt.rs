@@ -137,6 +137,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::tools::Protected;
 
     #[test]
     fn a_plain_path_is_quoted_as_it_is() {
@@ -354,14 +355,18 @@ mod tests {
 
     #[test]
     fn frozen_globs_emit_before_git_and_kept_denials_so_carve_outs_cannot_weaken_them() {
-        use crate::tools::Protected;
-
         let protected = Protected::git_only()
             .with_frozen_globs([
                 "tests/**",
                 "!tests/scratch/**",
+                "!tests/one.txt",
                 "sub/tests/**",
                 "*.lock",
+                "[\\^]",
+                "[\\^-z]",
+                "[[-]]",
+                "[[-\\]]",
+                "[.-0]",
                 "!**",
             ])
             .expect("valid frozen globs");
@@ -390,22 +395,26 @@ mod tests {
                 "(allow file-write-data (regex #\"^/dev/fd/[0-9]+$\"))",
                 "(deny file-write* (subpath \"/a b/tests\"))",
                 "(allow file-write* (subpath \"/a b/tests/scratch\"))",
+                "(allow file-write* (regex \"^/a b/tests/one\\\\.txt$\"))",
                 "(deny file-write-unlink (literal \"/a b/sub\"))",
                 "(deny file-write* (subpath \"/a b/sub/tests\"))",
                 "(deny file-write* (regex \"^/a b/(.*/)?[^/]*\\\\.lock$\"))",
+                "(deny file-write* (regex \"^/a b/(.*/)?\\\\^$\"))",
+                "(deny file-write* (regex \"^/a b/(.*/)?[_-z^]$\"))",
+                "(deny file-write* (regex \"^/a b/(.*/)?[[-]\\\\]$\"))",
+                "(deny file-write* (regex \"^/a b/(.*/)?[]\\\\[]$\"))",
+                "(deny file-write* (regex \"^/a b/(.*/)?[.0]$\"))",
                 "(allow file-write* (subpath \"/a b\"))",
                 "(deny file-write* (subpath \"/a b/.git/hooks\"))",
                 "(deny file-write* (literal \"/a b/.git/config\"))",
                 "(deny file-write* (literal \"/a b/tongs.json\"))",
             ],
-            "frozen rules preserve order and .git/kept stay last:\n{text}"
+            "frozen rules preserve order, handle ERE classes and file carve-outs, and keep .git/kept last:\n{text}"
         );
     }
 
     #[test]
     fn hostile_root_path_in_frozen_regex_stays_inside_its_literal() {
-        use crate::tools::Protected;
-
         let protected = Protected::git_only()
             .with_frozen_globs(["*.lock"])
             .expect("valid glob");

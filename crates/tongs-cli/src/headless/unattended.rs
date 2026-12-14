@@ -5,8 +5,6 @@ use tongs_core::tools::{
 
 pub(crate) const NEEDS_APPROVAL: &str = "needs_approval";
 
-pub(crate) const FROZEN: &str = "frozen";
-
 pub(crate) const FROZEN_PREFIX: &str = "frozen: ";
 
 // PIN(2026-12-11): design value [d]: one line of a tool result; a long command is cut with an ellipsis and the journal

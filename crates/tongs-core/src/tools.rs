@@ -43,7 +43,7 @@ pub use guard::{
     FrozenBounds, FrozenGlobError, FrozenMode, FrozenRestoreError, FrozenRules, FrozenWatchError,
     Guard, Protected,
 };
-pub(crate) use guard::{FrozenVerdict, FrozenWatch};
+pub(crate) use guard::{FrozenVerdict, FrozenViolation, FrozenWatch};
 pub use memory::{ForgetTool, RememberTool};
 pub use mode::{AllPermit, ApprovalMode, ModeError, ModeSeat, Recorded, Reopened, recorded_mode};
 pub use name::ToolName;

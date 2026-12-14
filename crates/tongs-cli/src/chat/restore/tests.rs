@@ -13,6 +13,7 @@ use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::Journal;
 use tongs_core::run::{Harness, HarnessConfig, SessionSpec, UserInput};
 use tongs_core::store::{DirStore, Holder, Store as _};
+use tongs_core::tools::FROZEN_ERROR_NAME;
 #[cfg(unix)]
 use tongs_core::tools::ShellEnv;
 use tongs_core::workfolder::WorkFolder;
@@ -797,7 +798,7 @@ fn a_reopened_plan_mode_row_and_every_other_result_say_nothing_under_the_row() {
         "the name is put back before the model's text: the row is `<name>: <what>`"
     );
     let frozen = ToolResult::Error {
-        name: ErrorName::new(tongs_core::tools::FROZEN_ERROR_NAME).unwrap(),
+        name: ErrorName::new(FROZEN_ERROR_NAME).unwrap(),
         message: "the command changed tests/spec.txt; it was put back".to_owned(),
     };
     assert_eq!(

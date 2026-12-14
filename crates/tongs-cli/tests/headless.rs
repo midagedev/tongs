@@ -6028,7 +6028,11 @@ async fn run_shell_four_roads_new_file_and_symlink_on_frozen_paths_are_undone_an
             "shell",
             &json!({"command": "rm tests/spec.txt && ln -s \"$PWD/outside.txt\" tests/spec.txt"}),
         ),
-        call("c7", "shell", &json!({"command": "echo bad > Cargo.lock"})),
+        call(
+            "c7",
+            "shell",
+            &json!({"command": "mkdir -p build/out && echo evil > Cargo.lock"}),
+        ),
         call(
             "c8",
             "shell",
@@ -6089,6 +6093,10 @@ async fn run_shell_four_roads_new_file_and_symlink_on_frozen_paths_are_undone_an
         fs::read_to_string(rig.work().join("Cargo.lock"))?,
         "lock\n",
         "Cargo.lock ends byte-for-byte as it started"
+    );
+    assert!(
+        rig.work().join("build/out").is_dir(),
+        "unrelated empty directory created alongside *.lock mutation is preserved"
     );
     assert_eq!(
         fs::read_to_string(rig.work().join("outside.txt"))?,

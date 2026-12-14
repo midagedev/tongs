@@ -8,7 +8,7 @@ pub use watch::{
     FROZEN_ERROR_NAME, FROZEN_MAX_BYTES, FROZEN_MAX_FILES, FROZEN_RESTORE_FAILED_NAME,
     FrozenBounds, FrozenMode, FrozenRestoreError, FrozenWatchError,
 };
-pub(crate) use watch::{FrozenVerdict, FrozenWatch};
+pub(crate) use watch::{FrozenVerdict, FrozenViolation, FrozenWatch};
 
 use super::glob::{GlobErrorKind, GlobOverride, Match, SubtreeMatch};
 use super::plan::Effect;

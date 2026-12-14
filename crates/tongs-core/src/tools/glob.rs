@@ -328,14 +328,19 @@ fn push_seatbelt_rule(base: &str, rule: &Rule, out: &mut Vec<SeatbeltRule>) {
     }
     if rule.anchored {
         if lit_prefix.len() == rule.segments.len() {
-            if !rule.negated
-                && let Some(ancestors) = lit_prefix.get(..lit_prefix.len().saturating_sub(1))
-                && !ancestors.is_empty()
-            {
-                push_ancestors(base, ancestors, out);
+            if !rule.negated {
+                if let Some(ancestors) = lit_prefix.get(..lit_prefix.len().saturating_sub(1))
+                    && !ancestors.is_empty()
+                {
+                    push_ancestors(base, ancestors, out);
+                }
+                out.push(SeatbeltRule::DenySubpath(join_root(base, &lit_prefix)));
+                return;
             }
-            out.push(subpath_rule(join_root(base, &lit_prefix)));
-            return;
+            if rule.dir_only {
+                out.push(SeatbeltRule::AllowSubpath(join_root(base, &lit_prefix)));
+                return;
+            }
         }
         if lit_prefix.len() + 1 == rule.segments.len()
             && matches!(rule.segments.last(), Some(Segment::DoubleStar))
@@ -359,7 +364,9 @@ fn push_seatbelt_rule(base: &str, rule: &Rule, out: &mut Vec<SeatbeltRule>) {
     if !rule.anchored {
         ere.push_str("(.*/)?");
     }
-    segments_to_ere(&rule.segments, &mut ere);
+    if !segments_to_ere(&rule.segments, &mut ere) {
+        return;
+    }
     if rule.dir_only && !matches!(rule.segments.last(), Some(Segment::DoubleStar)) {
         ere.push_str("(/.*)?");
     }
@@ -390,7 +397,7 @@ fn ere_escape_str(text: &str, out: &mut String) {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn segments_to_ere(segments: &[Segment], out: &mut String) {
+fn segments_to_ere(segments: &[Segment], out: &mut String) -> bool {
     for (i, seg) in segments.iter().enumerate() {
         let is_last = i + 1 == segments.len();
         match seg {
@@ -409,66 +416,143 @@ fn segments_to_ere(segments: &[Segment], out: &mut String) {
                 }
             }
             Segment::Pattern(tokens) => {
-                tokens_to_ere(tokens, out);
+                if !tokens_to_ere(tokens, out) {
+                    return false;
+                }
                 if !is_last {
                     out.push('/');
                 }
             }
         }
     }
+    true
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn tokens_to_ere(tokens: &[Token], out: &mut String) {
+fn tokens_to_ere(tokens: &[Token], out: &mut String) -> bool {
     for token in tokens {
         match token {
             Token::Literal(ch) => ere_escape_char(*ch, out),
             Token::AnyChar => out.push_str("[^/]"),
             Token::AnyRun => out.push_str("[^/]*"),
-            Token::Class { negated, items } => class_to_ere(*negated, items, out),
+            Token::Class { negated, items } => {
+                if !class_to_ere(*negated, items, out) {
+                    return false;
+                }
+            }
         }
+    }
+    true
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn push_ere_range(
+    lo: char,
+    hi: char,
+    negated: bool,
+    singles: &mut Vec<char>,
+    ranges: &mut Vec<(char, char)>,
+) {
+    if lo > hi {
+        return;
+    }
+    if !negated && lo <= '/' && '/' <= hi {
+        if let Some(before) = char::from_u32(u32::from('/').saturating_sub(1)) {
+            push_ere_range(lo, before, negated, singles, ranges);
+        }
+        if let Some(after) = char::from_u32(u32::from('/').saturating_add(1)) {
+            push_ere_range(after, hi, negated, singles, ranges);
+        }
+        return;
+    }
+    let mut start = lo;
+    let mut end = hi;
+    while start <= end && matches!(start, ']' | '-' | '^' | '[') {
+        singles.push(start);
+        let Some(next) = char::from_u32(u32::from(start).saturating_add(1)) else {
+            return;
+        };
+        start = next;
+    }
+    while start <= end && matches!(end, ']' | '-' | '^' | '[') {
+        singles.push(end);
+        let Some(prev) = char::from_u32(u32::from(end).saturating_sub(1)) else {
+            return;
+        };
+        end = prev;
+    }
+    if start > end {
+        return;
+    }
+    if start == end {
+        singles.push(start);
+    } else {
+        ranges.push((start, end));
     }
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn class_to_ere(negated: bool, items: &[ClassItem], out: &mut String) {
-    if !negated && items == [ClassItem::Single('^')] {
-        out.push_str("\\^");
-        return;
+fn class_to_ere(negated: bool, items: &[ClassItem], out: &mut String) -> bool {
+    let mut singles = Vec::new();
+    let mut ranges = Vec::new();
+    for item in items {
+        match *item {
+            ClassItem::Single('/') if !negated => {}
+            ClassItem::Single(ch) => singles.push(ch),
+            ClassItem::Range(lo, hi) => {
+                push_ere_range(lo, hi, negated, &mut singles, &mut ranges);
+            }
+        }
     }
+    crate::sort::ord(&mut singles);
+    singles.dedup();
+    if !negated {
+        if singles.is_empty() && ranges.is_empty() {
+            return false;
+        }
+        if ranges.is_empty()
+            && let [only] = singles.as_slice()
+        {
+            ere_escape_char(*only, out);
+            return true;
+        }
+    }
+    let has_close_bracket = singles.contains(&']');
+    let has_open_bracket = singles.contains(&'[');
+    let has_caret = singles.contains(&'^');
+    let has_dash = singles.contains(&'-');
     out.push('[');
     if negated {
         out.push('^');
     }
-    let has_rbracket = items.contains(&ClassItem::Single(']'));
-    let has_dash = items.contains(&ClassItem::Single('-'));
-    if has_rbracket {
+    if has_close_bracket {
         out.push(']');
     }
     if negated {
         out.push('/');
     }
-    let mut deferred_caret = false;
-    for item in items {
-        match *item {
-            ClassItem::Single(']' | '-') => {}
-            ClassItem::Single('/') if !negated => {}
-            ClassItem::Single('^') if !negated => deferred_caret = true,
-            ClassItem::Single(ch) => out.push(ch),
-            ClassItem::Range(lo, hi) => {
-                out.push(lo);
-                out.push('-');
-                out.push(hi);
-            }
+    for ch in &singles {
+        if matches!(*ch, ']' | '[' | '^' | '-') || (negated && *ch == '/') {
+            continue;
         }
+        out.push(*ch);
     }
-    if deferred_caret {
+    for (lo, hi) in ranges {
+        out.push(lo);
+        out.push('-');
+        out.push(hi);
+    }
+    if has_open_bracket {
+        out.push('[');
+    }
+    if has_caret {
         out.push('^');
     }
     if has_dash {
         out.push('-');
     }
     out.push(']');
+    true
 }
 
 fn parse_gitignore_line(raw: &str) -> Option<Vec<Rule>> {

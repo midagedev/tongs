@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::sync::Arc;
 
@@ -11,19 +11,23 @@ use crate::tools::support::Stop;
 use crate::workfolder::beneath::{Dir, FileStamp, Kind, Meta, link_in_the_way};
 use crate::workfolder::{Opened, WorkFolder, WorkPath};
 
-// PIN(2026-12-14): design bound; 10,000 files measured at 45.31 ms capture / 11.20 ms median per-call check on x86_64 Linux.
+// PIN(2026-12-14): design bound [d]; 10,000 files measured [m: cargo test --release -p tongs-core --lib tools::guard::watch::tests::measure_ten_thousand_frozen_files_check_cost_ms -- --ignored --nocapture] at 35.90 ms capture / 6.88 ms median per-call check on x86_64 Linux.
 pub const FROZEN_MAX_FILES: usize = 10_000;
-// PIN(2026-12-14): design bound; 64 MiB caps per-run restoration copies in RAM before refusing or requiring --freeze-detect-only.
+// PIN(2026-12-14): design bound [d]; 64 MiB caps per-run restoration copies in RAM before refusing or requiring --freeze-detect-only.
 pub const FROZEN_MAX_BYTES: u64 = 64 * 1024 * 1024;
 pub const FROZEN_ERROR_NAME: &str = "frozen";
 pub const FROZEN_RESTORE_FAILED_NAME: &str = "frozen_restore_failed";
 
-// PIN(2026-12-14): design bound; 16 KiB stays within clippy's stack-array ceiling while amortizing read syscalls during SHA-256 hashing.
+// PIN(2026-12-14): design bound [d]; 16 KiB stays within clippy's stack-array ceiling while amortizing read syscalls during SHA-256 hashing.
 const HASH_CHUNK: usize = 16 * 1024;
-// PIN(2026-12-14): design bound; matches tools::files::atomic TEMP_ATTEMPTS for unique restore temp names.
+// PIN(2026-12-14): design bound [d]; matches tools::files::atomic TEMP_ATTEMPTS for unique restore temp names.
 const TEMP_ATTEMPTS: u32 = 64;
-// PIN(2026-12-14): design bound; list up to three changed paths inline before summarizing `(and N more)` to keep one-line chat rows readable.
+// PIN(2026-12-14): design bound [d]; list up to three changed paths inline before summarizing `(and N more)` to keep one-line chat rows readable.
 const MAX_SHOWN_PATHS: usize = 3;
+// PIN(2026-12-14): design bound [d]; 50 ms exceeds Linux coarse timer tick (~4 ms at CONFIG_HZ=250) by >10x so same-tick in-place writes are always hashed.
+const RACY_SUBSEC_WINDOW_NS: i128 = 50_000_000;
+// PIN(2026-12-14): design bound [d]; 1 s covers coarse 1-second filesystems (mtime_nsec == 0 && ctime_nsec == 0).
+const RACY_COARSE_WINDOW_NS: i128 = 1_000_000_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum FrozenMode {
@@ -75,55 +79,57 @@ pub struct FrozenRestoreError {
     pub detail: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FrozenAction {
+    Restored,
+    DetectedOnly,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FrozenViolation {
+    pub(crate) action: FrozenAction,
+    pub(crate) paths: Vec<String>,
+    pub(crate) created_only: bool,
+}
+
+impl FrozenViolation {
+    pub(crate) fn model_message(&self) -> String {
+        let listed = format_paths(&self.paths);
+        let plural = self.paths.len() != 1;
+        match (self.created_only, self.action, plural) {
+            (true, FrozenAction::Restored, false) => {
+                format!("the command created {listed}; it was removed")
+            }
+            (true, FrozenAction::Restored, true) => {
+                format!("the command created {listed}; they were removed")
+            }
+            (true, FrozenAction::DetectedOnly, _) => {
+                format!("the command created {listed} (detect-only: not removed)")
+            }
+            (false, FrozenAction::Restored, false) => {
+                format!("the command changed {listed}; it was put back")
+            }
+            (false, FrozenAction::Restored, true) => {
+                format!("the command changed {listed}; they were put back")
+            }
+            (false, FrozenAction::DetectedOnly, _) => {
+                format!("the command changed {listed} (detect-only: not restored)")
+            }
+        }
+    }
+
+    pub(crate) fn refusal(&self) -> Refusal {
+        Refusal::of(&format!(
+            "{FROZEN_ERROR_NAME}: {} — do not modify frozen paths",
+            self.model_message()
+        ))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum FrozenVerdict {
     Clean,
-    Restored {
-        paths: Vec<String>,
-        created_only: bool,
-    },
-    DetectedOnly {
-        paths: Vec<String>,
-        created_only: bool,
-    },
-}
-
-impl FrozenVerdict {
-    pub(crate) fn model_message(&self) -> Option<String> {
-        let (paths, created_only, restored) = match self {
-            Self::Clean => return None,
-            Self::Restored {
-                paths,
-                created_only,
-            } => (paths, *created_only, true),
-            Self::DetectedOnly {
-                paths,
-                created_only,
-            } => (paths, *created_only, false),
-        };
-        let listed = format_paths(paths);
-        let plural = paths.len() != 1;
-        let text = match (created_only, restored, plural) {
-            (true, true, false) => format!("the command created {listed}; it was removed"),
-            (true, true, true) => format!("the command created {listed}; they were removed"),
-            (true, false, _) => {
-                format!("the command created {listed} (detect-only: not removed)")
-            }
-            (false, true, false) => format!("the command changed {listed}; it was put back"),
-            (false, true, true) => format!("the command changed {listed}; they were put back"),
-            (false, false, _) => {
-                format!("the command changed {listed} (detect-only: not restored)")
-            }
-        };
-        Some(text)
-    }
-
-    pub(crate) fn refusal(&self) -> Option<Refusal> {
-        let what = self.model_message()?;
-        Some(Refusal::of(&format!(
-            "{FROZEN_ERROR_NAME}: {what} — do not modify frozen paths"
-        )))
-    }
+    Violated(FrozenViolation),
 }
 
 fn format_paths(paths: &[String]) -> String {
@@ -135,30 +141,94 @@ fn format_paths(paths: &[String]) -> String {
     format!("{head} (and {extra} more)")
 }
 
+#[derive(Clone, Copy, Debug)]
+enum StampTrust {
+    Settled,
+    VerifyContent { settle_after_ns: i128 },
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "R42: comparing file kernel timestamps against coarse tick boundaries needs the host OS wall clock, not the journal Clock"
+)]
+fn os_wall_time_ns() -> Option<i128> {
+    let dur = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?;
+    i128::try_from(dur.as_nanos()).ok()
+}
+
+fn stamp_trust(stamp: FileStamp, rec_ns: Option<i128>) -> StampTrust {
+    let (Some(now), Some((file_ns, subsec))) = (rec_ns, stamp.max_time_ns()) else {
+        return StampTrust::VerifyContent {
+            settle_after_ns: i128::MAX,
+        };
+    };
+    let window = if subsec {
+        RACY_SUBSEC_WINDOW_NS
+    } else {
+        RACY_COARSE_WINDOW_NS
+    };
+    if file_ns <= now.saturating_sub(window) {
+        StampTrust::Settled
+    } else {
+        StampTrust::VerifyContent {
+            settle_after_ns: now.max(file_ns).saturating_add(window),
+        }
+    }
+}
+
+fn settle_if_past(trust: &mut StampTrust, stamp: FileStamp, now_ns: Option<i128>) {
+    if let StampTrust::VerifyContent { settle_after_ns } = *trust
+        && now_ns.is_some_and(|now| now >= settle_after_ns)
+    {
+        *trust = stamp_trust(stamp, now_ns);
+    }
+}
+
 #[derive(Clone, Debug)]
-enum SavedKind<B> {
+enum RestoreKind {
     File {
         meta: Meta,
         sha256: [u8; 32],
-        bytes: B,
+        trust: StampTrust,
+        bytes: Vec<u8>,
     },
     Link {
         stamp: FileStamp,
         target: OsString,
+        trust: StampTrust,
     },
 }
 
 #[derive(Clone, Debug)]
-struct SavedEntry<B> {
-    kind: SavedKind<B>,
+enum DetectKind {
+    File {
+        meta: Meta,
+        sha256: [u8; 32],
+        trust: StampTrust,
+    },
+    Link {
+        stamp: FileStamp,
+        target: OsString,
+        trust: StampTrust,
+    },
+    Special {
+        stamp: FileStamp,
+    },
+}
+
+#[derive(Clone, Debug)]
+struct SavedEntry<K> {
+    kind: K,
     seen_pass: u64,
 }
 
 #[derive(Clone, Debug)]
-struct RootState<B> {
+struct RootState<K> {
     root_path: String,
     multi_root: bool,
-    entries: BTreeMap<String, SavedEntry<B>>,
+    entries: BTreeMap<String, SavedEntry<K>>,
     dirs: BTreeSet<String>,
 }
 
@@ -170,7 +240,7 @@ fn shown_path(root_path: &str, multi_root: bool, rel: &str) -> String {
     }
 }
 
-impl<B> RootState<B> {
+impl<K> RootState<K> {
     fn new(root_path: String, multi_root: bool) -> Self {
         Self {
             root_path,
@@ -182,25 +252,6 @@ impl<B> RootState<B> {
 
     fn shown(&self, rel: &str) -> String {
         shown_path(&self.root_path, self.multi_root, rel)
-    }
-
-    fn scan_entry_mut(&mut self, rel: &str) -> Option<(&str, bool, ScanEntryMut<'_>)> {
-        let entry = self.entries.get_mut(rel)?;
-        let kind = match &mut entry.kind {
-            SavedKind::File { meta, sha256, .. } => ScanKindMut::File {
-                meta,
-                sha256: *sha256,
-            },
-            SavedKind::Link { stamp, target } => ScanKindMut::Link { stamp, target },
-        };
-        Some((
-            self.root_path.as_str(),
-            self.multi_root,
-            ScanEntryMut {
-                seen_pass: &mut entry.seen_pass,
-                kind,
-            },
-        ))
     }
 
     fn collect_unseen(&self, pass: u64, out: &mut Vec<String>) {
@@ -219,14 +270,89 @@ impl<B> RootState<B> {
     }
 }
 
+impl RootState<RestoreKind> {
+    fn scan_entry_mut(&mut self, rel: &str) -> Option<(&str, bool, ScanEntryMut<'_>)> {
+        let entry = self.entries.get_mut(rel)?;
+        let kind = match &mut entry.kind {
+            RestoreKind::File {
+                meta,
+                sha256,
+                trust,
+                ..
+            } => ScanKindMut::File {
+                meta,
+                sha256: *sha256,
+                trust,
+            },
+            RestoreKind::Link {
+                stamp,
+                target,
+                trust,
+            } => ScanKindMut::Link {
+                stamp,
+                target,
+                trust,
+            },
+        };
+        Some((
+            self.root_path.as_str(),
+            self.multi_root,
+            ScanEntryMut {
+                seen_pass: &mut entry.seen_pass,
+                kind,
+            },
+        ))
+    }
+}
+
+impl RootState<DetectKind> {
+    fn scan_entry_mut(&mut self, rel: &str) -> Option<(&str, bool, ScanEntryMut<'_>)> {
+        let entry = self.entries.get_mut(rel)?;
+        let kind = match &mut entry.kind {
+            DetectKind::File {
+                meta,
+                sha256,
+                trust,
+            } => ScanKindMut::File {
+                meta,
+                sha256: *sha256,
+                trust,
+            },
+            DetectKind::Link {
+                stamp,
+                target,
+                trust,
+            } => ScanKindMut::Link {
+                stamp,
+                target,
+                trust,
+            },
+            DetectKind::Special { stamp } => ScanKindMut::Special { stamp: *stamp },
+        };
+        Some((
+            self.root_path.as_str(),
+            self.multi_root,
+            ScanEntryMut {
+                seen_pass: &mut entry.seen_pass,
+                kind,
+            },
+        ))
+    }
+}
+
 enum ScanKindMut<'a> {
     File {
         meta: &'a mut Meta,
         sha256: [u8; 32],
+        trust: &'a mut StampTrust,
     },
     Link {
         stamp: &'a mut FileStamp,
         target: &'a OsString,
+        trust: &'a mut StampTrust,
+    },
+    Special {
+        stamp: FileStamp,
     },
 }
 
@@ -236,8 +362,8 @@ struct ScanEntryMut<'a> {
 }
 
 enum ScanRoot<'a> {
-    Restore(&'a mut RootState<Vec<u8>>),
-    DetectOnly(&'a mut RootState<()>),
+    Restore(&'a mut RootState<RestoreKind>),
+    DetectOnly(&'a mut RootState<DetectKind>),
 }
 
 impl ScanRoot<'_> {
@@ -252,13 +378,6 @@ impl ScanRoot<'_> {
         match self {
             Self::Restore(root) => root.shown(rel),
             Self::DetectOnly(root) => root.shown(rel),
-        }
-    }
-
-    fn has_dir(&self, rel: &str) -> bool {
-        match self {
-            Self::Restore(root) => root.dirs.contains(rel),
-            Self::DetectOnly(root) => root.dirs.contains(rel),
         }
     }
 
@@ -288,10 +407,10 @@ impl ScanRoot<'_> {
 enum WatchRoots {
     Restore {
         bounds: FrozenBounds,
-        roots: Vec<RootState<Vec<u8>>>,
+        roots: Vec<RootState<RestoreKind>>,
     },
     DetectOnly {
-        roots: Vec<RootState<()>>,
+        roots: Vec<RootState<DetectKind>>,
     },
 }
 
@@ -307,11 +426,13 @@ enum CaptureSink<'a> {
         bounds: FrozenBounds,
         files: &'a mut usize,
         bytes: &'a mut u64,
-        root: &'a mut RootState<Vec<u8>>,
+        rec_ns: Option<i128>,
+        root: &'a mut RootState<RestoreKind>,
     },
     DetectOnly {
         files: &'a mut usize,
-        root: &'a mut RootState<()>,
+        rec_ns: Option<i128>,
+        root: &'a mut RootState<DetectKind>,
     },
 }
 
@@ -348,37 +469,6 @@ impl CaptureSink<'_> {
         }
     }
 
-    fn drop_subtree(&mut self, rel: &str, prefix: &str) {
-        match self {
-            Self::Restore {
-                files, bytes, root, ..
-            } => {
-                let mut removed_bytes: u64 = 0;
-                let before = root.entries.len();
-                root.entries.retain(|key, entry| {
-                    let drop_it = rel.is_empty() || key == rel || key.starts_with(prefix);
-                    if drop_it && let SavedKind::File { bytes: buf, .. } = &entry.kind {
-                        removed_bytes =
-                            removed_bytes.saturating_add(u64::try_from(buf.len()).unwrap_or(0));
-                    }
-                    !drop_it
-                });
-                **files = files.saturating_sub(before.saturating_sub(root.entries.len()));
-                **bytes = bytes.saturating_sub(removed_bytes);
-                root.dirs
-                    .retain(|dir| !(rel.is_empty() || dir == rel || dir.starts_with(prefix)));
-            }
-            Self::DetectOnly { files, root } => {
-                let before = root.entries.len();
-                root.entries
-                    .retain(|key, _| !(rel.is_empty() || key == rel || key.starts_with(prefix)));
-                **files = files.saturating_sub(before.saturating_sub(root.entries.len()));
-                root.dirs
-                    .retain(|dir| !(rel.is_empty() || dir == rel || dir.starts_with(prefix)));
-            }
-        }
-    }
-
     fn capture_file(
         &mut self,
         dir: &Dir,
@@ -392,6 +482,7 @@ impl CaptureSink<'_> {
                 bounds,
                 files,
                 bytes,
+                rec_ns,
                 root,
             } => {
                 let next_files = files.saturating_add(1);
@@ -435,19 +526,25 @@ impl CaptureSink<'_> {
                 **files = next_files;
                 **bytes = final_bytes;
                 let sha256 = sha256_slice(&buf);
+                let trust = stamp_trust(meta.stamp, *rec_ns);
                 root.entries.insert(
                     rel.to_owned(),
                     SavedEntry {
-                        kind: SavedKind::File {
+                        kind: RestoreKind::File {
                             meta,
                             sha256,
+                            trust,
                             bytes: buf,
                         },
                         seen_pass: 0,
                     },
                 );
             }
-            Self::DetectOnly { files, root } => {
+            Self::DetectOnly {
+                files,
+                rec_ns,
+                root,
+            } => {
                 let opened = dir.open(&[name]).map_err(|error| FrozenWatchError::Read {
                     path: shown.clone(),
                     detail: error.to_string(),
@@ -463,13 +560,14 @@ impl CaptureSink<'_> {
                     detail: error.to_string(),
                 })?;
                 **files = files.saturating_add(1);
+                let trust = stamp_trust(meta.stamp, *rec_ns);
                 root.entries.insert(
                     rel.to_owned(),
                     SavedEntry {
-                        kind: SavedKind::File {
+                        kind: DetectKind::File {
                             meta,
                             sha256,
-                            bytes: (),
+                            trust,
                         },
                         seen_pass: 0,
                     },
@@ -498,6 +596,7 @@ impl CaptureSink<'_> {
                 bounds,
                 files,
                 bytes,
+                rec_ns,
                 root,
             } => {
                 let next_files = files.saturating_add(1);
@@ -510,24 +609,62 @@ impl CaptureSink<'_> {
                     });
                 }
                 **files = next_files;
+                let trust = stamp_trust(stamp, *rec_ns);
                 root.entries.insert(
                     rel.to_owned(),
                     SavedEntry {
-                        kind: SavedKind::Link { stamp, target },
+                        kind: RestoreKind::Link {
+                            stamp,
+                            target,
+                            trust,
+                        },
                         seen_pass: 0,
                     },
                 );
             }
-            Self::DetectOnly { files, root } => {
+            Self::DetectOnly {
+                files,
+                rec_ns,
+                root,
+            } => {
                 **files = files.saturating_add(1);
+                let trust = stamp_trust(stamp, *rec_ns);
                 root.entries.insert(
                     rel.to_owned(),
                     SavedEntry {
-                        kind: SavedKind::Link { stamp, target },
+                        kind: DetectKind::Link {
+                            stamp,
+                            target,
+                            trust,
+                        },
                         seen_pass: 0,
                     },
                 );
             }
+        }
+        Ok(())
+    }
+
+    fn capture_special(
+        &mut self,
+        dir: &Dir,
+        name: &str,
+        rel: &str,
+    ) -> Result<(), FrozenWatchError> {
+        let shown = self.shown(rel);
+        if let Self::DetectOnly { files, root, .. } = self {
+            let meta = dir.stat(name).map_err(|error| FrozenWatchError::Read {
+                path: shown,
+                detail: error.to_string(),
+            })?;
+            **files = files.saturating_add(1);
+            root.entries.insert(
+                rel.to_owned(),
+                SavedEntry {
+                    kind: DetectKind::Special { stamp: meta.stamp },
+                    seen_pass: 0,
+                },
+            );
         }
         Ok(())
     }
@@ -540,6 +677,17 @@ impl FrozenWatch {
         mode: FrozenMode,
         bounds: FrozenBounds,
         stop: Option<&Stop>,
+    ) -> Result<Option<Self>, FrozenWatchError> {
+        Self::capture_at(work, protected, mode, bounds, stop, os_wall_time_ns())
+    }
+
+    fn capture_at(
+        work: &WorkFolder,
+        protected: Arc<Protected>,
+        mode: FrozenMode,
+        bounds: FrozenBounds,
+        stop: Option<&Stop>,
+        rec_ns: Option<i128>,
     ) -> Result<Option<Self>, FrozenWatchError> {
         if !protected.has_frozen() {
             return Ok(None);
@@ -570,6 +718,7 @@ impl FrozenWatch {
                             bounds,
                             files: &mut files,
                             bytes: &mut bytes,
+                            rec_ns,
                             root: &mut state,
                         };
                         capture_dir(&dir, &mut rel_buf, &protected, &mut sink, stop)?;
@@ -596,6 +745,7 @@ impl FrozenWatch {
                         state.dirs.insert(String::new());
                         let mut sink = CaptureSink::DetectOnly {
                             files: &mut files,
+                            rec_ns,
                             root: &mut state,
                         };
                         capture_dir(&dir, &mut rel_buf, &protected, &mut sink, stop)?;
@@ -612,13 +762,11 @@ impl FrozenWatch {
         }))
     }
 
-    pub(crate) fn refresh_approved(
-        &mut self,
-        paths: &[WorkPath],
-    ) -> Result<(), FrozenRestoreError> {
+    pub(crate) fn refresh_approved(&mut self, paths: &[WorkPath]) -> Result<(), FrozenWatchError> {
         if paths.is_empty() {
             return Ok(());
         }
+        let rec_ns = os_wall_time_ns();
         match &mut self.roots {
             WatchRoots::Restore { bounds, roots } => {
                 let mut total_files: usize = roots.iter().map(|r| r.entries.len()).sum();
@@ -626,10 +774,10 @@ impl FrozenWatch {
                     .iter()
                     .flat_map(|r| r.entries.values())
                     .map(|entry| match &entry.kind {
-                        SavedKind::File { bytes, .. } => {
+                        RestoreKind::File { bytes, .. } => {
                             u64::try_from(bytes.len()).unwrap_or(u64::MAX)
                         }
-                        SavedKind::Link { .. } => 0,
+                        RestoreKind::Link { .. } => 0,
                     })
                     .sum();
                 for target in paths {
@@ -638,13 +786,15 @@ impl FrozenWatch {
                         continue;
                     };
                     let rel = target.below().join("/");
-                    let mut sink = CaptureSink::Restore {
-                        bounds: *bounds,
-                        files: &mut total_files,
-                        bytes: &mut total_bytes,
+                    refresh_restore_root(
                         root,
-                    };
-                    refresh_target(&mut sink, &rel, &self.protected)?;
+                        &rel,
+                        &self.protected,
+                        *bounds,
+                        &mut total_files,
+                        &mut total_bytes,
+                        rec_ns,
+                    )?;
                 }
             }
             WatchRoots::DetectOnly { roots } => {
@@ -655,11 +805,7 @@ impl FrozenWatch {
                         continue;
                     };
                     let rel = target.below().join("/");
-                    let mut sink = CaptureSink::DetectOnly {
-                        files: &mut total_files,
-                        root,
-                    };
-                    refresh_target(&mut sink, &rel, &self.protected)?;
+                    refresh_detect_root(root, &rel, &self.protected, &mut total_files, rec_ns)?;
                 }
             }
         }
@@ -667,6 +813,13 @@ impl FrozenWatch {
     }
 
     pub(crate) fn check_and_restore(&mut self) -> Result<FrozenVerdict, FrozenRestoreError> {
+        self.check_and_restore_at(os_wall_time_ns())
+    }
+
+    fn check_and_restore_at(
+        &mut self,
+        now_ns: Option<i128>,
+    ) -> Result<FrozenVerdict, FrozenRestoreError> {
         self.pass = self.pass.wrapping_add(1);
         if self.pass == 0 {
             self.pass = 1;
@@ -688,7 +841,7 @@ impl FrozenWatch {
         let mut created_shown = Vec::new();
         let mut rel_buf = String::with_capacity(128);
 
-        let is_restore = match &mut self.roots {
+        let action = match &mut self.roots {
             WatchRoots::Restore { roots, .. } => {
                 for root in roots {
                     let root_dir =
@@ -696,11 +849,12 @@ impl FrozenWatch {
                             path: root.root_path.clone(),
                             detail: error.to_string(),
                         })?;
-                    let mut diff = scan_one_root(
+                    let diff = scan_one_root(
                         &root_dir,
                         &mut ScanRoot::Restore(root),
                         &self.protected,
                         pass,
+                        now_ns,
                         &mut rel_buf,
                     )?;
                     if diff.is_empty() {
@@ -710,12 +864,12 @@ impl FrozenWatch {
                     for rel in &diff.created {
                         remove_created(&root_dir, root, rel)?;
                     }
-                    cleanup_created_dirs(&root_dir, &mut diff.created_dirs);
+                    cleanup_created_dirs(&root_dir, &root.dirs, &diff.created);
                     for rel in diff.changed.iter().chain(diff.deleted.iter()) {
-                        restore_entry(&root_dir, root, rel)?;
+                        restore_entry(&root_dir, root, rel, now_ns)?;
                     }
                 }
-                true
+                FrozenAction::Restored
             }
             WatchRoots::DetectOnly { roots } => {
                 for root in roots {
@@ -729,6 +883,7 @@ impl FrozenWatch {
                         &mut ScanRoot::DetectOnly(root),
                         &self.protected,
                         pass,
+                        now_ns,
                         &mut rel_buf,
                     )?;
                     if diff.is_empty() {
@@ -738,12 +893,14 @@ impl FrozenWatch {
                     update_detect_only(
                         &root_dir,
                         root,
+                        &self.protected,
                         &diff.changed,
                         &diff.deleted,
                         &diff.created,
-                    );
+                        now_ns,
+                    )?;
                 }
-                false
+                FrozenAction::DetectedOnly
             }
         };
 
@@ -755,17 +912,11 @@ impl FrozenWatch {
         paths.extend(created_shown);
         crate::sort::ord(&mut paths);
         paths.dedup();
-        Ok(if is_restore {
-            FrozenVerdict::Restored {
-                paths,
-                created_only,
-            }
-        } else {
-            FrozenVerdict::DetectedOnly {
-                paths,
-                created_only,
-            }
-        })
+        Ok(FrozenVerdict::Violated(FrozenViolation {
+            action,
+            paths,
+            created_only,
+        }))
     }
 }
 
@@ -774,14 +925,12 @@ struct ScanOut {
     seen_count: usize,
     changed: Vec<String>,
     created: Vec<String>,
-    created_dirs: Vec<String>,
 }
 
 struct RootDiff {
     changed: Vec<String>,
     deleted: Vec<String>,
     created: Vec<String>,
-    created_dirs: Vec<String>,
 }
 
 impl RootDiff {
@@ -795,11 +944,12 @@ fn scan_one_root(
     root: &mut ScanRoot<'_>,
     protected: &Protected,
     pass: u64,
+    now_ns: Option<i128>,
     rel_buf: &mut String,
 ) -> Result<RootDiff, FrozenRestoreError> {
     let mut scan = ScanOut::default();
     if protected.subtree_may_contain_frozen("") {
-        scan_dir(root_dir, rel_buf, protected, root, pass, &mut scan)?;
+        scan_dir(root_dir, rel_buf, protected, root, pass, now_ns, &mut scan)?;
     }
     let mut deleted = Vec::new();
     if scan.seen_count < root.entries_len() {
@@ -815,12 +965,11 @@ fn scan_one_root(
         changed: scan.changed,
         deleted,
         created: scan.created,
-        created_dirs: scan.created_dirs,
     })
 }
 
-fn collect_shown<B>(
-    root: &RootState<B>,
+fn collect_shown<K>(
+    root: &RootState<K>,
     diff: &RootDiff,
     modified_shown: &mut Vec<String>,
     created_shown: &mut Vec<String>,
@@ -848,19 +997,100 @@ fn record_ancestors(dirs: &mut BTreeSet<String>, above: &[&str]) {
     }
 }
 
-fn refresh_target(
-    sink: &mut CaptureSink<'_>,
+fn subtree_matches(key: &str, rel: &str, prefix: &str) -> bool {
+    rel.is_empty() || key == rel || key.starts_with(prefix)
+}
+
+fn refresh_restore_root(
+    root: &mut RootState<RestoreKind>,
     rel: &str,
     protected: &Protected,
-) -> Result<(), FrozenRestoreError> {
+    bounds: FrozenBounds,
+    total_files: &mut usize,
+    total_bytes: &mut u64,
+    rec_ns: Option<i128>,
+) -> Result<(), FrozenWatchError> {
     let prefix = if rel.is_empty() {
         String::new()
     } else {
         format!("{rel}/")
     };
-    sink.drop_subtree(rel, &prefix);
+    let mut removed_files: usize = 0;
+    let mut removed_bytes: u64 = 0;
+    for (key, entry) in &root.entries {
+        if subtree_matches(key, rel, &prefix) {
+            removed_files = removed_files.saturating_add(1);
+            if let RestoreKind::File { bytes, .. } = &entry.kind {
+                removed_bytes =
+                    removed_bytes.saturating_add(u64::try_from(bytes.len()).unwrap_or(0));
+            }
+        }
+    }
+    let mut next_files = total_files.saturating_sub(removed_files);
+    let mut next_bytes = total_bytes.saturating_sub(removed_bytes);
+    let mut scratch = RootState::new(root.root_path.clone(), root.multi_root);
+    {
+        let mut sink = CaptureSink::Restore {
+            bounds,
+            files: &mut next_files,
+            bytes: &mut next_bytes,
+            rec_ns,
+            root: &mut scratch,
+        };
+        capture_target(&mut sink, rel, protected)?;
+    }
+    root.entries
+        .retain(|key, _| !subtree_matches(key, rel, &prefix));
+    root.dirs.retain(|dir| !subtree_matches(dir, rel, &prefix));
+    root.entries.extend(scratch.entries);
+    root.dirs.extend(scratch.dirs);
+    *total_files = next_files;
+    *total_bytes = next_bytes;
+    Ok(())
+}
 
-    let root_dir = Dir::root(sink.root_path()).map_err(|error| FrozenRestoreError {
+fn refresh_detect_root(
+    root: &mut RootState<DetectKind>,
+    rel: &str,
+    protected: &Protected,
+    total_files: &mut usize,
+    rec_ns: Option<i128>,
+) -> Result<(), FrozenWatchError> {
+    let prefix = if rel.is_empty() {
+        String::new()
+    } else {
+        format!("{rel}/")
+    };
+    let removed_files = root
+        .entries
+        .keys()
+        .filter(|key| subtree_matches(key, rel, &prefix))
+        .count();
+    let mut next_files = total_files.saturating_sub(removed_files);
+    let mut scratch = RootState::new(root.root_path.clone(), root.multi_root);
+    {
+        let mut sink = CaptureSink::DetectOnly {
+            files: &mut next_files,
+            rec_ns,
+            root: &mut scratch,
+        };
+        capture_target(&mut sink, rel, protected)?;
+    }
+    root.entries
+        .retain(|key, _| !subtree_matches(key, rel, &prefix));
+    root.dirs.retain(|dir| !subtree_matches(dir, rel, &prefix));
+    root.entries.extend(scratch.entries);
+    root.dirs.extend(scratch.dirs);
+    *total_files = next_files;
+    Ok(())
+}
+
+fn capture_target(
+    sink: &mut CaptureSink<'_>,
+    rel: &str,
+    protected: &Protected,
+) -> Result<(), FrozenWatchError> {
+    let root_dir = Dir::root(sink.root_path()).map_err(|error| FrozenWatchError::Read {
         path: sink.shown(rel),
         detail: error.to_string(),
     })?;
@@ -868,12 +1098,7 @@ fn refresh_target(
         if protected.subtree_may_contain_frozen("") {
             sink.insert_dir(String::new());
             let mut rel_buf = String::with_capacity(128);
-            capture_dir(&root_dir, &mut rel_buf, protected, sink, None).map_err(|error| {
-                FrozenRestoreError {
-                    path: sink.root_path().to_owned(),
-                    detail: error.to_string(),
-                }
-            })?;
+            capture_dir(&root_dir, &mut rel_buf, protected, sink, None)?;
         }
         return Ok(());
     }
@@ -884,7 +1109,7 @@ fn refresh_target(
         Ok(parent) => parent,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
-            return Err(FrozenRestoreError {
+            return Err(FrozenWatchError::Read {
                 path: sink.shown(rel),
                 detail: error.to_string(),
             });
@@ -894,16 +1119,16 @@ fn refresh_target(
         Ok(meta) => meta,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => {
-            return Err(FrozenRestoreError {
+            return Err(FrozenWatchError::Read {
                 path: sink.shown(rel),
                 detail: error.to_string(),
             });
         }
     };
-    refresh_present(&parent, &above, name, rel, meta, protected, sink)
+    capture_present(&parent, &above, name, rel, meta, protected, sink)
 }
 
-fn refresh_present(
+fn capture_present(
     parent: &Dir,
     above: &[&str],
     name: &str,
@@ -911,36 +1136,36 @@ fn refresh_present(
     meta: Meta,
     protected: &Protected,
     sink: &mut CaptureSink<'_>,
-) -> Result<(), FrozenRestoreError> {
+) -> Result<(), FrozenWatchError> {
     match meta.kind {
         Kind::File if protected.matches_frozen_rel_path(rel, false) => {
-            sink.capture_file(parent, name, rel, meta)
-                .map_err(|error| FrozenRestoreError {
-                    path: sink.shown(rel),
-                    detail: error.to_string(),
-                })?;
+            sink.capture_file(parent, name, rel, meta)?;
             sink.record_ancestors(above);
         }
         Kind::Link if protected.matches_frozen_rel_path(rel, false) => {
-            sink.capture_link(parent, name, rel, meta.stamp)
-                .map_err(|error| FrozenRestoreError {
-                    path: sink.shown(rel),
-                    detail: error.to_string(),
-                })?;
+            sink.capture_link(parent, name, rel, meta.stamp)?;
             sink.record_ancestors(above);
         }
         Kind::Dir if protected.subtree_may_contain_frozen(rel) => {
             sink.record_ancestors(above);
             sink.insert_dir(rel.to_owned());
-            if let Ok(sub) = parent.dir(&[name]) {
-                let mut rel_buf = rel.to_owned();
-                capture_dir(&sub, &mut rel_buf, protected, sink, None).map_err(|error| {
-                    FrozenRestoreError {
+            match parent.dir(&[name]) {
+                Ok(sub) => {
+                    let mut rel_buf = rel.to_owned();
+                    capture_dir(&sub, &mut rel_buf, protected, sink, None)?;
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(FrozenWatchError::Read {
                         path: sink.shown(rel),
                         detail: error.to_string(),
-                    }
-                })?;
+                    });
+                }
             }
+        }
+        Kind::Special(_) if protected.matches_frozen_rel_path(rel, false) => {
+            sink.capture_special(parent, name, rel)?;
+            sink.record_ancestors(above);
         }
         Kind::File | Kind::Link | Kind::Dir | Kind::Special(_) => {}
     }
@@ -958,6 +1183,21 @@ fn push_rel(buf: &mut String, name: &str) -> usize {
 
 fn is_git_dir(name: &str) -> bool {
     name.eq_ignore_ascii_case(".git")
+}
+
+fn non_utf8_frozen_rel(
+    rel_buf: &mut String,
+    name: &OsStr,
+    is_dir: bool,
+    protected: &Protected,
+) -> Option<String> {
+    let lossy = name.to_string_lossy();
+    let saved = push_rel(rel_buf, &lossy);
+    let hit = protected.matches_frozen_rel_path(rel_buf, is_dir)
+        || (is_dir && protected.subtree_may_contain_frozen(rel_buf));
+    let out = hit.then(|| rel_buf.clone());
+    rel_buf.truncate(saved);
+    out
 }
 
 fn capture_dir(
@@ -988,6 +1228,14 @@ fn capture_dir(
             detail: error.to_string(),
         })?;
         let Some(name) = entry.name.to_str() else {
+            if let Some(lossy_rel) =
+                non_utf8_frozen_rel(rel_buf, &entry.name, entry.kind == Kind::Dir, protected)
+            {
+                return Err(FrozenWatchError::Read {
+                    path: sink.shown(&lossy_rel),
+                    detail: "non-UTF-8 filename inside frozen path".to_owned(),
+                });
+            }
             continue;
         };
         if entry.kind == Kind::Dir && is_git_dir(name) {
@@ -1027,7 +1275,12 @@ fn capture_dir(
                 }
                 Ok(())
             }
-            Kind::Special(_) => Ok(()),
+            Kind::Special(_) => {
+                if protected.matches_frozen_rel_path(rel_buf, false) {
+                    sink.capture_special(dir, name, rel_buf)?;
+                }
+                Ok(())
+            }
         };
         rel_buf.truncate(saved_len);
         outcome?;
@@ -1041,6 +1294,7 @@ fn scan_dir(
     protected: &Protected,
     root: &mut ScanRoot<'_>,
     pass: u64,
+    now_ns: Option<i128>,
     out: &mut ScanOut,
 ) -> Result<(), FrozenRestoreError> {
     let entries = dir.entries().map_err(|error| FrozenRestoreError {
@@ -1061,6 +1315,14 @@ fn scan_dir(
             detail: error.to_string(),
         })?;
         let Some(name) = entry.name.to_str() else {
+            if let Some(lossy_rel) =
+                non_utf8_frozen_rel(rel_buf, &entry.name, entry.kind == Kind::Dir, protected)
+            {
+                return Err(FrozenRestoreError {
+                    path: root.shown(&lossy_rel),
+                    detail: "non-UTF-8 filename inside frozen path".to_owned(),
+                });
+            }
             continue;
         };
         if entry.kind == Kind::Dir && is_git_dir(name) {
@@ -1075,11 +1337,8 @@ fn scan_dir(
                     out.changed.push(rel_buf.clone());
                     Ok(())
                 } else if protected.subtree_may_contain_frozen(rel_buf) {
-                    if !root.has_dir(rel_buf.as_str()) {
-                        out.created_dirs.push(rel_buf.clone());
-                    }
                     match dir.dir(&[name]) {
-                        Ok(sub) => scan_dir(&sub, rel_buf, protected, root, pass, out),
+                        Ok(sub) => scan_dir(&sub, rel_buf, protected, root, pass, now_ns, out),
                         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
                         Err(error) => Err(FrozenRestoreError {
                             path: root.shown(rel_buf),
@@ -1090,18 +1349,9 @@ fn scan_dir(
                     Ok(())
                 }
             }
-            Kind::File => scan_file(dir, name, rel_buf, protected, root, pass, out),
-            Kind::Link => scan_link(dir, name, rel_buf, protected, root, pass, out),
-            Kind::Special(_) => {
-                if let Some((_, _, saved)) = root.scan_entry_mut(rel_buf.as_str()) {
-                    *saved.seen_pass = pass;
-                    out.seen_count = out.seen_count.saturating_add(1);
-                    out.changed.push(rel_buf.clone());
-                } else if protected.matches_frozen_rel_path(rel_buf, false) {
-                    out.created.push(rel_buf.clone());
-                }
-                Ok(())
-            }
+            Kind::File => scan_file(dir, name, rel_buf, protected, root, pass, now_ns, out),
+            Kind::Link => scan_link(dir, name, rel_buf, protected, root, pass, now_ns, out),
+            Kind::Special(_) => scan_special(dir, name, rel_buf, protected, root, pass, out),
         };
         rel_buf.truncate(saved_len);
         step?;
@@ -1114,6 +1364,10 @@ fn same_mode(a: FileStamp, b: FileStamp) -> bool {
     a.mode == b.mode
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "scanning one file needs descriptor, names, policy, root state, pass counter, wall clock, and output accumulator"
+)]
 fn scan_file(
     dir: &Dir,
     name: &str,
@@ -1121,6 +1375,7 @@ fn scan_file(
     protected: &Protected,
     root: &mut ScanRoot<'_>,
     pass: u64,
+    now_ns: Option<i128>,
     out: &mut ScanOut,
 ) -> Result<(), FrozenRestoreError> {
     if let Some((root_path, multi_root, saved)) = root.scan_entry_mut(rel) {
@@ -1134,8 +1389,10 @@ fn scan_file(
             ScanKindMut::File {
                 meta: saved_meta,
                 sha256,
+                trust,
             } => {
-                if meta.stamp != saved_meta.stamp {
+                let racy = matches!(*trust, StampTrust::VerifyContent { .. });
+                if meta.stamp != saved_meta.stamp || racy {
                     let mode_ok = same_mode(meta.stamp, saved_meta.stamp);
                     let hash = hash_open_file(dir, name).map_err(|error| FrozenRestoreError {
                         path: shown_path(root_path, multi_root, rel),
@@ -1143,12 +1400,13 @@ fn scan_file(
                     })?;
                     if mode_ok && hash == Some(sha256) {
                         *saved_meta = meta;
+                        settle_if_past(trust, meta.stamp, now_ns);
                     } else {
                         out.changed.push(rel.to_owned());
                     }
                 }
             }
-            ScanKindMut::Link { .. } => {
+            ScanKindMut::Link { .. } | ScanKindMut::Special { .. } => {
                 out.changed.push(rel.to_owned());
             }
         }
@@ -1158,7 +1416,58 @@ fn scan_file(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "scanning one symlink needs descriptor, names, policy, root state, pass counter, wall clock, and output accumulator"
+)]
 fn scan_link(
+    dir: &Dir,
+    name: &str,
+    rel: &str,
+    protected: &Protected,
+    root: &mut ScanRoot<'_>,
+    pass: u64,
+    now_ns: Option<i128>,
+    out: &mut ScanOut,
+) -> Result<(), FrozenRestoreError> {
+    if let Some((root_path, multi_root, saved)) = root.scan_entry_mut(rel) {
+        *saved.seen_pass = pass;
+        out.seen_count = out.seen_count.saturating_add(1);
+        let meta = dir.stat(name).map_err(|error| FrozenRestoreError {
+            path: shown_path(root_path, multi_root, rel),
+            detail: error.to_string(),
+        })?;
+        match saved.kind {
+            ScanKindMut::Link {
+                stamp,
+                target,
+                trust,
+            } => {
+                let racy = matches!(*trust, StampTrust::VerifyContent { .. });
+                if meta.stamp != *stamp || racy {
+                    let current = dir.read_link(name).map_err(|error| FrozenRestoreError {
+                        path: shown_path(root_path, multi_root, rel),
+                        detail: error.to_string(),
+                    })?;
+                    if current == *target {
+                        *stamp = meta.stamp;
+                        settle_if_past(trust, meta.stamp, now_ns);
+                    } else {
+                        out.changed.push(rel.to_owned());
+                    }
+                }
+            }
+            ScanKindMut::File { .. } | ScanKindMut::Special { .. } => {
+                out.changed.push(rel.to_owned());
+            }
+        }
+    } else if protected.matches_frozen_rel_path(rel, false) {
+        out.created.push(rel.to_owned());
+    }
+    Ok(())
+}
+
+fn scan_special(
     dir: &Dir,
     name: &str,
     rel: &str,
@@ -1170,25 +1479,17 @@ fn scan_link(
     if let Some((root_path, multi_root, saved)) = root.scan_entry_mut(rel) {
         *saved.seen_pass = pass;
         out.seen_count = out.seen_count.saturating_add(1);
-        let meta = dir.stat(name).map_err(|error| FrozenRestoreError {
-            path: shown_path(root_path, multi_root, rel),
-            detail: error.to_string(),
-        })?;
         match saved.kind {
-            ScanKindMut::Link { stamp, target } => {
-                if meta.stamp != *stamp {
-                    let current = dir.read_link(name).map_err(|error| FrozenRestoreError {
-                        path: shown_path(root_path, multi_root, rel),
-                        detail: error.to_string(),
-                    })?;
-                    if current == *target {
-                        *stamp = meta.stamp;
-                    } else {
-                        out.changed.push(rel.to_owned());
-                    }
+            ScanKindMut::Special { stamp } => {
+                let meta = dir.stat(name).map_err(|error| FrozenRestoreError {
+                    path: shown_path(root_path, multi_root, rel),
+                    detail: error.to_string(),
+                })?;
+                if meta.stamp != stamp {
+                    out.changed.push(rel.to_owned());
                 }
             }
-            ScanKindMut::File { .. } => {
+            ScanKindMut::File { .. } | ScanKindMut::Link { .. } => {
                 out.changed.push(rel.to_owned());
             }
         }
@@ -1262,7 +1563,10 @@ fn ensure_parent_dirs(
                     path: shown.to_owned(),
                     detail: err.to_string(),
                 })?;
-                cur.sync().ok();
+                cur.sync().map_err(|err| FrozenRestoreError {
+                    path: shown.to_owned(),
+                    detail: err.to_string(),
+                })?;
                 made.dir
             }
             Err(error)
@@ -1276,7 +1580,10 @@ fn ensure_parent_dirs(
                     path: shown.to_owned(),
                     detail: err.to_string(),
                 })?;
-                cur.sync().ok();
+                cur.sync().map_err(|err| FrozenRestoreError {
+                    path: shown.to_owned(),
+                    detail: err.to_string(),
+                })?;
                 made.dir
             }
             Err(error) => {
@@ -1312,7 +1619,7 @@ fn remove_dir_tree(parent: &Dir, name: &str) -> io::Result<()> {
 
 fn remove_created(
     root_dir: &Dir,
-    root: &RootState<Vec<u8>>,
+    root: &RootState<RestoreKind>,
     rel: &str,
 ) -> Result<(), FrozenRestoreError> {
     let Some((above, name)) = split_rel(rel) else {
@@ -1338,7 +1645,10 @@ fn remove_created(
             };
             match res {
                 Ok(()) => {
-                    parent.sync().ok();
+                    parent.sync().map_err(|error| FrozenRestoreError {
+                        path: shown,
+                        detail: error.to_string(),
+                    })?;
                     Ok(())
                 }
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -1356,18 +1666,31 @@ fn remove_created(
     }
 }
 
-fn cleanup_created_dirs(root_dir: &Dir, created_dirs: &mut [String]) {
-    crate::sort::by(created_dirs, |a, b| {
+fn cleanup_created_dirs(root_dir: &Dir, baseline_dirs: &BTreeSet<String>, created: &[String]) {
+    let mut dirs = Vec::new();
+    for rel in created {
+        let mut cur = rel.as_str();
+        while let Some((parent, _)) = cur.rsplit_once('/') {
+            if baseline_dirs.contains(parent) {
+                break;
+            }
+            dirs.push(parent.to_owned());
+            cur = parent;
+        }
+    }
+    crate::sort::by(&mut dirs, |a, b| {
         b.matches('/')
             .count()
             .cmp(&a.matches('/').count())
             .then_with(|| b.cmp(a))
     });
-    for rel in created_dirs.iter() {
+    dirs.dedup();
+    for rel in &dirs {
         let Some((above, name)) = split_rel(rel) else {
             continue;
         };
         if let Ok(parent) = root_dir.dir(&above) {
+            // WHY: a newly created ancestor may still hold unrelated non-frozen sibling files.
             parent.remove_dir(name).ok();
         }
     }
@@ -1375,8 +1698,9 @@ fn cleanup_created_dirs(root_dir: &Dir, created_dirs: &mut [String]) {
 
 fn restore_entry(
     root_dir: &Dir,
-    root: &mut RootState<Vec<u8>>,
+    root: &mut RootState<RestoreKind>,
     rel: &str,
+    now_ns: Option<i128>,
 ) -> Result<(), FrozenRestoreError> {
     let shown = root.shown(rel);
     let Some((above, name)) = split_rel(rel) else {
@@ -1406,7 +1730,7 @@ fn restore_entry(
                     })?;
             }
             Kind::File => {
-                if matches!(saved.kind, SavedKind::Link { .. }) {
+                if matches!(saved.kind, RestoreKind::Link { .. }) {
                     parent
                         .remove_file(name)
                         .map_err(|error| FrozenRestoreError {
@@ -1426,7 +1750,9 @@ fn restore_entry(
     }
 
     match &mut saved.kind {
-        SavedKind::File { meta, bytes, .. } => {
+        RestoreKind::File {
+            meta, trust, bytes, ..
+        } => {
             let (temp, mut file) = create_restore_temp(&parent, name, &shown)?;
             let written = file
                 .write_all(bytes)
@@ -1437,6 +1763,7 @@ fn restore_entry(
                     parent.rename(&temp, &parent, name)
                 });
             if let Err(error) = written {
+                // WHY: preserve the primary write/rename error while best-effort removing the temp file.
                 parent.remove_file(&temp).ok();
                 return Err(FrozenRestoreError {
                     path: shown,
@@ -1452,8 +1779,13 @@ fn restore_entry(
                 detail: error.to_string(),
             })?;
             *meta = fresh;
+            *trust = stamp_trust(meta.stamp, now_ns);
         }
-        SavedKind::Link { stamp, target } => {
+        RestoreKind::Link {
+            stamp,
+            target,
+            trust,
+        } => {
             parent
                 .symlink(target.as_os_str(), name)
                 .map_err(|error| FrozenRestoreError {
@@ -1469,6 +1801,7 @@ fn restore_entry(
                 detail: error.to_string(),
             })?;
             *stamp = fresh.stamp;
+            *trust = stamp_trust(*stamp, now_ns);
         }
     }
     Ok(())
@@ -1500,36 +1833,63 @@ fn create_restore_temp(
 
 fn update_detect_only(
     root_dir: &Dir,
-    root: &mut RootState<()>,
+    root: &mut RootState<DetectKind>,
+    protected: &Protected,
     changed: &[String],
     deleted: &[String],
     created: &[String],
-) {
+    now_ns: Option<i128>,
+) -> Result<(), FrozenRestoreError> {
     for rel in deleted {
         root.entries.remove(rel);
     }
+    let mut files = root.entries.len();
     for rel in changed.iter().chain(created.iter()) {
+        let shown = root.shown(rel);
         let Some((above, name)) = split_rel(rel) else {
             continue;
         };
-        let Ok(parent) = root_dir.dir(&above) else {
-            root.entries.remove(rel);
-            continue;
+        let parent = match root_dir.dir(&above) {
+            Ok(parent) => parent,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                root.entries.remove(rel);
+                continue;
+            }
+            Err(error) => {
+                return Err(FrozenRestoreError {
+                    path: shown,
+                    detail: error.to_string(),
+                });
+            }
         };
-        let Ok(meta) = parent.stat(name) else {
-            root.entries.remove(rel);
-            continue;
+        let meta = match parent.stat(name) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                root.entries.remove(rel);
+                continue;
+            }
+            Err(error) => {
+                return Err(FrozenRestoreError {
+                    path: shown,
+                    detail: error.to_string(),
+                });
+            }
         };
         match meta.kind {
             Kind::File => {
-                if let Ok(Some(sha256)) = hash_open_file(&parent, name) {
+                let hash = hash_open_file(&parent, name).map_err(|error| FrozenRestoreError {
+                    path: shown.clone(),
+                    detail: error.to_string(),
+                })?;
+                if let Some(sha256) = hash {
+                    let trust = stamp_trust(meta.stamp, now_ns);
                     root.entries.insert(
                         rel.clone(),
                         SavedEntry {
-                            kind: SavedKind::File {
+                            kind: DetectKind::File {
                                 meta,
                                 sha256,
-                                bytes: (),
+                                trust,
                             },
                             seen_pass: 0,
                         },
@@ -1539,26 +1899,58 @@ fn update_detect_only(
                 }
             }
             Kind::Link => {
-                if let Ok(target) = parent.read_link(name) {
-                    root.entries.insert(
-                        rel.clone(),
-                        SavedEntry {
-                            kind: SavedKind::Link {
-                                stamp: meta.stamp,
-                                target,
-                            },
-                            seen_pass: 0,
+                let target = parent.read_link(name).map_err(|error| FrozenRestoreError {
+                    path: shown,
+                    detail: error.to_string(),
+                })?;
+                let trust = stamp_trust(meta.stamp, now_ns);
+                root.entries.insert(
+                    rel.clone(),
+                    SavedEntry {
+                        kind: DetectKind::Link {
+                            stamp: meta.stamp,
+                            target,
+                            trust,
                         },
-                    );
-                } else {
-                    root.entries.remove(rel);
-                }
+                        seen_pass: 0,
+                    },
+                );
             }
-            Kind::Dir | Kind::Special(_) => {
+            Kind::Special(_) => {
+                root.entries.insert(
+                    rel.clone(),
+                    SavedEntry {
+                        kind: DetectKind::Special { stamp: meta.stamp },
+                        seen_pass: 0,
+                    },
+                );
+            }
+            Kind::Dir => {
                 root.entries.remove(rel);
+                if protected.subtree_may_contain_frozen(rel) {
+                    record_ancestors(&mut root.dirs, &above);
+                    root.dirs.insert(rel.clone());
+                    let sub = parent.dir(&[name]).map_err(|error| FrozenRestoreError {
+                        path: shown.clone(),
+                        detail: error.to_string(),
+                    })?;
+                    let mut rel_buf = rel.clone();
+                    let mut sink = CaptureSink::DetectOnly {
+                        files: &mut files,
+                        rec_ns: now_ns,
+                        root,
+                    };
+                    capture_dir(&sub, &mut rel_buf, protected, &mut sink, None).map_err(
+                        |error| FrozenRestoreError {
+                            path: shown,
+                            detail: error.to_string(),
+                        },
+                    )?;
+                }
             }
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1623,13 +2015,15 @@ mod tests {
                 .with_frozen_globs(["tests/**"])
                 .expect("globs"),
         );
+        let settled_now = os_wall_time_ns().map(|t| t.saturating_add(10_000_000_000));
         let t0 = Instant::now();
-        let mut watch = FrozenWatch::capture(
+        let mut watch = FrozenWatch::capture_at(
             &work,
             protected,
             FrozenMode::Restore,
             FrozenBounds::default(),
             None,
+            settled_now,
         )
         .expect("capture")
         .expect("active");
@@ -1638,8 +2032,12 @@ mod tests {
         let mut samples = Vec::with_capacity(5);
         for _ in 0..5 {
             let start = Instant::now();
-            let verdict = watch.check_and_restore().expect("check");
-            assert_eq!(verdict, FrozenVerdict::Clean);
+            let verdict = watch.check_and_restore_at(settled_now).expect("check");
+            assert_eq!(
+                verdict,
+                FrozenVerdict::Clean,
+                "unchanged 10,000-file frozen tree must report clean"
+            );
             samples.push(start.elapsed().as_secs_f64() * 1000.0);
         }
         samples.sort_by(f64::total_cmp);

@@ -6,11 +6,11 @@ use tongs_core::events::{CallOutcome, Event, Wait};
 use tongs_core::outcome::{Reused, Usage};
 use tongs_core::run::StopCheck;
 use tongs_core::speed::Totals;
-use tongs_core::tools::Bar;
+use tongs_core::tools::{Bar, FROZEN_ERROR_NAME};
 use tongs_core::units::{Millis, Tokens};
 
 use super::changed::{Changed, Ledger};
-use super::unattended::{FROZEN, FROZEN_PREFIX, NEEDS_APPROVAL};
+use super::unattended::{FROZEN_PREFIX, NEEDS_APPROVAL};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
@@ -26,7 +26,7 @@ impl Refusal {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::NeedsApproval => NEEDS_APPROVAL,
-            Self::Frozen => FROZEN,
+            Self::Frozen => FROZEN_ERROR_NAME,
             Self::Remembered => "rejected_before",
             Self::DeniedByRule => Bar::DENIED_BY_RULE,
             Self::DeniedByHook => Bar::DENIED_BY_HOOK,
@@ -52,7 +52,7 @@ impl Refusal {
                 Bar::DENIED_BY_RULE => Some(Self::DeniedByRule),
                 Bar::DENIED_BY_HOOK => Some(Self::DeniedByHook),
                 Bar::PLAN_MODE => Some(Self::PlanMode),
-                FROZEN => Some(Self::Frozen),
+                FROZEN_ERROR_NAME => Some(Self::Frozen),
                 _ => None,
             },
             CallOutcome::Output { .. } | CallOutcome::Cancelled { .. } | CallOutcome::NotRun => {

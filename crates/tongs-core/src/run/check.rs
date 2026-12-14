@@ -21,9 +21,9 @@ use crate::hooks::{
 use crate::store::Durability;
 use crate::todo::{self, Nudge, Nudged};
 use crate::tools::{
-    Admission, Browsers, CheckRecord, Effect, Ended, Judgment, Opened, PageCheck, PageReport, Plan,
-    ShellTool, StopCheckSpec, StopChecks, Target, ToolError, ToolName, Toolbox, open_page,
-    push_fmt,
+    Admission, Browsers, CheckRecord, Effect, Ended, FrozenVerdict, Judgment, Opened, PageCheck,
+    PageReport, Plan, ShellTool, StopCheckSpec, StopChecks, Target, ToolError, ToolName, Toolbox,
+    open_page, push_fmt,
 };
 use crate::tree::{FLAG_CHECK_RELEVANT, Tree};
 use crate::workfolder::{WorkFolder, WorkPath};
@@ -715,8 +715,8 @@ impl Run<'_, '_> {
             let exec = shell.execute(plan.plan(), toolbox.cx(), cancel).await;
             let frozen = match self.verify_frozen(None).await {
                 Ok(verdict) => verdict,
-                Err(restore_err) => {
-                    return Commands::Failed(RunError::FrozenRestore(restore_err));
+                Err(verify_err) => {
+                    return Commands::Failed(verify_err.into());
                 }
             };
             match exec {
@@ -724,7 +724,8 @@ impl Run<'_, '_> {
                     return Commands::Cancelled;
                 }
                 Ok(mut report) => {
-                    if let Some(msg) = frozen.model_message() {
+                    if let FrozenVerdict::Violated(violation) = frozen {
+                        let msg = violation.model_message();
                         if matches!(report.ended, Ended::Exited { code: 0 }) {
                             report.ended = Ended::Exited { code: 1 };
                         }

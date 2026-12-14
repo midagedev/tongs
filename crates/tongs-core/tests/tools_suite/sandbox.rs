@@ -1,5 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1431,8 +1433,6 @@ async fn measure_the_per_command_cost_of_confinement() {
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn seatbelt_blocks_all_eight_shell_roads_onto_frozen_globs_while_allowing_carve_outs() {
-    use std::process::Command;
-
     let probe = Probe::detect();
     if let Err(why) = probe.answer() {
         println!("SKIP seatbelt_frozen_eight_probes: {why}");

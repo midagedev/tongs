@@ -43,6 +43,19 @@ pub(crate) struct FileStamp {
     pub(crate) mode: Mode,
 }
 
+impl FileStamp {
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "portable FileStamp::max_time_ns returns Option when modified time is unavailable"
+    )]
+    pub(crate) fn max_time_ns(self) -> Option<(i128, bool)> {
+        let mtime = i128::from(self.mtime_sec) * 1_000_000_000 + i128::from(self.mtime_nsec);
+        let ctime = i128::from(self.ctime_sec) * 1_000_000_000 + i128::from(self.ctime_nsec);
+        let subsec = self.mtime_nsec != 0 || self.ctime_nsec != 0;
+        Some((mtime.max(ctime), subsec))
+    }
+}
+
 fn to_i64<T: TryInto<i64>>(value: T) -> i64 {
     value.try_into().unwrap_or(0)
 }

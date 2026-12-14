@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use super::error::RunError;
 use super::repeats::{Check, Repeats};
-use super::turn::Run;
+use super::turn::{Run, VerifyError};
 use crate::engine::{Call, CancellationToken, ToolName};
 use crate::entry::{
     Entry, EntryBody, ErrorName, HookEffect, HookEffectEntry, NameError, PolicyEntry, PolicyEvent,
@@ -22,8 +22,8 @@ use crate::store::Durability;
 use crate::todo;
 use crate::tools::{
     Admission, Admitted, Allowance, Answer, ApprovalError, ApprovalRequest, Bar, Effect,
-    FROZEN_ERROR_NAME, FROZEN_RESTORE_FAILED_NAME, FrozenRestoreError, FrozenVerdict, Judgment,
-    Plan, Prepared, ToolError, ToolOutput, Toolbox,
+    FROZEN_ERROR_NAME, FROZEN_RESTORE_FAILED_NAME, FrozenRestoreError, FrozenVerdict,
+    FrozenViolation, FrozenWatchError, Judgment, Plan, Prepared, ToolError, ToolOutput, Toolbox,
 };
 use crate::units::{Bytes, Millis};
 use crate::workfolder::WorkPath;
@@ -162,15 +162,22 @@ impl Named {
         })
     }
 
-    fn frozen(verdict: &FrozenVerdict) -> Result<Option<Self>, NameError> {
-        let (Some(for_model), Some(refusal)) = (verdict.model_message(), verdict.refusal()) else {
-            return Ok(None);
-        };
-        Ok(Some(Self {
+    fn frozen(violation: &FrozenViolation) -> Result<Self, NameError> {
+        Ok(Self {
             name: ErrorName::new(FROZEN_ERROR_NAME)?,
-            for_model,
+            for_model: violation.model_message(),
+            refusal: violation.refusal(),
+        })
+    }
+
+    fn frozen_baseline_failed(error: &FrozenWatchError) -> Result<Self, NameError> {
+        let refusal = Refusal::of(error);
+        let raw_name = refusal.name().unwrap_or("frozen_baseline_failed");
+        Ok(Self {
+            name: ErrorName::new(raw_name)?,
+            for_model: refusal.what().to_owned(),
             refusal,
-        }))
+        })
     }
 
     fn frozen_restore_failed(error: &FrozenRestoreError) -> Result<Self, NameError> {
@@ -889,28 +896,35 @@ impl Run<'_, '_> {
         let refresh = ran.is_ok().then_some(approved_targets).flatten();
         match self.verify_frozen(refresh).await {
             Ok(FrozenVerdict::Clean) => {}
-            Ok(verdict @ (FrozenVerdict::Restored { .. } | FrozenVerdict::DetectedOnly { .. })) => {
-                if let Some(named) = Named::frozen(&verdict)? {
-                    if matches!(ran, Err(ToolError::Cancelled { .. })) {
-                        let entry = self.failed(call, named, Some(took), effectful).await?;
-                        return Ok(Answered::halt(entry, Halt::Cancelled));
-                    }
-                    repeats.record(call, &error_result(&named));
+            Ok(FrozenVerdict::Violated(violation)) => {
+                let named = Named::frozen(&violation)?;
+                if matches!(ran, Err(ToolError::Cancelled { .. })) {
                     let entry = self.failed(call, named, Some(took), effectful).await?;
-                    self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
-                        .await;
-                    if cancel.is_cancelled() {
-                        return Ok(Answered::halt(entry, Halt::Cancelled));
-                    }
-                    return Ok(Answered::usable(entry));
+                    return Ok(Answered::halt(entry, Halt::Cancelled));
                 }
+                repeats.record(call, &error_result(&named));
+                let entry = self.failed(call, named, Some(took), effectful).await?;
+                self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                    .await;
+                if cancel.is_cancelled() {
+                    return Ok(Answered::halt(entry, Halt::Cancelled));
+                }
+                return Ok(Answered::usable(entry));
             }
-            Err(restore_err) => {
+            Err(VerifyError::Restore(restore_err)) => {
                 let named = Named::frozen_restore_failed(&restore_err)?;
                 let entry = self.failed(call, named, Some(took), effectful).await?;
                 return Ok(Answered::halt(
                     entry,
                     Halt::Fail(RunError::FrozenRestore(restore_err)),
+                ));
+            }
+            Err(VerifyError::Baseline(baseline_err)) => {
+                let named = Named::frozen_baseline_failed(&baseline_err)?;
+                let entry = self.failed(call, named, Some(took), effectful).await?;
+                return Ok(Answered::halt(
+                    entry,
+                    Halt::Fail(RunError::FrozenBaseline(baseline_err)),
                 ));
             }
         }

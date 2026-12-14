@@ -366,6 +366,25 @@ pub(super) struct Run<'s, 'c> {
     pub(super) frozen: Option<FrozenWatch>,
 }
 
+pub(super) enum BaselineStart {
+    Ready,
+    Cancelled,
+}
+
+pub(super) enum VerifyError {
+    Baseline(FrozenWatchError),
+    Restore(FrozenRestoreError),
+}
+
+impl From<VerifyError> for RunError {
+    fn from(error: VerifyError) -> Self {
+        match error {
+            VerifyError::Baseline(err) => Self::FrozenBaseline(err),
+            VerifyError::Restore(err) => Self::FrozenRestore(err),
+        }
+    }
+}
+
 impl<'s, 'c> Run<'s, 'c> {
     pub(super) fn new(state: &'s mut State, ctx: &'c Ctx<'c>) -> Self {
         Self {
@@ -382,17 +401,17 @@ impl<'s, 'c> Run<'s, 'c> {
     pub(super) async fn capture_frozen_baseline(
         &mut self,
         cancel: &CancellationToken,
-    ) -> Result<bool, RunError> {
+    ) -> Result<BaselineStart, RunError> {
         let Some(seat) = self.ctx.seats.tools.as_ref() else {
-            return Ok(true);
+            return Ok(BaselineStart::Ready);
         };
         let protected = Arc::clone(seat.set.protected_places());
         if !protected.has_frozen() {
-            return Ok(true);
+            return Ok(BaselineStart::Ready);
         }
         let work = self.state.tools.work().clone();
         if work.writable_roots().is_empty() {
-            return Ok(true);
+            return Ok(BaselineStart::Ready);
         }
         let mode = seat.set.frozen_mode_setting();
         let bounds = seat.set.frozen_bounds_setting();
@@ -409,9 +428,11 @@ impl<'s, 'c> Run<'s, 'c> {
         match captured {
             Ok(Ok(watch)) => {
                 self.frozen = watch;
-                Ok(true)
+                Ok(BaselineStart::Ready)
             }
-            Ok(Err(FrozenWatchError::Cancelled)) | Err(ToolError::Cancelled { .. }) => Ok(false),
+            Ok(Err(FrozenWatchError::Cancelled)) | Err(ToolError::Cancelled { .. }) => {
+                Ok(BaselineStart::Cancelled)
+            }
             Ok(Err(error)) => Err(RunError::FrozenBaseline(error)),
             Err(error) => Err(RunError::FrozenBaseline(FrozenWatchError::Read {
                 path: "<frozen>".to_owned(),
@@ -423,17 +444,20 @@ impl<'s, 'c> Run<'s, 'c> {
     pub(super) async fn verify_frozen(
         &mut self,
         approved_targets: Option<Vec<WorkPath>>,
-    ) -> Result<FrozenVerdict, FrozenRestoreError> {
+    ) -> Result<FrozenVerdict, VerifyError> {
         let Some(mut watch) = self.frozen.take() else {
             return Ok(FrozenVerdict::Clean);
         };
         let token = CancellationToken::new();
         let ran = crate::tools::blocking(&token, move |_stop| {
             let refreshed = match approved_targets.as_deref() {
-                Some(targets) => watch.refresh_approved(targets),
+                Some(targets) => watch
+                    .refresh_approved(targets)
+                    .map_err(VerifyError::Baseline),
                 None => Ok(()),
             };
-            let checked = refreshed.and_then(|()| watch.check_and_restore());
+            let checked =
+                refreshed.and_then(|()| watch.check_and_restore().map_err(VerifyError::Restore));
             Ok((watch, checked))
         })
         .await;
@@ -442,10 +466,10 @@ impl<'s, 'c> Run<'s, 'c> {
                 self.frozen = Some(watch);
                 result
             }
-            Err(error) => Err(FrozenRestoreError {
+            Err(error) => Err(VerifyError::Restore(FrozenRestoreError {
                 path: "<frozen>".to_owned(),
                 detail: error.to_string(),
-            }),
+            })),
         }
     }
 
@@ -600,12 +624,15 @@ impl<'s, 'c> Run<'s, 'c> {
     ) -> Result<Result<Arc<Entry>, RunEnd>, RunError> {
         let mut last = self.tip_entry()?;
         self.sendable_to_engine()?;
-        if !self.capture_frozen_baseline(cancel).await? {
-            return Ok(Err(RunEnd {
-                stop: Stop::Cancelled,
-                turns: 0,
-                last,
-            }));
+        match self.capture_frozen_baseline(cancel).await? {
+            BaselineStart::Ready => {}
+            BaselineStart::Cancelled => {
+                return Ok(Err(RunEnd {
+                    stop: Stop::Cancelled,
+                    turns: 0,
+                    last,
+                }));
+            }
         }
         let prompt_additions = match &input {
             Some(user_input)

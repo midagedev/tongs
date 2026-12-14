@@ -13,8 +13,8 @@ use tongs_core::outcome::{Reused, Usage, Verdict};
 use tongs_core::run::Stop as CoreStop;
 use tongs_core::speed::Totals;
 use tongs_core::tools::{
-    AlwaysKey, AppliedChange, ApprovalMode, ApprovalRequest, Bar, Effect, KeyPart, ModeError,
-    Reopened, Said,
+    AlwaysKey, AppliedChange, ApprovalMode, ApprovalRequest, Bar, Effect, FROZEN_ERROR_NAME,
+    KeyPart, ModeError, Reopened, Said,
 };
 use tongs_core::units::Millis;
 use tongs_core::workfolder::WorkPath;
@@ -900,7 +900,7 @@ pub(crate) fn failed_with_detail(name: &str, detail: &str) -> ToolOutcome {
             ToolOutcome::DeniedByHook { hook, reason }
         }
         Bar::PLAN_MODE => ToolOutcome::PlanMode,
-        tongs_core::tools::FROZEN_ERROR_NAME => ToolOutcome::Frozen,
+        FROZEN_ERROR_NAME => ToolOutcome::Frozen,
         other => ToolOutcome::Failed {
             name: other.to_owned(),
         },
@@ -1080,7 +1080,7 @@ pub(crate) fn reason_of_refusal(refusal: &Refusal) -> Reason {
     if refusal.name() == Some(Bar::PLAN_MODE) || refusal.name() == Some(Bar::DENIED_BY_HOOK) {
         return Reason::Unsaid;
     }
-    if refusal.name() == Some(tongs_core::tools::FROZEN_ERROR_NAME) {
+    if refusal.name() == Some(FROZEN_ERROR_NAME) {
         return Reason::Said {
             line: refusal.what().lines().next().unwrap_or_default().to_owned(),
         };

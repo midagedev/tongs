@@ -93,7 +93,11 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
             None
         ]
     );
-    assert_eq!(tally.see(&failed("frozen")), Some(Refusal::Frozen));
+    assert_eq!(
+        tally.see(&failed("frozen")),
+        Some(Refusal::Frozen),
+        "post-call frozen failure counts as Refusal::Frozen"
+    );
     assert_eq!(tally.calls(), 10, "every finished call is a call");
     assert_eq!(
         tally.refusals(),

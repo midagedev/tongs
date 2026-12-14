@@ -22,6 +22,14 @@ pub(crate) struct FileStamp {
     pub(crate) len: u64,
     pub(crate) modified: Option<std::time::SystemTime>,
 }
+
+impl FileStamp {
+    pub(crate) fn max_time_ns(self) -> Option<(i128, bool)> {
+        let dur = self.modified?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        let ns = i128::try_from(dur.as_nanos()).ok()?;
+        Some((ns, dur.subsec_nanos() != 0))
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct Meta {
     pub(crate) kind: Kind,

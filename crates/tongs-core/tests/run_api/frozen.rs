@@ -133,7 +133,7 @@ async fn over_bound_frozen_baseline_refuses_start_without_sending_and_detect_onl
         .prompt(UserInput::typed("detect only"), CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(end.stop, Stop::EndTurn);
+    assert_eq!(end.stop, Stop::EndTurn, "detect-only run finishes cleanly");
     let entries = r_detect.entries(session.id()).await;
     let c1 = tool_result(&entries, "c1");
     assert!(
@@ -202,11 +202,19 @@ async fn person_approved_frozen_write_updates_baseline_for_later_shell_calls() {
         )
         .await
         .unwrap();
-    assert_eq!(end.stop, Stop::EndTurn);
+    assert_eq!(
+        end.stop,
+        Stop::EndTurn,
+        "approved-write run finishes cleanly"
+    );
 
     let asked = approver.requests.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "only the frozen write asked the person");
-    assert_eq!(asked[0].guard(), Some(Guard::Frozen));
+    assert_eq!(
+        asked[0].guard(),
+        Some(Guard::Frozen),
+        "approval request carries Guard::Frozen"
+    );
 
     let entries = r.entries(session.id()).await;
     assert!(
@@ -284,7 +292,11 @@ async fn stop_check_command_touching_frozen_path_is_restored_and_reported_failin
         .prompt(UserInput::typed("edit src"), CancellationToken::new())
         .await
         .unwrap();
-    assert_eq!(end.stop, Stop::EndTurn);
+    assert_eq!(
+        end.stop,
+        Stop::EndTurn,
+        "stop-check run ends cleanly after check retries"
+    );
     assert_eq!(
         std::fs::read_to_string(dir.path().join("tests/spec.txt")).unwrap(),
         "orig\n",
