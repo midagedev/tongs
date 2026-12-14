@@ -45,7 +45,8 @@ path could not be put back).
 | `--no-hooks` | do not run lifecycle hooks from the config file |
 | `--trust-project-hooks SHA256` | trust this repository's hooks file when its exact SHA-256 matches `SHA256` without prompting at startup |
 | `--no-page-check` | do not open the pages a session wrote or edited in a headless browser before a turn ends; the `page` tool stays |
-| `--allow-all` | let `/mode all` be chosen in this chat |
+| `--allow-all` | let mode `all` be chosen in this chat (via `/mode all` or `--mode all`) |
+| `--mode MODE` | start the chat in mode `ask` (the default), `edits`, `plan` or `all` (`all` still requires `--allow-all`; command-line flag only; not with `--no-tools`; overrides a reopened session's saved mode) |
 | `--no-project-file` | do not read `AGENTS.md`, `CLAUDE.md` or project skills (`.tongs/skills`, `.agents/skills`, `.claude/skills`) into a new session |
 | `--system SETTING` | the system text of a new session: `default`, `none` or the path of a text file that replaces the default text |
 | `--language NAME` | the language the model answers in, free text such as `Korean` or `Brazilian Portuguese` (one line, at most 40 characters); the system text of a new session says to answer in it, and the first screen shows it; the file's `language` stands behind it, and `--system none` beside it is refused |

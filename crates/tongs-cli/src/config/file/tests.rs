@@ -265,6 +265,27 @@ fn an_unknown_key_is_refused_by_the_path_of_the_key_at_every_level() {
 }
 
 #[test]
+fn mode_key_in_config_or_engine_is_refused_as_unknown_key() {
+    for (text, key, of) in [
+        (r#"{"mode": "all"}"#, "mode", "the file"),
+        (
+            r#"{"engines": {"local": {"endpoint": "http://127.0.0.1:8080", "mode": "all"}}}"#,
+            "engines.local.mode",
+            "an engine",
+        ),
+    ] {
+        let Error::UnknownKey {
+            key: named, shape, ..
+        } = refused(text)
+        else {
+            panic!("{text}: config file must refuse a mode key as UnknownKey");
+        };
+        assert_eq!(named, key, "{text}");
+        assert_eq!(shape.of, of, "{text}");
+    }
+}
+
+#[test]
 fn something_that_looks_like_a_secret_under_an_unknown_key_is_refused_like_any_unknown_key() {
     let secret = "sk-0123456789abcdef";
     let error = refused(&format!(

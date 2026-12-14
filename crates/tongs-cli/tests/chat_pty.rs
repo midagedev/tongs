@@ -8542,3 +8542,74 @@ fn chat_in_mode_all_still_asks_one_shot_on_frozen_path() -> Res<()> {
     quit(&mut chat)?;
     Ok(())
 }
+
+#[test]
+fn chat_started_with_allow_all_and_mode_all_shows_mode_all_on_first_frame_runs_unasked_and_records_mode()
+-> Res<()> {
+    let refused = Command::new(env!("CARGO_BIN_EXE_tongs"))
+        .args(["chat", "--mode", "all"])
+        .output()?;
+    assert_eq!(
+        refused.status.code(),
+        Some(64),
+        "chat --mode all without --allow-all must exit 64: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("--allow-all"),
+        "chat --mode all refusal must name --allow-all: {}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+
+    let dir = Tmp::new("start-mode-all")?;
+    let work = dir.0.join("work");
+    fs::create_dir_all(&work)?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "write",
+            r#"{"path":"out.txt","content":"written unasked\n"}"#,
+        )),
+        Reply::text("Done unasked."),
+    ])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--allow-all", "--mode", "all"],
+            ..PLAIN
+        },
+    )?;
+    chat.until("first frame shows send and mode all", |text| {
+        text.contains("send") && mode_on_rule(text, "all")
+    })?;
+    chat.keys(b"write out.txt\r")?;
+    chat.expect("Done unasked.")?;
+    chat.turn_over()?;
+    assert_eq!(
+        fs::read_to_string(work.join("out.txt"))?,
+        "written unasked\n",
+        "write ran unasked when chat started with --allow-all --mode all"
+    );
+    quit(&mut chat)?;
+    let mut journals = Vec::new();
+    for session in fs::read_dir(dir.0.join("state").join("sessions"))? {
+        let path = session?.path().join("journal.jsonl");
+        if path.is_file() {
+            journals.push(fs::read_to_string(path)?);
+        }
+    }
+    assert_eq!(journals.len(), 1, "one session journal written");
+    let journal = &journals[0];
+    let mode_pos = journal
+        .find(r#"{"mode":{"mode":"all"}}"#)
+        .ok_or("journal must record mode all")?;
+    let call_pos = journal
+        .find(r#""kind":"tool""#)
+        .ok_or("journal must record the judged tool call")?;
+    assert!(
+        mode_pos < call_pos,
+        "journal must record mode all before the first judged tool call:\n{journal}"
+    );
+    Ok(())
+}

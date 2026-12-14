@@ -351,7 +351,7 @@ pub(crate) const RUN_FLAGS: [Flag; 42] = [
     },
 ];
 
-pub(crate) const CHAT_FLAGS: [Flag; 34] = [
+pub(crate) const CHAT_FLAGS: [Flag; 35] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -446,7 +446,13 @@ pub(crate) const CHAT_FLAGS: [Flag; 34] = [
         name: "--allow-all",
         short: None,
         value: None,
-        about: "let /mode all be chosen in this chat (mode all asks about nothing; rules below); a new chat still starts in ask and no key enters it, a session opened inside the chat keeps the chat's mode, and a reopened session that was left in all is in all again only with this flag",
+        about: "let mode all be chosen in this chat (by /mode all or --mode all; mode all asks about nothing; rules below); without --mode, a new chat still starts in ask and no key enters it, a session opened inside the chat keeps the chat's mode, and a reopened session that was left in all is in all again only with this flag",
+    },
+    Flag {
+        name: "--mode",
+        short: None,
+        value: Some("MODE"),
+        about: "start this chat in permission mode ask (the default), edits, plan or all; all still requires --allow-all (refused without it); command-line flag only (no config key); not with --no-tools; on -c or --session overrides the session's saved mode",
     },
     Flag {
         name: "--no-project-file",
@@ -1091,6 +1097,7 @@ pub(crate) struct ChatArgs {
     pub(crate) hooks: HooksUse,
     pub(crate) trust_project_hooks: Option<String>,
     pub(crate) all: AllPermit,
+    pub(crate) mode: Option<ApprovalMode>,
     pub(crate) theme: Option<String>,
     pub(crate) reduced_motion: bool,
     pub(crate) sandbox: Option<String>,
@@ -2014,6 +2021,32 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
             second: "--outbox",
         });
     }
+    if given.has("--no-tools") && given.has("--mode") {
+        return Err(ArgError::ConflictingFlags {
+            first: "--no-tools",
+            second: "--mode",
+        });
+    }
+    let all = if given.has("--allow-all") {
+        AllPermit::Granted
+    } else {
+        AllPermit::Withheld
+    };
+    let mode = match given.text("--mode")? {
+        None => None,
+        Some(word) => Some(ApprovalMode::parse(&word).ok_or(ArgError::BadValue {
+            flag: "--mode",
+            given: word,
+            expected: "ask, edits, plan or all",
+        })?),
+    };
+    if mode == Some(ApprovalMode::All) && all == AllPermit::Withheld {
+        return Err(ArgError::BadValue {
+            flag: "--mode",
+            given: "all".to_owned(),
+            expected: "ask, edits or plan without --allow-all",
+        });
+    }
     Ok(ChatArgs {
         endpoint: given.text("--endpoint")?,
         engine: given.text("--engine")?,
@@ -2027,11 +2060,8 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         page_check: PageCheckUse::of(&given),
         hooks: HooksUse::of(&given),
         trust_project_hooks: trust_project_hooks_of(&given)?,
-        all: if given.has("--allow-all") {
-            AllPermit::Granted
-        } else {
-            AllPermit::Withheld
-        },
+        all,
+        mode,
         theme: given.text("--theme")?,
         reduced_motion: given.has("--reduced-motion"),
         sandbox: given.text("--sandbox")?,

@@ -242,8 +242,9 @@ is built.
 - **Permission modes.** The status line says how much the chat may do without asking: `ask` (the default), `edits`
   (file writes and moves inside the work folder run), `plan` (no call of the model's that changes anything runs; it is
   told and you are not asked) or `all`. Your own `!` lines and `/model NAME` are not the model's calls: they run in
-  every mode. Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any. `all` needs `tongs chat
-  --allow-all` and is never entered by a key. A switch is written to the session at once, or when the run or move that
+  every mode. Shift-Tab goes `ask`, `edits`, `plan`, `ask`; `/mode NAME` sets any, and `--mode NAME` (command-line flag
+  only) sets the starting mode of a chat. `all` needs `tongs chat --allow-all` (either `/mode all`, or `--mode all`
+  beside `--allow-all`) and is never entered by a key. A switch is written to the session at once, or when the run or move that
   holds the session ends, so a reopened one is in it (a session left in `all` is in `all` again only if the chat is
   started with the flag; otherwise `ask`). A write or a move into `.git`, the config file or the state directory (or a
   move of a folder that holds the config file or the state directory) asks in every mode but `all`. `tongs run PROMPT`

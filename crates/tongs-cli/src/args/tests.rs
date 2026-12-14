@@ -558,6 +558,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             hooks: HooksUse::Config,
             trust_project_hooks: None,
             all: AllPermit::Withheld,
+            mode: None,
             theme: None,
             reduced_motion: false,
             sandbox: None,
@@ -607,6 +608,7 @@ fn every_chat_flag_is_read() {
             hooks: HooksUse::Off,
             trust_project_hooks: None,
             all: AllPermit::Granted,
+            mode: None,
             theme: Some("light".to_owned()),
             reduced_motion: true,
             sandbox: Some("work-folder".to_owned()),
@@ -644,6 +646,7 @@ fn every_chat_flag_is_read() {
             "--no-hooks",
             "--trust-project-hooks",
             "--allow-all",
+            "--mode",
             "--no-project-file",
             "--system",
             "--language",
@@ -1348,6 +1351,61 @@ fn allow_all_is_a_switch_of_chat_only_and_the_chat_withholds_mode_all_without_it
             verb: Verb::Run
         }),
         "tongs run has no modes: the flag is not its"
+    );
+}
+
+#[test]
+fn chat_mode_sets_the_starting_mode_and_refuses_all_without_allow_all_and_no_tools() {
+    let mode_of = |words: &[&str]| match parse_words(words) {
+        Ok(Command::Chat(args)) => Ok((args.mode, args.all)),
+        Err(err) => Err(err),
+        other => panic!("{words:?}: {other:?}"),
+    };
+    assert_eq!(
+        mode_of(&["chat"]),
+        Ok((None, AllPermit::Withheld)),
+        "omitting --mode leaves start mode unset"
+    );
+    assert_eq!(
+        mode_of(&["chat", "--allow-all"]),
+        Ok((None, AllPermit::Granted)),
+        "--allow-all alone still leaves start mode unset (starts in ask)"
+    );
+    for (word, expected) in [
+        ("ask", ApprovalMode::Ask),
+        ("edits", ApprovalMode::Edits),
+        ("plan", ApprovalMode::Plan),
+    ] {
+        assert_eq!(
+            mode_of(&["chat", "--mode", word]),
+            Ok((Some(expected), AllPermit::Withheld)),
+            "chat --mode {word} does not need --allow-all"
+        );
+    }
+    assert_eq!(
+        mode_of(&["chat", "--allow-all", "--mode", "all"]),
+        Ok((Some(ApprovalMode::All), AllPermit::Granted)),
+        "chat --allow-all --mode all starts in mode all"
+    );
+    let refused = mode_of(&["chat", "--mode", "all"]).expect_err("all requires --allow-all");
+    assert!(
+        refused.to_string().contains("--allow-all"),
+        "refusal for --mode all without --allow-all must name --allow-all: {refused}"
+    );
+    assert_eq!(
+        mode_of(&["chat", "--no-tools", "--mode", "edits"]),
+        Err(ArgError::ConflictingFlags {
+            first: "--no-tools",
+            second: "--mode",
+        }),
+        "--no-tools excludes --mode"
+    );
+    assert!(
+        matches!(
+            mode_of(&["chat", "--mode", "yolo"]),
+            Err(ArgError::BadValue { flag: "--mode", .. })
+        ),
+        "unknown mode word is refused as BadValue"
     );
 }
 

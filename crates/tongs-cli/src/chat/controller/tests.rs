@@ -733,6 +733,7 @@ fn opening(began: Began) -> Opening {
         replay: Replay::default(),
         info: Vec::new(),
         notes: Vec::new(),
+        start_mode: None,
     }
 }
 

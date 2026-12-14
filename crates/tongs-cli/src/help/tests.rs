@@ -587,8 +587,9 @@ fn the_chat_help_says_a_new_chat_starts_in_ask_and_a_session_opened_inside_it_ke
     let text = chat("0.0.0");
     let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for rule in [
-        "a new chat still starts in ask and no key enters it, a session opened inside the chat keeps the chat's mode",
-        "a new chat never starts in it",
+        "without --mode, a new chat still starts in ask and no key enters it, a session opened inside the chat keeps the chat's mode",
+        "only a chat started with --allow-all can be put in it (/mode all, or --mode all beside --allow-all)",
+        "without --mode a new chat starts in ask, --mode is a command-line flag only (never a config key)",
         "a session opened inside the running chat (Ctrl-O, /new) keeps the mode the chat is in",
         "a chat quit meanwhile writes it first (a row says so by name when it cannot: mode_not_recorded)",
         "so does a move of a folder that holds the config file or the state directory",

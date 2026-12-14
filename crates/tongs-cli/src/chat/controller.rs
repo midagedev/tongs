@@ -214,7 +214,7 @@ pub(crate) struct Header {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Entry {
-    First,
+    First(Option<ApprovalMode>),
     Later,
 }
 
@@ -237,6 +237,7 @@ pub(crate) struct Opening {
     pub(crate) replay: Replay,
     pub(crate) info: Vec<String>,
     pub(crate) notes: Vec<String>,
+    pub(crate) start_mode: Option<ApprovalMode>,
 }
 
 #[derive(Debug)]
@@ -588,7 +589,7 @@ impl Controller {
             opening.replay,
             opening.began,
             Mono(0),
-            Entry::First,
+            Entry::First(opening.start_mode),
         );
         for text in opening.info {
             self.show(UiEvent::Info { text });
@@ -646,14 +647,39 @@ impl Controller {
         let Some(seat) = self.mode.clone() else {
             return;
         };
-        if let (Entry::First, Recorded::Was(recorded)) = (entry, recorded)
-            && let Some(row) = mode_reopened(seat.reopen(recorded))
-        {
-            self.show(row);
+        match entry {
+            Entry::First(Some(mode)) => match seat.set(mode) {
+                Ok(()) => {
+                    self.show(UiEvent::ModeIs {
+                        mode: ui_mode(seat.get()),
+                    });
+                    if recorded.mode() != mode {
+                        self.owe_mode();
+                    }
+                }
+                Err(error) => {
+                    self.show(mode_refused(error));
+                    self.show(UiEvent::ModeIs {
+                        mode: ui_mode(seat.get()),
+                    });
+                }
+            },
+            Entry::First(None) => {
+                if let Recorded::Was(recorded) = recorded
+                    && let Some(row) = mode_reopened(seat.reopen(recorded))
+                {
+                    self.show(row);
+                }
+                self.show(UiEvent::ModeIs {
+                    mode: ui_mode(seat.get()),
+                });
+            }
+            Entry::Later => {
+                self.show(UiEvent::ModeIs {
+                    mode: ui_mode(seat.get()),
+                });
+            }
         }
-        self.show(UiEvent::ModeIs {
-            mode: ui_mode(seat.get()),
-        });
     }
 
     fn cycle_mode(&mut self) {

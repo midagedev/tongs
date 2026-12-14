@@ -869,7 +869,8 @@ entry, `Mode { mode }`, written when it differs from the last recorded one (`Ses
 the state it keeps), at the switch when nothing holds the session, when the run or move that holds it ends (a chat quit meanwhile
 writes it first, and says `mode_not_recorded` where it cannot), and before the first judged call of a session that came
 on screen under another mode; a host that reopens the session it starts with puts its seat in the recorded mode
-(`all` only where it is permitted) and keeps its own mode for a session it opens later. Rules are parsed into types when
+(`all` only where it is permitted) unless the CLI's `--mode` sets the starting mode explicitly (`--mode all` still
+requires `--allow-all`; neither has a config key), and keeps its own mode for a session it opens later. Rules are parsed into types when
 the host builds them, a bad one is a named error with its column, an allow rule reads a command the way `sh` does (words
 split at the ASCII space, and a command with another Unicode whitespace, an invisible character or an operator never
 matches), and a deny rule over-approximates. `docs/permissions.md` is the user's view.
@@ -969,7 +970,7 @@ received. Each clause has a test, on fixed commands in a temporary directory:
 
 - **Approval belongs to the host**: the default asks for every command, showing its exact text; an allow-all approver
   is recorded in the session's first `policy` entry. (The chat's `--allow-all` is not that approver: it only permits the
-  mode `all`, §7.3.)
+  mode `all` via `/mode all` or `--mode all`, §7.3.)
 - **`sh -c <command>`** (Unix only: elsewhere the executor refuses by name, `Unsupported`), `cwd` under a granted root
   (default: the first), stdin closed, and an environment of exactly the variables the session's config lists, the
   child's own cleared first. The CLI lists `PATH`, `HOME`, `LANG`, `LC_ALL`, `TERM`, `TMPDIR` and `USER` where set, and

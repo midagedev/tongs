@@ -1004,4 +1004,53 @@ mod yours {
         );
         assert_eq!(rig.shells[0].0, "ls");
     }
+
+    #[test]
+    fn start_mode_sets_the_initial_mode_on_frame_one_and_overrides_reopened_mode() {
+        let seat = Arc::new(ModeSeat::new(AllPermit::Granted));
+        let mut rig = Rig::new();
+        rig.chat.modes(Arc::clone(&seat));
+        let mut open = opening(Began::New);
+        open.start_mode = Some(ApprovalMode::All);
+        rig.chat.open(open);
+        let actions = rig.chat.actions();
+        assert_eq!(seat.get(), ApprovalMode::All, "seat starts in mode all");
+        assert_eq!(
+            record_in(&actions).map(|(mode, _)| mode),
+            Some(ApprovalMode::All),
+            "non-default start mode queues a journal record immediately: {actions:?}"
+        );
+        let text = rig.draw();
+        assert!(
+            on_rule(&text, "all"),
+            "first frame shows mode all on the status line:\n{text}"
+        );
+
+        let seat_reopen = Arc::new(ModeSeat::new(AllPermit::Withheld));
+        let mut rig_reopen = Rig::new();
+        rig_reopen.chat.modes(Arc::clone(&seat_reopen));
+        let mut reopen = opening(Began::Reopened(tongs_tui::Held::Empty));
+        reopen.replay = Replay {
+            mode: Recorded::Was(ApprovalMode::All),
+            ..Replay::default()
+        };
+        reopen.start_mode = Some(ApprovalMode::Plan);
+        rig_reopen.chat.open(reopen);
+        let reopen_actions = rig_reopen.chat.actions();
+        assert_eq!(
+            seat_reopen.get(),
+            ApprovalMode::Plan,
+            "--mode overrides a reopened session's recorded mode"
+        );
+        assert_eq!(
+            record_in(&reopen_actions).map(|(mode, _)| mode),
+            Some(ApprovalMode::Plan),
+            "overriding a reopened session's mode records the new mode"
+        );
+        let text_reopen = rig_reopen.draw();
+        assert!(
+            on_rule(&text_reopen, "plan") && !text_reopen.contains("mode_downgraded"),
+            "override shows plan without a spurious mode_downgraded row:\n{text_reopen}"
+        );
+    }
 }

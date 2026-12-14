@@ -837,6 +837,7 @@ impl Afloat<'_> {
                 replay,
                 info,
                 notes: self.engaged.notes(&engine_id, notes),
+                start_mode: self.args.mode,
             },
             session,
             asks,
