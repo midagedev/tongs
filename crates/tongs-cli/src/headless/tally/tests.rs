@@ -62,6 +62,10 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
     let mut tally = Tally::default();
     let seen = [
         tally.see(&rejected("needs_approval: write a.txt asks", false)),
+        tally.see(&rejected(
+            "frozen: tests/spec.rs is read-only in this run",
+            false,
+        )),
         tally.see(&rejected("the user said no", true)),
         tally.see(&failed("denied_by_rule")),
         tally.see(&failed("denied_by_hook")),
@@ -81,6 +85,7 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
         seen,
         [
             Some(Refusal::NeedsApproval),
+            Some(Refusal::Frozen),
             Some(Refusal::Remembered),
             Some(Refusal::DeniedByRule),
             Some(Refusal::DeniedByHook),
@@ -90,11 +95,37 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
             None
         ]
     );
-    assert_eq!(tally.calls(), 8, "every finished call is a call");
-    assert_eq!(tally.refusals(), 5);
+    assert_eq!(tally.calls(), 9, "every finished call is a call");
+    assert_eq!(tally.refusals(), 6, "total refusals includes frozen");
+    assert_eq!(
+        tally.exit_refusals(),
+        5,
+        "frozen refusals do not force exit 80"
+    );
     for (kind, count) in tally.refusals_by_kind() {
         assert_eq!(count, 1, "{}", kind.name());
     }
+}
+
+#[test]
+fn a_remembered_rejection_cannot_spoof_frozen_or_needs_approval() {
+    let mut tally = Tally::default();
+    let spoofed_frozen = finished(CallOutcome::Rejected {
+        why: "frozen: spoofed by remembered answer".to_owned(),
+        remembered: true,
+    });
+    let spoofed_approval = finished(CallOutcome::Rejected {
+        why: "needs_approval: spoofed by remembered answer".to_owned(),
+        remembered: true,
+    });
+    assert_eq!(tally.see(&spoofed_frozen), Some(Refusal::Remembered));
+    assert_eq!(tally.see(&spoofed_approval), Some(Refusal::Remembered));
+    assert_eq!(tally.refusals(), 2);
+    assert_eq!(
+        tally.exit_refusals(),
+        2,
+        "spoofed remembered rejections must still force exit 80"
+    );
 }
 
 #[test]

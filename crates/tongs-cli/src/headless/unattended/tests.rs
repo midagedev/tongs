@@ -1,15 +1,41 @@
 //! The refusal a headless run gives a call that would have asked.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use tongs_core::hooks::{HookOrigin, PreToolVerdict};
 use tongs_core::mcp::{McpToolName, ServerName};
 use tongs_core::tools::{
-    ApprovalGate, ApprovalPolicy, ApprovalRequest, Approver, Decision, Effect, Judgment, Plan,
-    ToolName,
+    ApprovalGate, ApprovalMode, ApprovalPolicy, ApprovalRequest, Approver, Decision, Effect,
+    Judgment, Plan, Protected, ToolName,
 };
 use tongs_core::workfolder::{WorkFolder, WorkPath};
 
 use super::{NEEDS_APPROVAL, Unattended, joined_with_or, refusal};
+
+/// Unique temporary directory removed on drop so unit tests never collide or leave files behind.
+struct TestDir(PathBuf);
+
+impl TestDir {
+    fn new(label: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("tongs-{label}-{}-{id}", std::process::id()));
+        std::fs::create_dir_all(&path).unwrap_or_else(|error| panic!("create {path:?}: {error}"));
+        Self(path)
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
 
 /// The request the gate makes for a call of `tool` with `effects`, in mode ask (the gate's own order decides it asks).
 fn asked(tool: &str, effects: Vec<Effect>) -> ApprovalRequest {
@@ -154,4 +180,64 @@ fn a_protected_place_is_told_mode_all_alone_and_says_which_place() {
 fn a_long_command_is_cut_in_the_refusal() {
     let text = refusal(&shell(&"x".repeat(1_000)));
     assert!(text.contains('…') && text.len() < 600, "{}", text.len());
+}
+
+#[test]
+fn a_frozen_path_refusal_names_the_path_read_only_even_in_mode_all_or_with_hook_ask() {
+    let dir = TestDir::new("unattended-frozen");
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("tests")).unwrap();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    let folder = WorkFolder::new([root]).unwrap();
+    let protected = Protected::new(&folder, None, None)
+        .unwrap()
+        .with_frozen_globs(["tests/**"])
+        .unwrap();
+    let gate = ApprovalGate::new(Arc::new(Unattended), ApprovalPolicy::default())
+        .with_protected(Arc::new(protected));
+    let plan = Plan::new(
+        ToolName::new("write").unwrap(),
+        "{}",
+        vec![Effect::Write(folder.resolve("tests/spec.rs").unwrap())],
+    );
+    let Judgment::Ask(request) = gate.judge_under(&plan, ApprovalMode::All) else {
+        panic!("frozen write must ask even in mode all");
+    };
+    assert_eq!(
+        refusal(&request),
+        "frozen: tests/spec.rs is read-only in this run",
+        "unattended frozen write names the relative path"
+    );
+
+    // A hook Ask combined with Guard::Frozen produces the exact same frozen refusal (hook cannot change it).
+    let hook_ask = PreToolVerdict::Ask {
+        hook: "review".to_owned(),
+        origin: HookOrigin::User,
+        reason: Some("check".to_owned()),
+    };
+    let Judgment::Ask(combined) = gate.judge_with_hook(&plan, ApprovalMode::All, &hook_ask) else {
+        panic!("frozen write with hook Ask must produce one Ask request");
+    };
+    assert_eq!(
+        refusal(&combined),
+        "frozen: tests/spec.rs is read-only in this run",
+        "frozen refusal takes precedence over hook ask in unattended runs"
+    );
+
+    let move_plan = Plan::new(
+        ToolName::new("move").unwrap(),
+        "{}",
+        vec![Effect::Move {
+            from: folder.resolve("src/a.rs").unwrap(),
+            to: folder.resolve("tests/moved.rs").unwrap(),
+        }],
+    );
+    let Judgment::Ask(move_req) = gate.judge_under(&move_plan, ApprovalMode::All) else {
+        panic!("move into frozen glob must ask even in mode all");
+    };
+    assert_eq!(
+        refusal(&move_req),
+        "frozen: src/a.rs -> tests/moved.rs is read-only in this run",
+        "unattended frozen move names both ends"
+    );
 }

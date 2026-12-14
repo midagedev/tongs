@@ -546,13 +546,7 @@ impl ApprovalGate {
                     reason,
                 },
             ) => {
-                let guard = if mode == ApprovalMode::All {
-                    None
-                } else {
-                    plan.effects()
-                        .iter()
-                        .find_map(|effect| self.protected.guard(effect))
-                };
+                let guard = self.effective_guard(plan, mode);
                 Judgment::Ask(ApprovalRequest {
                     tool: plan.tool().clone(),
                     arguments: plan.arguments().to_owned(),
@@ -593,13 +587,7 @@ impl ApprovalGate {
                         Judgment::Settled(Admission::Allowed(_)),
                         Some((ask_hook, ask_origin, reason)),
                     ) => {
-                        let guard = if mode == ApprovalMode::All {
-                            None
-                        } else {
-                            plan.effects()
-                                .iter()
-                                .find_map(|effect| self.protected.guard(effect))
-                        };
+                        let guard = self.effective_guard(plan, mode);
                         Judgment::Ask(ApprovalRequest {
                             tool: plan.tool().clone(),
                             arguments: plan.arguments().to_owned(),
@@ -615,6 +603,24 @@ impl ApprovalGate {
         }
     }
 
+    /// The guard active for `effect` under `mode`: frozen paths (`Guard::Frozen`) are enforced in **every** mode
+    /// including `all` (checked directly via [`Protected::is_frozen`] so overlapping `.git`/config/state/hooks guards
+    /// cannot mask them); all other protected places ask in every mode but `all`.
+    fn guard_for(&self, effect: &Effect, mode: ApprovalMode) -> Option<Guard> {
+        if mode == ApprovalMode::All {
+            self.protected.is_frozen(effect).then_some(Guard::Frozen)
+        } else {
+            self.protected.guard(effect)
+        }
+    }
+
+    /// The first active guard across `plan`'s effects under `mode`.
+    fn effective_guard(&self, plan: &Plan, mode: ApprovalMode) -> Option<Guard> {
+        plan.effects()
+            .iter()
+            .find_map(|effect| self.guard_for(effect, mode))
+    }
+
     /// What the gate answers for `plan` under `mode` without asking anyone: refused, settled or the request the
     /// approver must decide. No side effect, no wait.
     ///
@@ -623,7 +629,8 @@ impl ApprovalGate {
     /// 1. A deny rule matches: [`Bar::DeniedByRule`], whatever the mode.
     /// 2. The mode is `plan` and an effect is more than a read: [`Bar::PlanMode`].
     /// 3. A write or a move touches a protected place ([`Protected`]: at it, under it, or a move of a folder that holds
-    ///    it) and the mode is not `all`: the person is asked, with the reason ([`ApprovalRequest::guard`]), whatever an
+    ///    it): frozen paths ([`Guard::Frozen`]) ask in **every** mode including `all`, and all other protected places
+    ///    ask in every mode but `all`, with the reason ([`ApprovalRequest::guard`]) and no "always" grant, whatever an
     ///    allow rule or an earlier answer says.
     /// 4. A remembered "reject always" covers an effect the policy asks about: [`Admission::Rejected`]. A refusal wins
     ///    in both pairs: a deny rule over an allow rule, a rejection over an allowance.
@@ -643,18 +650,11 @@ impl ApprovalGate {
         }
         // Plan mode is here only with reads: a guarded effect is a write or a move, which are beyond reading and were
         // refused above (a test pins that every guarded kind is), so `plan` has no arm of its own.
-        let guard = if mode == ApprovalMode::All {
-            None
-        } else {
-            plan.effects()
-                .iter()
-                .find_map(|effect| self.protected.guard(effect))
-        };
-        if let Some(guard) = guard {
+        if let Some(guard) = self.effective_guard(plan, mode) {
             let asking: Vec<Effect> = plan
                 .effects()
                 .iter()
-                .filter(|effect| self.protected.guard(effect).is_some() || self.asks(effect, mode))
+                .filter(|effect| self.guard_for(effect, mode).is_some() || self.asks(effect, mode))
                 .cloned()
                 .collect();
             return Judgment::Ask(ApprovalRequest {

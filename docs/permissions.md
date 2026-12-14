@@ -226,8 +226,9 @@ Stated once, in the doc comment of `ApprovalGate::judge_under`; the first step t
 2. **The mode is `plan` and the call does more than read:** refused as `plan_mode`. This outranks an allow rule and an
    earlier "always".
 3. **A protected path:** a write or a move whose target (a move: its source or its target) is a protected path asks,
-   in `edits`, `ask` and under an allow rule alike. Only mode `all` skips this. The card says why: `protected: .git`,
-   `protected: tongs config`, `protected: tongs state` or `protected: frozen path`.
+   in `edits`, `ask` and under an allow rule alike. Frozen paths (`--freeze` / `permissions.frozen`, card reason
+   `protected: frozen path`) ask in **every** mode, `all` included; all other protected places (`protected: .git`,
+   `protected: tongs config`, `protected: tongs state`, `protected: repository hooks`) ask in every mode except `all`.
 4. **An earlier rejection:** a "reject always" the host recorded in this gate refuses the call. It outranks an allow
    rule. It is held in the gate's memory only: it is not written to the journal, and a gate that is built again (a
    reopened session, a move to another branch) does not have it.
@@ -259,17 +260,21 @@ needs_approval: write notes.txt asks, and `tongs run` has no one to ask — run 
 
 The text names the ways that would let that call run, and leaves out the ones that would not: `--mode edits` only for a
 call the mode covers (a file write or move, not a command), an allow rule only where one can match (a command with an
-operator has none; `shell(<command>)` is the exact form for one that has), and for a call at a protected path or of a
-host effect only `--mode all`. The run goes on. As after a rejection in the chat, the calls after it in the same turn are
-not run. The summary line and the `result` object count what was refused, by kind: `needs_approval`, `rejected_before`,
-`denied_by_rule` and `plan_mode`. A deny rule and plan mode refuse by their own names (`denied_by_rule`, `plan_mode`)
-exactly as in the chat, and a protected path asks in every mode but `all`, so under `--mode edits` it is refused as
+operator has none; `shell(<command>)` is the exact form for one that has), and for a call at a protected path (`.git`,
+config, state, repository hooks) or of a host effect only `--mode all`. A call touching a frozen path (`--freeze` /
+`permissions.frozen`) is refused in **every** mode including `--mode all` with
+`frozen: <path> is read-only in this run` (rendered as `⊘ … frozen`) and no override hint. The run goes on. As after a
+rejection in the chat, the calls after it in the same turn are not run. The summary line and the `result` object count
+what was refused, by kind: `needs_approval`, `frozen`, `rejected_before`, `denied_by_rule`, `denied_by_hook` and
+`plan_mode`. A deny rule and plan mode refuse by their own names (`denied_by_rule`, `plan_mode`) exactly as in the
+chat, and a non-frozen protected path asks in every mode but `all`, so under `--mode edits` it is refused as
 `needs_approval` with `(protected: .git)` in the text.
 
 `all` is permitted by `--mode all` itself: the person who typed it is the one who would have typed `--allow-all`. A
 session's recorded mode is not read: a run does what its command line says. The exit is 0 when the answer is whole and
-nothing was refused, and 80 (`refused`) when it is whole and at least one call was refused: the answer may speak of work
-that was not done.
+no non-frozen call was refused (frozen-path refusals are counted in `refusals.frozen` without forcing exit 80, so a run
+that works around frozen paths keeps its own exit code), and 80 (`refused`) when it is whole and at least one
+non-frozen call was refused: the answer may speak of work that was not done.
 
 ## Folders beyond the work folder, and the shell's variables
 
@@ -305,9 +310,13 @@ A call that changes a file a later command reads as instructions is a way past t
 - **The state directory of tongs** (the journals hold the grants and the modes), when it lies inside the work folder.
 - **Frozen paths** (`permissions.frozen` in the config file and repeatable `--freeze GLOB` flags, appended in order):
   globs relative to the work folder (`tests/**`, `*.lock`) where a leading `!` carves a path back out and the last
-  match wins (`protected: frozen path`). Reads stay allowed; writes, edits and moves ask in every mode except `all` (and in
-  `tongs run PROMPT` are refused as `needs_approval` unless `--mode all`). A move whose source or destination is a
-  folder containing a frozen path asks in the same way.
+  match wins (`protected: frozen path`). Reads stay allowed; writes, edits and moves are never allowed without a person
+  saying yes in **any** mode, including `all`, and no allow rule or hook can lift it. In `tongs chat`, every matching
+  call asks one-shot with no "always" choice. In unattended `tongs run PROMPT` (every mode, including `--mode all`), the
+  call is refused and handed back to the model as `frozen: <path> is read-only in this run` while the run continues so
+  the model can edit other files instead; the summary line and `--json` result count it under `refusals` (`frozen N`)
+  and keep the run's own exit code. A move whose source or destination is a frozen path or a folder containing one, and
+  a symlink leading to a frozen path, are guarded in the same way.
 
 A **move** is protected one level further: a move whose source or destination is a folder that holds the config file,
 the state directory or the directory a root `.git` leads to asks in the same way, with the same card (`protected: tongs

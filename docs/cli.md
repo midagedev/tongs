@@ -56,7 +56,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--shell-env NAME` | repeatable: also give the variable NAME of tongs's own environment to the commands the model runs and to the MCP servers (only the name is recorded; one that is not set is skipped and said once) |
 | `--effort WORD` | how much the model is asked to reason: `off`, `low`, `medium`, `high`, `xhigh` or `max`, sent the way the engine's `effort_field` in the config file says (`reasoning_effort` for a level, `thinking` or `template_kwargs` for `off`, `reasoning_budget` for a number of tokens of thinking: low 1024, medium 4096, high 16384, xhigh 32768, max -1, where -1 is no cap, and `off` there is `{"enable_thinking":false}` in the first header); a value the entry does not declare is refused by name. An engine whose `effort_field` is `reasoning_budget` (or that declares none and whose server declares a thinking budget at `/props`, or whose kept facts say it takes one, see `tongs doctor --save`) is asked for `medium` when no effort is set anywhere, and tongs says so once; where none of those says it, the first start asks the server once (one request of one answer token that carries the field; `TONGS_ASK_BUDGET=off` or `ask_budget` `off` in the config file turns it off) and keeps the answer: a 2xx sends the budget, a 400 or 422 sends none and is kept as `refused`, any other answer keeps nothing and sends none, a row says which (`thinking_budget_asked`, `thinking_budget_refused`, `thinking_budget_unknown`), and an `--effort` where none is sent is refused naming why |
 | `--add-dir PATH` | repeatable: also let the file tools read, list and search the folder PATH, and write and edit in it; `PATH:ro` for reading only; recorded in the session |
-| `--freeze GLOB` | repeatable: treat matching paths under the work folder as protected (`protected: frozen path`), asking on writes and moves even in `edits` or under allow rules (`!GLOB` unfreezes; last match wins); appended after the file's `permissions.frozen` |
+| `--freeze GLOB` | repeatable: treat matching paths under the work folder as protected (`protected: frozen path`), asking one-shot on writes and moves in every mode including `all` and under allow rules or hooks (`!GLOB` unfreezes; last match wins); appended after the file's `permissions.frozen` |
 | `--model NAME` | the model to ask for; default the one the server serves |
 | `--reuse SPEC` | the server's reuse rule, which backs each request's floor and verdict |
 | `--exclusive` | tongs is the server's only client |
@@ -108,7 +108,7 @@ bound), 80 (`tongs run PROMPT` has a whole answer but a call was refused) and 81
 | `--shell-env NAME` | with a PROMPT: repeatable, as `tongs chat --shell-env` |
 | `--effort WORD` | with a PROMPT: as `tongs chat --effort` |
 | `--add-dir PATH` | with a PROMPT: repeatable, as `tongs chat --add-dir` |
-| `--freeze GLOB` | with a PROMPT: repeatable, as `tongs chat --freeze` |
+| `--freeze GLOB` | with a PROMPT: repeatable, as `tongs chat --freeze`; unattended runs refuse matching writes/moves to the model as `frozen: <path> is read-only in this run` and continue (counted under `refusals: frozen N`, keeping the run's exit code) |
 | `-h, --help` | the help text |
 
 ### `tongs sessions`

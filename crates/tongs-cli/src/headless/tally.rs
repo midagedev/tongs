@@ -16,13 +16,16 @@ use tongs_core::tools::Bar;
 use tongs_core::units::{Millis, Tokens};
 
 use super::changed::{Changed, Ledger};
-use super::unattended::NEEDS_APPROVAL;
+use super::unattended::{FROZEN, FROZEN_PREFIX, NEEDS_APPROVAL};
 
 /// Why a call did not run, among the ways the run itself refuses one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Refusal {
     /// It would have asked, and a headless run has no one to ask ([`Unattended`](super::unattended::Unattended)).
     NeedsApproval,
+    /// It touched a frozen path (`--freeze` / `permissions.frozen`) in an unattended run; counted in the summary and
+    /// `--json` result without turning the run's exit code into `refused`.
+    Frozen,
     /// A "reject always" kept in the session's journal covers it.
     Remembered,
     /// A deny rule of the config file matches it.
@@ -38,6 +41,7 @@ impl Refusal {
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::NeedsApproval => NEEDS_APPROVAL,
+            Self::Frozen => FROZEN,
             Self::Remembered => "rejected_before",
             Self::DeniedByRule => Bar::DENIED_BY_RULE,
             Self::DeniedByHook => Bar::DENIED_BY_HOOK,
@@ -51,9 +55,14 @@ impl Refusal {
             return None;
         };
         match outcome {
-            CallOutcome::Rejected { why, .. } if why.starts_with(NEEDS_APPROVAL) => {
-                Some(Self::NeedsApproval)
-            }
+            CallOutcome::Rejected {
+                why,
+                remembered: false,
+            } if why.starts_with(FROZEN_PREFIX) => Some(Self::Frozen),
+            CallOutcome::Rejected {
+                why,
+                remembered: false,
+            } if why.starts_with(NEEDS_APPROVAL) => Some(Self::NeedsApproval),
             CallOutcome::Rejected { .. } => Some(Self::Remembered),
             CallOutcome::Failed { error, .. } => match error.as_str() {
                 Bar::DENIED_BY_RULE => Some(Self::DeniedByRule),
@@ -74,6 +83,7 @@ impl Refusal {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Counts {
     needs_approval: u32,
+    frozen: u32,
     remembered: u32,
     denied_by_rule: u32,
     denied_by_hook: u32,
@@ -85,6 +95,7 @@ impl Counts {
     fn bump(&mut self, kind: Refusal) {
         let count = match kind {
             Refusal::NeedsApproval => &mut self.needs_approval,
+            Refusal::Frozen => &mut self.frozen,
             Refusal::Remembered => &mut self.remembered,
             Refusal::DeniedByRule => &mut self.denied_by_rule,
             Refusal::DeniedByHook => &mut self.denied_by_hook,
@@ -94,9 +105,10 @@ impl Counts {
     }
 
     /// Each kind with its count, in the order the result lists them.
-    const fn each(&self) -> [(Refusal, u32); 5] {
+    const fn each(&self) -> [(Refusal, u32); 6] {
         let Self {
             needs_approval,
+            frozen,
             remembered,
             denied_by_rule,
             denied_by_hook,
@@ -104,6 +116,7 @@ impl Counts {
         } = self;
         [
             (Refusal::NeedsApproval, *needs_approval),
+            (Refusal::Frozen, *frozen),
             (Refusal::Remembered, *remembered),
             (Refusal::DeniedByRule, *denied_by_rule),
             (Refusal::DeniedByHook, *denied_by_hook),
@@ -343,16 +356,28 @@ impl Tally {
     }
 
     /// How many calls were refused for each kind, in the order the result lists them.
-    pub(crate) const fn refusals_by_kind(&self) -> [(Refusal, u32); 5] {
+    pub(crate) const fn refusals_by_kind(&self) -> [(Refusal, u32); 6] {
         self.refused.each()
     }
 
-    /// How many calls were refused in all.
+    /// How many calls were refused in all (including frozen-path refusals counted in the summary and `--json`).
     pub(crate) fn refusals(&self) -> u32 {
         self.refused
             .each()
             .iter()
             .fold(0, |sum, (_, n)| sum.saturating_add(*n))
+    }
+
+    /// Refusals that turn a finished run's exit code into `refused` (80): every refusal kind except [`Refusal::Frozen`],
+    /// which hands the model a read-only tool error and lets the run finish with its own exit code.
+    pub(crate) fn exit_refusals(&self) -> u32 {
+        self.refused.each().iter().fold(0, |sum, (kind, n)| {
+            if *kind == Refusal::Frozen {
+                sum
+            } else {
+                sum.saturating_add(*n)
+            }
+        })
     }
 
     pub(crate) const fn prompt(&self) -> Sum {

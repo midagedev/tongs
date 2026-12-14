@@ -782,6 +782,7 @@ fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
         ToolEnd::Outcome(ToolOutcome::NeedsApproval) => {
             ("⊘ ", Role::Warn, "needs approval".to_owned())
         }
+        ToolEnd::Outcome(ToolOutcome::Frozen) => ("⊘ ", Role::Warn, "frozen".to_owned()),
         ToolEnd::Outcome(ToolOutcome::Cancelled) => ("◌ ", Role::Dim, "cancelled".to_owned()),
         ToolEnd::Outcome(ToolOutcome::Interrupted) => ("◐ ", Role::Cold, "interrupted".to_owned()),
         ToolEnd::Outcome(ToolOutcome::NotRun) => ("○ ", Role::Dim, "not run".to_owned()),

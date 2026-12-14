@@ -98,8 +98,18 @@ mod tests {
             80,
         );
         assert_eq!(row, "⊘ write notes.txt  needs approval");
+        let frozen_row = tool_row(
+            "write",
+            Some("tests/spec.rs"),
+            &ToolOutcome::Frozen,
+            Some(5),
+            &[],
+            80,
+        );
+        assert_eq!(frozen_row, "⊘ write tests/spec.rs  frozen");
         for outcome in [
             ToolOutcome::Rejected,
+            ToolOutcome::Frozen,
             ToolOutcome::DeniedByRule,
             ToolOutcome::DeniedByHook {
                 hook: "guard".to_owned(),
@@ -154,6 +164,7 @@ mod tests {
             ToolOutcome::Done { exit: Some(1) },
             ToolOutcome::Done { exit: None },
             ToolOutcome::Rejected,
+            ToolOutcome::Frozen,
             ToolOutcome::NeedsApproval,
             ToolOutcome::DeniedByRule,
             ToolOutcome::DeniedByHook {

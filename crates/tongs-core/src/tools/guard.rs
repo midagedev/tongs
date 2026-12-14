@@ -226,9 +226,9 @@ impl Protected {
     }
 
     /// Adds frozen read-only path globs (`ExecCritic` pattern, `arXiv:2609.09133`): any write or move touching a
-    /// matching work-folder-relative path is guarded as [`Guard::Frozen`], requiring approval even under mode `edits`
-    /// or allow rules. Patterns are evaluated in order with last-match-wins semantics, so a `!`-prefixed glob can carve
-    /// out a writable sub-path inside a frozen tree.
+    /// matching work-folder-relative path is guarded as [`Guard::Frozen`], requiring one-shot approval in every mode
+    /// including `all` and under allow rules or hooks. Patterns are evaluated in order with last-match-wins semantics,
+    /// so a `!`-prefixed glob can carve out a writable sub-path inside a frozen tree.
     ///
     /// # Errors
     ///
@@ -280,6 +280,32 @@ impl Protected {
             | Effect::Mcp { .. }
             | Effect::Memory { .. }
             | Effect::Skill { .. } => None,
+        }
+    }
+
+    /// Whether `effect` touches a frozen-path glob, independent of other protected places (`.git`, config, state,
+    /// repository hooks).
+    ///
+    /// Checked directly in `ApprovalMode::All` so a path matching both another protected place and a frozen glob (or
+    /// moving a directory holding both) can never bypass `--freeze` / `permissions.frozen`.
+    #[must_use]
+    pub fn is_frozen(&self, effect: &Effect) -> bool {
+        match effect {
+            Effect::Write(path) => self.matches_frozen_path(path),
+            Effect::Move { from, to } => {
+                self.matches_frozen_path(from)
+                    || self.moves_frozen_subtree(from)
+                    || self.matches_frozen_path(to)
+                    || self.moves_frozen_subtree(to)
+            }
+            Effect::Read(_)
+            | Effect::Network { .. }
+            | Effect::Process { .. }
+            | Effect::Browser { .. }
+            | Effect::Host { .. }
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. }
+            | Effect::Skill { .. } => false,
         }
     }
 

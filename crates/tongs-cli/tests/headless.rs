@@ -5888,8 +5888,13 @@ async fn a_frozen_glob_blocks_writes_even_in_edits_while_reads_and_unfrozen_writ
         .await?;
     assert_eq!(
         ran.code,
-        Some(REFUSED),
-        "frozen write refused in edits mode (exit 80): stderr: {}",
+        Some(0),
+        "frozen write refused to the model in edits mode while run completes with exit 0: stderr: {}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains("refusals 1 (frozen 1)"),
+        "summary line counts the frozen refusal: {}",
         ran.stderr
     );
     assert_eq!(
@@ -5909,9 +5914,193 @@ async fn a_frozen_glob_blocks_writes_even_in_edits_while_reads_and_unfrozen_writ
     );
     let frozen_result = tool_result(&server, 4)?;
     assert!(
-        frozen_result.contains("needs_approval")
-            && frozen_result.contains("(protected: frozen path)"),
-        "model sees needs_approval naming protected: frozen path: {frozen_result}"
+        frozen_result.contains("frozen: tests/locked.rs is read-only in this run"),
+        "model sees frozen read-only refusal naming the path: {frozen_result}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_mode_all_refuses_frozen_writes_moves_and_symlinks_and_continues_to_other_writes()
+-> Res<()> {
+    let rig = Rig::new()?;
+    fs::create_dir_all(rig.work().join("src"))?;
+    fs::create_dir_all(rig.work().join("tests"))?;
+    fs::write(rig.work().join("src/a.rs"), "pub fn a() {}\n")?;
+    fs::write(rig.work().join("tests/locked.rs"), "// frozen test\n")?;
+    fs::write(rig.work().join("tests/unfrozen.rs"), "// carve-out\n")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        rig.work().join("tests/locked.rs"),
+        rig.work().join("src/link_frozen.rs"),
+    )?;
+
+    let mut replies = vec![
+        call(
+            "c1",
+            "write",
+            &json!({"path": "tests/locked.rs", "content": "clobbered\n"}),
+        ),
+        call(
+            "c2",
+            "move",
+            &json!({"from": "src/a.rs", "to": "tests/moved.rs"}),
+        ),
+        call(
+            "c3",
+            "move",
+            &json!({"from": "tests/locked.rs", "to": "src/stolen.rs"}),
+        ),
+    ];
+    #[cfg(unix)]
+    replies.push(call(
+        "c4",
+        "write",
+        &json!({"path": "src/link_frozen.rs", "content": "via symlink\n"}),
+    ));
+    replies.push(call(
+        "c5",
+        "write",
+        &json!({"path": "tests/unfrozen.rs", "content": "// carve-out updated\n"}),
+    ));
+    replies.push(call(
+        "c6",
+        "write",
+        &json!({"path": "src/fix.rs", "content": "pub fn fix() {}\n"}),
+    ));
+    replies.push(Reply::text(
+        "fixed src/fix.rs without touching frozen tests",
+    ));
+
+    let server = fake(replies).await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &[
+                "--mode",
+                "all",
+                "--json",
+                "--freeze",
+                "tests/**",
+                "--freeze",
+                "!tests/unfrozen.rs",
+            ],
+            "fix code without editing frozen tests",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(0),
+        "mode all run continues after frozen refusals and exits 0:\nstderr={}\nstdout={}",
+        ran.stderr,
+        ran.stdout
+    );
+    let expected_frozen = if cfg!(unix) { 4 } else { 3 };
+    let last_line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing --json result line")?;
+    let result: serde_json::Value = serde_json::from_str(last_line)?;
+    assert_eq!(result["exit"], "ok", "result exit stays ok: {result}");
+    assert_eq!(
+        result["refusals"]["frozen"], expected_frozen,
+        "result counts every frozen refusal: {result}"
+    );
+    assert_eq!(
+        result["refusals"]["total"], expected_frozen,
+        "total refusals matches frozen count: {result}"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/locked.rs"))?,
+        "// frozen test\n",
+        "frozen test file stays untouched under mode all"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/unfrozen.rs"))?,
+        "// carve-out updated\n",
+        "carved-out !glob file succeeds under mode all"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("src/fix.rs"))?,
+        "pub fn fix() {}\n",
+        "later non-frozen write succeeds after frozen refusals"
+    );
+    assert!(
+        rig.work().join("src/a.rs").exists() && !rig.work().join("tests/moved.rs").exists(),
+        "move into frozen glob did not happen"
+    );
+    let first_refusal = tool_result(&server, 1)?;
+    assert!(
+        first_refusal.contains("frozen: tests/locked.rs is read-only in this run"),
+        "model sees exact frozen refusal wording: {first_refusal}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn run_mode_all_with_frozen_and_non_frozen_refusal_exits_80() -> Res<()> {
+    let rig = Rig::new()?;
+    fs::create_dir_all(rig.work().join("tests"))?;
+    fs::write(rig.work().join("tests/locked.rs"), "// frozen\n")?;
+    let cfg = rig.tmp.path().join("config.json");
+    fs::write(&cfg, r#"{ "permissions": { "deny": ["shell(rm *)"] } }"#)?;
+    let cfg_str = cfg.to_string_lossy().into_owned();
+
+    let server = fake(vec![
+        call(
+            "c1",
+            "write",
+            &json!({"path": "tests/locked.rs", "content": "nope\n"}),
+        ),
+        call("c2", "shell", &json!({"command": "rm -rf build"})),
+        Reply::text("done despite both refusals"),
+    ])
+    .await?;
+    let ran = rig
+        .run(
+            &server.url(),
+            &[
+                "--config", &cfg_str, "--mode", "all", "--json", "--freeze", "tests/**",
+            ],
+            "run with frozen and denied calls",
+        )
+        .await?;
+    assert_eq!(
+        ran.code,
+        Some(80),
+        "non-frozen refusal alongside frozen refusal still exits 80:\nstderr={}\nstdout={}",
+        ran.stderr,
+        ran.stdout
+    );
+    let last_line = ran
+        .stdout
+        .lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .ok_or("missing --json result line")?;
+    let result: serde_json::Value = serde_json::from_str(last_line)?;
+    assert_eq!(
+        result["exit"], "refused",
+        "result exit is refused: {result}"
+    );
+    assert_eq!(
+        result["refusals"]["frozen"], 1,
+        "frozen refusal is counted: {result}"
+    );
+    assert_eq!(
+        result["refusals"]["denied_by_rule"], 1,
+        "non-frozen refusal is counted: {result}"
+    );
+    assert_eq!(
+        result["refusals"]["total"], 2,
+        "total counts both frozen and non-frozen refusals: {result}"
+    );
+    assert_eq!(
+        fs::read_to_string(rig.work().join("tests/locked.rs"))?,
+        "// frozen\n",
+        "frozen file untouched"
     );
     Ok(())
 }

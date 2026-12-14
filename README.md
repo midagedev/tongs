@@ -76,7 +76,7 @@ a server address to a first useful session.
 **Staying in control** ([`docs/permissions.md`](docs/permissions.md))
 - Four modes, `ask` (the default), `edits`, `plan` and `all` (Shift-Tab cycles the first three), and allow and deny
   rules in the config file.
-- `--freeze GLOB` or `permissions.frozen` marks paths such as `tests/**`: a write to them asks in every mode but `all`.
+- `--freeze GLOB` or `permissions.frozen` marks paths such as `tests/**`: a write or move to them asks one-shot in every mode, including `all` (in unattended `tongs run`, refused to the model as `frozen: <path> is read-only in this run` while the run continues).
 - Hooks can add context to a prompt, deny or ask before a tool call, rewrite its arguments, filter its result to text no
   longer than the original, and send the model back when it would stop. A hook can never widen what a call may do, and
   a repository's hooks run only after you trust the file by its SHA-256 ([`docs/hooks.md`](docs/hooks.md)).

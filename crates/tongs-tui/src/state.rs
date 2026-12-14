@@ -2485,6 +2485,7 @@ fn tool_outcome_label(outcome: &ToolOutcome) -> String {
         }
         ToolOutcome::PlanMode => "plan mode".to_owned(),
         ToolOutcome::NeedsApproval => "needs approval".to_owned(),
+        ToolOutcome::Frozen => "frozen".to_owned(),
         ToolOutcome::Cancelled => "cancelled".to_owned(),
         ToolOutcome::Interrupted => "interrupted".to_owned(),
         ToolOutcome::NotRun => "not run".to_owned(),

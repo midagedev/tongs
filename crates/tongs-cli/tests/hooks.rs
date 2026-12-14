@@ -1834,7 +1834,8 @@ async fn frozen_path_and_project_hooks_stay_protected_even_under_hook_allow_and_
     assert_eq!(ok.code, Some(0), "stderr={}", ok.stderr);
     assert_eq!(fs::read_to_string(work.join("src/ok.txt"))?, "allowed\n");
 
-    // 1) Frozen path via permissions.frozen stays read-only even if pre_tool returns "allow".
+    // 1) Frozen path via permissions.frozen stays read-only even if pre_tool returns "allow";
+    //    unattended run refuses to the model as frozen and continues (exit 0, refusals: frozen 1).
     let frozen_direct = run_rewrite_case(
         &work,
         &cfg_allow,
@@ -1844,13 +1845,24 @@ async fn frozen_path_and_project_hooks_stay_protected_even_under_hook_allow_and_
         "write frozen",
     )
     .await?;
-    assert_eq!(frozen_direct.code, Some(80), "{}", frozen_direct.stderr);
+    assert_eq!(
+        frozen_direct.code,
+        Some(0),
+        "unattended frozen refusal lets the run continue and keeps exit 0:\n{}",
+        frozen_direct.stderr
+    );
+    assert!(
+        frozen_direct.stderr.contains("frozen")
+            && frozen_direct.stderr.contains("refusals 1 (frozen 1)"),
+        "stderr must count frozen refusal:\n{}",
+        frozen_direct.stderr
+    );
     assert_eq!(
         fs::read_to_string(work.join("tests/spec.rs"))?,
         "// frozen original\n"
     );
 
-    // 2) pre_tool rewrite pointing a write at a --freeze path stays read-only.
+    // 2) pre_tool rewrite pointing a write at a --freeze path stays read-only (in --mode edits AND --mode all).
     let frozen_rw = run_rewrite_case(
         &work,
         &cfg_rw,
@@ -1860,11 +1872,16 @@ async fn frozen_path_and_project_hooks_stay_protected_even_under_hook_allow_and_
         "write innocent",
     )
     .await?;
-    assert_eq!(frozen_rw.code, Some(80), "stderr={}", frozen_rw.stderr);
+    assert_eq!(
+        frozen_rw.code,
+        Some(0),
+        "unattended rewritten frozen refusal lets the run continue (exit 0):\n{}",
+        frozen_rw.stderr
+    );
     assert!(
         frozen_rw.stderr.contains("rewritten by hook rw-frozen")
-            && frozen_rw.stderr.contains("needs approval"),
-        "expected rewritten tag + needs approval:\n{}",
+            && frozen_rw.stderr.contains("refusals 1 (frozen 1)"),
+        "expected rewritten tag + frozen refusal count:\n{}",
         frozen_rw.stderr
     );
     assert_eq!(
@@ -1956,34 +1973,34 @@ async fn permissions_frozen_from_config_blocks_hook_rewrite_and_combined_allow_r
     let (url, state) = (fake.url(), tmp.path().join("state").display().to_string());
 
     // 1) permissions.frozen from config (no --freeze flag) blocks a hook returning BOTH updatedInput
-    //    into tests/spec.rs AND permissionDecision:"allow", even when starting from carved-out tests/writable.rs.
+    //    into tests/spec.rs AND permissionDecision:"allow" even in --mode all, returning frozen refusal while continuing.
     let from_cfg = run_rewrite_case(
         &work,
         &cfg_frozen_rw,
         &url,
         &state,
-        &["--mode", "edits"],
+        &["--mode", "all"],
         "rewrite carve-out into config-frozen path",
     )
     .await?;
     assert_eq!(
         from_cfg.code,
-        Some(80),
-        "permissions.frozen must refuse combined rewrite+allow with exit 80 (needs_approval):\n{}",
+        Some(0),
+        "permissions.frozen unattended refusal keeps run exit 0 while refusing the write:\n{}",
         from_cfg.stderr
     );
     assert!(
         from_cfg
             .stderr
             .contains("rewritten by hook rw-allow-frozen")
-            && from_cfg.stderr.contains("needs approval"),
-        "expected rewritten tag + needs approval for permissions.frozen:\n{}",
+            && from_cfg.stderr.contains("refusals 1 (frozen 1)"),
+        "expected rewritten tag + frozen refusal count for permissions.frozen in mode all:\n{}",
         from_cfg.stderr
     );
     assert_eq!(
         fs::read_to_string(work.join("tests/spec.rs"))?,
         "// frozen config original\n",
-        "config-frozen file must stay untouched after rewrite+allow"
+        "config-frozen file must stay untouched after rewrite+allow in mode all"
     );
     assert_eq!(
         fs::read_to_string(work.join("tests/writable.rs"))?,
@@ -1991,34 +2008,34 @@ async fn permissions_frozen_from_config_blocks_hook_rewrite_and_combined_allow_r
         "original carve-out file must stay untouched when rewrite was refused"
     );
 
-    // 2) --freeze CLI flag blocks the same combined updatedInput + permissionDecision:"allow" hook.
+    // 2) --freeze CLI flag blocks the same combined updatedInput + permissionDecision:"allow" hook in --mode all.
     let from_cli = run_rewrite_case(
         &work,
         &cfg_cli_freeze_rw,
         &url,
         &state,
-        &["--mode", "edits", "--freeze", "tests/**"],
+        &["--mode", "all", "--freeze", "tests/**"],
         "rewrite innocent into cli-frozen path",
     )
     .await?;
     assert_eq!(
         from_cli.code,
-        Some(80),
-        "--freeze must refuse combined rewrite+allow with exit 80 (needs_approval):\n{}",
+        Some(0),
+        "--freeze unattended refusal keeps run exit 0 while refusing the write:\n{}",
         from_cli.stderr
     );
     assert!(
         from_cli
             .stderr
             .contains("rewritten by hook rw-allow-frozen")
-            && from_cli.stderr.contains("needs approval"),
-        "expected rewritten tag + needs approval for --freeze:\n{}",
+            && from_cli.stderr.contains("refusals 1 (frozen 1)"),
+        "expected rewritten tag + frozen refusal count for --freeze in mode all:\n{}",
         from_cli.stderr
     );
     assert_eq!(
         fs::read_to_string(work.join("tests/spec.rs"))?,
         "// frozen config original\n",
-        "cli-frozen file must stay untouched after rewrite+allow"
+        "cli-frozen file must stay untouched after rewrite+allow in mode all"
     );
     assert!(
         !work.join("src/innocent.txt").exists(),

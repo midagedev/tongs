@@ -397,7 +397,7 @@ pub(crate) const RUN_FLAGS: [Flag; 41] = [
         name: "--freeze",
         short: None,
         value: Some("GLOB"),
-        about: "with a PROMPT: mark matching paths as protected (`protected: frozen path`) so writes, edits and moves ask in every mode but all (refused as `needs_approval` when unattended); repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
+        about: "with a PROMPT: mark matching paths as protected (`protected: frozen path`) so writes, edits and moves are never allowed without approval in any mode, including `all` (in `tongs run`, refused to the model as `frozen: <path> is read-only in this run` while the run continues, counted under `refusals: frozen N`); repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
     },
 ];
 
@@ -569,7 +569,7 @@ pub(crate) const CHAT_FLAGS: [Flag; 33] = [
         name: "--freeze",
         short: None,
         value: Some("GLOB"),
-        about: "mark matching paths as protected (`protected: frozen path`) so writes, edits and moves ask in every mode but all; repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
+        about: "mark matching paths as protected (`protected: frozen path`) so writes, edits and moves ask one-shot in every mode, including `all` (never offering `always`); repeat the flag for more; a glob is relative to the work folder (`tests/**`, `*.lock`), a `!` before one carves a path out, and the last match wins; the config file's `permissions.frozen` lists globs too, and the two add up, the flag's after the file's",
     },
     Flag {
         name: "--model",

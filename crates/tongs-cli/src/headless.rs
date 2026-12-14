@@ -887,6 +887,7 @@ impl Sink<'_> {
                     (ToolOutcome::Rejected, Some(Refusal::NeedsApproval)) => {
                         ToolOutcome::NeedsApproval
                     }
+                    (ToolOutcome::Rejected, Some(Refusal::Frozen)) => ToolOutcome::Frozen,
                     (outcome, _) => outcome,
                 };
                 let row = tongs_tui::tool_row_annotated(
@@ -1237,7 +1238,7 @@ impl Afloat<'_> {
             .map_err(play)?;
         let cause = driver.cause;
         let Verdict { exit, line } =
-            verdict(failed.as_ref(), cause, &whole, driver.tally.refusals());
+            verdict(failed.as_ref(), cause, &whole, driver.tally.exit_refusals());
         let report = Report {
             session: Some(id),
             ended,

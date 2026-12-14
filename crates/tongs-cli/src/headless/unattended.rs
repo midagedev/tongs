@@ -8,11 +8,17 @@
 
 use tongs_core::tools::{
     ApprovalError, ApprovalMode, ApprovalRequest, Approver, BUILTIN, BoxFuture, Decision, Effect,
-    Rule,
+    Guard, Rule,
 };
 
 /// The name of a refusal for want of someone to ask: the model reads it, the summary counts it, a script matches on it.
 pub(crate) const NEEDS_APPROVAL: &str = "needs_approval";
+
+/// The name of a refusal for a frozen read-only path (`--freeze` / `permissions.frozen`) in an unattended run.
+pub(crate) const FROZEN: &str = "frozen";
+
+/// Leading prefix of an unattended frozen-path refusal (`frozen: <path> is read-only in this run`).
+pub(crate) const FROZEN_PREFIX: &str = "frozen: ";
 
 /// The most characters of a call's description the refusal quotes.
 // PIN(2026-12-11): design value [d]: one line of a tool result; a long command is cut with an ellipsis and the journal
@@ -112,9 +118,47 @@ fn joined_with_or(ways: &[String]) -> String {
     }
 }
 
-/// The refusal the model reads for a call that would have asked: `needs_approval: <what> asks, and a headless run has no
-/// one to ask — run with <ways>`.
+/// The target path(s) of a frozen-path refusal, formatted for the model as shown relative to the work folder.
+fn frozen_target(request: &ApprovalRequest) -> String {
+    let mut paths: Vec<String> = Vec::new();
+    for effect in request.effects() {
+        match effect {
+            Effect::Write(path) => paths.push(path.shown().to_owned()),
+            Effect::Move { from, to } => {
+                paths.push(format!("{} -> {}", from.shown(), to.shown()));
+            }
+            Effect::Read(_)
+            | Effect::Network { .. }
+            | Effect::Process { .. }
+            | Effect::Browser { .. }
+            | Effect::Host { .. }
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. }
+            | Effect::Skill { .. } => {}
+        }
+    }
+    if paths.is_empty() {
+        request.tool().as_str().to_owned()
+    } else {
+        let mut text = paths.join(", ");
+        if text.chars().count() > SHOWN {
+            text = format!("{}…", text.chars().take(SHOWN).collect::<String>());
+        }
+        text
+    }
+}
+
+/// The refusal the model reads for a call that would have asked:
+/// - for a frozen path (`Guard::Frozen`), `frozen: <path> is read-only in this run` (whatever hook verdict accompanied
+///   it), so the model can take another route while the run continues;
+/// - otherwise `needs_approval: <what> asks, and a headless run has no one to ask — run with <ways>`.
 pub(crate) fn refusal(request: &ApprovalRequest) -> String {
+    if request.guard() == Some(Guard::Frozen) {
+        return format!(
+            "{FROZEN_PREFIX}{} is read-only in this run",
+            frozen_target(request)
+        );
+    }
     if let Some((hook, reason)) = request.hook_ask() {
         let detail = match reason {
             Some(why) => format!("hook {hook}: {why}"),

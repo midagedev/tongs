@@ -9058,3 +9058,63 @@ fn the_status_line_names_the_branch_again_after_a_shell_line_moved_it() -> Res<(
     assert_eq!(chat.exit()?, Some(0), "quit");
     Ok(())
 }
+
+#[test]
+fn chat_in_mode_all_still_asks_one_shot_on_frozen_path() -> Res<()> {
+    let dir = Tmp::new("frozen-mode-all")?;
+    let work = dir.0.join("work");
+    fs::create_dir_all(work.join("tests"))?;
+    fs::create_dir_all(work.join("src"))?;
+    fs::write(work.join("tests/spec.rs"), "// frozen original\n")?;
+    let (_runtime, server) = fake(vec![
+        Reply::tool_call(ToolCallReply::new(
+            "c1",
+            "write",
+            r#"{"path":"src/ok.rs","content":"pub fn ok() {}\n"}"#,
+        )),
+        Reply::tool_call(ToolCallReply::new(
+            "c2",
+            "write",
+            r#"{"path":"tests/spec.rs","content":"// overwritten\n"}"#,
+        )),
+        Reply::text("kept frozen file untouched"),
+    ])?;
+    let mut chat = Chat::start_with(
+        &server.url(),
+        &dir.0,
+        &Start {
+            more: &["--allow-all", "--freeze", "tests/**"],
+            ..PLAIN
+        },
+    )?;
+    chat.expect("send")?;
+    chat.command("/mode all")?;
+    chat.until("the rule says mode all", |text| mode_on_rule(text, "all"))?;
+    chat.keys(b"edit both\r")?;
+    // Non-frozen src/ok.rs runs without asking; frozen tests/spec.rs MUST show a one-shot approval card.
+    chat.expect("y allow once")?;
+    let card_text = chat.text();
+    assert!(
+        card_text.contains("protected: frozen path"),
+        "frozen approval card must name protected: frozen path in mode all:\n{card_text}"
+    );
+    assert!(
+        !card_text.contains("a allow always"),
+        "frozen approval card must offer no always option:\n{card_text}"
+    );
+    chat.until("the approval armed", armed)?;
+    chat.keys(b"n")?;
+    chat.expect("kept frozen file untouched")?;
+    assert_eq!(
+        fs::read_to_string(work.join("src/ok.rs"))?,
+        "pub fn ok() {}\n",
+        "non-frozen write ran without asking in mode all"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("tests/spec.rs"))?,
+        "// frozen original\n",
+        "rejected frozen write left tests/spec.rs untouched"
+    );
+    quit(&mut chat)?;
+    Ok(())
+}

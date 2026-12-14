@@ -12,6 +12,16 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## 0.1.3 — unreleased
+
+### Fixes
+
+- **Frozen paths (`--freeze`, `permissions.frozen`) enforced in every mode, including `all`:** 0.1.2 let mode `all`
+  write frozen paths without asking. Frozen paths now ask one-shot (no `always`) in `tongs chat` across every mode
+  including `all`, and in unattended `tongs run` (every mode, including `--mode edits` and `--mode all`) return a named
+  read-only tool refusal (`frozen: <path> is read-only in this run`) while letting the run continue; the summary line
+  and `--json` result count them under `refusals` (`frozen N`) without changing the run's own exit code.
+
 ## 0.1.2 — 2026-12-14
 
 Lifecycle hooks; read-only paths (`--freeze`, `permissions.frozen`) and schema-checked answers

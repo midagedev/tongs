@@ -450,6 +450,9 @@ pub enum ToolOutcome {
     /// The call would have asked and nobody could answer (a headless run, which has no one to ask): it never ran, and the
     /// model was told by name which mode or rule would let it.
     NeedsApproval,
+    /// The call touched a frozen path (`--freeze` / `permissions.frozen`) in an unattended run: it never ran, the model
+    /// was told the path is read-only in this run, and the run continued.
+    Frozen,
     /// It was cancelled before it finished (the turn was stopped).
     Cancelled,
     /// It was stopped part-way by something other than the person.
@@ -473,6 +476,7 @@ impl ToolOutcome {
             | Self::DeniedByHook { .. }
             | Self::PlanMode
             | Self::NeedsApproval
+            | Self::Frozen
             | Self::Cancelled
             | Self::Interrupted
             | Self::NotRun => false,
@@ -489,6 +493,7 @@ impl ToolOutcome {
             | Self::DeniedByHook { .. }
             | Self::PlanMode
             | Self::NeedsApproval
+            | Self::Frozen
             | Self::NotRun => false,
         }
     }

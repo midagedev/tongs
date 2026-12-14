@@ -752,11 +752,44 @@ fn frozen_globs_guard_writes_and_moves_through_the_approval_gate_while_keeping_r
         Said::AsksFor(Guard::Frozen),
         "frozen test file asks with Guard::Frozen even under Edits and allow rules"
     );
+    assert_eq!(
+        said(&gate.judge_under(&over.write("tests/golden/case.json"), All)),
+        Said::AsksFor(Guard::Frozen),
+        "frozen test file still asks with Guard::Frozen in mode All"
+    );
+    let move_into = over.plan(
+        "move",
+        &json!({"from": "src/lib.rs", "to": "tests/golden/moved.rs"}),
+    );
+    assert_eq!(
+        said(&gate.judge_under(&move_into, All)),
+        Said::AsksFor(Guard::Frozen),
+        "moving a file into a frozen glob asks with Guard::Frozen in mode All"
+    );
+    let move_out = over.plan(
+        "move",
+        &json!({"from": "tests/golden/case.json", "to": "src/stolen.json"}),
+    );
+    assert_eq!(
+        said(&gate.judge_under(&move_out, All)),
+        Said::AsksFor(Guard::Frozen),
+        "moving a frozen file out of a frozen glob asks with Guard::Frozen in mode All"
+    );
     let move_tests = over.plan("move", &json!({"from": "tests", "to": "tests_old"}));
     assert_eq!(
         said(&gate.judge_under(&move_tests, Edits)),
         Said::AsksFor(Guard::Frozen),
         "moving the directory holding frozen tests asks with Guard::Frozen"
+    );
+    assert_eq!(
+        said(&gate.judge_under(&move_tests, All)),
+        Said::AsksFor(Guard::Frozen),
+        "moving the directory holding frozen tests asks with Guard::Frozen in mode All"
+    );
+    assert_eq!(
+        said(&gate.judge_under(&over.write("tests/scratch/tmp.txt"), All)),
+        Said::ByRule,
+        "negated carve-out under a frozen tree proceeds in mode All"
     );
     assert_eq!(
         said(&gate.judge_under(&over.write("tests/scratch/tmp.txt"), Edits)),
@@ -773,5 +806,63 @@ fn frozen_globs_guard_writes_and_moves_through_the_approval_gate_while_keeping_r
         said(&gate.judge_under(&read_plan, Edits)),
         Said::ByPolicy,
         "reading a frozen test file remains allowed by policy and unasked"
+    );
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(
+            over.dir.path().join("tests/golden/case.json"),
+            over.dir.path().join("src/link_to_frozen.json"),
+        )
+        .expect("create symlink into frozen path");
+        assert_eq!(
+            said(&gate.judge_under(&over.write("src/link_to_frozen.json"), All)),
+            Said::AsksFor(Guard::Frozen),
+            "writing through a symlink into a frozen path asks with Guard::Frozen even in mode All"
+        );
+    }
+}
+
+#[test]
+fn frozen_globs_still_guard_in_mode_all_when_overlapping_git_config_or_hooks_guards() {
+    let over = Over::new("protected_frozen_overlap");
+    over.dir.file(".git/config", "git");
+    over.dir.file(".tongs/hooks.json", "{}");
+    over.dir.file("tongs.toml", "");
+    over.dir.file("pkg/.tongs/hooks.json", "{}");
+    over.dir.file("pkg/tests/spec.rs", "frozen");
+    over.dir.file("src/ok.rs", "ok");
+
+    let config_path = over.dir.path().join("tongs.toml");
+    let protected = Protected::new(&over.work, Some(&config_path), None)
+        .expect("placed")
+        .with_frozen_globs(["**", "!src/**"])
+        .expect("valid frozen globs");
+    let gate = Over::gate(protected, &["write", "edit", "move"], &[]);
+
+    assert_eq!(
+        said(&gate.judge_under(&over.write(".git/config"), All)),
+        Said::AsksFor(Guard::Frozen),
+        "mode All must not drop frozen guard when path also matches Guard::Git"
+    );
+    assert_eq!(
+        said(&gate.judge_under(&over.write(".tongs/hooks.json"), All)),
+        Said::AsksFor(Guard::Frozen),
+        "mode All must not drop frozen guard when path also matches Guard::Hooks"
+    );
+    assert_eq!(
+        said(&gate.judge_under(&over.write("tongs.toml"), All)),
+        Said::AsksFor(Guard::Frozen),
+        "mode All must not drop frozen guard when path also matches Guard::Config"
+    );
+    let move_pkg = over.plan("move", &json!({"from": "pkg", "to": "pkg_moved"}));
+    assert_eq!(
+        said(&gate.judge_under(&move_pkg, All)),
+        Said::AsksFor(Guard::Frozen),
+        "mode All must not drop frozen guard when moving a directory holding both hooks and frozen files"
+    );
+    assert_eq!(
+        said(&gate.judge_under(&over.write("src/ok.rs"), All)),
+        Said::ByRule,
+        "carved-out path outside frozen globs still runs in mode All"
     );
 }

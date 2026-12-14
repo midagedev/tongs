@@ -247,7 +247,7 @@ pub(crate) const PERMISSIONS: Shape = Shape {
         ),
         (
             "frozen",
-            "an array of globs of paths relative to the work folder (`tests/**`, `*.lock`): a write, an edit or a move into a path one matches asks as `protected: frozen path` in every mode but all (refused as `needs_approval` in `tongs run PROMPT`); a `!` before a glob carves a path out, the last match wins, and --freeze GLOB adds globs after these",
+            "an array of globs of paths relative to the work folder (`tests/**`, `*.lock`): a write, an edit or a move touching a matching path asks one-shot as `protected: frozen path` in every mode including `all` (in `tongs run PROMPT`, refused to the model as `frozen: <path> is read-only in this run` while the run continues, counted under `refusals: frozen N`); a `!` before a glob carves a path out, the last match wins, and --freeze GLOB adds globs after these",
         ),
     ],
 };
