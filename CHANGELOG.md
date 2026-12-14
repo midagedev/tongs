@@ -12,7 +12,7 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
-## Unreleased
+## 0.1.4 — 2026-12-14
 
 ### Added
 
@@ -34,9 +34,9 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   `/model` the engine moved to is asked on its own route, and the one moved away from keeps what was found. A count route
   that answers `404`, `405` or `501`, or `200` with a body that is not JSON, with no number, or with `input_tokens: 0`,
   is no count route: that is named once (one row in the chat, one line on the standard error of `tongs run`, a
-  `context_counted` event in `--json`), the engine is asked no more, and the last prompt's count is the estimate for the
-  rest of the session on that engine. A count that times out, cannot connect or answers another status is the estimate
-  for that turn only, named each time, and the next request near the line is counted again.
+  `context_counted` event in `--json`), the engine is asked no more, and the last prompt's count is the estimate on that
+  engine until tongs exits. A count that times out, cannot connect, is cut mid-body or answers another status is the
+  estimate for that turn only, named each time, and the next request near the line is counted again.
 - **A refusal as too long is named, and tried once more.** A `400` of type `exceed_context_size_error` (with
   `n_prompt_tokens` and `n_ctx` where the server sends them), or an empty answer cut at `length` near the window, is a
   row with both numbers; the run compacts once and asks again inside the same turn (`--max-turns 1` still sends it; the
@@ -46,8 +46,21 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   the verdict (`match`, `smaller`, `larger`, `loaded`, `unknown`), and whether the count route answers, at the path it
   asked for the endpoint given (`docs/doctor.md`).
 
+### Start
+
+- **The pages a connect reads are asked at the same time.** `/v1/models` and `/props` go out together, then the window
+  pages, through one reader that every server page now goes through (`tongs server` and `doctor` included). With a fake
+  server that waits 20 ms before each answer, `tongs run` reached its first request in 50.2 ms instead of 71.6 ms on a
+  llama-server and in 74.5 ms instead of 90.4 ms on an Ollama (median of 10, `aarch64-unknown-linux-gnu`). An Ollama is
+  no longer also asked LM Studio's `/api/v1/models`. An unreachable `/props` still fails the connect as before.
+
 ### Chat
 
+- **`tongs chat --mode ask|edits|plan|all` starts a chat in that mode.** `--mode all` also needs `--allow-all` on the
+  same command line, or the command is refused with exit 64 naming it. The status line shows the mode from the first
+  frame, and on `-c` or `--session` the given mode replaces the saved one.
+- **A refusal outside the work folder or on a read-only folder says how to allow it.** The row names `--add-dir PATH`
+  (with `:ro`) and the config key `add_dirs`, in a live chat, a reopened one and on the standard error of `tongs run`.
 - **The thinking row says how long and about how many tokens:** while the model reasons, the live row reads
   `· thinking… (12s) · ~340 tokens` (the clock once a second has passed; the figure is an estimate from the text that has
   arrived, at four bytes a token, so it carries `~`), and the finished row keeps the figure (`· thought for 12s · ~340
@@ -75,6 +88,11 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ### Fixes
 
+- **A reopened session keeps the server's cached prefix.** `-c` and `--session` no longer send the thinking-budget probe
+  before the resumed request, so a single-slot server does not lose its cache to it. A turn cancelled with a partial
+  answer is closed before a `session_start` hook adds its text, so the next request starts with the same bytes as the
+  last one. Both are held by a test that compares the request prefixes across reasoning, tools, hooks, images and
+  reopening.
 - **CLI Tokio blocking pool bounded so idle threads return between turns (#31):**
   - Shared `app::build_runtime()` caps the Tokio `spawn_blocking` pool at `4` workers (derived from the four concurrent
     blocking lanes in a CLI process: active turn/tool/journal/DNS, history append, UI refresh/branch/mention/list, and
