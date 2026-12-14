@@ -1,0 +1,38 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tongs ∙ inspect  [all] thoughts  tools
+
+  ▸ tool    shell python3 - <<'EOF'…                                    212 ms
+
+  tool ∙ shell python3 - <<'EOF'…                                      1-17/24
+
+  tool: shell
+  status: ok
+  command:
+  python3 - <<'EOF'
+  def edit(p, pairs):
+      s = open(p).read()
+      for old, new in pairs:
+          if old not in s:
+              raise SystemExit(f"missing: {old}")
+          s = s.replace(old, new)
+      open(p, "w").write(s)
+  edit("src/parse.rs", [
+      ("fn parse(src: &str)", "fn parse(src: &str) -> Result<Vec<Item>,
+      Error>"),
+      ("scan(src)", "scan(src.trim())"),
+  ])
+  edit("src/lexer.rs", [
+  item 1/1  ∙  0 thoughts ∙ 1 tool                               lines 1-17/24
+--
+cursor (80, 23) hidden
+
+== styles, dark ==
+ 0: [0..5) accent+bold [5..8) faint [8..15) bold [17..22) accent+bold [22..39) ash
+ 2: [0..4) accent+bg:selected+bold [4..12) code+bg:selected+bold [12..36) bg:selected+bold [36..72) bg:selected [72..78) ash+bg:selected [78..80) bg:selected
+ 4: [0..2) bg:code [2..6) code+bg:code+bold [6..9) faint+bg:code [9..33) bg:code+bold [33..71) bg:code [71..78) ash+bg:code [78..80) bg:code
+ 6: [2..8) ash [8..13) code
+ 7: [2..10) ash
+ 8: [2..10) ash
+23: [10..15) faint [15..34) ash [65..80) ash

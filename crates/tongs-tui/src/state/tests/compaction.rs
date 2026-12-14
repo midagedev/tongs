@@ -91,7 +91,11 @@ fn a_compaction_is_a_turn_that_queues_the_next_message_and_stops_with_escape() {
         "a message typed meanwhile is queued, as behind any turn: nothing is sent"
     );
     assert_eq!(
-        s.mode.run().map(|run| run.queued.clone()),
+        s.mode.run().map(|run| run
+            .queued
+            .iter()
+            .map(|waiting| waiting.line.clone())
+            .collect::<Vec<_>>()),
         Some(vec![Queued::Message("next".to_owned())]),
         "and it waits in the queue"
     );

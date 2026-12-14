@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 · thought · ~8 tokens
   The target directory is stale.
-• read Cargo.toml (2s)
+• read Cargo.toml  2s
 ╭─ shell wants to run
 │  $ rm -rf target && cargo build --release
 │    in ~/src/parser
@@ -41,7 +41,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  0: [0..2) accent+bg:badge+bold [2..17) bg:badge
  2: [0..2) faint [2..9) ash+italic [9..12) faint [12..21) ash+italic
  3: [2..32) ash+italic
- 4: [0..1) Rgb(232, 98, 44) [2..3) Rgb(255, 196, 107)+bold [3..4) Rgb(255, 235, 200)+bold [4..5) Rgb(255, 196, 107)+bold [5..6) accent+bold [7..17) code [18..22) ash
+ 4: [0..1) Rgb(232, 98, 44) [2..3) Rgb(255, 196, 107)+bold [3..4) Rgb(255, 235, 200)+bold [4..5) Rgb(255, 196, 107)+bold [5..6) accent+bold [7..17) code [17..21) ash
  5: [0..3) accent [3..8) bold
  6: [0..3) accent [3..5) faint [5..43) code
  7: [0..3) accent [3..20) ash
@@ -58,7 +58,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  0: [0..2) accent+bg:badge+bold [2..17) bg:badge
  2: [0..2) faint [2..9) ash+italic [9..12) faint [12..21) ash+italic
  3: [2..32) ash+italic
- 4: [0..1) Rgb(186, 82, 26) [2..3) Rgb(156, 58, 0)+bold [3..4) hot+bold [4..5) Rgb(156, 58, 0)+bold [5..6) accent+bold [7..17) code [18..22) ash
+ 4: [0..1) Rgb(186, 82, 26) [2..3) Rgb(156, 58, 0)+bold [3..4) hot+bold [4..5) Rgb(156, 58, 0)+bold [5..6) accent+bold [7..17) code [17..21) ash
  5: [0..3) accent [3..8) bold
  6: [0..3) accent [3..5) faint [5..43) code
  7: [0..3) accent [3..20) ash

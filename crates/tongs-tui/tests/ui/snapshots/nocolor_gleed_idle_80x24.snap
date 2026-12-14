@@ -3,7 +3,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 ---
 › why does the parser test fail?
 
-∙ shell cargo test parser (2s)
+∙ shell cargo test parser  2s
 
 
 

@@ -1,0 +1,44 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tongs ∙ inspect  [all] thoughts  tools                   tab filter  n/p item  j/k scroll  esc close
+
+  ▸ tool    shell python3 - <<'EOF'…                                                        212 ms
+
+  tool ∙ shell python3 - <<'EOF'…                                                         23 lines
+
+  tool: shell
+  status: ok
+  command:
+  python3 - <<'EOF'
+  def edit(p, pairs):
+      s = open(p).read()
+      for old, new in pairs:
+          if old not in s:
+              raise SystemExit(f"missing: {old}")
+          s = s.replace(old, new)
+      open(p, "w").write(s)
+  edit("src/parse.rs", [
+      ("fn parse(src: &str)", "fn parse(src: &str) -> Result<Vec<Item>, Error>"),
+      ("scan(src)", "scan(src.trim())"),
+  ])
+  edit("src/lexer.rs", [
+      ("todo!()", "return Err(Error::Empty)"),
+  ])
+  edit("src/token.rs", [
+      ("Eof => 0", "Eof => 1"),
+  ])
+  print("edited three files")
+  EOF
+  item 1/1  ∙  0 thoughts ∙ 1 tool
+--
+cursor (34, 29) hidden
+
+== styles, dark ==
+ 0: [0..5) accent+bold [5..8) faint [8..15) bold [17..22) accent+bold [22..39) ash [61..67) ash [73..77) ash [83..89) ash [95..100) ash
+ 2: [0..4) accent+bg:selected+bold [4..12) code+bg:selected+bold [12..36) bg:selected+bold [36..92) bg:selected [92..98) ash+bg:selected [98..100) bg:selected
+ 4: [0..2) bg:code [2..6) code+bg:code+bold [6..9) faint+bg:code [9..33) bg:code+bold [33..90) bg:code [90..98) ash+bg:code [98..100) bg:code
+ 6: [2..8) ash [8..13) code
+ 7: [2..10) ash
+ 8: [2..10) ash
+29: [10..15) faint [15..34) ash

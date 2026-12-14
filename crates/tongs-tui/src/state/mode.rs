@@ -327,7 +327,7 @@ pub(crate) struct Run {
     pub(crate) activity: Activity,
     pub(crate) reasoning: Option<Reasoning>,
     pub(crate) tools: Vec<RunningTool>,
-    pub(crate) queued: Vec<Queued>,
+    pub(crate) queued: Vec<QueuedAt>,
     pub(crate) usage: Option<Reuse>,
     pub(crate) requests: u32,
     pub(crate) speed: Figures,
@@ -350,6 +350,12 @@ pub(crate) enum Queued {
     Message(String),
     Skill { prompt: String, typed: String },
     Shell(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct QueuedAt {
+    pub(crate) line: Queued,
+    pub(crate) since: Mono,
 }
 
 impl Queued {
@@ -1011,7 +1017,7 @@ impl Mode {
                 )
             }
             (Mode::Running(mut run), line) => {
-                run.queued.push(line);
+                run.queued.push(QueuedAt { line, since: now });
                 (Mode::Running(run), Sent::Queued)
             }
         }
@@ -1243,7 +1249,7 @@ impl Mode {
                     since,
                     reasoning,
                     tools,
-                    queued,
+                    queued: queued.into_iter().map(|waiting| waiting.line).collect(),
                     usage,
                     requests,
                     speed,
@@ -1594,7 +1600,7 @@ mod tests {
         let (mode, sent) = mode.submit(Queued::Message("then this".to_owned()), Mono(4));
         assert_eq!(sent, Sent::Queued, "a turn runs");
         assert!(
-            matches!(&mode, Mode::Running(run) if run.queued == [Queued::Message("then this".to_owned())]),
+            matches!(&mode, Mode::Running(run) if run.queued == [QueuedAt { line: Queued::Message("then this".to_owned()), since: Mono(4) }]),
             "the text waits behind it: {mode:?}"
         );
     }

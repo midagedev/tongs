@@ -1,0 +1,26 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tongs ∙ inspect  [all] thoughts  tools
+
+  ▸ tool    shell python3 - <…  212 ms
+
+  tool ∙ shell python3 - <<'E…  1-6/29
+  tool: shell
+  status: ok
+  command:
+  python3 - <<'EOF'
+  def edit(p, pairs):
+      s = open(p).read()
+  item 1/1  ∙  0 thoughts ∙ 1 tool
+--
+cursor (34, 11) hidden
+
+== styles, dark ==
+ 0: [0..5) accent+bold [5..8) faint [8..15) bold [17..22) accent+bold [22..39) ash
+ 2: [0..4) accent+bg:selected+bold [4..12) code+bg:selected+bold [12..30) bg:selected+bold [30..32) bg:selected [32..38) ash+bg:selected [38..40) bg:selected
+ 4: [0..2) bg:code [2..6) code+bg:code+bold [6..9) faint+bg:code [9..30) bg:code+bold [30..32) bg:code [32..38) ash+bg:code [38..40) bg:code
+ 5: [2..8) ash [8..13) code
+ 6: [2..10) ash
+ 7: [2..10) ash
+11: [10..15) faint [15..34) ash

@@ -7,7 +7,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   ▟ ▗▗▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
   ▜   ▛   qwen3.8-27b q4 ∙ bloomery
 
-∙ ! cargo build (3s)
+∙ ! cargo build  3s
 
 
 3s ───────────────────────── mode plan ─
@@ -24,7 +24,7 @@ Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=A
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
- 6: [0..1) Rgb(232, 98, 44) [2..3) accent+bold [4..15) code [16..20) ash
+ 6: [0..1) Rgb(232, 98, 44) [2..3) accent+bold [4..15) code [15..19) ash
  9: [0..2) ash [3..5) Rgb(232, 98, 44) [5..8) Rgb(194, 65, 42) [8..10) Rgb(232, 98, 44) [10..12) accent [12..13) Rgb(255, 196, 107) [13..14) Rgb(255, 235, 200) [14..15) accent [15..16) Rgb(194, 65, 42) [16..28) faint [29..34) ash [34..38) cold+bold [38..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash [26..40) ash
@@ -37,7 +37,7 @@ Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ans
  2: [3..5) accent [5..7) accent+inverse [10..25) accent+bold [26..29) accent+bold
  3: [2..3) accent [3..6) accent+inverse [6..7) accent [11..12) accent+bold [12..13) accent+bold+inverse [14..19) accent+bold [19..20) accent+bold+inverse [20..21) accent+bold [21..22) accent+bold+inverse [22..28) accent+bold [28..29) accent+bold+inverse
  4: [2..3) accent [3..6) accent+inverse [6..7) accent [7..10) faint [24..27) faint [27..35) ash
- 6: [0..1) Rgb(186, 82, 26) [2..3) accent+bold [4..15) code [16..20) ash
+ 6: [0..1) Rgb(186, 82, 26) [2..3) accent+bold [4..15) code [15..19) ash
  9: [0..2) ash [3..5) Rgb(186, 82, 26) [5..8) Rgb(194, 94, 53) [8..10) Rgb(186, 82, 26) [10..12) accent [12..13) Rgb(156, 58, 0) [13..14) hot [14..15) accent [15..16) Rgb(194, 94, 53) [16..28) faint [29..34) ash [34..38) cold+bold [38..40) faint
 10: [0..2) faint
 11: [6..10) ash [15..19) ash [26..40) ash

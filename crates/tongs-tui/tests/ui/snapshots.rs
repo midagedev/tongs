@@ -311,6 +311,56 @@ fn a_thought_shown_whole_at_100_and_60_columns() {
     }
 }
 
+#[test]
+fn the_inspector_shows_every_line_of_a_long_command_with_its_indent_at_every_size() {
+    let msgs = scenes::tool_shell_long_inspected();
+    for (cols, rows) in SIZES {
+        let mut played = play(&msgs, cols, rows, Theme::Dark, Depth::TrueColor);
+        let snapshot = format!(
+            "{}\n\n== styles, dark ==\n{}",
+            text_plane(&mut played.term),
+            style_plane(
+                &played.term,
+                Palette::new(Theme::Dark, Depth::TrueColor),
+                cols,
+                rows
+            )
+        );
+        insta::with_settings!({ snapshot_path => "snapshots", prepend_module_to_snapshot => false, omit_expression => true }, {
+            insta::assert_snapshot!(format!("tool_shell_long_inspected_{cols}x{rows}"), snapshot);
+        });
+    }
+}
+
+fn command_rows_of(msgs: &[Msg], cols: u16, rows: u16) -> Vec<String> {
+    let mut played = play(msgs, cols, rows, Theme::Dark, Depth::TrueColor);
+    let text = text_plane(&mut played.term);
+    let mut shown = Vec::new();
+    for line in text.lines().skip_while(|line| !line.starts_with("✓ shell")) {
+        shown.push(line.to_owned());
+        if line.contains("more") {
+            break;
+        }
+    }
+    shown
+}
+
+#[test]
+fn a_reopened_session_draws_a_long_command_as_the_live_turn_did() {
+    for (cols, rows) in SIZES {
+        let live = command_rows_of(&scenes::tool_shell_long(), cols, rows);
+        assert!(
+            live.len() >= 9,
+            "{cols}x{rows}: the row, seven lines and the count are found: {live:?}"
+        );
+        assert_eq!(
+            live,
+            command_rows_of(&scenes::tool_shell_restored(), cols, rows),
+            "{cols}x{rows}: the same rows in a reopened session"
+        );
+    }
+}
+
 fn sgr_params(bytes: &[u8]) -> Vec<Vec<u32>> {
     let mut out = Vec::new();
     let mut i = 0;
@@ -599,4 +649,52 @@ fn skills_start_row_and_slash_skills_snapshots_at_100x30_and_40x12() {
             });
         }
     }
+}
+
+fn running_row(term: &mut Term) -> Option<String> {
+    text_plane(term)
+        .lines()
+        .find(|line| line.contains("shell cargo test"))
+        .map(str::to_owned)
+}
+
+#[test]
+fn a_running_row_keeps_counting_on_the_second_with_reduced_motion() {
+    let mut ui = Ui::new(Config {
+        cols: 80,
+        rows: 24,
+        theme: Theme::Dark,
+        depth: Depth::TrueColor,
+        motion: Motion::Reduced,
+        keys: Keys::Disambiguated,
+    });
+    let mut term = Term::new(80, 24);
+    term.feed(&tongs_tui::setup(tongs_tui::Keys::Legacy));
+    let mut last = 0;
+    for msg in scenes::tool_running_1s() {
+        if let Msg::Tick { at } = &msg {
+            last = at.0;
+        }
+        ui.apply(msg);
+        term.feed(&ui.render());
+    }
+    let next = ui.tick_interval();
+    assert!(
+        next.is_some_and(|ms| (1..=1_000).contains(&ms)),
+        "reduced motion still asks for a tick within the second: {next:?}"
+    );
+    let first = running_row(&mut term);
+    ui.apply(Msg::Tick {
+        at: tongs_tui::Mono(last + 1_000),
+    });
+    term.feed(&ui.render());
+    let second = running_row(&mut term);
+    assert_eq!(
+        (first.as_deref(), second.as_deref()),
+        (
+            Some("● shell cargo test --workspace  1s"),
+            Some("● shell cargo test --workspace  2s")
+        ),
+        "the number on the running row turns on the second"
+    );
 }

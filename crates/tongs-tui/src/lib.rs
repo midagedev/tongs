@@ -4,6 +4,7 @@ mod approval;
 mod art;
 mod buffer;
 mod cards;
+mod command;
 mod composer;
 mod esc;
 mod event;

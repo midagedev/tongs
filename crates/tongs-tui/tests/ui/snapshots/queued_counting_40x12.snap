@@ -1,0 +1,43 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+› why does the parser test fail?
+
+The parser fails on the empty input
+case.▍
+
+
+
+4s ─────────────────────────────────────
+›
+  ↳ and update the docs · queued 4s
+  ↳ then run clippy on the … · queued 1s
+  ↑ edit queued  esc stop
+--
+cursor (2, 8)
+
+== styles, dark ==
+TrueColor: accent=Rgb(255, 143, 64) hot=Rgb(255, 212, 147) ash=Rgb(163, 157, 150) faint=Rgb(94, 88, 83) cold=Rgb(148, 168, 191) ok=Rgb(140, 198, 110) warn=Rgb(233, 196, 106) error=Rgb(255, 123, 114) code=Rgb(130, 174, 219) link=Rgb(130, 174, 219)
+Ansi256: accent=Indexed(208) hot=Indexed(222) ash=Indexed(247) faint=Indexed(240) cold=Indexed(109) ok=Indexed(113) warn=Indexed(185) error=Indexed(203) code=Indexed(110) link=Indexed(110)
+Ansi16: accent=Ansi(11) hot=Ansi(11) ash=Default faint=Default cold=Ansi(6) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(6) link=Ansi(6)
+ 0: [0..2) accent+bg:badge+bold [2..32) bg:badge
+ 2: [24..35) bold
+ 3: [5..6) Rgb(194, 65, 42)
+ 7: [0..2) ash [3..5) Rgb(232, 98, 44) [5..7) Rgb(194, 65, 42) [7..9) Rgb(160, 64, 42) [9..32) faint [32..35) Rgb(160, 64, 42) [35..37) Rgb(194, 65, 42) [37..39) Rgb(232, 98, 44) [39..40) accent
+ 8: [0..2) faint
+ 9: [0..4) faint [23..26) faint [26..35) ash
+10: [0..4) faint [28..31) faint [31..40) ash
+11: [4..15) ash [21..25) ash
+
+== styles, light ==
+TrueColor: accent=Rgb(176, 69, 0) hot=Rgb(138, 46, 0) ash=Rgb(107, 101, 95) faint=Rgb(168, 160, 152) cold=Rgb(74, 101, 128) ok=Rgb(53, 110, 36) warn=Rgb(138, 90, 0) error=Rgb(179, 38, 30) code=Rgb(47, 103, 151) link=Rgb(47, 103, 151)
+Ansi256: accent=Indexed(94) hot=Indexed(88) ash=Indexed(241) faint=Indexed(247) cold=Indexed(60) ok=Indexed(22) warn=Indexed(58) error=Indexed(124) code=Indexed(24) link=Indexed(24)
+Ansi16: accent=Ansi(3) hot=Ansi(1) ash=Default faint=Default cold=Ansi(4) ok=Ansi(2) warn=Ansi(3) error=Ansi(1) code=Ansi(4) link=Ansi(4)
+ 0: [0..2) accent+bg:badge+bold [2..32) bg:badge
+ 2: [24..35) bold
+ 3: [5..6) Rgb(194, 94, 53)
+ 7: [0..2) ash [3..5) Rgb(186, 82, 26) [5..7) Rgb(194, 94, 53) [7..9) Rgb(196, 122, 94) [9..32) faint [32..35) Rgb(196, 122, 94) [35..37) Rgb(194, 94, 53) [37..39) Rgb(186, 82, 26) [39..40) accent
+ 8: [0..2) faint
+ 9: [0..4) faint [23..26) faint [26..35) ash
+10: [0..4) faint [28..31) faint [31..40) ash
+11: [4..15) ash [21..25) ash

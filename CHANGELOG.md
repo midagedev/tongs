@@ -21,6 +21,21 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   arrived, at four bytes a token, so it carries `~`), and the finished row keeps the figure (`· thought for 12s · ~340
   tokens`) in every form, in a reopened session too. On a narrow terminal the token figure gives way before the clock
   (`docs/chat.md`).
+- **A command of several lines is shown as lines (`tongs chat`):** a heredoc or a script used to print as one row, each
+  line break drawn as `␊` and the rest cut with `…`. The tool row now holds the tool, the command's first line and the
+  time; the later lines stand under it with their own indent, at most eight lines of the command in all, then a dim
+  `… +N more lines · ctrl-x shows the call`, and a line wider than the screen is cut with `…`. `Ctrl-X` shows the whole
+  command with every line's indent (it dropped the indent before). The approval card shows each line on its own row,
+  a long line wrapping under its own indent, and its `v` view wraps the command within the screen's width. A reopened
+  session and the scrollback hold the same rows; `tongs run` keeps its one plain line per call.
+- **A running step counts its seconds in the place the finished row puts its time (`tongs chat`):** the row of a
+  running tool (every tool, MCP included), a `!` line and a model switch read `● shell cargo test  42s` from the first
+  second on (a call that ends sooner shows no number), where the row used to count in parentheses from zero and draw a
+  multi-line command as one `␊`-joined text (now its first line and `…`, in the row and in the title of its `Ctrl-X`
+  entry). The stop on its way counts too (`stopping… (42s)`, it said no number), and a message queued behind a turn
+  says how long it has waited (`queued 12s, sends when this turn ends`). Reduced motion keeps all of them: a counter
+  turns on the second.
+
 ### Fixes
 
 - **CLI Tokio blocking pool bounded so idle threads return between turns (#31):**

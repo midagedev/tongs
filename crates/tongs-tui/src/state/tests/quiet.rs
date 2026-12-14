@@ -97,7 +97,7 @@ fn a_running_tool_and_the_row_that_counts_the_rest_stand_on_no_band_and_time_qui
     let rows = drawn(&s);
     let tool = row_with(&rows, "shell cargo test parser");
     assert_no_band(tool, "a running tool");
-    assert_quiet_clock(tool, "(3s)", s.palette, "a running tool");
+    assert_quiet_clock(tool, "3s", s.palette, "a running tool");
     assert_no_band(
         row_with(&rows, "more running"),
         "the row that counts the rest",
@@ -113,7 +113,7 @@ fn a_running_shell_stands_on_no_band_and_times_quietly() {
     let rows = drawn(&s);
     let shell = row_with(&rows, "! sleep 9");
     assert_no_band(shell, "a running !shell");
-    assert_quiet_clock(shell, "(3s)", s.palette, "a running !shell");
+    assert_quiet_clock(shell, "3s", s.palette, "a running !shell");
 }
 
 #[test]

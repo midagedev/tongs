@@ -108,6 +108,26 @@ is built.
   Every other tool (`shell`, `edit`, `write`, `move`, `page`, MCP, `todo`, memory) keeps one row per call, `Ctrl-X`
   inspect keeps one entry per call, and `tongs run` keeps one plain line per call.
 
+  A command of several lines (a heredoc, a script) is shown as lines, not as one row with each line break drawn as `␊`.
+  The row's first line holds the tool, the command's first line and the time; the later lines stand under it, in the
+  command's colour and each with its own indent, at most eight lines of the command in all, then one dim row
+  (`… +12 more lines · ctrl-x shows the call`). A line wider than the screen is cut with `…`, a trailing line break adds
+  no row, and a control character is still drawn as its picture. `Ctrl-X` shows the whole command, every line with its
+  indent. The approval card for such a command puts each line on its own row, a line wider than the card wraps under
+  its own indent, and nothing is cut but by the screen's height (`… N more lines · v shows all`); `v` shows the whole
+  command and scrolls. A reopened session and the scrollback hold the same rows. Any other tool whose argument holds
+  line breaks (a `remember` note, MCP arguments written over several lines) is shown the same way; `tongs run` keeps
+  its one plain line per call.
+
+  A call that is running counts its seconds in the place the finished row puts its time (`● shell cargo test  42s`, then `1m15s`), from the first second on, so a call that ends sooner flashes no number and the row
+  does not move when the call ends. It holds for every tool (MCP included), for a `!` line and for the `connecting to`
+  row of a model switch; a command of several lines shows its first line and `…` there, and the same in the title of
+  its `Ctrl-X` entry. The turn's own clock is on the status line (`working (42s)`, or the bare time while another row
+  carries the ember; `waiting: first token (3s)`, `waiting: tool shell (42s)`, `waiting: approval (9s)`), the stop on
+  its way keeps counting it (`stopping… (42s)`), and a message queued behind the turn says how long it has waited
+  (`queued 12s, sends when this turn ends`). `TONGS_REDUCED_MOTION=1` keeps every one of these counters: a number is
+  not movement, and it turns on the second.
+
   Every successful `write` or `edit` commits its row with its `+a −r` size and its applied change beneath it—whether
   approved on a card or allowed in `edits` or `all` mode—indented without the card's bracket, with one context line
   above and below each hunk, at most 8 diff rows per call, and one dim row (`… N more lines · ctrl-x shows the call`)

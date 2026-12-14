@@ -1,0 +1,13 @@
+---
+source: crates/tongs-tui/tests/ui/snapshots.rs
+---
+tongs ∙ inspect  [a…
+  ▸ tool    212 ms
+  tool: shell
+--
+cursor (13, 2) hidden
+
+== styles, dark ==
+ 0: [0..5) accent+bold [5..8) faint [8..15) bold [17..20) accent+bold
+ 1: [0..4) accent+bg:selected+bold [4..12) code+bg:selected+bold [12..18) ash+bg:selected [18..20) bg:selected
+ 2: [2..8) ash [8..13) code

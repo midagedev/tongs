@@ -1300,7 +1300,7 @@ fn a_card_a_stop_and_a_finished_turn_hold_the_eyes_and_a_bare_rule_has_none() {
     );
     assert_eq!(
         rule(&stopping).text,
-        ruled("╺╺ stopping…", COLS),
+        ruled("╺╺ stopping… (0s)", COLS),
         "the stop's word after the eyes and a space: {:?}",
         rule(&stopping).text
     );
@@ -1383,7 +1383,7 @@ fn from_forty_one_columns_the_rule_has_the_eyes_and_below_it_the_words_take_thei
         send(s);
         reduce(s, Msg::Key(Key::plain(KeyCode::Esc)));
     });
-    assert!(wide.starts_with("╺╺ stopping… ─"), "{wide:?}");
+    assert!(wide.starts_with("╺╺ stopping… (0s) ─"), "{wide:?}");
     assert_eq!(narrow, strip(&wide), "a stop");
     let (wide, narrow) = pair(|s| {
         send(s);

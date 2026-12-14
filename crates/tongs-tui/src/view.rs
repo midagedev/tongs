@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use crate::approval::{Approval, CardView, approval_height, approval_rows, draw_whole};
 use crate::buffer::Buffer;
 use crate::cards::{thinking_head, thought_room, thought_rows};
+use crate::command;
 use crate::composer::{PROMPT_WIDTH, Position, SearchView, VisualRow};
 use crate::event::{Cost, Mono, Tail};
 use crate::gleed::{EYES_COLS, Eyes};
@@ -21,7 +22,7 @@ use crate::show::{Row, ShowKey, Thinking};
 use crate::slash::Offer;
 use crate::slash::rows::{Form, command_popup_rows, completion_forms};
 use crate::state::{
-    Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, Run, RunningTool, Stage,
+    Activity, After, Compose, Editing, Ember, Mode, Overlay, QueuedAt, Run, RunningTool, Stage,
     State, THEME_PULSE_TICKS, Work,
 };
 use crate::status::{
@@ -198,7 +199,7 @@ fn running_tools(state: &State) -> &[RunningTool] {
     state.mode.run().map_or(&[], |run| run.tools.as_slice())
 }
 
-fn queued(state: &State) -> &[Queued] {
+fn queued(state: &State) -> &[QueuedAt] {
     state.mode.run().map_or(&[], |run| run.queued.as_slice())
 }
 
@@ -272,7 +273,10 @@ fn status_left(state: &State, plan: Plan, width: u16) -> Option<Line> {
             stage: Stage::Stopping,
             ..
         } => {
-            lead.push_text("stopping…", palette.style(Role::Dim));
+            lead.push_text(
+                &format!("stopping… ({})", elapsed(state.now.since(run.since))),
+                palette.style(Role::Dim),
+            );
             lead
         }
         Activity::Free {
@@ -887,18 +891,24 @@ fn draw_queued(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     let palette = state.palette;
     let shown = usize::from(rows);
     let queued = queued(state);
-    for (slot, text) in queued.iter().take(shown).enumerate() {
+    for (slot, waiting) in queued.iter().take(shown).enumerate() {
         let more = if slot + 1 == shown {
             queued.len() - shown
         } else {
             0
         };
-        let typed = text.typed();
+        let typed = waiting.line.typed();
         let first_line = typed.lines().next().unwrap_or("");
-        let note = if more > 0 {
-            format!("queued, +{more} more")
+        let waited = state.now.since(waiting.since);
+        let word = if waited >= LIVE_COUNTER_FROM_MS {
+            format!("queued {}", elapsed(waited))
         } else {
-            "queued, sends when this turn ends".to_owned()
+            "queued".to_owned()
+        };
+        let note = if more > 0 {
+            format!("{word}, +{more} more")
+        } else {
+            format!("{word}, sends when this turn ends")
         };
         let form = |note: &str| {
             let mut line = Line::styled("  ↳ ", palette.style(Role::Faint));
@@ -907,15 +917,15 @@ fn draw_queued(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
             line.push_text(note, palette.style(Role::Dim));
             line
         };
-        let line = [form(&note), form("queued")]
+        let line = [form(&note), form(&word)]
             .into_iter()
             .find(|line| line.width() <= width)
             .unwrap_or_else(|| {
                 let mut line = Line::styled("  ↳ ", palette.style(Role::Faint));
-                let room = width.saturating_sub(line.width() + 9);
+                let room = width.saturating_sub(line.width() + 3 + display_width(&word));
                 line.append(&Line::styled(first_line, palette.style(Role::Text)).truncated(room));
                 line.push_text(" · ", palette.style(Role::Faint));
-                line.push_text("queued", palette.style(Role::Dim));
+                line.push_text(&word, palette.style(Role::Dim));
                 line.truncated(width)
             });
         buf.put_line(0, y + u16::try_from(slot).unwrap_or(0), &line, width);
@@ -967,6 +977,10 @@ fn draw_tools(state: &State, buf: &mut Buffer, y: u16, rows: u16) {
     }
 }
 
+// PIN(2026-12-14): design value (owner): a running row counts from one second, so a call that ends sooner flashes no
+// number.
+const LIVE_COUNTER_FROM_MS: u64 = 1_000;
+
 fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono>) -> Line {
     let width = state.cols;
     let palette = state.palette;
@@ -980,18 +994,21 @@ fn live_row(state: &State, name: &str, command: Option<&str>, since: Option<Mono
         palette,
         Emphasis::Bold,
     ));
-    let tail = since.map(|since| format!("({})", elapsed(state.now.since(since))));
-    let tail_w = tail.as_deref().map_or(0, |t| display_width(t) + 1);
+    let tail = since
+        .map(|since| state.now.since(since))
+        .filter(|ms| *ms >= LIVE_COUNTER_FROM_MS)
+        .map(|ms| format!("  {}", elapsed(ms)));
+    let tail_w = tail.as_deref().map_or(0, display_width);
     let room = width.saturating_sub(line.width() + tail_w + 1);
     if let Some(command) = command {
-        let shown = Line::styled(command, palette.style(Role::Code)).truncated(room);
+        let shown =
+            Line::styled(&command::headline(command), palette.style(Role::Code)).truncated(room);
         if !shown.is_empty() {
             line.push_text(" ", Style::DEFAULT);
             line.append(&shown);
         }
     }
     if let Some(tail) = tail {
-        line.push_text(" ", Style::DEFAULT);
         line.push_text(&tail, palette.style(Role::Dim));
     }
     line.truncated(width)

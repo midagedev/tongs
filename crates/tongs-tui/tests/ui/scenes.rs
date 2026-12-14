@@ -895,6 +895,27 @@ pub(crate) fn all() -> Vec<(&'static str, Vec<Msg>)> {
         ("fold", fold()),
         ("edit_after", edit_after()),
     ]
+    .into_iter()
+    .chain(command_scenes())
+    .collect()
+}
+
+fn command_scenes() -> Vec<(&'static str, Vec<Msg>)> {
+    vec![
+        ("tool_shell_heredoc", tool_shell_heredoc()),
+        ("tool_shell_long", tool_shell_long()),
+        ("tool_shell_one_line", tool_shell_one_line()),
+        ("tool_shell_wide", tool_shell_wide()),
+        ("tool_shell_interrupted", tool_shell_interrupted()),
+        ("tool_running_0s", tool_running_0s()),
+        ("tool_running_1s", tool_running_1s()),
+        ("tool_running_75s", tool_running_75s()),
+        ("tool_running_other", tool_running_other()),
+        ("tool_running_lines", tool_running_lines()),
+        ("queued_counting", queued_counting()),
+        ("approval_shell_lines", approval_shell_lines()),
+        ("approval_shell_lines_whole", approval_shell_lines_whole()),
+    ]
 }
 
 const TODO_FOUR: [(&str, Mark); 4] = [
@@ -2455,6 +2476,182 @@ pub(crate) fn edit_after() -> Vec<Msg> {
     s.stream("Handled empty and blank input in parse.rs.", 40)
         .ended(Stop::Done)
         .wait(SETTLED_MS);
+    s.msgs
+}
+
+const HEREDOC: &str = "python3 - <<'EOF'\n    print(\"hello\")\nEOF\n";
+
+const LONG_SCRIPT: [&str; 20] = [
+    "python3 - <<'EOF'",
+    "def edit(p, pairs):",
+    "    s = open(p).read()",
+    "    for old, new in pairs:",
+    "        if old not in s:",
+    "            raise SystemExit(f\"missing: {old}\")",
+    "        s = s.replace(old, new)",
+    "    open(p, \"w\").write(s)",
+    "edit(\"src/parse.rs\", [",
+    "    (\"fn parse(src: &str)\", \"fn parse(src: &str) -> Result<Vec<Item>, Error>\"),",
+    "    (\"scan(src)\", \"scan(src.trim())\"),",
+    "])",
+    "edit(\"src/lexer.rs\", [",
+    "    (\"todo!()\", \"return Err(Error::Empty)\"),",
+    "])",
+    "edit(\"src/token.rs\", [",
+    "    (\"Eof => 0\", \"Eof => 1\"),",
+    "])",
+    "print(\"edited three files\")",
+    "EOF",
+];
+
+const WIDE_SCRIPT: &str = "cargo test --workspace --no-fail-fast -- --test-threads=1 --nocapture parser lexer scanner token recovery diagnostics spans\n    RUST_LOG=debug RUST_BACKTRACE=1 cargo run --release -- --config configs/staging.toml --verbose --trace-requests --out target/trace.json\n\techo done\x1b[31m\r";
+
+fn script_turn<'a>(s: &'a mut Script, command: &str, took_ms: u64) -> &'a mut Script {
+    s.typed("apply the edits").enter().wait(160);
+    tool(s, 1, "shell", command).wait(240);
+    finished(s, 1, ToolOutcome::Done { exit: Some(0) }, Some(took_ms)).wait(80);
+    s.stream("Applied.", 40).ended(Stop::Done).wait(SETTLED_MS)
+}
+
+pub(crate) fn tool_shell_heredoc() -> Vec<Msg> {
+    let mut s = Script::new();
+    script_turn(&mut s, HEREDOC, 58);
+    s.msgs
+}
+
+pub(crate) fn tool_shell_long() -> Vec<Msg> {
+    let mut s = Script::new();
+    script_turn(&mut s, &LONG_SCRIPT.join("\n"), 212);
+    s.msgs
+}
+
+pub(crate) fn tool_shell_long_inspected() -> Vec<Msg> {
+    let mut s = Script::new();
+    script_turn(&mut s, &LONG_SCRIPT.join("\n"), 212);
+    s.key(Key::ctrl('x')).wait(160);
+    s.msgs
+}
+
+pub(crate) fn tool_shell_one_line() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("check the format").enter().wait(160);
+    tool(&mut s, 1, "shell", "cargo fmt --check").wait(240);
+    finished(&mut s, 1, ToolOutcome::Done { exit: Some(1) }, Some(840)).wait(80);
+    tool(&mut s, 2, "shell", "ls src\n").wait(240);
+    finished(&mut s, 2, ToolOutcome::Done { exit: Some(0) }, Some(12)).wait(80);
+    s.stream("Formatting needs a pass.", 40)
+        .ended(Stop::Done)
+        .wait(SETTLED_MS);
+    s.msgs
+}
+
+pub(crate) fn tool_shell_wide() -> Vec<Msg> {
+    let mut s = Script::new();
+    script_turn(&mut s, WIDE_SCRIPT, 3_400);
+    s.msgs
+}
+
+pub(crate) fn tool_shell_restored() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.ev(UiEvent::Resumed {
+        turns: 1,
+        warm: Some(Tokens(9_200)),
+        will_reread: Some(Tokens(0)),
+        seconds: None,
+    });
+    s.ev(UiEvent::UserMessage {
+        text: "apply the edits".to_owned(),
+    });
+    s.ev(UiEvent::TurnRestored);
+    tool(&mut s, 1, "shell", &LONG_SCRIPT.join("\n"));
+    finished(&mut s, 1, ToolOutcome::Done { exit: Some(0) }, Some(212));
+    s.text("Applied.");
+    s.ended(Stop::Done).wait(80);
+    s.msgs
+}
+
+pub(crate) fn tool_shell_interrupted() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("apply the edits").enter().wait(160);
+    tool(&mut s, 1, "shell", HEREDOC).wait(1_600);
+    s.code(KeyCode::Esc).wait(160);
+    s.ended(Stop::Cancelled).wait(80);
+    s.msgs
+}
+
+fn running_turn<'a>(s: &'a mut Script, name: &str, command: &str, for_ms: u64) -> &'a mut Script {
+    s.typed("run it").enter().wait(160);
+    tool(s, 1, name, command).wait(for_ms)
+}
+
+pub(crate) fn tool_running_0s() -> Vec<Msg> {
+    let mut s = Script::new();
+    running_turn(&mut s, "shell", "cargo test --workspace", 960);
+    s.msgs
+}
+
+pub(crate) fn tool_running_1s() -> Vec<Msg> {
+    let mut s = Script::new();
+    running_turn(&mut s, "shell", "cargo test --workspace", 1_000);
+    s.msgs
+}
+
+pub(crate) fn tool_running_75s() -> Vec<Msg> {
+    let mut s = Script::new();
+    running_turn(&mut s, "shell", "cargo test --workspace", 75_000);
+    s.msgs
+}
+
+pub(crate) fn tool_running_other() -> Vec<Msg> {
+    let mut s = Script::new();
+    running_turn(&mut s, "fetch", "docs.rs/nom/latest/nom/", 12_000);
+    s.msgs
+}
+
+pub(crate) fn tool_running_lines() -> Vec<Msg> {
+    let mut s = Script::new();
+    running_turn(&mut s, "shell", HEREDOC, 3_000);
+    s.msgs
+}
+
+pub(crate) fn queued_counting() -> Vec<Msg> {
+    let mut s = Script::new();
+    s.typed("why does the parser test fail?").enter().wait(160);
+    s.stream("The parser fails on the **empty input** case.", 40);
+    s.typed("and update the docs").enter().wait(2_200);
+    s.typed("then run clippy on the whole workspace please")
+        .enter()
+        .wait(1_800);
+    s.msgs
+}
+
+const APPROVED_LINES: &str = "for f in generated/*.rs; do\n    echo \"tidying $f\"\n    sed -i 's/old_name/new_name/g' \"$f\"\ndone\ngit add -A && git commit -m \"rename old_name to new_name across every generated file in the parser crate and its tests\"";
+
+fn approval_lines(s: &mut Script) -> &mut Script {
+    s.typed("tidy the generated files").enter().wait(160);
+    s.ev(UiEvent::ApprovalRequested {
+        id: 2,
+        tool: "shell".to_owned(),
+        ask: Ask::Command {
+            command: APPROVED_LINES.to_owned(),
+            folder: Some("~/src/parser".to_owned()),
+        },
+        always: Some("this command in ~/src/parser".to_owned()),
+        guard: None,
+    })
+    .wait(2_000)
+}
+
+pub(crate) fn approval_shell_lines() -> Vec<Msg> {
+    let mut s = Script::new();
+    approval_lines(&mut s);
+    s.msgs
+}
+
+pub(crate) fn approval_shell_lines_whole() -> Vec<Msg> {
+    let mut s = Script::new();
+    approval_lines(&mut s);
+    s.code(KeyCode::Char('v')).wait(240);
     s.msgs
 }
 

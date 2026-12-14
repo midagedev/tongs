@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 
 use crate::buffer::Buffer;
+use crate::command;
 use crate::event::ToolFilter;
 use crate::layout::window_slice;
 use crate::msg::{Key, KeyCode};
@@ -173,7 +174,7 @@ impl InspectLog {
         took_ms: Option<u64>,
     ) {
         let title = match command {
-            Some(cmd) if !cmd.is_empty() => format!("{name} {cmd}"),
+            Some(cmd) if !cmd.is_empty() => format!("{name} {}", command::headline(cmd)),
             _ => name.to_owned(),
         };
         let mut body = format!("tool: {name}\nstatus: {outcome}");
@@ -626,15 +627,31 @@ fn format_list_row(entry: &InspectEntry, selected: bool, width: u16, palette: Pa
     }
 }
 
+// PIN(2026-12-14): design value, the room `approval.rs` keeps for a hung row (`HANG_MIN_ROOM`): a wrapped line keeps its
+// indent while this many cells of text still fit beside it.
+const INDENT_MIN_ROOM: u16 = 4;
+
 fn wrap_body(body: &str, width: u16) -> Vec<String> {
     let mut out = Vec::new();
     for raw in body.lines() {
         let cleaned = clean(raw);
-        if cleaned.is_empty() {
+        let text = cleaned.trim_start_matches(' ');
+        if text.is_empty() {
             out.push(String::new());
-        } else {
-            out.extend(wrap_words(&cleaned, width));
+            continue;
         }
+        let indent = u16::try_from(cleaned.len() - text.len()).unwrap_or(u16::MAX);
+        let indent = if indent.saturating_add(INDENT_MIN_ROOM) <= width {
+            indent
+        } else {
+            0
+        };
+        let pad = " ".repeat(usize::from(indent));
+        out.extend(
+            wrap_words(text, width - indent)
+                .into_iter()
+                .map(|row| format!("{pad}{row}")),
+        );
     }
     out
 }

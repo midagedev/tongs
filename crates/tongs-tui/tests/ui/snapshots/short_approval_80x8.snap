@@ -1,7 +1,7 @@
 ---
 source: crates/tongs-tui/tests/ui/short.rs
 ---
- 0|• read Cargo.toml (2s)
+ 0|• read Cargo.toml  2s
  1|╭─ shell wants to run
  2|│  $ rm -rf target && cargo build --release
  3|│    in ~/src/parser

@@ -1,4 +1,5 @@
 use crate::buffer::Buffer;
+use crate::command;
 use crate::event::{Ask, Mono};
 use crate::msg::{Decision, Key, KeyCode};
 use crate::sessions::{hints, put_pair};
@@ -741,11 +742,33 @@ fn body_row(arm: Arm, content: &Line, width: u16, palette: Palette) -> Line {
     line.truncated(width).with_fill_color(content.fill())
 }
 
+fn command_parts(text: &str, inner: u16, palette: Palette) -> Vec<Line> {
+    let code = palette.style(Role::Code);
+    command::body(text)
+        .split('\n')
+        .flat_map(|line| {
+            let cleaned = clean(line);
+            let words = cleaned.trim_start_matches(' ');
+            let indent = u16::try_from(cleaned.len() - words.len()).unwrap_or(u16::MAX);
+            let hang = if indent.saturating_add(HANG_MIN_ROOM) <= inner {
+                indent
+            } else {
+                0
+            };
+            let pad = " ".repeat(usize::from(hang));
+            wrap_words(words, inner - hang)
+                .into_iter()
+                .map(move |part| Line::styled(&format!("{pad}{part}"), code))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
 fn command_rows(text: &str, folder: Option<&str>, inner: u16, palette: Palette) -> Vec<Line> {
     let mut rows = Vec::new();
-    for (i, part) in wrap_words(&clean(text), inner).into_iter().enumerate() {
+    for (i, part) in command_parts(text, inner, palette).iter().enumerate() {
         let mut line = Line::styled(if i == 0 { "$ " } else { "  " }, palette.style(Role::Faint));
-        line.push_text(&part, palette.style(Role::Code));
+        line.append(part);
         rows.push(line);
     }
     if let Some(folder) = folder {
@@ -769,13 +792,18 @@ fn guard_rows(approval: &Approval, inner: u16, palette: Palette) -> Vec<Line> {
 }
 
 fn body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Line> {
-    hung_body(approval, cols, inner, palette)
+    hung_body(approval, cols, (inner, inner), palette)
         .into_iter()
         .map(|row| row.line)
         .collect()
 }
 
-fn hung_body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Vec<Hung> {
+fn hung_body(
+    approval: &Approval,
+    cols: u16,
+    (inner, command_inner): (u16, u16),
+    palette: Palette,
+) -> Vec<Hung> {
     let flush = |rows: Vec<Line>| rows.into_iter().map(Hung::flush).collect::<Vec<_>>();
     let mut rows = flush(guard_rows(approval, inner, palette));
     match &approval.ask {
@@ -783,7 +811,7 @@ fn hung_body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Ve
             rows.extend(flush(command_rows(
                 command,
                 folder.as_deref(),
-                inner,
+                command_inner,
                 palette,
             )));
         }
@@ -791,7 +819,7 @@ fn hung_body(approval: &Approval, cols: u16, inner: u16, palette: Palette) -> Ve
             rows.extend(flush(command_rows(
                 arguments,
                 Some(&format!("MCP server {server}")),
-                inner,
+                command_inner,
                 palette,
             )));
         }
@@ -845,6 +873,7 @@ fn whole_inner(width: u16) -> u16 {
 }
 
 const HANG_MIN_ROOM: u16 = 4;
+const COMMAND_MARK_CELLS: u16 = 2;
 
 fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
     let mut out = vec![Line::new()];
@@ -887,7 +916,8 @@ fn wrap_cells(line: &Line, hang: &Line, width: u16) -> Vec<Line> {
 
 fn whole_rows(approval: &Approval, width: u16, palette: Palette) -> Vec<Line> {
     let inner = whole_inner(width);
-    let mut rows: Vec<Line> = hung_body(approval, width, inner, palette)
+    let rooms = (inner, inner.saturating_sub(COMMAND_MARK_CELLS));
+    let mut rows: Vec<Line> = hung_body(approval, width, rooms, palette)
         .iter()
         .flat_map(|row| wrap_cells(&row.line, &row.hang, inner))
         .collect();

@@ -117,8 +117,7 @@ fn the_live_row_names_the_command_and_the_time_while_it_runs() {
     );
     let (rows, _) = screen(&s);
     assert!(
-        rows.iter()
-            .any(|row| row.contains("! sleep 30") && row.contains("(3s)")),
+        rows.iter().any(|row| row.ends_with("! sleep 30  3s")),
         "the running command has a live row with its clock: {rows:?}"
     );
     assert!(

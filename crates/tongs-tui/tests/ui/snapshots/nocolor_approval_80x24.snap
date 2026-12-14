@@ -5,7 +5,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
 
 · thought · ~8 tokens
   The target directory is stale.
-• read Cargo.toml (2s)
+• read Cargo.toml  2s
 ╭─ shell wants to run
 │  $ rm -rf target && cargo build --release
 │    in ~/src/parser

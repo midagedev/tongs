@@ -20,6 +20,7 @@ use crate::cards::{
     switched_line, thought_head, thought_room, thought_rows, tool_done, tool_done_annotated,
     tool_done_read, tool_done_sized, tool_reason,
 };
+use crate::command;
 use crate::composer::{
     Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
 };
@@ -50,8 +51,8 @@ use crate::todo::{End, TodoList};
 use crate::tree::TreeModel;
 use crate::view::{LIVE_THOUGHT_DELAY_MS, needed, plan};
 pub(crate) use mode::{
-    Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, Reasoning, Run, RunningTool,
-    Stage, Work,
+    Activity, After, Compose, Editing, Ember, Mode, Overlay, Queued, QueuedAt, Reasoning, Run,
+    RunningTool, Stage, Work,
 };
 use mode::{Asked, EditFate, Ending, Finished, Keyed, Opened, Rule, Sent, Wanted};
 
@@ -345,6 +346,27 @@ impl Fold {
     }
 }
 
+fn with_read_span(command: &mut Option<String>, read: Option<ReadSpan>) -> Option<usize> {
+    match read {
+        Some(ReadSpan::Range { first, last }) => {
+            if let Some(cmd) = command.as_deref().filter(|c| !c.is_empty()) {
+                *command = Some(apply_read_range(cmd, first, last));
+            }
+            None
+        }
+        Some(ReadSpan::Lines { lines }) => {
+            let cmd = command.as_deref()?;
+            if is_open_ended_read_range(cmd) {
+                *command = Some(apply_read_range(cmd, 1, lines));
+                None
+            } else {
+                split_read_range(cmd).1.is_none().then_some(lines)
+            }
+        }
+        None => None,
+    }
+}
+
 #[derive(Debug)]
 pub struct State {
     pub(crate) cols: u16,
@@ -558,13 +580,9 @@ impl State {
                 ..
             } => Some(*since),
             Activity::Free {
-                stage: Stage::Working,
+                stage: Stage::Working | Stage::Stopping,
                 ..
             } => Some(run.since),
-            Activity::Free {
-                stage: Stage::Stopping,
-                ..
-            } => None,
             Activity::Deciding { card, .. } => Some(card.since),
         };
         let delay = run.reasoning.iter().filter_map(|thought| {
@@ -576,6 +594,7 @@ impl State {
             .into_iter()
             .chain(run.tools.iter().map(|tool| tool.since))
             .chain(run.reasoning.iter().map(|thought| thought.since))
+            .chain(run.queued.iter().map(|waiting| waiting.since))
             .map(|since| COUNTER_MS - self.now.since(since) % COUNTER_MS)
             .chain(delay)
             .min()
@@ -872,16 +891,18 @@ impl State {
         self.close_fold();
         for tool in tools {
             let took = self.now.since(tool.since);
+            let shown =
+                command::split(&tool.name, tool.command.as_deref(), self.cols, self.palette);
             let line = tool_done(
                 &tool.name,
-                tool.command.as_deref(),
+                shown.first,
                 &ToolEnd::Outcome(ToolOutcome::Interrupted),
                 Took::Clock(took),
                 &[],
                 self.cols,
                 self.palette,
             );
-            self.push_cards([line]);
+            self.push_cards(std::iter::once(line).chain(shown.later));
         }
     }
 
@@ -940,26 +961,11 @@ impl State {
                     exit: None | Some(0)
                 }
             );
-            let mut first_lines = None;
-            if ok && images.is_empty() {
-                match read {
-                    Some(ReadSpan::Range { first, last }) => {
-                        if let Some(cmd) = tool.command.as_deref().filter(|c| !c.is_empty()) {
-                            tool.command = Some(apply_read_range(cmd, first, last));
-                        }
-                    }
-                    Some(ReadSpan::Lines { lines }) => {
-                        if let Some(cmd) = tool.command.as_deref() {
-                            if is_open_ended_read_range(cmd) {
-                                tool.command = Some(apply_read_range(cmd, 1, lines));
-                            } else if split_read_range(cmd).1.is_none() {
-                                first_lines = Some(lines);
-                            }
-                        }
-                    }
-                    None => {}
-                }
-            }
+            let first_lines = if ok && images.is_empty() {
+                with_read_span(&mut tool.command, read)
+            } else {
+                None
+            };
             let time = match took_ms {
                 _ if !ran => Took::None,
                 Some(ms) => Took::Measured(ms),
@@ -996,7 +1002,9 @@ impl State {
             }
             self.close_fold();
             let end = ToolEnd::Outcome(outcome);
-            let command = tool.command.as_deref();
+            let shown =
+                command::split(&tool.name, tool.command.as_deref(), self.cols, self.palette);
+            let command = shown.first;
             let tags = HookTags {
                 rewritten: tool.rewritten.as_deref(),
                 filtered: tool.filtered.as_ref().map(|f| f.hook.as_str()),
@@ -1016,7 +1024,10 @@ impl State {
                     self.cols,
                     self.palette,
                 );
-                std::iter::once(row).chain(diff_rows).collect()
+                std::iter::once(row)
+                    .chain(shown.later)
+                    .chain(diff_rows)
+                    .collect()
             } else {
                 let row = tool_done_annotated(
                     &tool.name,
@@ -1029,7 +1040,7 @@ impl State {
                     self.palette,
                 );
                 let why = said.map(|_| tool_reason(reason.forms(), self.cols, self.palette));
-                std::iter::once(row).chain(why).collect()
+                std::iter::once(row).chain(shown.later).chain(why).collect()
             }
         } else {
             self.close_fold();
@@ -1926,7 +1937,7 @@ impl State {
             },
             KeyCode::Up if self.composer.is_empty() => {
                 let taken = match &mut self.mode {
-                    Mode::Running(run) => run.queued.pop(),
+                    Mode::Running(run) => run.queued.pop().map(|waiting| waiting.line),
                     Mode::Idle { .. } => None,
                 };
                 if let Some(line) = taken {
@@ -2189,7 +2200,10 @@ mod tests {
 
     fn queued(s: &State) -> Vec<String> {
         s.mode.run().map_or_else(Vec::new, |run| {
-            run.queued.iter().map(Queued::typed).collect()
+            run.queued
+                .iter()
+                .map(|waiting| waiting.line.typed())
+                .collect()
         })
     }
 
@@ -2932,7 +2946,7 @@ mod tests {
         at(&mut s, 3_000);
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r.ends_with("shell cargo test (3s)")),
+            rows.iter().any(|r| r.ends_with("shell cargo test  3s")),
             "the running tool shows its command and elapsed time: {rows:?}"
         );
         event(
@@ -3678,6 +3692,35 @@ mod tests {
     }
 
     #[test]
+    fn with_reduced_motion_the_clock_turns_on_the_second_of_a_queued_line_and_of_a_stop_on_its_way()
+    {
+        let mut queued = state(60, 12);
+        queued.motion = Motion::Reduced;
+        type_text(&mut queued, "go");
+        enter(&mut queued);
+        at(&mut queued, 300);
+        type_text(&mut queued, "next");
+        enter(&mut queued);
+        at(&mut queued, 1_100);
+        assert_eq!(
+            queued.tick_interval(),
+            Some(200),
+            "the queued line's counter turns at 1300 ms, before the turn's at 2000 ms"
+        );
+        let mut stopping = state(60, 12);
+        stopping.motion = Motion::Reduced;
+        type_text(&mut stopping, "go");
+        enter(&mut stopping);
+        at(&mut stopping, 1_100);
+        reduce(&mut stopping, Msg::Key(Key::plain(KeyCode::Esc)));
+        assert_eq!(
+            stopping.tick_interval(),
+            Some(900),
+            "a stop on its way counts the turn's seconds, so the clock turns at 2000 ms"
+        );
+    }
+
+    #[test]
     fn one_clock_drives_every_elapsed_counter() {
         let mut s = state(60, 12);
         type_text(&mut s, "q");
@@ -3693,7 +3736,7 @@ mod tests {
         at(&mut s, 65_000);
         let (rows, _) = screen(&s);
         assert!(
-            rows.iter().any(|r| r.ends_with("shell (1m05s)")),
+            rows.iter().any(|r| r.ends_with("shell  1m05s")),
             "tool: {rows:?}"
         );
         assert!(
