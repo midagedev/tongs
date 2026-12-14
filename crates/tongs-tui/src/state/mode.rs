@@ -347,6 +347,7 @@ pub(crate) enum Work {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Queued {
     Message(String),
+    Skill { prompt: String, typed: String },
     Shell(String),
 }
 
@@ -354,6 +355,7 @@ impl Queued {
     pub(crate) fn typed(&self) -> String {
         match self {
             Queued::Message(text) => text.clone(),
+            Queued::Skill { typed, .. } => typed.clone(),
             Queued::Shell(command) => format!("!{command}"),
         }
     }
@@ -983,7 +985,7 @@ impl Mode {
 
     pub(crate) fn submit(self, line: Queued, now: Mono) -> (Mode, Sent) {
         match (self, line) {
-            (Mode::Idle { compose, overlay }, Queued::Message(_)) => {
+            (Mode::Idle { compose, overlay }, Queued::Message(_) | Queued::Skill { .. }) => {
                 let echo = match compose {
                     Compose::Message { .. } => Echo::Settled,
                     Compose::Branch(editing) => Echo::Owed {

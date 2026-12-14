@@ -421,7 +421,7 @@ impl Player<'_> {
                     self.at(at);
                     self.close(Stop::Done);
                     self.event(UiEvent::UserMessage {
-                        text: user.text.clone(),
+                        text: skill_prompt_display(&user.text).unwrap_or_else(|| user.text.clone()),
                     });
                 }
             }
@@ -726,6 +726,19 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
         player.out.end = settled;
     }
     player.out
+}
+
+fn skill_prompt_display(text: &str) -> Option<String> {
+    let rest = text.strip_prefix("Use the skill ")?;
+    let (name, tail) = rest.split_once('.')?;
+    tongs_core::skills::SkillName::new(name).ok()?;
+    if tail.is_empty() {
+        Some(format!("/{name}"))
+    } else {
+        tail.strip_prefix(' ')
+            .filter(|after| !after.trim().is_empty())
+            .map(|after| format!("/{name} {after}"))
+    }
 }
 
 #[cfg(test)]

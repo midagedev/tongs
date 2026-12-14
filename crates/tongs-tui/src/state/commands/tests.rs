@@ -1283,6 +1283,11 @@ fn slash_skills_and_skill_invocation_work_in_state() {
             text: "Use the skill commit. fix typo in docs".to_owned(),
         }]
     );
+    let echoed = committed(&mut s).join("\n");
+    assert!(
+        echoed.contains("› /commit fix typo in docs") && !echoed.contains("Use the skill"),
+        "transcript must echo typed slash skill instead of expanded prompt: {echoed}"
+    );
 
     event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
 
@@ -1293,6 +1298,26 @@ fn slash_skills_and_skill_invocation_work_in_state() {
             text: "Use the skill commit.".to_owned(),
         }]
     );
+    let echoed = committed(&mut s).join("\n");
+    assert!(
+        echoed.contains("› /commit") && !echoed.contains("Use the skill"),
+        "transcript must echo bare /commit instead of expanded prompt: {echoed}"
+    );
+
+    type_text(&mut s, "/commit");
+    assert_eq!(enter(&mut s), [], "queued during running turn");
+    event(
+        &mut s,
+        UiEvent::TurnEnded {
+            stop: Stop::Cancelled,
+        },
+    );
+    assert_eq!(
+        s.composer.text(),
+        "/commit",
+        "cancelled queued skill returns as /commit so Enter invokes it again"
+    );
+    s.composer.clear();
 
     event(&mut s, UiEvent::TurnEnded { stop: Stop::Done });
     type_text(&mut s, "/help");

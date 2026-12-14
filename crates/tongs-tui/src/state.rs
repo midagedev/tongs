@@ -1139,7 +1139,9 @@ impl State {
     fn put_queued_back(&mut self, first: &Queued, text: &str) {
         match first {
             Queued::Message(_) => self.put_message_back(text),
-            Queued::Shell(_) => self.composer.insert(text),
+            Queued::Skill { .. } | Queued::Shell(_) => {
+                self.composer.insert(text);
+            }
         }
     }
 
@@ -1716,7 +1718,12 @@ impl State {
         let (mode, sent) = mem::take(&mut self.mode).submit(line.clone(), self.now);
         let effect = match (sent, line) {
             (Sent::Queued, _) => None,
-            (Sent::Started(compose), Queued::Message(text)) => Some(self.started(text, compose)),
+            (Sent::Started(compose), Queued::Message(text)) => {
+                Some(self.started(text, text, compose))
+            }
+            (Sent::Started(compose), Queued::Skill { prompt, typed }) => {
+                Some(self.started(prompt, typed, compose))
+            }
             (Sent::Started(_), Queued::Shell(command)) => Some(Effect::Shell {
                 command: command.clone(),
             }),
@@ -1725,13 +1732,13 @@ impl State {
         effect
     }
 
-    fn started(&mut self, text: &str, compose: Compose) -> Effect {
+    fn started(&mut self, text: &str, shown: &str, compose: Compose) -> Effect {
         let mut lines = Vec::new();
         let effect = match compose {
             Compose::Branch(editing) => {
                 let note = ForkNote::Shares(editing.shares);
                 lines.extend(fork_rows(editing.from_turn, note, self.cols, self.palette));
-                self.tree.follow_edit(editing.node, text);
+                self.tree.follow_edit(editing.node, shown);
                 self.crumb = Crumb::moved(self.now, self.motion);
                 Effect::Edit {
                     node: editing.node,
@@ -1742,7 +1749,7 @@ impl State {
                 text: text.to_owned(),
             },
         };
-        lines.extend(prompt_echo(text, self.cols, self.palette));
+        lines.extend(prompt_echo(shown, self.cols, self.palette));
         lines.push(Line::new());
         self.push_spaced(lines);
         effect

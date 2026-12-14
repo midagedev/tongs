@@ -2314,3 +2314,37 @@ async fn plain_stdout_user_prompt_renders_identical_cleaned_row_to_json_context(
         "reopened plain stdout and JSON stdout rows must match identically"
     );
 }
+
+#[test]
+fn skill_prompt_display_restores_typed_slash_form_without_touching_plain_prompts() {
+    assert_eq!(
+        super::skill_prompt_display("Use the skill explain.").as_deref(),
+        Some("/explain"),
+        "bare skill prompt restores as /explain"
+    );
+    assert_eq!(
+        super::skill_prompt_display("Use the skill commit. fix typo").as_deref(),
+        Some("/commit fix typo"),
+        "skill prompt with arguments restores as /commit <args>"
+    );
+    assert_eq!(
+        super::skill_prompt_display("Use the skill Bad_Name."),
+        None,
+        "invalid skill name stays verbatim"
+    );
+    assert_eq!(
+        super::skill_prompt_display("Use the skill commit. "),
+        None,
+        "trailing blank argument is not rewritten to /commit with trailing space"
+    );
+    assert_eq!(
+        super::skill_prompt_display(&format!("Use the skill {}.", "a".repeat(65))),
+        None,
+        "overlong skill name past SkillName limit stays verbatim"
+    );
+    assert_eq!(
+        super::skill_prompt_display("plain question"),
+        None,
+        "ordinary prompts stay verbatim"
+    );
+}

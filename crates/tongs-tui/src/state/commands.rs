@@ -57,11 +57,18 @@ impl State {
             slash::Line::Message(text) => Answered::Used(self.send(&text).into_iter().collect()),
             slash::Line::Command(command) => self.run(&command),
             slash::Line::Skill { name, text } => {
-                let prompt = match text {
-                    Some(rest) => format!("Use the skill {name}. {rest}"),
-                    None => format!("Use the skill {name}."),
+                let (prompt, typed) = match text {
+                    Some(rest) => (
+                        format!("Use the skill {name}. {rest}"),
+                        format!("/{name} {rest}"),
+                    ),
+                    None => (format!("Use the skill {name}."), format!("/{name}")),
                 };
-                Answered::Used(self.send(&prompt).into_iter().collect())
+                Answered::Used(
+                    self.send_queued(&Queued::Skill { prompt, typed })
+                        .into_iter()
+                        .collect(),
+                )
             }
             slash::Line::Unknown { name, near } => self.refuse(&unknown_refusal(&name, near)),
             slash::Line::Malformed { command, why } => {
