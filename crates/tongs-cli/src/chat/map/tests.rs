@@ -2178,3 +2178,17 @@ fn a_todo_call_without_streamed_call_args_updates_the_live_checklist_from_call_f
         "live checklist is built from CallFinished.todo even with zero CallArgs events: {rows:?}"
     );
 }
+
+#[test]
+fn todo_failure_reason_uses_plain_words_without_internal_identifier() {
+    let refusal = Refusal::of(
+        &"todo_text_too_long: item 1 is 150 characters and an item holds at most 120 — say it shorter",
+    );
+    assert_eq!(
+        super::reason_of_refusal(&refusal),
+        Reason::Said {
+            line: "the todo item was too long, the model was told to shorten it".to_owned(),
+        },
+        "todo failure reason renders plain words with no todo_text_too_long identifier"
+    );
+}

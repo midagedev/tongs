@@ -647,6 +647,18 @@ pub(crate) enum ToolEnd {
     Unknown,
 }
 
+pub(crate) fn failed_words(name: &str) -> String {
+    match name {
+        "todo_text_too_long" => "item too long".to_owned(),
+        "todo_too_many_items" => "too many items".to_owned(),
+        "todo_text_empty" => "empty item".to_owned(),
+        "todo_text_not_one_line" => "item not one line".to_owned(),
+        "todo_two_doing" => "two items doing".to_owned(),
+        "todo_no_such_item" => "no such item".to_owned(),
+        other => format!("failed: {}", clean(other)),
+    }
+}
+
 fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
     match end {
         ToolEnd::Outcome(ToolOutcome::Done {
@@ -655,9 +667,7 @@ fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
         ToolEnd::Outcome(ToolOutcome::Done { exit: Some(code) }) => {
             ("✗ ", Role::Error, format!("exit {code}"))
         }
-        ToolEnd::Outcome(ToolOutcome::Failed { name }) => {
-            ("! ", Role::Error, format!("failed: {}", clean(name)))
-        }
+        ToolEnd::Outcome(ToolOutcome::Failed { name }) => ("! ", Role::Error, failed_words(name)),
         ToolEnd::Outcome(ToolOutcome::Rejected) => ("⊘ ", Role::Warn, "rejected".to_owned()),
         ToolEnd::Outcome(ToolOutcome::DeniedByRule) => {
             ("⊘ ", Role::Warn, "denied by rule".to_owned())

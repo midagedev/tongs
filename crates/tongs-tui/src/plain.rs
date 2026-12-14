@@ -213,4 +213,29 @@ mod tests {
             "what was dropped is shown as its symbol, not left out: the person sees that something was there"
         );
     }
+
+    #[test]
+    fn todo_failures_show_plain_words_without_internal_identifiers() {
+        for (name, expected) in [
+            ("todo_text_too_long", "! todo  item too long"),
+            ("todo_too_many_items", "! todo  too many items"),
+            ("todo_text_empty", "! todo  empty item"),
+            ("todo_text_not_one_line", "! todo  item not one line"),
+            ("todo_two_doing", "! todo  two items doing"),
+            ("todo_no_such_item", "! todo  no such item"),
+        ] {
+            let row = tool_row(
+                "todo",
+                None,
+                &ToolOutcome::Failed {
+                    name: name.to_owned(),
+                },
+                None,
+                &[],
+                66,
+            );
+            assert_eq!(row, expected, "{name} renders plain English");
+            assert!(!row.contains("todo_"), "{name} must not leak raw id: {row}");
+        }
+    }
 }

@@ -1076,6 +1076,24 @@ pub(crate) fn reason_of_said(said: &Said) -> Reason {
     }
 }
 
+fn todo_reason(name: &str) -> Option<&'static str> {
+    match name {
+        "todo_text_too_long" => {
+            Some("the todo item was too long, the model was told to shorten it")
+        }
+        "todo_too_many_items" => Some("too many todo items, the model was told to send fewer"),
+        "todo_text_empty" => Some("a todo item was empty, the model was told to fill it in"),
+        "todo_text_not_one_line" => {
+            Some("a todo item had a line break, the model was told to keep it to one line")
+        }
+        "todo_two_doing" => {
+            Some("two todo items were marked doing, the model was told to keep one")
+        }
+        "todo_no_such_item" => Some("that todo item does not exist"),
+        _ => None,
+    }
+}
+
 pub(crate) fn reason_of_refusal(refusal: &Refusal) -> Reason {
     if refusal.name() == Some(Bar::PLAN_MODE) || refusal.name() == Some(Bar::DENIED_BY_HOOK) {
         return Reason::Unsaid;
@@ -1083,6 +1101,11 @@ pub(crate) fn reason_of_refusal(refusal: &Refusal) -> Reason {
     if refusal.name() == Some(FROZEN_ERROR_NAME) {
         return Reason::Said {
             line: refusal.what().lines().next().unwrap_or_default().to_owned(),
+        };
+    }
+    if let Some(words) = refusal.name().and_then(todo_reason) {
+        return Reason::Said {
+            line: words.to_owned(),
         };
     }
     Reason::Said {

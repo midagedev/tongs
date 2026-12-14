@@ -2116,7 +2116,7 @@ fn tool_outcome_label(outcome: &ToolOutcome) -> String {
             exit: None | Some(0),
         } => "ok".to_owned(),
         ToolOutcome::Done { exit: Some(code) } => format!("exit {code}"),
-        ToolOutcome::Failed { name } => format!("failed: {name}"),
+        ToolOutcome::Failed { name } => crate::cards::failed_words(name),
         ToolOutcome::Rejected => "rejected".to_owned(),
         ToolOutcome::DeniedByRule => "denied by rule".to_owned(),
         ToolOutcome::DeniedByHook { hook, reason } => {
