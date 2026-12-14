@@ -1020,10 +1020,12 @@ fn finished(
         change: ui_change,
         read,
     });
-    if let CallOutcome::Failed { error, refusal, .. } = outcome
-        && image_refusal(error.as_str())
-    {
-        out.push(note_of(refusal, IMAGE_REFUSAL_NEXT));
+    if let CallOutcome::Failed { error, refusal, .. } = outcome {
+        if image_refusal(error.as_str()) {
+            out.push(note_of(refusal, IMAGE_REFUSAL_NEXT));
+        } else if folder_refusal(error.as_str()) {
+            out.push(note_of(refusal, folder_refusal_next(error.as_str())));
+        }
     }
 }
 
@@ -1152,6 +1154,47 @@ pub(crate) const IMAGE_REFUSAL_NEXT: &str =
 pub(crate) fn image_refusal(name: &str) -> bool {
     IMAGE_REFUSALS.contains(&name)
 }
+
+pub(crate) const FOLDER_REFUSALS: [&str; 2] = ["outside_work_folder", "read_only_folder"];
+
+pub(crate) const FOLDER_REFUSAL_NEXT: &str = "use a path inside a granted folder, or grant that folder with `--add-dir PATH` (`--add-dir PATH:ro` to read it only) or `add_dirs` in the config file";
+
+pub(crate) fn folder_refusal(name: &str) -> bool {
+    FOLDER_REFUSALS.contains(&name)
+}
+
+pub(crate) fn folder_note_replayed(name: &str, message: &str) -> UiEvent {
+    let next = folder_refusal_next(name);
+    let refusal = Refusal::of(&message);
+    if refusal.next_step().is_some() {
+        return note_of(&refusal, next);
+    }
+    let what = message
+        .rsplit_once("; ")
+        .map_or(message, |(before, _)| before);
+    let reason = if what
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.starts_with(": "))
+    {
+        what.to_owned()
+    } else {
+        format!("{name}: {what}")
+    };
+    UiEvent::Note {
+        reason,
+        next_step: next.to_owned(),
+    }
+}
+
+fn folder_refusal_next(name: &str) -> &'static str {
+    if name == "read_only_folder" {
+        READ_ONLY_REFUSAL_NEXT
+    } else {
+        FOLDER_REFUSAL_NEXT
+    }
+}
+
+const READ_ONLY_REFUSAL_NEXT: &str = "write inside a read-write folder, or grant it without `:ro` (`--add-dir PATH` or `add_dirs` in the config file)";
 
 pub(crate) fn ui_image(image: &ImageRef) -> UiImage {
     UiImage {

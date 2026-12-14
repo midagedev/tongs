@@ -480,9 +480,9 @@ fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
             &finished(
                 "c2",
                 CallOutcome::Failed {
-                    error: ErrorName::new("outside_work_folder").unwrap(),
+                    error: ErrorName::new("not_found").unwrap(),
                     refusal: Refusal::of(
-                        &"outside_work_folder: /etc is outside the work folder — use a path inside it"
+                        &"not_found: missing.txt does not exist — check the file name"
                     ),
                     took: Some(Millis::new(3))
                 }
@@ -493,11 +493,11 @@ fn a_call_that_never_ran_gets_its_row_and_each_outcome_its_own_end() {
             end_saying(
                 2,
                 ToolOutcome::Failed {
-                    name: "outside_work_folder".into()
+                    name: "not_found".into()
                 },
                 Some(3),
                 Reason::Said {
-                    line: "outside_work_folder: /etc is outside the work folder".into()
+                    line: "not_found: missing.txt does not exist".into()
                 }
             )
         ],
@@ -2190,5 +2190,92 @@ fn todo_failure_reason_uses_plain_words_without_internal_identifier() {
             line: "the todo item was too long, the model was told to shorten it".to_owned(),
         },
         "todo failure reason renders plain words with no todo_text_too_long identifier"
+    );
+}
+
+#[test]
+fn folder_refusals_emit_a_note_carrying_the_add_dir_and_add_dirs_next_step() {
+    for (name, text) in [
+        (
+            "outside_work_folder",
+            "outside_work_folder: /elsewhere/a.txt resolves to /elsewhere/a.txt, which is outside every granted folder (/work) — use a path inside one, or grant that folder with `--add-dir PATH` (`--add-dir PATH:ro` to read it only) or `add_dirs` in the config file",
+        ),
+        (
+            "read_only_folder",
+            "read_only_folder: /ro/a.txt is in /ro, which was granted read-only — write inside a read-write folder, or grant it without `:ro` (`--add-dir PATH` or `add_dirs` in the config file)",
+        ),
+    ] {
+        let mut mapper = Mapper::new(None);
+        map(&mut mapper, &planned("c1", "/elsewhere/a.txt"));
+        let ended = map(
+            &mut mapper,
+            &finished(
+                "c1",
+                CallOutcome::Failed {
+                    error: ErrorName::new(name).unwrap(),
+                    refusal: Refusal::of(&text),
+                    took: Some(Millis::new(1)),
+                },
+            ),
+        );
+        let [
+            _,
+            UiEvent::ToolFinished {
+                outcome: ToolOutcome::Failed { name: row },
+                ..
+            },
+            UiEvent::Note {
+                reason: note_reason,
+                next_step,
+            },
+        ] = ended.as_slice()
+        else {
+            panic!("{name}: expected failed row followed by Note: {ended:?}");
+        };
+        assert_eq!(row, name, "{name}: row names the failure");
+        assert!(
+            note_reason.starts_with(name)
+                && next_step.contains("--add-dir")
+                && next_step.contains("add_dirs"),
+            "{name}: note keeps reason ({note_reason}) and both --add-dir and add_dirs ({next_step})"
+        );
+    }
+    let mut ro_mapper = Mapper::new(None);
+    map(&mut ro_mapper, &planned("c2", "/ro/a.txt"));
+    let ro_fallback = map(
+        &mut ro_mapper,
+        &finished(
+            "c2",
+            CallOutcome::Failed {
+                error: ErrorName::new("read_only_folder").unwrap(),
+                refusal: Refusal::of(&"read_only_folder: /ro/a.txt is read-only"),
+                took: Some(Millis::new(1)),
+            },
+        ),
+    );
+    assert!(
+        matches!(
+            ro_fallback.as_slice(),
+            [_, UiEvent::ToolFinished { .. }, UiEvent::Note { next_step, .. }]
+                if next_step.contains(":ro")
+                    && next_step.contains("--add-dir")
+                    && next_step.contains("add_dirs")
+        ),
+        "live read_only_folder fallback uses READ_ONLY_REFUSAL_NEXT: {ro_fallback:?}"
+    );
+    let replayed = super::folder_note_replayed(
+        "outside_work_folder",
+        "outside_work_folder: /dir; name/a.txt is outside the work folder (/work); use a path inside it, or tell the user the folder must be granted with `--add-dir PATH`.",
+    );
+    let UiEvent::Note { reason, next_step } = replayed else {
+        panic!("replayed folder refusal must produce a Note: {replayed:?}");
+    };
+    assert_eq!(
+        reason, "outside_work_folder: /dir; name/a.txt is outside the work folder (/work)",
+        "replayed reason splits at the last semicolon so a path containing `; ` is not truncated"
+    );
+    assert!(
+        next_step.contains("--add-dir") && next_step.contains("add_dirs"),
+        "replayed next_step names --add-dir and add_dirs: {next_step}"
     );
 }

@@ -6406,3 +6406,84 @@ async fn run_pre_tool_hook_rewrite_into_shell_frozen_change_is_undone() -> Res<(
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn outside_work_folder_refusal_names_add_dir_and_add_dirs_in_human_stderr_json_and_tool_result()
+-> Res<()> {
+    let rig = Rig::new()?;
+    let outside = rig.tmp.path().join("outside.txt");
+    fs::write(&outside, "secret\n")?;
+    let outside_s = outside.display().to_string();
+
+    let human_server = fake(vec![
+        call("c1", "read", &json!({"path": &outside_s})),
+        call("c2", "list", &json!({"path": &outside_s})),
+        call(
+            "c3",
+            "grep",
+            &json!({"pattern": "secret", "path": &outside_s}),
+        ),
+        call("c4", "write", &json!({"path": &outside_s, "content": "x"})),
+        call(
+            "c5",
+            "edit",
+            &json!({"path": &outside_s, "old_text": "secret", "new_text": "y"}),
+        ),
+        call("c6", "move", &json!({"from": &outside_s, "to": "in.txt"})),
+        Reply::text("understood"),
+    ])
+    .await?;
+    let human = rig
+        .run(&human_server.url(), &["--mode", "all"], "inspect outside")
+        .await?;
+    assert_eq!(human.code, Some(OK), "stderr: {}", human.stderr);
+    let note_lines: Vec<&str> = human
+        .stderr
+        .lines()
+        .filter(|line| line.starts_with("outside_work_folder:"))
+        .collect();
+    assert_eq!(
+        note_lines.len(),
+        6,
+        "all six file tools print the outside_work_folder guidance on stderr:\n{}",
+        human.stderr
+    );
+    for (idx, line) in note_lines.iter().enumerate() {
+        assert!(
+            line.contains("--add-dir") && line.contains("add_dirs"),
+            "stderr line {} must name --add-dir and add_dirs: {line}",
+            idx + 1
+        );
+    }
+    for req_idx in 1..=6 {
+        let msg = tool_result(&human_server, req_idx)?;
+        assert!(
+            msg.contains("outside_work_folder") && msg.contains("--add-dir"),
+            "tool result {req_idx} to model must name outside_work_folder and --add-dir: {msg}"
+        );
+    }
+
+    let json_server = fake(vec![
+        call("j1", "read", &json!({"path": &outside_s})),
+        Reply::text("done"),
+    ])
+    .await?;
+    let json_ran = rig
+        .run(&json_server.url(), &["--json"], "read outside")
+        .await?;
+    assert_eq!(json_ran.code, Some(OK), "stderr: {}", json_ran.stderr);
+    let finished = objects(&json_ran.stdout)?
+        .into_iter()
+        .find(|event| event["event"] == "call_finished")
+        .ok_or("missing call_finished event")?;
+    let refusal = finished["outcome"]["refusal"]
+        .as_str()
+        .ok_or("missing refusal text")?;
+    assert!(
+        refusal.contains("outside_work_folder")
+            && refusal.contains("--add-dir")
+            && refusal.contains("add_dirs"),
+        "--json refusal must name --add-dir and add_dirs: {refusal}"
+    );
+    Ok(())
+}

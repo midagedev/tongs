@@ -21,9 +21,9 @@ use tongs_tui::{
 };
 
 use super::map::{
-    IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed_with_detail, image_refusal, message_row,
-    move_read_event, note_of, note_rows, read_span, read_target, reason_of_refusal, reason_of_said,
-    refusal_of, ui_image, unreadable, usage_event,
+    IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed_with_detail, folder_note_replayed,
+    folder_refusal, image_refusal, message_row, move_read_event, note_of, note_rows, read_span,
+    read_target, reason_of_refusal, reason_of_said, refusal_of, ui_image, unreadable, usage_event,
 };
 use super::todo;
 use crate::mcp::SessionTools;
@@ -453,10 +453,12 @@ impl Player<'_> {
             change: None,
             read,
         });
-        if let ToolResult::Error { name, message } = result
-            && image_refusal(name.as_str())
-        {
-            self.event(note_of(&Refusal::of(message), IMAGE_REFUSAL_NEXT));
+        if let ToolResult::Error { name, message } = result {
+            if image_refusal(name.as_str()) {
+                self.event(note_of(&Refusal::of(message), IMAGE_REFUSAL_NEXT));
+            } else if folder_refusal(name.as_str()) {
+                self.event(folder_note_replayed(name.as_str(), message));
+            }
         }
         if matches!(result, ToolResult::Interrupted) {
             self.refuse(UiEvent::Refusal {

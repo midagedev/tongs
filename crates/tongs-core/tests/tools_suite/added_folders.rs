@@ -203,24 +203,65 @@ async fn a_path_outside_every_folder_is_refused_by_name_and_both_texts_say_how_a
     let (dir, work) = rig("added_outside");
     let toolbox = toolbox(cx_of(work));
     let outside = dir.join("elsewhere.txt");
-    let error = call(
-        &toolbox,
-        "read",
-        &json!({"path": outside.to_str().expect("utf-8")}),
-    )
-    .await
-    .expect_err("a path outside every folder");
-    let ToolError::WorkFolder(inner) = &error else {
-        panic!("a work folder refusal: {error:?}");
-    };
-    assert_eq!(inner.name(), "outside_work_folder");
-    for (who, text) in [
-        ("the model", inner.for_model()),
-        ("the person", inner.to_string()),
-    ] {
+    let outside_str = outside.to_str().expect("utf-8");
+    let cases = [
+        ("read", json!({"path": outside_str})),
+        ("list", json!({"path": outside_str})),
+        ("grep", json!({"pattern": "x", "path": outside_str})),
+        ("write", json!({"path": outside_str, "content": "x"})),
+        (
+            "edit",
+            json!({"path": outside_str, "old_text": "a", "new_text": "b"}),
+        ),
+        ("move", json!({"from": outside_str, "to": "inside.txt"})),
+        ("move", json!({"from": "inside.txt", "to": outside_str})),
+    ];
+    for (tool, args) in cases {
+        let error = call(&toolbox, tool, &args)
+            .await
+            .expect_err("a path outside every folder");
+        let ToolError::WorkFolder(inner) = &error else {
+            panic!("{tool}: a work folder refusal: {error:?}");
+        };
+        assert_eq!(inner.name(), "outside_work_folder", "{tool}");
+        let person = inner.to_string();
         assert!(
-            text.contains("--add-dir"),
-            "the text {who} reads names the flag that grants a folder: {text}"
+            person.contains("--add-dir") && person.contains("add_dirs"),
+            "{tool}: the text the person reads names both `--add-dir` and `add_dirs`: {person}"
+        );
+        let model = inner.for_model();
+        assert!(
+            model.contains("--add-dir"),
+            "{tool}: the text the model reads names `--add-dir`: {model}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_write_into_a_read_only_folder_names_both_the_flag_and_the_config_key() {
+    let (dir, work) = rig("added_ro_text");
+    let ro_file = dir.join("ref/doc.txt");
+    let ro_str = ro_file.to_str().expect("utf-8");
+    let toolbox = toolbox(cx_of(work));
+    for (tool, args) in [
+        ("write", json!({"path": ro_str, "content": "x"})),
+        (
+            "edit",
+            json!({"path": ro_str, "old_text": "reference", "new_text": "changed"}),
+        ),
+        ("move", json!({"from": ro_str, "to": "moved.txt"})),
+    ] {
+        let error = call(&toolbox, tool, &args)
+            .await
+            .expect_err("a write into a read-only folder");
+        let ToolError::WorkFolder(inner) = &error else {
+            panic!("{tool}: a work folder refusal: {error:?}");
+        };
+        assert_eq!(inner.name(), "read_only_folder", "{tool}");
+        let person = inner.to_string();
+        assert!(
+            person.contains("--add-dir") && person.contains("add_dirs"),
+            "{tool}: the text the person reads names both `--add-dir` and `add_dirs`: {person}"
         );
     }
 }

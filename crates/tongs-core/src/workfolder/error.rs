@@ -46,7 +46,7 @@ pub enum WorkFolderError {
     )]
     NotGranted,
     #[error(
-        "outside_work_folder: {requested} resolves to {resolved}, which is outside every granted folder ({}) — use a path inside one, or start tongs with `--add-dir PATH` to grant that folder (`--add-dir PATH:ro` to read it only)",
+        "outside_work_folder: {requested} resolves to {resolved}, which is outside every granted folder ({}) — use a path inside one, or grant that folder with `--add-dir PATH` (`--add-dir PATH:ro` to read it only) or `add_dirs` in the config file",
         .roots.join(", ")
     )]
     Outside {
@@ -63,7 +63,7 @@ pub enum WorkFolderError {
     )]
     OtherHome { requested: String },
     #[error(
-        "read_only_folder: {requested} is in {root}, which was granted read-only — write inside a read-write folder, or grant it without `:ro` (`--add-dir PATH`)"
+        "read_only_folder: {requested} is in {root}, which was granted read-only — write inside a read-write folder, or grant it without `:ro` (`--add-dir PATH` or `add_dirs` in the config file)"
     )]
     ReadOnly { requested: String, root: String },
     #[error(

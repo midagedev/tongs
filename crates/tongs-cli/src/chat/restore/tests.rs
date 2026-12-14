@@ -654,6 +654,80 @@ async fn a_reopened_failed_call_says_under_its_row_what_it_failed_by() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_outside_and_read_only_folder_refusal_emits_add_dir_notes() {
+    let dir = Dir::new("reopen-folder-refusal");
+    let ro = dir.0.join("ro");
+    std::fs::create_dir_all(&ro).unwrap();
+    let ro_target = ro.join("doc.txt");
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::tool_call(ToolCallReply::new(
+                "c1",
+                "write",
+                r#"{"path":"../outside.txt","content":"x"}"#,
+            )),
+            Reply::tool_call(ToolCallReply::new(
+                "c2",
+                "write",
+                format!(
+                    r#"{{"path":{:?},"content":"y"}}"#,
+                    ro_target.to_string_lossy()
+                ),
+            )),
+            Reply::text("Both refused."),
+        ])
+        .start()
+        .await
+        .unwrap();
+    let (harness, store, _) = harness(&dir.0, &fake, None).await;
+    let folder = WorkFolder::granting([
+        (
+            dir.0.join("work"),
+            tongs_core::workfolder::Access::ReadWrite,
+        ),
+        (ro, tongs_core::workfolder::Access::ReadOnly),
+    ])
+    .unwrap();
+    let session = harness
+        .new_session(SessionSpec::new().tools(["write"]).work(folder))
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("write both"), CancellationToken::new())
+        .await
+        .unwrap();
+    let tree = Journal::view(&*store, session.id()).await.unwrap();
+    let events = events_of(&tree);
+    let notes: Vec<(&str, &str)> = events
+        .iter()
+        .filter_map(|event| {
+            if let UiEvent::Note { reason, next_step } = event {
+                Some((reason.as_str(), next_step.as_str()))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert!(
+        notes.iter().any(|(reason, next)| {
+            reason.starts_with("outside_work_folder:")
+                && next.contains("--add-dir")
+                && next.contains("add_dirs")
+        }),
+        "replayed outside_work_folder refusal must emit a Note naming --add-dir and add_dirs: {notes:?}"
+    );
+    assert!(
+        notes.iter().any(|(reason, next)| {
+            reason.starts_with("read_only_folder:")
+                && next.contains(":ro")
+                && next.contains("--add-dir")
+                && next.contains("add_dirs")
+        }),
+        "replayed read_only_folder refusal must emit a Note naming :ro, --add-dir and add_dirs: {notes:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reopened_failed_shell_call_says_its_last_line_of_output_under_its_row() {
     let dir = Dir::new("reopen-shell-reason");
     let fake = FakeServer::builder(Profile::Slot)
