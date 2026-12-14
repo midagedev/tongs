@@ -1,4 +1,5 @@
 use tongs_core::compaction::INSTRUCTION;
+use tongs_core::engine::openai::{Loaded, WindowRoute};
 
 use super::*;
 
@@ -233,33 +234,52 @@ fn a_policy_is_stopped_and_armed_again_and_off_is_neither() {
 fn the_window_comes_from_the_file_or_the_server_and_a_difference_is_named_and_not_settled_in_silence()
  {
     let tokens = Tokens::new;
+    let loaded = |window, route| Loaded {
+        tokens: tokens(window),
+        route,
+    };
+    let props = |window| loaded(window, WindowRoute::Props);
     assert_eq!(Window::settle(None, None), Window::Unnamed);
     assert_eq!(
-        Window::settle(None, Some(tokens(16_384))),
-        Window::Server(tokens(16_384)),
+        Window::settle(None, Some(props(16_384))),
+        Window::Server(props(16_384)),
         "the file names none: the server's window is used"
     );
     assert_eq!(
         Window::settle(Some(8_192), None),
-        Window::File(tokens(8_192)),
-        "a server that declares none contradicts nothing"
+        Window::Alone(tokens(8_192)),
+        "a server that declares none contradicts nothing, and the file's window is planned against"
     );
     assert_eq!(
-        Window::settle(Some(16_384), Some(tokens(16_384))),
+        Window::settle(Some(16_384), Some(props(16_384))),
         Window::File(tokens(16_384)),
         "the same number twice is the file's"
     );
-    let differ = Window::settle(Some(8_192), Some(tokens(16_384)));
+    let differ = Window::settle(Some(8_192), Some(props(16_384)));
     assert_eq!(
         differ,
         Window::Differ {
             file: tokens(8_192),
-            server: tokens(16_384)
+            server: props(16_384)
         }
     );
     assert_eq!(differ.tokens(), Some(8_192), "the file's is in force");
+    let smaller = Window::settle(Some(32_768), Some(loaded(4_096, WindowRoute::OllamaPs)));
     assert_eq!(
-        Window::settle(Some(0), Some(tokens(0))),
+        smaller,
+        Window::Smaller {
+            file: tokens(32_768),
+            loaded: loaded(4_096, WindowRoute::OllamaPs)
+        },
+        "a file window above the loaded one is named, with where the loaded one was read"
+    );
+    assert_eq!(
+        smaller.tokens(),
+        Some(4_096),
+        "the loaded window is planned against: it is what the server uses"
+    );
+    assert_eq!(
+        Window::settle(Some(0), Some(props(0))),
         Window::Unnamed,
         "a window of zero is none, from either"
     );
@@ -273,6 +293,10 @@ fn the_window_comes_from_the_file_or_the_server_and_a_difference_is_named_and_no
 #[test]
 fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alone() {
     let tokens = Tokens::new;
+    let props = |window| Loaded {
+        tokens: tokens(window),
+        route: WindowRoute::Props,
+    };
     let armed = CompactAt::DEFAULT;
     assert_eq!(Window::Unnamed.note(armed), None);
     assert_eq!(
@@ -281,7 +305,7 @@ fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alo
         "the person wrote it"
     );
     assert_eq!(
-        Window::Server(tokens(16_384)).note(armed).as_deref(),
+        Window::Server(props(16_384)).note(armed).as_deref(),
         Some(
             "the server declares a context window of 16384 tokens (at /props) and the config file names none, so the meter counts against it and the chat compacts on its own at 75 % of it — write `context` in the engine's entry to name another"
         )
@@ -289,7 +313,7 @@ fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alo
     assert_eq!(
         Window::Differ {
             file: tokens(8_192),
-            server: tokens(16_384)
+            server: props(16_384)
         }
         .note(armed)
         .as_deref(),
@@ -302,7 +326,10 @@ fn the_row_says_where_the_window_came_from_only_when_the_file_did_not_say_it_alo
 
 #[test]
 fn the_row_says_where_compaction_is_armed_or_that_it_is_off() {
-    let server = Window::Server(Tokens::new(8_192));
+    let server = Window::Server(Loaded {
+        tokens: Tokens::new(8_192),
+        route: WindowRoute::Props,
+    });
     let row = |compact| server.note(compact).unwrap_or_default();
     assert!(
         row(CompactAt::Percent(Percent::DEFAULT)).contains("compacts on its own at 75 % of it"),
@@ -360,7 +387,10 @@ fn the_row_of_an_unread_model_list_names_what_it_leaves_unknown_and_only_that() 
     let nothing = unlisted_row(
         &model,
         NoList::Refused { status: 404 },
-        Window::Server(Tokens::new(8_192)),
+        Window::Server(Loaded {
+            tokens: Tokens::new(8_192),
+            route: WindowRoute::Props,
+        }),
         Sight::decide(Some(true), None),
     );
     assert!(
@@ -371,7 +401,13 @@ fn the_row_of_an_unread_model_list_names_what_it_leaves_unknown_and_only_that() 
 
 #[test]
 fn a_server_window_arms_the_default_share_as_a_file_window_does() {
-    let window = Window::settle(None, Some(Tokens::new(16_384)));
+    let window = Window::settle(
+        None,
+        Some(Loaded {
+            tokens: Tokens::new(16_384),
+            route: WindowRoute::Props,
+        }),
+    );
     let context = Context::of(window.tokens(), CompactAt::DEFAULT);
     assert!(
         context.due(Tokens::new(12_288)),

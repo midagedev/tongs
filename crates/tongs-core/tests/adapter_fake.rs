@@ -6,7 +6,8 @@ use std::time::Duration;
 use bytes::Bytes;
 use tongs_core::clock::{Clock, FixedClock};
 use tongs_core::engine::openai::{
-    ConnectError, Endpoint, IdentityError, OpenAi, OpenAiConfig, Timeouts, Transport,
+    ConnectError, Endpoint, IdentityError, Loaded, OpenAi, OpenAiConfig, Timeouts, Transport,
+    WindowRoute,
 };
 use tongs_core::engine::{
     CancellationToken, Delta, Engine, EngineError, EngineId, ModelName, RetryAfter, Sink,
@@ -249,7 +250,7 @@ async fn the_body_on_the_wire_is_the_requests_own_bytes() -> Res<()> {
 }
 
 #[tokio::test]
-async fn a_turn_sends_one_chat_request_and_connect_two_reads_before_it() -> Res<()> {
+async fn a_turn_sends_one_chat_request_and_connect_reads_the_routes_before_it() -> Res<()> {
     let fake = FakeServer::start([Reply::text("ok"), Reply::text("ok")]).await?;
     let engine = attach(&fake).await?;
     let paths = |fake: &FakeServer| {
@@ -258,11 +259,20 @@ async fn a_turn_sends_one_chat_request_and_connect_two_reads_before_it() -> Res<
             .map(|r| format!("{} {}", r.method, r.path))
             .collect::<Vec<_>>()
     };
-    assert_eq!(paths(&fake), ["GET /v1/models", "GET /props"]);
+    assert_eq!(
+        paths(&fake),
+        [
+            "GET /v1/models",
+            "GET /props",
+            "GET /api/ps",
+            "GET /api/v1/models"
+        ],
+        "the model list and /props, then the two routes that may name the loaded window, each once"
+    );
     turn(&engine, &request("s", "hi", "tongs-fake")?).await.1?;
     turn(&engine, &request("s", "hi", "tongs-fake")?).await.1?;
     assert_eq!(
-        paths(&fake)[2..],
+        paths(&fake)[4..],
         ["POST /v1/chat/completions", "POST /v1/chat/completions"]
     );
     Ok(())
@@ -551,14 +561,17 @@ async fn direct_constructor_skips_models_and_props_probes_and_completes_a_turn()
         route: Route::Props,
     };
     let engine = OpenAi::direct(OpenAiConfig::new(Endpoint::parse(&fake.url())?), id.clone())?
-        .with_context_window(Tokens::new(32_768))
+        .with_loaded_window(Loaded {
+            tokens: Tokens::new(32_768),
+            route: WindowRoute::Props,
+        })
         .with_declared_vision(declared_vision);
 
     assert_eq!(engine.id(), &id, "direct engine keeps caller's EngineId");
     assert_eq!(
         engine.context_window(),
         Some(Tokens::new(32_768)),
-        "with_context_window stores caller's context window"
+        "with_loaded_window stores caller's context window"
     );
     assert_eq!(
         engine.declared_vision(),

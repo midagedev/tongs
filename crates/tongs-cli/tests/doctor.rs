@@ -118,6 +118,9 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
+✓ window  16384 tokens, read at /props · the config file names none
+– count   POST /v1/chat/completions/input_tokens · not available: http_404: the
+          server answered the count route with another status
 – budget  not declared: set \"effort_field\": \"reasoning_budget\" (or
           \"budget_field\") in the entry
 
@@ -133,6 +136,9 @@ tongs will:
     request against that rule's floor
   - use the window of 16384 the server declares for the context meter and
     compaction, unless `context` in the engine's entry names another
+  - plan by tongs's own estimate, the last prompt's count, near the compaction
+    line: the server counts nothing (http_404: the server answered the count
+    route with another status)
 
 nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
   rate 909 tokens a second as this engine's facts
@@ -185,6 +191,9 @@ declares tools yes · parallel calls no · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✗ tools   call_as_text: the call came back as text, not as a tool call
+✓ window  16384 tokens, read at /props · the config file names none
+– count   POST /v1/chat/completions/input_tokens · not available: http_404: the
+          server answered the count route with another status
 – budget  not declared: set \"effort_field\": \"reasoning_budget\" (or
           \"budget_field\") in the entry
 
@@ -202,6 +211,9 @@ tongs will:
     request against that rule's floor
   - use the window of 16384 the server declares for the context meter and
     compaction, unless `context` in the engine's entry names another
+  - plan by tongs's own estimate, the last prompt's count, near the compaction
+    line: the server counts nothing (http_404: the server answered the count
+    route with another status)
 
 nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
   rate 909 tokens a second as this engine's facts
@@ -588,6 +600,10 @@ const BARE: &str = "server not named · model tongs-fake · slots not declared �
           show nothing
 ✓ tools   a native call with arguments that parse · parallel calls not declared,
           one was asked for
+– window  unknown: none of /props, /api/ps and /api/v1/models named it · the
+          config file names none
+– count   POST /v1/chat/completions/input_tokens · not available: http_404: the
+          server answered the count route with another status
 – budget  not declared: set \"effort_field\": \"reasoning_budget\" (or
           \"budget_field\") in the entry
 
@@ -599,6 +615,9 @@ tongs will:
     transport's ceiling, and a reopened session's re-read has no seconds
   - name no window: write `context` in the engine's entry to show how full the
     context is and to compact by itself
+  - plan by tongs's own estimate, the last prompt's count, near the compaction
+    line: the server counts nothing (http_404: the server answered the count
+    route with another status)
 
 nothing saved: no check measured a fact to keep
 ";
@@ -636,6 +655,9 @@ declares nothing of its template or its sight
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · parallel calls not declared,
           one was asked for
+✓ window  8192 tokens, read at /props · the config file names none
+– count   POST /v1/chat/completions/input_tokens · not available: http_404: the
+          server answered the count route with another status
 – budget  not declared: set \"effort_field\": \"reasoning_budget\" (or
           \"budget_field\") in the entry
 
@@ -654,6 +676,9 @@ tongs will:
   - with 4 slots, 8192 is one slot's window or the whole server's: llama-server
     and bloomery-serve declare a slot's; if this server declares the whole,
     write `context` as one slot's share
+  - plan by tongs's own estimate, the last prompt's count, near the compaction
+    line: the server counts nothing (http_404: the server answered the count
+    route with another status)
 
 nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
   rate 120 tokens a second as this engine's facts
@@ -1942,11 +1967,14 @@ async fn an_entry_that_names_its_window_and_a_field_other_than_a_budget_is_asked
             "{what}: no request carries a thinking budget: {sent:?}"
         );
         let shown = joined(&ran.stdout);
+        let planned = if declares_window {
+            "plan against the window of 16384 tokens the server loaded (read at /props), not the 1000000 the engine's entry names: the server uses the loaded one, and a request over it is refused"
+        } else {
+            "use the configured window of 1000000 from the engine's entry for the context meter and compaction"
+        };
         assert!(
-            shown.contains(
-                "use the configured window of 1000000 from the engine's entry for the context meter and compaction"
-            ),
-            "{what}: the entry's window is the one tongs uses: {}",
+            shown.contains(planned),
+            "{what}: the window tongs plans against is the one the server loaded, or the entry's where the server names none: {}",
             ran.stdout
         );
         assert!(
@@ -1954,12 +1982,9 @@ async fn an_entry_that_names_its_window_and_a_field_other_than_a_budget_is_asked
             "{what}: the entry already names one, so it is not asked to write it: {}",
             ran.stdout
         );
-        assert_eq!(
-            shown.contains(
-                "use the configured window of 1000000 from the engine's entry for the context meter and compaction (overriding 16384 declared by the server)"
-            ),
-            declares_window,
-            "{what}: the server's own window is named as overridden exactly where it declares one: {}",
+        assert!(
+            !shown.contains("overriding"),
+            "{what}: nothing is said to be overridden: the entry's 1000000 is above what the server can hold, so the loaded window is planned against and the entry's is named as the other number: {}",
             ran.stdout
         );
         assert!(

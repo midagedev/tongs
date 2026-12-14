@@ -308,7 +308,8 @@ fn refused(error: &EngineError, gave_up: &GaveUp, trouble: Trouble) -> String {
             quoted(&error.message)
         ),
         EngineError::Connect { url, detail } => format!("no response from {url} ({detail})"),
-        EngineError::StreamError { .. }
+        EngineError::ContextFull(_)
+        | EngineError::StreamError { .. }
         | EngineError::StreamCut { .. }
         | EngineError::StreamStalled { .. }
         | EngineError::FirstTokenTimeout { .. }

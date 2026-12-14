@@ -6,7 +6,7 @@ use crate::BoxFuture;
 use crate::outcome::Usage;
 use crate::sight::Declared;
 use crate::speed::Told;
-use crate::units::{Millis, UnixMillis};
+use crate::units::{Millis, Tokens, UnixMillis};
 use crate::wire::ChatRequest;
 
 pub use tokio_util::sync::CancellationToken;
@@ -134,6 +134,24 @@ pub struct Completion {
     pub model: Option<ModelName>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TooLong {
+    pub error: ServerError,
+    pub request: Option<Tokens>,
+    pub window: Option<Tokens>,
+}
+
+impl fmt::Display for TooLong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "context_full: the server refused the request as too long for its context{}: {} — shorten the conversation, or serve the model with a larger context",
+            kind_suffix(&self.error),
+            self.error.message
+        )
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
     #[error(
@@ -150,6 +168,8 @@ pub enum EngineError {
         error: ServerError,
         retry_after: Option<RetryAfter>,
     },
+    #[error("{0}")]
+    ContextFull(TooLong),
     #[error(
         "stream_error: the server sent an error after the answer began{}: {} — send the request again with `resume_run` (a `resume` line in a script)",
         kind_suffix(error),
@@ -198,7 +218,10 @@ impl EngineError {
             | Self::StreamStalled { partial, .. }
             | Self::Cancelled { partial }
             | Self::Malformed { partial, .. } => Some(partial),
-            Self::Connect { .. } | Self::Http { .. } | Self::FirstTokenTimeout { .. } => None,
+            Self::Connect { .. }
+            | Self::Http { .. }
+            | Self::ContextFull(_)
+            | Self::FirstTokenTimeout { .. } => None,
         }
     }
 }
@@ -209,11 +232,43 @@ pub enum RetryAfter {
     At(UnixMillis),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Counted {
+    Tokens(Tokens),
+    Refused(CountRefusal),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum CountRefusal {
+    #[error("http_{0}: the server answered the count route with another status")]
+    Status(u16),
+    #[error("no_count: the server answered the count route with no input token number")]
+    NoCount,
+    #[error("no_route: this engine has no route that counts a chat request's tokens")]
+    NoRoute,
+    #[error("count_malformed: {what}")]
+    Malformed { what: String },
+    #[error("count_unreachable: {detail}")]
+    Unreachable { detail: String },
+    #[error("count_timeout: the server did not count within {waited}")]
+    TimedOut { waited: Millis },
+    #[error("cancelled: the run's token fired while the count was asked")]
+    Cancelled,
+}
+
 pub trait Engine: Send + Sync {
     fn id(&self) -> &EngineId;
 
     fn declared_vision(&self) -> Option<Declared> {
         None
+    }
+
+    fn count_input<'a>(
+        &'a self,
+        _request: &'a ChatRequest,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, Counted> {
+        Box::pin(async move { Counted::Refused(CountRefusal::NoRoute) })
     }
 
     fn complete<'a>(

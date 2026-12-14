@@ -3,9 +3,15 @@ use std::fmt;
 use serde_json::Value;
 
 use super::answer::Answer;
-use super::units::{Millis, UnixMillis};
+use super::units::{Millis, Tokens, UnixMillis};
 
 const CONTEXT_FULL_TYPE: &str = "exceed_context_size_error";
+
+pub(super) const CONTEXT_FULL_STATUS: u16 = 400;
+
+const REQUEST_FIELD: &str = "n_prompt_tokens";
+
+const WINDOW_FIELD: &str = "n_ctx";
 
 const UNREADABLE_CALL_TYPE: &str = "server_error";
 
@@ -71,6 +77,10 @@ impl ServerError {
         }
     }
 
+    pub(super) fn is_context_full(&self) -> bool {
+        self.kind.as_deref() == Some(CONTEXT_FULL_TYPE)
+    }
+
     fn is_unreadable_call(&self) -> bool {
         self.kind.as_deref() == Some(UNREADABLE_CALL_TYPE)
             && self.message.starts_with(UNREADABLE_CALL_PREFIX)
@@ -85,6 +95,33 @@ impl fmt::Display for ServerError {
             (Some(kind), None) => write!(f, " (type {kind})"),
             (None, Some(code)) => write!(f, " (code {code})"),
             (None, None) => Ok(()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Overflow {
+    pub request: Option<Tokens>,
+    pub window: Option<Tokens>,
+}
+
+impl Overflow {
+    pub(crate) fn of_body(body: &[u8]) -> Self {
+        let document: Option<Value> = serde_json::from_slice(body).ok();
+        let object = document
+            .as_ref()
+            .and_then(|document| document.get("error"))
+            .and_then(Value::as_object);
+        let count = |field: &str| {
+            object
+                .and_then(|object| object.get(field))
+                .and_then(Value::as_u64)
+                .filter(|tokens| *tokens > 0)
+                .map(Tokens::new)
+        };
+        Self {
+            request: count(REQUEST_FIELD),
+            window: count(WINDOW_FIELD),
         }
     }
 }
@@ -224,6 +261,10 @@ pub enum OpenAiError {
         error: ServerError,
         retry_after: Option<RetryAfter>,
     },
+    ContextFull {
+        error: ServerError,
+        overflow: Overflow,
+    },
     StreamError {
         error: ServerError,
         partial: Answer,
@@ -254,10 +295,11 @@ impl OpenAiError {
                 429 | 502..=504 | 529 => Retry::Transient {
                     retry_after: *retry_after,
                 },
-                400 if error.kind.as_deref() == Some(CONTEXT_FULL_TYPE) => Retry::ContextFull,
+                400 if error.is_context_full() => Retry::ContextFull,
                 500 if error.is_unreadable_call() => Retry::Unreadable,
                 _ => Retry::Final,
             },
+            Self::ContextFull { .. } => Retry::ContextFull,
             Self::StreamError { error, .. } if error.is_unreadable_call() => Retry::Unreadable,
             Self::StreamError { .. } | Self::StreamCut { .. } => Retry::Resumable,
             Self::FirstTokenTimeout { .. } | Self::Malformed { .. } => Retry::Final,
@@ -283,6 +325,10 @@ impl fmt::Display for OpenAiError {
                     *status,
                     ServerState::of_refusal(*status, error, *retry_after)
                 )
+            ),
+            Self::ContextFull { error, .. } => write!(
+                f,
+                "context_full: the server refused the request as too long for its context: {error} — shorten the conversation, or serve the model with a larger context"
             ),
             Self::StreamError { error, .. } => write!(
                 f,

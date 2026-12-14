@@ -1,6 +1,7 @@
 use super::*;
 use crate::engine::Answer;
 use crate::run::jitter::FixedJitter;
+use crate::units::Tokens;
 
 const NOW: UnixMillis = UnixMillis::new(1_796_774_400_000);
 
@@ -229,8 +230,26 @@ fn a_full_context_and_an_unreadable_call_keep_their_own_handling() {
     };
     assert_eq!(
         decide(&full, Tries::NONE, Earlier::NoAnswer),
-        Next::ContextFull(sent(Some(CONTEXT_FULL), "too long")),
+        Next::ContextFull(TooLong {
+            error: sent(Some(CONTEXT_FULL), "too long"),
+            request: None,
+            window: None,
+        }),
         "a 400 of the context type is the context being full"
+    );
+    let named = EngineError::ContextFull(TooLong {
+        error: sent(Some(CONTEXT_FULL), "too long"),
+        request: Some(Tokens::new(5_210)),
+        window: Some(Tokens::new(4_096)),
+    });
+    assert_eq!(
+        decide(&named, Tries::NONE, Earlier::NoAnswer),
+        Next::ContextFull(TooLong {
+            error: sent(Some(CONTEXT_FULL), "too long"),
+            request: Some(Tokens::new(5_210)),
+            window: Some(Tokens::new(4_096)),
+        }),
+        "the server's own numbers travel with the full context"
     );
     let markup = || sent(Some("server_error"), "tool-call markup: unbalanced");
     let unreadable = EngineError::Http {

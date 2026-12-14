@@ -88,6 +88,32 @@ pub enum PropsRoute {
     Silent,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowRoute {
+    Props(Tokens),
+    OllamaPs(Tokens),
+    OllamaShow(Tokens),
+    LmStudio(Tokens),
+}
+
+impl WindowRoute {
+    pub(crate) const fn tokens(self) -> Tokens {
+        match self {
+            Self::Props(tokens)
+            | Self::OllamaPs(tokens)
+            | Self::OllamaShow(tokens)
+            | Self::LmStudio(tokens) => tokens,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CountRoute {
+    #[default]
+    Absent,
+    InputTokens,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModelsRoute {
     #[default]
@@ -181,6 +207,8 @@ pub(crate) struct Config {
     pub(crate) images: ImageInput,
     pub(crate) props: PropsRoute,
     pub(crate) props_window: Option<u64>,
+    pub(crate) window: Option<WindowRoute>,
+    pub(crate) count_route: CountRoute,
     pub(crate) spoken: Spoken,
     pub(crate) declares: Declares,
     pub(crate) gate: Option<Gate>,
@@ -234,6 +262,8 @@ impl Config {
             images: ImageInput::Read,
             props: PropsRoute::Absent,
             props_window: None,
+            window: None,
+            count_route: CountRoute::Absent,
             spoken: Spoken::Nothing,
             declares: Declares::default(),
             gate: None,

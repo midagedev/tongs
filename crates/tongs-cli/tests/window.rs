@@ -1,0 +1,719 @@
+#![cfg(test)]
+#![cfg(unix)]
+
+#[expect(
+    dead_code,
+    reason = "every test binary of the crate shares this module and uses a part of it"
+)]
+mod common;
+
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use tongs_fake::{
+    Answer, CountRoute, FakeServer, Finish, Profile, PropsRoute, RecordedRequest, Reply, Tokens,
+    ToolCallReply, WindowRoute,
+};
+
+use common::{DEADLINE, Ran, Res, Setup, Tmp, tongs_with};
+
+const OK: i32 = 0;
+const FAILED: i32 = 65;
+const SUMMARY: &str = "A summary of the talk: one turn was answered and nothing is open.";
+const CHAT: &str = "/v1/chat/completions";
+const COUNT: &str = "/v1/chat/completions/input_tokens";
+const JSON: &[&str] = &["--json", "--no-tools"];
+const CONTINUE: &[&str] = &["--json", "--no-tools", "-c"];
+
+struct Rig {
+    tmp: Tmp,
+}
+
+impl Rig {
+    fn new() -> Res<Self> {
+        let tmp = Tmp::new()?;
+        fs::create_dir(tmp.path().join("work"))?;
+        fs::write(tmp.path().join("work").join("a.txt"), "alpha\n")?;
+        Ok(Self { tmp })
+    }
+
+    fn config(&self, endpoint: &str, context: Option<u64>) -> Res<PathBuf> {
+        let path = self.tmp.path().join("config.json");
+        let mut entry = json!({"endpoint": endpoint});
+        if let (Some(context), Some(fields)) = (context, entry.as_object_mut()) {
+            fields.insert("context".to_owned(), json!(context));
+        }
+        fs::write(
+            &path,
+            json!({"default": "fake", "engines": {"fake": entry}}).to_string(),
+        )?;
+        Ok(path)
+    }
+
+    async fn tongs(&self, command: &str, config: &Path, flags: &[&str], last: &[&str]) -> Res<Ran> {
+        let state = self.tmp.path().join("state").display().to_string();
+        let config = config.display().to_string();
+        let mut words = vec![command, "--state-dir", &state, "--config", &config];
+        words.extend_from_slice(flags);
+        words.extend_from_slice(last);
+        let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
+        let work = self.tmp.path().join("work");
+        tongs_with(
+            DEADLINE,
+            &args,
+            &[],
+            Setup {
+                dir: Some(&work),
+                stdin: None,
+            },
+        )
+        .await
+    }
+
+    async fn run(&self, config: &Path, flags: &[&str], prompt: &str) -> Res<Ran> {
+        self.tongs("run", config, flags, &[prompt]).await
+    }
+
+    async fn doctor(&self, config: &Path, flags: &[&str]) -> Res<Ran> {
+        self.tongs("doctor", config, flags, &[]).await
+    }
+}
+
+fn bulk(tokens: usize) -> String {
+    "alpha beta gamma delta ".repeat(tokens / 5)
+}
+
+fn requests(server: &FakeServer, path: &str) -> Vec<RecordedRequest> {
+    server
+        .requests()
+        .into_iter()
+        .filter(|request| request.path == path)
+        .collect()
+}
+
+fn statuses(server: &FakeServer) -> Vec<u16> {
+    requests(server, CHAT)
+        .iter()
+        .map(|request| request.status.as_u16())
+        .collect()
+}
+
+fn prompt_of(request: &RecordedRequest) -> usize {
+    request.prompt_tokens.map_or(0, Tokens::get)
+}
+
+fn objects(text: &str) -> Res<Vec<Value>> {
+    text.lines()
+        .map(|line| Ok(serde_json::from_str::<Value>(line)?))
+        .collect()
+}
+
+fn of_kind<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value> {
+    lines.iter().filter(|line| line["event"] == kind).collect()
+}
+
+fn flat(text: &str) -> String {
+    text.replace("\n          ", " ")
+}
+
+async fn llama(window: usize, count: CountRoute, replies: Vec<Reply>) -> Res<FakeServer> {
+    Ok(FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Sees)
+        .window(WindowRoute::Props(Tokens::new(window)))
+        .count_route(count)
+        .replies(replies)
+        .start()
+        .await?)
+}
+
+struct Kind<'a> {
+    route: fn(Tokens) -> WindowRoute,
+    name: &'a str,
+    fix: &'a str,
+}
+
+fn smaller_warning(file: u64, loaded: u64, route: &str, fix: &str) -> String {
+    format!(
+        "context_window_smaller: the config file names a context window of {file} tokens, but the server loaded {loaded} tokens for this model (read at {route}); tongs plans against {loaded} tokens, the one the server uses. To use {file} tokens: {fix}, or lower `context` in the engine's entry"
+    )
+}
+
+#[tokio::test]
+async fn a_window_below_the_configured_one_is_one_warning_with_both_numbers_and_the_loaded_one_is_planned_against()
+-> Res<()> {
+    let ollama = "set `OLLAMA_CONTEXT_LENGTH` for the server, or `PARAMETER num_ctx N` in the model's Modelfile, and load the model again";
+    let kinds = [
+        Kind {
+            route: WindowRoute::Props,
+            name: "/props",
+            fix: "start the server with a larger context (`--ctx-size`)",
+        },
+        Kind {
+            route: WindowRoute::OllamaPs,
+            name: "/api/ps",
+            fix: ollama,
+        },
+        Kind {
+            route: WindowRoute::OllamaShow,
+            name: "/api/show",
+            fix: ollama,
+        },
+        Kind {
+            route: WindowRoute::LmStudio,
+            name: "/api/v1/models",
+            fix: "load the model in LM Studio with a larger context length",
+        },
+    ];
+    for Kind { route, name, fix } in kinds {
+        let props = if name == "/props" {
+            PropsRoute::Sees
+        } else {
+            PropsRoute::Absent
+        };
+        let server = FakeServer::builder(Profile::Slot)
+            .props(props)
+            .window(route(Tokens::new(16_384)))
+            .replies([
+                Reply::text("First."),
+                Reply::text(SUMMARY),
+                Reply::text("Second."),
+            ])
+            .start()
+            .await?;
+        let rig = Rig::new()?;
+        let config = rig.config(&server.url(), Some(32_000))?;
+        let first = rig.run(&config, JSON, &bulk(11_000)).await?;
+        assert_eq!(
+            first.code,
+            Some(OK),
+            "{name}: {}\n{}",
+            first.stdout,
+            first.stderr
+        );
+        let ran = rig.run(&config, CONTINUE, "two").await?;
+        assert_eq!(ran.code, Some(OK), "{name}: {}\n{}", ran.stdout, ran.stderr);
+        assert_eq!(
+            ran.stderr.matches("context_window_").count(),
+            1,
+            "{name}: one warning, said once:\n{}",
+            ran.stderr
+        );
+        assert!(
+            ran.stderr
+                .contains(&smaller_warning(32_000, 16_384, name, fix)),
+            "{name}: both numbers, where the loaded one was read, and the fix:\n{}",
+            ran.stderr
+        );
+        let turn = requests(&server, CHAT);
+        let prompt = prompt_of(&turn[0]);
+        assert!(
+            prompt > 16_384 * 75 / 100 && prompt < 16_384,
+            "{name}: the turn ({prompt}) is over the loaded window's line and under the configured one's"
+        );
+        assert_eq!(
+            statuses(&server),
+            [200, 200, 200],
+            "{name}: the first turn, the summary, the second turn"
+        );
+        assert!(
+            ran.stdout.contains("\"event\":\"compacted\""),
+            "{name}: the first turn left the context over 75 % of the loaded 16384, so the second run compacted first (the configured 32000 would have left it):\n{}",
+            ran.stdout
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_over_the_loaded_window_is_counted_and_compacted_before_it_is_sent() -> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::InputTokens,
+        vec![
+            Reply::text("First."),
+            Reply::text(SUMMARY),
+            Reply::text("Second."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(32_000))?;
+    let first = rig.run(&config, JSON, &bulk(6_000)).await?;
+    assert_eq!(first.code, Some(OK), "{}\n{}", first.stdout, first.stderr);
+    assert_eq!(
+        requests(&server, COUNT).len(),
+        0,
+        "the first turn of a session has no earlier prompt to be near the line with"
+    );
+    let second = rig.run(&config, CONTINUE, &bulk(9_000)).await?;
+    assert_eq!(
+        second.code,
+        Some(OK),
+        "{}\n{}",
+        second.stdout,
+        second.stderr
+    );
+    let counted = requests(&server, COUNT);
+    assert_eq!(
+        counted.len(),
+        1,
+        "one count, for the one request near the line"
+    );
+    assert!(
+        prompt_of(&counted[0]) > 16_384,
+        "the request counted ({}) was over the loaded window",
+        prompt_of(&counted[0])
+    );
+    assert_eq!(
+        statuses(&server),
+        [200, 200, 200],
+        "the first turn, the summary, the second turn: nothing over the window was sent"
+    );
+    assert!(
+        requests(&server, CHAT)
+            .iter()
+            .all(|request| prompt_of(request) <= 16_384),
+        "no request over the loaded window reached the server"
+    );
+    assert!(
+        second.stdout.contains("\"event\":\"compacted\""),
+        "the count was over the line, so the run compacted first:\n{}",
+        second.stdout
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_that_names_no_loaded_window_is_said_unknown_once_and_the_configured_one_is_planned_against()
+-> Res<()> {
+    let server = FakeServer::builder(Profile::Plain)
+        .replies([Reply::text("First.")])
+        .start()
+        .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(12_000))?;
+    let ran = rig.run(&config, JSON, "one").await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        ran.stderr.matches("context_window_unknown").count(),
+        1,
+        "said once:\n{}",
+        ran.stderr
+    );
+    assert!(
+        ran.stderr.contains(
+            "context_window_unknown: the server named no context window it loaded for this model (/props, /api/ps and /api/v1/models gave none), so tongs plans against the 12000 tokens the config file names, which the server may not hold"
+        ),
+        "{}",
+        ran.stderr
+    );
+    let paths: Vec<String> = server
+        .requests()
+        .into_iter()
+        .map(|request| request.path)
+        .collect();
+    assert_eq!(
+        paths,
+        ["/v1/models", "/props", "/api/ps", "/api/v1/models", CHAT],
+        "each route that may name the window is asked once, and nothing is asked of the count route"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_count_route_is_asked_only_near_the_line() -> Res<()> {
+    let server = llama(
+        32_768,
+        CountRoute::InputTokens,
+        vec![
+            Reply::text("One."),
+            Reply::text("Two."),
+            Reply::text("Three."),
+            Reply::text("Four."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(32_768))?;
+    let mut counted = Vec::new();
+    for (flags, prompt) in [
+        (JSON, "one".to_owned()),
+        (CONTINUE, "two".to_owned()),
+        (CONTINUE, bulk(18_000)),
+        (CONTINUE, "four".to_owned()),
+    ] {
+        let ran = rig.run(&config, flags, &prompt).await?;
+        assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+        counted.push(requests(&server, COUNT).len());
+    }
+    assert_eq!(
+        counted,
+        [0, 0, 0, 1],
+        "no count while the last prompt is far under the line, one when it is within {} tokens of it",
+        tongs_core::run::COUNT_MARGIN.get()
+    );
+    Ok(())
+}
+
+fn listing() -> Reply {
+    Reply::tool_call(ToolCallReply::new("c1", "list", "{}"))
+}
+
+#[tokio::test]
+async fn a_count_is_at_most_one_request_a_turn_and_a_route_that_is_not_there_is_said_once()
+-> Res<()> {
+    for (route, counts, said) in [(CountRoute::InputTokens, 2, 0), (CountRoute::Absent, 1, 1)] {
+        let server = llama(
+            32_768,
+            route,
+            vec![listing(), listing(), Reply::text("Done.")],
+        )
+        .await?;
+        let rig = Rig::new()?;
+        let config = rig.config(&server.url(), Some(32_768))?;
+        let ran = rig.run(&config, &["--json"], &bulk(18_000)).await?;
+        assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+        assert_eq!(requests(&server, CHAT).len(), 3, "three turns");
+        assert_eq!(
+            requests(&server, COUNT).len(),
+            counts,
+            "{route:?}: the first turn has no estimate; of the two after it a working route is asked each, a missing one once"
+        );
+        let lines = objects(&ran.stdout)?;
+        assert_eq!(
+            of_kind(&lines, "context_counted").len(),
+            counts,
+            "{route:?}: each count that was asked is one event: {lines:?}"
+        );
+        let refused = of_kind(&lines, "context_counted")
+            .iter()
+            .filter(|line| line["tokens"].is_null())
+            .count();
+        assert_eq!(refused, said, "{route:?}: {lines:?}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_request_the_server_refuses_as_too_long_is_named_with_its_numbers_compacted_once_and_asked_again()
+-> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::Absent,
+        vec![
+            Reply::text("First."),
+            Reply::text(SUMMARY),
+            Reply::text("Second."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let first = rig.run(&config, JSON, &bulk(6_000)).await?;
+    assert_eq!(first.code, Some(OK), "{}\n{}", first.stdout, first.stderr);
+    let second = rig.run(&config, CONTINUE, &bulk(9_000)).await?;
+    assert_eq!(
+        second.code,
+        Some(OK),
+        "{}\n{}",
+        second.stdout,
+        second.stderr
+    );
+    assert_eq!(
+        statuses(&server),
+        [200, 400, 200, 200],
+        "the first turn, the second refused, the summary, the second again"
+    );
+    let lines = objects(&second.stdout)?;
+    let overflows = of_kind(&lines, "context_overflow");
+    assert_eq!(overflows.len(), 1, "{lines:?}");
+    let said = &overflows[0];
+    assert_eq!(
+        (
+            said["cause"].as_str(),
+            said["request_tokens"].as_u64(),
+            said["request_from"].as_str(),
+            said["window_tokens"].as_u64(),
+            said["window_from"].as_str(),
+            said["remedy"].as_str(),
+        ),
+        (
+            Some("refused"),
+            said["request_tokens"].as_u64(),
+            Some("reported"),
+            Some(16_384),
+            Some("reported"),
+            Some("compacts")
+        ),
+        "the server's own two numbers, and that one compaction and one more ask follow: {said}"
+    );
+    let request = said["request_tokens"].as_u64().unwrap_or(0);
+    assert!(
+        request > 16_384,
+        "the server's number for the request is over its window: {said}"
+    );
+    assert!(
+        said["refusal"].as_str().is_some_and(|text| text.contains(&format!(
+            "the request is {request} tokens (the server's number), the window is 16384 tokens (the server's number); compacting once, then asking again"
+        ))),
+        "{said}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_second_refusal_ends_the_turn_with_the_named_error_and_nothing_is_asked_a_third_time()
+-> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::Absent,
+        vec![Reply::text("First."), Reply::text(SUMMARY)],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let first = rig.run(&config, JSON, &bulk(6_000)).await?;
+    assert_eq!(first.code, Some(OK), "{}\n{}", first.stdout, first.stderr);
+    let second = rig.run(&config, CONTINUE, &bulk(16_000)).await?;
+    assert_eq!(
+        second.code,
+        Some(FAILED),
+        "{}\n{}",
+        second.stdout,
+        second.stderr
+    );
+    assert_eq!(
+        statuses(&server),
+        [200, 400, 200, 400],
+        "refused, compacted, refused again, and the turn ends"
+    );
+    let lines = objects(&second.stdout)?;
+    let remedies: Vec<&str> = of_kind(&lines, "context_overflow")
+        .iter()
+        .filter_map(|line| line["remedy"].as_str())
+        .collect();
+    assert_eq!(remedies, ["compacts", "spent"], "{lines:?}");
+    assert!(
+        second.stderr.contains("context_full:"),
+        "the end is the named error: {}",
+        second.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_session_with_nothing_to_compact_names_the_refusal_and_ends_without_asking_again()
+-> Res<()> {
+    let server = llama(16_384, CountRoute::Absent, vec![]).await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let ran = rig.run(&config, JSON, &bulk(16_000)).await?;
+    assert_eq!(ran.code, Some(FAILED), "{}\n{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        statuses(&server),
+        [400],
+        "asked once: there was nothing to cut"
+    );
+    let lines = objects(&ran.stdout)?;
+    let overflows = of_kind(&lines, "context_overflow");
+    assert_eq!(overflows.len(), 1, "{lines:?}");
+    assert_eq!(overflows[0]["remedy"], "nothing", "{}", overflows[0]);
+    Ok(())
+}
+
+fn empty_at_length() -> Reply {
+    Reply::Answer(Answer::default().with_finish(Finish::Length))
+}
+
+#[tokio::test]
+async fn an_empty_answer_cut_at_length_near_the_window_is_named_compacted_once_and_the_second_ends_the_turn()
+-> Res<()> {
+    for (replies, (before, again), code, remedies) in [
+        (
+            vec![
+                Reply::text("First."),
+                empty_at_length(),
+                Reply::text(SUMMARY),
+                Reply::text("Second."),
+            ],
+            (7_000, "again".to_owned()),
+            OK,
+            vec!["compacts"],
+        ),
+        (
+            vec![
+                Reply::text("First."),
+                empty_at_length(),
+                Reply::text(SUMMARY),
+                empty_at_length(),
+            ],
+            (6_000, bulk(7_200)),
+            FAILED,
+            vec!["compacts", "spent"],
+        ),
+    ] {
+        let server = llama(16_384, CountRoute::Absent, replies).await?;
+        let rig = Rig::new()?;
+        let config = rig.config(&server.url(), Some(16_384))?;
+        let first = rig.run(&config, JSON, &bulk(before)).await?;
+        assert_eq!(first.code, Some(OK), "{}\n{}", first.stdout, first.stderr);
+        let second = rig.run(&config, CONTINUE, &again).await?;
+        assert_eq!(
+            second.code,
+            Some(code),
+            "{}\n{}",
+            second.stdout,
+            second.stderr
+        );
+        let lines = objects(&second.stdout)?;
+        let overflows = of_kind(&lines, "context_overflow");
+        assert_eq!(
+            overflows
+                .iter()
+                .filter_map(|line| line["remedy"].as_str())
+                .collect::<Vec<_>>(),
+            remedies,
+            "{lines:?}"
+        );
+        assert!(
+            overflows
+                .iter()
+                .all(|line| line["cause"] == "empty_at_length"),
+            "{overflows:?}"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_empty_answer_cut_at_length_far_from_the_window_is_the_ordinary_cut_and_no_overflow_is_named()
+-> Res<()> {
+    let server = llama(
+        32_768,
+        CountRoute::Absent,
+        vec![empty_at_length(), Reply::text("Done.")],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(32_768))?;
+    let ran = rig.run(&config, JSON, "one").await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    assert!(
+        !ran.stdout.contains("context_overflow"),
+        "no overflow far from the window: {}",
+        ran.stdout
+    );
+    Ok(())
+}
+
+async fn doctored(
+    window: Option<WindowRoute>,
+    count: CountRoute,
+    context: Option<u64>,
+    flags: &[&str],
+) -> Res<Ran> {
+    let props = if matches!(window, Some(WindowRoute::Props(_))) {
+        PropsRoute::Sees
+    } else {
+        PropsRoute::Absent
+    };
+    let mut builder = FakeServer::builder(Profile::Slot)
+        .props(props)
+        .count_route(count)
+        .replies([
+            Reply::text("A keeper tends a lighthouse."),
+            Reply::text("A keeper tends a lighthouse."),
+            Reply::text("Keeper, lighthouse."),
+            Reply::tool_call(ToolCallReply::new(
+                "call_1",
+                "get_weather",
+                r#"{"city":"Paris"}"#,
+            )),
+        ]);
+    if let Some(window) = window {
+        builder = builder.window(window);
+    }
+    let server = builder.start().await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), context)?;
+    rig.doctor(&config, flags).await
+}
+
+struct Case<'a> {
+    window: Option<WindowRoute>,
+    count: CountRoute,
+    context: Option<u64>,
+    row: &'a str,
+    verdict: &'a str,
+    count_row: &'a str,
+}
+
+#[tokio::test]
+async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_count_route() -> Res<()>
+{
+    let tokens = Tokens::new;
+    let missing = "– count   POST /v1/chat/completions/input_tokens · not available: http_404";
+    let cases = [
+        Case {
+            window: Some(WindowRoute::Props(tokens(16_384))),
+            count: CountRoute::InputTokens,
+            context: Some(32_000),
+            row: "✗ window  16384 tokens, read at /props · smaller than the 32000 tokens the config file names",
+            verdict: "smaller",
+            count_row: "✓ count   POST /v1/chat/completions/input_tokens · ",
+        },
+        Case {
+            window: Some(WindowRoute::OllamaPs(tokens(4_096))),
+            count: CountRoute::Absent,
+            context: None,
+            row: "✓ window  4096 tokens, read at /api/ps · the config file names none",
+            verdict: "loaded",
+            count_row: missing,
+        },
+        Case {
+            window: Some(WindowRoute::OllamaShow(tokens(4_096))),
+            count: CountRoute::Absent,
+            context: Some(4_096),
+            row: "✓ window  4096 tokens, read at /api/show · the config file names the same number",
+            verdict: "match",
+            count_row: missing,
+        },
+        Case {
+            window: Some(WindowRoute::LmStudio(tokens(8_192))),
+            count: CountRoute::Absent,
+            context: Some(4_096),
+            row: "✓ window  8192 tokens, read at /api/v1/models · larger than the 4096 tokens the config file names",
+            verdict: "larger",
+            count_row: missing,
+        },
+        Case {
+            window: None,
+            count: CountRoute::Absent,
+            context: Some(12_000),
+            row: "– window  unknown: none of /props, /api/ps and /api/v1/models named it · the config file names 12000 tokens",
+            verdict: "unknown",
+            count_row: missing,
+        },
+    ];
+    for Case {
+        window,
+        count,
+        context,
+        row,
+        verdict,
+        count_row,
+    } in cases
+    {
+        let text = doctored(window, count, context, &[]).await?;
+        assert_eq!(text.code, Some(0), "{}\n{}", text.stdout, text.stderr);
+        let shown = flat(&text.stdout);
+        assert!(shown.contains(row), "{row}\n{shown}");
+        assert!(shown.contains(count_row), "{count_row}\n{shown}");
+        let object = doctored(window, count, context, &["--json"]).await?;
+        let document: Value = serde_json::from_str(&object.stdout)?;
+        assert_eq!(document["window"]["verdict"], verdict, "{document}");
+    }
+    Ok(())
+}

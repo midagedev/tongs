@@ -5,14 +5,14 @@ mod stream;
 use std::sync::Arc;
 
 use crate::compaction::{Again, Kept};
-use crate::engine::{CallId, EngineId, ModelName, ServerError, ToolName};
+use crate::engine::{CallId, CountRefusal, Counted, EngineId, ModelName, ServerError, ToolName};
 use crate::entry::{Ended, ErrorName, HeadName, NoteKind, Reask};
 use crate::hooks::{HookEvent, HookFailureKind, HookOrigin};
 use crate::ids::EntryId;
 use crate::inbox::{Offset, Sender};
 use crate::journal::RepairedCall;
 use crate::outcome::{Usage, Verdict};
-use crate::run::{Price, Stop, StopCheck};
+use crate::run::{Capacity, Price, Size, Stop, StopCheck};
 use crate::speed::Speed;
 use crate::todo::TodoList;
 use crate::tools::{Allowance, AppliedChange, ApprovalRequest, Effect};
@@ -146,6 +146,12 @@ pub enum Event {
     CompactionStopped {
         refusal: Refusal,
     },
+    ContextCounted {
+        counted: Counted,
+    },
+    ContextOverflow {
+        overflow: Overflow,
+    },
     RunEnded {
         stop: Stop,
         turns: u32,
@@ -174,6 +180,70 @@ pub enum Event {
     Lagged {
         dropped: u64,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Overflowed {
+    Refused,
+    EmptyAtLength,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Remedy {
+    Compacts,
+    Spent,
+    Nothing,
+}
+
+impl Remedy {
+    const fn words(self) -> &'static str {
+        match self {
+            Self::Compacts => "compacting once, then asking again",
+            Self::Spent => {
+                "after one compaction it happened again, so the turn ends: compact by hand (`/compact`), branch from an earlier turn, or serve the model with a larger context"
+            }
+            Self::Nothing => {
+                "there is nothing to compact here, so the turn ends: branch from an earlier turn, start a new session, or serve the model with a larger context"
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Overflow {
+    pub cause: Overflowed,
+    pub request: Size,
+    pub window: Capacity,
+    pub remedy: Remedy,
+}
+
+impl Overflow {
+    #[must_use]
+    pub fn text(&self) -> String {
+        let what = match self.cause {
+            Overflowed::Refused => "the server refused the request as too long for its context",
+            Overflowed::EmptyAtLength => {
+                "the server ended an answer with nothing in it at its length limit, near its window"
+            }
+        };
+        format!(
+            "context_overflow: {what} — {}, {}; {}",
+            self.request,
+            self.window,
+            self.remedy.words()
+        )
+    }
+}
+
+#[must_use]
+pub fn counted_text(counted: &Counted) -> Option<String> {
+    match counted {
+        Counted::Tokens(_)
+        | Counted::Refused(CountRefusal::NoRoute | CountRefusal::Status(404 | 405 | 501)) => None,
+        Counted::Refused(why) => Some(format!(
+            "context_count_unavailable: the server counted nothing ({why}) — tongs plans by its own estimate, the last prompt's count"
+        )),
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

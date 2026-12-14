@@ -128,6 +128,16 @@ struct ErrorFields<'a> {
     kind: &'a str,
     #[serde(skip_serializing_if = "Param::is_absent")]
     param: Param<'a>,
+    #[serde(flatten)]
+    numbers: Numbers<'a>,
+}
+
+struct Numbers<'a>(&'a [(&'static str, u64)]);
+
+impl Serialize for Numbers<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.0.iter().copied())
+    }
 }
 
 #[derive(Serialize)]
@@ -174,6 +184,7 @@ fn error_json(error: &ErrorObject, param: ParamField) -> Bytes {
             message: error.message(),
             kind: error.kind(),
             param,
+            numbers: Numbers(error.numbers()),
         },
     };
     serde_json::to_vec(&body).map_or_else(|_| Bytes::from_static(b"{}"), Bytes::from)

@@ -17,6 +17,26 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 ### Added
 
 - **`tongs server` and `/server` in the chat:** a read-only view of what the server reports now, with no model request: `/health`, `/props`, `/slots`, `/metrics` (the series llama-server's README names; every other series is counted and in the JSON), bloomery-serve's `/cache` and `/cache/files`, and Ollama's `/api/version` and `/api/ps` when `/props` did not answer. The routes are asked at the same time under one 10 s bound, and a route that answered 404 or 501 is not asked again. Each section says `not offered`, `refused (401)`, `loading`, `unreachable` or `unreadable`, and a field the server did not send is `—`; every string the server sent is written out safely and cut to 80 columns. `--json` prints one object, `--watch SECONDS` reprints until interrupted, and exit codes follow `tongs doctor` (69 nothing reachable, 77 a refused key, 75 refused with a retryable status or still loading). `/server` reads the engine the chat is on after `/model`, and after a missed reuse adds what the server shows about the slot (`docs/servers.md`, "Seeing the server").
+
+### Context window
+
+- **The window the server loaded is read and planned against.** On connect tongs reads it from `/props`, then
+  Ollama's `/api/ps` and `/api/show`, then LM Studio's `/api/v1/models`. A configured `context` above the loaded one
+  is one warning at the start of a chat and of `tongs run`, with both numbers and, for Ollama, the setting to change on
+  the server, and tongs plans against the loaded number. A server that names none is said unknown once, and the
+  configured number stands (`docs/servers.md`).
+- **A request near the compaction line is counted first.** Where the server offers
+  `POST /v1/chat/completions/input_tokens`, a request is counted when the last prompt is within 8192 tokens of the line
+  (at most one count a turn, 2 s each), and compacted before it is sent when the count is over. A server that does not
+  count is named once and the last prompt's count is the estimate.
+- **A refusal as too long is named, and tried once more.** A `400` of type `exceed_context_size_error` (with
+  `n_prompt_tokens` and `n_ctx` where the server sends them), or an empty answer cut at `length` near the window, is a
+  row with both numbers; the run compacts once and asks again, and a second one ends the turn with `context_full`.
+  `--json` has `context_overflow` and `context_counted` events.
+- **`tongs doctor` has a `window` row and a `count` row:** the loaded window and where it was read, the configured one,
+  the verdict (`match`, `smaller`, `larger`, `loaded`, `unknown`), and whether the count route answers
+  (`docs/doctor.md`).
+
 ### Chat
 
 - **The thinking row says how long and about how many tokens:** while the model reasons, the live row reads

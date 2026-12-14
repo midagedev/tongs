@@ -13,6 +13,9 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
+✓ window  16384 tokens, read at /props · the config file names none
+– count   POST /v1/chat/completions/input_tokens · not available: http_404: the
+          server answered the count route with another status
 – budget  not declared: set "effort_field": "reasoning_budget" (or
           "budget_field") in the entry
 
@@ -28,6 +31,9 @@ tongs will:
     request against that rule's floor
   - use the window of 16384 the server declares for the context meter and
     compaction, unless `context` in the engine's entry names another
+  - plan by tongs's own estimate, the last prompt's count, near the compaction
+    line: the server counts nothing (http_404: the server answered the count
+    route with another status)
 
 nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
   rate 909 tokens a second as this engine's facts
@@ -48,8 +54,25 @@ declared`, and a stream count the server does not send is `not reported`.
     speed falls back to tongs's own clock (`~tok/s`).
   - `reuse` (`not reported`): the server reported no cached-token counts, so tongs cannot check prefix reuse or derive a
     rule from its answers. Session verdicts stay `not_reported` rather than `met` or `missed`.
+- **The `window` row** says the context window the server loaded for the model and where tongs read it, next to the
+  window the config file names, and the verdict. The routes, tried in this order and stopped at the first that names a
+  number: `/props` (`default_generation_settings.n_ctx`, llama-server and `bloomery-serve`), Ollama's `GET /api/ps`
+  (`context_length` of the loaded model) and `POST /api/show` (`num_ctx` from its parameters), LM Studio's
+  `GET /api/v1/models` (`loaded_instances[].config.context_length`). The verdict, also `window.verdict` in `--json`:
+  `match` (the config file names the same number), `smaller` (the server loaded less than the config file names; the row
+  is `✗`, and tongs plans against the loaded number, because the server refuses what is over it), `larger` (the server
+  loaded more; the configured number is planned against), `loaded` (the config file names none, and the loaded number
+  is used) or `unknown` (no route named one, and the configured number, if any, is planned against). The `/props`
+  window of a server that runs several slots may be one slot's or the whole server's, and the lines under "tongs will" say so.
+- **The `count` row** says whether the server counts a request's tokens before it is sent, at
+  `POST /v1/chat/completions/input_tokens` (llama-server; `bloomery-serve`): the doctor sends one short question to
+  it. A server that counts is asked for a request only when the last prompt's count is within `COUNT_MARGIN` (8192)
+  tokens of the compaction line, at most once a turn, with a 2 s bound; any other answer is named once and the last
+  prompt's count is used as the estimate for the rest of the session. Ollama and LM Studio have no such route, so their
+  row says `not available: http_404`.
 - **What it asks.** First nothing: the model list and the server's `/props` (its name and build, its window, its slots,
-  whether its template takes tools and parallel calls). Then four streamed requests, never at once, the whole run bound to
+  whether its template takes tools and parallel calls); on a server with no `/props` window, `/api/ps`, `/api/show` and
+  `/api/v1/models` for the window. Then one short count request, then four streamed requests, never at once, the whole run bound to
   one minute: a plain question (does the stream carry `usage`, does the server count cached tokens or send `timings`,
   how fast did it read the prompt), the same question again and once more with its answer and a follow-up (how much of
   the prompt it reports it did not read again, which gives the reuse rule: `live-append` when the repeat reuses and the

@@ -2,6 +2,7 @@ mod attempts;
 mod calls;
 mod check;
 mod compact;
+mod counting;
 mod deadline;
 mod error;
 mod harness;
@@ -21,6 +22,7 @@ mod tools;
 mod turn;
 
 pub use check::{NotChecked, PAGES, RETURNS, StopCheck};
+pub use counting::{Capacity, Size};
 pub use deadline::Deadline;
 pub use error::{CommandError, ConfigError, RunError, SessionError, SwitchError};
 pub use harness::{
@@ -33,4 +35,4 @@ pub use retry::{GaveUp, Retries, UnreadableMark};
 pub use session::{CommandOutcome, HydratedSnapshot, Moved, Session, Snapshot, Unrecorded};
 pub use timer::{FixedTimer, Timer, TokioTimer};
 pub use told::PathNotes;
-pub use turn::PROBED_READ_MARGIN;
+pub use turn::{COUNT_MARGIN, PROBED_READ_MARGIN};

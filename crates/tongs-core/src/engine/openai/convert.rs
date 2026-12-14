@@ -1,7 +1,7 @@
 use crate::engine::openai as wire;
 use crate::engine::{
     Answer, Call, CallId, Completion, Delta, EngineError, ModelName, RetryAfter, ServerError, Sink,
-    ToolName,
+    TooLong, ToolName,
 };
 use crate::outcome::{Reused, Usage};
 use crate::speed::{Micros, Pace, Prefill, Told};
@@ -93,6 +93,11 @@ pub(super) fn error(failure: wire::OpenAiError) -> EngineError {
             error: server_error(error),
             retry_after: retry_after.map(retry_hint),
         },
+        wire::OpenAiError::ContextFull { error, overflow } => EngineError::ContextFull(TooLong {
+            error: server_error(error),
+            request: overflow.request.map(tokens),
+            window: overflow.window.map(tokens),
+        }),
         wire::OpenAiError::StreamError { error, partial } => EngineError::StreamError {
             error: server_error(error),
             partial: Box::new(answer(partial)),

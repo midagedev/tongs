@@ -146,9 +146,9 @@ impl Run<'_, '_> {
                         said: said(&RunError::gave_up(error, why)),
                     });
                 }
-                Sending::ContextFull(error) => {
+                Sending::ContextFull(too_long) => {
                     return Err(RunError::SummaryTooLong {
-                        said: error.message,
+                        said: too_long.error.message,
                     });
                 }
                 Sending::Unreadable { answer, .. } => judge_unreadable(&answer),

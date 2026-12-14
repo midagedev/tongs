@@ -267,6 +267,8 @@ impl Tally {
             | Event::RunEnded { .. }
             | Event::RunFailed { .. }
             | Event::CompactionStopped { .. }
+            | Event::ContextCounted { .. }
+            | Event::ContextOverflow { .. }
             | Event::JournalRepaired { .. }
             | Event::Branched { .. }
             | Event::HeadSwitched { .. }

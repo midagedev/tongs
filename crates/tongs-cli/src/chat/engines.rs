@@ -640,7 +640,7 @@ pub(crate) async fn switch(
             });
         }
     };
-    let window = Window::settle(prepared.window, engine.context_window());
+    let window = Window::settle(prepared.window, engine.loaded_window());
     let mut info = info_rows(
         window,
         prepared.compact_at,

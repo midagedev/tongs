@@ -107,6 +107,17 @@ pub(super) fn budget_question(
     )
 }
 
+pub(super) fn count_question(model: ModelName) -> ChatRequest {
+    let mut fields = RequestFields::model(model);
+    fields.max_tokens = Some(BUDGET_ANSWER);
+    ChatRequest::new(
+        WireVersion::CURRENT,
+        WireHeader::new(None, None),
+        vec![WireMessage::user(&[UserPart::Text(ASK_BUDGET)])],
+        fields,
+    )
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct Cases {
     model: ModelName,

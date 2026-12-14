@@ -180,7 +180,9 @@ impl<'a> Printer<'a> {
             | Event::HeadSwitched { .. }
             | Event::SummaryAgain { .. }
             | Event::Compacted { .. }
-            | Event::CompactionStopped { .. } => {}
+            | Event::CompactionStopped { .. }
+            | Event::ContextCounted { .. }
+            | Event::ContextOverflow { .. } => {}
         }
         Ok(())
     }

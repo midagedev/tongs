@@ -537,17 +537,20 @@ Each key maps to an array of at most 16 hook objects, run sequentially in config
   that show it as a desktop notification; tongs does not detect the terminal. Another word is refused by key path.
   `tongs config` prints the value as `notify`.
 - **`context` and `compact_at`**, in an engine's entry, are for `tongs chat` and `tongs run PROMPT`. `context` is the
-  server's context window in tokens (1 to 1000000000). With none written, the chat reads it from the server's `/props`
-  (`llama-server` and `bloomery-serve` both declare it there) and says so at the start, as a row that names the number
-  and where it came from (and again after a `/model` switch); a server that declares none leaves the window unknown, and
-  it is never guessed. A `context` in the file is your own word and wins: when the server declares another number the
-  chat names both, uses the file's, and says how to settle it. The window lets the status line show the share of the
+  server's context window in tokens (1 to 1000000000). With none written, the chat reads the window the server loaded
+  from its `/props` (`llama-server` and `bloomery-serve` both declare it there), from Ollama's `/api/ps` or `/api/show`,
+  or from LM Studio's `/api/v1/models`, and says so at the start, as a row that names the number and where it came from
+  (and again after a `/model` switch); a server that names none leaves the window unknown, and it is never guessed.
+  A `context` in the file is your own word, except above what the server loaded: then the start is one warning with
+  both numbers (and for Ollama the server setting to change), and tongs plans against the loaded number, which is the
+  one the server refuses requests over. A `context` below the loaded number stands, and the chat names both.
+  Where the server names no loaded window, the start says so once and the file's number stands. The window lets the status line show the share of the
   window the last prompt took, and it is what makes automatic compaction possible. `compact_at` is the percent of that
   window (1 to 99) at which the chat compacts by itself between turns, or `"off"`; with none written it is 75. A run, in
   the chat and in `tongs run PROMPT`, also compacts its own tool loop between two rounds at the same line
   (`docs/commands.md`). A `tongs run PROMPT` compacts once more after a whole answer, before it exits, and settles the
-  window as the chat does: the file's `context`, else the server's. A percent with no `context` in the file is refused
-  by key path, since it would be a share of nothing the file names. With no window known at all, nothing compacts by
+  window as the chat does: the loaded window where it is below the file's `context`, else the file's, else the loaded
+  one. A percent with no `context` in the file is refused by key path, since it would be a share of nothing the file names. With no window known at all, nothing compacts by
   itself; `/compact` and the server's own refusal (which names what can succeed) are left. `tongs config` prints both
   as `context` and `compact_at` (what the file says: the server's number is read when a chat or a run connects).
 - **`reuse` and `exclusive`**, in an engine's entry, are the flags of the same names written once. `"reuse":

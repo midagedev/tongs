@@ -1,16 +1,17 @@
 use serde_json::{Value, json};
 use tongs_core::compaction::{Again, Kept};
-use tongs_core::engine::{CallId, ToolName};
+use tongs_core::engine::{CallId, Counted, ToolName};
 use tongs_core::entry::{HeadName, NoteKind};
 use tongs_core::events::{
-    ApprovalAnswer, CallOutcome, Event, HookOutcome, Refusal, RunStart, TurnEnd, Wait,
+    ApprovalAnswer, CallOutcome, Event, HookOutcome, Overflow, Overflowed, Refusal, Remedy,
+    RunStart, TurnEnd, Wait,
 };
 use tongs_core::hooks::{HookEvent, HookOrigin};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::inbox::{Offset, Sender};
 use tongs_core::journal::RepairedCall;
 use tongs_core::outcome::{Usage, Verdict};
-use tongs_core::run::{NotChecked, Price, StopCheck};
+use tongs_core::run::{Capacity, NotChecked, Price, Size, StopCheck};
 use tongs_core::speed::Speed;
 use tongs_core::tools::{Allowance, ApprovalRequest, Effect, Guard, MemoryAct, Millis};
 use tongs_core::units::{Bytes, Tokens};
@@ -145,6 +146,8 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::RunEnded { .. } => "run_ended",
         Event::RunFailed { .. } => "run_failed",
         Event::CompactionStopped { .. } => "compaction_stopped",
+        Event::ContextCounted { .. } => "context_counted",
+        Event::ContextOverflow { .. } => "context_overflow",
         Event::JournalRepaired { .. } => "journal_repaired",
         Event::Branched { .. } => "branched",
         Event::HeadSwitched { .. } => "head_switched",
@@ -612,11 +615,58 @@ fn fields(event: &Event) -> Value {
         Event::RunFailed { refusal } | Event::CompactionStopped { refusal } => {
             json!({"event": name, "refusal": refusal.text(), "name": refusal.name()})
         }
+        Event::ContextCounted { counted } => counted_json(name, counted),
+        Event::ContextOverflow { overflow } => overflow_json(name, overflow),
         Event::JournalRepaired { .. } | Event::Branched { .. } | Event::HeadSwitched { .. } => {
             tree_fields(name, event)
         }
         Event::Lagged { dropped } => json!({"event": name, "dropped": dropped}),
     }
+}
+
+fn counted_json(name: &str, counted: &Counted) -> Value {
+    json!({
+        "event": name,
+        "tokens": match counted {
+            Counted::Tokens(tokens) => Some(tokens.get()),
+            Counted::Refused(_) => None,
+        },
+        "refused": match counted {
+            Counted::Tokens(_) => Value::Null,
+            Counted::Refused(why) => json!(why.to_string()),
+        },
+    })
+}
+
+fn overflow_json(name: &str, overflow: &Overflow) -> Value {
+    let (request_from, request) = match overflow.request {
+        Size::Reported(tokens) => (Some("reported"), Some(tokens)),
+        Size::Counted(tokens) => (Some("counted"), Some(tokens)),
+        Size::Estimated(tokens) => (Some("estimated"), Some(tokens)),
+        Size::Unknown => (None, None),
+    };
+    let (window_from, window) = match overflow.window {
+        Capacity::Reported(tokens) => (Some("reported"), Some(tokens)),
+        Capacity::Planned(tokens) => (Some("planned"), Some(tokens)),
+        Capacity::Unknown => (None, None),
+    };
+    json!({
+        "event": name,
+        "refusal": overflow.text(),
+        "cause": match overflow.cause {
+            Overflowed::Refused => "refused",
+            Overflowed::EmptyAtLength => "empty_at_length",
+        },
+        "request_tokens": request.map(Tokens::get),
+        "request_from": request_from,
+        "window_tokens": window.map(Tokens::get),
+        "window_from": window_from,
+        "remedy": match overflow.remedy {
+            Remedy::Compacts => "compacts",
+            Remedy::Spent => "spent",
+            Remedy::Nothing => "nothing",
+        },
+    })
 }
 
 fn tree_fields(name: &str, event: &Event) -> Value {
@@ -666,6 +716,8 @@ fn tree_fields(name: &str, event: &Event) -> Value {
         | Event::RunEnded { .. }
         | Event::RunFailed { .. }
         | Event::CompactionStopped { .. }
+        | Event::ContextCounted { .. }
+        | Event::ContextOverflow { .. }
         | Event::Lagged { .. } => json!({"event": name}),
     }
 }

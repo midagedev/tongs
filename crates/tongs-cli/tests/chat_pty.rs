@@ -979,6 +979,63 @@ fn a_window_the_server_declares_is_said_as_information_on_the_first_row_and_not_
 }
 
 #[test]
+fn a_window_below_the_configured_one_is_one_warning_row_with_both_numbers_and_not_a_refusal()
+-> Res<()> {
+    let dir = Tmp::new("window-smaller")?;
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()?;
+    let server = runtime.block_on(
+        FakeServer::builder(Profile::Slot)
+            .props(PropsRoute::Sees)
+            .props_window(16_384)
+            .replies([Reply::text("Fine.")])
+            .start(),
+    )?;
+    let config = dir.0.join("config.json");
+    std::fs::write(
+        &config,
+        format!(
+            r#"{{"default":"fake","engines":{{"fake":{{"endpoint":"{}","context":32000}}}}}}"#,
+            server.url()
+        ),
+    )?;
+    let config = config.display().to_string();
+    let how = Start {
+        more: &["--config", &config],
+        addressed: false,
+        ..PLAIN
+    };
+    let mut chat = Chat::start_with(&server.url(), &dir.0, &how)?;
+    chat.expect("send")?;
+    let screen = one_line(&chat.text());
+    assert!(
+        !screen.contains("refused"),
+        "a window below the configured one is a warning, not a refusal:\n{screen}"
+    );
+    assert_eq!(
+        screen.matches("context_window_smaller").count(),
+        1,
+        "said once:\n{screen}"
+    );
+    for wanted in [
+        "the config file names a context window of 32000 tokens",
+        "the server loaded 16384 tokens for this model (read at /props)",
+        "tongs plans against 16384 tokens",
+        "`--ctx-size`",
+    ] {
+        assert!(
+            screen.contains(wanted),
+            "the row says `{wanted}`:\n{screen}"
+        );
+    }
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0));
+    Ok(())
+}
+
+#[test]
 fn a_server_with_no_model_list_opens_the_chat_for_a_named_model_and_says_once_what_it_does_not_know()
 -> Res<()> {
     let dir = Tmp::new("no-list")?;

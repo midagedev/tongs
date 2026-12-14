@@ -98,7 +98,8 @@ a server address to a first useful session.
 
 **Knowing your server** ([`docs/doctor.md`](docs/doctor.md))
 - `tongs doctor` checks usage counts, cached tokens, speed, the reuse rule and tool calls in at most four small
-  requests; `--save` keeps what it measured.
+  requests, and prints the context window the server loaded (`llama-server`, Ollama, LM Studio) beside your `context`;
+  `--save` keeps what it measured. A `context` above the loaded window is warned at the start and not planned against.
 - `tongs server` (and `/server` in the chat) shows what the server reports now — health, slots, cache and
   metrics — with no model request ([`docs/servers.md`](docs/servers.md), "Seeing the server").
 - A server still loading its model is waited for, and a busy or rate-limited answer is sent again up to five times,

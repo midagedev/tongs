@@ -1,15 +1,15 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
-use tongs_core::engine::EngineId;
-use tongs_core::engine::openai::Declaration;
+use tongs_core::engine::openai::{Declaration, Loaded};
+use tongs_core::engine::{CountRefusal, Counted, EngineId};
 use tongs_core::facts::ReuseModel;
 use tongs_core::facts::ThinkingBudget;
 use tongs_core::probe::{
     BudgetAsked, CachedSeen, Check, CountSource, Failure, Findings, GranularResult, Parallel,
     ReuseSeen, Skipped, SpeedSeen, ToolsSeen, UsageSeen,
 };
-use tongs_core::run::PROBED_READ_MARGIN;
+use tongs_core::run::{COUNT_MARGIN, PROBED_READ_MARGIN};
 use tongs_core::units::Tokens;
 use tongs_core::wire::ReasoningBudget;
 
@@ -41,7 +41,9 @@ const BUDGET_NOT_USED: &str = "not used: the engine's entry sets a non-budget ef
 pub(crate) struct Seen<'a> {
     pub(crate) id: &'a EngineId,
     pub(crate) declared: Option<&'a Declaration>,
+    pub(crate) loaded_window: Option<Loaded>,
     pub(crate) configured_window: Option<Tokens>,
+    pub(crate) count: Option<&'a Counted>,
     pub(crate) found: &'a Findings,
     pub(crate) budget: Option<BudgetAsked>,
     pub(crate) budget_field: &'a str,
@@ -54,6 +56,70 @@ pub(crate) struct Seen<'a> {
 pub(crate) enum EntryBudget {
     Allowed,
     OtherEffortField,
+}
+
+pub(crate) const COUNT_ROUTE: &str = "/v1/chat/completions/input_tokens";
+
+const WINDOW_ROUTES: &str = "none of /props, /api/ps and /api/v1/models named it";
+
+impl Seen<'_> {
+    fn verdict(&self) -> WindowVerdict {
+        WindowVerdict::of(self.loaded_window, self.configured_window)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WindowVerdict {
+    Match { loaded: Loaded },
+    Smaller { loaded: Loaded, configured: Tokens },
+    Larger { loaded: Loaded, configured: Tokens },
+    Loaded { loaded: Loaded },
+    Unknown { configured: Option<Tokens> },
+}
+
+impl WindowVerdict {
+    pub(crate) fn of(loaded: Option<Loaded>, configured: Option<Tokens>) -> Self {
+        match (loaded, configured) {
+            (Some(loaded), Some(configured)) if configured == loaded.tokens => {
+                Self::Match { loaded }
+            }
+            (Some(loaded), Some(configured)) if configured > loaded.tokens => {
+                Self::Smaller { loaded, configured }
+            }
+            (Some(loaded), Some(configured)) => Self::Larger { loaded, configured },
+            (Some(loaded), None) => Self::Loaded { loaded },
+            (None, configured) => Self::Unknown { configured },
+        }
+    }
+
+    pub(crate) const fn loaded(self) -> Option<Loaded> {
+        match self {
+            Self::Match { loaded }
+            | Self::Smaller { loaded, .. }
+            | Self::Larger { loaded, .. }
+            | Self::Loaded { loaded } => Some(loaded),
+            Self::Unknown { .. } => None,
+        }
+    }
+
+    const fn configured(self) -> Option<Tokens> {
+        match self {
+            Self::Match { loaded } => Some(loaded.tokens),
+            Self::Smaller { configured, .. } | Self::Larger { configured, .. } => Some(configured),
+            Self::Unknown { configured } => configured,
+            Self::Loaded { .. } => None,
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Match { .. } => "match",
+            Self::Smaller { .. } => "smaller",
+            Self::Larger { .. } => "larger",
+            Self::Loaded { .. } => "loaded",
+            Self::Unknown { .. } => "unknown",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -228,7 +294,70 @@ fn reuse_row(found: &Findings, hosted_cache: Option<&GranularResult>) -> Row {
     }
 }
 
-fn rows(found: &Findings, hosted_cache: Option<&GranularResult>) -> [Row; 5] {
+fn window_row(verdict: WindowVerdict) -> Row {
+    let read = |loaded: Loaded| format!("{}, read at {}", loaded.tokens, loaded.route.name());
+    let (mark, text) = match verdict {
+        WindowVerdict::Match { loaded } => (
+            Mark::Passed,
+            format!("{} · the config file names the same number", read(loaded)),
+        ),
+        WindowVerdict::Smaller { loaded, configured } => (
+            Mark::Failed,
+            format!(
+                "{} · smaller than the {configured} the config file names",
+                read(loaded)
+            ),
+        ),
+        WindowVerdict::Larger { loaded, configured } => (
+            Mark::Passed,
+            format!(
+                "{} · larger than the {configured} the config file names",
+                read(loaded)
+            ),
+        ),
+        WindowVerdict::Loaded { loaded } => (
+            Mark::Passed,
+            format!("{} · the config file names none", read(loaded)),
+        ),
+        WindowVerdict::Unknown { configured } => (
+            Mark::Open,
+            match configured {
+                Some(configured) => {
+                    format!("unknown: {WINDOW_ROUTES} · the config file names {configured}")
+                }
+                None => format!("unknown: {WINDOW_ROUTES} · the config file names none"),
+            },
+        ),
+    };
+    Row {
+        mark,
+        label: "window",
+        text,
+    }
+}
+
+fn count_row(count: Option<&Counted>) -> Row {
+    let (mark, text) = match count {
+        Some(Counted::Tokens(tokens)) => (
+            Mark::Passed,
+            format!("POST {COUNT_ROUTE} · {tokens} for one short question"),
+        ),
+        Some(Counted::Refused(CountRefusal::Cancelled)) => (Mark::Open, "not asked".to_owned()),
+        Some(Counted::Refused(why)) => (
+            Mark::Open,
+            format!("POST {COUNT_ROUTE} · not available: {why}"),
+        ),
+        None => (Mark::Open, "not asked: nothing more was sent".to_owned()),
+    };
+    Row {
+        mark,
+        label: "count",
+        text,
+    }
+}
+
+fn rows(seen: &Seen<'_>, hosted_cache: Option<&GranularResult>) -> [Row; 7] {
+    let found = seen.found;
     [
         row(
             "usage",
@@ -250,6 +379,8 @@ fn rows(found: &Findings, hosted_cache: Option<&GranularResult>) -> [Row; 5] {
         ),
         reuse_row(found, hosted_cache),
         row("tools", &found.tools, tools_text, "no call was asked for"),
+        window_row(seen.verdict()),
+        count_row(seen.count),
     ]
 }
 
@@ -402,9 +533,9 @@ fn header(out: &mut String, seen: &Seen<'_>) {
         Some(slots) => format!("{slots} slots"),
         None => "slots not declared".to_owned(),
     };
-    let window = declared.window.map_or_else(
+    let window = seen.loaded_window.map_or_else(
         || "window not declared".to_owned(),
-        |window| format!("window {}", window.get()),
+        |loaded| format!("window {}", loaded.tokens.get()),
     );
     let parts = [
         name,
@@ -597,35 +728,51 @@ fn no_floor_for(why: &str) -> String {
     format!("{NO_FLOOR}: {why}; {PASS_REUSE_SPEC}")
 }
 
-fn about_window(declared: Option<&Declaration>, configured: Option<Tokens>) -> Vec<String> {
-    let window = declared.and_then(|declared| declared.window);
-    let slots = declared.and_then(|declared| declared.slots);
+fn about_window(verdict: WindowVerdict, slots: Option<u64>) -> Vec<String> {
     let mut lines = Vec::new();
-    match (window, configured) {
-        (Some(server), Some(configured)) if configured != server => lines.push(format!(
-            "use the configured window of {} from the engine's entry for the context meter and compaction (overriding {} declared by the server)",
+    match verdict {
+        WindowVerdict::Smaller { loaded, configured } => lines.push(format!(
+            "plan against the window of {} the server loaded (read at {}), not the {} the engine's entry names: the server uses the loaded one, and a request over it is refused",
+            loaded.tokens,
+            loaded.route.name(),
+            configured.get()
+        )),
+        WindowVerdict::Larger { loaded, configured } => lines.push(format!(
+            "use the configured window of {} from the engine's entry for the context meter and compaction (overriding {} the server loaded)",
             configured.get(),
-            server.get()
+            loaded.tokens.get()
         )),
-        (Some(window), None | Some(_)) => lines.push(format!(
+        WindowVerdict::Match { loaded } | WindowVerdict::Loaded { loaded } => lines.push(format!(
             "use the window of {} the server declares for the context meter and compaction, unless `context` in the engine's entry names another",
-            window.get()
+            loaded.tokens.get()
         )),
-        (None, Some(configured)) => lines.push(format!(
+        WindowVerdict::Unknown { configured: Some(configured) } => lines.push(format!(
             "use the configured window of {} from the engine's entry for the context meter and compaction",
             configured.get()
         )),
-        (None, None) => lines.push("name no window: write `context` in the engine's entry to show how full the context is and to compact by itself".to_owned()),
+        WindowVerdict::Unknown { configured: None } => lines.push("name no window: write `context` in the engine's entry to show how full the context is and to compact by itself".to_owned()),
     }
-    if let (Some(window), Some(slots)) = (window, slots)
+    if let (Some(loaded), Some(slots)) = (verdict.loaded(), slots)
         && slots > 1
     {
         lines.push(format!(
             "with {slots} slots, {} is one slot's window or the whole server's: llama-server and bloomery-serve declare a slot's; if this server declares the whole, write `context` as one slot's share",
-            window.get()
+            loaded.tokens.get()
         ));
     }
     lines
+}
+
+fn about_count(count: Option<&Counted>) -> Option<String> {
+    match count {
+        Some(Counted::Tokens(_)) => Some(format!(
+            "count a request at POST {COUNT_ROUTE} before sending it whenever the last prompt's count is within {COUNT_MARGIN} of the compaction line, and compact first when the count is over it"
+        )),
+        Some(Counted::Refused(CountRefusal::Cancelled)) | None => None,
+        Some(Counted::Refused(why)) => Some(format!(
+            "plan by tongs's own estimate, the last prompt's count, near the compaction line: the server counts nothing ({why})"
+        )),
+    }
 }
 
 fn about_budget(seen: &Seen<'_>) -> Option<String> {
@@ -668,7 +815,11 @@ fn will(seen: &Seen<'_>, kept: &Kept<'_>) -> Vec<String> {
     lines.extend(about_counts(found));
     lines.extend(about_speed(found, kept));
     lines.extend(about_reuse(found, kept, seen.hosted_cache));
-    lines.extend(about_window(seen.declared, seen.configured_window));
+    lines.extend(about_window(
+        seen.verdict(),
+        seen.declared.and_then(|declared| declared.slots),
+    ));
+    lines.extend(about_count(seen.count));
     lines.extend(about_budget(seen));
     lines
 }
@@ -773,10 +924,7 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
         seen.budget_field,
         seen.entry_budget,
     );
-    for row in rows(seen.found, seen.hosted_cache)
-        .into_iter()
-        .chain([budget])
-    {
+    for row in rows(seen, seen.hosted_cache).into_iter().chain([budget]) {
         let first = format!(
             "{} {:<width$}",
             row.mark.glyph(),
@@ -936,12 +1084,36 @@ fn hosted_json(granular: &GranularResult) -> Value {
     }
 }
 
+fn window_json(seen: &Seen<'_>) -> Value {
+    let verdict = seen.verdict();
+    json!({
+        "loaded": verdict.loaded().map(|loaded| loaded.tokens.get()),
+        "route": verdict.loaded().map(|loaded| loaded.route.name()),
+        "configured": verdict.configured().map(Tokens::get),
+        "verdict": verdict.name(),
+    })
+}
+
+fn count_json(count: Option<&Counted>) -> Value {
+    match count {
+        Some(Counted::Tokens(tokens)) => {
+            json!({"route": COUNT_ROUTE, "status": "passed", "tokens": tokens.get()})
+        }
+        Some(Counted::Refused(why)) => {
+            json!({"route": COUNT_ROUTE, "status": "failed", "detail": why.to_string()})
+        }
+        None => json!({"route": COUNT_ROUTE, "status": "not_asked"}),
+    }
+}
+
 pub(crate) fn json(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
     let found = seen.found;
     let object = json!({
         "connected": true,
         "model": seen.id.served_model.as_str(),
         "declared": declared_json(seen),
+        "window": window_json(seen),
+        "count": count_json(seen.count),
         "requests": found.requests,
         "checks": {
             "usage": check_json(&found.usage, |seen| json!({

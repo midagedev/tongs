@@ -12,10 +12,13 @@ pub enum Route {
     CacheFiles,
     OllamaVersion,
     OllamaPs,
+    OllamaShow,
+    LmStudioModels,
+    InputTokens,
 }
 
 impl Route {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::Health,
         Self::Props,
         Self::Slots,
@@ -24,6 +27,9 @@ impl Route {
         Self::CacheFiles,
         Self::OllamaVersion,
         Self::OllamaPs,
+        Self::OllamaShow,
+        Self::LmStudioModels,
+        Self::InputTokens,
     ];
 
     #[must_use]
@@ -37,6 +43,9 @@ impl Route {
             Self::CacheFiles => "cache_files",
             Self::OllamaVersion => "ollama_version",
             Self::OllamaPs => "ollama_ps",
+            Self::OllamaShow => "ollama_show",
+            Self::LmStudioModels => "lmstudio_models",
+            Self::InputTokens => "input_tokens",
         }
     }
 
@@ -51,6 +60,9 @@ impl Route {
             Self::CacheFiles => "/cache/files",
             Self::OllamaVersion => "/api/version",
             Self::OllamaPs => "/api/ps",
+            Self::OllamaShow => "/api/show",
+            Self::LmStudioModels => "/api/v1/models",
+            Self::InputTokens => "/chat/completions/input_tokens",
         }
     }
 
@@ -64,6 +76,9 @@ impl Route {
             Self::CacheFiles => "the /cache/files answer",
             Self::OllamaVersion => "the /api/version answer",
             Self::OllamaPs => "the /api/ps answer",
+            Self::OllamaShow => "the /api/show answer",
+            Self::LmStudioModels => "the /api/v1/models answer",
+            Self::InputTokens => "the input token count",
         }
     }
 }
@@ -78,6 +93,9 @@ pub(crate) struct Urls {
     cache_files: Uri,
     ollama_version: Uri,
     ollama_ps: Uri,
+    ollama_show: Uri,
+    lmstudio_models: Uri,
+    input_tokens: Uri,
 }
 
 impl Urls {
@@ -91,6 +109,9 @@ impl Urls {
             cache_files: endpoint.server(Route::CacheFiles.path())?,
             ollama_version: endpoint.server(Route::OllamaVersion.path())?,
             ollama_ps: endpoint.server(Route::OllamaPs.path())?,
+            ollama_show: endpoint.server(Route::OllamaShow.path())?,
+            lmstudio_models: endpoint.server(Route::LmStudioModels.path())?,
+            input_tokens: endpoint.api(Route::InputTokens.path())?,
         })
     }
 
@@ -104,6 +125,9 @@ impl Urls {
             Route::CacheFiles => &self.cache_files,
             Route::OllamaVersion => &self.ollama_version,
             Route::OllamaPs => &self.ollama_ps,
+            Route::OllamaShow => &self.ollama_show,
+            Route::LmStudioModels => &self.lmstudio_models,
+            Route::InputTokens => &self.input_tokens,
         }
     }
 }

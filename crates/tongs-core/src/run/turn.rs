@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::attempts::{Attempt, Phase};
 use super::calls::{Answering, Halt, Open, TurnCalls};
 use super::compact::Summarized;
+use super::counting::{Capacity, Size};
 use super::error::RunError;
 use super::idle::{Pulse, idle_within};
 use super::input::{RunEnd, Stop, TurnMode, UserInput};
@@ -19,15 +20,17 @@ use crate::clock::Clock;
 use crate::compaction::{self, Line, Relief, Upkeep};
 use crate::engine::image_words::refuses_images;
 use crate::engine::{
-    Answer, CallId, CancellationToken, Completion, Delta, EngineError, EngineId, ServerError, Sink,
-    ToolName,
+    Answer, CallId, CancellationToken, Completion, CountRefusal, Counted, Delta, EngineError,
+    EngineId, ServerError, Sink, TooLong, ToolName,
 };
 use crate::entry::{
     AssistantEntry, CutEntry, EmptyEntry, Ended, Entry, EntryBody, FactSource, HookEntry,
     NOTE_LEAD, NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry, Reask, RefusedEntry, Sent,
     UserEntry,
 };
-use crate::events::{Channel, Event, HookOutcome, Refusal, TurnEnd, Wait};
+use crate::events::{
+    Channel, Event, HookOutcome, Overflow, Overflowed, Refusal, Remedy, TurnEnd, Wait,
+};
 use crate::facts::EngineFacts;
 use crate::hooks::{
     CompactTrigger, HookContext, HookEvent, HookFailureRecord, HookText, SessionStartInput,
@@ -51,6 +54,15 @@ pub(crate) struct Ctx<'a> {
 }
 
 const LENGTH: &str = "length";
+
+const EMPTY_AT_LENGTH: &str =
+    "the answer ended at the length limit with nothing in it, near the context window";
+
+// PIN(2026-12-14): 8192 tokens, a design value [d]. A round of a tool loop adds an answer and its tool results; the
+// default read tool returns at most 30,000 bytes (`FileLimits::read_bytes`), 7,500 tokens at the 4 bytes a token of
+// design §15.1, and 8192 is the next power of two. A tokenizer's real bytes a token were not measured here [u]. A round
+// that grows by more is not counted before it is sent, and the server's own refusal meets it (`context_overflow`).
+pub const COUNT_MARGIN: Tokens = Tokens::new(8_192);
 
 fn limit_note(turns: u32) -> String {
     format!(
@@ -202,6 +214,20 @@ impl Rounds {
         }
     }
 
+    const fn line(self) -> Option<Line> {
+        match self {
+            Self::Off => None,
+            Self::Armed(line) | Self::Compacted(line) => Some(line),
+        }
+    }
+
+    const fn countable(self) -> Option<Line> {
+        match self {
+            Self::Off | Self::Compacted(_) => None,
+            Self::Armed(line) => Some(line),
+        }
+    }
+
     fn after(self, prompt: Option<Tokens>) -> Due {
         match (self, prompt) {
             (Self::Off, _) => Due::Nothing(Self::Off),
@@ -228,6 +254,91 @@ fn no_room_refusal(line: Line, prompt: Tokens) -> Refusal {
          goes on without compacting; a larger context, or a lower `compact_at`, leaves it room",
         line.window().get()
     ))
+}
+
+struct Turn<'a> {
+    turns: u32,
+    max_turns: u32,
+    ask: Ask,
+    size: Size,
+    request: &'a ChatRequest,
+}
+
+enum Heard {
+    Decided(Decided),
+    Ask(Ask),
+    Retry,
+    Stop(Stop),
+    Returned(Result<RunEnd, RunError>),
+}
+
+enum Over {
+    Retry { rounds: Rounds, tip: Arc<Entry> },
+    Spent,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    Round,
+    Any,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Overflows {
+    Clear,
+    Once,
+}
+
+impl Overflows {
+    const fn spent(self) -> bool {
+        match self {
+            Self::Clear => false,
+            Self::Once => true,
+        }
+    }
+}
+
+fn near_line(prompt: Option<Tokens>, line: Line) -> bool {
+    prompt
+        .and_then(|tokens| tokens.checked_add(COUNT_MARGIN))
+        .is_some_and(|edge| line.due(edge))
+}
+
+fn near_window(prompt: Option<Tokens>, line: Line) -> bool {
+    prompt
+        .and_then(|tokens| tokens.checked_add(COUNT_MARGIN))
+        .is_some_and(|edge| edge >= line.window())
+}
+
+fn cut_in(path: &[Arc<Entry>], scope: Scope) -> Result<compaction::Cut, compaction::NoCut> {
+    match scope {
+        Scope::Round => compaction::round_cut(path),
+        Scope::Any => compaction::round_cut(path).or_else(|_| compaction::cut(path)),
+    }
+}
+
+fn empty_at_length(entry: &Entry) -> bool {
+    let EntryBody::Assistant(assistant) = &entry.body else {
+        return false;
+    };
+    let answer = &assistant.answer;
+    answer.finish.as_deref() == Some(LENGTH)
+        && answer.text.trim().is_empty()
+        && answer.reasoning.trim().is_empty()
+        && answer.calls.is_empty()
+}
+
+fn empty_at_length_error() -> ServerError {
+    ServerError {
+        kind: Some(LENGTH.to_owned()),
+        code: None,
+        message: EMPTY_AT_LENGTH.to_owned(),
+    }
+}
+
+fn last_prompt(path: &[Arc<Entry>]) -> Option<Tokens> {
+    path.iter().rev().find_map(|entry| prompt_of(entry))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,7 +399,7 @@ pub(super) enum Sending {
     Failed(EngineError),
     GaveUp { error: EngineError, why: GaveUp },
     Unreadable { error: ServerError, answer: Answer },
-    ContextFull(ServerError),
+    ContextFull(TooLong),
     Cancelled,
 }
 
@@ -671,6 +782,23 @@ impl<'s, 'c> Run<'s, 'c> {
         Ok(Ok(last))
     }
 
+    async fn opened(
+        &mut self,
+        ask: Ask,
+        max_turns: u32,
+        mut last: Arc<Entry>,
+    ) -> Result<Arc<Entry>, RunError> {
+        if ask == Ask::Fresh {
+            last = self.receive(last).await?.0;
+            last = self.tell_time(last).await?;
+        }
+        if ask == Ask::Limit {
+            let note = NoteEntry::of(NoteKind::Limit, limit_note(max_turns));
+            last = self.append_note(note).await?;
+        }
+        Ok(last)
+    }
+
     async fn turns(
         &mut self,
         input: Option<UserInput>,
@@ -690,6 +818,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let mut repeats = Repeats::new(limits.repeats);
         let mut ask = Ask::Fresh;
         let mut rounds = Rounds::of(self.state.upkeep);
+        let mut overflows = Overflows::Clear;
         let stop = loop {
             if cancel.is_cancelled() {
                 break Stop::Cancelled;
@@ -698,41 +827,36 @@ impl<'s, 'c> Run<'s, 'c> {
             if turns >= max_turns && !last_turn {
                 break Stop::TurnLimit;
             }
-            if ask == Ask::Fresh {
-                last = self.receive(last).await?.0;
-                last = self.tell_time(last).await?;
-            }
-            if last_turn {
-                let note = NoteEntry::of(NoteKind::Limit, limit_note(max_turns));
-                last = self.append_note(note).await?;
-            }
+            last = self.opened(ask, max_turns, last).await?;
             turns = turns.saturating_add(1);
             self.made.begin(turns);
             ctx.events.send(Event::TurnStarted { turn: turns });
+            let Some(size) = self
+                .before_send(ask, mode, &mut rounds, &mut last, cancel)
+                .await?
+            else {
+                break Stop::Cancelled;
+            };
             let request = self.turn_request(ask, mode)?;
-            let sent = self.sent(&request);
-            let sending = self.complete(&request, cancel, Asking::Turn).await;
-            self.earlier = self.earlier.after(&sending);
-            let decided = match sending {
-                Sending::Answered(heard) => {
-                    let asked = Asked {
-                        ask,
-                        room: Room::after(turns, max_turns, cancel.is_cancelled()),
-                    };
-                    self.answered(turns, &request, sent, *heard, asked).await?
-                }
-                Sending::GaveUp { error, why } => return self.spent(turns, sent, error, why).await,
-                Sending::Failed(error) => return self.send_failed(turns, sent, error, last).await,
-                Sending::Unreadable { error, answer } => {
-                    let unread = self.unreadable(turns, sent, answer, error, ask, &mut last);
-                    let Some(next) = unread.await? else {
-                        break Stop::TurnLimit;
-                    };
+            let turn = Turn {
+                turns,
+                max_turns,
+                ask,
+                size,
+                request: &request,
+            };
+            let heard = self
+                .heard(&turn, &mut rounds, &mut last, &mut overflows, cancel)
+                .await?;
+            let decided = match heard {
+                Heard::Decided(decided) => decided,
+                Heard::Ask(next) => {
                     ask = next;
                     continue;
                 }
-                Sending::ContextFull(error) => return Err(self.context_full(error)),
-                Sending::Cancelled => break Stop::Cancelled,
+                Heard::Retry => continue,
+                Heard::Stop(stop) => break stop,
+                Heard::Returned(ended) => return ended,
             };
             last = Arc::clone(&decided.entry);
             cuts = cuts.after(&decided.then);
@@ -780,7 +904,10 @@ impl<'s, 'c> Run<'s, 'c> {
             if slips.reached(limits.slips) {
                 break Stop::SlipLimit;
             }
-            match self.upkeep(rounds.after(prompt), prompt, cancel).await? {
+            match self
+                .upkeep(rounds.after(prompt), prompt, cancel, Scope::Round)
+                .await?
+            {
                 Upkept::Goes(next, tip) => {
                     rounds = next;
                     last = tip.unwrap_or(last);
@@ -843,11 +970,209 @@ impl<'s, 'c> Run<'s, 'c> {
         })
     }
 
+    async fn before_send(
+        &mut self,
+        ask: Ask,
+        mode: TurnMode,
+        rounds: &mut Rounds,
+        last: &mut Arc<Entry>,
+        cancel: &CancellationToken,
+    ) -> Result<Option<Size>, RunError> {
+        let estimated = last_prompt(self.state.projection.path());
+        let size = Size::of(None, estimated);
+        let Some(line) = rounds
+            .countable()
+            .filter(|line| self.state.counting.asks() && near_line(estimated, *line))
+        else {
+            return Ok(Some(size));
+        };
+        let request = self.turn_request(ask, mode)?;
+        let engine = Arc::clone(&self.state.engine);
+        let counted = engine.count_input(&request, cancel).await;
+        self.state.counting = self.state.counting.after(&counted);
+        let tokens = match counted {
+            Counted::Refused(CountRefusal::Cancelled) => return Ok(None),
+            Counted::Refused(CountRefusal::NoRoute) => None,
+            Counted::Tokens(tokens) => {
+                self.ctx.events.send(Event::ContextCounted { counted });
+                Some(tokens)
+            }
+            Counted::Refused(_) => {
+                self.ctx.events.send(Event::ContextCounted { counted });
+                None
+            }
+        };
+        let size = Size::of(tokens, estimated);
+        if !size.tokens().is_some_and(|tokens| line.due(tokens)) {
+            return Ok(Some(size));
+        }
+        match self
+            .upkeep(Due::Compact(line), estimated, cancel, Scope::Any)
+            .await?
+        {
+            Upkept::Goes(next, tip) => {
+                *rounds = next;
+                *last = tip.unwrap_or_else(|| Arc::clone(last));
+                Ok(Some(Size::Unknown))
+            }
+            Upkept::Cancelled => Ok(None),
+        }
+    }
+
+    async fn heard(
+        &mut self,
+        turn: &Turn<'_>,
+        rounds: &mut Rounds,
+        last: &mut Arc<Entry>,
+        overflows: &mut Overflows,
+        cancel: &CancellationToken,
+    ) -> Result<Heard, RunError> {
+        let Turn {
+            turns,
+            max_turns,
+            ask,
+            size,
+            request,
+        } = *turn;
+        let sent = self.sent(request);
+        let sending = self.complete(request, cancel, Asking::Turn).await;
+        self.earlier = self.earlier.after(&sending);
+        Ok(match sending {
+            Sending::Answered(heard) => {
+                let asked = Asked {
+                    ask,
+                    room: Room::after(turns, max_turns, cancel.is_cancelled()),
+                };
+                let decided = self.answered(turns, request, sent, *heard, asked).await?;
+                if empty_at_length(&decided.entry) {
+                    self.emptied(decided, rounds, overflows, cancel).await?
+                } else {
+                    *overflows = Overflows::Clear;
+                    Heard::Decided(decided)
+                }
+            }
+            Sending::GaveUp { error, why } => {
+                Heard::Returned(self.spent(turns, sent, error, why).await)
+            }
+            Sending::Failed(error) => {
+                Heard::Returned(self.send_failed(turns, sent, error, Arc::clone(last)).await)
+            }
+            Sending::Unreadable { error, answer } => {
+                let unread = self.unreadable(turns, sent, answer, error, ask, last);
+                match unread.await? {
+                    Some(next) => Heard::Ask(next),
+                    None => Heard::Stop(Stop::TurnLimit),
+                }
+            }
+            Sending::ContextFull(too_long) => {
+                let again = overflows.spent();
+                *overflows = Overflows::Once;
+                let facts = (
+                    size.reported(too_long.request),
+                    Capacity::of(too_long.window, rounds.line().map(Line::window)),
+                );
+                match self
+                    .overflow(Overflowed::Refused, facts, *rounds, again, cancel)
+                    .await?
+                {
+                    Over::Retry { rounds: next, tip } => {
+                        *rounds = next;
+                        *last = tip;
+                        Heard::Retry
+                    }
+                    Over::Spent => Heard::Returned(Err(self.context_full(too_long.error))),
+                    Over::Cancelled => Heard::Stop(Stop::Cancelled),
+                }
+            }
+            Sending::Cancelled => Heard::Stop(Stop::Cancelled),
+        })
+    }
+
+    async fn emptied(
+        &mut self,
+        decided: Decided,
+        rounds: &mut Rounds,
+        overflows: &mut Overflows,
+        cancel: &CancellationToken,
+    ) -> Result<Heard, RunError> {
+        let prompt = prompt_of(&decided.entry);
+        let Some(line) = rounds.line().filter(|line| near_window(prompt, *line)) else {
+            return Ok(Heard::Decided(decided));
+        };
+        let again = overflows.spent();
+        *overflows = Overflows::Once;
+        let facts = (
+            Size::Unknown.reported(prompt),
+            Capacity::Planned(line.window()),
+        );
+        Ok(
+            match self
+                .overflow(Overflowed::EmptyAtLength, facts, *rounds, again, cancel)
+                .await?
+            {
+                Over::Retry { rounds: next, tip } => {
+                    *rounds = next;
+                    Heard::Decided(Decided {
+                        entry: tip,
+                        then: decided.then,
+                    })
+                }
+                Over::Spent => Heard::Returned(Err(self.context_full(empty_at_length_error()))),
+                Over::Cancelled => Heard::Stop(Stop::Cancelled),
+            },
+        )
+    }
+
+    async fn overflow(
+        &mut self,
+        cause: Overflowed,
+        (request, window): (Size, Capacity),
+        rounds: Rounds,
+        again: bool,
+        cancel: &CancellationToken,
+    ) -> Result<Over, RunError> {
+        let compacting = rounds
+            .line()
+            .filter(|_| !again && cut_in(self.state.projection.path(), Scope::Any).is_ok());
+        let remedy = match (again, compacting) {
+            (true, _) => Remedy::Spent,
+            (false, Some(_)) => Remedy::Compacts,
+            (false, None) => Remedy::Nothing,
+        };
+        self.ctx.events.send(Event::ContextOverflow {
+            overflow: Overflow {
+                cause,
+                request,
+                window,
+                remedy,
+            },
+        });
+        let Some(line) = compacting else {
+            return Ok(Over::Spent);
+        };
+        let history = last_prompt(self.state.projection.path());
+        Ok(
+            match self
+                .upkeep(Due::Compact(line), history, cancel, Scope::Any)
+                .await?
+            {
+                Upkept::Goes(next @ Rounds::Compacted(_), Some(tip)) => {
+                    Over::Retry { rounds: next, tip }
+                }
+                Upkept::Goes(Rounds::Off | Rounds::Armed(_) | Rounds::Compacted(_), _) => {
+                    Over::Spent
+                }
+                Upkept::Cancelled => Over::Cancelled,
+            },
+        )
+    }
+
     async fn upkeep(
         &mut self,
         due: Due,
         prompt: Option<Tokens>,
         cancel: &CancellationToken,
+        scope: Scope,
     ) -> Result<Upkept, RunError> {
         let stopped = |run: &Self, refusal: Refusal| {
             run.ctx.events.send(Event::CompactionStopped { refusal });
@@ -858,7 +1183,7 @@ impl<'s, 'c> Run<'s, 'c> {
             Due::Short(line, prompt) => return stopped(self, short_refusal(line, prompt)),
             Due::Compact(line) => line,
         };
-        let Ok(cut) = compaction::round_cut(self.state.projection.path()) else {
+        let Ok(cut) = cut_in(self.state.projection.path(), scope) else {
             return Ok(Upkept::Goes(Rounds::Armed(line), None));
         };
         let prompt = prompt.unwrap_or_else(|| line.window());
@@ -1431,7 +1756,9 @@ impl<'s, 'c> Run<'s, 'c> {
                 Ended::FirstTokenTimeout { waited: *waited }
             }
             EngineError::StreamStalled { idle, .. } => Ended::Stalled { idle: *idle },
-            EngineError::Connect { .. } | EngineError::Http { .. } => return Ok(None),
+            EngineError::Connect { .. }
+            | EngineError::Http { .. }
+            | EngineError::ContextFull(_) => return Ok(None),
         };
         let answer = error.partial().cloned().unwrap_or_default();
         let seen = self.seen(&sent, None);

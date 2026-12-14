@@ -87,6 +87,13 @@ fn every_wire_error() -> Vec<wire::OpenAiError> {
             what: "not an event".to_owned(),
             partial: arrived(),
         },
+        wire::OpenAiError::ContextFull {
+            error: server_error(),
+            overflow: wire::Overflow {
+                request: Some(wire::Tokens::new(5_210)),
+                window: Some(wire::Tokens::new(4_096)),
+            },
+        },
     ]
 }
 
@@ -98,6 +105,7 @@ fn wire_name(failure: &wire::OpenAiError) -> &'static str {
         wire::OpenAiError::StreamCut { .. } => "StreamCut",
         wire::OpenAiError::FirstTokenTimeout { .. } => "FirstTokenTimeout",
         wire::OpenAiError::Malformed { .. } => "Malformed",
+        wire::OpenAiError::ContextFull { .. } => "ContextFull",
     }
 }
 
@@ -111,6 +119,7 @@ fn engine_name(failure: &EngineError) -> &'static str {
         EngineError::FirstTokenTimeout { .. } => "FirstTokenTimeout",
         EngineError::Cancelled { .. } => "Cancelled",
         EngineError::Malformed { .. } => "Malformed",
+        EngineError::ContextFull(_) => "ContextFull",
     }
 }
 
@@ -127,8 +136,8 @@ fn each_wire_error_becomes_the_engine_error_of_its_name_and_no_two_share_one() {
     seen.dedup();
     assert_eq!(
         seen.len(),
-        6,
-        "six wire variants, six distinct engine variants: {seen:?}"
+        7,
+        "seven wire variants, seven distinct engine variants: {seen:?}"
     );
 }
 
@@ -168,6 +177,14 @@ fn the_fields_of_each_error_arrive_as_they_were() {
             if what == "not an event" && **partial == expected()),
         "{:?}",
         mapped[5]
+    );
+    assert!(
+        matches!(&mapped[6], EngineError::ContextFull(too_long)
+            if too_long.error == engine_server_error()
+                && too_long.request == Some(Tokens::new(5_210))
+                && too_long.window == Some(Tokens::new(4_096))),
+        "{:?}",
+        mapped[6]
     );
 }
 

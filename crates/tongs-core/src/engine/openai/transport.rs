@@ -19,21 +19,29 @@ use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use rustls::ClientConfig;
 use serde::Deserialize;
+use serde_json::json;
 use tokio::time::{Instant, timeout};
 use tower_service::Service;
 
 use super::answer::Answer;
 use super::endpoint::{Bearer, Endpoint, SetupError};
-use super::error::{OpenAiError, RetryAfter, ServerError, chain, connect_detail};
+use super::error::{OpenAiError, Overflow, RetryAfter, ServerError, chain, connect_detail};
 use super::http_date;
 use super::status::{Remembered, Route, ServerStatus, Urls};
 use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
+use crate::engine::ModelName;
 
 const CHAT_ROUTE: &str = "/chat/completions";
 
 pub(crate) const MODELS_ROUTE: &str = "/models";
+
+// PIN(2026-12-14): 2 s, a design value [d]. Counted on bloomery-serve 0.4.7 (RTX 5090, 20 tools, best of 3) [m]:
+// 11,991 tokens 3.6 ms, 42,771 15.5 ms, 83,811 41.8 ms, 166,011 132.9 ms. 2 s is 15 times the largest; growth fitted on
+// the last two (power 1.7, about 0.3 s at 262,144) puts it past 600,000 tokens [d]. A slower count falls back to the
+// estimate, and the server's own refusal stands behind it.
+pub(crate) const COUNT_LIMIT: Duration = Duration::from_secs(2);
 
 // PIN(2026-12-09): design value; an error object is a few hundred bytes, an HTML error page a few kilobytes.
 const MAX_ERROR_BODY: usize = 64 * 1024;
@@ -221,7 +229,7 @@ pub struct Transport {
     pool: Pool,
     chat_url: Uri,
     models_url: Uri,
-    status_urls: Urls,
+    urls: Urls,
     bearer: Option<Bearer>,
     timeouts: Timeouts,
 }
@@ -261,7 +269,7 @@ impl Transport {
             pool,
             chat_url: endpoint.api(CHAT_ROUTE)?,
             models_url: endpoint.api(MODELS_ROUTE)?,
-            status_urls: Urls::of(endpoint)?,
+            urls: Urls::of(endpoint)?,
             bearer,
             timeouts,
         })
@@ -295,35 +303,78 @@ impl Transport {
 
     pub(crate) async fn props(&self) -> Result<Vec<u8>, OpenAiError> {
         self.get(
-            self.status_urls.get(Route::Props),
+            self.urls.get(Route::Props),
             MAX_PROPS_BODY,
             "the /props document",
         )
         .await
     }
 
-    pub(crate) async fn status_section(&self, route: Route) -> Result<Vec<u8>, OpenAiError> {
-        match route {
-            Route::Props => self.props().await,
-            Route::Health
-            | Route::Slots
-            | Route::Metrics
-            | Route::Cache
-            | Route::CacheFiles
-            | Route::OllamaVersion
-            | Route::OllamaPs => {
-                self.get(self.status_urls.get(route), MAX_STATUS_BODY, route.answer())
-                    .await
-            }
-        }
+    pub(crate) async fn page(&self, route: Route) -> Result<Vec<u8>, OpenAiError> {
+        self.get(self.urls.get(route), MAX_STATUS_BODY, route.answer())
+            .await
     }
 
     pub async fn status(&self, remembered: &mut Remembered) -> ServerStatus {
         super::status::read(self, remembered).await
     }
 
+    pub(crate) async fn show(&self, model: &ModelName) -> Result<Vec<u8>, OpenAiError> {
+        let asked = json!({ "model": model.as_str() });
+        let body = serde_json::to_vec(&asked).map_err(|source| {
+            malformed(format!("the model's name does not serialize ({source})"))
+        })?;
+        self.post(
+            self.urls.get(Route::OllamaShow),
+            Bytes::from(body),
+            MAX_STATUS_BODY,
+            Route::OllamaShow.answer(),
+        )
+        .await
+    }
+
+    pub(crate) async fn count(&self, body: Bytes) -> Result<Vec<u8>, OpenAiError> {
+        let request = self.request(
+            Method::POST,
+            self.urls.get(Route::InputTokens),
+            body,
+            "application/json",
+        );
+        let started = Instant::now();
+        match timeout(
+            COUNT_LIMIT,
+            self.read_body(request, MAX_STATUS_BODY, Route::InputTokens.answer()),
+        )
+        .await
+        {
+            Ok(read) => read,
+            Err(_elapsed) => Err(too_slow(started)),
+        }
+    }
+
     async fn get(&self, url: &Uri, limit: usize, what: &str) -> Result<Vec<u8>, OpenAiError> {
-        let request = self.request(Method::GET, url, Bytes::new(), "application/json");
+        self.read(Method::GET, url, Bytes::new(), limit, what).await
+    }
+
+    async fn post(
+        &self,
+        url: &Uri,
+        body: Bytes,
+        limit: usize,
+        what: &str,
+    ) -> Result<Vec<u8>, OpenAiError> {
+        self.read(Method::POST, url, body, limit, what).await
+    }
+
+    async fn read(
+        &self,
+        method: Method,
+        url: &Uri,
+        body: Bytes,
+        limit: usize,
+        what: &str,
+    ) -> Result<Vec<u8>, OpenAiError> {
+        let request = self.request(method, url, body, "application/json");
         let started = Instant::now();
         match timeout(
             self.timeouts.first_byte,
@@ -479,9 +530,17 @@ async fn error_body(incoming: &mut Incoming) -> Vec<u8> {
 }
 
 fn http_error(head: &Parts, body: &[u8]) -> OpenAiError {
+    let status = head.status;
+    let error = ServerError::of_body(body);
+    if status == StatusCode::BAD_REQUEST && error.is_context_full() {
+        return OpenAiError::ContextFull {
+            error,
+            overflow: Overflow::of_body(body),
+        };
+    }
     OpenAiError::Http {
-        status: head.status.as_u16(),
-        error: ServerError::of_body(body),
+        status: status.as_u16(),
+        error,
         retry_after: retry_after(&head.headers),
     }
 }

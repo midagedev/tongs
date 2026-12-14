@@ -1,4 +1,4 @@
-use crate::engine::{EngineError, RetryAfter, ServerError};
+use crate::engine::{EngineError, RetryAfter, ServerError, TooLong};
 use crate::events::RetryCause;
 use crate::units::{Millis, UnixMillis};
 
@@ -65,6 +65,7 @@ impl Earlier {
     pub(crate) fn after_error(self, error: &EngineError) -> Self {
         match error {
             EngineError::Http { .. }
+            | EngineError::ContextFull(_)
             | EngineError::StreamError { .. }
             | EngineError::StreamCut { .. }
             | EngineError::StreamStalled { .. }
@@ -147,7 +148,7 @@ impl GaveUp {
 pub(crate) enum Next {
     Retry { after: Millis, cause: RetryCause },
     GiveUp(GaveUp),
-    ContextFull(ServerError),
+    ContextFull(TooLong),
     Unreadable(ServerError),
     Fail,
 }
@@ -170,10 +171,15 @@ pub(crate) fn next(
             .is_some_and(|mark| mark.marks(sent))
     };
     let (cause, hint) = match error {
+        EngineError::ContextFull(too_long) => return Next::ContextFull(too_long.clone()),
         EngineError::Http { status, error, .. }
             if *status == 400 && error.kind.as_deref() == Some(CONTEXT_FULL) =>
         {
-            return Next::ContextFull(error.clone());
+            return Next::ContextFull(TooLong {
+                error: error.clone(),
+                request: None,
+                window: None,
+            });
         }
         EngineError::Http { status, error, .. } if *status == SERVER_ERROR && unreadable(error) => {
             return Next::Unreadable(error.clone());

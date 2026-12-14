@@ -14,7 +14,9 @@ use super::raw::{Conn, RawServer, Request};
 use super::shapes::read;
 use super::support::GENEROUS;
 use crate::clock::FixedClock;
-use crate::engine::{CancellationToken, Delta, Engine, EngineError, ModelName, Sink};
+use crate::engine::{
+    CancellationToken, CountRefusal, Counted, Delta, Engine, EngineError, ModelName, Sink,
+};
 use crate::outcome::Reused;
 use crate::run::FixedTimer;
 use crate::units::{Tokens, UnixMillis};
@@ -54,6 +56,7 @@ struct Routes {
     models: Vec<u8>,
     models_retry_after: Option<&'static str>,
     props: Option<(&'static str, Vec<u8>)>,
+    counts: bool,
 }
 
 impl Routes {
@@ -63,6 +66,7 @@ impl Routes {
             models: read(set, "02-models.body")?,
             models_retry_after: None,
             props: Some(("200 OK", read(set, "03-props.body")?)),
+            counts: false,
         })
     }
 
@@ -73,6 +77,7 @@ impl Routes {
             models: models.into_bytes(),
             models_retry_after: None,
             props: None,
+            counts: false,
         }
     }
 }
@@ -172,6 +177,21 @@ async fn serve(
                         "404 Not Found",
                         JSON,
                         b"{\"error\":{\"message\":\"no such route\"}}",
+                    )
+                    .await
+                }
+            }
+        } else if line.starts_with("POST /v1/chat/completions/input_tokens ") && routes.counts {
+            match chat {
+                Chat::Silent => {
+                    left.send(conn.client_left_within(LEAVE).await).ok();
+                    return;
+                }
+                Chat::Whole | Chat::WholeThenOpen | Chat::Stall => {
+                    conn.respond(
+                        "200 OK",
+                        JSON,
+                        b"{\"object\":\"response.input_tokens\",\"input_tokens\":11}",
                     )
                     .await
                 }
@@ -522,6 +542,88 @@ async fn a_dropped_call_closes_the_connection_while_it_waits_and_while_it_stream
             "{chat:?}: the server saw the client leave"
         );
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_count_route_receives_the_requests_own_bytes_and_answers_the_servers_number() -> Res<()>
+{
+    let mut routes = Routes::plain("m");
+    routes.counts = true;
+    let mut harness = Harness::start(routes, Chat::Whole).await?;
+    let engine = connect(&harness).await?;
+    let request = chat_request("m");
+    let counted = engine
+        .count_input(&request, &CancellationToken::new())
+        .await;
+    assert_eq!(counted, Counted::Tokens(Tokens::new(11)));
+    let sent = harness
+        .requests()
+        .into_iter()
+        .find(|request| request.request_line().starts_with("POST "))
+        .ok_or("no count request seen")?;
+    assert!(
+        sent.request_line()
+            .starts_with("POST /v1/chat/completions/input_tokens "),
+        "{}",
+        sent.request_line()
+    );
+    assert_eq!(sent.body, request.body(), "the same bytes as the turn");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_server_with_no_count_route_is_refused_by_status_once_and_says_so() -> Res<()> {
+    let harness = Harness::start(Routes::plain("m"), Chat::Whole).await?;
+    let engine = connect(&harness).await?;
+    let counted = engine
+        .count_input(&chat_request("m"), &CancellationToken::new())
+        .await;
+    assert_eq!(counted, Counted::Refused(CountRefusal::Status(404)));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_token_that_fires_while_the_count_waits_returns_cancelled_and_the_client_leaves()
+-> Res<()> {
+    let mut routes = Routes::plain("m");
+    routes.counts = true;
+    let mut harness = Harness::start(routes, Chat::Silent).await?;
+    let engine = connect(&harness).await?;
+    let token = CancellationToken::new();
+    let request = chat_request("m");
+    let call = engine.count_input(&request, &token);
+    let canceller = async {
+        harness.chat_arrived().await;
+        token.cancel();
+    };
+    let (counted, ()) = tokio::join!(call, canceller);
+    assert_eq!(counted, Counted::Refused(CountRefusal::Cancelled));
+    assert!(
+        harness.client_left().await,
+        "the connection closed with the call"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_dropped_count_closes_the_connection_while_it_waits() -> Res<()> {
+    let mut routes = Routes::plain("m");
+    routes.counts = true;
+    let mut harness = Harness::start(routes, Chat::Silent).await?;
+    let engine = connect(&harness).await?;
+    let request = chat_request("m");
+    let token = CancellationToken::new();
+    let call = engine.count_input(&request, &token);
+    let outcome = timeout(PATIENCE, call).await;
+    assert!(
+        outcome.is_err(),
+        "the count is still waiting when the future is dropped"
+    );
+    assert!(
+        harness.client_left().await,
+        "the server saw the client leave"
+    );
     Ok(())
 }
 

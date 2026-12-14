@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use serde_json::Value;
-use tongs_core::engine::openai::{Declaration, Millis, OpenAiError, ServerError};
+use tongs_core::engine::openai::{Declaration, Millis, OpenAiError, ServerError, WindowRoute};
 use tongs_core::engine::{EngineId, ModelName};
 use tongs_core::facts::{ReuseModel, ThinkingBudget};
 use tongs_core::probe::{GranularResult, GranularSample, GranularSeen, PromptCounts};
@@ -73,7 +73,14 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
     Seen {
         id,
         declared,
+        loaded_window: declared
+            .and_then(|declared| declared.window)
+            .map(|tokens| Loaded {
+                tokens,
+                route: WindowRoute::Props,
+            }),
         configured_window: None,
+        count: None,
         found,
         budget: None,
         budget_field: "reasoning_budget",
@@ -938,7 +945,7 @@ fn a_window_the_entry_names_is_said_to_be_the_one_used_where_the_server_declares
 }
 
 #[test]
-fn a_window_the_entry_names_overrides_the_one_the_server_declares_and_both_are_named() {
+fn a_window_the_entry_names_above_the_loaded_one_plans_against_the_loaded_one_and_names_both() {
     let engine = id();
     let found = passing();
     let declared = Declaration {
@@ -951,9 +958,13 @@ fn a_window_the_entry_names_overrides_the_one_the_server_declares_and_both_are_n
     let shown = text(&asked, &NOT_ASKED);
     assert!(
         flat(&shown).contains(
-            "- use the configured window of 1000000 from the engine's entry for the context meter and compaction (overriding 16384 declared by the server)"
+            "- plan against the window of 16384 tokens the server loaded (read at /props), not the 1000000 the engine's entry names: the server uses the loaded one, and a request over it is refused"
         ),
-        "the entry's window is the one used, and the server's is named as overridden: {shown}"
+        "the loaded window is planned against, and the entry's larger number is named as the other one: {shown}"
+    );
+    assert!(
+        !shown.contains("overriding"),
+        "nothing is said to be overridden: the entry's window loses where it is above the loaded one: {shown}"
     );
     assert!(
         !shown.contains("unless `context` in the engine's entry names another"),

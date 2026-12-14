@@ -25,8 +25,8 @@ mod wire;
 
 pub use answer::{Answer, Finish, ToolCallReply};
 pub use config::{
-    Caps, CountsMode, Declares, Echo, ImageInput, ModelsRoute, Page, PastReasoning, Profile,
-    PropsRoute, Spoken,
+    Caps, CountRoute, CountsMode, Declares, Echo, ImageInput, ModelsRoute, Page, PastReasoning,
+    Profile, PropsRoute, Spoken, WindowRoute,
 };
 pub use dead_port::DeadPort;
 pub use error::FakeError;

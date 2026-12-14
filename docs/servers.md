@@ -50,9 +50,28 @@ says; tongs does not start or stop one.
   judged, always the first request after a new prompt; five sessions with the option on (the default at that commit) had
   0 of 38. The record infers the cause from the journal, not from the server's code. If you see `missed`, look at the
   server's options first.
-- **The context window** is read from the server's `/props` (both declare it): with no `context` in the engine's entry
-  the chat uses the server's number, and with one it uses yours and names a difference. With the window known, the
-  status line shows how full the context is and the chat can compact by itself. `docs/config.md`, "The config file", has the rule.
+- **The context window** is the window the server loaded for the model. tongs reads it from `/props`
+  (`default_generation_settings.n_ctx`; `llama-server` and `bloomery-serve` declare it) and, where `/props` names none,
+  from Ollama's `GET /api/ps` (`context_length`, only while the model is loaded) and `POST /api/show` (`num_ctx` among
+  its parameters), then from LM Studio's `GET /api/v1/models` (`loaded_instances[].config.context_length`). With no
+  `context` in the engine's entry the chat uses that number. With one above what the server loaded, the start (the
+  chat's first row, and the standard error of `tongs run PROMPT`) is one warning with both numbers and where the loaded
+  one was read, and for Ollama the fix on the server side (`OLLAMA_CONTEXT_LENGTH`, or `PARAMETER num_ctx` in the model's
+  Modelfile, then load the model again): tongs plans against the loaded number, because the server refuses or
+  silently cuts what is over it. A configured number below the loaded one stands. A server that names none is said
+  unknown once, and the configured number stands. With the window known, the status line shows how full the context is
+  and the chat can compact by itself. `docs/config.md`, "The config file", has the rule.
+- **Counting before sending, and the refusal.** Where a server offers `POST /v1/chat/completions/input_tokens`
+  (`llama-server`'s `input_tokens` route, `bloomery-serve`), a request is counted once the last prompt's count is within
+  `COUNT_MARGIN` (8192 tokens) of the compaction line, at most one count a turn and 2 seconds each; a count over the
+  line compacts first, so a request over the loaded window is not sent. The first request of a session has no earlier
+  prompt to be near the line with, and a request that grows by more than the margin between two counts is not counted:
+  the server's own refusal meets it. A server that answers the count route with anything but a number is named once
+  (`doctor` shows it too) and the last prompt's count is the estimate for the rest of the session. A request refused as
+  too long (`400`, type `exceed_context_size_error`, with `n_prompt_tokens` and `n_ctx` where the server sends them) is
+  named with both numbers, compacted once and sent again; a second refusal ends the turn with `context_full`. An answer
+  with no text that ended at `finish_reason: "length"` while the last prompt is within the margin of the window gets the
+  same naming and the same single retry.
 - **The thinking budget** (a cap on thinking in tokens, sent under `reasoning_budget` by default or under the engine's
   `budget_field`) is asked for when something says the server takes one, and tongs asks for `medium` (4096 tokens,
   `docs/config.md`, "Keys of an engine") when no effort is set. Four things can say it, in this order: the engine's

@@ -11,8 +11,9 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::clock::Clock;
-use crate::engine::Engine;
+use crate::engine::CancellationToken;
 use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused, convert};
+use crate::engine::{Counted, Engine};
 use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
 use crate::run::Timer;
 use crate::units::{Millis, Tokens, UnixMillis};
@@ -398,6 +399,7 @@ impl BudgetAsked {
                 status: status @ (400 | 422),
                 ..
             } => Self::Refused { status: *status },
+            OpenAiError::ContextFull { .. } => Self::Refused { status: 400 },
             OpenAiError::Http { status, .. } => Self::NoAnswer(NoAnswer::Status(*status)),
             OpenAiError::Connect { .. } => Self::NoAnswer(NoAnswer::Connect),
             OpenAiError::FirstTokenTimeout { .. } => Self::NoAnswer(NoAnswer::TimedOut),
@@ -433,6 +435,13 @@ pub async fn ask_budget(
         },
         () = timer.sleep(BUDGET_ASK_LIMIT) => BudgetAsked::NoAnswer(NoAnswer::TimedOut),
     }
+}
+
+pub async fn ask_count(engine: &OpenAi) -> Counted {
+    let request = cases::count_question(engine.id().served_model.clone());
+    engine
+        .count_input(&request, &CancellationToken::new())
+        .await
 }
 
 #[derive(Clone, Copy)]

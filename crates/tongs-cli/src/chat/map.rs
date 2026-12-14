@@ -5,7 +5,9 @@ use serde_json::Value;
 use tongs_core::compaction::{Again, Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::{NoteKind, Reask, note_said};
-use tongs_core::events::{CallOutcome, Event, HookOutcome, Refusal, RetryCause, TurnEnd, Wait};
+use tongs_core::events::{
+    CallOutcome, Event, HookOutcome, Refusal, RetryCause, TurnEnd, Wait, counted_text,
+};
 use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::inbox::Sender;
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
@@ -408,6 +410,12 @@ impl Mapper {
                 out.push(Self::run_ended(running, *stop, *turns));
             }
             Event::CompactionStopped { refusal } => out.push(refusal_of(refusal)),
+            Event::ContextOverflow { overflow } => {
+                out.push(refusal_of(&Refusal::of(&overflow.text())));
+            }
+            Event::ContextCounted { counted } => {
+                out.extend(counted_text(counted).map(|text| refusal_of(&Refusal::of(&text))));
+            }
             Event::RunFailed { refusal } => {
                 self.run_gone();
                 self.speed = Totals::default();

@@ -1,6 +1,6 @@
 use tongs_core::compaction::{Line, Upkeep};
 use tongs_core::engine::ModelName;
-use tongs_core::engine::openai::NoList;
+use tongs_core::engine::openai::{Loaded, NoList, WindowRoute};
 use tongs_core::image::IMAGES_PER_REQUEST;
 use tongs_core::sight::Sight;
 use tongs_core::units::Tokens;
@@ -16,29 +16,46 @@ pub(crate) const IMAGES_ARM: usize = IMAGES_PER_REQUEST;
 pub(crate) enum Window {
     Unnamed,
     File(Tokens),
-    Server(Tokens),
-    Differ { file: Tokens, server: Tokens },
+    Alone(Tokens),
+    Server(Loaded),
+    Differ { file: Tokens, server: Loaded },
+    Smaller { file: Tokens, loaded: Loaded },
 }
 
 impl Window {
-    pub(crate) fn settle(file: Option<u64>, server: Option<Tokens>) -> Self {
+    pub(crate) fn settle(file: Option<u64>, server: Option<Loaded>) -> Self {
         let file = file.filter(|window| *window > 0).map(Tokens::new);
-        let server = server.filter(|window| window.get() > 0);
+        let server = server.filter(|loaded| loaded.tokens.get() > 0);
         match (file, server) {
             (None, None) => Self::Unnamed,
-            (None, Some(server)) => Self::Server(server),
-            (Some(file), None) => Self::File(file),
-            (Some(file), Some(server)) if file == server => Self::File(file),
-            (Some(file), Some(server)) => Self::Differ { file, server },
+            (None, Some(loaded)) => Self::Server(loaded),
+            (Some(file), None) => Self::Alone(file),
+            (Some(file), Some(loaded)) if file == loaded.tokens => Self::File(file),
+            (Some(file), Some(loaded)) if file < loaded.tokens => Self::Differ {
+                file,
+                server: loaded,
+            },
+            (Some(file), Some(loaded)) => Self::Smaller { file, loaded },
         }
     }
 
     pub(crate) const fn tokens(self) -> Option<u64> {
         match self {
             Self::Unnamed => None,
-            Self::File(window) | Self::Server(window) | Self::Differ { file: window, .. } => {
+            Self::File(window) | Self::Alone(window) | Self::Differ { file: window, .. } => {
                 Some(window.get())
             }
+            Self::Server(loaded) | Self::Smaller { loaded, .. } => Some(loaded.tokens.get()),
+        }
+    }
+
+    pub(crate) fn warning(self) -> Option<String> {
+        match self {
+            Self::Alone(file) => Some(format!(
+                "context_window_unknown: the server named no context window it loaded for this model (/props, /api/ps and /api/v1/models gave none), so tongs plans against the {file} the config file names, which the server may not hold"
+            )),
+            Self::Smaller { file, loaded } => Some(smaller_warning(file, loaded)),
+            Self::Unnamed | Self::File(_) | Self::Server(_) | Self::Differ { .. } => None,
         }
     }
 
@@ -52,15 +69,39 @@ impl Window {
             }
         };
         match self {
-            Self::Unnamed | Self::File(_) => None,
-            Self::Server(server) => Some(format!(
-                "the server declares a context window of {server} (at /props) and the config file names none, so the meter counts against it and the chat {upkeep} — write `context` in the engine's entry to name another"
+            Self::Unnamed | Self::File(_) | Self::Alone(_) | Self::Smaller { .. } => None,
+            Self::Server(loaded) => Some(format!(
+                "the server declares a context window of {} (at {}) and the config file names none, so the meter counts against it and the chat {upkeep} — write `context` in the engine's entry to name another",
+                loaded.tokens,
+                loaded.route.name()
             )),
             Self::Differ { file, server } => Some(format!(
-                "the config file names a context window of {file} and the server declares {server} (at /props): the chat uses the file's {file}, and {upkeep} — fix `context` in the engine's entry, or remove it to use the server's"
+                "the config file names a context window of {file} and the server declares {} (at {}): the chat uses the file's {file}, and {upkeep} — fix `context` in the engine's entry, or remove it to use the server's",
+                server.tokens,
+                server.route.name()
             )),
         }
     }
+}
+
+const fn larger_window_fix(route: WindowRoute) -> &'static str {
+    match route {
+        WindowRoute::OllamaPs | WindowRoute::OllamaShow => {
+            "set `OLLAMA_CONTEXT_LENGTH` for the server, or `PARAMETER num_ctx N` in the model's Modelfile, and load the model again"
+        }
+        WindowRoute::LmStudio => "load the model in LM Studio with a larger context length",
+        WindowRoute::Props => "start the server with a larger context (`--ctx-size`)",
+    }
+}
+
+fn smaller_warning(file: Tokens, loaded: Loaded) -> String {
+    format!(
+        "context_window_smaller: the config file names a context window of {file}, but the server loaded {} for this model (read at {}); tongs plans against {}, the one the server uses. To use {file}: {}, or lower `context` in the engine's entry",
+        loaded.tokens,
+        loaded.route.name(),
+        loaded.tokens,
+        larger_window_fix(loaded.route)
+    )
 }
 
 pub(crate) fn info_rows(
@@ -70,15 +111,16 @@ pub(crate) fn info_rows(
     sight: Sight,
 ) -> Vec<String> {
     window
-        .note(compact)
+        .warning()
         .into_iter()
+        .chain(window.note(compact))
         .chain(unlisted.map(|(model, why)| unlisted_row(model, why, window, sight)))
         .collect()
 }
 
 pub(crate) fn unlisted_row(model: &ModelName, why: NoList, window: Window, sight: Sight) -> String {
     let mut unknown: Vec<(&str, &str)> = Vec::new();
-    if window == Window::Unnamed {
+    if matches!(window, Window::Unnamed) {
         unknown.push(("the context window", "context"));
     }
     if sight == Sight::Unknown {

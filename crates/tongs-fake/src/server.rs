@@ -4,6 +4,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bytes::Bytes;
 use http_body_util::BodyExt as _;
 use hyper::body::Incoming;
 use hyper::header::AUTHORIZATION;
@@ -19,8 +20,8 @@ use crate::answer::Answer;
 use crate::api_error::ApiError;
 use crate::body::ScriptedBody;
 use crate::config::{
-    Config, CountsMode, DEFAULT_MODEL, Declares, Echo, Gate, ImageInput, ModelsRoute, Page,
-    Profile, PropsRoute, Spoken,
+    Config, CountRoute, CountsMode, DEFAULT_MODEL, Declares, Echo, Gate, ImageInput, ModelsRoute,
+    Page, Profile, PropsRoute, Spoken, WindowRoute,
 };
 use crate::delivery::{self, Ending};
 use crate::dialect::Dialect;
@@ -34,6 +35,7 @@ use crate::reuse::ReuseModel;
 use crate::script::{ErrorCode, ErrorObject, Reply, RetryAfter};
 use crate::state::{Departure, Shared, State, Tap};
 use crate::units::Prompt;
+use crate::units::Tokens;
 use crate::wire::Meta;
 
 const CHAT_PATH: &str = "/v1/chat/completions";
@@ -43,6 +45,10 @@ const MODELS_PATH: &str = "/v1/models";
 const PROPS_PATH: &str = "/props";
 
 const HEALTH_PATH: &str = "/health";
+
+const INPUT_TOKENS_PATH: &str = "/v1/chat/completions/input_tokens";
+
+const EXCEEDS_CONTEXT: &str = "exceed_context_size_error";
 
 #[derive(Debug, Clone)]
 #[must_use = "a builder does nothing until it is started"]
@@ -89,6 +95,16 @@ impl FakeBuilder {
 
     pub fn props_window(mut self, tokens: u64) -> Self {
         self.config.props_window = Some(tokens);
+        self
+    }
+
+    pub fn window(mut self, route: WindowRoute) -> Self {
+        self.config.window = Some(route);
+        self
+    }
+
+    pub fn count_route(mut self, route: CountRoute) -> Self {
+        self.config.count_route = route;
         self
     }
 
@@ -360,6 +376,9 @@ fn serve_request(
     {
         return Served::of(delivery::scripted_page(page, dialect, tap));
     }
+    if let Some(window) = read_routes::window_body(config, method, path) {
+        return Served::of(delivery::json_ok(window, dialect, tap));
+    }
     match path {
         CHAT_PATH if method == Method::POST => chat(shared, state, departure, body, tap),
         MODELS_PATH if method == Method::GET => {
@@ -375,12 +394,16 @@ fn serve_request(
                 config.props,
                 &config.declares,
                 model,
-                config.props_window,
+                read_routes::props_window(config),
             ) {
                 Some(props) => Served::of(delivery::json_ok(props, dialect, tap)),
                 None => refuse(&ApiError::not_found(path), dialect, tap),
             }
         }
+        INPUT_TOKENS_PATH if method == Method::POST => match config.count_route {
+            CountRoute::InputTokens => count(config, body, dialect, tap),
+            CountRoute::Absent => refuse(&ApiError::not_found(path), dialect, tap),
+        },
         HEALTH_PATH if method == Method::GET => match read_routes::health_json(dialect) {
             Some(health) => Served::of(delivery::json_ok(health, dialect, tap)),
             None => refuse(&ApiError::not_found(path), dialect, tap),
@@ -442,6 +465,26 @@ fn gate(config: &Config, seen: usize, headers: &HeaderMap) -> Option<ApiError> {
     }
 }
 
+fn count(config: &Config, body: &[u8], dialect: Dialect, tap: Tap) -> Served {
+    let request = match ChatRequest::parse(body, dialect, config.images) {
+        Ok(request) => request,
+        Err(error) => return refuse(&error, dialect, tap),
+    };
+    let tokens = Prompt::of(&request, config.echo.past_reasoning).tokens();
+    let counted = serde_json::json!({
+        "object": "response.input_tokens",
+        "input_tokens": tokens.get(),
+    });
+    Served {
+        response: delivery::json_ok(Bytes::from(counted.to_string()), dialect, tap),
+        measured: Some(Measured {
+            prompt: tokens,
+            cached: Tokens::new(0),
+        }),
+        images: Vec::new(),
+    }
+}
+
 fn refuse(error: &ApiError, dialect: Dialect, tap: Tap) -> Served {
     Served::of(delivery::error_response(error, dialect, tap))
 }
@@ -459,6 +502,27 @@ fn chat(
         Ok(request) => request,
         Err(error) => return refuse(&error, dialect, tap),
     };
+    if let Some(limit) = config.window.map(WindowRoute::tokens) {
+        let prompt = Prompt::of(&request, config.echo.past_reasoning).tokens();
+        if prompt > limit {
+            let error = ErrorObject::new(
+                EXCEEDS_CONTEXT,
+                format!(
+                    "request ({} tokens) exceeds the available context size ({} tokens), try increasing it",
+                    prompt.get(),
+                    limit.get()
+                ),
+            )
+            .with_code(ErrorCode::Number(400))
+            .with_number("n_prompt_tokens", u64::try_from(prompt.get()).unwrap_or(u64::MAX))
+            .with_number("n_ctx", u64::try_from(limit.get()).unwrap_or(u64::MAX));
+            return refuse(
+                &ApiError::scripted(StatusCode::BAD_REQUEST, error, None),
+                dialect,
+                tap,
+            );
+        }
+    }
     let Some(reply) = state.replies.pop_front() else {
         return refuse(&ApiError::script_exhausted(state.script_len), dialect, tap);
     };

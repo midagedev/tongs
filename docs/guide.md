@@ -22,6 +22,9 @@ declares tools yes · parallel calls yes · images yes
 ✓ speed   909 tokens a second, reading 256 tokens of prompt
 ✓ reuse   live-append:4 · the repeat kept 252 of 256, the extension 271 of 289
 ✓ tools   a native call with arguments that parse · 2 calls in one turn
+✓ window  16384 tokens, read at /props · the config file names none
+– count   POST /v1/chat/completions/input_tokens · not available: http_404: the
+          server answered the count route with another status
 – budget  not declared: set "effort_field": "reasoning_budget" (or
           "budget_field") in the entry
 
@@ -37,6 +40,9 @@ tongs will:
     request against that rule's floor
   - use the window of 16384 the server declares for the context meter and
     compaction, unless `context` in the engine's entry names another
+  - plan by tongs's own estimate, the last prompt's count, near the compaction
+    line: the server counts nothing (http_404: the server answered the count
+    route with another status)
 
 nothing saved: add --save to keep the reuse rule live-append:4 and the prompt
   rate 909 tokens a second as this engine's facts

@@ -18,7 +18,7 @@ use tongs_core::compaction::Upkeep;
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
-use tongs_core::events::{Event, EventStream, HookOutcome, Wait};
+use tongs_core::events::{Event, EventStream, HookOutcome, Wait, counted_text};
 use tongs_core::hooks::{Hooks, SessionEndReason};
 use tongs_core::memory::Notebook;
 use tongs_core::run::{
@@ -100,11 +100,12 @@ fn deadline_of(settings: &Resolved) -> Option<Timed> {
     })
 }
 
+fn window_of(settings: &Resolved, engine: &OpenAi) -> Window {
+    Window::settle(settings.context, engine.loaded_window())
+}
+
 fn context_of(settings: &Resolved, engine: &OpenAi) -> Context {
-    Context::of(
-        Window::settle(settings.context, engine.context_window()).tokens(),
-        settings.compact_at,
-    )
+    Context::of(window_of(settings, engine).tokens(), settings.compact_at)
 }
 
 fn limits_of(settings: &Resolved) -> Limits {
@@ -640,6 +641,14 @@ impl Sink<'_> {
         if let Event::CompactionStopped { refusal } = event {
             return self.stderr_line(&printed::inert(refusal.text()));
         }
+        if let Event::ContextOverflow { overflow } = event {
+            return self.stderr_line(&printed::inert(&overflow.text()));
+        }
+        if let Event::ContextCounted { counted } = event
+            && let Some(text) = counted_text(counted)
+        {
+            return self.stderr_line(&printed::inert(&text));
+        }
         if let Event::Posted { text, .. } = event {
             return self.stderr_line(&mail::row("told: ", text));
         }
@@ -900,7 +909,7 @@ impl Afloat<'_> {
             unlisted_row(
                 &engine.id().served_model,
                 why,
-                Window::settle(self.basis.settings.context, engine.context_window()),
+                window_of(&self.basis.settings, engine),
                 Sight::decide(self.basis.settings.vision, engine.declared_vision()),
             )
         })
@@ -908,11 +917,13 @@ impl Afloat<'_> {
 
     fn opening_notes(
         &self,
+        warning: Option<String>,
         unlisted: Option<String>,
         servers: &Servers,
         names: &[String],
     ) -> Vec<String> {
-        let mut notes: Vec<String> = unlisted.into_iter().collect();
+        let mut notes: Vec<String> = warning.into_iter().collect();
+        notes.extend(unlisted);
         notes.extend(reach::row(
             self.basis.config.endpoint(),
             self.basis.settings.show,
@@ -943,6 +954,7 @@ impl Afloat<'_> {
     ) -> Result<Exit, Failure> {
         let agent = self.agent;
         let unlisted = self.unlisted_row(&engine);
+        let warning = window_of(&self.basis.settings, &engine).warning();
         let context = context_of(&self.basis.settings, &engine);
         let asker = effort::handle(&engine);
         let (harness, names, engine_id) = self.harness(tools, engine, servers)?;
@@ -952,7 +964,7 @@ impl Afloat<'_> {
         {
             return Err(Failure::SessionEngine(unplaced));
         }
-        let mut notes = self.opening_notes(unlisted, servers, &names);
+        let mut notes = self.opening_notes(warning, unlisted, servers, &names);
         notes.extend(self.language_row());
         let placed = Placed::started(self.basis, engine_id.clone());
         let (effort, not_kept) = self

@@ -43,6 +43,7 @@ pub struct ErrorObject {
     message: String,
     code: Option<ErrorCode>,
     param: Option<String>,
+    numbers: Vec<(&'static str, u64)>,
 }
 
 impl ErrorObject {
@@ -53,7 +54,18 @@ impl ErrorObject {
             message: message.into(),
             code: None,
             param: None,
+            numbers: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_number(mut self, field: &'static str, value: u64) -> Self {
+        self.numbers.push((field, value));
+        self
+    }
+
+    pub(crate) fn numbers(&self) -> &[(&'static str, u64)] {
+        &self.numbers
     }
 
     #[must_use]

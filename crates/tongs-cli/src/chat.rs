@@ -773,7 +773,7 @@ impl Afloat<'_> {
         signals: &mut Signals,
     ) -> Result<Sitting, Failure> {
         let engine_id = engine.id().clone();
-        let window = Window::settle(self.engaged.basis.settings.context, engine.context_window());
+        let window = Window::settle(self.engaged.basis.settings.context, engine.loaded_window());
         let mut info = self.opening_info(&engine, window);
         let asker = crate::effort::handle(&engine);
         let served = Served {

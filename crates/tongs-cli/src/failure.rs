@@ -392,10 +392,13 @@ fn of_setup(error: &SetupError) -> Exit {
     }
 }
 
+const CONTEXT_FULL_STATUS: u16 = 400;
+
 fn of_engine(error: &EngineError) -> Exit {
     match error {
         EngineError::Connect { .. } => Exit::Unavailable,
         EngineError::Http { status, .. } => of_status(*status),
+        EngineError::ContextFull(_) => of_status(CONTEXT_FULL_STATUS),
         EngineError::StreamError { .. }
         | EngineError::StreamCut { .. }
         | EngineError::StreamStalled { .. }
@@ -409,6 +412,7 @@ pub(crate) fn of_probe(error: &OpenAiError) -> Exit {
     match error {
         OpenAiError::Connect { .. } => Exit::Unavailable,
         OpenAiError::Http { status, .. } => of_status(*status),
+        OpenAiError::ContextFull { .. } => of_status(CONTEXT_FULL_STATUS),
         OpenAiError::StreamError { .. }
         | OpenAiError::StreamCut { .. }
         | OpenAiError::FirstTokenTimeout { .. } => Exit::TryAgain,

@@ -90,6 +90,11 @@ pub(crate) fn run(
         }
         let (entry_budget, budget_tokens, budget_field, asked) =
             probe_budget(&engine, &settings, may_ask, build, &mut measured).await;
+        let count = if matches!(found.usage, Check::Failed(probe::Failure::Request(_))) {
+            None
+        } else {
+            Some(probe::ask_count(&engine).await)
+        };
         let (reuse, rate, budget) = (
             measured.reuse.as_ref().map(|fact| fact.value),
             measured.prefill.as_ref().map(|fact| fact.value.get()),
@@ -115,7 +120,9 @@ pub(crate) fn run(
         let seen = Seen {
             id: engine.id(),
             declared: engine.declared(),
+            loaded_window: engine.loaded_window(),
             configured_window: settings.context.map(Tokens::new),
+            count: count.as_ref(),
             found: &found,
             budget: asked,
             budget_field,

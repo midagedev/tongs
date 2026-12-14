@@ -99,7 +99,7 @@ impl Waiting {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::engine::{Answer, Completion, ServerError};
+    use crate::engine::{Answer, Completion, ServerError, TooLong};
     use crate::outcome::{Reused, Usage};
     use crate::speed::{Observed, Told};
 
@@ -159,7 +159,15 @@ mod tests {
                 },
                 Answered,
             ),
-            ("a full context", Sending::ContextFull(sent()), Answered),
+            (
+                "a full context",
+                Sending::ContextFull(TooLong {
+                    error: sent(),
+                    request: None,
+                    window: None,
+                }),
+                Answered,
+            ),
             (
                 "retries given up on an HTTP answer",
                 Sending::GaveUp {

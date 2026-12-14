@@ -5,7 +5,7 @@ use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
 use tokio::time::{Instant, timeout_at};
 
-use super::error::{OpenAiError, ServerState};
+use super::error::{CONTEXT_FULL_STATUS, OpenAiError, ServerState};
 use super::props::NotProps;
 use super::transport::Transport;
 use super::units::Millis;
@@ -127,6 +127,9 @@ impl<T> Section<T> {
                 (404 | 501, _) => Self::NotOffered,
                 (status, _) => Self::Refused { status },
             },
+            OpenAiError::ContextFull { .. } => Self::Refused {
+                status: CONTEXT_FULL_STATUS,
+            },
             OpenAiError::Connect { detail, .. } => Self::Unreachable {
                 what: detail.clone(),
             },
@@ -235,7 +238,7 @@ impl Asker<'_> {
         if self.remembered.is_absent(route) {
             return Section::NotOffered;
         }
-        match timeout_at(self.deadline, self.transport.status_section(route)).await {
+        match timeout_at(self.deadline, self.transport.page(route)).await {
             Err(_elapsed) => Section::of(&OpenAiError::FirstTokenTimeout { waited: BOUND }),
             Ok(Err(error)) => Section::of(&error),
             Ok(Ok(body)) => match parse(&body) {

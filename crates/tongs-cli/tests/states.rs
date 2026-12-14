@@ -73,11 +73,16 @@ fn retries_of(ran: &Ran) -> Res<Vec<(u64, u64, u64)>> {
         .collect())
 }
 
-fn answers(server: &FakeServer, path_end: &str) -> Vec<StatusCode> {
+fn answers(server: &FakeServer, path: &str) -> Vec<StatusCode> {
     server
         .requests()
         .into_iter()
-        .filter(|request| request.path.ends_with(path_end))
+        .filter(|request| {
+            request
+                .path
+                .strip_suffix(path)
+                .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with("/v1"))
+        })
         .map(|request| request.status)
         .collect()
 }
@@ -99,7 +104,7 @@ async fn a_server_loading_at_the_start_is_the_loading_waits_and_the_retry_policy
         "two refusals of the list are two waits of the start's poll, one second each: {took:?}"
     );
     assert_eq!(
-        answers(&server, "/models"),
+        answers(&server, "/v1/models"),
         [
             StatusCode::SERVICE_UNAVAILABLE,
             StatusCode::SERVICE_UNAVAILABLE,
@@ -145,7 +150,7 @@ async fn a_503_that_comes_back_to_a_request_is_the_retry_policys_and_the_start_d
     let ran = run_json(&server.url()).await?;
     assert_eq!(ran.code, Some(OK), "stderr: {}", ran.stderr);
     assert_eq!(
-        answers(&server, "/models"),
+        answers(&server, "/v1/models"),
         [StatusCode::OK],
         "the start asked the list once and was answered: it waited for nothing"
     );
