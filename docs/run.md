@@ -80,8 +80,9 @@ with every exit but 0 of a run that began: here a call was refused, so the run s
   timeout cancels the request and any running tool (its whole process group), writes what happened to the journal and
   exits with its own code. No MCP server or tool process is left behind.
 - **Exit codes.** Exit 0 when the answer is whole and no call was refused; exit 80 (`refused`) when it is whole and a
-  call was refused, so a script can tell work it did not do; exit 79 (`incomplete`) at a bound or an answer that is cut
-  or empty; exit 81 (`timed_out`); for a signal that stopped the run, 130 (SIGINT), 143 (SIGTERM), 129 (SIGHUP) or 131
+  non-frozen call was refused, so a script can tell work it did not do; exit 79 (`incomplete`) at a bound or an answer
+  that is cut or empty; exit 81 (`timed_out`); exit 82 (`frozen_restore`) when a command changed a frozen path and
+  tongs could not put it back; for a signal that stopped the run, 130 (SIGINT), 143 (SIGTERM), 129 (SIGHUP) or 131
   (SIGQUIT); the rest as `tongs run --help` lists them.
 
 ## The first hour

@@ -476,7 +476,7 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 |---|---|
 | `allow` | an array of rules: a call one of them matches runs without asking |
 | `deny` | an array of rules: a call one of them matches is refused |
-| `frozen` | an array of work-folder globs (`tests/**`, `*.lock`, `!tests/tmp/**`, last match wins): matching paths ask one-shot in every mode including `all` and under allow rules or hooks; in unattended `tongs run`, matching writes/moves are refused to the model as `frozen: <path> is read-only in this run` while the run continues (`--freeze` appends after the file's) |
+| `frozen` | an array of work-folder globs (`tests/**`, `*.lock`, `!tests/tmp/**`, last match wins): matching paths ask one-shot in every mode including `all` and under allow rules or hooks; on macOS Seatbelt denies shell writes to frozen globs too, and on every OS tongs detects and undoes unapproved post-call changes from a bounded baseline (10,000 files / 64 MiB; pass `--freeze-detect-only` for hash-only detection above those bounds; failed restore exits 82); in unattended `tongs run`, matching writes/moves are refused to the model as `frozen: <path> is read-only in this run` and shell/tool violations as `frozen: the command changed <path>; it was put back` (`--freeze` appends after the file's) |
 
 ### Keys of a stop check
 

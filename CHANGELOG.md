@@ -12,6 +12,24 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
   made by an earlier release re-reads its history once on a server that cached it. Each such change is a `PREFIX_MOVES`
   entry in `crates/tongs-core/src/wire.rs`.
 
+## Unreleased
+
+### Fixes
+
+- **Frozen paths (`--freeze`, `permissions.frozen`) enforced against `shell`, MCP tools, and stop checks on every OS (#33):**
+  - On macOS under Seatbelt confinement, frozen globs (with `!` carve-outs, ancestor-directory unlink denials, and
+    Scheme-quoted POSIX ERE regexes for wildcards such as `*.lock`) are denied before `.git` and tongs config/state
+    denials so shell commands cannot modify or create frozen files up front.
+  - On every OS (Linux always, macOS as a second line, `--sandbox off`, MCP tools, and stop checks), tongs captures a
+    bounded baseline at run start through `beneath::Dir` (default 10,000 files / 64 MiB; measured at 45.31 ms capture
+    and 11.20 ms median per-call check over 10,000 frozen files on x86_64 Linux), refuses over-bound sets by name
+    (`frozen_too_large`, exit 78) unless `--freeze-detect-only` opts into hash-only detection, verifies by `stat` first
+    and SHA-256 on mismatch after every call, atomically puts modified/deleted frozen files back and removes newly
+    created frozen files, replaces offending tool results with `frozen: the command changed <path>; it was put back`
+    (counted under `refusals.frozen` in `tongs run` and shown in plain words under the `⊘ … frozen` row in `tongs chat`),
+    updates the baseline when a person approves a frozen `write`/`edit`/`move` one-shot in `tongs chat`, and halts the
+    run loudly with `frozen_restore_failed` and exit 82 (`frozen_restore`) if a frozen path cannot be put back.
+
 ## 0.1.3 — 2026-12-14
 
 ### Hooks

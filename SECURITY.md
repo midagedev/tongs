@@ -51,10 +51,18 @@ can write, and nothing more. Read this before you point it at a folder or a mode
   symlinks followed, and must lie under the work folder; the file tools (`read`, `list`, `grep`, `write`, `edit`,
   `move`) then open it through a descriptor of the granted folder, one directory at a time with no link followed, so a
   directory swapped for a link between the check and the use is refused (`path_changed`), never a place outside
-  (`docs/design.md`, section 7.4); the file an approval card previews is opened the same way. What that does not hold: a
-  hard link, a bind mount, a swap of a folder above the work folder by someone who can write there, and the folder a
-  `shell` command starts in. `--work` defaults to the current folder: started from your home folder, the model can read
-  everything under it.
+  (`docs/design.md`, section 7.4); the file an approval card previews is opened the same way. Frozen globs (`--freeze`,
+  `permissions.frozen`) extend beyond the file tools: on macOS Seatbelt denies shell writes to frozen paths before they
+  happen, and on every OS (Linux, macOS as a second line, `--sandbox off`, MCP tools, and stop checks) tongs captures a
+  bounded baseline at run start (10,000 files / 64 MiB; `--freeze-detect-only` opts into hash-only detection past those
+  bounds), detects post-call changes via `beneath::Dir` without following symlinks, restores modified/deleted files and
+  removes newly created frozen files, and fails the run loudly with exit 82 (`frozen_restore`) if a restore fails.
+  Limits of frozen paths: under detect-and-undo (where the kernel did not prevent the write up front), reads made inside
+  the same command after it mutated a frozen file see the changed bytes before tongs puts them back; `.git` history and
+  refs can still be rewritten by `git` commands; and `--freeze-detect-only` reports changes without restoring them. What
+  the work-folder check itself does not hold: a hard link, a bind mount, a swap of a folder above the work folder by
+  someone who can write there, and the folder a `shell` command starts in. `--work` defaults to the current folder:
+  started from your home folder, the model can read everything under it.
 - **A page tongs opens runs its scripts in a real browser.** The `page` tool and the check before a turn ends open a
   work-folder file, or a `localhost`, `127.0.0.1` or `[::1]` address, in a Chrome-family browser found on your machine,
   headless. What holds it:

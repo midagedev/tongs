@@ -311,13 +311,44 @@ A call that changes a file a later command reads as instructions is a way past t
 - **The state directory of tongs** (the journals hold the grants and the modes), when it lies inside the work folder.
 - **Frozen paths** (`permissions.frozen` in the config file and repeatable `--freeze GLOB` flags, appended in order):
   globs relative to the work folder (`tests/**`, `*.lock`) where a leading `!` carves a path back out and the last
-  match wins (`protected: frozen path`). Reads stay allowed; writes, edits and moves are never allowed without a person
-  saying yes in **any** mode, including `all`, and no allow rule or hook can lift it. In `tongs chat`, every matching
-  call asks one-shot with no "always" choice. In unattended `tongs run PROMPT` (every mode, including `--mode all`), the
-  call is refused and handed back to the model as `frozen: <path> is read-only in this run` while the run continues so
-  the model can edit other files instead; the summary line and `--json` result count it under `refusals` (`frozen N`)
-  and keep the run's own exit code. A move whose source or destination is a frozen path or a folder containing one, and
-  a symlink leading to a frozen path, are guarded in the same way.
+  match wins (`protected: frozen path`). The rule *"a frozen path is not changed by a run without a person saying yes"*
+  holds across every tool, `shell` and MCP included, on every operating system:
+  - **File tools (`write`, `edit`, `move`):** reads stay allowed; writes, edits and moves touching a frozen path (or
+    moving a directory containing one, or following a symlink to one) ask one-shot with no "always" choice in every
+    mode in `tongs chat`, `all` included, and no allow rule or hook can lift it. In unattended `tongs run PROMPT` (every
+    mode, including `--mode all`), the call is refused as `frozen: <path> is read-only in this run` while the run
+    continues, counted under `refusals` (`frozen N`) without forcing exit 80. In `tongs chat`, when a person answers yes
+    one-shot to a frozen `write`, `edit` or `move`, tongs updates the run's frozen baseline for those paths so later
+    commands in the same run do not undo the approved edit.
+  - **Prevention in `shell` on macOS (Seatbelt):** under the default macOS Seatbelt sandbox, frozen globs are translated
+    into `(deny file-write* ...)` / `(allow file-write* ...)` rules in glob order before `.git` and tongs config/state
+    denials (so a `!` carve-out can never weaken `.git` or tongs config/state). Anchored subtrees (`tests/**`) become
+    `(subpath "<root>/tests")` plus `(deny file-write-unlink (literal ...))` on literal ancestor directories (blocking
+    `mv sub sub_moved` for `sub/tests/**` while keeping siblings writable); unanchored or wildcard globs such as
+    `*.lock` become POSIX ERE rules `(regex "^<escaped-root>/(.*/)?[^/]*\\.lock$")` emitted through Scheme string
+    quoting so special characters in paths cannot break out of the rule. New files matching a frozen glob are blocked
+    before creation too.
+  - **Detect-and-undo everywhere (Linux always, macOS as a second line, `--sandbox off`, MCP tools, stop checks):**
+    Landlock on Linux cannot carve read-only paths out of a writable root, and `--sandbox off` and MCP servers are not
+    confined by the sandbox. Whenever frozen globs are active, tongs captures a bounded baseline of matching files and
+    symlinks in every writable root at run start through `beneath::Dir` without following symlinks (default bounds:
+    10,000 files and 64 MiB; measured at 45.31 ms capture and 11.20 ms median per-call check over 10,000 frozen files on
+    x86_64 Linux [m: `guard::watch::tests::measure_ten_thousand_frozen_files_check_cost_ms`]). If the frozen set exceeds
+    either bound, the run refuses to start by name (`frozen_too_large`, exit 78) unless `--freeze-detect-only` opts into
+    hash-only detection without keeping restoration copies. After every tool call and stop check, tongs stats the
+    pruned frozen subtrees first and computes SHA-256 only when a file's stat stamp changes; any modified or deleted
+    frozen file is atomically restored (permissions included) and any newly created file matching a frozen glob is
+    removed. The offending call's result is replaced with the named tool error
+    `frozen: the command changed <path>; it was put back` (or `frozen: the command created <path>; it was removed`; with
+    `--freeze-detect-only`, `(detect-only: not restored)` / `(detect-only: not removed)`), counted under
+    `refusals.frozen` in `tongs run` and shown as one plain-English line under the `⊘ … frozen` row in `tongs chat`. If
+    a changed frozen path cannot be restored, the run stops immediately with `frozen_restore_failed` and exit 82
+    (`frozen_restore`) — never a silent pass.
+  - **Limits of frozen paths:** where detection-and-undo runs instead of kernel prevention (Linux, `--sandbox off`, MCP
+    servers, or renaming a wildcard ancestor directory on macOS), reads performed *inside the same command* after it
+    mutated a frozen file and before it exited saw the changed bytes before tongs put them back; `.git` history and refs
+    can still be rewritten by `git` commands (the watcher protects working-tree frozen globs and skips `.git`); and
+    `--freeze-detect-only` reports changes without restoring them.
 
 A **move** is protected one level further: a move whose source or destination is a folder that holds the config file,
 the state directory or the directory a root `.git` leads to asks in the same way, with the same card (`protected: tongs
@@ -436,15 +467,17 @@ does not run.
 - **What is not a `shell` command of the model's.** Your own `!` lines run outside the sandbox (you typed them), as does
   `$EDITOR`; the MCP servers of the config file are started as programs you chose and are not sandboxed; the file tools
   keep to the in-process work-folder check of `docs/design.md` §7.4.
-- **What a command writes inside the work folder.** Most of it, with exceptions on macOS (below). That includes
-  `.git/hooks` and `.git/config` on Linux (a hook runs the next time you commit, and `core.fsmonitor` runs a program on
-  `git status`) and a `Makefile`, `build.rs`, `package.json` scripts and `.envrc` (run later, by you, outside the
-  sandbox). Landlock only grants access and has no way to make a folder read-only inside a folder it granted, so the
-  `.git` gap is accepted on Linux. On macOS the profile denies writes to `.git/hooks` and `.git/config` at the top of
-  each work-folder root that holds a `.git` directory (a repository further down and a worktree's `.git` file are not
-  carved out, and `git init` in a folder with no `.git` works). The protected-path card of "Protected paths" above
-  guards the *file tools* and does not see a command's writes: read what a command changed there before you run its
-  output yourself.
+- **What a command writes inside the work folder.** Most of it, with two exceptions: **frozen paths** (above: blocked
+  up front by Seatbelt on macOS and detected and put back after every call on every OS, Linux and `--sandbox off`
+  included) and, on macOS, `.git/hooks` and `.git/config`. That leaves `.git/hooks` and `.git/config` writable to
+  commands on Linux (a hook runs the next time you commit, and `core.fsmonitor` runs a program on `git status`) and a
+  `Makefile`, `build.rs`, `package.json` scripts and `.envrc` (run later, by you, outside the sandbox). Landlock only
+  grants access and has no way to make a folder read-only inside a folder it granted, so the `.git` gap is accepted on
+  Linux. On macOS the profile denies writes to `.git/hooks` and `.git/config` at the top of each work-folder root that
+  holds a `.git` directory (a repository further down and a worktree's `.git` file are not carved out, and `git init`
+  in a folder with no `.git` works), after all frozen-glob rules so a `!` carve-out cannot weaken them. The
+  protected-path card of "Protected paths" above guards the *file tools* and does not see a command's writes to
+  non-frozen files: read what a command changed there before you run its output yourself.
 - **tongs's own config file and state directory in the work folder.** They hold the allow rules, the "always" grants and
   the modes, so a command must not write them. On macOS the profile denies them too: the config file by its name (a
   rename onto it, a link made at it and a write through a link to it included), the state directory with everything
