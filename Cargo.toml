@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/tongs-core", "crates/tongs-cli", "crates/tongs-fake", "crates/tongs-tui"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 # Equal to rust-toolchain.toml: one stable release, bumped on purpose (R34).
 rust-version = "1.93"
