@@ -57,7 +57,8 @@ declared`, and a stream count the server does not send is `not reported`.
 - **The `window` row** says the context window the server loaded for the model and where tongs read it, next to the
   window the config file names, and the verdict. The routes, tried in this order and stopped at the first that names a
   number: `/props` (`default_generation_settings.n_ctx`, llama-server and `bloomery-serve`), Ollama's `GET /api/ps`
-  (`context_length` of the loaded model) and `POST /api/show` (`num_ctx` from its parameters), LM Studio's
+  (`context_length` of the loaded model) and `POST /api/show` (`serving_context_length`, a window Ollama's configuration
+  declares for a model it has not loaded: the row says `declared`, and `window.declared` in `--json` is `true`), LM Studio's
   `GET /api/v1/models` (`loaded_instances[].config.context_length`). The verdict, also `window.verdict` in `--json`:
   `match` (the config file names the same number), `smaller` (the server loaded less than the config file names; the row
   is `✗`, and tongs plans against the loaded number, because the server refuses what is over it), `larger` (the server
@@ -67,9 +68,11 @@ declared`, and a stream count the server does not send is `not reported`.
 - **The `count` row** says whether the server counts a request's tokens before it is sent, at
   `POST /v1/chat/completions/input_tokens` (llama-server; `bloomery-serve`): the doctor sends one short question to
   it. A server that counts is asked for a request only when the last prompt's count is within `COUNT_MARGIN` (8192)
-  tokens of the compaction line, at most once a turn, with a 2 s bound; any other answer is named once and the last
-  prompt's count is used as the estimate for the rest of the session. Ollama and LM Studio have no such route, so their
-  row says `not available: http_404`.
+  tokens of the compaction line, at most once a turn, with a 2 s bound. The row prints the path it asked, built from the
+  endpoint's own prefix (`--json`: `count.route`). A route that answers `404` or `501` is named once and the last
+  prompt's count is used as the estimate for the rest of the session; a count that times out, cannot connect or answers
+  otherwise is the estimate for that turn, and the next request near the line is counted again. Ollama and LM Studio have
+  no such route, so their row says `not available: http_404`.
 - **What it asks.** First nothing: the model list and the server's `/props` (its name and build, its window, its slots,
   whether its template takes tools and parallel calls); on a server with no `/props` window, `/api/ps`, `/api/show` and
   `/api/v1/models` for the window. Then one short count request, then four streamed requests, never at once, the whole run bound to

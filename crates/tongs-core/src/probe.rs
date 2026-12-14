@@ -15,7 +15,7 @@ use crate::engine::CancellationToken;
 use crate::engine::openai::{Completion as Sampled, OpenAi, OpenAiError, Reused, convert};
 use crate::engine::{Counted, Engine};
 use crate::facts::{EngineFacts, Fact, PrefillRate, ReuseModel, ThinkingBudget};
-use crate::run::Timer;
+use crate::run::{Timer, count_within};
 use crate::units::{Millis, Tokens, UnixMillis};
 use crate::wire::{BudgetField, ChatRequest, ReasoningBudget, ReasoningRule, WireError};
 
@@ -437,11 +437,9 @@ pub async fn ask_budget(
     }
 }
 
-pub async fn ask_count(engine: &OpenAi) -> Counted {
+pub async fn ask_count(engine: &OpenAi, timer: &dyn Timer) -> Counted {
     let request = cases::count_question(engine.id().served_model.clone());
-    engine
-        .count_input(&request, &CancellationToken::new())
-        .await
+    count_within(engine, &request, &CancellationToken::new(), timer).await
 }
 
 #[derive(Clone, Copy)]

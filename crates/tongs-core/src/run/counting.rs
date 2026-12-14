@@ -1,20 +1,41 @@
 use std::fmt;
 
-use crate::engine::{CountRefusal, Counted};
-use crate::units::Tokens;
+use super::timer::Timer;
+use crate::engine::{CancellationToken, CountRefusal, Counted, Engine};
+use crate::units::{Millis, Tokens};
+use crate::wire::ChatRequest;
+
+// PIN(2026-12-14): 2 s, a design value [d]. Counted on bloomery-serve 0.4.7 (RTX 5090, 20 tools, best of 3) [m]:
+// 11,991 tokens 3.6 ms, 42,771 15.5 ms, 83,811 41.8 ms, 166,011 132.9 ms. 2 s is 15 times the largest; growth fitted on
+// the last two (power 1.7, about 0.3 s at 262,144) puts it past 600,000 tokens [d]. A slower count falls back to the
+// estimate for that turn, and the server's own refusal stands behind it.
+pub const COUNT_LIMIT: Millis = Millis::new(2_000);
+
+pub(crate) async fn count_within(
+    engine: &dyn Engine,
+    request: &ChatRequest,
+    cancel: &CancellationToken,
+    timer: &dyn Timer,
+) -> Counted {
+    tokio::select! {
+        biased;
+        counted = engine.count_input(request, cancel) => counted,
+        () = timer.sleep(COUNT_LIMIT) => Counted::Refused(CountRefusal::TimedOut { waited: COUNT_LIMIT }),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Counting {
     Untried,
     Server,
-    Refused(CountRefusal),
+    Absent(CountRefusal),
 }
 
 impl Counting {
     pub(crate) const fn asks(&self) -> bool {
         match self {
             Self::Untried | Self::Server => true,
-            Self::Refused(_) => false,
+            Self::Absent(_) => false,
         }
     }
 
@@ -22,9 +43,11 @@ impl Counting {
         match (self, counted) {
             (Self::Untried | Self::Server, Counted::Tokens(_))
             | (Self::Server, Counted::Refused(_)) => Self::Server,
-            (Self::Untried, Counted::Refused(CountRefusal::Cancelled)) => Self::Untried,
-            (Self::Untried, Counted::Refused(why)) => Self::Refused(why.clone()),
-            (Self::Refused(_), Counted::Tokens(_) | Counted::Refused(_)) => self.clone(),
+            (Self::Untried, Counted::Refused(why)) if why.route_is_absent() => {
+                Self::Absent(why.clone())
+            }
+            (Self::Untried, Counted::Refused(_)) => Self::Untried,
+            (Self::Absent(_), Counted::Tokens(_) | Counted::Refused(_)) => self.clone(),
         }
     }
 }

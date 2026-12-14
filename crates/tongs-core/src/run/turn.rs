@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use super::attempts::{Attempt, Phase};
 use super::calls::{Answering, Halt, Open, TurnCalls};
 use super::compact::Summarized;
-use super::counting::{Capacity, Size};
+use super::counting::{Capacity, Size, count_within};
 use super::error::RunError;
 use super::idle::{Pulse, idle_within};
 use super::input::{RunEnd, Stop, TurnMode, UserInput};
@@ -60,8 +60,10 @@ const EMPTY_AT_LENGTH: &str =
 
 // PIN(2026-12-14): 8192 tokens, a design value [d]. A round of a tool loop adds an answer and its tool results; the
 // default read tool returns at most 30,000 bytes (`FileLimits::read_bytes`), 7,500 tokens at the 4 bytes a token of
-// design §15.1, and 8192 is the next power of two. A tokenizer's real bytes a token were not measured here [u]. A round
-// that grows by more is not counted before it is sent, and the server's own refusal meets it (`context_overflow`).
+// design §15.1, and 8192 is the next power of two. A tokenizer's real bytes a token were not measured here [u]; what
+// measures it is the growth from one request's reported prompt to the count route's answer for the next, over the turns
+// of real tool loops. A round that grows by more is not counted before it is sent, and the server's own refusal meets
+// it (`context_overflow`).
 pub const COUNT_MARGIN: Tokens = Tokens::new(8_192);
 
 fn limit_note(turns: u32) -> String {
@@ -267,9 +269,13 @@ struct Turn<'a> {
 enum Heard {
     Decided(Decided),
     Ask(Ask),
-    Retry,
     Stop(Stop),
     Returned(Result<RunEnd, RunError>),
+}
+
+enum Replied {
+    Again,
+    Settled(Heard),
 }
 
 enum Over {
@@ -831,22 +837,15 @@ impl<'s, 'c> Run<'s, 'c> {
             turns = turns.saturating_add(1);
             self.made.begin(turns);
             ctx.events.send(Event::TurnStarted { turn: turns });
-            let Some(size) = self
-                .before_send(ask, mode, &mut rounds, &mut last, cancel)
-                .await?
-            else {
-                break Stop::Cancelled;
-            };
-            let request = self.turn_request(ask, mode)?;
-            let turn = Turn {
-                turns,
-                max_turns,
-                ask,
-                size,
-                request: &request,
-            };
             let heard = self
-                .heard(&turn, &mut rounds, &mut last, &mut overflows, cancel)
+                .settled(
+                    (turns, max_turns),
+                    (ask, mode),
+                    &mut rounds,
+                    &mut last,
+                    &mut overflows,
+                    cancel,
+                )
                 .await?;
             let decided = match heard {
                 Heard::Decided(decided) => decided,
@@ -854,7 +853,6 @@ impl<'s, 'c> Run<'s, 'c> {
                     ask = next;
                     continue;
                 }
-                Heard::Retry => continue,
                 Heard::Stop(stop) => break stop,
                 Heard::Returned(ended) => return ended,
             };
@@ -988,7 +986,8 @@ impl<'s, 'c> Run<'s, 'c> {
         };
         let request = self.turn_request(ask, mode)?;
         let engine = Arc::clone(&self.state.engine);
-        let counted = engine.count_input(&request, cancel).await;
+        let timer = self.ctx.seats.timer.as_ref();
+        let counted = count_within(engine.as_ref(), &request, cancel, timer).await;
         self.state.counting = self.state.counting.after(&counted);
         let tokens = match counted {
             Counted::Refused(CountRefusal::Cancelled) => return Ok(None),
@@ -1019,6 +1018,35 @@ impl<'s, 'c> Run<'s, 'c> {
         }
     }
 
+    // WHY: an overflow that compacts is asked again inside the turn it overflowed, so it is not a turn of its own.
+    async fn settled(
+        &mut self,
+        (turns, max_turns): (u32, u32),
+        (ask, mode): (Ask, TurnMode),
+        rounds: &mut Rounds,
+        last: &mut Arc<Entry>,
+        overflows: &mut Overflows,
+        cancel: &CancellationToken,
+    ) -> Result<Heard, RunError> {
+        loop {
+            let Some(size) = self.before_send(ask, mode, rounds, last, cancel).await? else {
+                return Ok(Heard::Stop(Stop::Cancelled));
+            };
+            let request = self.turn_request(ask, mode)?;
+            let turn = Turn {
+                turns,
+                max_turns,
+                ask,
+                size,
+                request: &request,
+            };
+            match self.heard(&turn, rounds, last, overflows, cancel).await? {
+                Replied::Again => {}
+                Replied::Settled(heard) => return Ok(heard),
+            }
+        }
+    }
+
     async fn heard(
         &mut self,
         turn: &Turn<'_>,
@@ -1026,7 +1054,7 @@ impl<'s, 'c> Run<'s, 'c> {
         last: &mut Arc<Entry>,
         overflows: &mut Overflows,
         cancel: &CancellationToken,
-    ) -> Result<Heard, RunError> {
+    ) -> Result<Replied, RunError> {
         let Turn {
             turns,
             max_turns,
@@ -1037,7 +1065,7 @@ impl<'s, 'c> Run<'s, 'c> {
         let sent = self.sent(request);
         let sending = self.complete(request, cancel, Asking::Turn).await;
         self.earlier = self.earlier.after(&sending);
-        Ok(match sending {
+        Ok(Replied::Settled(match sending {
             Sending::Answered(heard) => {
                 let asked = Asked {
                     ask,
@@ -1078,14 +1106,14 @@ impl<'s, 'c> Run<'s, 'c> {
                     Over::Retry { rounds: next, tip } => {
                         *rounds = next;
                         *last = tip;
-                        Heard::Retry
+                        return Ok(Replied::Again);
                     }
                     Over::Spent => Heard::Returned(Err(self.context_full(too_long.error))),
                     Over::Cancelled => Heard::Stop(Stop::Cancelled),
                 }
             }
             Sending::Cancelled => Heard::Stop(Stop::Cancelled),
-        })
+        }))
     }
 
     async fn emptied(

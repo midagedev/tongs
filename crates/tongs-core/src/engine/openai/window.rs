@@ -4,8 +4,6 @@ use super::status::Route;
 use crate::engine::ModelName;
 use crate::units::Tokens;
 
-const NUM_CTX: &str = "num_ctx";
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WindowRoute {
     Props,
@@ -29,6 +27,14 @@ impl WindowRoute {
     pub const fn name(self) -> &'static str {
         self.route().path()
     }
+
+    #[must_use]
+    pub const fn is_declared(self) -> bool {
+        match self {
+            Self::OllamaShow => true,
+            Self::Props | Self::OllamaPs | Self::LmStudio => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,7 +49,7 @@ pub(crate) fn from_ps(body: &[u8], model: &ModelName) -> Option<Loaded> {
         .get("models")?
         .as_array()?
         .iter()
-        .filter(|entry| named(entry, &["model", "name"], model))
+        .filter(|entry| listed_as(entry, model))
         .find_map(|entry| positive(entry.get("context_length")))
         .map(|tokens| Loaded {
             tokens,
@@ -51,15 +57,11 @@ pub(crate) fn from_ps(body: &[u8], model: &ModelName) -> Option<Loaded> {
         })
 }
 
+// WHY: Ollama's `serving_context_length` is the limit its configuration makes known "without loading the model"
+// (api/types.go): a declared window, not a loaded one.
 pub(crate) fn from_show(body: &[u8]) -> Option<Loaded> {
     let document: Value = serde_json::from_slice(body).ok()?;
-    let tokens = positive(document.get("serving_context_length")).or_else(|| {
-        document
-            .get("parameters")?
-            .as_str()?
-            .lines()
-            .find_map(num_ctx)
-    })?;
+    let tokens = positive(document.get("serving_context_length"))?;
     Some(Loaded {
         tokens,
         route: WindowRoute::OllamaShow,
@@ -88,13 +90,27 @@ pub(crate) fn from_lmstudio(body: &[u8], model: &ModelName) -> Option<Loaded> {
     })
 }
 
-fn num_ctx(line: &str) -> Option<Tokens> {
-    let mut words = line.split_whitespace();
-    if words.next()? != NUM_CTX {
-        return None;
+// PIN(2026-12-14): "latest", from Ollama's docs/api.md, "Model names": "The tag is optional and, if not provided, will
+// default to `latest`." A name has a tag when its last path segment has a colon; a registry host may carry a port.
+const DEFAULT_TAG: &str = "latest";
+
+fn with_tag(name: &str) -> String {
+    let last = name.rsplit('/').next().unwrap_or(name);
+    if last.contains(':') {
+        name.to_owned()
+    } else {
+        format!("{name}:{DEFAULT_TAG}")
     }
-    let count = words.next()?.parse::<u64>().ok()?;
-    (count > 0).then(|| Tokens::new(count))
+}
+
+fn listed_as(entry: &Value, model: &ModelName) -> bool {
+    let asked = with_tag(model.as_str());
+    ["model", "name"].iter().any(|key| {
+        entry
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|name| with_tag(name) == asked)
+    })
 }
 
 fn named(entry: &Value, keys: &[&str], model: &ModelName) -> bool {

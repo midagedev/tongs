@@ -11,6 +11,19 @@ const MAX_METRIC_LINES: usize = 4096;
 // PIN(2026-12-14): 2^53, the largest span in which every whole number is an exact f64.
 const EXACT_SPAN: f64 = 9_007_199_254_740_992.0;
 
+// PIN(2026-12-14): 22, the largest power of ten an f64 holds exactly. With at most 2^53 in the digits, one
+// multiplication or one division by it is correctly rounded (Clinger, 1990), so no float parser is linked for a sample;
+// the one the standard library brings was 13.5 KB [m: aarch64 release, `core::num::dec2flt`]. Past 2^53 the digits
+// are rounded once more on the way in, so a value is within one unit in the last place [d]. llama-server streams a
+// double at six digits [d: its `server-task.cpp`], bloomery-serve prints the shortest round trip, up to 17 [d:
+// `f64::to_string`], which is past 2^53 in 51 % of 400,000 simulated rates [d].
+const MAX_POWER: usize = 22;
+
+const POWERS_OF_TEN: [f64; MAX_POWER + 1] = [
+    1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16,
+    1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unit {
     TokensPerSecond,
@@ -94,16 +107,19 @@ pub enum Sample {
 }
 
 impl Sample {
-    fn of(value: f64) -> Self {
-        if value.is_nan() {
-            Self::NotFinite(NotFinite::Nan)
-        } else if value.is_infinite() && value.is_sign_positive() {
-            Self::NotFinite(NotFinite::PositiveInfinity)
-        } else if value.is_infinite() {
-            Self::NotFinite(NotFinite::NegativeInfinity)
-        } else {
-            Self::Number(value)
+    fn of(text: &str) -> Option<Self> {
+        let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+        if unsigned.eq_ignore_ascii_case("nan") {
+            return Some(Self::NotFinite(NotFinite::Nan));
         }
+        if unsigned.eq_ignore_ascii_case("inf") || unsigned.eq_ignore_ascii_case("infinity") {
+            return Some(Self::NotFinite(if text.starts_with('-') {
+                NotFinite::NegativeInfinity
+            } else {
+                NotFinite::PositiveInfinity
+            }));
+        }
+        decimal(text).map(Self::Number)
     }
 
     #[must_use]
@@ -203,8 +219,64 @@ fn series(line: &str) -> Option<(&str, Sample)> {
     if words.next().is_some() || stamp.is_some_and(|stamp| stamp.parse::<i64>().is_err()) {
         return None;
     }
-    let number: f64 = value.parse().ok()?;
-    Some((key, Sample::of(number)))
+    Some((key, Sample::of(value)?))
+}
+
+fn decimal(text: &str) -> Option<f64> {
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa_text, power) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa_text, power)) => (mantissa_text, power.parse::<i32>().ok()?),
+        None => (unsigned, 0),
+    };
+    let (whole, fraction) = mantissa_text.split_once('.').unwrap_or((mantissa_text, ""));
+    if whole.is_empty() && fraction.is_empty() {
+        return None;
+    }
+    let mut mantissa: u64 = 0;
+    let mut full = false;
+    let mut power = power;
+    for (byte, behind_point) in whole
+        .bytes()
+        .map(|byte| (byte, false))
+        .chain(fraction.bytes().map(|byte| (byte, true)))
+    {
+        let digit = byte.checked_sub(b'0').filter(|digit| *digit <= 9)?;
+        let held = mantissa
+            .checked_mul(10)
+            .and_then(|tens| tens.checked_add(u64::from(digit)))
+            .filter(|_| !full);
+        match (held, behind_point) {
+            (Some(next), true) => {
+                mantissa = next;
+                power = power.checked_sub(1)?;
+            }
+            (Some(next), false) => mantissa = next,
+            (None, true) => full = true,
+            (None, false) => {
+                full = true;
+                power = power.checked_add(1)?;
+            }
+        }
+    }
+    let scale = *POWERS_OF_TEN.get(usize::try_from(power.unsigned_abs()).ok()?)?;
+    let exact = to_f64(mantissa);
+    let value = if power < 0 {
+        exact / scale
+    } else {
+        exact * scale
+    };
+    Some(if negative { -value } else { value })
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a mantissa past 2^53 is rounded to the nearest double, which the PIN above counts"
+)]
+const fn to_f64(mantissa: u64) -> f64 {
+    mantissa as f64
 }
 
 fn key_end(line: &str) -> Option<usize> {

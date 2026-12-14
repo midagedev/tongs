@@ -107,7 +107,7 @@ Read from the source and documentation of one server that implements the llama-s
 
 | capability | route or field | use |
 |---|---|---|
-| token count for a chat request | `POST /chat/completions/input_tokens`, `/tokenize`, `/apply-template` | count before sending |
+| token count for a chat request | `POST /chat/completions/input_tokens` | count before sending |
 | cache contents | `GET /cache` (per entry: tokens, age, time left) | say why a turn missed |
 | named, pinned caches and cache files | `POST /cache/save`, `/cache/load`, `GET /cache/files`, `/slots/{id}?action=save\|restore` | keep the KV of a branch |
 | timings | `timings.cache_n`, `cache_ms` | already read for the reuse meter |

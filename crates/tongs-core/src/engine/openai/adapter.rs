@@ -394,6 +394,11 @@ impl OpenAi {
     }
 
     #[must_use]
+    pub fn count_path(&self) -> &str {
+        self.transport.path(Route::InputTokens)
+    }
+
+    #[must_use]
     pub fn context_window(&self) -> Option<Tokens> {
         self.window.map(|loaded| loaded.tokens)
     }

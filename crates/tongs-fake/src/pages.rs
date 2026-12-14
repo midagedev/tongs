@@ -1,3 +1,5 @@
+use serde_json::{Value, json};
+
 pub const LLAMA_SLOTS_IDLE: &str =
     r#"[{"id":0,"n_ctx":16384,"speculative":false,"is_processing":false}]"#;
 
@@ -44,6 +46,23 @@ pub const BLOOMERY_CACHE_FILES: &str = r#"{"object":"cache_files","files":[{"fil
 pub const OLLAMA_VERSION: &str = r#"{"version":"0.12.6"}"#;
 
 pub const OLLAMA_PS: &str = r#"{"models":[{"name":"gemma4","model":"gemma4","size":6591830464,"digest":"c6eb396dbd5992bbe3f5cdb947e8bbc0ee413d7c17e2beaae69f5d569cf982eb","details":{"parent_model":"","format":"gguf","family":"gemma4","families":["gemma4"],"parameter_size":"8.0B","quantization_level":"Q4_K_M"},"expires_at":"2025-10-17T16:47:07.93355-07:00","size_vram":5333539264,"context_length":4096}]}"#;
+
+#[must_use]
+pub fn ollama_ps(name: &str, context_length: Option<usize>) -> String {
+    let mut document: Value = serde_json::from_str(OLLAMA_PS).unwrap_or(Value::Null);
+    if let Some(entry) = document
+        .pointer_mut("/models/0")
+        .and_then(Value::as_object_mut)
+    {
+        entry.insert("name".to_owned(), json!(name));
+        entry.insert("model".to_owned(), json!(name));
+        match context_length {
+            Some(tokens) => entry.insert("context_length".to_owned(), json!(tokens)),
+            None => entry.remove("context_length"),
+        };
+    }
+    document.to_string()
+}
 
 pub const LOADING_MODEL: &str =
     r#"{"error":{"code":503,"message":"Loading model","type":"unavailable_error"}}"#;

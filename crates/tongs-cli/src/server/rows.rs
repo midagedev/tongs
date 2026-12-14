@@ -46,13 +46,16 @@ impl Sheet {
             .push(Line::styled(&safe, Style::DEFAULT).truncated(WIDTH).plain());
     }
 
-    fn block<T>(&mut self, name: &str, section: &Section<T>, table: impl FnOnce(&T) -> Table) {
+    #[inline(never)]
+    fn block(&mut self, name: &str, table: Result<Table, String>) {
         self.put(name);
-        let Some(view) = section.answered() else {
-            self.put(&format!("  {}", section.trouble().unwrap_or_default()));
-            return;
+        let table = match table {
+            Ok(table) => table,
+            Err(trouble) => {
+                self.put(&format!("  {trouble}"));
+                return;
+            }
         };
-        let table = table(view);
         let rows: Vec<(String, String)> = table
             .rows
             .iter()
@@ -76,15 +79,22 @@ impl Sheet {
     }
 }
 
+fn tabled<T>(section: &Section<T>, table: impl FnOnce(&T) -> Table) -> Result<Table, String> {
+    section
+        .answered()
+        .map(table)
+        .ok_or_else(|| section.trouble().unwrap_or_default())
+}
+
 pub(super) fn report(endpoint: &str, status: &ServerStatus, missed: bool) -> String {
     let mut sheet = Sheet { lines: Vec::new() };
     sheet.put(&format!("endpoint  {endpoint}"));
-    sheet.block("health", &status.health, health);
-    sheet.block("props", &status.props, props);
-    sheet.block("slots", &status.slots, slots);
-    sheet.block("metrics", &status.metrics, metrics);
-    sheet.block("cache", &status.cache, cache);
-    sheet.block("cache_files", &status.cache_files, cache_files);
+    sheet.block("health", tabled(&status.health, health));
+    sheet.block("props", tabled(&status.props, props));
+    sheet.block("slots", tabled(&status.slots, slots));
+    sheet.block("metrics", tabled(&status.metrics, metrics));
+    sheet.block("cache", tabled(&status.cache, cache));
+    sheet.block("cache_files", tabled(&status.cache_files, cache_files));
     ollama(&mut sheet, status);
     if missed && let Some(line) = after_miss(status) {
         sheet.put(&line);
@@ -321,16 +331,16 @@ fn ollama_models(view: &OllamaModels) -> Vec<Row> {
 fn ollama(sheet: &mut Sheet, status: &ServerStatus) {
     match (&status.ollama_version, &status.ollama_ps) {
         (Section::Answered(OllamaVersion { version }), models) => {
-            let version = version.clone();
-            sheet.block("ollama", models, |view| {
+            let table = tabled(models, |view| {
                 let mut table = Table::default();
                 table.row("version", version.clone());
                 table.rows.extend(ollama_models(view));
                 table.note(view.unreadable, "entries unreadable");
                 table
             });
+            sheet.block("ollama", table);
         }
-        (version, _) => sheet.block("ollama", version, |_| Table::default()),
+        (version, _) => sheet.block("ollama", tabled(version, |_| Table::default())),
     }
 }
 

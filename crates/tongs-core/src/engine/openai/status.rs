@@ -64,6 +64,17 @@ pub enum Section<T> {
     Unreachable { what: String },
 }
 
+fn trouble_words(kind: Kind, what: &str) -> Option<String> {
+    match kind {
+        Kind::Answered => None,
+        Kind::NotOffered => Some("not offered".to_owned()),
+        Kind::Loading => Some("loading".to_owned()),
+        Kind::Refused { status } => Some(format!("refused ({status})")),
+        Kind::Unreadable => Some(format!("unreadable: {what}")),
+        Kind::Unreachable => Some(format!("unreachable: {what}")),
+    }
+}
+
 impl<T> Section<T> {
     #[must_use]
     pub const fn kind(&self) -> Kind {
@@ -103,14 +114,11 @@ impl<T> Section<T> {
 
     #[must_use]
     pub fn trouble(&self) -> Option<String> {
-        match self {
-            Self::Answered(_) => None,
-            Self::NotOffered => Some("not offered".to_owned()),
-            Self::Loading => Some("loading".to_owned()),
-            Self::Refused { status } => Some(format!("refused ({status})")),
-            Self::Unreadable { what } => Some(format!("unreadable: {what}")),
-            Self::Unreachable { what } => Some(format!("unreachable: {what}")),
-        }
+        let what = match self {
+            Self::Unreadable { what } | Self::Unreachable { what } => what.as_str(),
+            Self::Answered(_) | Self::NotOffered | Self::Loading | Self::Refused { .. } => "",
+        };
+        trouble_words(self.kind(), what)
     }
 
     fn of(error: &OpenAiError) -> Self {
@@ -141,6 +149,24 @@ impl<T> Section<T> {
             OpenAiError::StreamError { error, .. } => Self::Unreadable {
                 what: error.to_string(),
             },
+        }
+    }
+}
+
+impl Section<Vec<u8>> {
+    fn parsed<T>(self, parse: fn(&[u8]) -> Result<T, Unreadable>) -> Section<T> {
+        match self {
+            Self::Answered(body) => match parse(&body) {
+                Ok(view) => Section::Answered(view),
+                Err(error) => Section::Unreadable {
+                    what: error.to_string(),
+                },
+            },
+            Self::NotOffered => Section::NotOffered,
+            Self::Loading => Section::Loading,
+            Self::Refused { status } => Section::Refused { status },
+            Self::Unreadable { what } => Section::Unreadable { what },
+            Self::Unreachable { what } => Section::Unreachable { what },
         }
     }
 }
@@ -230,23 +256,14 @@ struct Asker<'a> {
 }
 
 impl Asker<'_> {
-    async fn section<T>(
-        &self,
-        route: Route,
-        parse: fn(&[u8]) -> Result<T, Unreadable>,
-    ) -> Section<T> {
+    async fn body(&self, route: Route) -> Section<Vec<u8>> {
         if self.remembered.is_absent(route) {
             return Section::NotOffered;
         }
         match timeout_at(self.deadline, self.transport.page(route)).await {
             Err(_elapsed) => Section::of(&OpenAiError::FirstTokenTimeout { waited: BOUND }),
             Ok(Err(error)) => Section::of(&error),
-            Ok(Ok(body)) => match parse(&body) {
-                Ok(view) => Section::Answered(view),
-                Err(error) => Section::Unreadable {
-                    what: error.to_string(),
-                },
-            },
+            Ok(Ok(body)) => Section::Answered(body),
         }
     }
 
@@ -262,12 +279,14 @@ impl Asker<'_> {
             | Section::Unreadable { .. }
             | Section::Unreachable { .. } => {
                 let version = self
-                    .section(Route::OllamaVersion, parse::ollama_version)
-                    .await;
+                    .body(Route::OllamaVersion)
+                    .await
+                    .parsed(parse::ollama_version);
                 let models = match version {
-                    Section::Answered(_) => {
-                        self.section(Route::OllamaPs, parse::ollama_models).await
-                    }
+                    Section::Answered(_) => self
+                        .body(Route::OllamaPs)
+                        .await
+                        .parsed(parse::ollama_models),
                     Section::NotOffered
                     | Section::Loading
                     | Section::Refused { .. }
@@ -288,13 +307,19 @@ pub(crate) async fn read(transport: &Transport, remembered: &mut Remembered) -> 
         deadline,
     };
     let (health, props, slots, metrics, cache, cache_files) = tokio::join!(
-        ask.section(Route::Health, parse::health),
-        ask.section(Route::Props, parse::props),
-        ask.section(Route::Slots, parse::slots),
-        ask.section(Route::Metrics, metrics::parse),
-        ask.section(Route::Cache, parse::cache),
-        ask.section(Route::CacheFiles, parse::cache_files),
+        ask.body(Route::Health),
+        ask.body(Route::Props),
+        ask.body(Route::Slots),
+        ask.body(Route::Metrics),
+        ask.body(Route::Cache),
+        ask.body(Route::CacheFiles),
     );
+    let health = health.parsed(parse::health);
+    let props = props.parsed(parse::props);
+    let slots = slots.parsed(parse::slots);
+    let metrics = metrics.parsed(metrics::parse);
+    let cache = cache.parsed(parse::cache);
+    let cache_files = cache_files.parsed(parse::cache_files);
     let (ollama_version, ollama_ps) = ask.ollama(&props).await;
     let status = ServerStatus {
         health,

@@ -46,8 +46,6 @@ const PROPS_PATH: &str = "/props";
 
 const HEALTH_PATH: &str = "/health";
 
-const INPUT_TOKENS_PATH: &str = "/v1/chat/completions/input_tokens";
-
 const EXCEEDS_CONTEXT: &str = "exceed_context_size_error";
 
 #[derive(Debug, Clone)]
@@ -135,6 +133,11 @@ impl FakeBuilder {
 
     pub fn start_up_rate(mut self, tokens_per_second: u64) -> Self {
         self.config.start_up_rate = Some(tokens_per_second);
+        self
+    }
+
+    pub fn mounted(mut self, prefix: &str) -> Self {
+        prefix.clone_into(&mut self.config.mount);
         self
     }
 
@@ -315,7 +318,7 @@ async fn respond(
         &mut state,
         &departure,
         (&head.method, &head.headers),
-        head.uri.path(),
+        routed(&shared.config.mount, head.uri.path()),
         &body,
     );
     state.departures.push(departure);
@@ -334,6 +337,10 @@ async fn respond(
         client_left_at: None,
     });
     served.response
+}
+
+fn routed<'a>(mount: &str, path: &'a str) -> &'a str {
+    path.strip_prefix(mount).unwrap_or_default()
 }
 
 struct Served {
@@ -400,9 +407,10 @@ fn serve_request(
                 None => refuse(&ApiError::not_found(path), dialect, tap),
             }
         }
-        INPUT_TOKENS_PATH if method == Method::POST => match config.count_route {
+        read_routes::INPUT_TOKENS_PATH if method == Method::POST => match config.count_route {
             CountRoute::InputTokens => count(config, body, dialect, tap),
             CountRoute::Absent => refuse(&ApiError::not_found(path), dialect, tap),
+            CountRoute::Stall => Served::of(delivery::scripted_page(&Page::Hold, dialect, tap)),
         },
         HEALTH_PATH if method == Method::GET => match read_routes::health_json(dialect) {
             Some(health) => Served::of(delivery::json_ok(health, dialect, tap)),

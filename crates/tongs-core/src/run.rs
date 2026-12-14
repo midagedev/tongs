@@ -22,7 +22,8 @@ mod tools;
 mod turn;
 
 pub use check::{NotChecked, PAGES, RETURNS, StopCheck};
-pub use counting::{Capacity, Size};
+pub(crate) use counting::count_within;
+pub use counting::{COUNT_LIMIT, Capacity, Size};
 pub use deadline::Deadline;
 pub use error::{CommandError, ConfigError, RunError, SessionError, SwitchError};
 pub use harness::{

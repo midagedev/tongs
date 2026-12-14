@@ -93,6 +93,7 @@ pub enum WindowRoute {
     Props(Tokens),
     OllamaPs(Tokens),
     OllamaShow(Tokens),
+    OllamaModelfile(Tokens),
     LmStudio(Tokens),
 }
 
@@ -102,6 +103,7 @@ impl WindowRoute {
             Self::Props(tokens)
             | Self::OllamaPs(tokens)
             | Self::OllamaShow(tokens)
+            | Self::OllamaModelfile(tokens)
             | Self::LmStudio(tokens) => tokens,
         }
     }
@@ -112,6 +114,7 @@ pub enum CountRoute {
     #[default]
     Absent,
     InputTokens,
+    Stall,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -216,6 +219,7 @@ pub(crate) struct Config {
     pub(crate) start_up_rate: Option<u64>,
     pub(crate) answers_as: Option<String>,
     pub(crate) pages: BTreeMap<String, Page>,
+    pub(crate) mount: String,
 }
 
 pub(crate) const DEFAULT_MODEL: &str = "tongs-fake";
@@ -271,6 +275,7 @@ impl Config {
             start_up_rate: None,
             answers_as: None,
             pages: BTreeMap::new(),
+            mount: String::new(),
         }
     }
 }

@@ -20,8 +20,8 @@ use tongs_core::sight::{Declared, Route};
 use tongs_core::units::{Millis, Tokens, UnixMillis};
 use tongs_core::wire::{ChatRequest, RequestFields, WireProfile};
 use tongs_fake::{
-    Answer as Scripted, CountsMode, ErrorCode, ErrorObject, FakeServer, ModelsRoute, Profile,
-    Reply, StatusCode, ToolCallReply,
+    Answer as Scripted, CountsMode, ErrorCode, ErrorObject, FakeServer, ModelsRoute, Page, Profile,
+    Reply, StatusCode, ToolCallReply, pages,
 };
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -629,5 +629,39 @@ async fn a_caller_outside_the_crate_reads_a_chat_stream_through_the_transport_al
     assert_eq!(heard.0, "hello");
     assert!(completion.answer.finish.is_some());
     fake.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_model_named_without_a_tag_is_the_latest_tag_of_ollamas_list_and_no_other_tag() -> Res<()>
+{
+    let cases = [
+        ("gemma4", "gemma4:latest", Some(4_096)),
+        ("gemma4:latest", "gemma4", Some(4_096)),
+        ("gemma4", "gemma4:8b", None),
+        ("gemma4:8b", "gemma4:latest", None),
+        ("gemma4:8b", "gemma4:8b", Some(4_096)),
+        ("org/gemma4", "org/gemma4:latest", Some(4_096)),
+        (
+            "registry:5000/gemma4",
+            "registry:5000/gemma4:latest",
+            Some(4_096),
+        ),
+    ];
+    for (asked, listed, want) in cases {
+        let fake = FakeServer::builder(Profile::Plain)
+            .models_route(ModelsRoute::Absent)
+            .page("/api/ps", Page::json(pages::ollama_ps(listed, Some(4_096))))
+            .start()
+            .await?;
+        let config = OpenAiConfig::new(Endpoint::parse(&fake.url())?).model(ModelName::new(asked));
+        let engine = OpenAi::connect(config).await?;
+        assert_eq!(
+            engine.loaded_window().map(|loaded| loaded.tokens.get()),
+            want,
+            "asked for {asked}, /api/ps lists {listed}"
+        );
+        fake.shutdown().await?;
+    }
     Ok(())
 }

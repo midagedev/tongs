@@ -26,6 +26,7 @@ const CHAT: &str = "/v1/chat/completions";
 const COUNT: &str = "/v1/chat/completions/input_tokens";
 const JSON: &[&str] = &["--json", "--no-tools"];
 const CONTINUE: &[&str] = &["--json", "--no-tools", "-c"];
+const CONTINUE_ONE_TURN: &[&str] = &["--json", "--no-tools", "-c", "--max-turns", "1"];
 
 struct Rig {
     tmp: Tmp,
@@ -135,8 +136,21 @@ struct Kind<'a> {
 }
 
 fn smaller_warning(file: u64, loaded: u64, route: &str, fix: &str) -> String {
+    let (held, uses) = if route == "/api/show" {
+        (
+            format!(
+                "declares {loaded} tokens for this model, which is not loaded (read at {route})"
+            ),
+            "declares",
+        )
+    } else {
+        (
+            format!("loaded {loaded} tokens for this model (read at {route})"),
+            "uses",
+        )
+    };
     format!(
-        "context_window_smaller: the config file names a context window of {file} tokens, but the server loaded {loaded} tokens for this model (read at {route}); tongs plans against {loaded} tokens, the one the server uses. To use {file} tokens: {fix}, or lower `context` in the engine's entry"
+        "context_window_smaller: the config file names a context window of {file} tokens, but the server {held}; tongs plans against {loaded} tokens, the one the server {uses}. To use {file} tokens: {fix}, or lower `context` in the engine's entry"
     )
 }
 
@@ -323,6 +337,32 @@ async fn a_server_that_names_no_loaded_window_is_said_unknown_once_and_the_confi
 }
 
 #[tokio::test]
+async fn a_model_files_num_ctx_is_not_a_window_the_server_names_so_it_is_said_unknown() -> Res<()> {
+    let server = FakeServer::builder(Profile::Slot)
+        .props(PropsRoute::Absent)
+        .window(WindowRoute::OllamaModelfile(Tokens::new(8_192)))
+        .replies([Reply::text("First.")])
+        .start()
+        .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(12_000))?;
+    let ran = rig.run(&config, JSON, "one").await?;
+    assert_eq!(ran.code, Some(OK), "{}\n{}", ran.stdout, ran.stderr);
+    assert_eq!(
+        ran.stderr.matches("context_window_unknown").count(),
+        1,
+        "`PARAMETER num_ctx` in a model's file is no document's window the server names, so it is not read:\n{}",
+        ran.stderr
+    );
+    assert!(
+        !ran.stderr.contains("8192"),
+        "the model file's number is not planned against:\n{}",
+        ran.stderr
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_count_route_is_asked_only_near_the_line() -> Res<()> {
     let server = llama(
         32_768,
@@ -459,6 +499,52 @@ async fn a_request_the_server_refuses_as_too_long_is_named_with_its_numbers_comp
             "the request is {request} tokens (the server's number), the window is 16384 tokens (the server's number); compacting once, then asking again"
         ))),
         "{said}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_overflow_that_compacts_is_asked_again_inside_the_turn_it_refused_so_one_turn_is_enough()
+-> Res<()> {
+    let server = llama(
+        16_384,
+        CountRoute::Absent,
+        vec![
+            Reply::text("First."),
+            Reply::text(SUMMARY),
+            Reply::text("Second."),
+        ],
+    )
+    .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&server.url(), Some(16_384))?;
+    let first = rig.run(&config, JSON, &bulk(6_000)).await?;
+    assert_eq!(first.code, Some(OK), "{}\n{}", first.stdout, first.stderr);
+    let second = rig.run(&config, CONTINUE_ONE_TURN, &bulk(9_000)).await?;
+    assert_eq!(
+        second.code,
+        Some(OK),
+        "{}\n{}",
+        second.stdout,
+        second.stderr
+    );
+    assert_eq!(
+        statuses(&server),
+        [200, 400, 200, 200],
+        "the first turn, the second refused, the summary, the second again: the one turn the run was given"
+    );
+    let lines = objects(&second.stdout)?;
+    assert_eq!(
+        of_kind(&lines, "turn_started").len(),
+        1,
+        "the ask after the compaction is the same turn: {lines:?}"
+    );
+    let ended = of_kind(&lines, "run_ended");
+    assert_eq!(ended.len(), 1, "{lines:?}");
+    assert_eq!(
+        (ended[0]["stop"].as_str(), ended[0]["turns"].as_u64()),
+        (Some("end_turn"), Some(1)),
+        "{lines:?}"
     );
     Ok(())
 }
@@ -647,7 +733,49 @@ struct Case<'a> {
     context: Option<u64>,
     row: &'a str,
     verdict: &'a str,
+    declared: Option<bool>,
     count_row: &'a str,
+}
+
+async fn doctored_behind_a_prefix(flags: &[&str]) -> Res<(Ran, Vec<RecordedRequest>)> {
+    let server = FakeServer::builder(Profile::Slot)
+        .mounted("/proxy")
+        .count_route(CountRoute::InputTokens)
+        .replies([
+            Reply::text("A keeper tends a lighthouse."),
+            Reply::text("A keeper tends a lighthouse."),
+            Reply::text("Keeper, lighthouse."),
+            Reply::tool_call(ToolCallReply::new(
+                "call_1",
+                "get_weather",
+                r#"{"city":"Paris"}"#,
+            )),
+        ])
+        .start()
+        .await?;
+    let rig = Rig::new()?;
+    let config = rig.config(&format!("{}/proxy/v1", server.url()), None)?;
+    let ran = rig.doctor(&config, flags).await?;
+    let asked = requests(&server, "/proxy/v1/chat/completions/input_tokens");
+    Ok((ran, asked))
+}
+
+#[tokio::test]
+async fn doctor_prints_the_count_path_it_asked_of_a_server_behind_a_prefix() -> Res<()> {
+    let path = "/proxy/v1/chat/completions/input_tokens";
+    let (text, asked) = doctored_behind_a_prefix(&[]).await?;
+    assert_eq!(text.code, Some(0), "{}\n{}", text.stdout, text.stderr);
+    assert_eq!(asked.len(), 1, "the count was asked once, at {path}");
+    assert_eq!(asked[0].status.as_u16(), 200, "and the server answered it");
+    let shown = flat(&text.stdout);
+    assert!(
+        shown.contains(&format!("✓ count   POST {path} · ")),
+        "{shown}"
+    );
+    let (object, _) = doctored_behind_a_prefix(&["--json"]).await?;
+    let document: Value = serde_json::from_str(&object.stdout)?;
+    assert_eq!(document["count"]["route"], path, "{document}");
+    Ok(())
 }
 
 #[tokio::test]
@@ -662,6 +790,7 @@ async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_coun
             context: Some(32_000),
             row: "✗ window  16384 tokens, read at /props · smaller than the 32000 tokens the config file names",
             verdict: "smaller",
+            declared: Some(false),
             count_row: "✓ count   POST /v1/chat/completions/input_tokens · ",
         },
         Case {
@@ -670,14 +799,16 @@ async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_coun
             context: None,
             row: "✓ window  4096 tokens, read at /api/ps · the config file names none",
             verdict: "loaded",
+            declared: Some(false),
             count_row: missing,
         },
         Case {
             window: Some(WindowRoute::OllamaShow(tokens(4_096))),
             count: CountRoute::Absent,
             context: Some(4_096),
-            row: "✓ window  4096 tokens, read at /api/show · the config file names the same number",
+            row: "✓ window  4096 tokens, declared at /api/show, the model is not loaded · the config file names the same number",
             verdict: "match",
+            declared: Some(true),
             count_row: missing,
         },
         Case {
@@ -686,6 +817,7 @@ async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_coun
             context: Some(4_096),
             row: "✓ window  8192 tokens, read at /api/v1/models · larger than the 4096 tokens the config file names",
             verdict: "larger",
+            declared: Some(false),
             count_row: missing,
         },
         Case {
@@ -694,6 +826,7 @@ async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_coun
             context: Some(12_000),
             row: "– window  unknown: none of /props, /api/ps and /api/v1/models named it · the config file names 12000 tokens",
             verdict: "unknown",
+            declared: None,
             count_row: missing,
         },
     ];
@@ -703,6 +836,7 @@ async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_coun
         context,
         row,
         verdict,
+        declared,
         count_row,
     } in cases
     {
@@ -714,6 +848,11 @@ async fn doctor_prints_the_loaded_window_with_its_route_the_verdict_and_the_coun
         let object = doctored(window, count, context, &["--json"]).await?;
         let document: Value = serde_json::from_str(&object.stdout)?;
         assert_eq!(document["window"]["verdict"], verdict, "{document}");
+        assert_eq!(
+            document["window"]["declared"],
+            json!(declared),
+            "only /api/show names a window the server declares for a model it has not loaded: {document}"
+        );
     }
     Ok(())
 }

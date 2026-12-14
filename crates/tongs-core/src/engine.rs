@@ -256,6 +256,21 @@ pub enum CountRefusal {
     Cancelled,
 }
 
+impl CountRefusal {
+    #[must_use]
+    pub const fn route_is_absent(&self) -> bool {
+        match self {
+            Self::Status(404 | 501) | Self::NoRoute => true,
+            Self::Status(_)
+            | Self::NoCount
+            | Self::Malformed { .. }
+            | Self::Unreachable { .. }
+            | Self::TimedOut { .. }
+            | Self::Cancelled => false,
+        }
+    }
+}
+
 pub trait Engine: Send + Sync {
     fn id(&self) -> &EngineId;
 

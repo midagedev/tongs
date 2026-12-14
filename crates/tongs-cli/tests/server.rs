@@ -419,6 +419,66 @@ llamacpp:n_tokens_max abc
 }
 
 #[tokio::test]
+async fn a_metrics_value_is_read_in_every_form_a_server_prints_up_to_seventeen_digits_and_ten_to_the_twenty_second()
+-> Res<()> {
+    let body = "\
+m_exponent 1.23457e+06
+m_leading_point .5
+m_trailing_point 5.
+m_plus +3
+m_negative -2.5e-3
+m_small 0.000001
+m_digits 123456789012345
+m_rate 61.508333333333326
+m_sum 0.30000000000000004
+m_wide 123456789012345678
+m_long_fraction 0.1234567890123456789012
+m_long_whole 123456789012345678901234567890
+m_minus_inf -inf
+m_nan nan
+m_too_small 1e-30
+m_too_large 1e30
+m_bare_point .
+m_bare_e 1e
+m_two_points 1.2.3
+";
+    let fake = FakeServer::builder(Profile::Plain)
+        .page("/metrics", Page::text(body))
+        .start()
+        .await?;
+    let ran = server(&fake.url(), &["--json"]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let document: Value = serde_json::from_str(&ran.stdout)?;
+    let data = &document["metrics"]["data"];
+    assert_eq!(
+        data["series"],
+        json!({
+            "m_digits": 123_456_789_012_345.0,
+            "m_exponent": 1_234_570.0,
+            "m_leading_point": 0.5,
+            "m_long_fraction": 0.123_456_789_012_345_68,
+            "m_long_whole": 1.234_567_890_123_456_8e29,
+            "m_minus_inf": "-Inf",
+            "m_nan": "NaN",
+            "m_negative": -0.0025,
+            "m_plus": 3.0,
+            "m_rate": 61.508_333_333_333_326,
+            "m_small": 0.000_001,
+            "m_sum": 0.300_000_000_000_000_04,
+            "m_trailing_point": 5.0,
+            "m_wide": 1.234_567_890_123_456_8e17,
+        }),
+        "{data}"
+    );
+    assert_eq!(
+        data["unreadable_lines"], 5,
+        "a power of ten past 22 is not read, and neither is a number with no digits: {data}"
+    );
+    fake.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_metrics_page_longer_than_the_limit_says_how_much_of_it_was_read() -> Res<()> {
     let lines: Vec<String> = (0..4100).map(|n| format!("series_{n} 1")).collect();
     let body = lines.join("\n");

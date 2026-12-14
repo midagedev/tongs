@@ -93,7 +93,7 @@ pub(crate) fn run(
         let count = if matches!(found.usage, Check::Failed(probe::Failure::Request(_))) {
             None
         } else {
-            Some(probe::ask_count(&engine).await)
+            Some(probe::ask_count(&engine, seats.timer).await)
         };
         let (reuse, rate, budget) = (
             measured.reuse.as_ref().map(|fact| fact.value),
@@ -123,6 +123,7 @@ pub(crate) fn run(
             loaded_window: engine.loaded_window(),
             configured_window: settings.context.map(Tokens::new),
             count: count.as_ref(),
+            count_path: engine.count_path(),
             found: &found,
             budget: asked,
             budget_field,

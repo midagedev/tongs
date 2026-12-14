@@ -95,10 +95,27 @@ const fn larger_window_fix(route: WindowRoute) -> &'static str {
 }
 
 fn smaller_warning(file: Tokens, loaded: Loaded) -> String {
+    let (held, uses) = if loaded.route.is_declared() {
+        (
+            format!(
+                "declares {} for this model, which is not loaded (read at {})",
+                loaded.tokens,
+                loaded.route.name()
+            ),
+            "declares",
+        )
+    } else {
+        (
+            format!(
+                "loaded {} for this model (read at {})",
+                loaded.tokens,
+                loaded.route.name()
+            ),
+            "uses",
+        )
+    };
     format!(
-        "context_window_smaller: the config file names a context window of {file}, but the server loaded {} for this model (read at {}); tongs plans against {}, the one the server uses. To use {file}: {}, or lower `context` in the engine's entry",
-        loaded.tokens,
-        loaded.route.name(),
+        "context_window_smaller: the config file names a context window of {file}, but the server {held}; tongs plans against {}, the one the server {uses}. To use {file}: {}, or lower `context` in the engine's entry",
         loaded.tokens,
         larger_window_fix(loaded.route)
     )

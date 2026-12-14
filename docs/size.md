@@ -663,3 +663,46 @@ Inside `tongs_core` (compiled at `opt-level = 3`), five cold subprocess/CDP modu
 at `49d80be`: `tools::page` (207 KiB), `tools::check` (101 KiB), `mcp` (98 KiB), `tools::shell` (84 KiB), and `hooks`
 (79 KiB). Extracting those cold modules into a sibling workspace crate compiled at `opt-level = "s"` can reclaim
 headroom later without slowing `tongs-core`'s hot journal/tree/wire/grep loops or `tongs-tui`'s renderer.
+
+## 2026-12-14 — The window and status-view code: three cuts taken, one not
+
+Conditions: `aarch64-unknown-linux-gnu`, native build, the release profile of `Cargo.toml`, symbols kept (`cargo rustc`
+of the `tongs` binary of `tongs-cli` with `-C strip=none` in its own target directory, then `nm -S -C`, sorted by size), and
+the section total of the stripped file (`size -A`). The stripped file itself moves in 64 KiB steps on this target
+(8,590,344 B for every row below), so the totals are the sections' sum. The x86_64 file was not measured.
+
+| Step | Section total, bytes | Change | What moved |
+|---|---:|---:|---|
+| `f3f09e4e`, before the window commit | 8,536,228 | — | — |
+| `193e7485`, the window commit | 8,580,408 | +44,180 | `doctor::report::text` +6,868, `count_input` closure +4,980, `OpenAi::connect` closure +4,708, `Run::turns` closure +3,556 |
+| the window tree with its review fixes | 8,577,944 | −2,464 | which of the fixes moved the bytes was not measured |
+| 1. no float parser | 8,561,896 | −16,048 | `POWER_OF_FIVE_128` 10,416 B and `<f64 as FromStr>::from_str` 3,040 B, and every other `dec2flt` symbol, are gone |
+| 3. one `Sheet::block` | 8,556,488 | −5,408 | `rows::report` 9,072 → 5,872 B, plus one 912 B `block`; `block` was a generic instantiated for every section type |
+| 4. one `Asker::body` future | 8,550,020 | −6,468 | six `section::<T>` futures, each with its parser inlined, became one body future and plain parse calls; the `Aim::read` closure grew 8,484 → 20,064 B because the parsers are now inlined into it, and the sum fell |
+
+- **Step 1.** A metric value is read from its first 19 digits as a whole number and scaled once by a power of ten of
+  at most 22 (an exact double), so no copy of the standard library's float parser is linked; `serde_json` brings none
+  of its own into the binary. Up to 2^53 in the digits the result is the nearest double. Past it the digits round once
+  more, so the value is within one unit in the last place [derived]. A first version took only the exact span and
+  rejected the line past 2^53; bloomery-serve prints the shortest round trip, and in 400,000 simulated rates 50.9 % of
+  the values passed 2^53, so it was dropped. With the 19-digit rule none of them was rejected and 11.7 % differed from
+  the nearest double by one unit in the last place, none by more [simulated with the same IEEE operations, not run
+  on the binary]. A power of ten past 22 either way is still a line counted as unreadable. The 19-digit rule cost no
+  bytes in the section total (8,550,020 B with it and with the first version).
+- **Step 4, a loop tried.** One `poll_fn` loop over an array of the six body futures, in place of `tokio::join!`: 8,550,396 B
+  (+376 B), the `Aim::read` closure 20,096 → 19,924 B and a new drop glue for the array. Not taken. The `watch` closure is
+  6,476 B in every build: its calls are the JSON serializer of `ServerStatus` (26 `begin_object_value`, 11
+  `serialize_map`, 9 `serialize_key`, 7 `serialize_field`), not the read loop.
+- **Step 2, not taken.** `tongs-core` at `opt-level = "s"` as a whole: 8,561,896 → 7,849,408 B (−712,488; `.text`
+  −633,856, `.eh_frame` and `.gcc_except_table` −63,800), against the speed pin of the release profile. The symbols of
+  the status parsers and `props` are 29,152 B at `opt-level = 3` and 19,208 B at `"s"`: −9,944 B. That is a bound read from the
+  whole-crate build, not a build of the split, and it leaves out parser code inlined into `Aim::read`; it is under the 20,000 B
+  a crate of their own would have to earn. The row printer is already in `tongs-cli`, built at `"z"`.
+- **Where the whole-crate gain sits, by module** (symbol bytes at `3` → `"s"`): `tools::page` 138,488 → 73,076, `engine::openai`
+  126,296 → 94,880, `tools::check` 78,644 → 60,168, `mcp::connect` 16,240 → 0, `tools::guard` 62,696 → 47,108,
+  `tools::files` 59,892 → 45,864, `tools::shell` 59,500 → 47,904. These are symbol sums by module path from the two
+  builds, not one-to-one, because inlined code is counted where it was inlined.
+- **A non-PIE link, measured and not taken.** `RUSTFLAGS="-C relocation-model=static"` on the tree of step 4: 8,550,020 →
+  8,219,067 B (−330,953; `.rela.dyn` 340,488 → 312, `.data.rel.ro` no longer appears and `.rodata` grew 286,720; the
+  stripped file 8,262,592 B). `file` then reads `ELF 64-bit LSB executable`: the main image has a fixed load address, where the
+  Linux binaries above are position-independent executables.

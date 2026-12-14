@@ -52,22 +52,27 @@ says; tongs does not start or stop one.
   server's options first.
 - **The context window** is the window the server loaded for the model. tongs reads it from `/props`
   (`default_generation_settings.n_ctx`; `llama-server` and `bloomery-serve` declare it) and, where `/props` names none,
-  from Ollama's `GET /api/ps` (`context_length`, only while the model is loaded) and `POST /api/show` (`num_ctx` among
-  its parameters), then from LM Studio's `GET /api/v1/models` (`loaded_instances[].config.context_length`). With no
+  from Ollama's `GET /api/ps` (`context_length`, only while the model is loaded; a model named without a tag is `latest`
+  there, as Ollama's API documents, and no other tag) and, for a model it lists without one, `POST /api/show`
+  (`serving_context_length`, the limit Ollama's configuration declares without loading the model, so the warning and the
+  `doctor` row say declared, not loaded), then from LM Studio's `GET /api/v1/models` (`loaded_instances[].config.context_length`). With no
   `context` in the engine's entry the chat uses that number. With one above what the server loaded, the start (the
   chat's first row, and the standard error of `tongs run PROMPT`) is one warning with both numbers and where the loaded
   one was read, and for Ollama the fix on the server side (`OLLAMA_CONTEXT_LENGTH`, or `PARAMETER num_ctx` in the model's
   Modelfile, then load the model again): tongs plans against the loaded number, because the server refuses or
   silently cuts what is over it. A configured number below the loaded one stands. A server that names none is said
   unknown once, and the configured number stands. With the window known, the status line shows how full the context is
-  and the chat can compact by itself. `docs/config.md`, "The config file", has the rule.
+  and the chat can compact by itself. The window is read once, when the engine connects, so a model Ollama has not
+  loaded then stays unknown for the session. `docs/config.md`, "The config file", has the rule.
 - **Counting before sending, and the refusal.** Where a server offers `POST /v1/chat/completions/input_tokens`
   (`llama-server`'s `input_tokens` route, `bloomery-serve`), a request is counted once the last prompt's count is within
-  `COUNT_MARGIN` (8192 tokens) of the compaction line, at most one count a turn and 2 seconds each; a count over the
+  `COUNT_MARGIN` (8192 tokens) of the compaction line, at most one count before each send and 2 seconds each; a count over the
   line compacts first, so a request over the loaded window is not sent. The first request of a session has no earlier
   prompt to be near the line with, and a request that grows by more than the margin between two counts is not counted:
-  the server's own refusal meets it. A server that answers the count route with anything but a number is named once
-  (`doctor` shows it too) and the last prompt's count is the estimate for the rest of the session. A request refused as
+  the server's own refusal meets it. A server whose count route answers `404` or `501` has none: that is named once
+  (`doctor` shows it too) and the last prompt's count is the estimate for the rest of the session. A count that times
+  out, cannot connect or answers another status or a body with no number is the estimate for that turn only, and the
+  next request near the line is counted again. A request refused as
   too long (`400`, type `exceed_context_size_error`, with `n_prompt_tokens` and `n_ctx` where the server sends them) is
   named with both numbers, compacted once and sent again; a second refusal ends the turn with `context_full`. An answer
   with no text that ended at `finish_reason: "length"` while the last prompt is within the margin of the window gets the
@@ -199,9 +204,13 @@ What each section shows, and where the field is named (fetched 2026-12-14):
   `llamacpp:predicted_tokens_seconds` (tokens/s), `llamacpp:prompt_tokens_total`, `llamacpp:tokens_predicted_total`,
   `llamacpp:requests_processing`, `llamacpp:requests_deferred` and `llamacpp:n_tokens_max` ("High watermark of the
   context size observed", shown as `context size high watermark`). Every other series is counted in `other metrics`
-  and is in the JSON by its full name and labels. A line with a timestamp is read without it; `NaN`, `+Inf` and `-Inf`
-  are shown as they are; a line that does not parse, or repeats a series, is counted in `N lines unreadable`; after
-  4096 lines the reading stops and a row says so.
+  and is in the JSON by its full name and labels. A line with a timestamp is read without it; `NaN`, `Inf` and
+  `Infinity`, with or without a sign and in any case, are shown as they are. A number is read from its first 19 digits
+  and one power of ten, which may not pass 22 either way (the exponent and the digits behind the point together): up to
+  2^53 in those digits the value is the nearest double, and past it, as a server that prints 17 digits does, it is within
+  one unit in the last place. So `0.000001` and `61.508333333333326` are read and `1e-30` and `1e30` are not. A line that
+  does not parse that way, or repeats a series, is counted in `N lines unreadable`; after 4096 lines the reading stops
+  and a row says so.
 - bloomery-serve's `/cache` — `ram.limit_bytes`, `ram.used_bytes`, `ttl_s`, and per entry `id`, `kind`, `tokens`, `state`,
   `name`, `pinned`, `age_s`, `ttl_left_s` (<https://github.com/midagedev/bloomery/blob/main/docs/serving.md>, "GET
   /cache"). `/cache/files` — its page of files, per file `file`, `loadable`, `reason`, and the `entries` it holds with

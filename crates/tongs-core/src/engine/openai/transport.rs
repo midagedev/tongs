@@ -37,12 +37,6 @@ const CHAT_ROUTE: &str = "/chat/completions";
 
 pub(crate) const MODELS_ROUTE: &str = "/models";
 
-// PIN(2026-12-14): 2 s, a design value [d]. Counted on bloomery-serve 0.4.7 (RTX 5090, 20 tools, best of 3) [m]:
-// 11,991 tokens 3.6 ms, 42,771 15.5 ms, 83,811 41.8 ms, 166,011 132.9 ms. 2 s is 15 times the largest; growth fitted on
-// the last two (power 1.7, about 0.3 s at 262,144) puts it past 600,000 tokens [d]. A slower count falls back to the
-// estimate, and the server's own refusal stands behind it.
-pub(crate) const COUNT_LIMIT: Duration = Duration::from_secs(2);
-
 // PIN(2026-12-09): design value; an error object is a few hundred bytes, an HTML error page a few kilobytes.
 const MAX_ERROR_BODY: usize = 64 * 1024;
 
@@ -333,6 +327,10 @@ impl Transport {
         .await
     }
 
+    pub(crate) fn path(&self, route: Route) -> &str {
+        self.urls.get(route).path()
+    }
+
     pub(crate) async fn count(&self, body: Bytes) -> Result<Vec<u8>, OpenAiError> {
         let request = self.request(
             Method::POST,
@@ -340,16 +338,8 @@ impl Transport {
             body,
             "application/json",
         );
-        let started = Instant::now();
-        match timeout(
-            COUNT_LIMIT,
-            self.read_body(request, MAX_STATUS_BODY, Route::InputTokens.answer()),
-        )
-        .await
-        {
-            Ok(read) => read,
-            Err(_elapsed) => Err(too_slow(started)),
-        }
+        self.read_body(request, MAX_STATUS_BODY, Route::InputTokens.answer())
+            .await
     }
 
     async fn get(&self, url: &Uri, limit: usize, what: &str) -> Result<Vec<u8>, OpenAiError> {

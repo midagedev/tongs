@@ -81,6 +81,7 @@ fn seen<'a>(id: &'a EngineId, declared: Option<&'a Declaration>, found: &'a Find
             }),
         configured_window: None,
         count: None,
+        count_path: "/v1/chat/completions/input_tokens",
         found,
         budget: None,
         budget_field: "reasoning_budget",
