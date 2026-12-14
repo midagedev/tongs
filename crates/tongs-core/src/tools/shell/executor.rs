@@ -156,8 +156,9 @@ pub trait Executor: Send + Sync {
     ///
     /// # Errors
     ///
-    /// [`ExecError::Unsupported`] where the executor cannot run here, [`ExecError::Spawn`] when the program cannot be
-    /// started, [`ExecError::Io`] for a failure setting it up.
+    /// [`ExecError::NoExecutor`] when the toolset has no command executor, [`ExecError::Unsupported`] where the
+    /// executor cannot run here, [`ExecError::Spawn`] when the program cannot be started, [`ExecError::Io`] for a
+    /// failure setting it up.
     ///
     /// # Cancel safety
     ///
@@ -168,9 +169,28 @@ pub trait Executor: Send + Sync {
     ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>>;
 }
 
+/// An [`Executor`] for hosts whose toolset runs no shell commands: every spawn refuses with
+/// [`ExecError::NoExecutor`] without touching the operating system.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NoExecutor;
+
+impl Executor for NoExecutor {
+    fn spawn<'a>(
+        &'a self,
+        _request: &'a ExecRequest,
+    ) -> BoxFuture<'a, Result<Box<dyn RunningCommand>, ExecError>> {
+        Box::pin(std::future::ready(Err(ExecError::NoExecutor)))
+    }
+}
+
 /// Why a command could not be run.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ExecError {
+    /// The toolset was constructed without a command executor ([`NoExecutor`]).
+    #[error(
+        "no_executor: this toolset has no command executor — configure an Executor with Toolset::new or ToolCx::new to run commands"
+    )]
+    NoExecutor,
     /// This executor cannot run commands on this platform.
     #[error(
         "unsupported: commands cannot run on {platform} yet ({what}) — use a host executor that can"
@@ -215,6 +235,7 @@ impl ExecError {
     #[must_use]
     pub const fn name(&self) -> &'static str {
         match self {
+            Self::NoExecutor => "no_executor",
             Self::Unsupported { .. } => "unsupported",
             Self::EmptyCommand => "empty_command",
             Self::Spawn { .. } => "spawn_failed",
@@ -229,6 +250,11 @@ impl ExecError {
     pub fn for_model(&self) -> String {
         let name = self.name();
         match self {
+            Self::NoExecutor => {
+                format!(
+                    "{name}: no command executor is available in this session; use the other tools instead."
+                )
+            }
             Self::Unsupported { platform, .. } => {
                 format!("{name}: commands cannot run on {platform}; use the file tools instead.")
             }

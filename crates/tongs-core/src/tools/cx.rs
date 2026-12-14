@@ -9,7 +9,7 @@ use std::sync::Arc;
 use super::check::Session as Checks;
 use super::page::PageSeat;
 use super::seam::{Bytes, Millis};
-use super::shell::{Executor, SandboxState};
+use super::shell::{Executor, NoExecutor, SandboxState};
 use super::stop::{StopChecks, Unpaid};
 use crate::ids::SessionId;
 use crate::sight::Sight;
@@ -250,6 +250,13 @@ impl ToolCx {
             unpaid: Arc::new(Unpaid::default()),
             checks: Arc::new(Checks::default()),
         }
+    }
+
+    /// A context without a command executor ([`NoExecutor`]): for hosts whose tools do not spawn shell commands.
+    /// Any shell or command execution fails cleanly with [`crate::tools::ExecError::NoExecutor`].
+    #[must_use]
+    pub fn without_executor(work: WorkFolder) -> Self {
+        Self::new(work, Arc::new(NoExecutor))
     }
 
     /// This context for the call that stands at `site` in its run.

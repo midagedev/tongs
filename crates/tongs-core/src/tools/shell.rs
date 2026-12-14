@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 pub use capture::Captured;
 pub use executor::{
     EndOutcome, Event, ExecEnv, ExecError, ExecRequest, Executor, ExitReport, LeftBehind,
-    OutputEnd, RunningCommand,
+    NoExecutor, OutputEnd, RunningCommand,
 };
 pub use local::LocalExecutor;
 pub use sandbox::{

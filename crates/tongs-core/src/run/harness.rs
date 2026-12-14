@@ -18,8 +18,8 @@ use crate::journal::{Journal, JournalError};
 use crate::sight::Sight;
 use crate::store::{BlobStore, FactStore, Store};
 use crate::tools::{
-    AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, ModeSeat, PageSeat,
-    Protected, Registry, Rules, ShellConfig, StopChecks, ToolCx, Toolbox,
+    AllPermit, ApprovalGate, ApprovalPolicy, Approver, Executor, FileLimits, ModeSeat, NoExecutor,
+    PageSeat, Protected, Registry, Rules, ShellConfig, StopChecks, ToolCx, Toolbox,
 };
 use crate::tree::{Listed, SessionCard, TreeView};
 use crate::units::{Millis, Tokens};
@@ -211,6 +211,14 @@ impl Toolset {
             stop: StopChecks::default(),
             home: None,
         }
+    }
+
+    /// The tools of `registry`, approved by `approver` under the default policy, without a command executor
+    /// ([`NoExecutor`]): for hosts whose tools do not spawn shell commands. Calling `shell` or
+    /// [`Session::run_command`] fails cleanly with [`crate::tools::ExecError::NoExecutor`].
+    #[must_use]
+    pub fn without_executor(registry: Registry, approver: Arc<dyn Approver>) -> Self {
+        Self::new(registry, approver, Arc::new(NoExecutor))
     }
 
     /// Sets the seat every session's gate reads its approval mode from: the host keeps a clone to switch it. Without

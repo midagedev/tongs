@@ -10,11 +10,12 @@ use serde_json::json;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::{EntryBody, EnvName, PolicyEvent, ToolResult};
 use tongs_core::events::{CallOutcome, Event};
-use tongs_core::run::{SessionSpec, Stop, Toolset, UserInput};
+use tongs_core::run::{CommandError, SessionSpec, Stop, Toolset, UserInput};
 use tongs_core::store::{Durability, Store};
 use tongs_core::tools::{
-    AllowAll, Allowance, BoxFuture, Decision, Effect, LocalExecutor, Plan, Registry, Said,
-    SchemaSubset, Scripted, Tool, ToolCx, ToolError, ToolOutput, ToolSpec, Toolbox,
+    AllowAll, Allowance, BoxFuture, Decision, Effect, ExecError, LocalExecutor, Plan, ReadTool,
+    Registry, Said, SchemaSubset, Scripted, ShellTool, Tool, ToolCx, ToolError, ToolOutput,
+    ToolSpec, Toolbox,
 };
 use tongs_core::workfolder::WorkFolder;
 
@@ -698,5 +699,69 @@ async fn an_edit_call_finished_carries_the_applied_hunks_and_a_rejected_edit_car
     assert!(
         rej_change.is_none(),
         "a rejected edit carries no applied change: {rej_change:?}"
+    );
+}
+
+#[tokio::test]
+async fn toolset_without_executor_runs_file_tools_and_refuses_shell_by_name() {
+    let dir = TempDir::new("without-executor");
+    dir.file("hello.txt", "hello from disk\n");
+
+    let mut registry = Registry::new(SchemaSubset::BLOOMERY);
+    registry
+        .register(Arc::new(ReadTool::new().unwrap()))
+        .unwrap();
+    registry
+        .register(Arc::new(ShellTool::for_model().unwrap()))
+        .unwrap();
+
+    let rig = rig()
+        .toolset(Toolset::without_executor(registry, Arc::new(AllowAll)))
+        .build(vec![
+            Step::reply(&[]).call("c1", "read", &json!({"path": "hello.txt"})),
+            Step::reply(&[]).call("c2", "shell", &json!({"command": "echo hi"})),
+            Step::reply(&["Done."]),
+        ]);
+    let spec = SessionSpec::new()
+        .tools(["read", "shell"])
+        .work(WorkFolder::new([dir.path()]).unwrap());
+    let session = rig.harness.new_session(spec).await.unwrap();
+    let end = session
+        .prompt(typed("Read and run."), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        end.stop,
+        Stop::EndTurn,
+        "session finishes cleanly after read and refused shell"
+    );
+
+    let entries = rig.entries(session.id()).await;
+    let ToolResult::Output { text, .. } = result_of(&entries, "c1") else {
+        panic!("read tool succeeded without an executor");
+    };
+    assert!(
+        text.contains("hello from disk"),
+        "read tool returns file contents: {text}"
+    );
+    let ToolResult::Error { name, message } = result_of(&entries, "c2") else {
+        panic!("shell tool returned a named error without an executor");
+    };
+    assert_eq!(
+        name.as_str(),
+        "no_executor",
+        "shell tool error is named no_executor: {message}"
+    );
+
+    let err = session
+        .run_command("echo hi", CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CommandError::Tool(ToolError::Exec(ExecError::NoExecutor))
+        ),
+        "run_command on a without_executor toolset returns ExecError::NoExecutor: {err}"
     );
 }
