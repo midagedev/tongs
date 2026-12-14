@@ -1028,3 +1028,64 @@ async fn only_the_loading_state_is_waited_for() -> Res<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+async fn an_optional_probe_that_drops_the_connection_leaves_the_fact_unknown_and_never_fails_connect()
+-> Res<()> {
+    let server = RawServer::start(|_, mut conn| async move {
+        while let Ok(Some(req)) = conn.request().await {
+            if req.head.starts_with("GET /v1/models ") {
+                let body = br#"{"object":"list","data":[{"id":"m"}]}"#;
+                if conn
+                    .respond("200 OK", &["content-type: application/json"], body)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                conn.hang_up().await;
+                return;
+            }
+        }
+    })
+    .await?;
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&server.url())?)).await?;
+    assert_eq!(engine.id().served_model.as_str(), "m");
+    assert_eq!(engine.id().backend, "unknown");
+    assert_eq!(engine.loaded_window(), None);
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_optional_probe_that_never_answers_times_out_to_unknown_without_failing_connect()
+-> Res<()> {
+    let server = RawServer::start(|_, mut conn| async move {
+        while let Ok(Some(req)) = conn.request().await {
+            if req.head.starts_with("GET /v1/models ") {
+                let body = br#"{"object":"list","data":[{"id":"m"}]}"#;
+                if conn
+                    .respond("200 OK", &["content-type: application/json"], body)
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            } else {
+                conn.client_left_within(LEAVE).await;
+                return;
+            }
+        }
+    })
+    .await?;
+    let config = OpenAiConfig::new(Endpoint::parse(&server.url())?).timeouts(
+        Timeouts::default()
+            .with_connect(GENEROUS)
+            .with_first_byte(Duration::from_millis(150)),
+    );
+    let engine = OpenAi::connect(config).await?;
+    assert_eq!(engine.id().served_model.as_str(), "m");
+    assert_eq!(engine.id().backend, "unknown");
+    assert_eq!(engine.loaded_window(), None);
+    Ok(())
+}

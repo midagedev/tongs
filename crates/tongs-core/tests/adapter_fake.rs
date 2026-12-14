@@ -259,15 +259,19 @@ async fn a_turn_sends_one_chat_request_and_connect_reads_the_routes_before_it() 
             .map(|r| format!("{} {}", r.method, r.path))
             .collect::<Vec<_>>()
     };
+    let mut first_round = paths(&fake)[..2].to_vec();
+    first_round.sort();
     assert_eq!(
-        paths(&fake),
-        [
-            "GET /v1/models",
-            "GET /props",
-            "GET /api/ps",
-            "GET /api/v1/models"
-        ],
-        "the model list and /props, then the two routes that may name the loaded window, each once"
+        first_round,
+        ["GET /props", "GET /v1/models"],
+        "the model list and /props are asked together, so either may arrive first"
+    );
+    let mut second_round = paths(&fake)[2..].to_vec();
+    second_round.sort();
+    assert_eq!(
+        second_round,
+        ["GET /api/ps", "GET /api/v1/models"],
+        "then the two routes that may name the loaded window, each once and together"
     );
     turn(&engine, &request("s", "hi", "tongs-fake")?).await.1?;
     turn(&engine, &request("s", "hi", "tongs-fake")?).await.1?;

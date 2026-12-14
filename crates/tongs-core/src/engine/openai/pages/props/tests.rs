@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
-use super::{NotProps, Props};
+use super::Props;
+use crate::engine::openai::pages::{Page, Unreadable};
 use crate::engine::openai::tests::shapes::read;
 use crate::units::Tokens;
 
@@ -15,7 +16,7 @@ fn bytes(document: &Value) -> Vec<u8> {
 }
 
 fn fingerprint(document: &Value) -> Res<Option<String>> {
-    Ok(Props::parse(&bytes(document))?.fingerprint())
+    Ok(Props::read(&bytes(document))?.fingerprint())
 }
 
 fn is_hex_64(text: &str) -> bool {
@@ -31,7 +32,7 @@ fn bloomery_declares_its_software_its_model_and_its_template() -> Res<()> {
         ("bloomery", "Qwen4-35B-A3B"),
         ("bloomery-inkling2", "Inkling-2-Mini"),
     ] {
-        let props = Props::parse(&read(set, "03-props.body")?)?;
+        let props = Props::read(&read(set, "03-props.body")?)?;
         assert_eq!(props.software(), Some("bloomery"), "{set}: engine.name");
         assert_eq!(props.model_alias(), Some(alias), "{set}: model_alias");
         let print = props.fingerprint().ok_or("no fingerprint")?;
@@ -44,7 +45,7 @@ fn bloomery_declares_its_software_its_model_and_its_template() -> Res<()> {
 fn every_captured_server_declares_no_vision_at_props_and_a_flip_of_it_declares_vision() -> Res<()> {
     for set in ["bloomery", "bloomery-inkling2", "llama"] {
         let mut document = captured(set)?;
-        let declared = Props::parse(&bytes(&document))?.vision();
+        let declared = Props::read(&bytes(&document))?.vision();
         assert_eq!(
             declared.map(|declared| (declared.vision, declared.route.to_string())),
             Some((false, "/props".to_owned())),
@@ -52,7 +53,7 @@ fn every_captured_server_declares_no_vision_at_props_and_a_flip_of_it_declares_v
         );
         document["modalities"]["vision"] = json!(true);
         assert_eq!(
-            Props::parse(&bytes(&document))?
+            Props::read(&bytes(&document))?
                 .vision()
                 .map(|declared| declared.vision),
             Some(true),
@@ -71,7 +72,7 @@ fn a_document_with_no_modalities_or_a_vision_that_is_not_a_boolean_declares_noth
         json!({"modalities": "vision"}),
     ] {
         assert_eq!(
-            Props::parse(&bytes(&document))?.vision(),
+            Props::read(&bytes(&document))?.vision(),
             None,
             "{document}: tongs reads no more than the server says"
         );
@@ -81,7 +82,7 @@ fn a_document_with_no_modalities_or_a_vision_that_is_not_a_boolean_declares_noth
 
 #[test]
 fn llama_server_declares_a_model_path_and_a_template_and_no_software() -> Res<()> {
-    let props = Props::parse(&read("llama", "03-props.body")?)?;
+    let props = Props::read(&read("llama", "03-props.body")?)?;
     assert_eq!(props.software(), None, "llama-server's engine is null");
     assert_eq!(props.model_alias(), Some("<model-path>"), "model_alias");
     let print = props.fingerprint().ok_or("no fingerprint")?;
@@ -93,7 +94,7 @@ fn llama_server_declares_a_model_path_and_a_template_and_no_software() -> Res<()
 fn the_three_captured_sets_have_three_fingerprints() -> Res<()> {
     let mut prints = Vec::new();
     for set in ["bloomery", "bloomery-inkling2", "llama"] {
-        prints.push(Props::parse(&read(set, "03-props.body")?)?.fingerprint());
+        prints.push(Props::read(&read(set, "03-props.body")?)?.fingerprint());
     }
     assert_eq!(prints.iter().flatten().count(), 3, "each declares enough");
     prints.dedup();
@@ -206,11 +207,11 @@ fn engine_model_wins_over_model_path_where_both_are_declared() -> Res<()> {
 
 #[test]
 fn a_document_that_declares_nothing_declares_no_fingerprint() -> Res<()> {
-    let props = Props::parse(b"{}")?;
+    let props = Props::read(b"{}")?;
     assert_eq!(props, Props::default(), "an empty object");
     assert_eq!(props.fingerprint(), None, "nothing to hash");
     let wrong = json!({"engine": {"name": 5, "model": {"format": 1, "bytes": "many"}}, "model_alias": ["x"], "chat_template": null});
-    let props = Props::parse(&bytes(&wrong))?;
+    let props = Props::read(&bytes(&wrong))?;
     assert_eq!(
         props,
         Props::default(),
@@ -228,9 +229,12 @@ fn a_body_that_is_not_a_props_object_is_refused_by_name() {
         b"",
         b"null",
     ] {
-        let refused = Props::parse(body);
+        let refused = Props::read(body);
         assert!(
-            matches!(&refused, Err(NotProps(_))),
+            matches!(
+                &refused,
+                Err(Unreadable::NotJson(_) | Unreadable::Shape { .. })
+            ),
             "{:?} is not a props document: {refused:?}",
             String::from_utf8_lossy(body)
         );
@@ -239,9 +243,9 @@ fn a_body_that_is_not_a_props_object_is_refused_by_name() {
 
 #[test]
 fn the_refusal_says_what_the_body_was() {
-    let refused = Props::parse(b"<html>").map_err(|why| why.to_string());
+    let refused = Props::read(b"<html>").map_err(|why| why.to_string());
     assert!(
-        matches!(&refused, Err(text) if text.starts_with("the /props body is not a JSON object (")),
+        matches!(&refused, Err(text) if text.starts_with("not JSON (")),
         "{refused:?}"
     );
 }
@@ -249,7 +253,7 @@ fn the_refusal_says_what_the_body_was() {
 #[test]
 fn both_servers_declare_their_context_window_at_the_same_place() -> Res<()> {
     for set in ["bloomery", "bloomery-inkling2", "llama"] {
-        let props = Props::parse(&read(set, "03-props.body")?)?;
+        let props = Props::read(&read(set, "03-props.body")?)?;
         assert_eq!(
             props.context().map(Tokens::get),
             Some(16_384),
@@ -263,7 +267,7 @@ fn both_servers_declare_their_context_window_at_the_same_place() -> Res<()> {
 fn a_window_that_is_not_a_positive_whole_number_is_none_declared() -> Res<()> {
     let window = |value: Value| -> Res<Option<u64>> {
         let document = json!({"default_generation_settings": {"n_ctx": value}});
-        Ok(Props::parse(&bytes(&document))?.context().map(Tokens::get))
+        Ok(Props::read(&bytes(&document))?.context().map(Tokens::get))
     };
     assert_eq!(window(json!(4096))?, Some(4096));
     for (what, value) in [
@@ -276,7 +280,7 @@ fn a_window_that_is_not_a_positive_whole_number_is_none_declared() -> Res<()> {
         assert_eq!(window(value)?, None, "{what}");
     }
     assert_eq!(
-        Props::parse(&bytes(&json!({"model_alias": "m"})))?.context(),
+        Props::read(&bytes(&json!({"model_alias": "m"})))?.context(),
         None,
         "no settings at all"
     );
@@ -285,7 +289,7 @@ fn a_window_that_is_not_a_positive_whole_number_is_none_declared() -> Res<()> {
 
 #[test]
 fn the_declaration_of_each_captured_server_is_what_its_document_says() -> Res<()> {
-    let llama = Props::parse(&read("llama", "03-props.body")?)?.declaration();
+    let llama = Props::read(&read("llama", "03-props.body")?)?.declaration();
     assert_eq!(llama.software, None, "llama-server names no software");
     assert_eq!(
         llama.build.as_deref(),
@@ -314,7 +318,7 @@ fn the_declaration_of_each_captured_server_is_what_its_document_says() -> Res<()
         "llama-server declares no thinking_off"
     );
 
-    let bloomery = Props::parse(&read("bloomery", "03-props.body")?)?.declaration();
+    let bloomery = Props::read(&read("bloomery", "03-props.body")?)?.declaration();
     assert_eq!(
         bloomery.software.as_deref(),
         Some("bloomery"),
@@ -347,7 +351,7 @@ fn the_declaration_of_each_captured_server_is_what_its_document_says() -> Res<()
 #[test]
 fn a_part_that_is_absent_or_of_another_type_is_not_declared_and_never_guessed() -> Res<()> {
     let declared =
-        |document: Value| -> Res<_> { Ok(Props::parse(&bytes(&document))?.declaration()) };
+        |document: Value| -> Res<_> { Ok(Props::read(&bytes(&document))?.declaration()) };
     let none = declared(json!({"model_alias": "m"}))?;
     assert_eq!(
         (
@@ -405,7 +409,7 @@ fn no_captured_props_names_a_reasoning_budget_so_the_doctor_has_none_to_read() -
 fn a_reasoning_budget_declared_as_request_is_the_one_word_read_and_any_other_is_kept_as_written()
 -> Res<()> {
     let declared =
-        |document: Value| -> Res<_> { Ok(Props::parse(&bytes(&document))?.declaration()) };
+        |document: Value| -> Res<_> { Ok(Props::read(&bytes(&document))?.declaration()) };
     let request = declared(json!({"reasoning_budget": "request", "thinking_off": "switch"}))?;
     assert_eq!(request.reasoning_budget.as_deref(), Some("request"));
     assert!(request.budget_per_request());

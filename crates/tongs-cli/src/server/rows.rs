@@ -2,84 +2,20 @@ use std::fmt::Display;
 
 use tongs_core::engine::openai::{
     CacheEntry, CacheFile, CacheFilesView, CacheView, Health, MetricsView, OllamaModel,
-    OllamaModels, OllamaVersion, PropsView, Sample, Section, ServerStatus, SlotView, SlotsView,
-    Unit,
+    OllamaModels, OllamaVersion, PropsView, Sample, Section as StatusSection, ServerStatus,
+    SlotView, SlotsView, Unit, key,
 };
 use tongs_core::image::SizeText;
 use tongs_core::units::{Millis, Tokens};
-use tongs_tui::{Line, Style, rate_words, wait_words};
+use tongs_tui::{rate_words, wait_words};
 
-use crate::printed::inert;
+use crate::rows::{Layout, Row, Section, Sheet, Table};
 
 const ABSENT: &str = "—";
 
-const WIDTH: u16 = 80;
+const SERVER_LAYOUT: Layout = Layout::Cut { indent: 2, gap: 2 };
 
-type Row = (String, String);
-
-#[derive(Default)]
-struct Table {
-    rows: Vec<Row>,
-    notes: Vec<String>,
-}
-
-impl Table {
-    fn row(&mut self, label: &str, value: impl Into<String>) {
-        self.rows.push((label.to_owned(), value.into()));
-    }
-
-    fn note(&mut self, count: usize, what: &str) {
-        if count > 0 {
-            self.notes.push(format!("{count} {what}"));
-        }
-    }
-}
-
-struct Sheet {
-    lines: Vec<String>,
-}
-
-impl Sheet {
-    fn put(&mut self, text: &str) {
-        let safe = inert(text);
-        self.lines
-            .push(Line::styled(&safe, Style::DEFAULT).truncated(WIDTH).plain());
-    }
-
-    #[inline(never)]
-    fn block(&mut self, name: &str, table: Result<Table, String>) {
-        self.put(name);
-        let table = match table {
-            Ok(table) => table,
-            Err(trouble) => {
-                self.put(&format!("  {trouble}"));
-                return;
-            }
-        };
-        let rows: Vec<(String, String)> = table
-            .rows
-            .iter()
-            .map(|(label, value)| (inert(label).into_owned(), value.clone()))
-            .collect();
-        let widest = rows
-            .iter()
-            .map(|(label, _)| Line::styled(label, Style::DEFAULT).width())
-            .max()
-            .unwrap_or(0);
-        for (label, value) in &rows {
-            let pad = widest.saturating_sub(Line::styled(label, Style::DEFAULT).width());
-            self.put(&format!(
-                "  {label}{}  {value}",
-                " ".repeat(usize::from(pad))
-            ));
-        }
-        for note in &table.notes {
-            self.put(&format!("  {note}"));
-        }
-    }
-}
-
-fn tabled<T>(section: &Section<T>, table: impl FnOnce(&T) -> Table) -> Result<Table, String> {
+fn tabled<T>(section: &StatusSection<T>, table: impl FnOnce(&T) -> Table) -> Result<Table, String> {
     section
         .answered()
         .map(table)
@@ -87,21 +23,24 @@ fn tabled<T>(section: &Section<T>, table: impl FnOnce(&T) -> Table) -> Result<Ta
 }
 
 pub(super) fn report(endpoint: &str, status: &ServerStatus, missed: bool) -> String {
-    let mut sheet = Sheet { lines: Vec::new() };
-    sheet.put(&format!("endpoint  {endpoint}"));
-    sheet.block("health", tabled(&status.health, health));
-    sheet.block("props", tabled(&status.props, props));
-    sheet.block("slots", tabled(&status.slots, slots));
-    sheet.block("metrics", tabled(&status.metrics, metrics));
-    sheet.block("cache", tabled(&status.cache, cache));
-    sheet.block("cache_files", tabled(&status.cache_files, cache_files));
-    ollama(&mut sheet, status);
-    if missed && let Some(line) = after_miss(status) {
-        sheet.put(&line);
+    let sections = [
+        Section::tabled("health", tabled(&status.health, health)),
+        Section::tabled("props", tabled(&status.props, props)),
+        Section::tabled("slots", tabled(&status.slots, slots)),
+        Section::tabled("metrics", tabled(&status.metrics, metrics)),
+        Section::tabled("cache", tabled(&status.cache, cache)),
+        Section::tabled("cache_files", tabled(&status.cache_files, cache_files)),
+        ollama(status),
+    ];
+    let mut sheet = Sheet::default();
+    sheet.cut_line(&format!("endpoint  {endpoint}"));
+    for section in &sections {
+        sheet.section(section, SERVER_LAYOUT);
     }
-    let mut text = sheet.lines.join("\n");
-    text.push('\n');
-    text
+    if missed && let Some(line) = after_miss(status) {
+        sheet.cut_line(&line);
+    }
+    sheet.finish()
 }
 
 fn shown<T: Display>(value: Option<T>) -> String {
@@ -130,24 +69,24 @@ fn entries_words(count: usize) -> String {
 
 fn health(view: &Health) -> Table {
     let mut table = Table::default();
-    table.row("status", view.status.clone());
+    table.row(key::STATUS, view.status.clone());
     table
 }
 
 fn props(view: &PropsView) -> Table {
     let mut table = Table::default();
-    table.row("model_alias", text_of(view.model_alias.as_ref()));
-    table.row("model_path", text_of(view.model_path.as_ref()));
-    table.row("build_info", text_of(view.build_info.as_ref()));
-    table.row("n_ctx", shown(view.n_ctx));
-    table.row("total_slots", shown(view.total_slots));
-    table.row("supports_tools", yes_no(view.supports_tools));
+    table.row(key::MODEL_ALIAS, text_of(view.model_alias.as_ref()));
+    table.row(key::MODEL_PATH, text_of(view.model_path.as_ref()));
+    table.row(key::BUILD_INFO, text_of(view.build_info.as_ref()));
+    table.row(key::N_CTX, shown(view.n_ctx));
+    table.row(key::TOTAL_SLOTS, shown(view.total_slots));
+    table.row(key::SUPPORTS_TOOLS, yes_no(view.supports_tools));
     table.row(
-        "supports_parallel_tool_calls",
+        key::SUPPORTS_PARALLEL_TOOL_CALLS,
         yes_no(view.supports_parallel_tool_calls),
     );
-    table.row("vision", yes_no(view.vision));
-    table.row("is_sleeping", yes_no(view.is_sleeping));
+    table.row(key::VISION, yes_no(view.vision));
+    table.row(key::IS_SLEEPING, yes_no(view.is_sleeping));
     table
 }
 
@@ -163,11 +102,13 @@ fn slots(view: &SlotsView) -> Table {
     let mut table = Table::default();
     for slot in &view.slots {
         table.row(
-            &format!("slot {}", slot.id),
+            format!("slot {}", slot.id),
             format!(
-                "{} · n_ctx {} · n_decoded {}",
+                "{} · {} {} · {} {}",
                 slot_words(slot),
+                key::N_CTX,
                 shown(slot.n_ctx),
+                key::N_DECODED,
                 shown(slot.n_decoded)
             ),
         );
@@ -179,7 +120,7 @@ fn slots(view: &SlotsView) -> Table {
     table
 }
 
-fn amount(sample: Sample, unit: Unit) -> String {
+fn amount(sample: &Sample, unit: Unit) -> String {
     match unit {
         Unit::TokensPerSecond => sample.thousandths().map_or_else(
             || sample.to_string(),
@@ -254,7 +195,7 @@ fn cache(view: &CacheView) -> Table {
         table.row("ttl", ttl);
     }
     for entry in &view.entries {
-        table.row(&entry.id, cache_entry(entry));
+        table.row(entry.id.as_str(), cache_entry(entry));
     }
     if view.entries.is_empty() && view.unreadable == 0 {
         table.row("entries", "none held");
@@ -279,7 +220,7 @@ fn cache_file(file: &CacheFile) -> String {
 fn cache_files(view: &CacheFilesView) -> Table {
     let mut table = Table::default();
     for file in &view.files {
-        table.row(&file.file, cache_file(file));
+        table.row(file.file.as_str(), cache_file(file));
     }
     if view.files.is_empty() && view.unreadable == 0 {
         table.row("files", "none listed");
@@ -309,13 +250,13 @@ fn moment(text: &str) -> String {
 
 fn ollama_model(model: &OllamaModel) -> Vec<Row> {
     let mut rows = vec![
-        ("model".to_owned(), model.name.clone()),
-        ("size".to_owned(), shown(model.size.map(SizeText))),
-        ("size_vram".to_owned(), shown(model.size_vram.map(SizeText))),
-        ("context_length".to_owned(), shown(model.context_length)),
+        Row::new(key::MODEL, model.name.clone()),
+        Row::new(key::SIZE, shown(model.size.map(SizeText))),
+        Row::new(key::SIZE_VRAM, shown(model.size_vram.map(SizeText))),
+        Row::new(key::CONTEXT_LENGTH, shown(model.context_length)),
     ];
     if let Some(expires) = &model.expires_at {
-        rows.push(("expires_at".to_owned(), moment(expires)));
+        rows.push(Row::new(key::EXPIRES_AT, moment(expires)));
     }
     rows
 }
@@ -323,24 +264,24 @@ fn ollama_model(model: &OllamaModel) -> Vec<Row> {
 fn ollama_models(view: &OllamaModels) -> Vec<Row> {
     let mut rows: Vec<Row> = view.models.iter().flat_map(ollama_model).collect();
     if view.models.is_empty() && view.unreadable == 0 {
-        rows.push(("models".to_owned(), "none loaded".to_owned()));
+        rows.push(Row::new("models", "none loaded"));
     }
     rows
 }
 
-fn ollama(sheet: &mut Sheet, status: &ServerStatus) {
+fn ollama(status: &ServerStatus) -> Section {
     match (&status.ollama_version, &status.ollama_ps) {
-        (Section::Answered(OllamaVersion { version }), models) => {
-            let table = tabled(models, |view| {
+        (StatusSection::Answered(OllamaVersion { version }), models) => Section::tabled(
+            "ollama",
+            tabled(models, |view| {
                 let mut table = Table::default();
-                table.row("version", version.clone());
+                table.row(key::VERSION, version.clone());
                 table.rows.extend(ollama_models(view));
                 table.note(view.unreadable, "entries unreadable");
                 table
-            });
-            sheet.block("ollama", table);
-        }
-        (version, _) => sheet.block("ollama", tabled(version, |_| Table::default())),
+            }),
+        ),
+        (version, _) => Section::tabled("ollama", tabled(version, |_| Table::default())),
     }
 }
 

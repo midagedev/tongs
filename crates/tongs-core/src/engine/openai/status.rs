@@ -1,48 +1,21 @@
 use std::collections::BTreeSet;
-use std::time::Duration;
 
 use serde::Serialize;
 use serde::ser::{SerializeMap, Serializer};
-use tokio::time::{Instant, timeout_at};
 
-use super::error::{CONTEXT_FULL_STATUS, OpenAiError, ServerState};
-use super::props::NotProps;
+use super::error::ServerState;
+use super::pages::{
+    CacheFilesView, CacheView, Health, OllamaModels, OllamaVersion, PageError, PropsView, Reading,
+    SlotsView, Unreadable,
+};
 use super::transport::Transport;
-use super::units::Millis;
 
 mod metrics;
-mod parse;
 mod route;
 
 pub use metrics::{Known, MetricsView, NotFinite, Sample, Unit};
-pub use parse::{
-    CacheEntry, CacheFile, CacheFilesView, CacheRam, CacheView, Health, OllamaModel, OllamaModels,
-    OllamaVersion, PropsView, SlotView, SlotsView,
-};
 pub use route::Route;
-pub(super) use route::Urls;
-
-// PIN(2026-12-14): design value; llama-server answers /slots and /metrics between decode batches, so a long prompt
-// batch can hold an answer for seconds; a reading that waits longer is not a reading.
-const BOUND: Millis = Millis::new(10_000);
-
-#[derive(Debug, thiserror::Error)]
-enum Unreadable {
-    #[error("not JSON ({0})")]
-    NotJson(serde_json::Error),
-    #[error("not UTF-8 text")]
-    NotText,
-    #[error("the body is not {wanted}")]
-    Shape { wanted: &'static str },
-    #[error("the body has no {field}")]
-    Missing { field: &'static str },
-    #[error("{0}")]
-    Props(NotProps),
-    #[error("the body holds no metric lines")]
-    NoMetrics,
-    #[error("none of its {lines} metric lines could be read")]
-    NoReadableMetrics { lines: usize },
-}
+pub(super) use route::{PageBound, SHORT_BOUND, Urls};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -120,54 +93,74 @@ impl<T> Section<T> {
         };
         trouble_words(self.kind(), what)
     }
+}
 
-    fn of(error: &OpenAiError) -> Self {
+enum Trouble {
+    NotOffered,
+    Loading,
+    Refused { status: u16 },
+    Unreadable { what: String },
+    Unreachable { what: String },
+}
+
+impl Trouble {
+    #[inline(never)]
+    fn of(error: &PageError) -> Self {
         match error {
-            OpenAiError::Http {
+            PageError::NotOffered { .. } => Self::NotOffered,
+            PageError::Refused {
                 status,
                 error,
                 retry_after,
-            } => match (
-                *status,
-                ServerState::of_refusal(*status, error, *retry_after),
-            ) {
-                (_, Some(ServerState::Loading)) => Self::Loading,
-                (404 | 501, _) => Self::NotOffered,
-                (status, _) => Self::Refused { status },
+            } => match ServerState::of_refusal(*status, error, *retry_after) {
+                Some(ServerState::Loading) => Self::Loading,
+                Some(ServerState::Busy { .. } | ServerState::Unauthorized) | None => {
+                    Self::Refused { status: *status }
+                }
             },
-            OpenAiError::ContextFull { .. } => Self::Refused {
-                status: CONTEXT_FULL_STATUS,
+            PageError::Unreachable(why) => Self::Unreachable {
+                what: why.to_string(),
             },
-            OpenAiError::Connect { detail, .. } => Self::Unreachable {
-                what: detail.clone(),
-            },
-            OpenAiError::FirstTokenTimeout { waited } => Self::Unreachable {
-                what: format!("no answer in {waited}"),
-            },
-            OpenAiError::Malformed { what, .. } => Self::Unreadable { what: what.clone() },
-            OpenAiError::StreamCut { why, .. } => Self::Unreadable { what: why.clone() },
-            OpenAiError::StreamError { error, .. } => Self::Unreadable {
-                what: error.to_string(),
+            PageError::Unreadable { why } => Self::Unreadable {
+                what: why.to_string(),
             },
         }
     }
 }
 
-impl Section<Vec<u8>> {
-    fn parsed<T>(self, parse: fn(&[u8]) -> Result<T, Unreadable>) -> Section<T> {
-        match self {
-            Self::Answered(body) => match parse(&body) {
-                Ok(view) => Section::Answered(view),
-                Err(error) => Section::Unreadable {
-                    what: error.to_string(),
-                },
-            },
-            Self::NotOffered => Section::NotOffered,
-            Self::Loading => Section::Loading,
-            Self::Refused { status } => Section::Refused { status },
-            Self::Unreadable { what } => Section::Unreadable { what },
-            Self::Unreachable { what } => Section::Unreachable { what },
+impl<T> From<Trouble> for Section<T> {
+    fn from(trouble: Trouble) -> Self {
+        match trouble {
+            Trouble::NotOffered => Self::NotOffered,
+            Trouble::Loading => Self::Loading,
+            Trouble::Refused { status } => Self::Refused { status },
+            Trouble::Unreadable { what } => Self::Unreadable { what },
+            Trouble::Unreachable { what } => Self::Unreachable { what },
         }
+    }
+}
+
+fn section<P, V>(fetched: Option<Result<P, PageError>>, derive: impl FnOnce(P) -> V) -> Section<V> {
+    match fetched {
+        None => Section::NotOffered,
+        Some(Ok(page)) => Section::Answered(derive(page)),
+        Some(Err(error)) => Trouble::of(&error).into(),
+    }
+}
+
+fn section_checked<P, V>(
+    fetched: Option<Result<P, PageError>>,
+    derive: impl FnOnce(P) -> Result<V, Unreadable>,
+) -> Section<V> {
+    match fetched {
+        None => Section::NotOffered,
+        Some(Ok(page)) => match derive(page) {
+            Ok(view) => Section::Answered(view),
+            Err(why) => Section::Unreadable {
+                what: why.to_string(),
+            },
+        },
+        Some(Err(error)) => Trouble::of(&error).into(),
     }
 }
 
@@ -236,7 +229,7 @@ pub struct Remembered {
 }
 
 impl Remembered {
-    fn is_absent(&self, route: Route) -> bool {
+    pub(super) fn is_absent(&self, route: Route) -> bool {
         self.absent.contains(&route)
     }
 
@@ -249,85 +242,40 @@ impl Remembered {
     }
 }
 
-struct Asker<'a> {
-    transport: &'a Transport,
-    remembered: &'a Remembered,
-    deadline: Instant,
-}
-
-impl Asker<'_> {
-    async fn body(&self, route: Route) -> Section<Vec<u8>> {
-        if self.remembered.is_absent(route) {
-            return Section::NotOffered;
-        }
-        match timeout_at(self.deadline, self.transport.page(route)).await {
-            Err(_elapsed) => Section::of(&OpenAiError::FirstTokenTimeout { waited: BOUND }),
-            Ok(Err(error)) => Section::of(&error),
-            Ok(Ok(body)) => Section::Answered(body),
-        }
-    }
-
-    async fn ollama(
-        &self,
-        props: &Section<PropsView>,
-    ) -> (Section<OllamaVersion>, Section<OllamaModels>) {
-        match props {
-            Section::Answered(_) => (Section::NotOffered, Section::NotOffered),
-            Section::NotOffered
-            | Section::Loading
-            | Section::Refused { .. }
-            | Section::Unreadable { .. }
-            | Section::Unreachable { .. } => {
-                let version = self
-                    .body(Route::OllamaVersion)
-                    .await
-                    .parsed(parse::ollama_version);
-                let models = match version {
-                    Section::Answered(_) => self
-                        .body(Route::OllamaPs)
-                        .await
-                        .parsed(parse::ollama_models),
-                    Section::NotOffered
-                    | Section::Loading
-                    | Section::Refused { .. }
-                    | Section::Unreadable { .. }
-                    | Section::Unreachable { .. } => Section::NotOffered,
-                };
-                (version, models)
-            }
-        }
-    }
-}
-
 pub(crate) async fn read(transport: &Transport, remembered: &mut Remembered) -> ServerStatus {
-    let deadline = Instant::now() + Duration::from_millis(BOUND.get());
-    let ask = Asker {
-        transport,
-        remembered,
-        deadline,
+    let mut reading = Reading::for_status(transport, remembered);
+    reading.status_round().await;
+    let props = section(reading.take_props(), |props| PropsView::of(&props));
+    let (ollama_version, ollama_ps) = match props {
+        Section::Answered(_) => (Section::NotOffered, Section::NotOffered),
+        Section::NotOffered
+        | Section::Loading
+        | Section::Refused { .. }
+        | Section::Unreadable { .. }
+        | Section::Unreachable { .. } => {
+            reading.ollama_version().await;
+            let version = section_checked(reading.take_ollama_version(), OllamaVersion::of);
+            let models = match version {
+                Section::Answered(_) => {
+                    reading.ps().await;
+                    section(reading.take_ps(), |ps| OllamaModels::of(&ps))
+                }
+                Section::NotOffered
+                | Section::Loading
+                | Section::Refused { .. }
+                | Section::Unreadable { .. }
+                | Section::Unreachable { .. } => Section::NotOffered,
+            };
+            (version, models)
+        }
     };
-    let (health, props, slots, metrics, cache, cache_files) = tokio::join!(
-        ask.body(Route::Health),
-        ask.body(Route::Props),
-        ask.body(Route::Slots),
-        ask.body(Route::Metrics),
-        ask.body(Route::Cache),
-        ask.body(Route::CacheFiles),
-    );
-    let health = health.parsed(parse::health);
-    let props = props.parsed(parse::props);
-    let slots = slots.parsed(parse::slots);
-    let metrics = metrics.parsed(metrics::parse);
-    let cache = cache.parsed(parse::cache);
-    let cache_files = cache_files.parsed(parse::cache_files);
-    let (ollama_version, ollama_ps) = ask.ollama(&props).await;
     let status = ServerStatus {
-        health,
+        health: section_checked(reading.take_health(), Health::of),
         props,
-        slots,
-        metrics,
-        cache,
-        cache_files,
+        slots: section(reading.take_slots(), SlotsView::of),
+        metrics: section(reading.take_metrics(), |view| view),
+        cache: section(reading.take_cache(), CacheView::of),
+        cache_files: section(reading.take_cache_files(), CacheFilesView::of),
         ollama_version,
         ollama_ps,
     };

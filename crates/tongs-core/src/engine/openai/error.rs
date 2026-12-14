@@ -3,15 +3,14 @@ use std::fmt;
 use serde_json::Value;
 
 use super::answer::Answer;
+use super::pages::key;
 use super::units::{Millis, Tokens, UnixMillis};
 
 const CONTEXT_FULL_TYPE: &str = "exceed_context_size_error";
 
-pub(super) const CONTEXT_FULL_STATUS: u16 = 400;
-
 const REQUEST_FIELD: &str = "n_prompt_tokens";
 
-const WINDOW_FIELD: &str = "n_ctx";
+const WINDOW_FIELD: &str = key::N_CTX;
 
 const UNREADABLE_CALL_TYPE: &str = "server_error";
 

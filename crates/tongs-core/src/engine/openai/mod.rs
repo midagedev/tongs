@@ -6,7 +6,7 @@ mod endpoint;
 mod error;
 mod http_date;
 mod identity;
-mod props;
+mod pages;
 mod ready;
 mod sse;
 mod status;
@@ -23,12 +23,13 @@ pub use answer::{
 pub use endpoint::{Bearer, Endpoint, Reach, SetupError};
 pub use error::{OpenAiError, Overflow, Retry, RetryAfter, ServerError, ServerState};
 pub use identity::IdentityError;
-pub use props::Declaration;
+pub use pages::{
+    CacheEntry, CacheFile, CacheFilesView, CacheRam, CacheView, Declaration, Health, OllamaModel,
+    OllamaModels, OllamaVersion, PropsView, SlotView, SlotsView, key,
+};
 pub use ready::{Loading, POLL, Wait};
 pub use status::{
-    CacheEntry, CacheFile, CacheFilesView, CacheRam, CacheView, Health, Kind, Known, MetricsView,
-    NotFinite, OllamaModel, OllamaModels, OllamaVersion, PropsView, Remembered, Route, Sample,
-    Section, ServerStatus, SlotView, SlotsView, Unit,
+    Kind, Known, MetricsView, NotFinite, Remembered, Route, Sample, Section, ServerStatus, Unit,
 };
 pub use stream::ChatStream;
 pub use transport::{Timeouts, Transport};

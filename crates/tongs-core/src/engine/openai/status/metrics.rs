@@ -1,22 +1,19 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::Serialize;
+use serde::{Serialize, Serializer};
 
-use super::Unreadable;
+use super::Route;
+use crate::engine::openai::pages::{Page, Unreadable};
 
 // PIN(2026-12-14): design value; llama-server's README lists 15 series, so a page this long is not a metrics page.
 const MAX_METRIC_LINES: usize = 4096;
 
-// PIN(2026-12-14): 2^53, the largest span in which every whole number is an exact f64.
-const EXACT_SPAN: f64 = 9_007_199_254_740_992.0;
-
 // PIN(2026-12-14): 22, the largest power of ten an f64 holds exactly. With at most 2^53 in the digits, one
 // multiplication or one division by it is correctly rounded (Clinger, 1990), so no float parser is linked for a sample;
-// the one the standard library brings was 13.5 KB [m: aarch64 release, `core::num::dec2flt`]. Past 2^53 the digits
-// are rounded once more on the way in, so a value is within one unit in the last place [d]. llama-server streams a
-// double at six digits [d: its `server-task.cpp`], bloomery-serve prints the shortest round trip, up to 17 [d:
-// `f64::to_string`], which is past 2^53 in 51 % of 400,000 simulated rates [d].
+// the one the standard library brings was 13.5 KB [m: aarch64 release, `core::num::dec2flt`]. Values whose net power of
+// ten is past 22 are kept as text under `Sample::Text`, and `whole()`/`thousandths()` read the digits directly in
+// integer arithmetic so no printed row drifts by a unit in the last place.
 const MAX_POWER: usize = 22;
 
 const POWERS_OF_TEN: [f64; MAX_POWER + 1] = [
@@ -99,11 +96,21 @@ pub enum NotFinite {
     NegativeInfinity,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(untagged)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Sample {
-    Number(f64),
+    Number { value: f64, text: String },
     NotFinite(NotFinite),
+    Text(String),
+}
+
+impl Serialize for Sample {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Number { value, .. } => serializer.serialize_f64(*value),
+            Self::NotFinite(kind) => kind.serialize(serializer),
+            Self::Text(text) => serializer.serialize_str(text),
+        }
+    }
 }
 
 impl Sample {
@@ -119,41 +126,39 @@ impl Sample {
                 NotFinite::PositiveInfinity
             }));
         }
-        decimal(text).map(Self::Number)
+        if !is_decimal_syntax(text) {
+            return None;
+        }
+        Some(match decimal(text) {
+            Some(value) => Self::Number {
+                value,
+                text: text.to_owned(),
+            },
+            None => Self::Text(text.to_owned()),
+        })
     }
 
     #[must_use]
-    pub fn whole(self) -> Option<u64> {
+    pub fn whole(&self) -> Option<u64> {
         match self {
-            Self::Number(value) if value.fract().abs() < f64::EPSILON => exact(value),
-            Self::Number(_) | Self::NotFinite(_) => None,
+            Self::Number { text, .. } => scaled_digits(text, 0, false),
+            Self::NotFinite(_) | Self::Text(_) => None,
         }
     }
 
     #[must_use]
-    pub fn thousandths(self) -> Option<u64> {
+    pub fn thousandths(&self) -> Option<u64> {
         match self {
-            Self::Number(value) => exact((value * 1_000.0).round()),
-            Self::NotFinite(_) => None,
+            Self::Number { text, .. } => scaled_digits(text, 3, true),
+            Self::NotFinite(_) | Self::Text(_) => None,
         }
     }
-}
-
-#[expect(
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "the range check keeps the value finite, not negative and below 2^53, where the conversion is exact"
-)]
-fn exact(value: f64) -> Option<u64> {
-    (0.0..EXACT_SPAN)
-        .contains(&value)
-        .then_some(value.trunc() as u64)
 }
 
 impl fmt::Display for Sample {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Number(value) => write!(f, "{value}"),
+            Self::Number { text, .. } | Self::Text(text) => f.write_str(text),
             Self::NotFinite(NotFinite::Nan) => f.write_str("NaN"),
             Self::NotFinite(NotFinite::PositiveInfinity) => f.write_str("+Inf"),
             Self::NotFinite(NotFinite::NegativeInfinity) => f.write_str("-Inf"),
@@ -170,10 +175,10 @@ pub struct MetricsView {
 
 impl MetricsView {
     #[must_use]
-    pub fn known(&self) -> Vec<(Known, Sample)> {
+    pub fn known(&self) -> Vec<(Known, &Sample)> {
         Known::ALL
             .into_iter()
-            .filter_map(|known| self.series.get(known.key()).map(|sample| (known, *sample)))
+            .filter_map(|known| self.series.get(known.key()).map(|sample| (known, sample)))
             .collect()
     }
 
@@ -183,31 +188,35 @@ impl MetricsView {
     }
 }
 
-pub(super) fn parse(body: &[u8]) -> Result<MetricsView, Unreadable> {
-    let text = std::str::from_utf8(body).map_err(|_| Unreadable::NotText)?;
-    let mut view = MetricsView::default();
-    let mut read = 0usize;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if read == MAX_METRIC_LINES {
-            view.cut_at_lines = Some(MAX_METRIC_LINES);
-            break;
-        }
-        read += 1;
-        match series(line) {
-            Some((key, sample)) if !view.series.contains_key(key) => {
-                view.series.insert(key.to_owned(), sample);
+impl Page for MetricsView {
+    const ROUTE: Route = Route::Metrics;
+
+    fn read(body: &[u8]) -> Result<Self, Unreadable> {
+        let text = std::str::from_utf8(body).map_err(|_| Unreadable::NotText)?;
+        let mut view = MetricsView::default();
+        let mut read = 0usize;
+        for line in text.lines() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
             }
-            Some(_) | None => view.unreadable_lines += 1,
+            if read == MAX_METRIC_LINES {
+                view.cut_at_lines = Some(MAX_METRIC_LINES);
+                break;
+            }
+            read += 1;
+            match series(line) {
+                Some((key, sample)) if !view.series.contains_key(key) => {
+                    view.series.insert(key.to_owned(), sample);
+                }
+                Some(_) | None => view.unreadable_lines += 1,
+            }
         }
-    }
-    match (view.series.is_empty(), view.unreadable_lines) {
-        (false, _) => Ok(view),
-        (true, 0) => Err(Unreadable::NoMetrics),
-        (true, lines) => Err(Unreadable::NoReadableMetrics { lines }),
+        match (view.series.is_empty(), view.unreadable_lines) {
+            (false, _) => Ok(view),
+            (true, 0) => Err(Unreadable::NoMetrics),
+            (true, lines) => Err(Unreadable::NoReadableMetrics { lines }),
+        }
     }
 }
 
@@ -220,6 +229,94 @@ fn series(line: &str) -> Option<(&str, Sample)> {
         return None;
     }
     Some((key, Sample::of(value)?))
+}
+
+fn is_decimal_syntax(text: &str) -> bool {
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    let (mantissa, exp) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa, exp)) => (mantissa, Some(exp)),
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    if (whole.is_empty() && fraction.is_empty())
+        || !whole.bytes().all(|byte| byte.is_ascii_digit())
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return false;
+    }
+    if let Some(exp) = exp {
+        let digits = exp.strip_prefix(['+', '-']).unwrap_or(exp);
+        if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn scaled_digits(text: &str, shift: i32, round: bool) -> Option<u64> {
+    let (negative, unsigned) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa_text, exp_text) = match unsigned.split_once(['e', 'E']) {
+        Some((mantissa_text, exp_text)) => (mantissa_text, Some(exp_text)),
+        None => (unsigned, None),
+    };
+    let (whole, fraction) = mantissa_text.split_once('.').unwrap_or((mantissa_text, ""));
+    let mut digits: Vec<u8> = Vec::new();
+    for byte in whole.bytes().chain(fraction.bytes()) {
+        let digit = byte.checked_sub(b'0').filter(|digit| *digit <= 9)?;
+        if !digits.is_empty() || digit != 0 {
+            digits.push(digit);
+        }
+    }
+    if digits.is_empty() {
+        return Some(0);
+    }
+    if negative {
+        return None;
+    }
+    let exp = match exp_text {
+        Some(power) => power.parse::<i64>().ok()?,
+        None => 0,
+    };
+    let mut trimmed: i64 = 0;
+    while digits.last() == Some(&0) {
+        digits.pop();
+        trimmed = trimmed.checked_add(1)?;
+    }
+    let frac_len = i64::try_from(fraction.len()).ok()?;
+    let scale = exp
+        .checked_sub(frac_len)?
+        .checked_add(trimmed)?
+        .checked_add(i64::from(shift))?;
+    if scale >= 0 {
+        let mut value: u64 = 0;
+        for digit in digits {
+            value = value.checked_mul(10)?.checked_add(u64::from(digit))?;
+        }
+        for _ in 0..scale {
+            value = value.checked_mul(10)?;
+        }
+        return Some(value);
+    }
+    if !round {
+        return None;
+    }
+    let drop = usize::try_from(scale.unsigned_abs()).ok()?;
+    if drop > digits.len() {
+        return Some(0);
+    }
+    let keep = digits.len() - drop;
+    let mut value: u64 = 0;
+    for &digit in digits.get(..keep)? {
+        value = value.checked_mul(10)?.checked_add(u64::from(digit))?;
+    }
+    let first_dropped = *digits.get(keep)?;
+    if first_dropped >= 5 {
+        value = value.checked_add(1)?;
+    }
+    Some(value)
 }
 
 fn decimal(text: &str) -> Option<f64> {

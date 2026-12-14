@@ -220,6 +220,7 @@ pub(crate) struct Config {
     pub(crate) answers_as: Option<String>,
     pub(crate) pages: BTreeMap<String, Page>,
     pub(crate) mount: String,
+    pub(crate) read_delay: Option<std::time::Duration>,
 }
 
 pub(crate) const DEFAULT_MODEL: &str = "tongs-fake";
@@ -276,6 +277,7 @@ impl Config {
             answers_as: None,
             pages: BTreeMap::new(),
             mount: String::new(),
+            read_delay: None,
         }
     }
 }

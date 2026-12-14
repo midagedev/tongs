@@ -141,6 +141,11 @@ impl FakeBuilder {
         self
     }
 
+    pub fn read_delay(mut self, delay: std::time::Duration) -> Self {
+        self.config.read_delay = Some(delay);
+        self
+    }
+
     pub fn page(mut self, path: &str, page: Page) -> Self {
         self.config.pages.insert(path.to_owned(), page);
         self
@@ -311,6 +316,11 @@ async fn respond(
             return delivery::error_response(&error, shared.config.dialect, tap);
         }
     };
+    if let Some(delay) = shared.config.read_delay
+        && head.uri.path() != CHAT_PATH
+    {
+        tokio::time::sleep(delay).await;
+    }
     let departure = Departure::default();
     let mut state = shared.lock();
     let served = serve_request(
@@ -375,7 +385,19 @@ fn serve_request(
     );
     let config = &shared.config;
     let dialect = config.dialect;
-    if let Some(refusal) = gate(config, state.requests.len(), headers) {
+    // WHY: a loading server is ready after n polls of the model list or the chat route; a client that asks a
+    // second route beside the list in the same round (concurrently) must not spend the poll count.
+    let polled = state
+        .requests
+        .iter()
+        .filter(|request| {
+            matches!(
+                routed(&config.mount, &request.path),
+                MODELS_PATH | CHAT_PATH
+            )
+        })
+        .count();
+    if let Some(refusal) = gate(config, polled, headers) {
         return refuse(&refusal, dialect, tap);
     }
     if method == Method::GET

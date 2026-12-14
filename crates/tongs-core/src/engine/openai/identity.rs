@@ -1,6 +1,6 @@
 use std::fmt;
 
-use super::props::Props;
+use super::pages::Props;
 use crate::engine::{EngineId, ModelName};
 
 const UNKNOWN: &str = "unknown";

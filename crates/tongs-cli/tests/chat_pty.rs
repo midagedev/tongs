@@ -8818,3 +8818,55 @@ fn slash_server_after_a_cache_miss_adds_what_the_server_shows_about_the_slot() -
     runtime.block_on(server.shutdown())?;
     Ok(())
 }
+
+fn reads_of(server: &FakeServer) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for request in server.requests() {
+        if !request.path.ends_with("/chat/completions") {
+            *counts
+                .entry(format!("{} {}", request.method, request.path))
+                .or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
+#[expect(
+    clippy::print_stderr,
+    reason = "measurement harness prints request counts under --nocapture"
+)]
+fn said_reads(label: &str, counts: &std::collections::BTreeMap<String, usize>) {
+    let line: Vec<String> = counts
+        .iter()
+        .map(|(path, count)| format!("{path} x{count}"))
+        .collect();
+    eprintln!("REQUESTS {label}: {}", line.join(", "));
+}
+
+#[test]
+fn how_many_requests_a_chat_sends_at_start_on_a_switch_and_for_one_server_reading() -> Res<()> {
+    let pair = Pair::new("request-counts", vec![], vec![])?;
+    let mut chat = pair.chat(&[])?;
+    said_reads("chat start", &reads_of(&pair.one));
+    chat.keys(b"/model second\r")?;
+    chat.until("the move drawn", |text| {
+        one_line(text).contains("now on second")
+    })?;
+    let switched = reads_of(&pair.two);
+    said_reads("model switch", &switched);
+    chat.keys(b"/server\r")?;
+    chat.until("the rows of the reading", |text| {
+        one_line(text).contains("cache_files")
+    })?;
+    let mut reading = reads_of(&pair.two);
+    for (path, count) in &switched {
+        if let Some(now) = reading.get_mut(path) {
+            *now -= count;
+        }
+    }
+    reading.retain(|_, count| *count > 0);
+    said_reads("one /server", &reading);
+    chat.keys(b"\x04")?;
+    assert_eq!(chat.exit()?, Some(0), "quit");
+    Ok(())
+}

@@ -1,5 +1,6 @@
 use std::path::Path;
 
+use serde::Serialize;
 use serde_json::{Value, json};
 use tongs_core::engine::openai::{Declaration, Loaded};
 use tongs_core::engine::{CountRefusal, Counted, EngineId};
@@ -17,10 +18,9 @@ use crate::effort::{Budgets, DEFAULT_LEVEL, asked_budget_words};
 use crate::exit::Exit;
 use crate::failure::of_probe;
 use crate::printed::inert;
-
-// PIN(2026-12-12): the width of a terminal that has not been resized: the report is read in the window the command was
-// typed in.
-pub(crate) const WIDTH: usize = 80;
+#[cfg(test)]
+pub(crate) use crate::rows::WIDTH;
+use crate::rows::{Layout, Section, Sheet, Table};
 
 const LABEL: usize = 10;
 
@@ -457,74 +457,11 @@ fn budget_row(
     }
 }
 
-struct Atom {
-    glue: &'static str,
-    text: String,
-}
-
-fn wrap(out: &mut String, first: &str, indent: usize, atoms: &[Atom]) {
-    let mut line = first.to_owned();
-    let mut empty = true;
-    for atom in atoms {
-        let width = line.chars().count()
-            + if empty { 0 } else { atom.glue.chars().count() }
-            + atom.text.chars().count();
-        if !empty && width > WIDTH {
-            out.push_str(&line);
-            out.push('\n');
-            line = " ".repeat(indent);
-            empty = true;
-        }
-        if !empty {
-            line.push_str(atom.glue);
-        }
-        line.push_str(&atom.text);
-        empty = false;
-    }
-    out.push_str(&line);
-    out.push('\n');
-}
-
-fn put(out: &mut String, first: &str, indent: usize, text: &str) {
-    let atoms: Vec<Atom> = inert(text)
-        .split_whitespace()
-        .map(|word| Atom {
-            glue: " ",
-            text: word.to_owned(),
-        })
-        .collect();
-    wrap(out, first, indent, &atoms);
-}
-
-fn put_parts(out: &mut String, first: &str, indent: usize, parts: &[String]) {
-    const JOIN: &str = " · ";
-    let mut atoms = Vec::new();
-    for part in parts {
-        let part = inert(part);
-        let words: Vec<&str> = part.split_whitespace().collect();
-        let whole = words.join(" ");
-        if whole.chars().count() + indent.max(first.chars().count()) <= WIDTH {
-            atoms.push(Atom {
-                glue: JOIN,
-                text: whole,
-            });
-            continue;
-        }
-        for (n, word) in words.iter().enumerate() {
-            atoms.push(Atom {
-                glue: if n == 0 { JOIN } else { " " },
-                text: (*word).to_owned(),
-            });
-        }
-    }
-    wrap(out, first, indent, &atoms);
-}
-
 const fn yes(declared: bool) -> &'static str {
     if declared { "yes" } else { "no" }
 }
 
-fn header(out: &mut String, seen: &Seen<'_>) {
+fn header(sheet: &mut Sheet, seen: &Seen<'_>) {
     let declared = seen.declared.cloned().unwrap_or_default();
     let backend = (seen.id.backend != "unknown").then(|| seen.id.backend.clone());
     let name = match (declared.software.clone().or(backend), &declared.build) {
@@ -549,14 +486,9 @@ fn header(out: &mut String, seen: &Seen<'_>) {
         slots,
         window,
     ];
-    put_parts(out, "", 2, &parts);
+    sheet.wrapped_parts("", 2, &parts);
     if seen.declared.is_none() {
-        put(
-            out,
-            "",
-            2,
-            "/props was not answered, so nothing is declared",
-        );
+        sheet.wrapped("", 2, "/props was not answered, so nothing is declared");
         return;
     }
     let mut says = Vec::new();
@@ -581,7 +513,7 @@ fn header(out: &mut String, seen: &Seen<'_>) {
     if says.is_empty() {
         says.push("nothing of its template or its sight".to_owned());
     }
-    put(out, "declares ", 2, &says.join(" · "));
+    sheet.wrapped("declares ", 2, &says.join(" · "));
 }
 
 fn later(kept: &Kept<'_>, line: &str) -> String {
@@ -932,9 +864,6 @@ fn closing_of(kept: &Kept<'_>, declared: bool, field: &str) -> String {
 }
 
 pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
-    let mut out = String::new();
-    header(&mut out, seen);
-    out.push('\n');
     let budget = budget_row(
         seen.declared,
         seen.budget,
@@ -942,28 +871,34 @@ pub(crate) fn text(seen: &Seen<'_>, kept: &Kept<'_>) -> String {
         seen.budget_field,
         seen.entry_budget,
     );
+    let mut checks = Table::default();
     for row in rows(seen, seen.hosted_cache).into_iter().chain([budget]) {
-        let first = format!(
-            "{} {:<width$}",
-            row.mark.glyph(),
-            row.label,
-            width = LABEL - 2
-        );
-        put(&mut out, &first, LABEL, &row.text);
+        checks.row(format!("{} {}", row.mark.glyph(), row.label), row.text);
     }
-    out.push_str("\ntongs will:\n");
+    let mut will_table = Table::default();
     for line in will(seen, kept) {
-        put(&mut out, "  - ", 4, &line);
+        will_table.row("  - ", line);
     }
-    out.push('\n');
+    let sections = [
+        (
+            Section::plain(None, checks),
+            Layout::Wrap { label_width: LABEL },
+        ),
+        (
+            Section::plain(Some("tongs will:".to_owned()), will_table),
+            Layout::Wrap { label_width: 4 },
+        ),
+    ];
+    let mut sheet = Sheet::default();
+    header(&mut sheet, seen);
+    for (section, layout) in &sections {
+        sheet.blank();
+        sheet.section(section, *layout);
+    }
+    sheet.blank();
     let declared = seen.declared.is_some_and(Declaration::budget_per_request);
-    put(
-        &mut out,
-        "",
-        2,
-        &closing_of(kept, declared, seen.budget_field),
-    );
-    out
+    sheet.wrapped("", 2, &closing_of(kept, declared, seen.budget_field));
+    sheet.finish()
 }
 
 pub(crate) fn exit(found: &Findings) -> Exit {
@@ -1001,23 +936,40 @@ fn check_json<E>(check: &Check<E>, passed: impl FnOnce(&E) -> Value) -> Value {
     }
 }
 
-fn declared_json(seen: &Seen<'_>) -> Value {
-    let declared = seen.declared.cloned().unwrap_or_default();
-    json!({
-        "answered": seen.declared.is_some(),
-        "software": declared.software,
-        "build": declared.build,
-        "model_alias": declared.model_alias,
-        "window": declared.window.map(Tokens::get),
-        "slots": declared.slots,
-        "vision": declared.vision,
-        "tools": declared.tools,
-        "parallel_tools": declared.parallel_tools,
-        "preserve_reasoning": declared.preserve_reasoning,
-        "reasoning_effort_levels": declared.reasoning_effort_levels,
-        "thinking_off": declared.thinking_off,
-        "reasoning_budget": declared.reasoning_budget,
-    })
+#[derive(Serialize)]
+struct DeclaredJson<'a> {
+    answered: bool,
+    software: Option<&'a str>,
+    build: Option<&'a str>,
+    model_alias: Option<&'a str>,
+    window: Option<u64>,
+    slots: Option<u64>,
+    vision: Option<bool>,
+    tools: Option<bool>,
+    parallel_tools: Option<bool>,
+    preserve_reasoning: Option<bool>,
+    reasoning_effort_levels: Option<&'a [String]>,
+    thinking_off: Option<&'a str>,
+    reasoning_budget: Option<&'a str>,
+}
+
+fn declared_json<'a>(seen: &'a Seen<'a>) -> DeclaredJson<'a> {
+    let declared = seen.declared;
+    DeclaredJson {
+        answered: declared.is_some(),
+        software: declared.and_then(|d| d.software.as_deref()),
+        build: declared.and_then(|d| d.build.as_deref()),
+        model_alias: declared.and_then(|d| d.model_alias.as_deref()),
+        window: declared.and_then(|d| d.window.map(Tokens::get)),
+        slots: declared.and_then(|d| d.slots),
+        vision: declared.and_then(|d| d.vision),
+        tools: declared.and_then(|d| d.tools),
+        parallel_tools: declared.and_then(|d| d.parallel_tools),
+        preserve_reasoning: declared.and_then(|d| d.preserve_reasoning),
+        reasoning_effort_levels: declared.and_then(|d| d.reasoning_effort_levels.as_deref()),
+        thinking_off: declared.and_then(|d| d.thinking_off.as_deref()),
+        reasoning_budget: declared.and_then(|d| d.reasoning_budget.as_deref()),
+    }
 }
 
 fn budget_ask_json(asked: Option<BudgetAsked>, field: &str) -> Value {

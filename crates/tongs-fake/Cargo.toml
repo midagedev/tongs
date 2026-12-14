@@ -20,7 +20,7 @@ hyper-util = { workspace = true, features = ["tokio"] }
 ring.workspace = true
 serde = { workspace = true, features = ["std", "derive"] }
 serde_json = { workspace = true, features = ["std"] }
-tokio = { workspace = true, features = ["macros", "net", "rt", "sync"] }
+tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 
 [dev-dependencies]
 # A socket bound without `SO_REUSEADDR`, for the `DeadPort` tests.

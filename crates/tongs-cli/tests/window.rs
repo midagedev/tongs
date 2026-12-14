@@ -328,10 +328,17 @@ async fn a_server_that_names_no_loaded_window_is_said_unknown_once_and_the_confi
         .into_iter()
         .map(|request| request.path)
         .collect();
+    let mut reads = paths[..4].to_vec();
+    reads.sort();
     assert_eq!(
-        paths,
-        ["/v1/models", "/props", "/api/ps", "/api/v1/models", CHAT],
-        "each route that may name the window is asked once, and nothing is asked of the count route"
+        (reads.as_slice(), &paths[4..]),
+        (
+            ["/api/ps", "/api/v1/models", "/props", "/v1/models"]
+                .map(str::to_owned)
+                .as_slice(),
+            [CHAT.to_owned()].as_slice()
+        ),
+        "each route that may name the window is asked once before the chat, and nothing is asked of the count route"
     );
     Ok(())
 }

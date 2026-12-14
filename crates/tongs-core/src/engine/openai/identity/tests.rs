@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use super::{IdentityError, identify, identify_unlisted};
 use crate::engine::ModelName;
-use crate::engine::openai::props::Props;
+use crate::engine::openai::pages::{Page, Props};
 use crate::engine::openai::tests::shapes::read;
 
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
@@ -17,7 +17,7 @@ fn listed(set: &str) -> Res<Vec<String>> {
 }
 
 fn props(set: &str) -> Res<Props> {
-    Ok(Props::parse(&read(set, "03-props.body")?)?)
+    Ok(Props::read(&read(set, "03-props.body")?)?)
 }
 
 fn name(text: &str) -> ModelName {
@@ -81,7 +81,7 @@ fn a_server_without_props_is_the_baseline_engine() -> Res<()> {
 
 #[test]
 fn a_props_that_declares_nothing_is_the_baseline_engine_too() -> Res<()> {
-    let empty = Props::parse(b"{}")?;
+    let empty = Props::read(b"{}")?;
     let id = identify(None, &["m".to_owned()], Some(&empty))?;
     assert_eq!(
         (id.backend.as_str(), id.fingerprint.as_str()),
@@ -100,7 +100,7 @@ fn the_same_model_after_a_relaunch_is_the_same_engine() -> Res<()> {
     let after = identify(
         None,
         &listed,
-        Some(&Props::parse(document.to_string().as_bytes())?),
+        Some(&Props::read(document.to_string().as_bytes())?),
     )?;
     assert_eq!(
         before, after,
@@ -122,7 +122,7 @@ fn another_template_or_quant_is_another_engine() -> Res<()> {
         let after = identify(
             None,
             &listed,
-            Some(&Props::parse(document.to_string().as_bytes())?),
+            Some(&Props::read(document.to_string().as_bytes())?),
         )?;
         assert_ne!(before, after, "{pointer}");
         assert_eq!(

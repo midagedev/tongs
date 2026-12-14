@@ -1,5 +1,4 @@
-use serde_json::Value;
-
+use super::pages::{LmStudio, Ps, PsEntry, Show};
 use super::status::Route;
 use crate::engine::ModelName;
 use crate::units::Tokens;
@@ -43,14 +42,11 @@ pub struct Loaded {
     pub route: WindowRoute,
 }
 
-pub(crate) fn from_ps(body: &[u8], model: &ModelName) -> Option<Loaded> {
-    let document: Value = serde_json::from_slice(body).ok()?;
-    document
-        .get("models")?
-        .as_array()?
+pub(crate) fn from_ps(ps: &Ps, model: &ModelName) -> Option<Loaded> {
+    ps.entries
         .iter()
         .filter(|entry| listed_as(entry, model))
-        .find_map(|entry| positive(entry.get("context_length")))
+        .find_map(|entry| positive(entry.context_length))
         .map(|tokens| Loaded {
             tokens,
             route: WindowRoute::OllamaPs,
@@ -59,32 +55,27 @@ pub(crate) fn from_ps(body: &[u8], model: &ModelName) -> Option<Loaded> {
 
 // WHY: Ollama's `serving_context_length` is the limit its configuration makes known "without loading the model"
 // (api/types.go): a declared window, not a loaded one.
-pub(crate) fn from_show(body: &[u8]) -> Option<Loaded> {
-    let document: Value = serde_json::from_slice(body).ok()?;
-    let tokens = positive(document.get("serving_context_length"))?;
-    Some(Loaded {
+pub(crate) fn from_show(show: &Show) -> Option<Loaded> {
+    positive(show.serving_context_length).map(|tokens| Loaded {
         tokens,
         route: WindowRoute::OllamaShow,
     })
 }
 
-pub(crate) fn from_lmstudio(body: &[u8], model: &ModelName) -> Option<Loaded> {
-    let document: Value = serde_json::from_slice(body).ok()?;
-    let instances = document
-        .get("models")?
-        .as_array()?
+pub(crate) fn from_lmstudio(page: &LmStudio, model: &ModelName) -> Option<Loaded> {
+    let instances = page
+        .models
         .iter()
-        .find(|entry| named(entry, &["key"], model))?
-        .get("loaded_instances")?
-        .as_array()?;
-    let instance = match instances.as_slice() {
+        .find(|entry| entry.key.as_deref() == Some(model.as_str()))?
+        .loaded_instances
+        .as_deref()?;
+    let instance = match instances {
         [only] => only,
         several => several
             .iter()
-            .find(|instance| named(instance, &["id"], model))?,
+            .find(|instance| instance.id.as_deref() == Some(model.as_str()))?,
     };
-    let tokens = positive(instance.get("config")?.get("context_length"))?;
-    Some(Loaded {
+    positive(instance.context_length).map(|tokens| Loaded {
         tokens,
         route: WindowRoute::LmStudio,
     })
@@ -103,28 +94,14 @@ fn with_tag(name: &str) -> String {
     }
 }
 
-fn listed_as(entry: &Value, model: &ModelName) -> bool {
+fn listed_as(entry: &PsEntry, model: &ModelName) -> bool {
     let asked = with_tag(model.as_str());
-    ["model", "name"].iter().any(|key| {
-        entry
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|name| with_tag(name) == asked)
-    })
+    [&entry.model, &entry.name]
+        .into_iter()
+        .flatten()
+        .any(|name| with_tag(name) == asked)
 }
 
-fn named(entry: &Value, keys: &[&str], model: &ModelName) -> bool {
-    keys.iter().any(|key| {
-        entry
-            .get(key)
-            .and_then(Value::as_str)
-            .is_some_and(|name| name == model.as_str())
-    })
-}
-
-fn positive(value: Option<&Value>) -> Option<Tokens> {
-    value
-        .and_then(Value::as_u64)
-        .filter(|count| *count > 0)
-        .map(Tokens::new)
+fn positive(tokens: Option<Tokens>) -> Option<Tokens> {
+    tokens.filter(|count| count.get() > 0)
 }

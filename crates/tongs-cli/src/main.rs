@@ -25,6 +25,7 @@ mod memory;
 mod player;
 mod printed;
 mod reach;
+mod rows;
 mod script;
 mod served;
 mod server;

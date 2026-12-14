@@ -436,7 +436,10 @@ m_long_fraction 0.1234567890123456789012
 m_long_whole 123456789012345678901234567890
 m_minus_inf -inf
 m_nan nan
+m_past_22 1e23
 m_too_small 1e-30
+m_exact_small 5.9604644775390625e-08
+m_huge 1e400
 m_too_large 1e30
 m_bare_point .
 m_bare_e 1e
@@ -454,26 +457,82 @@ m_two_points 1.2.3
         data["series"],
         json!({
             "m_digits": 123_456_789_012_345.0,
+            "m_exact_small": "5.9604644775390625e-08",
             "m_exponent": 1_234_570.0,
+            "m_huge": "1e400",
             "m_leading_point": 0.5,
             "m_long_fraction": 0.123_456_789_012_345_68,
             "m_long_whole": 1.234_567_890_123_456_8e29,
             "m_minus_inf": "-Inf",
             "m_nan": "NaN",
             "m_negative": -0.0025,
+            "m_past_22": "1e23",
             "m_plus": 3.0,
             "m_rate": 61.508_333_333_333_326,
             "m_small": 0.000_001,
             "m_sum": 0.300_000_000_000_000_04,
+            "m_too_large": "1e30",
+            "m_too_small": "1e-30",
             "m_trailing_point": 5.0,
             "m_wide": 1.234_567_890_123_456_8e17,
         }),
         "{data}"
     );
     assert_eq!(
-        data["unreadable_lines"], 5,
-        "a power of ten past 22 is not read, and neither is a number with no digits: {data}"
+        data["unreadable_lines"], 3,
+        "only lines that are not metric values at all count as unreadable: {data}"
     );
+    fake.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn known_metrics_whose_power_of_ten_is_past_twenty_two_stay_in_the_view_as_the_server_wrote_them()
+-> Res<()> {
+    let body = "\
+llamacpp:prompt_tokens_seconds 1e23
+llamacpp:predicted_tokens_seconds 5.9604644775390625e-08
+llamacpp:prompt_tokens_total 1e400
+llamacpp:tokens_predicted_total 9007199254740993
+llamacpp:requests_deferred 1e-30
+";
+    let fake = FakeServer::builder(Profile::Plain)
+        .page("/metrics", Page::text(body))
+        .start()
+        .await?;
+    let ran = server(&fake.url(), &[]).await?;
+    assert_eq!(ran.code, Some(0), "stderr: {}", ran.stderr);
+    let block: Vec<&str> = ran
+        .stdout
+        .lines()
+        .skip_while(|line| *line != "metrics")
+        .take_while(|line| *line != "cache")
+        .collect();
+    assert_eq!(
+        block,
+        [
+            "metrics",
+            "  prompt throughput            1e23",
+            "  generation throughput        5.9604644775390625e-08",
+            "  prompt tokens processed      1e400",
+            "  generation tokens processed  9007199254740993 tokens",
+            "  requests deferred            1e-30",
+        ]
+    );
+    let json_ran = server(&fake.url(), &["--json"]).await?;
+    assert_eq!(json_ran.code, Some(0), "stderr: {}", json_ran.stderr);
+    let doc: Value = serde_json::from_str(&json_ran.stdout)?;
+    assert_eq!(
+        doc["metrics"]["data"]["series"],
+        json!({
+            "llamacpp:prompt_tokens_seconds": "1e23",
+            "llamacpp:predicted_tokens_seconds": "5.9604644775390625e-08",
+            "llamacpp:prompt_tokens_total": "1e400",
+            "llamacpp:tokens_predicted_total": 9_007_199_254_740_992.0,
+            "llamacpp:requests_deferred": "1e-30",
+        })
+    );
+    assert_eq!(doc["metrics"]["data"]["unreadable_lines"], 0);
     fake.shutdown().await?;
     Ok(())
 }

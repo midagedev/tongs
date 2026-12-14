@@ -18,36 +18,23 @@ use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::{TokioExecutor, TokioTimer};
 use rustls::ClientConfig;
-use serde::Deserialize;
-use serde_json::json;
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 use tower_service::Service;
 
 use super::answer::Answer;
 use super::endpoint::{Bearer, Endpoint, SetupError};
 use super::error::{OpenAiError, Overflow, RetryAfter, ServerError, chain, connect_detail};
 use super::http_date;
-use super::status::{Remembered, Route, ServerStatus, Urls};
+use super::pages::{self, Models, PageError, Unreachable, Unreadable};
+use super::status::{PageBound, Remembered, Route, SHORT_BOUND, ServerStatus, Urls};
 use super::stream::ChatStream;
 use super::tls;
 use super::units::Millis;
-use crate::engine::ModelName;
 
 const CHAT_ROUTE: &str = "/chat/completions";
 
-pub(crate) const MODELS_ROUTE: &str = "/models";
-
 // PIN(2026-12-09): design value; an error object is a few hundred bytes, an HTML error page a few kilobytes.
 const MAX_ERROR_BODY: usize = 64 * 1024;
-
-// PIN(2026-12-09): design value; a server lists tens of models at about 200 bytes each.
-const MAX_MODELS_BODY: usize = 1024 * 1024;
-
-// PIN(2026-12-09): design value; the captured documents are 14 KB with an 11 KB chat template (tests/shapes/*/03-props.body).
-const MAX_PROPS_BODY: usize = 1024 * 1024;
-
-// PIN(2026-12-14): design value; a status answer is a small JSON document or a page of metric lines.
-const MAX_STATUS_BODY: usize = 1024 * 1024;
 
 const ACCEPT_STREAM: &str = "text/event-stream";
 
@@ -222,7 +209,6 @@ async fn next_data(body: &mut Incoming) -> Result<Option<Bytes>, hyper::Error> {
 pub struct Transport {
     pool: Pool,
     chat_url: Uri,
-    models_url: Uri,
     urls: Urls,
     bearer: Option<Bearer>,
     timeouts: Timeouts,
@@ -262,7 +248,6 @@ impl Transport {
         Ok(Self {
             pool,
             chat_url: endpoint.api(CHAT_ROUTE)?,
-            models_url: endpoint.api(MODELS_ROUTE)?,
             urls: Urls::of(endpoint)?,
             bearer,
             timeouts,
@@ -286,94 +271,88 @@ impl Transport {
         }
     }
 
+    pub(crate) const fn first_byte(&self) -> Duration {
+        self.timeouts.first_byte
+    }
+
     pub async fn models(&self) -> Result<Vec<String>, OpenAiError> {
-        let body = self
-            .get(&self.models_url, MAX_MODELS_BODY, "the model list")
-            .await?;
-        let list: ModelList = serde_json::from_slice(&body)
-            .map_err(|source| malformed(format!("the body is not a model list ({source})")))?;
-        Ok(list.data.into_iter().map(|model| model.id).collect())
-    }
-
-    pub(crate) async fn props(&self) -> Result<Vec<u8>, OpenAiError> {
-        self.get(
-            self.urls.get(Route::Props),
-            MAX_PROPS_BODY,
-            "the /props document",
-        )
-        .await
-    }
-
-    pub(crate) async fn page(&self, route: Route) -> Result<Vec<u8>, OpenAiError> {
-        self.get(self.urls.get(route), MAX_STATUS_BODY, route.answer())
-            .await
+        let fetched = pages::get::<Models>(self, None, None).await;
+        match fetched.and_then(|models| models.ids().map_err(|why| PageError::Unreadable { why })) {
+            Ok(listed) => Ok(listed),
+            Err(PageError::Unreachable(Unreachable::Connect { detail })) => {
+                Err(OpenAiError::Connect {
+                    url: self.urls.get(Route::Models).to_string(),
+                    detail,
+                })
+            }
+            Err(PageError::Unreachable(Unreachable::TimedOut { waited })) => {
+                Err(OpenAiError::FirstTokenTimeout { waited })
+            }
+            Err(PageError::Refused {
+                status,
+                error,
+                retry_after,
+            }) => Err(OpenAiError::Http {
+                status,
+                error: *error,
+                retry_after,
+            }),
+            Err(PageError::NotOffered { status, error }) => Err(OpenAiError::Http {
+                status,
+                error: *error,
+                retry_after: None,
+            }),
+            Err(PageError::Unreadable { why }) => {
+                Err(malformed(format!("the body is not a model list ({why})")))
+            }
+        }
     }
 
     pub async fn status(&self, remembered: &mut Remembered) -> ServerStatus {
         super::status::read(self, remembered).await
     }
 
-    pub(crate) async fn show(&self, model: &ModelName) -> Result<Vec<u8>, OpenAiError> {
-        let asked = json!({ "model": model.as_str() });
-        let body = serde_json::to_vec(&asked).map_err(|source| {
-            malformed(format!("the model's name does not serialize ({source})"))
-        })?;
-        self.post(
-            self.urls.get(Route::OllamaShow),
-            Bytes::from(body),
-            MAX_STATUS_BODY,
-            Route::OllamaShow.answer(),
-        )
-        .await
-    }
-
     pub(crate) fn path(&self, route: Route) -> &str {
         self.urls.get(route).path()
     }
 
-    pub(crate) async fn count(&self, body: Bytes) -> Result<Vec<u8>, OpenAiError> {
-        let request = self.request(
-            Method::POST,
-            self.urls.get(Route::InputTokens),
-            body,
-            "application/json",
-        );
-        self.read_body(request, MAX_STATUS_BODY, Route::InputTokens.answer())
-            .await
-    }
-
-    async fn get(&self, url: &Uri, limit: usize, what: &str) -> Result<Vec<u8>, OpenAiError> {
-        self.read(Method::GET, url, Bytes::new(), limit, what).await
-    }
-
-    async fn post(
+    #[inline(never)]
+    pub(crate) async fn fetch_page(
         &self,
-        url: &Uri,
-        body: Bytes,
-        limit: usize,
-        what: &str,
-    ) -> Result<Vec<u8>, OpenAiError> {
-        self.read(Method::POST, url, body, limit, what).await
-    }
-
-    async fn read(
-        &self,
-        method: Method,
-        url: &Uri,
-        body: Bytes,
-        limit: usize,
-        what: &str,
-    ) -> Result<Vec<u8>, OpenAiError> {
-        let request = self.request(method, url, body, "application/json");
+        route: Route,
+        body: Option<Bytes>,
+        deadline: Option<Instant>,
+    ) -> Result<Vec<u8>, PageError> {
+        let (method, payload) = match body {
+            Some(payload) => (Method::POST, payload),
+            None => (Method::GET, Bytes::new()),
+        };
+        let request = self.request(method, self.urls.get(route), payload, "application/json");
+        let reading = self.read_page_body(request, route.size_limit(), route.answer());
         let started = Instant::now();
-        match timeout(
-            self.timeouts.first_byte,
-            self.read_body(request, limit, what),
-        )
-        .await
-        {
-            Ok(read) => read,
-            Err(_elapsed) => Err(too_slow(started)),
+        match route.bound() {
+            PageBound::Transport => match timeout(self.timeouts.first_byte, reading).await {
+                Ok(read) => read,
+                Err(_elapsed) => Err(PageError::Unreachable(Unreachable::TimedOut {
+                    waited: Millis::from_duration(started.elapsed()),
+                })),
+            },
+            PageBound::Short => {
+                let bounded = if let Some(until) = deadline {
+                    timeout_at(until, reading).await
+                } else {
+                    let limit =
+                        Duration::from_millis(SHORT_BOUND.get()).min(self.timeouts.first_byte);
+                    timeout(limit, reading).await
+                };
+                match bounded {
+                    Ok(read) => read,
+                    Err(_elapsed) => Err(PageError::Unreachable(Unreachable::TimedOut {
+                        waited: SHORT_BOUND,
+                    })),
+                }
+            }
+            PageBound::Unbounded => reading.await,
         }
     }
 
@@ -444,31 +423,52 @@ impl Transport {
         Ok(ResponseBody::begun(first, incoming))
     }
 
-    async fn read_body(
+    async fn read_page_body(
         &self,
         request: Request<Full<Bytes>>,
         limit: usize,
         what: &str,
-    ) -> Result<Vec<u8>, OpenAiError> {
-        let (head, mut incoming) = self.send(request).await?;
+    ) -> Result<Vec<u8>, PageError> {
+        let (head, mut incoming) = match self.pool.request(request).await {
+            Ok(response) => response.into_parts(),
+            Err(failed) => {
+                return Err(PageError::Unreachable(Unreachable::Connect {
+                    detail: connect_detail(&failed),
+                }));
+            }
+        };
         if head.status != StatusCode::OK {
-            return Err(http_error(&head, &error_body(&mut incoming).await));
+            let status = head.status.as_u16();
+            let error = Box::new(ServerError::of_body(&error_body(&mut incoming).await));
+            return Err(match status {
+                404 | 501 => PageError::NotOffered { status, error },
+                _ => PageError::Refused {
+                    status,
+                    error,
+                    retry_after: retry_after(&head.headers),
+                },
+            });
         }
         let mut body = Vec::new();
         loop {
             match next_data(&mut incoming).await {
                 Ok(Some(piece)) => {
                     if body.len() + piece.len() > limit {
-                        return Err(malformed(format!("{what} is longer than {limit} bytes")));
+                        return Err(PageError::Unreadable {
+                            why: Unreadable::Body {
+                                what: format!("{what} is longer than {limit} bytes"),
+                            },
+                        });
                     }
                     body.extend_from_slice(&piece);
                 }
                 Ok(None) => return Ok(body),
                 Err(broken) => {
-                    return Err(malformed(format!(
-                        "the connection broke inside {what}: {}",
-                        chain(&broken)
-                    )));
+                    return Err(PageError::Unreadable {
+                        why: Unreadable::Body {
+                            what: format!("the connection broke inside {what}: {}", chain(&broken)),
+                        },
+                    });
                 }
             }
         }
@@ -486,16 +486,6 @@ fn too_slow(started: Instant) -> OpenAiError {
     OpenAiError::FirstTokenTimeout {
         waited: Millis::from_duration(started.elapsed()),
     }
-}
-
-#[derive(Deserialize)]
-struct ModelList {
-    data: Vec<ModelEntry>,
-}
-
-#[derive(Deserialize)]
-struct ModelEntry {
-    id: String,
 }
 
 fn is_event_stream(value: &HeaderValue) -> bool {

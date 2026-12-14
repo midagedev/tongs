@@ -2,16 +2,13 @@ use std::fmt;
 use std::time::Duration;
 
 use bytes::Bytes;
-use serde_json::Value;
 
 use super::answer::{Completion as Sampled, Delta, Sink as WireSink};
 use super::convert;
 use super::endpoint::{Bearer, Endpoint, SetupError};
-use super::error::{
-    CONTEXT_FULL_STATUS, OpenAiError, RetryAfter, ServerError, ServerState, refusal_step,
-};
+use super::error::{OpenAiError, RetryAfter, ServerError, ServerState, refusal_step};
 use super::identity::{IdentityError, identify, identify_unlisted};
-use super::props::{Declaration, Props};
+use super::pages::{Declaration, PageError, Props, Reading, Unreachable, Unreadable};
 use super::status::Route;
 use super::stream::{Cancelled, already_read};
 use super::transport::{Timeouts, Transport};
@@ -177,11 +174,16 @@ impl ConnectError {
         }
     }
 
-    fn of_models(endpoint: &Endpoint, failure: OpenAiError) -> Self {
+    fn of_models_page(endpoint: &Endpoint, failure: PageError) -> Self {
         let endpoint = endpoint.to_string();
         match failure {
-            OpenAiError::Connect { url: _, detail } => Self::Unreachable { endpoint, detail },
-            OpenAiError::Http {
+            PageError::Unreachable(Unreachable::Connect { detail }) => {
+                Self::Unreachable { endpoint, detail }
+            }
+            PageError::Unreachable(Unreachable::TimedOut { waited }) => {
+                Self::TimedOut { endpoint, waited }
+            }
+            PageError::Refused {
                 status,
                 error,
                 retry_after,
@@ -190,28 +192,22 @@ impl ConnectError {
                     endpoint,
                     state,
                     status,
-                    error: Box::new(error),
+                    error,
                 },
                 None => Self::Refused {
                     endpoint,
                     status,
-                    error,
+                    error: *error,
                 },
             },
-            OpenAiError::ContextFull { error, .. } => Self::Refused {
+            PageError::NotOffered { status, error } => Self::Refused {
                 endpoint,
-                status: CONTEXT_FULL_STATUS,
-                error,
+                status,
+                error: *error,
             },
-            OpenAiError::FirstTokenTimeout { waited } => Self::TimedOut { endpoint, waited },
-            OpenAiError::Malformed { what, .. } => Self::NotOpenAi { endpoint, what },
-            OpenAiError::StreamCut { why, .. } => Self::NotOpenAi {
+            PageError::Unreadable { why } => Self::NotOpenAi {
                 endpoint,
-                what: why,
-            },
-            OpenAiError::StreamError { error, .. } => Self::NotOpenAi {
-                endpoint,
-                what: error.to_string(),
+                what: format!("the body is not a model list ({why})"),
             },
         }
     }
@@ -322,32 +318,40 @@ impl OpenAi {
             timeouts,
         } = config;
         let transport = Transport::new(&endpoint, bearer, timeouts)?;
-        let known = match transport.models().await {
+        let mut reading = Reading::new(&transport);
+        reading.connect_round(model.is_some()).await;
+        let listed = reading
+            .take_models()
+            .unwrap_or(Err(PageError::Unreadable {
+                why: Unreadable::Missing { field: "data" },
+            }))
+            .and_then(|models| models.ids().map_err(|why| PageError::Unreadable { why }));
+        let known = match listed {
             Ok(listed) => Known::Listed(listed),
             Err(failure) => {
-                let refusal = ConnectError::of_models(&endpoint, failure);
+                let refusal = ConnectError::of_models_page(&endpoint, failure);
                 match (model.clone(), NoList::of(&refusal)) {
                     (Some(model), Some(why)) => Known::Unlisted { model, why },
                     (Some(_) | None, None) | (None, Some(_)) => return Err(refusal),
                 }
             }
         };
-        let props = Self::props(&transport, &endpoint).await?;
+        // WHY: optional probes never fail a connect; an unreachable, timed-out, refused or unreadable /props
+        // leaves the engine with `unknown` backend and fingerprint.
+        let props = reading.props();
         let (id, unlisted) = match known {
-            Known::Listed(listed) => (identify(model.as_ref(), &listed, props.as_ref())?, None),
-            Known::Unlisted { model, why } => {
-                (identify_unlisted(&model, props.as_ref()), Some(why))
-            }
+            Known::Listed(listed) => (identify(model.as_ref(), &listed, props)?, None),
+            Known::Unlisted { model, why } => (identify_unlisted(&model, props), Some(why)),
         };
-        let window = match props.as_ref().and_then(Props::context) {
+        let vision = props.and_then(Props::vision);
+        let declared = props.map(Props::declaration);
+        let window = match props.and_then(Props::context) {
             Some(tokens) => Some(Loaded {
                 tokens,
                 route: WindowRoute::Props,
             }),
-            None => Self::loaded(&transport, &endpoint, &id.served_model).await?,
+            None => Self::loaded(&mut reading, &id.served_model).await,
         };
-        let vision = props.as_ref().and_then(Props::vision);
-        let declared = props.as_ref().map(Props::declaration);
         Ok(Self {
             id,
             transport,
@@ -422,52 +426,29 @@ impl OpenAi {
         stream.read(&mut Unheard).await
     }
 
-    async fn props(
-        transport: &Transport,
-        endpoint: &Endpoint,
-    ) -> Result<Option<Props>, ConnectError> {
-        // WHY: a body that is no props document is what a server without the route may answer; the engine is
-        // then the baseline one, and its `unknown` backend and fingerprint say so.
-        Ok(Self::answer(endpoint, transport.props().await)?
-            .and_then(|body| Props::parse(&body).ok()))
-    }
-
-    async fn loaded(
-        transport: &Transport,
-        endpoint: &Endpoint,
-        model: &ModelName,
-    ) -> Result<Option<Loaded>, ConnectError> {
-        if let Some(body) = Self::answer(endpoint, transport.page(Route::OllamaPs).await)? {
-            if let Some(loaded) = window::from_ps(&body, model) {
-                return Ok(Some(loaded));
+    async fn loaded(reading: &mut Reading<'_>, model: &ModelName) -> Option<Loaded> {
+        reading.window_round().await;
+        let ask_show = match reading.ps_result() {
+            Some(Ok(ps)) => {
+                if let Some(loaded) = window::from_ps(ps, model) {
+                    return Some(loaded);
+                }
+                true
             }
-            let shown = Self::answer(endpoint, transport.show(model).await)?;
-            return Ok(shown.and_then(|body| window::from_show(&body)));
+            Some(Err(PageError::Unreadable { .. })) => true,
+            Some(Err(
+                PageError::Unreachable(_)
+                | PageError::Refused { .. }
+                | PageError::NotOffered { .. },
+            ))
+            | None => false,
+        };
+        if ask_show && let Some(loaded) = reading.show(model).await.and_then(window::from_show) {
+            return Some(loaded);
         }
-        let listed = Self::answer(endpoint, transport.page(Route::LmStudioModels).await)?;
-        Ok(listed.and_then(|body| window::from_lmstudio(&body, model)))
-    }
-
-    // WHY: a status other than 200 is a server without the route (404), or one that keeps it to itself (401, 403,
-    // 501); only a server that cannot be reached at all fails the connect.
-    fn answer(
-        endpoint: &Endpoint,
-        read: Result<Vec<u8>, OpenAiError>,
-    ) -> Result<Option<Vec<u8>>, ConnectError> {
-        match read {
-            Ok(body) => Ok(Some(body)),
-            Err(
-                OpenAiError::Http { .. }
-                | OpenAiError::ContextFull { .. }
-                | OpenAiError::Malformed { .. },
-            ) => Ok(None),
-            Err(
-                failure @ (OpenAiError::Connect { .. }
-                | OpenAiError::FirstTokenTimeout { .. }
-                | OpenAiError::StreamCut { .. }
-                | OpenAiError::StreamError { .. }),
-            ) => Err(ConnectError::of_models(endpoint, failure)),
-        }
+        reading
+            .lmstudio()
+            .and_then(|page| window::from_lmstudio(page, model))
     }
 
     #[must_use]
@@ -483,32 +464,33 @@ impl OpenAi {
     }
 }
 
-fn input_tokens(body: &[u8]) -> Result<Tokens, CountRefusal> {
-    let document: Value =
-        serde_json::from_slice(body).map_err(|source| CountRefusal::Malformed {
-            what: format!("the count is not JSON ({source})"),
-        })?;
-    document
-        .get("input_tokens")
-        .and_then(Value::as_u64)
-        .map(Tokens::new)
-        .ok_or(CountRefusal::NoCount)
-}
-
-fn refused(error: OpenAiError) -> CountRefusal {
+fn refused_page(error: &PageError) -> CountRefusal {
     match error {
-        OpenAiError::Http { status, .. } => CountRefusal::Status(status),
-        OpenAiError::ContextFull { .. } => CountRefusal::Status(CONTEXT_FULL_STATUS),
-        OpenAiError::Malformed { what, .. } | OpenAiError::StreamCut { why: what, .. } => {
-            CountRefusal::Malformed { what }
-        }
-        OpenAiError::Connect { detail, .. } => CountRefusal::Unreachable { detail },
-        OpenAiError::FirstTokenTimeout { waited } => CountRefusal::TimedOut {
+        PageError::Unreachable(Unreachable::Connect { detail }) => CountRefusal::Unreachable {
+            detail: detail.clone(),
+        },
+        PageError::Unreachable(Unreachable::TimedOut { waited }) => CountRefusal::TimedOut {
             waited: crate::units::Millis::new(waited.get()),
         },
-        OpenAiError::StreamError { error, .. } => CountRefusal::Unreachable {
-            detail: error.to_string(),
+        PageError::Refused { status, .. } | PageError::NotOffered { status, .. } => {
+            CountRefusal::Status(*status)
+        }
+        PageError::Unreadable {
+            why: Unreadable::Body { what },
+        } => CountRefusal::Malformed { what: what.clone() },
+        PageError::Unreadable {
+            why: Unreadable::NotJson(source),
+        } => CountRefusal::Malformed {
+            what: format!("the count is not JSON ({source})"),
         },
+        PageError::Unreadable {
+            why:
+                Unreadable::NotText
+                | Unreadable::Shape { .. }
+                | Unreadable::Missing { .. }
+                | Unreadable::NoMetrics
+                | Unreadable::NoReadableMetrics { .. },
+        } => CountRefusal::NoCount,
     }
 }
 
@@ -528,13 +510,17 @@ impl Engine for OpenAi {
     ) -> BoxFuture<'a, Counted> {
         Box::pin(async move {
             let body = Bytes::from(request.body());
-            let Some(counted) = cancel.run_until_cancelled(self.transport.count(body)).await else {
+            let mut reading = Reading::new(&self.transport);
+            let Some(counted) = cancel.run_until_cancelled(reading.input_tokens(body)).await else {
                 return Counted::Refused(CountRefusal::Cancelled);
             };
-            counted
-                .map_err(refused)
-                .and_then(|body| input_tokens(&body))
-                .map_or_else(Counted::Refused, Counted::Tokens)
+            match counted {
+                Ok(page) => match page.input_tokens {
+                    Some(tokens) => Counted::Tokens(tokens),
+                    None => Counted::Refused(CountRefusal::NoCount),
+                },
+                Err(error) => Counted::Refused(refused_page(error)),
+            }
         })
     }
 
