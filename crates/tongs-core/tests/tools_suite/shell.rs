@@ -687,6 +687,40 @@ async fn a_job_left_running_for_later_never_runs_and_the_result_says_it_was_stop
 }
 
 #[tokio::test]
+async fn parallel_nested_background_subshells_never_leave_a_grandchild_holding_output() {
+    // Regression for the macOS (XNU) mid-fork race where a background subshell's grandchild
+    // (`(sleep 5; touch its.log) &`) enters the process group right after one SIGKILL at the
+    // reap and holds the output pipe open past DRAIN_WAIT. Running twelve concurrently under
+    // parallel fork contention proves re-killing until ESRCH/EPERM closes the pipe cleanly.
+    let mut set = tokio::task::JoinSet::new();
+    for i in 0..12_usize {
+        set.spawn(async move {
+            let rig = Rig::new(&format!("background_job_parallel_{i}"));
+            let report = rig
+                .run(json!({"command": "(sleep 5; touch its.log) & echo $! > job.pid; echo started"}))
+                .await;
+            assert_eq!(
+                report.render(),
+                format!("exit_code: 0\nstarted\n{LEFT_RUNNING}\n"),
+                "worker {i}: nested subshell must not survive SIGKILL and hold output open"
+            );
+            let pid = pid_in(&rig.dir.join("job.pid")).await;
+            assert!(
+                gone_within_5s(pid).await,
+                "worker {i}: subshell (pid {pid}) was ended"
+            );
+            assert!(
+                !rig.dir.join("its.log").exists(),
+                "worker {i}: its.log must never be created"
+            );
+        });
+    }
+    while let Some(res) = set.join_next().await {
+        res.expect("worker task did not panic");
+    }
+}
+
+#[tokio::test]
 async fn a_job_started_in_a_session_of_its_own_outlives_the_call_and_is_not_said_to_be_stopped() {
     // The recipe the note gives. The launcher is the command's main process, so it is not ended by a `&`: it ends
     // only once the job wrote to it from a session of its own. Nothing of the command is in its group then, so there is

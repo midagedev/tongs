@@ -3,9 +3,10 @@
 //! Output comes through one pipe that both stdout and stderr write to, so the bytes arrive in exactly the order the
 //! command wrote them. The group, not just the child, is what ends: a guard kills it when the command is dropped, so a
 //! grandchild cannot outlive a cancelled call. A command's whole life is one enum, `Phase`: the main process is alive
-//! or reaped, the pipe open or closed, and the exit is handed over last. The group is held only while the process is
-//! alive and the exit is reported only after the group was killed. The exit says whether there was anything left in
-//! the group to end ([`LeftBehind`]): one look, taken at the reap, before the kill.
+//! or reaped, the pipe open or closed, any left-behind group cleared, and the exit is handed over last. The group is
+//! killed at the reap and kept past it only while `killpg` still reports live members (disarmed on `ESRCH`/`EPERM`,
+//! bounded by `DRAIN_WAIT`), so the exit is reported only after the group is empty. The exit says whether there was
+//! anything left in the group to end ([`LeftBehind`]): one look, taken at the reap, before the kill.
 //!
 //! What the command wrote is never lost to load. After the reap, bytes already in the pipe are always read, whatever the
 //! clock says, up to a budget of bytes that no command that exited can exceed; the clock governs only the wait for the
@@ -269,10 +270,12 @@ mod unix {
         }))
     }
 
-    /// The process group of a command, named by its leader's id. Only a live group is ever held: dropping a `Group`
-    /// kills it, and the one place a group is let go of is the moment its main process was reaped, which is the kill
-    /// that command owes (a command that ends owns nothing that outlives it). So there is no group that "is not armed",
-    /// and none is signalled once its command is over.
+    /// The process group of a command, named by its leader's id. Dropping an armed `Group` sends `SIGKILL` to it. At
+    /// the reap (`Alive::reaped`), a group with no remaining member is disarmed at once (`pgid = None`) without a
+    /// redundant signal; a group that still has live members receives an initial `SIGKILL` immediately and is carried
+    /// into `Draining` or `Clearing` so `POLL` ticks can re-kill any grandchild that was mid-fork when the first signal
+    /// ran (observed on macOS XNU with nested background subshells). The first `ESRCH`/`EPERM` from `kill_once` disarms
+    /// `Group` permanently, and re-killing is bounded by `DRAIN_WAIT`, so no freed group id is signalled after it empties.
     ///
     /// # A group id that names another group
     ///
@@ -283,23 +286,22 @@ mod unix {
     /// own, and the signal is sent after that: a wrap of the whole id space (32 768 ids by default on Linux, more where
     /// the system raises it) between the last member's end and the signal.
     ///
-    /// The only signal that can be late is the SIGKILL of this guard's drop, and only when the drop finds the phase
-    /// still `Alive` with its leader already reaped, which `Process::terminate` does while the rest of the group winds
-    /// down:
+    /// The only windows between the last member's exit and a `SIGKILL` are bounded and short:
     ///
-    /// - `terminate` returns: its last look at the group (signal 0, every `POLL`) found it empty, or the grace ran out
-    ///   with members alive, which hold the id. The kill follows within microseconds, so a stranger needs a wrap inside
-    ///   that.
-    /// - The `end` future is dropped inside the wind-down, or a status could not be read: the phase stays `Alive` and
+    /// - `Draining` / `Clearing` after a reap with live members: every `POLL` (10 ms, up to `DRAIN_WAIT`) either finds
+    ///   a member still alive (holding the id) or sees `ESRCH`/`EPERM` and disarms `Group` at once; if the phase is
+    ///   dropped before `POLL`, `Drop` fires one `SIGKILL` within milliseconds of the last confirmed live check.
+    /// - `Process::terminate` returning: its last look at the group (signal 0, every `POLL`) found it empty (disarmed at
+    ///   `reaped`), or the grace ran out with members alive, which hold the id.
+    /// - The `end` future dropped inside `terminate`, or a status that could not be read: the phase stays `Alive` and
     ///   the kill comes when the command is dropped. The tool drops the command with its call, at once. A host that
     ///   cuts `end` off and keeps the command drops it whenever it likes, and that is the one window that is not short.
     ///
-    /// The harm of a hit is one SIGKILL to a process group of the same user, and it needs the wrap. That is accepted:
-    /// closing it means keeping its leader unreaped until the group is empty (`waitid` with `WNOWAIT`) or holding a
-    /// pidfd, and std and tokio offer neither without `unsafe`. A reap through `Running::next` has no await between
-    /// the wait returning and the group's drop, so the window is not open there at all.
+    /// The harm of a hit is one SIGKILL to a process group of the same user, and it needs a full id-space wrap inside
+    /// that window. That is accepted: closing it completely means keeping the leader unreaped until the group is empty
+    /// (`waitid` with `WNOWAIT`) or holding a pidfd, and std and tokio offer neither without `unsafe`.
     struct Group {
-        pgid: Pid,
+        pgid: Option<Pid>,
     }
 
     impl Group {
@@ -308,7 +310,7 @@ mod unix {
             child
                 .id()
                 .and_then(group_id)
-                .map(|pgid| Self { pgid })
+                .map(|pgid| Self { pgid: Some(pgid) })
                 .ok_or(ExecError::Io {
                     op: "read the process id",
                     kind: io::ErrorKind::InvalidData,
@@ -325,7 +327,10 @@ mod unix {
         /// reported gone while it runs. Nothing this executor can send ends it, and reporting the group gone is what lets
         /// the call end.
         fn signal(&self, signal: Option<Signal>) -> Result<bool, ExecError> {
-            match killpg(self.pgid, signal) {
+            let Some(pgid) = self.pgid else {
+                return Ok(false);
+            };
+            match killpg(pgid, signal) {
                 Ok(()) => Ok(true),
                 Err(Errno::ESRCH | Errno::EPERM) => Ok(false),
                 Err(errno) => Err(ExecError::Io {
@@ -334,13 +339,30 @@ mod unix {
                 }),
             }
         }
+
+        /// Sends `SIGKILL` to the group; returns `true` if any member received it, or disarms the handle and returns
+        /// `false` once the group is empty (`ESRCH`/`EPERM`), so a freed pgid is never signalled again.
+        fn kill_once(&mut self) -> Result<bool, ExecError> {
+            let alive = self.signal(Some(Signal::SIGKILL))?;
+            if !alive {
+                self.pgid = None;
+            }
+            Ok(alive)
+        }
+
+        /// Transfers ownership of the live group handle (leaving `self` disarmed).
+        fn take(&mut self) -> Option<Self> {
+            self.pgid.take().map(|pgid| Self { pgid: Some(pgid) })
+        }
     }
 
     impl Drop for Group {
         fn drop(&mut self) {
             // Nobody can handle a failure here and the group is the thing being removed: a failed kill means it is
             // already gone.
-            killpg(self.pgid, Signal::SIGKILL).ok();
+            if let Some(pgid) = self.pgid.take() {
+                killpg(pgid, Signal::SIGKILL).ok();
+            }
         }
     }
 
@@ -454,15 +476,18 @@ mod unix {
     ///
     /// - streaming: `Alive` with an open pipe. The process, its group and the read end.
     /// - waiting: `Alive` with a closed pipe (the output ended and the process goes on). The process and its group.
-    /// - `Draining`: the process is gone and its group killed, and what it wrote is read out. The exit, whether
-    ///   anything was left in the group, the read end, the deadline of the wait for the end and the room, the bytes
-    ///   that may still be read.
+    /// - `Draining`: the main process is gone and its group received an initial `SIGKILL`; what it wrote is read out,
+    ///   and if the group still had live members (`group: Some(...)`), `POLL` ticks re-kill until `ESRCH`/`EPERM`
+    ///   disarms it. Holds the exit, whether anything was left in the group, the read end, the optional live group, the
+    ///   deadline of the wait for the end, and the room (bytes that may still be read).
+    /// - `Clearing`: the output is done (`Closed` or `HeldOpen`), but the group still had an armed handle; re-kills on
+    ///   `POLL` until `ESRCH`/`EPERM` disarms it or `until` passes, then hands over `Exited`.
     /// - `Exited`: the exit and how the output ended, to be handed over.
     /// - `Delivered`: nothing.
     ///
-    /// The pipe is the one nested part, so the transitions that move a phase on never move the child: the pipe is
-    /// handed over and the old phase, process and group with it, is dropped by the assignment of the new one. The phase
-    /// is not taken out of `Running` while a call awaits, which is what keeps `next` and `end` cancel safe.
+    /// The pipe and any still-live group are handed over to the next phase while the old phase (and child) is dropped
+    /// by the assignment of the new one. The phase is not taken out of `Running` while a call awaits, which is what
+    /// keeps `next` and `end` cancel safe.
     ///
     /// The exit and the end of the output can come in either order, and each has its path: the exit first reaps the
     /// process and reads the pipe out (`Draining`), the end of the output first closes the pipe and goes on waiting.
@@ -473,19 +498,30 @@ mod unix {
     /// In `Draining` the inputs of one step are what is in the pipe and the clock, and the winner is named: what is in
     /// the pipe is always read first, whatever the clock says. The three ways out are the end of the output
     /// ([`OutputEnd::Closed`]), the deadline passing over an empty pipe that is still held, and the room being spent
-    /// (the last two [`OutputEnd::HeldOpen`]). The read end is dropped with the phase.
+    /// (the last two [`OutputEnd::HeldOpen`]). The read end is dropped with the phase; if the group handle is still
+    /// armed, the next phase is `Clearing`, otherwise `Exited`.
     ///
     /// | in `Draining`, one step sees | and becomes |
     /// |---|---|
     /// | bytes, room left | `Draining`, the bytes handed over, the room smaller |
-    /// | bytes that use the last of the room | `Exited`, `HeldOpen`, the bytes handed over |
-    /// | the end of the output (bytes first if there are any) | `Exited`, `Closed` |
-    /// | nothing to read, the pipe held, the deadline passed | `Exited`, `HeldOpen` |
-    /// | nothing to read, the pipe held, the deadline not passed | the same step, once the pipe is readable or the deadline passes |
+    /// | bytes that use the last of the room | `Clearing` (if group armed) or `Exited`, `HeldOpen`, the bytes handed over |
+    /// | the end of the output (bytes first if there are any) | `Clearing` (if group armed) or `Exited`, `Closed` |
+    /// | nothing to read, the pipe held, the deadline passed | `Clearing` (if group armed) or `Exited`, `HeldOpen` |
+    /// | nothing to read, the pipe held, the deadline not passed | the same step, once the pipe is readable, `POLL` re-kills a live group, or the deadline passes |
     /// | a failed read | `Draining` as it was, the failure returned |
     enum Phase {
         Alive(Alive),
         Draining(Draining),
+        /// The output is finished (`Closed` or `HeldOpen`), and the group still has an armed handle after the initial
+        /// `SIGKILL`: re-kills on [`POLL`] until the group is empty (closing the macOS XNU mid-fork window where a
+        /// grandchild enters the group just after the first signal) or `until` passes.
+        Clearing {
+            exit: ExitReport,
+            output: OutputEnd,
+            left: LeftBehind,
+            group: Group,
+            until: Instant,
+        },
         Exited {
             exit: ExitReport,
             output: OutputEnd,
@@ -502,12 +538,15 @@ mod unix {
 
     /// The main process was reaped as `exit` and what it left in its group was killed. What it wrote is read until the
     /// end of the output, whatever the clock says; an empty pipe that is still held is waited on until `until`, and
-    /// at most `room` more bytes are read.
+    /// at most `room` more bytes are read. While `group` is `Some`, a live member may still have missed the first
+    /// `SIGKILL` (for example a grandchild mid-fork on macOS XNU), so `POLL` ticks re-kill until `ESRCH`/`EPERM`
+    /// disarms it.
     struct Draining {
         exit: ExitReport,
         /// Whether anything was in the group to be killed.
         left: LeftBehind,
         reader: Receiver,
+        group: Option<Group>,
         until: Instant,
         room: Room,
     }
@@ -572,6 +611,8 @@ mod unix {
     enum More {
         /// The pipe is readable: bytes came, or the output ended.
         Readable,
+        /// Time to re-signal a live process group that may have caught a mid-fork child after the first kill.
+        Poll,
         Failed(io::ErrorKind),
         /// The deadline passed first.
         Deadline,
@@ -627,18 +668,38 @@ mod unix {
             } else {
                 LeftBehind::Nothing
             };
+            // Send the initial SIGKILL at the reap (no await before it), and keep the handle only if the group had
+            // live members: on macOS (XNU), a grandchild mid-fork in a background subshell can enter the group right
+            // after one SIGKILL and keep the pipe open; re-killing on POLL until ESRCH/EPERM disarms the handle
+            // closes that window without ever signalling a freed pgid.
+            let group = if left == LeftBehind::Running && self.process.group.kill_once()? {
+                self.process.group.take()
+            } else {
+                let _ = self.process.group.take();
+                None
+            };
             Ok(match self.pipe.hand_over() {
                 Pipe::Open(reader) => Phase::Draining(Draining {
                     exit,
                     left,
                     reader,
+                    group,
                     until,
                     room,
                 }),
-                Pipe::Closed => Phase::Exited {
-                    exit,
-                    output: OutputEnd::Closed,
-                    left,
+                Pipe::Closed => match group {
+                    Some(group) => Phase::Clearing {
+                        exit,
+                        output: OutputEnd::Closed,
+                        left,
+                        group,
+                        until,
+                    },
+                    None => Phase::Exited {
+                        exit,
+                        output: OutputEnd::Closed,
+                        left,
+                    },
                 },
             })
         }
@@ -678,21 +739,28 @@ mod unix {
         ///
         /// Cancel safe: bytes are taken from the pipe in one synchronous step that is followed by no await, so a
         /// dropped step has taken none.
-        async fn read(&mut self, chunk: &mut [u8]) -> Drained {
+        async fn read(&mut self, chunk: &mut [u8]) -> Result<Drained, ExecError> {
             let Some(buffer) = chunk
                 .get_mut(..self.room.within(chunk.len()))
                 .filter(|buffer| !buffer.is_empty())
             else {
-                return Drained::Read(Read::Failed(io::ErrorKind::InvalidInput));
+                return Ok(Drained::Read(Read::Failed(io::ErrorKind::InvalidInput)));
             };
             loop {
                 if let Some(drained) = self.take(buffer) {
-                    return drained;
+                    return Ok(drained);
                 }
                 match self.more().await {
                     More::Readable => {}
-                    More::Failed(kind) => return Drained::Read(Read::Failed(kind)),
-                    More::Deadline => return self.take(buffer).unwrap_or(Drained::Expired),
+                    More::Poll => {
+                        if let Some(group) = self.group.as_mut()
+                            && !group.kill_once()?
+                        {
+                            self.group = None;
+                        }
+                    }
+                    More::Failed(kind) => return Ok(Drained::Read(Read::Failed(kind))),
+                    More::Deadline => return Ok(self.take(buffer).unwrap_or(Drained::Expired)),
                 }
             }
         }
@@ -738,6 +806,13 @@ mod unix {
         async fn more(&self) -> More {
             let mut readable = pin!(self.reader.readable());
             let mut deadline = pin!(sleep_until(self.until));
+            let mut rekill = pin!(async {
+                if self.group.is_some() {
+                    sleep(POLL).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            });
             poll_fn(|cx| {
                 if let Poll::Ready(ready) = readable.as_mut().poll(cx) {
                     return Poll::Ready(match ready {
@@ -745,19 +820,32 @@ mod unix {
                         Err(error) => More::Failed(error.kind()),
                     });
                 }
-                deadline.as_mut().poll(cx).map(|()| More::Deadline)
+                if deadline.as_mut().poll(cx).is_ready() {
+                    return Poll::Ready(More::Deadline);
+                }
+                rekill.as_mut().poll(cx).map(|()| More::Poll)
             })
             .await
         }
 
         /// The transition out of `Draining`: the output ended (`Closed`), or reading stopped with it still held
-        /// (`HeldOpen`), and the exit is next. Replacing the phase with the result drops this one and the read end
-        /// with it, so whoever still writes gets the broken pipe.
+        /// (`HeldOpen`). Replacing the phase drops this one and the read end with it, so whoever still writes gets the
+        /// broken pipe. If the group handle is still armed, hands it to `Phase::Clearing` so any mid-fork survivor (for
+        /// example a redirected-stdio background subshell on macOS XNU) is killed before the exit is reported.
         fn finished(&mut self, output: OutputEnd) -> Phase {
-            Phase::Exited {
-                exit: self.exit,
-                output,
-                left: self.left,
+            match self.group.take() {
+                Some(group) => Phase::Clearing {
+                    exit: self.exit,
+                    output,
+                    left: self.left,
+                    group,
+                    until: self.until,
+                },
+                None => Phase::Exited {
+                    exit: self.exit,
+                    output,
+                    left: self.left,
+                },
             }
         }
     }
@@ -810,7 +898,7 @@ mod unix {
                                 alive.reaped(exit_of(status)?, until(self.drain), self.room)?;
                         }
                     },
-                    Phase::Draining(draining) => match draining.read(&mut chunk).await {
+                    Phase::Draining(draining) => match draining.read(&mut chunk).await? {
                         Drained::Read(Read::Bytes(count)) => return output(&chunk, count),
                         Drained::Read(Read::Failed(kind)) => return Err(unreadable(kind)),
                         Drained::Read(Read::Closed) => {
@@ -822,6 +910,24 @@ mod unix {
                         }
                         Drained::Expired => self.phase = draining.finished(OutputEnd::HeldOpen),
                     },
+                    Phase::Clearing {
+                        exit,
+                        output,
+                        left,
+                        group,
+                        until,
+                    } => {
+                        if !group.kill_once()? || Instant::now() >= *until {
+                            self.phase = Phase::Exited {
+                                exit: *exit,
+                                output: *output,
+                                left: *left,
+                            };
+                        } else {
+                            let wake = (*until).min(Instant::now() + POLL);
+                            sleep_until(wake).await;
+                        }
+                    }
                     Phase::Exited {
                         exit,
                         output: end,
@@ -854,10 +960,11 @@ mod unix {
                     self.phase = alive.reaped(exit, until(self.drain), self.room)?;
                     Ok(EndOutcome::Signalled)
                 }
-                // The process is gone and its group with it.
-                Phase::Draining(_) | Phase::Exited { .. } | Phase::Delivered => {
-                    Ok(EndOutcome::AlreadyExited)
-                }
+                // The main process is already reaped (and its group killed or clearing).
+                Phase::Draining(_)
+                | Phase::Clearing { .. }
+                | Phase::Exited { .. }
+                | Phase::Delivered => Ok(EndOutcome::AlreadyExited),
             }
         }
     }
@@ -1036,7 +1143,10 @@ mod unix {
             fn alive(&mut self) -> &mut Alive {
                 match &mut self.command.phase {
                     Phase::Alive(alive) => alive,
-                    Phase::Draining(_) | Phase::Exited { .. } | Phase::Delivered => {
+                    Phase::Draining(_)
+                    | Phase::Clearing { .. }
+                    | Phase::Exited { .. }
+                    | Phase::Delivered => {
                         panic!("the command is no longer alive")
                     }
                 }
@@ -1121,6 +1231,7 @@ mod unix {
                     exit,
                     left: LeftBehind::Nothing,
                     reader,
+                    group: None,
                     until,
                     room,
                 }),
@@ -1572,8 +1683,11 @@ mod unix {
             };
             held.reap(status);
             assert!(
-                matches!(held.command.phase, Phase::Exited { .. }),
-                "the pipe was closed already, so there is nothing to drain"
+                matches!(
+                    held.command.phase,
+                    Phase::Clearing { .. } | Phase::Exited { .. }
+                ),
+                "the pipe was closed already, so there is nothing to drain (only any left-behind group to clear)"
             );
             assert_eq!(
                 next(&mut held.command).await,
@@ -1757,7 +1871,12 @@ mod unix {
                 "the output ended"
             );
             held.alive().pipe.close();
-            let pgid = held.alive().process.group.pgid;
+            let pgid = held
+                .alive()
+                .process
+                .group
+                .pgid
+                .expect("a live group holds its pgid");
             let Held { command, input, .. } = held;
             // The leader dies of its own drop; the sleeper in its group is what only the group's drop ends.
             drop(command);
@@ -1795,6 +1914,42 @@ mod unix {
                 next(&mut gone).await,
                 Err(ExecError::Finished),
                 "the exit stays delivered"
+            );
+        }
+
+        #[tokio::test]
+        async fn a_closed_pipe_with_a_left_behind_group_clears_the_group_before_reporting_exit() {
+            let mut held = Held::new().await;
+            held.close_output();
+            assert!(
+                matches!(held.watch().await, Seen::Read(Read::Closed)),
+                "the output ended before the main process exited"
+            );
+            held.alive().pipe.close();
+            let pgid = held
+                .alive()
+                .process
+                .group
+                .pgid
+                .expect("a live group holds its pgid");
+            held.exited().await;
+            let Seen::Reaped(status) = held.watch().await else {
+                panic!("a closed pipe waits only for the process");
+            };
+            held.reap(status);
+            assert_eq!(
+                held.command.end_group().await,
+                Ok(EndOutcome::AlreadyExited),
+                "a command in Clearing/Exited has already reaped its leader"
+            );
+            assert_eq!(
+                next(&mut held.command).await,
+                Ok(closed_leaving(ExitReport::Code(1))),
+                "the exit reports the left-behind sleeper and closed output"
+            );
+            assert!(
+                killpg(pgid, None).is_err(),
+                "once Clearing delivered the exit, no process remains in pgid {pgid}"
             );
         }
     }
