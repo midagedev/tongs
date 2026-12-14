@@ -317,6 +317,7 @@ fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
         EntryBody::User(_)
         | EntryBody::Command(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Cut(_)
         | EntryBody::Assistant(_)
         | EntryBody::Tool(_)
@@ -329,6 +330,7 @@ fn header_specs(tree: &Tree) -> Vec<(String, Box<RawValue>)> {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => None,
     });
     let Some(tools) = tools else {

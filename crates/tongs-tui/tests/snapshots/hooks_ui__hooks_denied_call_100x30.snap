@@ -1,0 +1,36 @@
+---
+source: crates/tongs-tui/tests/hooks_ui.rs
+expression: text
+---
+
+   ▝▖
+   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
+  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser
+
+› clean the build folder
+
+⊘ shell rm -rf build · denied by hook guard: rm forbidden
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+▗╺ working (0s) ────────────────────────────────────────────────────────────────────────────────────
+›
+  esc stop  ^T tree                                                                      qwen3.8-27b
+--
+cursor (2, 28)

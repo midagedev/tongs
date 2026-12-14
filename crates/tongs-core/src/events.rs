@@ -58,6 +58,7 @@ use std::sync::Arc;
 use crate::compaction::{Again, Kept};
 use crate::engine::{CallId, EngineId, ModelName, ServerError, ToolName};
 use crate::entry::{Ended, ErrorName, HeadName, NoteKind, Reask};
+use crate::hooks::{HookEvent, HookFailureKind, HookOrigin};
 use crate::ids::EntryId;
 use crate::inbox::{Offset, Sender};
 use crate::journal::RepairedCall;
@@ -116,6 +117,22 @@ pub enum Event {
         entry: Option<EntryId>,
         /// What was checked, and what came of it.
         check: Arc<StopCheck>,
+    },
+    /// A lifecycle hook acted on the run or failed (a plain pass emits nothing).
+    Hooked {
+        /// Lifecycle event (`session_start`, `user_prompt`, `pre_tool`, `post_tool`, `stop`, `pre_compact`,
+        /// `session_end`, `notify`).
+        event: HookEvent,
+        /// Raw name of the hook (without any origin suffix).
+        hook: String,
+        /// Whether the hook came from user config or a trusted repository file.
+        origin: HookOrigin,
+        /// Tool name for `pre_tool` and `post_tool`; `None` for other events.
+        tool: Option<ToolName>,
+        /// The `hook` journal entry written when the hook contributed model-facing text; `None` otherwise.
+        entry: Option<EntryId>,
+        /// What the hook did or how it failed.
+        outcome: HookOutcome,
     },
     /// A line of the inbox was refused by name and skipped (design §7.8): the position moved past it and an `inbox`
     /// entry says so. It comes where a [`Event::Received`] would.
@@ -357,6 +374,70 @@ pub enum Event {
     Lagged {
         /// How many events it lost.
         dropped: u64,
+    },
+}
+
+/// What a lifecycle hook did or how it failed (a plain pass emits no [`Event::Hooked`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HookOutcome {
+    /// The hook added context, feedback, or a compaction instruction.
+    Added {
+        /// Single-line head of the added text.
+        head: String,
+    },
+    /// A `user_prompt` hook blocked the prompt before it entered the journal.
+    Blocked {
+        /// Single-line head of the block reason.
+        head: String,
+    },
+    /// A `pre_tool` hook required an approval prompt.
+    Asked {
+        /// Optional single-line head of the ask reason.
+        head: Option<String>,
+    },
+    /// A `pre_tool` hook denied the tool call.
+    Denied {
+        /// Single-line head of the deny reason.
+        head: String,
+    },
+    /// A `pre_tool` hook rewrote the tool call's arguments and tongs re-planned the call.
+    Rewritten {
+        /// The call whose arguments were rewritten.
+        call: CallId,
+        /// Canonical JSON text of the rewritten arguments.
+        rewritten_arguments: String,
+    },
+    /// A `post_tool` hook replaced a tool output with a shorter-or-equal text.
+    Filtered {
+        /// The call whose result was filtered.
+        call: CallId,
+        /// Byte length of the original tool output.
+        original_bytes: usize,
+        /// Byte length of the filtered text the model reads.
+        filtered_bytes: usize,
+    },
+    /// A `stop` hook sent the model back to work (`nth` of `of`).
+    Continued {
+        /// Which return this is (1..=of).
+        nth: u32,
+        /// Maximum returns allowed per run.
+        of: u32,
+        /// Single-line head of the continue reason.
+        head: String,
+    },
+    /// A `stop` hook wanted another turn, but the per-run stop bound was already reached.
+    StopBoundReached {
+        /// Maximum returns allowed per run.
+        max: u32,
+        /// Single-line head of the hook's reason.
+        head: String,
+    },
+    /// The hook failed; the run continued and nothing printed reached the model.
+    Failed {
+        /// Typed failure category (`HookFailureKind::Timeout`, `Exit`, `BadOutput`, ...).
+        error: HookFailureKind,
+        /// Short single-line detail for the person.
+        detail: String,
     },
 }
 

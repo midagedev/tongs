@@ -7,7 +7,7 @@ use crate::args::{
     CHAT_FLAGS, COMPLETIONS_FLAGS, CONFIG_FLAGS, DOCTOR_FLAGS, Flag, MEMORY_FLAGS, RUN_FLAGS,
     SEND_FLAGS, SESSIONS_FLAGS, Verb,
 };
-use crate::config::{ENGINE, MCP_SERVER, PERMISSIONS, SHOW, STOP_CHECK, Shape, TOP};
+use crate::config::{ENGINE, HOOK, HOOKS, MCP_SERVER, PERMISSIONS, SHOW, STOP_CHECK, Shape, TOP};
 use crate::exit::Exit;
 
 const README: &str = include_str!("../../../../../README.md");
@@ -34,12 +34,13 @@ const BENCHMARKS: &str = include_str!("../../../../../docs/benchmarks.md");
 // 2026-12-13: the README's install lines (archives, checksums, signatures, building) now live only here; they are held
 // to the parser as the README's were.
 const INSTALL: &str = include_str!("../../../../../docs/install.md");
+const HOOKS_DOC: &str = include_str!("../../../../../docs/hooks.md");
 
 /// Every document that says what the program does, with whether its prose is about tongs alone: a document that is not
 /// (the contract's `cargo` lines) has its `tongs …` lines held to the parser and its other `--flags` left alone.
 /// `docs/design.md` and `docs/ideas.md` are not here: they say what is planned or was designed, and name commands that
 /// are not built (`tongs acp`).
-const DOCS: [(&str, &str, bool); 20] = [
+const DOCS: [(&str, &str, bool); 21] = [
     ("README.md", README, true),
     ("AGENTS.md", AGENTS, false),
     ("SECURITY.md", SECURITY, true),
@@ -48,6 +49,7 @@ const DOCS: [(&str, &str, bool); 20] = [
     ("docs/config.md", CONFIG_DOC, true),
     ("docs/permissions.md", PERMISSIONS_DOC, true),
     ("docs/mcp.md", MCP, true),
+    ("docs/hooks.md", HOOKS_DOC, true),
     ("docs/features.md", FEATURES, true),
     ("docs/size.md", SIZE, true),
     ("docs/doctor.md", DOCTOR_DOC, true),
@@ -510,7 +512,16 @@ fn the_cli_doc_has_a_row_for_every_flag_of_every_command_and_for_no_other() {
 
 #[test]
 fn the_config_doc_has_a_row_for_every_key_of_every_shape_of_the_file_and_for_no_other() {
-    for shape in [&TOP, &SHOW, &ENGINE, &MCP_SERVER, &PERMISSIONS, &STOP_CHECK] {
+    for shape in [
+        &TOP,
+        &SHOW,
+        &ENGINE,
+        &MCP_SERVER,
+        &PERMISSIONS,
+        &STOP_CHECK,
+        &HOOKS,
+        &HOOK,
+    ] {
         let Shape { of, .. } = shape;
         let heading = format!("### Keys of {of}");
         let rows = rows_under(CONFIG_DOC, &heading).unwrap_or_else(|| {
@@ -585,6 +596,13 @@ const FLAGS: &[(&str, Link)] = &[
     ("--sandbox", Link::Key("sandbox")),
     ("--no-memory", Link::Key("memory")),
     ("--no-skills", Link::Key("skills")),
+    ("--no-hooks", Link::Key("hooks")),
+    (
+        "--trust-project-hooks",
+        Link::PerCommand(
+            "explicitly trusts this repository's hooks file by exact SHA-256 for this command alone",
+        ),
+    ),
     ("--no-page-check", Link::Key("page_check")),
     ("--max-turns", Link::Key("max_turns")),
     ("--timeout", Link::Key("timeout")),

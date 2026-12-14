@@ -93,13 +93,14 @@ Works today:
 - Waits and retries when a server is busy
 - Headless runs: bounds, JSON events, exit codes
 - Notes that outlive a session, Agent Skills (`SKILL.md`), and compaction
+- Lifecycle hooks in your user config file and trusted repositories ([`docs/hooks.md`](docs/hooks.md))
 - A todo list the model keeps and you can edit
 
 Does not exist yet:
 
 - A Windows build
 - An ACP or RPC mode, or sub-agents
-- Hooks, plugins, background jobs
+- Plugins, background jobs
 - Git awareness beyond `.gitignore`
 - Web fetch and search, IDE integration
 - Undoing file changes when you switch branches
@@ -126,6 +127,7 @@ found two problems, both fixed, and lists what it did not test
 | the slash commands, the editor, `@` and `!` | [`docs/commands.md`](docs/commands.md), [`docs/chat.md`](docs/chat.md) |
 | config keys, `/set`, where the file is | [`docs/config.md`](docs/config.md) |
 | permission modes, rules, the sandbox | [`docs/permissions.md`](docs/permissions.md) |
+| lifecycle hooks | [`docs/hooks.md`](docs/hooks.md) |
 | MCP servers | [`docs/mcp.md`](docs/mcp.md) |
 | attaching to a server, a hosted API, retries | [`docs/servers.md`](docs/servers.md), [`docs/doctor.md`](docs/doctor.md) |
 | scripts, CI, exit codes, `AGENTS.md` | [`docs/run.md`](docs/run.md) |

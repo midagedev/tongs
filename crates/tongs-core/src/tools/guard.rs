@@ -47,11 +47,14 @@ pub enum Guard {
     /// The path matches a frozen read-only glob (for example an independent verification test suite in the `ExecCritic`
     /// pattern, `arXiv:2609.09133`), or a move that would relocate a directory holding one.
     Frozen,
+    /// The path is a repository hooks file (`.tongs/hooks.json`, `.claude/settings*.json`, etc.) or a directory
+    /// holding one, so the model cannot edit or swap hooks silently.
+    Hooks,
 }
 
 impl Guard {
     /// The words a card says, text and not colour: `protected: .git`, `protected: tongs config`,
-    /// `protected: tongs state`, `protected: frozen path`.
+    /// `protected: tongs state`, `protected: frozen path`, `protected: repository hooks`.
     #[must_use]
     pub const fn words(self) -> &'static str {
         match self {
@@ -59,6 +62,7 @@ impl Guard {
             Self::Config => "protected: tongs config",
             Self::State => "protected: tongs state",
             Self::Frozen => "protected: frozen path",
+            Self::Hooks => "protected: repository hooks",
         }
     }
 }
@@ -288,8 +292,8 @@ impl Protected {
         config.chain(state).chain(git)
     }
 
-    /// Why a write to `path` is protected, when it is: it has a `.git` component, it is at or under a place, or it
-    /// matches a frozen-path glob.
+    /// Why a write to `path` is protected, when it is: it has a `.git` component, is at or under a protected place, is a
+    /// repository hooks file, or matches a frozen-path glob.
     fn of(&self, path: &WorkPath) -> Option<Guard> {
         if path.has_name(GIT) {
             return Some(Guard::Git);
@@ -301,11 +305,15 @@ impl Protected {
         {
             return Some(guard);
         }
+        if is_project_hooks_path(path) {
+            return Some(Guard::Hooks);
+        }
         self.matches_frozen_path(path).then_some(Guard::Frozen)
     }
 
     /// Why a move that has `path` at one end is protected, when it is: the write rule ([`Protected::of`]), `path` is
-    /// above a place, or `path` is a directory containing a frozen-path glob subtree.
+    /// above a place, `path` is a repository hooks folder, or `path` is a directory containing a frozen-path glob
+    /// subtree.
     fn moved(&self, path: &WorkPath) -> Option<Guard> {
         self.of(path)
             .or_else(|| {
@@ -313,6 +321,7 @@ impl Protected {
                     .find(|(_, place)| place.is_at_or_under(path))
                     .map(|(guard, _)| guard)
             })
+            .or_else(|| moves_project_hooks_dir(path).then_some(Guard::Hooks))
             .or_else(|| self.moves_frozen_subtree(path).then_some(Guard::Frozen))
     }
 
@@ -435,6 +444,41 @@ fn gitdir_line(file: &WorkPath) -> Result<Option<String>, WorkFolderError> {
         .map(str::trim)
         .filter(|path| !path.is_empty())
         .map(str::to_owned))
+}
+
+/// Whether `path` targets a repository hooks file that tongs reads or warns on (`.tongs/hooks*`,
+/// `.claude/settings.json`, `.claude/settings.local.json`, `.claude/hooks*`, `.agents/hooks*`), compared
+/// case-insensitively on ASCII so case-insensitive filesystems cannot slip past the guard.
+fn is_project_hooks_path(path: &WorkPath) -> bool {
+    let parts = path.below();
+    let Some((first, rest)) = parts.split_first() else {
+        return false;
+    };
+    let Some(second) = rest.first() else {
+        return false;
+    };
+    if first.eq_ignore_ascii_case(".tongs") || first.eq_ignore_ascii_case(".agents") {
+        return second.eq_ignore_ascii_case("hooks.json") || second.eq_ignore_ascii_case("hooks");
+    }
+    if first.eq_ignore_ascii_case(".claude") {
+        return second.eq_ignore_ascii_case("settings.json")
+            || second.eq_ignore_ascii_case("settings.local.json")
+            || second.eq_ignore_ascii_case("hooks.json")
+            || second.eq_ignore_ascii_case("hooks");
+    }
+    false
+}
+
+/// Whether moving `path` would relocate or replace a root directory that holds repository hooks (`.tongs`, `.claude`,
+/// `.agents`).
+fn moves_project_hooks_dir(path: &WorkPath) -> bool {
+    matches!(
+        path.below(),
+        [only]
+            if only.eq_ignore_ascii_case(".tongs")
+                || only.eq_ignore_ascii_case(".claude")
+                || only.eq_ignore_ascii_case(".agents")
+    )
 }
 
 #[cfg(test)]

@@ -24,20 +24,21 @@ use self::todo::Todo;
 use self::window::Window;
 use crate::approval::{Approval, Arm, CardView, transcript_diff_rows};
 use crate::cards::{
-    ForkNote, MoveRead, Opening, THOUGHT_ROWS, Took, ToolEnd, apply_read_range, check_rows,
-    compaction_rows, fold_row, fork_rows, header, info_rows, is_open_ended_read_range,
-    move_read_row, note_row, opening_form, prompt_echo, reasoning_done, refusal_rows, resume_card,
-    splash, split_read_range, stopped_line, switched_line, thought_head, thought_room,
-    thought_rows, tool_done, tool_done_read, tool_done_sized, tool_reason,
+    ForkNote, HookTags, MoveRead, Opening, THOUGHT_ROWS, Took, ToolEnd, apply_read_range,
+    check_rows, compaction_rows, fold_row, fork_rows, header, hook_action_rows, hook_failed_rows,
+    hook_note_row, info_rows, is_open_ended_read_range, move_read_row, note_row, opening_form,
+    prompt_echo, reasoning_done, refusal_rows, resume_card, splash, split_read_range, stopped_line,
+    switched_line, thought_head, thought_room, thought_rows, tool_done, tool_done_annotated,
+    tool_done_read, tool_done_sized, tool_reason,
 };
 use crate::composer::{
     Composer, Earlier, KeyUse, Outcome, is_interrupt_key, key_use, opens_editor,
 };
 use crate::esc::Keys;
 use crate::event::{
-    Edited, Engine, Held, KeptTurn, McpListing, Mono, NodeId, ReadSpan, Reason, ShellEnd,
-    SkillCommand, SkillListing, Stop, Tokens, ToolOutcome, TreeSnapshot, UiEvent, UiImage,
-    UiVerdict,
+    Edited, Engine, Held, HookListing, HookRowKind, KeptTurn, McpListing, Mono, NodeId, ReadSpan,
+    Reason, ShellEnd, SkillCommand, SkillListing, Stop, Tokens, ToolFilter, ToolOutcome,
+    TreeSnapshot, UiEvent, UiImage, UiVerdict,
 };
 use crate::inspect::{InspectLog, InspectView};
 use crate::mention::{Arrival, Files, Mention};
@@ -50,7 +51,7 @@ use crate::settle::{Settle, Settling};
 use crate::shell::shell_rows;
 use crate::show::{Row, Show, ShowKey, Thinking};
 use crate::slash;
-use crate::slash::rows::{engine_rows, mcp_rows, memory_rows, skills_rows, stats_rows};
+use crate::slash::rows::{engine_rows, hooks_rows, mcp_rows, memory_rows, skills_rows, stats_rows};
 use crate::speed::{Figures, StatsCard};
 use crate::status::{Motion, TICK_MS};
 use crate::stream::{Layout, Stream};
@@ -1086,8 +1087,20 @@ impl State {
             name,
             command,
             since: self.now,
+            rewritten: None,
+            filtered: None,
         };
         self.step_over_edit(|mode, now| mode.tool_started(tool, now));
+    }
+
+    /// Records a `pre_tool` argument rewrite on the open tool call `id`.
+    fn tool_rewritten(&mut self, id: u64, hook: String, command: Option<String>) {
+        self.mode.tool_rewritten(id, hook, command);
+    }
+
+    /// Records a `post_tool` result filter on the open tool call `id`.
+    fn tool_filtered(&mut self, id: u64, filter: ToolFilter) {
+        self.mode.tool_filtered(id, filter);
     }
 
     /// A tool call ends: its row is final, and a call that failed is followed by one dim row that says why, when the
@@ -1148,9 +1161,15 @@ impl State {
                 tool.command.as_deref(),
                 &outcome_label,
                 said,
+                tool.filtered.as_ref(),
                 recorded_ms,
             );
-            if ok && images.is_empty() && is_foldable_tool(&tool.name) {
+            if ok
+                && images.is_empty()
+                && tool.filtered.is_none()
+                && tool.rewritten.is_none()
+                && is_foldable_tool(&tool.name)
+            {
                 if let Some(fold) = self.fold.as_mut()
                     && fold.tool == tool.name
                 {
@@ -1164,6 +1183,10 @@ impl State {
             self.close_fold();
             let end = ToolEnd::Outcome(outcome);
             let command = tool.command.as_deref();
+            let tags = HookTags {
+                rewritten: tool.rewritten.as_deref(),
+                filtered: tool.filtered.as_ref().map(|f| f.hook.as_str()),
+            };
             if ok
                 && images.is_empty()
                 && let Some(change) = change.filter(|diff| !diff.is_empty())
@@ -1175,17 +1198,19 @@ impl State {
                     size.as_deref(),
                     &end,
                     time,
+                    tags,
                     self.cols,
                     self.palette,
                 );
                 std::iter::once(row).chain(diff_rows).collect()
             } else {
-                let row = tool_done(
+                let row = tool_done_annotated(
                     &tool.name,
                     command,
                     &end,
                     time,
                     images,
+                    tags,
                     self.cols,
                     self.palette,
                 );
@@ -1624,6 +1649,31 @@ impl State {
         self.push_lines(rows);
     }
 
+    /// A lifecycle hook acted (`Note`: dim, obeys `show.notes`; `Action`: normal tool weight, always visible) or
+    /// failed (`Failed`: visible wrapped error rows, never hidden by `show.notes`).
+    fn hooked(&mut self, line: &str, kind: HookRowKind) {
+        match kind {
+            HookRowKind::Note => {
+                if self.show.row(ShowKey::Notes) == Row::Hidden {
+                    return;
+                }
+                self.card_follows();
+                let row = hook_note_row(line, self.cols, self.palette);
+                self.push_lines([row]);
+            }
+            HookRowKind::Action => {
+                self.card_follows();
+                let rows = hook_action_rows(line, self.cols, self.palette);
+                self.push_lines(rows);
+            }
+            HookRowKind::Failed => {
+                self.card_follows();
+                let rows = hook_failed_rows(line, self.cols, self.palette);
+                self.push_lines(rows);
+            }
+        }
+    }
+
     /// A fact the host tells the person: dim rows beside whatever runs, as a refusal's are placed but with no refusal's
     /// label, wrapped whole.
     fn informed(&mut self, text: &str) {
@@ -1658,6 +1708,12 @@ impl State {
     /// The Agent Skills catalog, as `/skills` lists it: drawn beside whatever runs.
     fn skills_listed(&mut self, listing: &SkillListing) {
         let rows = skills_rows(listing, self.cols, self.palette);
+        self.put_notice(rows);
+    }
+
+    /// The lifecycle hooks listing, as `/hooks` lists it: drawn beside whatever runs.
+    fn hooks_listed(&mut self, listing: &HookListing) {
+        let rows = hooks_rows(listing, self.cols, self.palette);
         self.put_notice(rows);
     }
 
@@ -1795,6 +1851,7 @@ impl State {
             UiEvent::Todo { change } => self.todo_changed(change),
             UiEvent::Skills { skills } => self.skills = skills,
             UiEvent::SkillsListed { listing } => self.skills_listed(&listing),
+            UiEvent::HooksListed { listing } => self.hooks_listed(&listing),
             UiEvent::FilesListed { listing } => self.files_listed(listing),
             UiEvent::FilesFailed { reason } => self.files_arrived(Arrival::failed(&reason)),
             UiEvent::HistoryReading => self.earlier = self.earlier.reading(),
@@ -1809,6 +1866,8 @@ impl State {
             UiEvent::TextDelta { text } => self.text(&text),
             UiEvent::ReasoningDelta { text } => self.reasoned(&text),
             UiEvent::ToolStarted { id, name, command } => self.tool_started(id, name, command),
+            UiEvent::ToolRewritten { id, hook, command } => self.tool_rewritten(id, hook, command),
+            UiEvent::ToolFiltered { id, filter } => self.tool_filtered(id, filter),
             UiEvent::ToolFinished {
                 id,
                 outcome: out,
@@ -1883,6 +1942,7 @@ impl State {
             UiEvent::UserMessage { text } => self.restore_message(&text),
             UiEvent::Noted { text } => self.noted(&text),
             UiEvent::Checked { line } => self.checked(&line),
+            UiEvent::Hooked { line, kind } => self.hooked(&line, kind),
         }
         Vec::new()
     }
@@ -2420,6 +2480,9 @@ fn tool_outcome_label(outcome: &ToolOutcome) -> String {
         ToolOutcome::Failed { name } => format!("failed: {name}"),
         ToolOutcome::Rejected => "rejected".to_owned(),
         ToolOutcome::DeniedByRule => "denied by rule".to_owned(),
+        ToolOutcome::DeniedByHook { hook, reason } => {
+            crate::cards::denied_by_hook_words(hook, reason.as_deref())
+        }
         ToolOutcome::PlanMode => "plan mode".to_owned(),
         ToolOutcome::NeedsApproval => "needs approval".to_owned(),
         ToolOutcome::Cancelled => "cancelled".to_owned(),

@@ -1,0 +1,1049 @@
+//! End-to-end integration tests for lifecycle hooks inside `Harness` and `Session`:
+//! all 7 events, replay without re-running hooks, unused byte-identity, `pre_tool` monotonicity
+//! (cannot widen deny rules or plan mode; forces `Ask` with no `always_key` even in mode `all`),
+//! multi-call `post_tool` ordering, `stop` bound (`STOP_RETURNS_MAX`), failure isolation, and
+//! in-process host `Hooks` trait implementation with zero child processes.
+
+use std::sync::{Arc, Mutex};
+
+use serde_json::json;
+use tongs_core::BoxFuture;
+use tongs_core::compaction::SummaryTry;
+use tongs_core::engine::{CancellationToken, ModelName};
+use tongs_core::entry::{EntryBody, Kind, ToolResult};
+use tongs_core::events::{Event, HookOutcome};
+use tongs_core::hooks::{
+    CommandHooks, DEFAULT_TIMEOUT, HookEvent, HookFailure, HookFailureKind, HookFailureRecord,
+    HookOrigin, HookReport, HookSpec, HookText, Hooks, NoHooks, PostToolInput, PostToolVerdict,
+    PreCompactInput, PreCompactVerdict, PreToolInput, PreToolVerdict, STOP_RETURNS_MAX,
+    SessionEndInput, SessionEndReason, SessionEndVerdict, SessionStartInput, SessionStartVerdict,
+    StopInput, StopVerdict, UserPromptInput, UserPromptVerdict,
+};
+use tongs_core::projection::Projection;
+use tongs_core::run::{RunError, SessionSpec, Stop, UserInput};
+use tongs_core::store::MemStore;
+use tongs_core::tools::{
+    AllPermit, AllowAll, ApprovalError, ApprovalMode, ApprovalRequest, Approver, Bar, Decision,
+    HOOK_TOOLS, ModeSeat, Rules, ShellEnv, ToolMatcher,
+};
+use tongs_core::workfolder::WorkFolder;
+
+use super::support::{Step, TempDir, drain, rig, tool_spec, toolset};
+
+/// An approver that records every `ApprovalRequest` it sees and answers `AllowOnce`.
+#[derive(Default)]
+struct RecordingApprover {
+    requests: Mutex<Vec<ApprovalRequest>>,
+}
+
+impl Approver for RecordingApprover {
+    fn label(&self) -> &'static str {
+        "recording"
+    }
+
+    fn decide<'a>(
+        &'a self,
+        request: &'a ApprovalRequest,
+    ) -> BoxFuture<'a, Result<Decision, ApprovalError>> {
+        self.requests.lock().unwrap().push(request.clone());
+        Box::pin(std::future::ready(Ok(Decision::AllowOnce)))
+    }
+}
+
+/// An in-process `Hooks` host implementation (zero child processes) that logs every event it
+/// receives and returns scripted verdicts.
+#[derive(Default)]
+struct ScriptedHooks {
+    log: Mutex<Vec<String>>,
+    session_start: Mutex<Option<HookReport<SessionStartVerdict>>>,
+    user_prompt: Mutex<Option<HookReport<UserPromptVerdict>>>,
+    pre_tool: Mutex<Vec<HookReport<PreToolVerdict>>>,
+    post_tool: Mutex<Vec<HookReport<PostToolVerdict>>>,
+    stop: Mutex<Vec<HookReport<StopVerdict>>>,
+    pre_compact: Mutex<Option<HookReport<PreCompactVerdict>>>,
+    session_end_failures: Mutex<Vec<HookFailureRecord>>,
+}
+
+impl ScriptedHooks {
+    fn calls(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+}
+
+impl Hooks for ScriptedHooks {
+    fn has_hooks(&self, _event: HookEvent) -> bool {
+        true
+    }
+
+    fn session_start<'a>(
+        &'a self,
+        input: &'a SessionStartInput,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<SessionStartVerdict>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("session_start:{}", input.source.name()));
+        let report = self
+            .session_start
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_default();
+        Box::pin(std::future::ready(report))
+    }
+
+    fn user_prompt<'a>(
+        &'a self,
+        input: &'a UserPromptInput,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<UserPromptVerdict>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("user_prompt:{}", input.prompt));
+        let report = self.user_prompt.lock().unwrap().clone().unwrap_or_default();
+        Box::pin(std::future::ready(report))
+    }
+
+    fn pre_tool<'a>(
+        &'a self,
+        input: &'a PreToolInput,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<PreToolVerdict>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("pre_tool:{}", input.tool_name.as_str()));
+        let mut queue = self.pre_tool.lock().unwrap();
+        let report = if queue.is_empty() {
+            HookReport::default()
+        } else {
+            queue.remove(0)
+        };
+        Box::pin(std::future::ready(report))
+    }
+
+    fn post_tool<'a>(
+        &'a self,
+        input: &'a PostToolInput,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<PostToolVerdict>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("post_tool:{}", input.tool_name.as_str()));
+        let mut queue = self.post_tool.lock().unwrap();
+        let report = if queue.is_empty() {
+            HookReport::default()
+        } else {
+            queue.remove(0)
+        };
+        Box::pin(std::future::ready(report))
+    }
+
+    fn stop<'a>(
+        &'a self,
+        input: &'a StopInput,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<StopVerdict>> {
+        self.log.lock().unwrap().push(format!(
+            "stop:{}/{}",
+            input.stop_returns, input.stop_returns_max
+        ));
+        let mut queue = self.stop.lock().unwrap();
+        let report = if queue.is_empty() {
+            HookReport::default()
+        } else {
+            queue.remove(0)
+        };
+        Box::pin(std::future::ready(report))
+    }
+
+    fn pre_compact<'a>(
+        &'a self,
+        input: &'a PreCompactInput,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<PreCompactVerdict>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("pre_compact:{}", input.trigger.name()));
+        let report = self.pre_compact.lock().unwrap().clone().unwrap_or_default();
+        Box::pin(std::future::ready(report))
+    }
+
+    fn session_end<'a>(
+        &'a self,
+        input: &'a SessionEndInput,
+        _cancel: &'a CancellationToken,
+    ) -> BoxFuture<'a, HookReport<SessionEndVerdict>> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("session_end:{}", input.reason.name()));
+        let failures = self.session_end_failures.lock().unwrap().clone();
+        Box::pin(std::future::ready(HookReport {
+            verdict: SessionEndVerdict,
+            failures,
+        }))
+    }
+}
+
+#[tokio::test]
+async fn unused_hooks_produce_byte_identical_requests_and_journal_to_no_hooks() {
+    let dir = TempDir::new("hooks-unused-identity");
+    dir.file("note.txt", "hello world\n");
+
+    let run_once = |hooks: Arc<dyn Hooks>| async {
+        let store = Arc::new(MemStore::new());
+        let r = rig()
+            .store(Arc::clone(&store) as _)
+            .tools(Arc::new(AllowAll))
+            .hooks(hooks)
+            .build(vec![
+                Step::reply(&[]).call("c1", "read", &json!({"path": "note.txt"})),
+                Step::reply(&["done reading"]),
+            ]);
+        let session = r.harness.new_session(tool_spec(&dir)).await.unwrap();
+        let mut events = session.events();
+        let end = session
+            .prompt(UserInput::typed("read note.txt"), CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(end.stop, Stop::EndTurn);
+        let evs = drain(&mut events);
+        assert!(
+            !evs.iter().any(|e| matches!(e, Event::Hooked { .. })),
+            "unused hooks must emit no Hooked events"
+        );
+        let requests = r.engine.seen();
+        let entries = r.entries(session.id()).await;
+        (requests, entries)
+    };
+
+    let empty_cmd = Arc::new(
+        CommandHooks::new(Vec::new(), ShellEnv::new([("PATH", "/usr/bin:/bin")])).unwrap(),
+    );
+    let (reqs_none, entries_none) = run_once(Arc::new(NoHooks)).await;
+    let (reqs_empty, entries_empty) = run_once(empty_cmd).await;
+
+    assert_eq!(reqs_none.len(), 2);
+    assert_eq!(reqs_none.len(), reqs_empty.len());
+    for (a, b) in reqs_none.iter().zip(reqs_empty.iter()) {
+        assert_eq!(a.body, b.body);
+    }
+
+    // Compare against an independent pre-hooks golden fixture built directly from wire::render
+    // (zero hook code-path involvement) and verify zero `hook` or `hook_effect` journal lines exist.
+    assert!(
+        entries_none
+            .iter()
+            .all(|e| !matches!(e.kind(), Kind::Hook | Kind::HookEffect)),
+        "unused hooks must write zero `hook` or `hook_effect` journal entries"
+    );
+    let kinds: Vec<Kind> = entries_none.iter().map(|e| e.kind()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            Kind::Header,
+            Kind::Policy,
+            Kind::User,
+            Kind::Assistant,
+            Kind::Tool,
+            Kind::Assistant,
+        ],
+        "unused-hooks journal must contain the exact pre-hooks entry sequence"
+    );
+    let path_entries: Vec<_> = entries_none
+        .iter()
+        .filter(|e| e.kind().class() == tongs_core::entry::Class::Path)
+        .cloned()
+        .collect();
+    let golden_req0 = tongs_core::projection::Projection::new(path_entries[..2].to_vec())
+        .unwrap()
+        .request(tongs_core::wire::RequestFields::model(ModelName::new("m")))
+        .unwrap();
+    assert_eq!(
+        reqs_none[0].body,
+        golden_req0.body(),
+        "turn 1 request bytes must match the hook-free projection golden byte-for-byte"
+    );
+    let golden_req1 = tongs_core::projection::Projection::new(path_entries[..4].to_vec())
+        .unwrap()
+        .request(tongs_core::wire::RequestFields::model(ModelName::new("m")))
+        .unwrap();
+    assert_eq!(
+        reqs_none[1].body,
+        golden_req1.body(),
+        "turn 2 request bytes must match the hook-free projection golden byte-for-byte"
+    );
+
+    assert_eq!(entries_none.len(), entries_empty.len());
+    for (a, b) in entries_none.iter().zip(entries_empty.iter()) {
+        let mut ba = Vec::new();
+        let mut bb = Vec::new();
+        a.write_line(&mut ba).unwrap();
+        b.write_line(&mut bb).unwrap();
+        assert_eq!(ba, bb);
+    }
+}
+
+#[tokio::test]
+async fn user_prompt_block_writes_no_journal_entries_and_returns_prompt_blocked() {
+    let dir = TempDir::new("hooks-prompt-block");
+    let hooks = Arc::new(ScriptedHooks::default());
+    *hooks.user_prompt.lock().unwrap() = Some(HookReport {
+        verdict: UserPromptVerdict::Block {
+            hook: "secret-guard".into(),
+            origin: HookOrigin::User,
+            reason: "contains private key".into(),
+        },
+        failures: Vec::new(),
+    });
+
+    let r = rig()
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![Step::reply(&["should never be called"])]);
+    let session = r
+        .harness
+        .new_session(SessionSpec::new().work(WorkFolder::new([dir.path()]).unwrap()))
+        .await
+        .unwrap();
+    let before = r.entries(session.id()).await.len();
+    let mut events = session.events();
+
+    let err = session
+        .prompt(
+            UserInput::typed("my key is sk-123"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap_err();
+    let RunError::PromptBlocked { hook, reason } = err else {
+        panic!("expected PromptBlocked, got {err:?}");
+    };
+    assert_eq!(hook, "secret-guard");
+    assert_eq!(reason, "contains private key");
+    assert_eq!(
+        r.entries(session.id()).await.len(),
+        before,
+        "blocked user_prompt must leave journal completely untouched"
+    );
+    assert!(
+        r.engine.seen().is_empty(),
+        "blocked prompt must never call engine"
+    );
+    let evs = drain(&mut events);
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        Event::Hooked {
+            event: HookEvent::UserPrompt,
+            outcome: HookOutcome::Blocked { .. },
+            ..
+        }
+    )));
+}
+
+#[tokio::test]
+async fn pre_tool_cannot_widen_and_forces_ask_without_always_even_in_mode_all() {
+    let dir = TempDir::new("hooks-pre-tool-monotone");
+    dir.file("a.txt", "abc\n");
+
+    let approver = Arc::new(RecordingApprover::default());
+    let mode = Arc::new(ModeSeat::new(AllPermit::Granted));
+    mode.set(ApprovalMode::All).unwrap();
+    let rules = Rules::parse(
+        &["shell(echo *)".to_owned()],
+        &["shell(rm *)".to_owned()],
+        &HOOK_TOOLS,
+    )
+    .unwrap();
+    let ts = toolset(Arc::clone(&approver) as Arc<dyn Approver>)
+        .mode(Arc::clone(&mode))
+        .rules(rules);
+
+    let hooks = Arc::new(ScriptedHooks::default());
+    // Call 1: shell("echo hi") -> mode All + allow rule, hook returns Ask -> must call Approver with no always_key
+    // Call 2: shell("echo denied") -> mode All + allow rule, hook returns Deny -> must bar with DeniedByHook
+    // Call 3: shell("rm foo") -> deny rule, hook returns Pass -> MUST remain DeniedByRule
+    *hooks.pre_tool.lock().unwrap() = vec![
+        HookReport {
+            verdict: PreToolVerdict::Ask {
+                hook: "review".into(),
+                origin: HookOrigin::User,
+                reason: Some("confirm echo".into()),
+            },
+            failures: Vec::new(),
+        },
+        HookReport {
+            verdict: PreToolVerdict::Deny {
+                hook: "policy".into(),
+                origin: HookOrigin::User,
+                reason: "echo denied not allowed".into(),
+            },
+            failures: Vec::new(),
+        },
+        HookReport {
+            verdict: PreToolVerdict::Pass,
+            failures: Vec::new(),
+        },
+    ];
+
+    let r = rig()
+        .toolset(ts)
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            Step::reply(&[])
+                .call("c1", "shell", &json!({"command": "echo hi"}))
+                .call("c2", "shell", &json!({"command": "echo denied"}))
+                .call("c3", "shell", &json!({"command": "rm foo"})),
+            Step::reply(&["all handled"]),
+        ]);
+
+    let session = r.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let end = session
+        .prompt(UserInput::typed("run checks"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+
+    // Approver saw ONLY c1, with empty always_key and hook_ask set.
+    let asked = approver.requests.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].always_key().is_empty());
+    assert_eq!(asked[0].hook_ask(), Some(("review", Some("confirm echo"))));
+
+    // Inspect journal Tool entries.
+    let entries = r.entries(session.id()).await;
+    let res = |id: &str| {
+        entries
+            .iter()
+            .find_map(|e| {
+                if let EntryBody::Tool(t) = &e.body
+                    && t.call.as_str() == id
+                {
+                    Some(t.result.clone())
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+    assert!(matches!(res("c1"), ToolResult::Output { .. }));
+    assert!(matches!(
+        res("c2"),
+        ToolResult::Error { name, message }
+            if name.as_str() == Bar::DENIED_BY_HOOK && message.contains("echo denied not allowed")
+    ));
+    assert!(matches!(
+        res("c3"),
+        ToolResult::Error { name, .. } if name.as_str() == Bar::DENIED_BY_RULE
+    ));
+}
+
+#[tokio::test]
+async fn multi_call_post_tool_defers_hook_entries_after_all_tool_entries() {
+    let dir = TempDir::new("hooks-post-tool-order");
+    dir.file("a.txt", "one\n");
+    dir.file("b.txt", "two\n");
+
+    let hooks = Arc::new(ScriptedHooks::default());
+    *hooks.post_tool.lock().unwrap() = vec![
+        HookReport {
+            verdict: PostToolVerdict {
+                additions: vec![HookText {
+                    hook: "audit".into(),
+                    origin: HookOrigin::User,
+                    text: "checked a.txt".into(),
+                }],
+                filtered: None,
+            },
+            failures: Vec::new(),
+        },
+        HookReport {
+            verdict: PostToolVerdict {
+                additions: vec![HookText {
+                    hook: "audit".into(),
+                    origin: HookOrigin::User,
+                    text: "checked b.txt".into(),
+                }],
+                filtered: None,
+            },
+            failures: Vec::new(),
+        },
+    ];
+
+    let r = rig()
+        .tools(Arc::new(AllowAll))
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            Step::reply(&[])
+                .call("c1", "read", &json!({"path": "a.txt"}))
+                .call("c2", "read", &json!({"path": "b.txt"})),
+            Step::reply(&["seen both"]),
+        ]);
+
+    let session = r.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let end = session
+        .prompt(UserInput::typed("read both"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+    r.path_is_whole(session.id()).await;
+
+    let entries = r.entries(session.id()).await;
+    let kinds: Vec<Kind> = entries.iter().map(|e| e.kind()).collect();
+    let last_tool = kinds.iter().rposition(|k| *k == Kind::Tool).unwrap();
+    let first_post_hook = entries
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.body,
+                EntryBody::Hook(h) if h.event == HookEvent::PostTool
+            )
+        })
+        .unwrap();
+    assert!(
+        first_post_hook > last_tool,
+        "all Tool entries must come before deferred PostTool Hook entries: {kinds:?}"
+    );
+
+    // Second request carries both hook notes.
+    let reqs = r.engine.seen();
+    let second_body = std::str::from_utf8(&reqs[1].body).unwrap();
+    assert!(second_body.contains("checked a.txt"));
+    assert!(second_body.contains("checked b.txt"));
+}
+
+#[tokio::test]
+async fn stop_hook_continues_up_to_bound_then_stops_with_stop_bound_reached() {
+    let dir = TempDir::new("hooks-stop-bound");
+    let hooks = Arc::new(ScriptedHooks::default());
+    // 3 Continue verdicts -> first 2 continue, 3rd hits STOP_RETURNS_MAX (2) and stops.
+    *hooks.stop.lock().unwrap() = (1..=3)
+        .map(|n| HookReport {
+            verdict: StopVerdict::Continue {
+                hook: "verifier".into(),
+                origin: HookOrigin::User,
+                reason: format!("fix issue {n}"),
+            },
+            failures: Vec::new(),
+        })
+        .collect();
+
+    let r = rig()
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            Step::reply(&["attempt 1"]),
+            Step::reply(&["attempt 2"]),
+            Step::reply(&["attempt 3"]),
+            Step::reply(&["must never run"]),
+        ]);
+    let session = r
+        .harness
+        .new_session(SessionSpec::new().work(WorkFolder::new([dir.path()]).unwrap()))
+        .await
+        .unwrap();
+    let mut events = session.events();
+
+    let end = session
+        .prompt(UserInput::typed("do work"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+    assert_eq!(end.turns, STOP_RETURNS_MAX + 1);
+    assert_eq!(
+        r.engine.seen().len(),
+        usize::try_from(STOP_RETURNS_MAX + 1).unwrap()
+    );
+
+    let evs = drain(&mut events);
+    assert_eq!(
+        evs.iter()
+            .filter(|e| matches!(
+                e,
+                Event::Hooked {
+                    event: HookEvent::Stop,
+                    outcome: HookOutcome::Continued { .. },
+                    ..
+                }
+            ))
+            .count(),
+        usize::try_from(STOP_RETURNS_MAX).unwrap()
+    );
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        Event::Hooked {
+            event: HookEvent::Stop,
+            outcome: HookOutcome::StopBoundReached { .. },
+            ..
+        }
+    )));
+}
+
+fn scripted_lifecycle_hooks() -> Arc<ScriptedHooks> {
+    let hooks = Arc::new(ScriptedHooks::default());
+    *hooks.session_start.lock().unwrap() = Some(HookReport {
+        verdict: SessionStartVerdict {
+            additions: vec![HookText {
+                hook: "env-banner".into(),
+                origin: HookOrigin::User,
+                text: "branch is main".into(),
+            }],
+        },
+        failures: Vec::new(),
+    });
+    *hooks.pre_compact.lock().unwrap() = Some(HookReport {
+        verdict: PreCompactVerdict {
+            instructions: vec![HookText {
+                hook: "keep-decisions".into(),
+                origin: HookOrigin::User,
+                text: "Preserve all API decisions verbatim.".into(),
+            }],
+        },
+        failures: vec![HookFailureRecord {
+            hook: "flaky-compact".into(),
+            origin: HookOrigin::User,
+            failure: HookFailure {
+                kind: HookFailureKind::Exit,
+                detail: "exit 1".into(),
+            },
+        }],
+    });
+    *hooks.session_end_failures.lock().unwrap() = vec![HookFailureRecord {
+        hook: "notify-end".into(),
+        origin: HookOrigin::User,
+        failure: HookFailure {
+            kind: HookFailureKind::Timeout,
+            detail: "timed out".into(),
+        },
+    }];
+    hooks
+}
+
+fn summary_request_body(entries: Vec<Arc<tongs_core::entry::Entry>>) -> Vec<u8> {
+    Projection::new(entries)
+        .unwrap()
+        .request_ending_with(
+            tongs_core::wire::RequestFields::model(ModelName::new("m")),
+            SummaryTry::First.instruction().as_ref(),
+        )
+        .unwrap()
+        .body()
+}
+
+#[tokio::test]
+async fn pre_compact_session_start_replay_and_session_end_full_lifecycle() {
+    let dir = TempDir::new("hooks-full-lifecycle");
+    let store = Arc::new(MemStore::new());
+    let ids = Arc::new(tongs_core::ids::SeqIds::new());
+    let hooks = scripted_lifecycle_hooks();
+
+    let r = rig()
+        .store(Arc::clone(&store) as _)
+        .ids(Arc::clone(&ids) as _)
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            Step::reply(&["first answer"]),
+            Step::reply(&["second answer"]),
+            Step::reply(&[
+                "Here is a full summary covering all the turns and API decisions made so far.",
+            ]),
+        ]);
+    let session = r
+        .harness
+        .new_session(SessionSpec::new().work(WorkFolder::new([dir.path()]).unwrap()))
+        .await
+        .unwrap();
+    let mut events = session.events();
+
+    session
+        .prompt(UserInput::typed("turn one"), CancellationToken::new())
+        .await
+        .unwrap();
+    session
+        .prompt(UserInput::typed("turn two"), CancellationToken::new())
+        .await
+        .unwrap();
+    let compacted = session
+        .compact(
+            Some(tongs_core::units::Tokens::new(4096)),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(compacted.stop, Stop::Compacted);
+
+    // Summary request (3rd request) includes pre_compact instruction, NOT the failed hook output.
+    let reqs = r.engine.seen();
+    let summary_body = std::str::from_utf8(&reqs[2].body).unwrap();
+    assert!(summary_body.contains("Preserve all API decisions verbatim."));
+    assert!(!summary_body.contains("flaky-compact"));
+
+    // End session: runs session_end, emits failure visibly, never mutates journal.
+    let entries_before_end = r.entries(session.id()).await.len();
+    session
+        .end_session(SessionEndReason::Exit, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(r.entries(session.id()).await.len(), entries_before_end);
+
+    let evs = drain(&mut events);
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        Event::Hooked {
+            event: HookEvent::PreCompact,
+            outcome: HookOutcome::Failed { .. },
+            ..
+        }
+    )));
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        Event::Hooked {
+            event: HookEvent::SessionEnd,
+            outcome: HookOutcome::Failed { .. },
+            ..
+        }
+    )));
+
+    // Verify lifecycle call log order:
+    let calls = hooks.calls();
+    assert!(calls.contains(&"session_start:new".to_owned()));
+    assert!(calls.contains(&"pre_compact:manual".to_owned()));
+    assert!(calls.contains(&"session_start:compact".to_owned()));
+    assert!(calls.contains(&"session_end:exit".to_owned()));
+
+    // REPLAY INVARIANT: reopen session in a fresh Harness with hooks configured.
+    // Zero hooks may run on open/replay, and projection request bytes must match!
+    let session_id = session.id();
+    let orig_entries = r.entries(session_id).await;
+    drop(events);
+    drop(session);
+    drop(r);
+    let orig_body = summary_request_body(orig_entries);
+
+    let replay_hooks = Arc::new(ScriptedHooks::default());
+    let r2 = rig()
+        .store(Arc::clone(&store) as _)
+        .ids(ids)
+        .hooks(Arc::clone(&replay_hooks) as Arc<dyn Hooks>)
+        .build(vec![Step::reply(&["after continue"])]);
+    let reopened = r2
+        .harness
+        .open_session_with(
+            &session_id,
+            tongs_core::workfolder::WorkFolder::new([dir.path()]).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        replay_hooks.calls().is_empty(),
+        "opening/replaying a session must run ZERO hooks: {:?}",
+        replay_hooks.calls()
+    );
+    let reopened_body = summary_request_body(r2.entries(reopened.id()).await);
+    assert_eq!(orig_body, reopened_body);
+
+    // Only when the next prompt runs does `session_start:continue` fire (after `user_prompt` passes so a blocked
+    // prompt writes nothing to the journal).
+    reopened
+        .prompt(UserInput::typed("turn three"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        replay_hooks.calls(),
+        vec![
+            "user_prompt:turn three",
+            "session_start:continue",
+            "stop:0/2",
+        ]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn command_hook_end_to_end_with_session_loop_and_failure_isolation() {
+    let dir = TempDir::new("hooks-cmd-e2e");
+    dir.file("hello.txt", "world\n");
+
+    let specs = vec![
+        HookSpec::new(
+            "bad-start".into(),
+            HookEvent::SessionStart,
+            None,
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "echo 'SECRET_NEVER_SENT'; exit 1".into(),
+            ],
+            DEFAULT_TIMEOUT,
+            Vec::new(),
+        )
+        .unwrap(),
+        HookSpec::new(
+            "deny-rm".into(),
+            HookEvent::PreTool,
+            Some(ToolMatcher::parse("shell(rm *)", &HOOK_TOOLS).unwrap()),
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "echo 'rm forbidden' >&2; exit 2".into(),
+            ],
+            DEFAULT_TIMEOUT,
+            Vec::new(),
+        )
+        .unwrap(),
+    ];
+    let hooks =
+        Arc::new(CommandHooks::new(specs, ShellEnv::new([("PATH", "/usr/bin:/bin")])).unwrap());
+
+    let r = rig().tools(Arc::new(AllowAll)).hooks(hooks).build(vec![
+        Step::reply(&[]).call("c1", "shell", &json!({"command": "rm hello.txt"})),
+        Step::reply(&["understood"]),
+    ]);
+    let session = r.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    let end = session
+        .prompt(
+            UserInput::typed("remove hello.txt"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(end.stop, Stop::EndTurn);
+    assert_eq!(
+        dir.read("hello.txt").as_deref(),
+        Some("world\n"),
+        "rm must not have run"
+    );
+
+    for req in r.engine.seen() {
+        let body = std::str::from_utf8(&req.body).unwrap();
+        assert!(
+            !body.contains("SECRET_NEVER_SENT"),
+            "failed hook output must never reach the model"
+        );
+    }
+    let evs = drain(&mut events);
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        Event::Hooked {
+            event: HookEvent::SessionStart,
+            outcome: HookOutcome::Failed { .. },
+            ..
+        }
+    )));
+    assert!(evs.iter().any(|e| matches!(
+        e,
+        Event::Hooked {
+            event: HookEvent::PreTool,
+            outcome: HookOutcome::Denied { .. },
+            ..
+        }
+    )));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn notify_approval_runs_detached_without_delaying_turn_and_reports_timeout() {
+    use std::time::{Duration, Instant};
+
+    use tongs_core::hooks::CommandHooks;
+    use tongs_core::tools::ShellEnv;
+    use tongs_core::units::Millis;
+
+    let dir = TempDir::new("notify-detached");
+    let seen_file = dir.path().join("notify_seen.json");
+    let fast_spec = HookSpec::new(
+        "fast-notify".into(),
+        HookEvent::Notify,
+        None,
+        vec![
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "cat > '{}' && printf 'arbitrary ignored stdout'",
+                seen_file.display()
+            ),
+        ],
+        Millis::new(2_000),
+        Vec::new(),
+    )
+    .unwrap();
+    let slow_spec = HookSpec::new(
+        "slow-notify".into(),
+        HookEvent::Notify,
+        None,
+        vec!["sh".into(), "-c".into(), "sleep 60".into()],
+        Millis::new(500),
+        Vec::new(),
+    )
+    .unwrap();
+    let hooks = Arc::new(
+        CommandHooks::new(
+            vec![fast_spec, slow_spec],
+            ShellEnv::new([("PATH", "/usr/bin:/bin")]),
+        )
+        .unwrap(),
+    );
+
+    // Approver that immediately approves the write call; if `notify` blocked `ask()`, the turn would take >= 500ms.
+    let r = rig()
+        .tools(Arc::new(AllowAll))
+        .hooks(hooks as Arc<dyn Hooks>)
+        .build(vec![
+            Step::reply(&[]).call(
+                "c1",
+                "write",
+                &json!({"path": "out.txt", "content": "hello\n"}),
+            ),
+            Step::reply(&["done"]),
+        ]);
+
+    let session = r.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+    let started = Instant::now();
+    let end = session
+        .prompt(UserInput::typed("write out.txt"), CancellationToken::new())
+        .await
+        .unwrap();
+    let turn_elapsed = started.elapsed();
+    assert_eq!(end.stop, Stop::EndTurn);
+    assert!(
+        turn_elapsed < Duration::from_millis(450),
+        "detached notify hook with 500ms timeout must NOT delay turn (took {turn_elapsed:?})"
+    );
+
+    // Wait up to 2 s for the detached slow notify hook to hit its 500 ms timeout and report hook_timeout.
+    let mut saw_timeout = false;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < deadline {
+        for ev in drain(&mut events) {
+            if matches!(
+                ev,
+                Event::Hooked {
+                    event: HookEvent::Notify,
+                    ref hook,
+                    outcome: HookOutcome::Failed {
+                        error: HookFailureKind::Timeout,
+                        ..
+                    },
+                    ..
+                } if hook == "slow-notify"
+            ) {
+                saw_timeout = true;
+            }
+        }
+        if saw_timeout {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        saw_timeout,
+        "detached slow notify hook must be killed at timeout and reported on the event stream"
+    );
+    let payload: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&seen_file).unwrap()).unwrap();
+    assert_eq!(payload["event"], "notify");
+    assert_eq!(payload["kind"], "approval");
+    assert!(payload["reason"].as_str().is_some_and(|s| !s.is_empty()));
+}
+
+#[tokio::test]
+async fn answer_only_phase_runs_user_prompt_once_and_does_not_bounce_stop_hook() {
+    let dir = TempDir::new("hooks-answer-only");
+    let hooks = Arc::new(ScriptedHooks::default());
+    *hooks.user_prompt.lock().unwrap() = Some(HookReport {
+        verdict: UserPromptVerdict::Pass {
+            additions: vec![HookText {
+                hook: "ctx".into(),
+                origin: HookOrigin::User,
+                text: "phase-one-context".into(),
+            }],
+        },
+        failures: Vec::new(),
+    });
+    let bounce = || HookReport {
+        verdict: StopVerdict::Continue {
+            hook: "gate".into(),
+            origin: HookOrigin::User,
+            reason: "keep polishing".into(),
+        },
+        failures: Vec::new(),
+    };
+    *hooks.stop.lock().unwrap() = vec![bounce(), bounce(), bounce(), bounce()];
+
+    let r = rig()
+        .tools(Arc::new(AllowAll))
+        .hooks(Arc::clone(&hooks) as Arc<dyn Hooks>)
+        .build(vec![
+            // Phase 1: bounced twice (STOP_RETURNS_MAX = 2), then accepted on the 3rd reply.
+            Step::reply(&["draft 1"]),
+            Step::reply(&["draft 2"]),
+            Step::reply(&["not json yet"]),
+            // Phase 2 (`answer_only` repair): single turn, tool_choice: "none", must not bounce.
+            Step::reply(&[r#"{"ok":true}"#]),
+        ]);
+    let session = r.harness.new_session(tool_spec(&dir)).await.unwrap();
+    let mut events = session.events();
+
+    let phase1 = session
+        .prompt(UserInput::typed("do the task"), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(phase1.stop, Stop::EndTurn);
+    assert_eq!(phase1.turns, STOP_RETURNS_MAX + 1);
+
+    let phase2 = session
+        .prompt(
+            UserInput::typed("repair into valid json").answer_only(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(phase2.stop, Stop::EndTurn);
+    assert_eq!(
+        phase2.turns, 1,
+        "answer-only phase must not be bounced into extra turns without tools"
+    );
+
+    let calls = hooks.calls();
+    let user_prompt_calls: Vec<&String> = calls
+        .iter()
+        .filter(|entry| entry.starts_with("user_prompt:"))
+        .collect();
+    assert_eq!(
+        user_prompt_calls,
+        vec!["user_prompt:do the task"],
+        "user_prompt hooks must run once in Phase 1 and not again in an answer_only Phase 2"
+    );
+
+    let seen = r.engine.seen();
+    assert_eq!(seen.len(), 4);
+    let repair_body = std::str::from_utf8(&seen[3].body).unwrap();
+    assert!(
+        repair_body.contains(r#""tool_choice":"none""#),
+        "Phase 2 must send tool_choice: none: {repair_body}"
+    );
+
+    let evs = drain(&mut events);
+    let bound_hits = evs
+        .iter()
+        .filter(|ev| {
+            matches!(
+                ev,
+                Event::Hooked {
+                    event: HookEvent::Stop,
+                    outcome: HookOutcome::StopBoundReached { .. },
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        bound_hits, 2,
+        "Phase 1 hits STOP_RETURNS_MAX once and Phase 2 observes Bounce::Not once"
+    );
+}

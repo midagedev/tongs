@@ -596,6 +596,55 @@ pub(crate) fn note_row(text: &str, width: u16, palette: Palette) -> Line {
     line.truncated(width)
 }
 
+/// One dim row for a lifecycle hook that added context or feedback: quiet, obeys `show.notes`, and cuts to width
+/// with an ellipsis.
+pub(crate) fn hook_note_row(text: &str, width: u16, palette: Palette) -> Line {
+    let mut line = Line::styled("· ", palette.style(Role::Faint));
+    line.push_text(&clean(text), palette.style(Role::Dim));
+    line.truncated(width)
+}
+
+/// Normal-weight rows for a flow-changing lifecycle hook action (such as sending the model back at stop or blocking
+/// a prompt): same visual weight as a tool row, wrapped cleanly so narrow terminals keep the reason, and never hidden
+/// by `show.notes`.
+pub(crate) fn hook_action_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    let room = width.saturating_sub(2).max(1);
+    let pieces = wrap_pieces(&[(clean(text), palette.style(Role::Text))], room);
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(at, piece)| {
+            let mut line = if at == 0 {
+                Line::styled("· ", palette.style(Role::Accent))
+            } else {
+                Line::styled("  ", Style::DEFAULT)
+            };
+            line.append(&piece);
+            line.truncated(width)
+        })
+        .collect()
+}
+
+/// Visible wrapped rows for a lifecycle hook that failed (bad exit, timeout, spawn error, or protocol error):
+/// never truncated and never hidden by `show.notes`.
+pub(crate) fn hook_failed_rows(text: &str, width: u16, palette: Palette) -> Vec<Line> {
+    let room = width.saturating_sub(2).max(1);
+    let pieces = wrap_pieces(&[(clean(text), palette.style(Role::Error))], room);
+    pieces
+        .into_iter()
+        .enumerate()
+        .map(|(at, piece)| {
+            let mut line = if at == 0 {
+                Line::styled("! ", palette.style(Role::Error).bold())
+            } else {
+                Line::styled("  ", Style::DEFAULT)
+            };
+            line.append(&piece);
+            line.truncated(width)
+        })
+        .collect()
+}
+
 /// The most rows a check line takes. A line is one page a row of the check's own words, and its verdict is at its end.
 // PIN(2026-12-13): design value. Three rows hold the longest line a check writes in the usual case (a page, the browser
 // that opened it and its verdict, about 80 characters) from 40 columns up; more rows would push the answer off a short
@@ -725,6 +774,10 @@ fn tool_end_marks(end: &ToolEnd) -> (&'static str, Role, String) {
         ToolEnd::Outcome(ToolOutcome::DeniedByRule) => {
             ("⊘ ", Role::Warn, "denied by rule".to_owned())
         }
+        ToolEnd::Outcome(ToolOutcome::DeniedByHook { hook, reason }) => {
+            let words = denied_by_hook_words(hook, reason.as_deref());
+            ("⊘ ", Role::Warn, words)
+        }
         ToolEnd::Outcome(ToolOutcome::PlanMode) => ("⊘ ", Role::Cold, "plan mode".to_owned()),
         ToolEnd::Outcome(ToolOutcome::NeedsApproval) => {
             ("⊘ ", Role::Warn, "needs approval".to_owned())
@@ -780,7 +833,27 @@ fn image_words(images: &[UiImage]) -> String {
     words
 }
 
-/// A finished tool call: `✓ shell cargo test  3s`, `✗ shell cargo test  exit 101  3s`, `⊘ shell rm -rf /  rejected`.
+/// Inline hook tags appended to a finished tool row (`· rewritten by hook <name>`, `· filtered by <name>`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HookTags<'a> {
+    pub(crate) rewritten: Option<&'a str>,
+    pub(crate) filtered: Option<&'a str>,
+}
+
+impl HookTags<'_> {
+    pub(crate) fn note(self) -> Option<String> {
+        let mut out = String::new();
+        if let Some(hook) = self.rewritten.map(clean).filter(|s| !s.is_empty()) {
+            out.push_str(" · rewritten by hook ");
+            out.push_str(&hook);
+        }
+        if let Some(hook) = self.filtered.map(clean).filter(|s| !s.is_empty()) {
+            out.push_str(" · filtered by ");
+            out.push_str(&hook);
+        }
+        (!out.is_empty()).then_some(out)
+    }
+}
 /// Only a call that ran and succeeded gets the check; each other ending has its own glyph and colour. A call that
 /// returned an image says what it is after its command (`✓ read shot.png  png 1280x800 · 94 KiB  12 ms`): the file,
 /// the format, the size in pixels and the size of the file on one row, and never the picture. The command is cut to
@@ -795,7 +868,35 @@ pub(crate) fn tool_done(
     palette: Palette,
 ) -> Line {
     let extra = image_words(images);
-    tool_done_extra(name, command, end, took, &extra, width, palette)
+    tool_done_extra(
+        name,
+        command,
+        end,
+        took,
+        &extra,
+        HookTags::default(),
+        width,
+        palette,
+    )
+}
+
+/// Like [`tool_done`], with optional inline hook tags (`· rewritten by hook <name>`, `· filtered by <name>`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches tool_done with inline hook tags"
+)]
+pub(crate) fn tool_done_annotated(
+    name: &str,
+    command: Option<&str>,
+    end: &ToolEnd,
+    took: Took,
+    images: &[UiImage],
+    tags: HookTags<'_>,
+    width: u16,
+    palette: Palette,
+) -> Line {
+    let extra = image_words(images);
+    tool_done_extra(name, command, end, took, &extra, tags, width, palette)
 }
 
 /// A finished open `read` call with its reported line count in `Role::Dim` (`✓ read grep.rs  412 lines  5 ms`).
@@ -818,31 +919,127 @@ pub(crate) fn tool_done_read(
         &ToolEnd::Outcome(ToolOutcome::Done { exit: None }),
         took,
         &count,
+        HookTags::default(),
         width,
         palette,
     )
 }
 
-/// Shared layout for [`tool_done`] and [`tool_done_read`]; `extra_ok` is shown in `Role::Dim` after the command
-/// when the call succeeded with no other outcome words.
+/// Formats the outcome phrase for a tool call denied by a `pre_tool` hook: `denied by hook <name>: <reason>`
+/// (or `denied by hook <name>` when no reason is present, or `denied by hook` when neither is present).
+///
+/// Single owner shared by tool rows (`tool_denied_by_hook`), `/inspect` (`state::tool_outcome_label`), and plain
+/// headless rows (`plain::tool_row_annotated`).
+pub(crate) fn denied_by_hook_words(hook: &str, reason: Option<&str>) -> String {
+    let hook = clean(hook);
+    let reason = reason.map(clean).filter(|s| !s.is_empty());
+    match (hook.is_empty(), reason) {
+        (true, None) => "denied by hook".to_owned(),
+        (true, Some(why)) => format!("denied by hook: {why}"),
+        (false, None) => format!("denied by hook {hook}"),
+        (false, Some(why)) => format!("denied by hook {hook}: {why}"),
+    }
+}
+
+/// Renders a single-row tool call denied by a `pre_tool` hook:
+/// `⊘ <tool> <target> · denied by hook <name>: <reason>`.
+///
+/// Always stays on one row (no second hook row and no third reason row). On narrow screens, preserves `⊘ <tool>` and
+/// `denied by hook <name>` first, trimming `<target>` and then `<reason>` with an ellipsis.
+fn tool_denied_by_hook(
+    name: &str,
+    command: Option<&str>,
+    hook: &str,
+    reason: Option<&str>,
+    width: u16,
+    palette: Palette,
+) -> Line {
+    let hook_clean = clean(hook);
+    let full_denial = denied_by_hook_words(hook, reason);
+    let min_denial = if hook_clean.is_empty() {
+        "denied by hook".to_owned()
+    } else {
+        format!("denied by hook {hook_clean}")
+    };
+    let sep = " · ";
+    let sep_w = display_width(sep);
+    let full_tail_w = sep_w + display_width(&full_denial);
+    let min_tail_w = sep_w + display_width(&min_denial);
+
+    let mut line = Line::styled("⊘ ", palette.style(Role::Warn));
+    let name_line = Line::styled(&clean(name), palette.style(Role::Text).bold())
+        .truncated(width.saturating_sub(line.width()));
+    line.append(&name_line);
+
+    if let Some(cmd) = command.map(clean).filter(|s| !s.is_empty()) {
+        let cmd_w = display_width(&cmd);
+        let room_with_full = width.saturating_sub(line.width() + 1 + full_tail_w);
+        let room_with_min = width.saturating_sub(line.width() + 1 + min_tail_w);
+        let cmd_room = if cmd_w <= room_with_full {
+            cmd_w
+        } else if room_with_full >= 4 {
+            room_with_full
+        } else {
+            room_with_min
+        };
+        if cmd_room >= 4 {
+            let shown = Line::styled(&cmd, palette.style(Role::Code)).truncated(cmd_room);
+            if !shown.is_empty() {
+                line.push_text(" ", palette.style(Role::Text));
+                line.append(&shown);
+            }
+        }
+    }
+
+    let rem = width.saturating_sub(line.width());
+    if rem > sep_w {
+        line.push_text(sep, palette.style(Role::Faint));
+        let denial_room = width.saturating_sub(line.width());
+        let chosen = if display_width(&full_denial) <= denial_room {
+            &full_denial
+        } else if display_width(&min_denial) <= denial_room
+            && denial_room < display_width(&min_denial) + 4
+        {
+            &min_denial
+        } else {
+            &full_denial
+        };
+        let denial_line = Line::styled(chosen, palette.style(Role::Warn)).truncated(denial_room);
+        line.append(&denial_line);
+    }
+    line.truncated(width)
+}
+
+/// Shared layout for [`tool_done`], [`tool_done_annotated`], and [`tool_done_read`]; `extra_ok` is shown in `Role::Dim`
+/// after the command when the call succeeded with no other outcome words, and `tags` appends rewrite/filter notes.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal row layout helper shared across tool_done variants"
+)]
 fn tool_done_extra(
     name: &str,
     command: Option<&str>,
     end: &ToolEnd,
     took: Took,
     extra_ok: &str,
+    tags: HookTags<'_>,
     width: u16,
     palette: Palette,
 ) -> Line {
+    if let ToolEnd::Outcome(ToolOutcome::DeniedByHook { hook, reason }) = end {
+        return tool_denied_by_hook(name, command, hook, reason.as_deref(), width, palette);
+    }
     let (glyph, role, mut words) = tool_end_marks(end);
     // Images or a read's line count are the words of a call that ran and succeeded; no other ending shows them.
     if role == Role::Ok && words.is_empty() && !extra_ok.is_empty() {
         extra_ok.clone_into(&mut words);
     }
-    let outcome = if words.is_empty() {
-        String::new()
-    } else {
-        format!("  {words}")
+    let hook_note = tags.note();
+    let outcome = match (words.is_empty(), &hook_note) {
+        (true, None) => String::new(),
+        (false, None) => format!("  {words}"),
+        (true, Some(note)) => note.clone(),
+        (false, Some(note)) => format!("  {words}{note}"),
     };
     let time = took.words();
     let time = if time.is_empty() {
@@ -877,23 +1074,30 @@ fn tool_done_extra(
 }
 
 /// A finished write or edit call with its change size in `Role::Dim` (`✓ edit src/parse.rs +2  11 ms`).
+#[expect(
+    clippy::too_many_arguments,
+    reason = "tool_done_sized accepts an optional post_tool filter tag beside change size"
+)]
 pub(crate) fn tool_done_sized(
     name: &str,
     command: Option<&str>,
     size: Option<&str>,
     end: &ToolEnd,
     took: Took,
+    tags: HookTags<'_>,
     width: u16,
     palette: Palette,
 ) -> Line {
     let Some(size) = size.filter(|s| !s.is_empty()) else {
-        return tool_done(name, command, end, took, &[], width, palette);
+        return tool_done_annotated(name, command, end, took, &[], tags, width, palette);
     };
     let (glyph, role, words) = tool_end_marks(end);
-    let outcome = if words.is_empty() {
-        String::new()
-    } else {
-        format!("  {words}")
+    let hook_note = tags.note();
+    let outcome = match (words.is_empty(), &hook_note) {
+        (true, None) => String::new(),
+        (false, None) => format!("  {words}"),
+        (true, Some(note)) => note.clone(),
+        (false, Some(note)) => format!("  {words}{note}"),
     };
     let time = took.words();
     let time = if time.is_empty() {
@@ -2073,7 +2277,7 @@ mod tests {
     /// (`2500..254B`), `╭ ╰` 1155 (`2550..2573`), `█ ▍ ▎ ▏` 1157 (`2580..258F`), `○` 1177 (`25CB`), `◐ ●` 1179
     /// (`25CE..25D1`). The narrow glyphs the drawings use, all `N`: `∙` 1077 (`2216..2219`), `╸ ╺` 1156 (`2574..257F`),
     /// `▐ ░` 1158 (`2590..2591`) and the quadrants 1160 (`2596..259F`).
-    const STILL_AMBIGUOUS: [(&str, &str); 18] = [
+    const STILL_AMBIGUOUS: [(&str, &str); 19] = [
         // 2026-12-13: the terminal's title ([`crate::title`]) is text a tab bar draws, not a row of the screen; its `·` and the
         // `●` mark are the glyphs the status line already uses.
         ("title.rs", "·●…"),
@@ -2083,6 +2287,8 @@ mod tests {
         // for read line ranges (`grep.rs:120–180`).
         ("cards.rs", "·×–─┬┴╰○◐…"),
         ("esc.rs", "⇧"),
+        // 2026-12-14: `/inspect` shows filtered tool output sizes as `48,112 → 2,040 bytes`, using the arrow `view.rs` already draws.
+        ("inspect.rs", "→"),
         // 2026-12-13: the `… N more` line of a menu's window ([`crate::layout::window`]), the same mark `approval.rs` draws
         // for the rows of a card it cuts, and the `↑ N lines above` line over the status rule ([`crate::layout`]): the arrow
         // `view.rs` and `approval.rs` already draw.

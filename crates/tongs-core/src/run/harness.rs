@@ -13,6 +13,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::engine::{Engine, EngineId};
 use crate::entry::{ApproverKind, EnvName, Folder, HeaderEntry, PolicyEvent, Why};
 use crate::facts::{EngineFacts, Fact, Facts, ThinkingBudget};
+use crate::hooks::{Hooks, NoHooks};
 use crate::ids::{Ids, SessionId};
 use crate::journal::{Journal, JournalError};
 use crate::sight::Sight;
@@ -155,6 +156,8 @@ pub struct HarnessConfig {
     limits: Limits,
     /// The tools sessions may list, and how their calls are approved and run.
     tools: Option<Toolset>,
+    /// Lifecycle hooks supplied by the host (default: [`NoHooks`]).
+    hooks: Arc<dyn Hooks>,
 }
 
 /// The tools a harness offers its sessions and how their calls are approved and run (design §7, §11.1): the registry
@@ -384,7 +387,16 @@ impl HarnessConfig {
             vision: BTreeMap::new(),
             limits: Limits::default(),
             tools: None,
+            hooks: Arc::new(NoHooks),
         }
+    }
+
+    /// Sets the lifecycle hooks runner for sessions built by this harness. Without it [`NoHooks`] is used, starting no
+    /// processes and leaving requests and journals byte-identical.
+    #[must_use]
+    pub fn hooks(mut self, hooks: Arc<dyn Hooks>) -> Self {
+        self.hooks = hooks;
+        self
     }
 
     /// Sets the tools sessions may list (from M2a). Without it a session lists none, and every call the model makes
@@ -642,6 +654,7 @@ impl Harness {
                 blobs: config.blobs,
                 limits: config.limits,
                 tools,
+                hooks: config.hooks,
             }),
         })
     }

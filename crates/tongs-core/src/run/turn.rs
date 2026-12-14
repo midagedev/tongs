@@ -32,11 +32,16 @@ use crate::engine::{
     ToolName,
 };
 use crate::entry::{
-    AssistantEntry, CutEntry, EmptyEntry, Ended, Entry, EntryBody, FactSource, NOTE_LEAD,
-    NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry, Reask, RefusedEntry, Sent, UserEntry,
+    AssistantEntry, CutEntry, EmptyEntry, Ended, Entry, EntryBody, FactSource, HookEntry,
+    NOTE_LEAD, NoteEntry, NoteKind, Origin, PartialEntry, PolicyEntry, Reask, RefusedEntry, Sent,
+    UserEntry,
 };
-use crate::events::{Channel, Event, Refusal, TurnEnd, Wait};
+use crate::events::{Channel, Event, HookOutcome, Refusal, TurnEnd, Wait};
 use crate::facts::EngineFacts;
+use crate::hooks::{
+    CompactTrigger, HookContext, HookEvent, HookFailureRecord, HookText, SessionStartInput,
+    SessionStartSource, UserPromptInput, UserPromptVerdict, format_hook_entry_text, head_line,
+};
 use crate::ids::EntryId;
 use crate::journal::JournalError;
 use crate::outcome::{Prior, Reused, Usage, Verdict};
@@ -462,6 +467,7 @@ fn prompt_of(entry: &Entry) -> Option<Tokens> {
         | EntryBody::User(_)
         | EntryBody::Command(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Cut(_)
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
@@ -473,6 +479,7 @@ fn prompt_of(entry: &Entry) -> Option<Tokens> {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => None,
     }
 }
@@ -499,6 +506,8 @@ pub(super) struct Run<'s, 'c> {
     pub(super) made: Made,
     /// Whether the run has asked the model once more about the todo items left ([`crate::todo::Nudge::Once`]).
     pub(super) nudged: Nudged,
+    /// Number of times `stop` hooks have sent the model back to work in this run.
+    pub(super) stop_hook_returns: u32,
 }
 
 impl<'s, 'c> Run<'s, 'c> {
@@ -510,6 +519,7 @@ impl<'s, 'c> Run<'s, 'c> {
             earlier: Earlier::NoAnswer,
             made: Made::default(),
             nudged: Nudged::NotNudged,
+            stop_hook_returns: 0,
         }
     }
 
@@ -526,6 +536,195 @@ impl<'s, 'c> Run<'s, 'c> {
         })
     }
 
+    /// Common context passed to lifecycle hooks for this session.
+    pub(super) fn hook_context(&self) -> HookContext {
+        HookContext {
+            session_id: self.state.journal.session(),
+            work_folder: self.state.hook_work_folder(),
+        }
+    }
+
+    /// Emits [`Event::Hooked`] failure rows for any non-fatal hook failures reported on `event`.
+    pub(super) fn emit_hook_failures(
+        &self,
+        event: HookEvent,
+        tool: Option<&ToolName>,
+        failures: Vec<HookFailureRecord>,
+    ) {
+        for record in failures {
+            self.ctx.events.send(Event::Hooked {
+                event,
+                hook: record.hook,
+                origin: record.origin,
+                tool: tool.cloned(),
+                entry: None,
+                outcome: HookOutcome::Failed {
+                    error: record.failure.kind,
+                    detail: record.failure.detail,
+                },
+            });
+        }
+    }
+
+    /// Appends one model-facing `hook` entry to the path and emits [`Event::Hooked`] with [`HookOutcome::Added`].
+    pub(super) async fn append_hook_addition(
+        &mut self,
+        event: HookEvent,
+        tool: Option<ToolName>,
+        addition: HookText,
+    ) -> Result<Arc<Entry>, JournalError> {
+        let head = head_line(&addition.text);
+        let label = crate::hooks::hook_label(&addition.hook, addition.origin);
+        let text = format_hook_entry_text(event, &label, tool.as_ref(), &addition.text);
+        let entry = self
+            .append_path(EntryBody::Hook(HookEntry {
+                event,
+                hook: addition.hook.clone(),
+                origin: addition.origin,
+                tool: tool.clone(),
+                stop_return: None,
+                text,
+            }))
+            .await?;
+        self.ctx.events.send(Event::Hooked {
+            event,
+            hook: addition.hook,
+            origin: addition.origin,
+            tool,
+            entry: Some(entry.id),
+            outcome: HookOutcome::Added { head },
+        });
+        Ok(entry)
+    }
+
+    /// Runs `session_start` hooks for `source` when configured, appending any returned context entries.
+    pub(super) async fn run_session_start_hooks(
+        &mut self,
+        source: SessionStartSource,
+        mut last: Arc<Entry>,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<Entry>, JournalError> {
+        if !self.ctx.seats.hooks.has_hooks(HookEvent::SessionStart) {
+            return Ok(last);
+        }
+        let input = SessionStartInput {
+            ctx: self.hook_context(),
+            source,
+        };
+        let report = self.ctx.seats.hooks.session_start(&input, cancel).await;
+        self.emit_hook_failures(HookEvent::SessionStart, None, report.failures);
+        if cancel.is_cancelled() {
+            return Ok(last);
+        }
+        for addition in report.verdict.additions {
+            last = self
+                .append_hook_addition(HookEvent::SessionStart, None, addition)
+                .await?;
+        }
+        Ok(last)
+    }
+
+    /// Runs `user_prompt` hooks before the prompt enters the journal; returns context additions or [`RunError::PromptBlocked`].
+    async fn run_user_prompt_hooks(
+        &self,
+        input: &UserInput,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<HookText>, RunError> {
+        if !self.ctx.seats.hooks.has_hooks(HookEvent::UserPrompt) {
+            return Ok(Vec::new());
+        }
+        let prompt = input
+            .parts()
+            .iter()
+            .map(|part| part.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        let hook_input = UserPromptInput {
+            ctx: self.hook_context(),
+            prompt,
+        };
+        let report = self.ctx.seats.hooks.user_prompt(&hook_input, cancel).await;
+        self.emit_hook_failures(HookEvent::UserPrompt, None, report.failures);
+        if cancel.is_cancelled() {
+            return Ok(Vec::new());
+        }
+        match report.verdict {
+            UserPromptVerdict::Pass { additions } => Ok(additions),
+            UserPromptVerdict::Block {
+                hook,
+                origin,
+                reason,
+            } => {
+                self.ctx.events.send(Event::Hooked {
+                    event: HookEvent::UserPrompt,
+                    hook: hook.clone(),
+                    origin,
+                    tool: None,
+                    entry: None,
+                    outcome: HookOutcome::Blocked {
+                        head: head_line(&reason),
+                    },
+                });
+                Err(RunError::PromptBlocked {
+                    hook: crate::hooks::hook_label(&hook, origin),
+                    reason,
+                })
+            }
+        }
+    }
+
+    /// Checks sendability, runs `user_prompt` hooks (before any journal write), records start policy, runs
+    /// `session_start` hooks, and enters the user's prompt. Returns `Ok(Err(run_end))` if cancelled while hooks ran.
+    ///
+    /// An [`TurnMode::AnswerOnly`] prompt (such as `--output-schema`'s Phase 2 repair turn) is a continuation of the
+    /// same run with `tool_choice: "none"`, not a new user prompt, so `user_prompt` hooks run once per run (in Phase 1)
+    /// and are skipped for answer-only phases.
+    async fn enter_with_hooks(
+        &mut self,
+        input: Option<UserInput>,
+        cancel: &CancellationToken,
+    ) -> Result<Result<Arc<Entry>, RunEnd>, RunError> {
+        let mut last = self.tip_entry()?;
+        // A path whose image cannot be had, or that the engine cannot see, is not sent, and nothing is written for it:
+        // not the input, not a policy.
+        self.sendable_to_engine()?;
+        let prompt_additions = match &input {
+            Some(user_input)
+                if user_input.mode() == TurnMode::Normal
+                    && self.ctx.seats.hooks.has_hooks(HookEvent::UserPrompt) =>
+            {
+                let additions = self.run_user_prompt_hooks(user_input, cancel).await?;
+                if cancel.is_cancelled() {
+                    return Ok(Err(RunEnd {
+                        stop: Stop::Cancelled,
+                        turns: 0,
+                        last,
+                    }));
+                }
+                additions
+            }
+            Some(_) | None => Vec::new(),
+        };
+        self.policy_start().await?;
+        if input.is_some()
+            && let Some(source) = self.state.start_hook.take()
+            && self.ctx.seats.hooks.has_hooks(HookEvent::SessionStart)
+        {
+            last = self.run_session_start_hooks(source, last, cancel).await?;
+            if cancel.is_cancelled() {
+                return Ok(Err(RunEnd {
+                    stop: Stop::Cancelled,
+                    turns: 0,
+                    last,
+                }));
+            }
+        }
+        if let Some(input) = input {
+            last = self.enter(input, prompt_additions, last).await?;
+        }
+        Ok(Ok(last))
+    }
+
     /// The run from its input to its end, before the closing sync: the input appended, then turn after turn until an
     /// answer without calls, a limit, the token or a failure.
     async fn turns(
@@ -533,15 +732,11 @@ impl<'s, 'c> Run<'s, 'c> {
         input: Option<UserInput>,
         cancel: &CancellationToken,
     ) -> Result<RunEnd, RunError> {
-        let mut last = self.tip_entry()?;
-        // A path whose image cannot be had, or that the engine cannot see, is not sent, and nothing is written for it:
-        // not the input, not a policy.
-        self.sendable_to_engine()?;
-        self.policy_start().await?;
         let mode = input.as_ref().map_or(TurnMode::Normal, UserInput::mode);
-        if let Some(input) = input {
-            last = self.enter(input, last).await?;
-        }
+        let mut last = match self.enter_with_hooks(input, cancel).await? {
+            Ok(last) => last,
+            Err(ended) => return Ok(ended),
+        };
         let ctx = self.ctx;
         let limits = &ctx.seats.limits;
         let max_turns = mode.max_turns(limits.turns);
@@ -602,7 +797,14 @@ impl<'s, 'c> Run<'s, 'c> {
             last = Arc::clone(&decided.entry);
             cuts = cuts.after(&decided.then);
             let calls = match self
-                .after_answer(decided.then, ask, turns, cuts, &mut last, cancel)
+                .after_answer(
+                    decided.then,
+                    ask,
+                    (turns, max_turns),
+                    cuts,
+                    &mut last,
+                    cancel,
+                )
                 .await?
             {
                 Next::Calls(calls) => {
@@ -657,14 +859,20 @@ impl<'s, 'c> Run<'s, 'c> {
         Ok(RunEnd { stop, turns, last })
     }
 
-    /// What `then`, the answer to a request `ask` made in turn `turns` after `cuts` cut answers in a row, leaves the loop
-    /// to do besides running calls (design §6.2, §6.3): the stop check of an answer that ended its turn, the re-ask of an
-    /// empty one, the go-on of a cut one. `last`, the path's tip, moves with every entry written here.
+    /// What `then`, the answer to a request `ask` made in turn `turns` (against the mode's `max_turns`) after `cuts`
+    /// cut answers in a row, leaves the loop to do besides running calls (design §6.2, §6.3): the stop check of an
+    /// answer that ended its turn, the re-ask of an empty one, the go-on of a cut one. `last`, the path's tip, moves
+    /// with every entry written here.
+    ///
+    /// Using `max_turns` (which is `1` for [`TurnMode::AnswerOnly`]) keeps an answer-only phase such as
+    /// `--output-schema`'s repair turn from bouncing: `left` is `false` on turn 1, so `stop` hooks run observe-only
+    /// (`Bounce::Not`) and never send the model back into another turn without tools (and never exceed the stop-return
+    /// bound).
     async fn after_answer(
         &mut self,
         then: Then,
         ask: Ask,
-        turns: u32,
+        (turns, max_turns): (u32, u32),
         cuts: Cuts,
         last: &mut Arc<Entry>,
         cancel: &CancellationToken,
@@ -675,7 +883,7 @@ impl<'s, 'c> Run<'s, 'c> {
         Ok(match then {
             // An answer that ended its turn by itself: the inbox, then the stop check, decide (`Run::ended`).
             Then::Stop(Stop::EndTurn) => {
-                let left = turns < limits.turns;
+                let left = turns < max_turns;
                 match self.ended(last, last_turn, left, cancel).await? {
                     Some(stop) => Next::Stop(stop),
                     None => Next::Ask(ask.after_readable()),
@@ -701,7 +909,7 @@ impl<'s, 'c> Run<'s, 'c> {
                 if let Some(calls) = calls {
                     *last = self.cut(calls).await?;
                 }
-                let room = Room::after(turns, limits.turns, cancel.is_cancelled());
+                let room = Room::after(turns, max_turns, cancel.is_cancelled());
                 if last_turn {
                     Next::Stop(Stop::TurnLimit)
                 } else if cuts.spent(limits.cuts) || room == Room::Spent {
@@ -743,7 +951,10 @@ impl<'s, 'c> Run<'s, 'c> {
         let Some(limit) = line.room(prompt) else {
             return stopped(self, no_room_refusal(line, prompt));
         };
-        match self.summarized(cut, Some(limit), cancel).await {
+        match self
+            .summarized(cut, Some(limit), CompactTrigger::Auto, cancel)
+            .await
+        {
             Ok(Summarized::Written(header)) => {
                 Ok(Upkept::Goes(Rounds::Compacted(line), Some(header)))
             }
@@ -821,12 +1032,13 @@ impl<'s, 'c> Run<'s, 'c> {
         Err(self.refusal_of(error))
     }
 
-    /// Appends the run's input after `last`: a cut answer carried first, then the notes due, then the person's parts, then
-    /// the todo block when one is due ([`Run::todo_note`]), at the tail of the message. The answer is the last entry
-    /// written.
+    /// Appends the run's input after `last`: a cut answer carried first, then the notes due, then any `user_prompt`
+    /// hook context entries, then the person's parts, then the todo block when one is due ([`Run::todo_note`]), at the
+    /// tail of the message. The answer is the last entry written.
     async fn enter(
         &mut self,
         input: UserInput,
+        prompt_additions: Vec<HookText>,
         mut last: Arc<Entry>,
     ) -> Result<Arc<Entry>, JournalError> {
         self.carry_cut().await?;
@@ -835,6 +1047,11 @@ impl<'s, 'c> Run<'s, 'c> {
         last = self.tell_time(last).await?;
         for note in notes {
             last = self.append_note(note).await?;
+        }
+        for addition in prompt_additions {
+            last = self
+                .append_hook_addition(HookEvent::UserPrompt, None, addition)
+                .await?;
         }
         for part in parts {
             last = self.append_path(EntryBody::User(part)).await?;
@@ -954,7 +1171,10 @@ impl<'s, 'c> Run<'s, 'c> {
     }
 
     /// Appends a path entry at the tip and moves the projection and the tally over it.
-    async fn append_path(&mut self, body: EntryBody) -> Result<Arc<Entry>, JournalError> {
+    pub(super) async fn append_path(
+        &mut self,
+        body: EntryBody,
+    ) -> Result<Arc<Entry>, JournalError> {
         self.append_path_as(body, Durability::Written).await
     }
 
@@ -989,6 +1209,7 @@ impl<'s, 'c> Run<'s, 'c> {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Empty(_)
@@ -998,7 +1219,8 @@ impl<'s, 'c> Run<'s, 'c> {
             | EntryBody::Policy(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
-            | EntryBody::Todo(_) => None,
+            | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_) => None,
         };
         self.state.requests.advance(&entry);
         self.state.todo.observe_path(&entry, tail_depth);

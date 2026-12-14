@@ -39,6 +39,8 @@ mod facts;
 mod floors;
 #[path = "run_api/folder.rs"]
 mod folder;
+#[path = "run_api/hooks.rs"]
+mod hooks;
 #[path = "run_api/inbox.rs"]
 mod inbox;
 #[path = "run_api/m0.rs"]

@@ -27,17 +27,20 @@ pub(crate) enum Refusal {
     Remembered,
     /// A deny rule of the config file matches it.
     DeniedByRule,
+    /// A `pre_tool` hook denied it.
+    DeniedByHook,
     /// The mode is `plan`, which runs nothing that changes anything.
     PlanMode,
 }
 
 impl Refusal {
-    /// The name the result gives the kind: the model's own for the three the core names.
+    /// The name the result gives the kind: the model's own for the core-named ones.
     pub(crate) const fn name(self) -> &'static str {
         match self {
             Self::NeedsApproval => NEEDS_APPROVAL,
             Self::Remembered => "rejected_before",
             Self::DeniedByRule => Bar::DENIED_BY_RULE,
+            Self::DeniedByHook => Bar::DENIED_BY_HOOK,
             Self::PlanMode => Bar::PLAN_MODE,
         }
     }
@@ -54,6 +57,7 @@ impl Refusal {
             CallOutcome::Rejected { .. } => Some(Self::Remembered),
             CallOutcome::Failed { error, .. } => match error.as_str() {
                 Bar::DENIED_BY_RULE => Some(Self::DeniedByRule),
+                Bar::DENIED_BY_HOOK => Some(Self::DeniedByHook),
                 Bar::PLAN_MODE => Some(Self::PlanMode),
                 _ => None,
             },
@@ -72,6 +76,7 @@ struct Counts {
     needs_approval: u32,
     remembered: u32,
     denied_by_rule: u32,
+    denied_by_hook: u32,
     plan_mode: u32,
 }
 
@@ -82,23 +87,26 @@ impl Counts {
             Refusal::NeedsApproval => &mut self.needs_approval,
             Refusal::Remembered => &mut self.remembered,
             Refusal::DeniedByRule => &mut self.denied_by_rule,
+            Refusal::DeniedByHook => &mut self.denied_by_hook,
             Refusal::PlanMode => &mut self.plan_mode,
         };
         *count = count.saturating_add(1);
     }
 
     /// Each kind with its count, in the order the result lists them.
-    const fn each(&self) -> [(Refusal, u32); 4] {
+    const fn each(&self) -> [(Refusal, u32); 5] {
         let Self {
             needs_approval,
             remembered,
             denied_by_rule,
+            denied_by_hook,
             plan_mode,
         } = self;
         [
             (Refusal::NeedsApproval, *needs_approval),
             (Refusal::Remembered, *remembered),
             (Refusal::DeniedByRule, *denied_by_rule),
+            (Refusal::DeniedByHook, *denied_by_hook),
             (Refusal::PlanMode, *plan_mode),
         ]
     }
@@ -286,6 +294,7 @@ impl Tally {
             }
             Event::RunStarted { .. }
             | Event::Noted { .. }
+            | Event::Hooked { .. }
             | Event::Received { .. }
             | Event::InboxRefused { .. }
             | Event::Posted { .. }
@@ -334,7 +343,7 @@ impl Tally {
     }
 
     /// How many calls were refused for each kind, in the order the result lists them.
-    pub(crate) const fn refusals_by_kind(&self) -> [(Refusal, u32); 4] {
+    pub(crate) const fn refusals_by_kind(&self) -> [(Refusal, u32); 5] {
         self.refused.each()
     }
 

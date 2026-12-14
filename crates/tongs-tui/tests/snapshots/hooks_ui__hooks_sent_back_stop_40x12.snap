@@ -1,0 +1,21 @@
+---
+source: crates/tongs-tui/tests/hooks_ui.rs
+expression: text
+---
+
+   ▝▖
+   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
+  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▜   ▛   qwen3.8-27b ∙ bloomery
+
+› implement the parser
+
+Done implementing the parser.
+
+· hook verify sent the model back (1 of
+  2): run cargo test before finishing
+working (0s) ───────────────────────────
+›
+  esc stop  ^T tree          qwen3.8-27b
+--
+cursor (2, 10)

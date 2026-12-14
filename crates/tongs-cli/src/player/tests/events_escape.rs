@@ -12,8 +12,9 @@ use tongs_core::compaction::{Again, Kept};
 use tongs_core::engine::{CallId, EngineId, ModelName, ServerError, ToolName};
 use tongs_core::entry::{Ended, ErrorName, HeadName, NoteKind, ToolResult};
 use tongs_core::events::{
-    ApprovalAnswer, CallOutcome, Event, Refusal, RetryCause, RunStart, TurnEnd, Wait,
+    ApprovalAnswer, CallOutcome, Event, HookOutcome, Refusal, RetryCause, RunStart, TurnEnd, Wait,
 };
+use tongs_core::hooks::HookEvent;
 use tongs_core::ids::EntryId;
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef};
 use tongs_core::inbox::{Offset, Sender};
@@ -556,10 +557,34 @@ fn session_cases() -> Vec<Case> {
     ]
 }
 
+/// Lifecycle hook events carrying arbitrary hook names, tool names, and failure details.
+fn hook_cases() -> Vec<Case> {
+    vec![(
+        "hooked",
+        Event::Hooked {
+            event: HookEvent::PreTool,
+            hook: HAZARD.to_owned(),
+            origin: tongs_core::hooks::HookOrigin::User,
+            tool: Some(tool()),
+            entry: None,
+            outcome: HookOutcome::Failed {
+                error: tongs_core::hooks::HookFailureKind::Exit,
+                detail: HAZARD.to_owned(),
+            },
+        },
+        places(&[
+            ("/hook", HAZARD),
+            ("/tool", HAZARD),
+            ("/outcome/detail", HAZARD),
+        ]),
+    )]
+}
+
 #[test]
 fn every_kind_s_line_on_standard_error_is_written_out_and_reads_back_as_the_event() {
     let all: Vec<Case> = run_cases()
         .into_iter()
+        .chain(hook_cases())
         .chain(call_cases())
         .chain(approval_cases())
         .chain(session_cases())

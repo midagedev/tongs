@@ -241,6 +241,28 @@ impl State {
             },
             // The Agent Skills catalog is the host's to report: the command asks, and the answer is drawn when it comes.
             Command::Skills => Answered::Used(vec![Effect::ListSkills]),
+            // The lifecycle hooks listing is the host's to report; `trust [hash]` / `untrust` manage repository hooks.
+            Command::Hooks(None) => Answered::Used(vec![Effect::ListHooks]),
+            Command::Hooks(Some(word)) => {
+                let parts: Vec<&str> = word.as_str().split_whitespace().collect();
+                match parts.as_slice() {
+                    ["trust"] => {
+                        Answered::Used(vec![Effect::TrustProjectHooks { confirm_hash: None }])
+                    }
+                    ["trust", hash] => Answered::Used(vec![Effect::TrustProjectHooks {
+                        confirm_hash: Some((*hash).to_owned()),
+                    }]),
+                    ["untrust"] => Answered::Used(vec![Effect::UntrustProjectHooks]),
+                    _ => self.refuse(&(
+                        format!(
+                            "unknown_hooks_action: `/hooks {}` is not a hooks command",
+                            word.as_str()
+                        ),
+                        "use `/hooks`, `/hooks trust`, `/hooks trust <hash>`, or `/hooks untrust`"
+                            .to_owned(),
+                    )),
+                }
+            }
             // The speed of the requests is the host's to read, from what it kept and the journal: the command asks.
             Command::Stats => Answered::Used(vec![Effect::ListStats]),
             // The settings in force are the host's to read: the command asks, and the answer is drawn when it comes.

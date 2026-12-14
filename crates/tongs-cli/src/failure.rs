@@ -11,6 +11,7 @@ use tongs_core::engine::EngineError;
 use tongs_core::engine::openai::{ConnectError, OpenAiError, ServerState, SetupError};
 use tongs_core::events::Refusal;
 use tongs_core::facts::FactError;
+use tongs_core::hooks::HookConfigError;
 use tongs_core::ids::{IdsError, ParseIdError, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::mcp::McpError;
@@ -165,6 +166,8 @@ pub(crate) enum Failure {
     Mail(mail::Failed),
     /// The built-in tools could not be made.
     Tools(ToolError),
+    /// Configured lifecycle hooks failed validation when building the runner.
+    Hooks(HookConfigError),
     /// A server of the config file has a name the core's MCP client refuses: the file's rule and the client's are the
     /// same rule, so this is a disagreement between them.
     McpName(McpError),
@@ -500,6 +503,7 @@ fn of_run(error: &RunError) -> Exit {
         | RunError::ImagesNeedSight { .. }
         | RunError::ImageRefused { .. } => Exit::BadScript,
         RunError::Unreadable { .. } => Exit::Protocol,
+        RunError::PromptBlocked { .. } => Exit::Refused,
         // `tongs run` has no approver, and a name the run writes breaking its rule is a build defect (the core's own
         // words): none is the user's to fix. A compaction's refusal does not reach here either: a run's own compaction
         // that fails is a `compaction_stopped` event and the run goes on, and the one after a whole answer is the
@@ -571,6 +575,7 @@ impl Failure {
             | Self::Memory(_)
             | Self::OutputSchemaRead { .. }
             | Self::OutputSchema { .. }
+            | Self::Hooks(_)
             // The inbox the person named cannot be read at its end, or a request field failed wire validation.
             | Self::Session(SessionError::Inbox(_) | SessionError::Wire(_))
             | Self::DumbTerminal { .. } => Exit::Config,
@@ -981,6 +986,7 @@ impl fmt::Display for Failure {
             Self::Memory(error) => error.fmt(f),
             Self::Mail(error) => error.fmt(f),
             Self::Tools(error) => write!(f, "internal: the built-in tools could not be made: {error} — this is a defect in tongs; report it"),
+            Self::Hooks(error) => fmt::Display::fmt(error, f),
             Self::McpName(error) => mcp_name(f, error),
             Self::NotATerminal => f.write_str(
                 "not_a_terminal: tongs chat draws on a terminal, and standard input or output is not one — run it in a terminal, or use tongs run for a script",

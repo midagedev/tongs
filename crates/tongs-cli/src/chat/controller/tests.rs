@@ -3851,10 +3851,10 @@ fn the_breadcrumb_glows_for_a_move_and_its_last_frame_is_drawn() {
     drop(rig.chat.actions());
     let now = rig.at();
     rig.chat.wake(
-        Wake::Refreshed(Ok(Refreshed {
+        Wake::Refreshed(Ok(Box::new(Refreshed {
             shown: at_one(&Target::Branch(entry(12))),
             ..Refreshed::default()
-        })),
+        }))),
         now,
     );
     assert!(
@@ -4101,10 +4101,10 @@ fn glow_after_a_refresh_taking(refresh_ms: u64) -> u64 {
     rig.now += refresh_ms;
     let now = rig.at();
     rig.chat.wake(
-        Wake::Refreshed(Ok(Refreshed {
+        Wake::Refreshed(Ok(Box::new(Refreshed {
             shown: at_one(&Target::Branch(entry(12))),
             ..Refreshed::default()
-        })),
+        }))),
         now,
     );
     let lit = rig.now;
@@ -6221,5 +6221,95 @@ mod shed_tree {
             reopened_actions.is_empty(),
             "reopening already-hydrated tree needs no extra refresh: {reopened_actions:?}"
         );
+    }
+
+    #[test]
+    fn blocked_prompt_hook_draws_one_plain_row_without_prompt_blocked_identifier() {
+        use tongs_core::events::HookOutcome;
+        use tongs_core::hooks::{HookEvent, HookOrigin};
+
+        let mut rig = Rig::new();
+        rig.typed("secret prompt");
+        rig.key(Key::plain(KeyCode::Enter));
+        assert_eq!(rig.prompts().len(), 1, "prompt started");
+
+        rig.core(&Event::Hooked {
+            event: HookEvent::UserPrompt,
+            hook: "secret-guard".to_owned(),
+            origin: HookOrigin::Project,
+            tool: None,
+            entry: None,
+            outcome: HookOutcome::Blocked {
+                head: "contains private key".to_owned(),
+            },
+        });
+        rig.chat
+            .run_done(Finish::Returned(Err(RunError::PromptBlocked {
+                hook: "secret-guard (project)".to_owned(),
+                reason: "contains private key".to_owned(),
+            })));
+
+        let text = rig.draw();
+        assert!(
+            text.contains("hook secret-guard (project) blocked the prompt: contains private key"),
+            "plain blocked row must appear:\n{text}"
+        );
+        assert!(
+            !text.contains("prompt_blocked"),
+            "internal `prompt_blocked` identifier must not appear on screen:\n{text}"
+        );
+        let hits = text
+            .lines()
+            .filter(|line| line.contains("secret-guard") || line.contains("blocked the prompt"))
+            .count();
+        assert_eq!(
+            hits, 1,
+            "blocked prompt must draw exactly one row, got {hits}:\n{text}"
+        );
+        assert_eq!(rig.chat.facts().turn, Turn::Idle);
+    }
+
+    #[test]
+    fn failed_last_run_matches_project_hook_by_origin_field() {
+        use tongs_core::events::HookOutcome;
+        use tongs_core::hooks::{HookEvent, HookFailureKind, HookOrigin};
+        use tongs_tui::{HookListing, HookRow};
+
+        let mut rig = Rig::new();
+        rig.chat.hooks = HookListing {
+            off: None,
+            hooks: vec![
+                HookRow {
+                    name: "lint".to_owned(),
+                    event: "before tools".to_owned(),
+                    matcher: Some("*".to_owned()),
+                    command: "/usr/bin/user-lint".to_owned(),
+                    failed_last_run: false,
+                    project: false,
+                },
+                HookRow {
+                    name: "lint".to_owned(),
+                    event: "before tools".to_owned(),
+                    matcher: Some("*".to_owned()),
+                    command: "/repo/proj-lint".to_owned(),
+                    failed_last_run: false,
+                    project: true,
+                },
+            ],
+            untrusted_project: None,
+        };
+        rig.core(&Event::Hooked {
+            event: HookEvent::PreTool,
+            hook: "lint".to_owned(),
+            origin: HookOrigin::Project,
+            tool: Some(tongs_core::engine::ToolName::new("shell")),
+            entry: None,
+            outcome: HookOutcome::Failed {
+                error: HookFailureKind::Exit,
+                detail: "exited with status 1".to_owned(),
+            },
+        });
+        assert!(!rig.chat.hooks.hooks[0].failed_last_run);
+        assert!(rig.chat.hooks.hooks[1].failed_last_run);
     }
 }

@@ -52,6 +52,7 @@ pub mod entry;
 pub mod events;
 pub mod facts;
 mod hex;
+pub mod hooks;
 pub mod ids;
 pub mod image;
 pub mod inbox;

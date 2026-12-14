@@ -137,7 +137,7 @@ is built.
   warn tone from 85 %; on a terminal too short for the hint row (under eight rows) the status rule's five-cell bar
   stands in for it.
 
-  The other answers (`/help`, `/config`, `/stats`, `/mcp`, `/memory`, `/skills`) stay in the transcript, where they are read and
+  The other answers (`/help`, `/config`, `/stats`, `/mcp`, `/memory`, `/skills`, `/hooks`) stay in the transcript, where they are read and
   scrolled. When the screen has fewer rows than an answer has above the input, a dim line over the status rule says how
   many rows of it are above the top of the screen (`↑ 44 lines above`), until the next key. The session list (`Ctrl-O`)
   and the tree (`Ctrl-T`) count what they cannot show the same way, with `… N more` above and below.
@@ -156,6 +156,7 @@ is built.
   | `/memory` | the notes earlier sessions saved, and the files they are in |
   | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs |
   | `/skills` | the Agent Skills loaded for this session |
+  | `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks |
   | `/stats` | last run and session speed: tokens a second, prompt processing, first token |
   | `/config` | the settings in force, each with where it came from |
   | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written |
@@ -167,6 +168,8 @@ is built.
   Loaded Agent Skills can also be invoked directly as `/<name>` or `/<name> <text>`, which sends a user message asking
   the model to use that skill (a built-in command always wins on a name clash, and `//<name>` sends `/<name>` as plain
   text). When skills are loaded, the first screen shows their count in the dim start rows (`skills: 5 (2 project, 3 yours)`).
+  When lifecycle hooks are configured, the first screen shows their count the same way (`hooks: 3 (2 before tools, 1 at stop)`),
+  and `/hooks` lists each hook with its event, matcher, command, and whether it failed in the last run (`docs/hooks.md`).
 
 - **The todo list.** For work of three or more steps, or when you ask for a list, the model keeps a short checklist with
   one tool, `todo`: it sends the whole list each time (at most 20 items of at most 120 characters, one item `doing`) and

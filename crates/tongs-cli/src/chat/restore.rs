@@ -40,7 +40,7 @@ use tongs_tui::{
 };
 
 use super::map::{
-    IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed, image_refusal, message_row,
+    IMAGE_REFUSAL_NEXT, compacted_event, empty_row, failed_with_detail, image_refusal, message_row,
     move_read_event, note_of, note_rows, read_span, read_target, reason_of_refusal, reason_of_said,
     refusal_of, ui_image, unreadable, usage_event,
 };
@@ -226,6 +226,7 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
             | EntryBody::User(_)
             | EntryBody::Command(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Cut(_)
             | EntryBody::Tool(_)
             | EntryBody::Started(_)
@@ -233,10 +234,60 @@ fn firsts(tree: &Tree) -> HashMap<EntryId, MoveKind> {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => {}
         }
     }
     firsts
+}
+
+/// `post_tool` result filters recorded as `HookEffect::ToolFiltered` side entries, keyed by `CallId`:
+/// `(display_hook_label, original_bytes)`. Keyed by `CallId` rather than parent `EntryId` because the side entry is
+/// appended before the `tool` entry so a crash between them never loses the original output.
+fn filtered_tools(tree: &Tree) -> HashMap<CallId, (String, usize)> {
+    let mut map = HashMap::new();
+    for entry in tree.resident_entries() {
+        if let EntryBody::HookEffect(effect) = &entry.body
+            && let tongs_core::entry::HookEffect::ToolFiltered {
+                call,
+                hook,
+                origin,
+                original,
+            } = &effect.effect
+        {
+            map.insert(
+                call.clone(),
+                (tongs_core::hooks::hook_label(hook, *origin), original.len()),
+            );
+        }
+    }
+    map
+}
+
+/// `pre_tool` argument rewrites recorded as `HookEffect::ToolRewritten` side entries, keyed by `CallId`:
+/// `(display_hook_label, rewritten_arguments)`.
+fn rewritten_tools(tree: &Tree) -> HashMap<CallId, (String, String)> {
+    let mut map = HashMap::new();
+    for entry in tree.resident_entries() {
+        if let EntryBody::HookEffect(effect) = &entry.body
+            && let tongs_core::entry::HookEffect::ToolRewritten {
+                call,
+                hook,
+                origin,
+                rewritten_arguments,
+                ..
+            } = &effect.effect
+        {
+            map.insert(
+                call.clone(),
+                (
+                    tongs_core::hooks::hook_label(hook, *origin),
+                    rewritten_arguments.clone(),
+                ),
+            );
+        }
+    }
+    map
 }
 
 /// The replay being built.
@@ -244,6 +295,10 @@ struct Player<'a> {
     tree: &'a Tree,
     /// The first request after each move, and the move's word.
     firsts: HashMap<EntryId, MoveKind>,
+    /// `pre_tool` argument rewrites keyed by call id.
+    rewritten: HashMap<CallId, (String, String)>,
+    /// `post_tool` result filters keyed by call id.
+    filtered: HashMap<CallId, (String, usize)>,
     /// The session's first instant, in the clock seat's milliseconds.
     origin: u64,
     out: Replay,
@@ -350,10 +405,19 @@ impl Player<'_> {
             });
             return;
         }
-        let (tool, detail) = call.map_or_else(
+        let (tool, mut detail) = call.map_or_else(
             || (format!("call {}", call_id.as_str()), None),
             |call| (call.tool.clone(), call.detail.clone()),
         );
+        let rewritten_hook = self
+            .rewritten
+            .get(call_id)
+            .map(|(hook, rewritten_arguments)| {
+                if let Some(view) = call_view(&tool, rewritten_arguments) {
+                    detail = Some(view);
+                }
+                hook.clone()
+            });
         let what = match &detail {
             Some(detail) => format!("{tool} {detail}"),
             None => tool.clone(),
@@ -386,10 +450,29 @@ impl Player<'_> {
             name: tool,
             command: detail,
         });
+        if let Some(hook) = rewritten_hook {
+            self.event(UiEvent::ToolRewritten {
+                id,
+                hook,
+                command: None,
+            });
+        }
+        if let ToolResult::Output { text, .. } = result
+            && let Some((hook, original_bytes)) = self.filtered.get(call_id).cloned()
+        {
+            self.event(UiEvent::ToolFiltered {
+                id,
+                filter: tongs_tui::ToolFilter {
+                    hook,
+                    original_bytes,
+                    filtered_bytes: text.len(),
+                },
+            });
+        }
         self.at(at);
         let outcome = match result {
             ToolResult::Output { exit, .. } => ToolOutcome::Done { exit: *exit },
-            ToolResult::Error { name, .. } => failed(name.as_str()),
+            ToolResult::Error { name, message } => failed_with_detail(name.as_str(), message),
             ToolResult::Rejected { .. } => ToolOutcome::Rejected,
             ToolResult::Cancelled => ToolOutcome::Cancelled,
             ToolResult::NotRun => ToolOutcome::NotRun,
@@ -518,6 +601,20 @@ impl Player<'_> {
                     self.event(row);
                 }
             }
+            // A journaled hook output is replayed without ever re-running any hook.
+            EntryBody::Hook(hook) => {
+                self.at(at);
+                if matches!(
+                    hook.event,
+                    tongs_core::hooks::HookEvent::SessionStart
+                        | tongs_core::hooks::HookEvent::UserPrompt
+                ) {
+                    self.close(Stop::Done);
+                }
+                if let Some((line, kind)) = crate::hooks::format_hook_entry(hook) {
+                    self.event(UiEvent::Hooked { line, kind });
+                }
+            }
             // A compaction is drawn as it was live: the rule where it happened, with the counts its header kept. The
             // turns it covered are read from the path, which the header does not count.
             EntryBody::Header(header) => {
@@ -544,6 +641,7 @@ impl Player<'_> {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => {}
         }
         self.last = Some(at);
@@ -723,6 +821,8 @@ pub(crate) fn replay_entries(tree: &Tree, path: &[Arc<Entry>]) -> Replay {
     let mut player = Player {
         tree,
         firsts: firsts(tree),
+        rewritten: rewritten_tools(tree),
+        filtered: filtered_tools(tree),
         origin,
         out: Replay::default(),
         calls: Vec::new(),

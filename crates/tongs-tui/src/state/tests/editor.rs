@@ -370,6 +370,9 @@ fn notices(effects: &[Effect]) -> Vec<Notice> {
             | Effect::ListMemory
             | Effect::EditTodo { .. }
             | Effect::ListSkills
+            | Effect::ListHooks
+            | Effect::TrustProjectHooks { .. }
+            | Effect::UntrustProjectHooks
             | Effect::ListStats
             | Effect::ListConfig
             | Effect::Set { .. }

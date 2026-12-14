@@ -33,8 +33,14 @@ use super::error::RunError;
 use super::input::Stop;
 use super::turn::Run;
 use crate::engine::CancellationToken;
-use crate::entry::{Entry, EntryBody, NOTE_LEAD, NoteEntry, NoteKind, Origin, ToolResult};
-use crate::events::Event;
+use crate::entry::{
+    Entry, EntryBody, HookEntry, NOTE_LEAD, NoteEntry, NoteKind, Origin, StopReturn, ToolResult,
+};
+use crate::events::{Event, HookOutcome};
+use crate::hooks::{
+    HookEvent, RESULT_HEAD_MAX_BYTES, STOP_RETURNS_MAX, StopInput, StopVerdict,
+    format_hook_entry_text, head_line, hook_label, truncate_utf8,
+};
 use crate::store::Durability;
 use crate::todo::{self, Nudge, Nudged};
 use crate::tools::{
@@ -312,6 +318,7 @@ impl Record {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Empty(_)
@@ -321,7 +328,8 @@ impl Record {
             | EntryBody::Policy(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
-            | EntryBody::Todo(_) => {
+            | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_) => {
                 self.pending_calls.clear();
             }
         }
@@ -550,25 +558,132 @@ impl Run<'_, '_> {
     ) -> Result<Option<Stop>, RunError> {
         if last_turn {
             self.stop_check(last, Bounce::Not, cancel).await?;
+            self.stop_hooks(last, Bounce::Not, cancel).await?;
             return Ok(Some(Stop::TurnLimit));
         }
         if !left {
             self.stop_check(last, Bounce::Not, cancel).await?;
+            self.stop_hooks(last, Bounce::Not, cancel).await?;
             return Ok(Some(Stop::EndTurn));
         }
         if self.goes_on(last).await? {
             return Ok(None);
         }
-        Ok(match self.stop_check(last, Bounce::May, cancel).await? {
-            Checked::Accepted => match self.nudge().await? {
-                Some(note) => {
-                    *last = note;
-                    None
-                }
-                None => Some(Stop::EndTurn),
-            },
-            Checked::Returned => None,
+        if self.stop_check(last, Bounce::May, cancel).await? == Checked::Returned {
+            return Ok(None);
+        }
+        if self.stop_hooks(last, Bounce::May, cancel).await? == Checked::Returned {
+            return Ok(None);
+        }
+        Ok(match self.nudge().await? {
+            Some(note) => {
+                *last = note;
+                None
+            }
+            None => Some(Stop::EndTurn),
         })
+    }
+
+    /// Runs `stop` hooks when the model would end its turn; bounded to [`STOP_RETURNS_MAX`] returns per run.
+    async fn stop_hooks(
+        &mut self,
+        last: &mut Arc<Entry>,
+        bounce: Bounce,
+        cancel: &CancellationToken,
+    ) -> Result<Checked, RunError> {
+        if cancel.is_cancelled() || !self.ctx.seats.hooks.has_hooks(HookEvent::Stop) {
+            return Ok(Checked::Accepted);
+        }
+        let last_assistant_message = match &last.body {
+            EntryBody::Assistant(assistant) => {
+                truncate_utf8(&assistant.answer.text, RESULT_HEAD_MAX_BYTES).0
+            }
+            EntryBody::Header(_)
+            | EntryBody::User(_)
+            | EntryBody::Tool(_)
+            | EntryBody::Command(_)
+            | EntryBody::Cut(_)
+            | EntryBody::Note(_)
+            | EntryBody::Hook(_)
+            | EntryBody::Partial(_)
+            | EntryBody::Refused(_)
+            | EntryBody::Empty(_)
+            | EntryBody::Head(_)
+            | EntryBody::Started(_)
+            | EntryBody::Fact(_)
+            | EntryBody::Policy(_)
+            | EntryBody::Engine(_)
+            | EntryBody::Inbox(_)
+            | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_) => String::new(),
+        };
+        let input = StopInput {
+            ctx: self.hook_context(),
+            stop_reason: Stop::EndTurn.name().to_owned(),
+            stop_returns: self.stop_hook_returns,
+            stop_returns_max: STOP_RETURNS_MAX,
+            last_assistant_message,
+        };
+        let report = self.ctx.seats.hooks.stop(&input, cancel).await;
+        self.emit_hook_failures(HookEvent::Stop, None, report.failures);
+        if cancel.is_cancelled() {
+            return Ok(Checked::Accepted);
+        }
+        match report.verdict {
+            StopVerdict::Pass => Ok(Checked::Accepted),
+            StopVerdict::Continue {
+                hook,
+                origin,
+                reason,
+            } => {
+                let head = head_line(&reason);
+                if bounce == Bounce::May && self.stop_hook_returns < STOP_RETURNS_MAX {
+                    self.stop_hook_returns = self.stop_hook_returns.saturating_add(1);
+                    let label = hook_label(&hook, origin);
+                    let text = format_hook_entry_text(HookEvent::Stop, &label, None, &reason);
+                    let entry = self
+                        .append_path(EntryBody::Hook(HookEntry {
+                            event: HookEvent::Stop,
+                            hook: hook.clone(),
+                            origin,
+                            tool: None,
+                            stop_return: Some(StopReturn {
+                                nth: self.stop_hook_returns,
+                                of: STOP_RETURNS_MAX,
+                            }),
+                            text,
+                        }))
+                        .await?;
+                    *last = Arc::clone(&entry);
+                    self.ctx.events.send(Event::Hooked {
+                        event: HookEvent::Stop,
+                        hook,
+                        origin,
+                        tool: None,
+                        entry: Some(entry.id),
+                        outcome: HookOutcome::Continued {
+                            nth: self.stop_hook_returns,
+                            of: STOP_RETURNS_MAX,
+                            head,
+                        },
+                    });
+                    Ok(Checked::Returned)
+                } else {
+                    self.ctx.events.send(Event::Hooked {
+                        event: HookEvent::Stop,
+                        hook,
+                        origin,
+                        tool: None,
+                        entry: None,
+                        outcome: HookOutcome::StopBoundReached {
+                            max: STOP_RETURNS_MAX,
+                            head,
+                        },
+                    });
+                    Ok(Checked::Accepted)
+                }
+            }
+        }
     }
 
     /// The nudge of a run the model ended with todo items left (`todo_nudge: once`): once a run, a `todo_nudge` note with

@@ -301,6 +301,18 @@ const LINES_AFTER_SHOW: &[(&str, &str)] = &[
         "stop_checks_source",
         "the key of the file the checks came from; - when nothing set it",
     ),
+    (
+        "hooks",
+        "the lifecycle hooks the file's `hooks` configures (`off` when disabled, `-` when none, else comma-separated EVENT:NAME[matcher]=PROGRAM; timeout Ss with env variable names only and never values), for tongs chat and tongs run PROMPT",
+    ),
+    (
+        "hooks_source",
+        "flag (--no-hooks) or the key of the file `hooks` came from; - when nothing set it",
+    ),
+    (
+        "trusted_project_hooks",
+        "stored per-folder repository hook trust decisions (`-` when none, else comma-separated `FOLDER=trusted|declined`)",
+    ),
     ("effort_source", "where `effort` came from; - when none"),
     (
         "effort_field",
@@ -1025,6 +1037,8 @@ fn report(
     );
     checks_line(&mut out, resolved);
     stop_checks_lines(&mut out, resolved);
+    hooks_lines(&mut out, resolved);
+    trusted_project_hooks_line(&mut out, resolved);
     granted_lines(&mut out, &rows, resolved);
     rule_lines(&mut out, &resolved.rules);
     list_lines(&mut out, "frozen", &resolved.frozen);
@@ -1076,6 +1090,73 @@ fn stop_checks_lines(out: &mut String, resolved: &Resolved) {
         line(out, "stop_checks", &checks.join(","));
         line(out, "stop_checks_source", "stop_checks");
     }
+}
+
+/// The two `hooks` lines: `off`, `-` when none, or each configured hook formatted with its event, name, matcher,
+/// program, timeout, and env variable names (never values!), plus where `hooks` came from.
+fn hooks_lines(out: &mut String, resolved: &Resolved) {
+    let origin = resolved.origins.of("hooks").map(source);
+    let specs = match &resolved.hooks {
+        super::HooksConfig::Off => {
+            line(out, "hooks", "off");
+            optional(out, "hooks_source", origin.as_deref());
+            return;
+        }
+        super::HooksConfig::Absent => {
+            optional(out, "hooks", None);
+            optional(out, "hooks_source", origin.as_deref());
+            return;
+        }
+        super::HooksConfig::Enabled(specs) if specs.is_empty() => {
+            optional(out, "hooks", None);
+            optional(out, "hooks_source", origin.as_deref());
+            return;
+        }
+        super::HooksConfig::Enabled(specs) => specs,
+    };
+    let items: Vec<String> = specs
+        .iter()
+        .map(|spec| {
+            let matcher = spec
+                .matcher()
+                .map_or(String::new(), |m| format!("[{}]", m.source()));
+            let prog = spec.command().first().map_or("", String::as_str);
+            let args = spec.command().len().saturating_sub(1);
+            let mut parts = vec![format!("{} s", spec.timeout().get() / 1_000)];
+            if args > 0 {
+                parts.push(format!("{args} args"));
+            }
+            if !spec.env().is_empty() {
+                let env_names: Vec<&str> = spec.env().iter().map(|(k, _)| k.as_str()).collect();
+                parts.push(format!("env {}", env_names.join("+")));
+            }
+            format!(
+                "{}:{}{matcher}={prog} ({})",
+                spec.event().name(),
+                spec.name(),
+                parts.join("; ")
+            )
+        })
+        .collect();
+    line(out, "hooks", &items.join(","));
+    optional(out, "hooks_source", origin.as_deref());
+}
+
+/// The `trusted_project_hooks` line: `-` when none, else comma-separated `FOLDER=trusted|declined`.
+fn trusted_project_hooks_line(out: &mut String, resolved: &Resolved) {
+    if resolved.trusted_project_hooks.is_empty() {
+        optional(out, "trusted_project_hooks", None);
+        return;
+    }
+    let entries: Vec<String> = resolved
+        .trusted_project_hooks
+        .iter()
+        .map(|(folder, entry)| {
+            let state = if entry.trusted { "trusted" } else { "declined" };
+            format!("{folder}={state}")
+        })
+        .collect();
+    line(out, "trusted_project_hooks", &entries.join(","));
 }
 
 /// The `effort` lines, the `ask_budget` lines and the `add_dirs` line: what the requests ask for, whether a start may ask the

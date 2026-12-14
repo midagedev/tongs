@@ -33,7 +33,7 @@ use std::mem;
 use super::Reuse;
 use crate::approval::{Approval, CardView, Response};
 use crate::cards::MoveRead;
-use crate::event::{Mono, NodeId, Price, Stop, Tokens, WaitKind};
+use crate::event::{Mono, NodeId, Price, Stop, Tokens, ToolFilter, WaitKind};
 use crate::gleed::Eyes;
 use crate::inspect::{InspectLog, InspectStep, InspectView};
 use crate::msg::{Effect, Key, KeyCode};
@@ -823,6 +823,8 @@ pub(crate) struct RunningTool {
     pub(crate) name: String,
     pub(crate) command: Option<String>,
     pub(crate) since: Mono,
+    pub(crate) rewritten: Option<String>,
+    pub(crate) filtered: Option<ToolFilter>,
 }
 
 /// What a running turn is doing, and who has the keys.
@@ -1392,6 +1394,27 @@ impl Mode {
         run.activity = mem::take(&mut run.activity).stage(Stage::output);
         run.tools.push(tool);
         (Mode::Running(run), fate)
+    }
+
+    /// Records that a `pre_tool` hook rewrote the open tool call `id`'s arguments.
+    pub(crate) fn tool_rewritten(&mut self, id: u64, hook: String, command: Option<String>) {
+        if let Mode::Running(run) = self
+            && let Some(tool) = run.tools.iter_mut().find(|tool| tool.id == id)
+        {
+            tool.rewritten = Some(hook);
+            if let Some(cmd) = command {
+                tool.command = Some(cmd);
+            }
+        }
+    }
+
+    /// Records that a `post_tool` hook filtered the open tool call `id`'s output.
+    pub(crate) fn tool_filtered(&mut self, id: u64, filter: ToolFilter) {
+        if let Mode::Running(run) = self
+            && let Some(tool) = run.tools.iter_mut().find(|tool| tool.id == id)
+        {
+            tool.filtered = Some(filter);
+        }
     }
 
     /// A tool call ended: its row, when it had one running, and the turn waits no more.
@@ -2460,6 +2483,8 @@ mod tests {
             name: name.to_owned(),
             command: None,
             since: Mono(0),
+            rewritten: None,
+            filtered: None,
         };
         running().tool_started(tool, Mono(0)).0
     }
@@ -2495,6 +2520,8 @@ mod tests {
             name: "read".to_owned(),
             command: None,
             since: Mono(0),
+            rewritten: None,
+            filtered: None,
         };
         // A free turn that waits on something the core named: the machine's turn, and its line always moves, whatever
         // else is alive.

@@ -13,10 +13,10 @@ use tongs_core::tools::ApprovalMode;
 
 use super::{
     Agent, ArgError, Attached, CHAT_FLAGS, ChatArgs, Command, ConfigArgs, Destination, DoctorArgs,
-    ExportFormat, ExportWords, JsonDeltas, McpUse, MemoryArgs, MemoryUse, Opening, Output,
-    PageCheckUse, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, SendArgs, SendWords,
-    SessionsAction, SessionsArgs, SessionsExportArgs, SessionsListArgs, SkillsUse, Tooling, Topic,
-    Verb, commands_in_words, missing_endpoint, parse,
+    ExportFormat, ExportWords, HooksUse, JsonDeltas, McpUse, MemoryArgs, MemoryUse, Opening,
+    Output, PageCheckUse, Placing, ProjectFile, RUN_FLAGS, RunArgs, RunSource, Said, SendArgs,
+    SendWords, SessionsAction, SessionsArgs, SessionsExportArgs, SessionsListArgs, SkillsUse,
+    Tooling, Topic, Verb, commands_in_words, missing_endpoint, parse,
 };
 
 fn words(line: &str) -> Vec<OsString> {
@@ -151,6 +151,9 @@ fn the_flag_table_and_the_parser_agree() {
             // 2026-12-13: Agent Skills switch, beside `--no-memory`.
             "--no-skills",
             "--no-page-check",
+            // 2026-12-14: lifecycle hooks switch and repository-hook trust hash.
+            "--no-hooks",
+            "--trust-project-hooks",
             // 2026-12-12: the inbox and the outbox of `tongs run PROMPT`, in the order `--help` lists them.
             "--inbox",
             "--outbox",
@@ -189,7 +192,9 @@ fn the_flag_table_and_the_parser_agree() {
             // 2026-12-13: Agent Skills off for this run.
             "--no-skills",
             // 2026-12-12: the page check before a turn ends, off for this run.
-            "--no-page-check"
+            "--no-page-check",
+            // 2026-12-14: lifecycle hooks off for this run.
+            "--no-hooks"
         ]
     );
 }
@@ -581,6 +586,8 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
             memory: MemoryUse::Config,
             skills: SkillsUse::Config,
             page_check: PageCheckUse::Config,
+            hooks: HooksUse::Config,
+            trust_project_hooks: None,
             all: AllPermit::Withheld,
             theme: None,
             reduced_motion: false,
@@ -604,7 +611,7 @@ fn a_bare_chat_is_a_new_session_in_the_current_directory_with_tools() {
 #[test]
 fn every_chat_flag_is_read() {
     let args = chat(
-        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --no-memory --no-skills --no-page-check --allow-all --theme light \
+        "chat --endpoint http://h:1 --engine e --config /c.json --session 0a --work /w --no-tools --no-mcp --no-memory --no-skills --no-page-check --no-hooks --allow-all --theme light \
          --reduced-motion --sandbox work-folder --model m --reuse whole --exclusive --state-dir /st --key-env KEY --no-project-file --system ./sys.md --language 한국어",
     )
     .unwrap_or_else(|error| panic!("{error}"));
@@ -627,6 +634,8 @@ fn every_chat_flag_is_read() {
             memory: MemoryUse::Off,
             skills: SkillsUse::Off,
             page_check: PageCheckUse::Off,
+            hooks: HooksUse::Off,
+            trust_project_hooks: None,
             all: AllPermit::Granted,
             theme: Some("light".to_owned()),
             reduced_motion: true,
@@ -664,6 +673,9 @@ fn every_chat_flag_is_read() {
             // 2026-12-13: Agent Skills switch, beside `--no-memory`.
             "--no-skills",
             "--no-page-check",
+            // 2026-12-14: lifecycle hooks switch and repository-hook trust hash.
+            "--no-hooks",
+            "--trust-project-hooks",
             "--allow-all",
             "--no-project-file",
             "--system",
@@ -1441,6 +1453,8 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
             memory: MemoryUse::Config,
             skills: SkillsUse::Config,
             page_check: PageCheckUse::Config,
+            hooks: HooksUse::Config,
+            trust_project_hooks: None,
             sandbox: None,
             shell_env: Vec::new(),
             project: ProjectFile::Read,
@@ -1457,7 +1471,7 @@ fn a_prompt_run_with_no_other_flag_asks_nothing_unattended_and_takes_the_default
 fn every_flag_of_a_prompt_run_is_read() {
     let args = agent(
         "run --endpoint http://h:1 - --mode edits --max-turns 5 --timeout 30 --idle-timeout 120 --json --work /w \
-         --session 0a --here --no-mcp --no-memory --no-skills --no-page-check --sandbox work-folder --no-project-file --system none --output-schema out.schema.json",
+         --session 0a --here --no-mcp --no-memory --no-skills --no-page-check --no-hooks --sandbox work-folder --no-project-file --system none --output-schema out.schema.json",
     )
     .unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(
@@ -1490,6 +1504,8 @@ fn every_flag_of_a_prompt_run_is_read() {
             memory: MemoryUse::Off,
             skills: SkillsUse::Off,
             page_check: PageCheckUse::Off,
+            hooks: HooksUse::Off,
+            trust_project_hooks: None,
             sandbox: Some("work-folder".to_owned()),
             shell_env: Vec::new(),
             project: ProjectFile::Skip,

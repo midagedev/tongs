@@ -157,6 +157,7 @@ pub(crate) fn ledger_of(path: &[Arc<Entry>]) -> Ledger {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Empty(_)
@@ -166,6 +167,7 @@ pub(crate) fn ledger_of(path: &[Arc<Entry>]) -> Ledger {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => user_side = false,
         }
     }

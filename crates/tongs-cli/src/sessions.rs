@@ -154,6 +154,7 @@ async fn document_of(store: &DirStore, args: &SessionsExportArgs) -> Result<Stri
         | EntryBody::Command(_)
         | EntryBody::Cut(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Empty(_)
@@ -163,7 +164,8 @@ async fn document_of(store: &DirStore, args: &SessionsExportArgs) -> Result<Stri
         | EntryBody::Policy(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
-        | EntryBody::Todo(_) => None,
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_) => None,
     });
     Ok(export::document(
         args.id,

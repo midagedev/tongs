@@ -345,6 +345,7 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
         EntryBody::Header(_)
         | EntryBody::Command(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Cut(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
@@ -355,6 +356,7 @@ fn node(entry: &Arc<Entry>, parent: Option<&Node>) -> Node {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => (before, 0, None, None),
     };
     Node {
@@ -440,6 +442,7 @@ fn label(entry: &Entry) -> String {
         EntryBody::Cut(cut) => cap(first_line(&cut.answer.text)),
         // Tongs' own word for the note, not its text: the person reads what it is, not the paragraph the model reads.
         EntryBody::Note(note) => cap(&format!("note: {}", note.note)),
+        EntryBody::Hook(hook) => cap(&format!("hook {}: {}", hook.event.name(), hook.hook)),
         EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Empty(_)
@@ -449,6 +452,7 @@ fn label(entry: &Entry) -> String {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => String::new(),
     }
 }

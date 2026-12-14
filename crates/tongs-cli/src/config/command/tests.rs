@@ -237,6 +237,9 @@ shell_env -
 checks -
 stop_checks -
 stop_checks_source -
+hooks -
+hooks_source -
+trusted_project_hooks -
 effort -
 effort_source -
 effort_field -
@@ -497,6 +500,24 @@ fn a_servers_arguments_and_variable_values_are_never_printed() {
 }
 
 #[test]
+fn a_hooks_env_variable_values_are_never_printed() {
+    let text = shown(
+        r#"{"hooks": {"pre_tool": [{"name": "guard", "matcher": "shell(git *)", "command": ["/bin/true"], "timeout": 15, "env": {"API_SECRET": "super-secret-value", "TOKEN": "tok-999"}}]}}"#,
+        &Flags::default(),
+        &[],
+    );
+    assert!(
+        text.contains(
+            "hooks pre_tool:guard[shell(git *)]=/bin/true (15 s; env API_SECRET+TOKEN)\n"
+        ) && text.contains("hooks_source hooks\n"),
+        "{text}"
+    );
+    for secret in ["super-secret-value", "tok-999"] {
+        assert!(!text.contains(secret), "{secret} is printed: {text}");
+    }
+}
+
+#[test]
 fn a_file_with_nothing_in_it_shows_what_is_not_set() {
     let empty = shown("{}", &Flags::default(), &[]);
     let turns = tongs_core::run::Limits::default().turns;
@@ -590,6 +611,9 @@ shell_env -
 checks -
 stop_checks -
 stop_checks_source -
+hooks -
+hooks_source -
+trusted_project_hooks -
 effort -
 effort_source -
 effort_field -

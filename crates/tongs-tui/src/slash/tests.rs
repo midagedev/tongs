@@ -47,6 +47,7 @@ fn name_of(command: &Command) -> Name {
         Command::Memory => Name::Memory,
         Command::Todo(_) => Name::Todo,
         Command::Skills => Name::Skills,
+        Command::Hooks(_) => Name::Hooks,
         Command::Stats => Name::Stats,
         Command::Config => Name::Config,
         Command::Set(_) => Name::Set,

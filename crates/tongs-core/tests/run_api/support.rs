@@ -20,6 +20,7 @@ use tongs_core::engine::{
 use tongs_core::entry::{Entry, EntryBody};
 use tongs_core::events::{Event, EventStream};
 use tongs_core::facts::{EngineFacts, Tenancy};
+use tongs_core::hooks::Hooks;
 use tongs_core::ids::{Ids, SeqIds, SessionId};
 use tongs_core::journal::Journal;
 use tongs_core::outcome::{Counts, TimingCounts, Usage, UsageCounts};
@@ -772,6 +773,7 @@ pub(crate) struct RigBuilder {
     timer: Option<Arc<dyn Timer>>,
     jitter: Option<Arc<dyn Jitter>>,
     tools: Option<Toolset>,
+    hooks: Option<Arc<dyn Hooks>>,
     ids: Option<Arc<dyn Ids>>,
     vision: Option<bool>,
 }
@@ -834,6 +836,12 @@ impl RigBuilder {
         self
     }
 
+    /// Lifecycle hooks for the harness.
+    pub(crate) fn hooks(mut self, hooks: Arc<dyn Hooks>) -> Self {
+        self.hooks = Some(hooks);
+        self
+    }
+
     /// The id seat the harness draws from, for a second harness over a store the first one wrote.
     pub(crate) fn ids(mut self, ids: Arc<dyn Ids>) -> Self {
         self.ids = Some(ids);
@@ -864,6 +872,9 @@ impl RigBuilder {
         if let Some(tools) = self.tools {
             config = config.tools(tools);
         }
+        if let Some(hooks) = self.hooks {
+            config = config.hooks(hooks);
+        }
         if let Some(store) = self.fact_store {
             config = config.fact_store(store);
         }
@@ -889,6 +900,7 @@ pub(crate) fn rig() -> RigBuilder {
         timer: None,
         jitter: None,
         tools: None,
+        hooks: None,
         ids: None,
         vision: None,
     }

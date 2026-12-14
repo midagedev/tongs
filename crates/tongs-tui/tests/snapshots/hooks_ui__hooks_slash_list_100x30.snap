@@ -1,0 +1,36 @@
+---
+source: crates/tongs-tui/tests/hooks_ui.rs
+expression: text
+---
+
+   ▝▖
+   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
+  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▜   ▛   qwen3.8-27b ∙ bloomery ∙ ~/src/parser
+
+  guard   before tools  shell(git push *)  /usr/local/bin/check-git-push --strict
+  lint    after tools   write              /usr/local/bin/run-very-long-workspace-…  failed last run
+  verify  at stop                          /usr/local/bin/verify-before-stop
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline  ^T tree  ^O sessions                                               qwen3.8-27b
+--
+cursor (2, 28)

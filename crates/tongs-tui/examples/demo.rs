@@ -276,6 +276,9 @@ fn handle(effect: Effect, scripted: bool, ui: &mut Ui, out: &mut impl Write) -> 
             | Effect::ListMcp
             | Effect::ListMemory
             | Effect::ListSkills
+            | Effect::ListHooks
+            | Effect::TrustProjectHooks { .. }
+            | Effect::UntrustProjectHooks
             | Effect::ListStats
             | Effect::Compact
             | Effect::NewSession

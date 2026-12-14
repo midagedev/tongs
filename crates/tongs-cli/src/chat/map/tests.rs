@@ -19,7 +19,7 @@ use tongs_tui::{
     WaitKind,
 };
 
-use super::{IMAGE_REFUSALS, Mapper, Now, Reader, Running, failed, retry_why};
+use super::{IMAGE_REFUSALS, Mapper, Now, Reader, Running, failed_with_detail, retry_why};
 use crate::chat::tests::fixtures::{
     asked, asked_file, finished, output, planned, planned_file, refusal, reported, tool, turn_ended,
 };
@@ -40,6 +40,10 @@ fn map_in(mapper: &mut Mapper, running: Running, event: &Event) -> Vec<UiEvent> 
     let mut out = Vec::new();
     mapper.map(event, running, NOW, &mut out);
     out
+}
+
+fn failed(name: &str) -> ToolOutcome {
+    failed_with_detail(name, "")
 }
 
 #[test]

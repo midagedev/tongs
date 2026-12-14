@@ -118,6 +118,7 @@ fn system_of(path: &[Arc<Entry>]) -> String {
             EntryBody::User(_)
             | EntryBody::Command(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -130,6 +131,7 @@ fn system_of(path: &[Arc<Entry>]) -> String {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or_default()
@@ -231,6 +233,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             EntryBody::User(_)
             | EntryBody::Command(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -243,6 +246,7 @@ fn floor(path: &[Arc<Entry>]) -> usize {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => None,
         })
         .unwrap_or(0)
@@ -270,6 +274,7 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
             EntryBody::Header(_)
             | EntryBody::Command(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -282,6 +287,7 @@ fn starts(path: &[Arc<Entry>], from: usize) -> Vec<usize> {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => None,
         })
         .collect()

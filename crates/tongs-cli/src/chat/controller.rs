@@ -93,7 +93,7 @@ use std::sync::Arc;
 use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
 use tongs_core::entry::HeadName;
-use tongs_core::events::{CallOutcome, Event, Refusal, RunStart, TurnEnd};
+use tongs_core::events::{CallOutcome, Event, HookOutcome, Refusal, RunStart, TurnEnd};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::memory::MemoryError;
 use tongs_core::outcome::Reused;
@@ -109,10 +109,10 @@ use tongs_core::tools::{
 use tongs_core::units::Tokens as CoreTokens;
 use tongs_tui::title;
 use tongs_tui::{
-    Config, Decision as UiDecision, Effect, Engine, Held, Key, KeyCode, Mono, MoveKind, Msg,
-    NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme, SessionId as CardId, Show, ShowKey,
-    SkillCommand, SkillListing, State, Stop, TodoChange, TodoSwitch, Tokens, Ui, UiEvent,
-    copy_to_clipboard, opens_editor,
+    Config, Decision as UiDecision, Effect, Engine, Held, HookListing, Key, KeyCode, Mono,
+    MoveKind, Msg, NodeId, Notice, Notify, Pacer, Row, SandboxShown, Scheme, SessionId as CardId,
+    Show, ShowKey, SkillCommand, SkillListing, State, Stop, TodoChange, TodoSwitch, Tokens, Ui,
+    UiEvent, copy_to_clipboard, opens_editor,
 };
 
 pub(crate) use self::job::Unworked;
@@ -541,7 +541,7 @@ pub(crate) enum Wake {
     /// A move's task ended: it returned, or was dropped at the end of its grace after a quit.
     Move(Finish<Result<(), SessionError>>),
     /// A tree read ended.
-    Refreshed(Result<Refreshed, SessionError>),
+    Refreshed(Result<Box<Refreshed>, SessionError>),
     /// The list's read ended.
     Listed(Result<Listing, SessionError>),
     /// An opening ended: the session's id, its transcript and what the engine holds of it.
@@ -636,10 +636,16 @@ pub(crate) struct Controller {
     todo: TodoSwitch,
     /// The notices to write with the next frame, in the order they happened.
     notices: Vec<Notice>,
+    /// Detached `notify` hooks queued for the runtime to fire without delaying the chat loop.
+    pending_notifies: Vec<(tongs_core::hooks::NotifyKind, String, String)>,
     /// The MCP servers of this process, which `/mcp` reads as they stand when it is typed.
     servers: Arc<Servers>,
     /// The Agent Skills listing for `/skills`.
     skills: SkillListing,
+    /// The lifecycle hooks listing for `/hooks` (tracks `failed_last_run` across runs).
+    hooks: HookListing,
+    /// Stateful hooks manager for `/hooks trust` and `/hooks untrust` live-swapping.
+    hook_manager: Option<crate::hooks::project::HookManager>,
     /// What the file says of the engine's context window and when to compact, and where the policy stands (armed, or
     /// stopped by an automatic compaction the model answered unusably): the one place the policy is held. A new session
     /// arms it again ([`Controller::enter`]); so does a compaction run that worked, at its end ([`Controller::run_done`]).
@@ -693,8 +699,11 @@ impl Controller {
             notify: Notify::default(),
             todo: TodoSwitch::Off,
             notices: Vec::new(),
+            pending_notifies: Vec::new(),
             servers: Arc::new(Servers::off(Off::NoMcp)),
             skills: SkillListing::default(),
+            hooks: HookListing::default(),
+            hook_manager: None,
             context: Context::Unknown,
             history: History::Off,
             mode: None,
@@ -715,6 +724,45 @@ impl Controller {
     pub(crate) fn skills(&mut self, commands: Vec<SkillCommand>, listing: SkillListing) {
         self.skills = listing;
         self.show(UiEvent::Skills { skills: commands });
+    }
+
+    /// Tells the controller the configured lifecycle hooks listing for `/hooks`.
+    pub(crate) fn hooks(&mut self, listing: HookListing) {
+        self.hooks = listing;
+    }
+
+    /// Installs the live hooks manager for `/hooks`, `/hooks trust`, and `/hooks untrust`.
+    pub(crate) fn hook_manager(&mut self, manager: crate::hooks::project::HookManager) {
+        self.hooks = manager.listing();
+        self.hook_manager = Some(manager);
+    }
+
+    /// Applies `/hooks trust` (`trust = true`) or `/hooks untrust` (`trust = false`) and updates the listing.
+    fn manage_project_hooks(&mut self, trust: bool, confirm_hash: Option<&str>) {
+        let Some(manager) = &mut self.hook_manager else {
+            self.show(UiEvent::Info {
+                text: "no repository hooks manager is active in this chat".to_owned(),
+            });
+            return;
+        };
+        let outcome = if trust {
+            manager.trust_project(confirm_hash)
+        } else {
+            manager.untrust_project()
+        };
+        match outcome {
+            Ok(lines) => {
+                self.hooks = manager.listing();
+                for text in lines {
+                    self.show(UiEvent::Info { text });
+                }
+            }
+            Err(why) => {
+                self.show(UiEvent::Info {
+                    text: format!("hooks: {why}"),
+                });
+            }
+        }
     }
 
     /// Tells the controller what was read of the work folder at start-up. The UI is told only what there is to name; what
@@ -1069,7 +1117,7 @@ impl Controller {
             Wake::Connected(finish) => self.connected(finish),
             Wake::Move(Finish::Returned(result)) => self.move_done(result),
             Wake::Move(Finish::Dropped) => self.move_dropped(),
-            Wake::Refreshed(result) => self.refreshed(result),
+            Wake::Refreshed(result) => self.refreshed(result.map(|refreshed| *refreshed)),
             Wake::Listed(result) => self.listed(result),
             Wake::Opened(result) => self.opened(result),
             Wake::Made(result) => self.made(result),
@@ -1495,12 +1543,8 @@ impl Controller {
         self.effects(effects);
     }
 
-    /// An event of the session, read at `now` (the clock is already there: [`Controller::wake`]).
-    fn core(&mut self, event: &Event, now: Now) {
-        let now = Now {
-            mono: self.local(now.mono),
-            ..now
-        };
+    /// Updates per-run counters and `/hooks` failure flags from core events.
+    fn note_run_and_hooks(&mut self, event: &Event) {
         if matches!(
             event,
             Event::RunStarted {
@@ -1509,7 +1553,35 @@ impl Controller {
             }
         ) {
             self.here.speed_run = self.here.speed_run.saturating_add(1);
+            for hook in &mut self.hooks.hooks {
+                hook.failed_last_run = false;
+            }
         }
+        if let Event::Hooked {
+            event: hook_event,
+            hook,
+            origin,
+            outcome: HookOutcome::Failed { .. },
+            ..
+        } = event
+        {
+            let when = crate::hooks::event_words(*hook_event);
+            let is_proj = origin.is_project();
+            for row in &mut self.hooks.hooks {
+                if row.name == *hook && row.project == is_proj && row.event == when {
+                    row.failed_last_run = true;
+                }
+            }
+        }
+    }
+
+    /// An event of the session, read at `now` (the clock is already there: [`Controller::wake`]).
+    fn core(&mut self, event: &Event, now: Now) {
+        let now = Now {
+            mono: self.local(now.mono),
+            ..now
+        };
+        self.note_run_and_hooks(event);
         if let Event::TurnEnded {
             end: TurnEnd::Answered { .. },
             usage,
@@ -1725,7 +1797,12 @@ impl Controller {
             // reports the end of a run it took, so one still asked is one it spawned.) An automatic compaction with
             // nothing yet to summarize is not a refusal: the person asked for nothing, and the next turn's end asks again.
             (Finish::Returned(Err(error)), Start::Asked | Start::Spawned) => {
-                if compaction != Some((By::Policy, Some(Unworked::NotYet))) {
+                // `RunError::PromptBlocked` already emitted one plain-English `Event::Hooked { outcome: Blocked }`
+                // row on the event stream, so showing a second `prompt_blocked:` refusal would duplicate it with an
+                // internal identifier.
+                if compaction != Some((By::Policy, Some(Unworked::NotYet)))
+                    && !matches!(error, RunError::PromptBlocked { .. })
+                {
                     self.show(refusal_of(&Refusal::of(&error)));
                 }
             }
@@ -2669,6 +2746,11 @@ impl Controller {
         }
     }
 
+    /// Takes any detached `notify` hook payloads queued since the last pass (e.g. unfocused turn end).
+    pub(crate) fn take_notifies(&mut self) -> Vec<(tongs_core::hooks::NotifyKind, String, String)> {
+        mem::take(&mut self.pending_notifies)
+    }
+
     /// The bytes of a frame, when one is due at `now` and the screen changed.
     pub(crate) fn frame(&mut self, now: Mono) -> Option<Vec<u8>> {
         // The editor has the screen: nothing is drawn, and what the UI holds (lines committed, a streaming tail) is drawn
@@ -2794,6 +2876,13 @@ impl Controller {
                 Effect::ListSkills => self.show(UiEvent::SkillsListed {
                     listing: self.skills.clone(),
                 }),
+                Effect::ListHooks => self.show(UiEvent::HooksListed {
+                    listing: self.hooks.clone(),
+                }),
+                Effect::TrustProjectHooks { confirm_hash } => {
+                    self.manage_project_hooks(true, confirm_hash.as_deref());
+                }
+                Effect::UntrustProjectHooks => self.manage_project_hooks(false, None),
                 Effect::ListMcp => self.show(UiEvent::McpListed {
                     listing: self.servers.listing(&self.here.tools),
                 }),
@@ -2814,6 +2903,15 @@ impl Controller {
                 Effect::Bell => self.bell(),
                 Effect::Notice(notice) => {
                     self.notices.push(notice);
+                    if notice == Notice::TurnEnded {
+                        let session_name =
+                            self.current.map(|id| id.to_string()).unwrap_or_default();
+                        self.pending_notifies.push((
+                            tongs_core::hooks::NotifyKind::TurnEnded,
+                            session_name,
+                            "turn ended".to_owned(),
+                        ));
+                    }
                     self.pacer.mark_dirty();
                 }
                 Effect::OpenEditor { text } => self.open_editor(text),

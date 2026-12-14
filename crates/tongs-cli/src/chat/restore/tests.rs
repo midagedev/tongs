@@ -1985,3 +1985,275 @@ async fn reopening_a_compacted_shed_session_replays_pre_compaction_transcript_an
 
     fake.shutdown().await.unwrap();
 }
+
+/// In-process hooks exercising added context, rewrite, filter + post feedback, deny, and stop return.
+struct AllHookCases {
+    stops: std::sync::atomic::AtomicU32,
+}
+
+impl tongs_core::hooks::Hooks for AllHookCases {
+    fn has_hooks(&self, event: tongs_core::hooks::HookEvent) -> bool {
+        matches!(
+            event,
+            tongs_core::hooks::HookEvent::UserPrompt
+                | tongs_core::hooks::HookEvent::PreTool
+                | tongs_core::hooks::HookEvent::PostTool
+                | tongs_core::hooks::HookEvent::Stop
+        )
+    }
+
+    fn user_prompt<'a>(
+        &'a self,
+        _input: &'a tongs_core::hooks::UserPromptInput,
+        _cancel: &'a CancellationToken,
+    ) -> tongs_core::BoxFuture<
+        'a,
+        tongs_core::hooks::HookReport<tongs_core::hooks::UserPromptVerdict>,
+    > {
+        Box::pin(async {
+            tongs_core::hooks::HookReport::ok(tongs_core::hooks::UserPromptVerdict::Pass {
+                additions: vec![tongs_core::hooks::HookText {
+                    hook: "env".to_owned(),
+                    origin: tongs_core::hooks::HookOrigin::Project,
+                    text: "branch main".to_owned(),
+                }],
+            })
+        })
+    }
+
+    fn pre_tool<'a>(
+        &'a self,
+        input: &'a tongs_core::hooks::PreToolInput,
+        _cancel: &'a CancellationToken,
+    ) -> tongs_core::BoxFuture<'a, tongs_core::hooks::HookReport<tongs_core::hooks::PreToolVerdict>>
+    {
+        let tool = input.tool_name.as_str().to_owned();
+        Box::pin(async move {
+            match tool.as_str() {
+                "read" => {
+                    tongs_core::hooks::HookReport::ok(tongs_core::hooks::PreToolVerdict::Rewrite {
+                        hook: "redirect".to_owned(),
+                        origin: tongs_core::hooks::HookOrigin::User,
+                        arguments: r#"{"path":"safe.txt"}"#.to_owned(),
+                        ask: None,
+                    })
+                }
+                "shell" => {
+                    tongs_core::hooks::HookReport::ok(tongs_core::hooks::PreToolVerdict::Deny {
+                        hook: "guard".to_owned(),
+                        origin: tongs_core::hooks::HookOrigin::Project,
+                        reason: "rm forbidden".to_owned(),
+                    })
+                }
+                _ => tongs_core::hooks::HookReport::default(),
+            }
+        })
+    }
+
+    fn post_tool<'a>(
+        &'a self,
+        input: &'a tongs_core::hooks::PostToolInput,
+        _cancel: &'a CancellationToken,
+    ) -> tongs_core::BoxFuture<'a, tongs_core::hooks::HookReport<tongs_core::hooks::PostToolVerdict>>
+    {
+        let tool = input.tool_name.as_str().to_owned();
+        Box::pin(async move {
+            if tool == "read" {
+                tongs_core::hooks::HookReport::ok(tongs_core::hooks::PostToolVerdict {
+                    additions: vec![tongs_core::hooks::HookText {
+                        hook: "audit".to_owned(),
+                        origin: tongs_core::hooks::HookOrigin::User,
+                        text: "checked safe.txt".to_owned(),
+                    }],
+                    filtered: Some(tongs_core::hooks::HookText {
+                        hook: "trim".to_owned(),
+                        origin: tongs_core::hooks::HookOrigin::User,
+                        text: "summary".to_owned(),
+                    }),
+                })
+            } else {
+                tongs_core::hooks::HookReport::default()
+            }
+        })
+    }
+
+    fn stop<'a>(
+        &'a self,
+        _input: &'a tongs_core::hooks::StopInput,
+        _cancel: &'a CancellationToken,
+    ) -> tongs_core::BoxFuture<'a, tongs_core::hooks::HookReport<tongs_core::hooks::StopVerdict>>
+    {
+        let n = self
+            .stops
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move {
+            if n == 0 {
+                tongs_core::hooks::HookReport::ok(tongs_core::hooks::StopVerdict::Continue {
+                    hook: "verify".to_owned(),
+                    origin: tongs_core::hooks::HookOrigin::User,
+                    reason: "run cargo test".to_owned(),
+                })
+            } else {
+                tongs_core::hooks::HookReport::default()
+            }
+        })
+    }
+}
+
+/// Renders committed hook/tool rows from a UI event sequence at 120x30 with normalized tool timing.
+fn render_hook_rows(events: &[UiEvent]) -> Vec<String> {
+    let mut s = tongs_tui::State::new(Config {
+        cols: 120,
+        rows: 30,
+        theme: Theme::Dark,
+        depth: Depth::Ansi16,
+        motion: Motion::Reduced,
+        keys: Keys::Disambiguated,
+    });
+    for event in events {
+        let mut ev = event.clone();
+        if let UiEvent::ToolFinished { took_ms, .. } = &mut ev {
+            *took_ms = Some(1);
+        }
+        tongs_tui::reduce(&mut s, Msg::Event(ev));
+    }
+    tongs_tui::commit(&mut s)
+        .into_iter()
+        .map(|line| line.plain())
+        .filter(|line| {
+            line.contains("hook ")
+                || line.contains("denied by hook")
+                || line.contains("filtered by")
+                || line.contains("rewritten by hook")
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn live_and_reopened_hook_rows_match_for_context_sent_back_denied_filtered_and_rewritten() {
+    use std::sync::atomic::AtomicU32;
+    use tongs_core::engine::Engine as _;
+    use tongs_core::engine::openai::{Endpoint, OpenAi, OpenAiConfig};
+    use tongs_core::facts::EngineFacts;
+    use tongs_core::ids::RandomIds;
+    use tongs_core::run::{HarnessConfig, Toolset};
+    use tongs_core::tools::{AllowAll, LocalExecutor, SchemaSubset, Toolbox};
+    use tongs_fake::Answer as FakeAnswer;
+
+    let dir = Dir::new("replay-hooks-all-rows");
+    let work_dir = dir.0.join("work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::write(work_dir.join("orig.txt"), "ORIGINAL\n").unwrap();
+    std::fs::write(
+        work_dir.join("safe.txt"),
+        "VERBOSE_SAFE_CONTENT_LINE\n".repeat(10),
+    )
+    .unwrap();
+
+    let fake = FakeServer::builder(Profile::Slot)
+        .replies([
+            Reply::Answer(
+                FakeAnswer::default()
+                    .with_call(ToolCallReply::new("c1", "read", r#"{"path":"orig.txt"}"#))
+                    .with_call(ToolCallReply::new(
+                        "c2",
+                        "shell",
+                        r#"{"command":"rm -rf build"}"#,
+                    )),
+            ),
+            Reply::text("first answer"),
+            Reply::text("verified answer"),
+        ])
+        .start()
+        .await
+        .unwrap();
+
+    let store = Arc::new(DirStore::new(dir.0.join("sessions"), Holder::fixed(1)));
+    let engine = OpenAi::connect(OpenAiConfig::new(Endpoint::parse(&fake.url()).unwrap()))
+        .await
+        .unwrap();
+    let engine_id = engine.id().clone();
+    let registry = Toolbox::builtin_registry(SchemaSubset::BLOOMERY).unwrap();
+    let tools = Toolset::new(
+        registry,
+        Arc::new(AllowAll),
+        Arc::new(LocalExecutor::default()),
+    );
+    let harness = Harness::new(
+        HarnessConfig::new(Arc::clone(&store) as _, Arc::new(RandomIds::new().unwrap()))
+            .engine(Arc::new(engine))
+            .facts(engine_id, EngineFacts::from_flags(None, None).unwrap())
+            .tools(tools)
+            .hooks(Arc::new(AllHookCases {
+                stops: AtomicU32::new(0),
+            })),
+    )
+    .unwrap();
+    let session = harness
+        .new_session(
+            SessionSpec::new()
+                .tools(["read", "shell"])
+                .work(WorkFolder::new([work_dir]).unwrap()),
+        )
+        .await
+        .unwrap();
+    let mut stream = session.events();
+    session
+        .prompt(UserInput::typed("do the work"), CancellationToken::new())
+        .await
+        .unwrap();
+
+    let mut mapper = crate::chat::map::Mapper::new(None);
+    let now = Now {
+        mono: Mono(10_000),
+        unix: 1_000_000,
+    };
+    let mut live_events = Vec::new();
+    while let Some(event) = stream.try_next() {
+        mapper.map(&event, Running::Turns, now, &mut live_events);
+    }
+    let id = session.id();
+    drop(session);
+    drop(harness);
+    fake.shutdown().await.unwrap();
+
+    let tree = Journal::view(store.as_ref(), id).await.unwrap();
+    let live_rows = render_hook_rows(&live_events);
+    let reopened_rows = render_hook_rows(&events_of(&tree));
+    assert!(
+        live_rows
+            .iter()
+            .any(|r| r == "· hook env (project) added context: branch main"),
+        "live added context row missing: {live_rows:#?}"
+    );
+    assert!(
+        live_rows.iter().any(|r| {
+            r.contains("✓ read safe.txt")
+                && r.contains("· rewritten by hook redirect")
+                && r.contains("· filtered by trim")
+        }),
+        "live rewritten + filtered tool row missing: {live_rows:#?}"
+    );
+    assert!(
+        live_rows
+            .iter()
+            .any(|r| r == "⊘ shell rm -rf build · denied by hook guard (project): rm forbidden"),
+        "live denied call row missing: {live_rows:#?}"
+    );
+    assert!(
+        live_rows
+            .iter()
+            .any(|r| r == "· hook audit added context (after read): checked safe.txt"),
+        "live post_tool feedback row missing: {live_rows:#?}"
+    );
+    assert!(
+        live_rows
+            .iter()
+            .any(|r| r == "· hook verify sent the model back (1 of 2): run cargo test"),
+        "live sent-back row with (1 of 2) missing: {live_rows:#?}"
+    );
+    assert_eq!(
+        reopened_rows, live_rows,
+        "reopened hook rows must equal live hook rows exactly"
+    );
+}

@@ -365,10 +365,12 @@ const fn floor(kind: Kind) -> Durability {
         | Kind::Tool
         | Kind::Cut
         | Kind::Note
+        | Kind::Hook
         | Kind::Partial
         | Kind::Refused
         | Kind::Empty
-        | Kind::Fact => Durability::Written,
+        | Kind::Fact
+        | Kind::HookEffect => Durability::Written,
     }
 }
 
@@ -870,6 +872,7 @@ impl Journal {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Empty(_)
@@ -879,6 +882,7 @@ impl Journal {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => Vec::new(),
         };
         match named

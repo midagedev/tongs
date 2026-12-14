@@ -40,7 +40,7 @@ use tongs_core::tools::{AllPermit, ApprovalMode, Protected};
 use crate::adddir::{AddDir, Empty};
 use crate::completions::Shell;
 
-use crate::config::{Flags, PageCheck, Skills};
+use crate::config::{Flags, PageCheck, Skills, normalize_sha256};
 use crate::effort::Effort;
 use crate::language::Language;
 use crate::system;
@@ -152,7 +152,7 @@ pub(crate) struct Flag {
 }
 
 /// Every flag of `tongs run`, in the order `--help` lists them.
-pub(crate) const RUN_FLAGS: [Flag; 39] = [
+pub(crate) const RUN_FLAGS: [Flag; 41] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -340,6 +340,18 @@ pub(crate) const RUN_FLAGS: [Flag; 39] = [
         about: "with a PROMPT: do not open the pages the session wrote or edited in a headless browser before the run ends (the config file's `page_check` is `off` for the one command); the page tool stays",
     },
     Flag {
+        name: "--no-hooks",
+        short: None,
+        value: None,
+        about: "with a PROMPT: disable all configured lifecycle hooks for this command (the config file's `hooks` is `off` for the one command)",
+    },
+    Flag {
+        name: "--trust-project-hooks",
+        short: None,
+        value: Some("SHA256"),
+        about: "with a PROMPT: trust this repository's hooks file when its exact SHA-256 matches SHA256 (64 hex characters); headless runs skip untrusted repository hooks without prompting",
+    },
+    Flag {
         name: "--inbox",
         short: None,
         value: Some("FILE"),
@@ -390,7 +402,7 @@ pub(crate) const RUN_FLAGS: [Flag; 39] = [
 ];
 
 /// Every flag of `tongs chat`, in the order `--help` lists them. The server's flags are `tongs run`'s.
-pub(crate) const CHAT_FLAGS: [Flag; 31] = [
+pub(crate) const CHAT_FLAGS: [Flag; 33] = [
     Flag {
         name: "--endpoint",
         short: None,
@@ -468,6 +480,18 @@ pub(crate) const CHAT_FLAGS: [Flag; 31] = [
         short: None,
         value: None,
         about: "do not open the pages a session wrote or edited in a headless browser before a turn ends (the config file's `page_check` is `off` for this chat); the page tool stays",
+    },
+    Flag {
+        name: "--no-hooks",
+        short: None,
+        value: None,
+        about: "disable all configured lifecycle hooks for this chat (the config file's `hooks` is `off` for this chat)",
+    },
+    Flag {
+        name: "--trust-project-hooks",
+        short: None,
+        value: Some("SHA256"),
+        about: "trust this repository's hooks file when its exact SHA-256 matches SHA256 (64 hex characters) without prompting at startup",
     },
     Flag {
         name: "--allow-all",
@@ -993,6 +1017,32 @@ impl PageCheckUse {
     }
 }
 
+/// Whether `tongs chat` and `tongs run PROMPT` leave lifecycle hooks to the config file or turn them off for this command.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HooksUse {
+    /// The config file's `hooks` decides, and none run when the file says nothing (the default).
+    #[default]
+    Config,
+    /// `--no-hooks`: no lifecycle hook runs, whatever the file says.
+    Off,
+}
+
+impl HooksUse {
+    /// What the switch `--no-hooks` says: given, hooks are off for this command.
+    fn of(given: &Given) -> Self {
+        if given.has("--no-hooks") {
+            Self::Off
+        } else {
+            Self::Config
+        }
+    }
+
+    /// Whether the command line turned hooks off.
+    pub(crate) const fn is_off(self) -> bool {
+        matches!(self, Self::Off)
+    }
+}
+
 /// What `tongs run` runs: exactly one of the two ways to say it, and what each says of the project file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum RunSource {
@@ -1100,6 +1150,10 @@ pub(crate) struct Agent {
     pub(crate) skills: SkillsUse,
     /// `--no-page-check`: no page opened before a turn ends.
     pub(crate) page_check: PageCheckUse,
+    /// `--no-hooks`: leave hooks to the file or turn them off for this command.
+    pub(crate) hooks: HooksUse,
+    /// `--trust-project-hooks=<sha256>`: exact 64-hex SHA-256 to trust for this run's repository hooks.
+    pub(crate) trust_project_hooks: Option<String>,
     /// `--sandbox`, as written; its word is checked where it is used.
     pub(crate) sandbox: Option<String>,
     /// Every `--shell-env`, in the order given: names of variables of tongs's own environment, each already a variable name.
@@ -1176,6 +1230,7 @@ impl Agent {
             no_memory: self.memory.is_off(),
             skills: self.skills.is_off().then_some(Skills::Off),
             page_check: self.page_check.is_off().then_some(PageCheck::Off),
+            hooks: self.hooks,
             max_turns: self.max_turns,
             timeout: self.timeout,
             idle_timeout: self.idle_timeout,
@@ -1227,6 +1282,10 @@ pub(crate) struct ChatArgs {
     pub(crate) skills: SkillsUse,
     /// `--no-page-check`: no page opened before a turn ends.
     pub(crate) page_check: PageCheckUse,
+    /// `--no-hooks`: leave hooks to the file or turn them off for this command.
+    pub(crate) hooks: HooksUse,
+    /// `--trust-project-hooks=<sha256>`: exact 64-hex SHA-256 to trust for this run's repository hooks.
+    pub(crate) trust_project_hooks: Option<String>,
     /// `--allow-all`: whether `/mode all` can be chosen in this chat.
     pub(crate) all: AllPermit,
     pub(crate) theme: Option<String>,
@@ -1276,6 +1335,7 @@ impl ChatArgs {
             no_memory: self.memory.is_off(),
             skills: self.skills.is_off().then_some(Skills::Off),
             page_check: self.page_check.is_off().then_some(PageCheck::Off),
+            hooks: self.hooks,
             effort: self.effort,
             add_dirs: &self.add_dirs,
             freeze: &self.freeze,
@@ -1869,7 +1929,7 @@ fn parse_flags(verb: Verb, args: &[OsString]) -> Result<Given, ArgError> {
 }
 
 /// The flags only `tongs run PROMPT` has, which a script or `-p` run refuses by name.
-const AGENT_ONLY: [&str; 25] = [
+const AGENT_ONLY: [&str; 27] = [
     "--mode",
     "--max-turns",
     "--timeout",
@@ -1886,6 +1946,8 @@ const AGENT_ONLY: [&str; 25] = [
     "--no-memory",
     "--no-skills",
     "--no-page-check",
+    "--no-hooks",
+    "--trust-project-hooks",
     "--sandbox",
     "--shell-env",
     "--effort",
@@ -1947,6 +2009,20 @@ fn add_dirs_of(given: &Given) -> Result<Vec<AddDir>, ArgError> {
             })
         })
         .collect()
+}
+
+/// `--trust-project-hooks`: a 64-character hex SHA-256 digest, normalized to lowercase.
+fn trust_project_hooks_of(given: &Given) -> Result<Option<String>, ArgError> {
+    given
+        .text("--trust-project-hooks")?
+        .map(|raw| {
+            normalize_sha256(&raw).ok_or(ArgError::BadValue {
+                flag: "--trust-project-hooks",
+                given: raw,
+                expected: "a 64-character hex SHA-256 digest",
+            })
+        })
+        .transpose()
 }
 
 /// `--effort`: one of the words `off`, `low`, `medium`, `high`, `xhigh` and `max`.
@@ -2072,6 +2148,8 @@ fn parse_agent(given: &Given, said: Said) -> Result<Agent, ArgError> {
         memory: MemoryUse::of(given),
         skills: SkillsUse::of(given),
         page_check: PageCheckUse::of(given),
+        hooks: HooksUse::of(given),
+        trust_project_hooks: trust_project_hooks_of(given)?,
         sandbox: given.text("--sandbox")?,
         shell_env: shell_env_of(given)?,
         effort: effort_of(given)?,
@@ -2224,6 +2302,8 @@ fn parse_chat(args: &[OsString]) -> Result<ChatArgs, ArgError> {
         memory: MemoryUse::of(&given),
         skills: SkillsUse::of(&given),
         page_check: PageCheckUse::of(&given),
+        hooks: HooksUse::of(&given),
+        trust_project_hooks: trust_project_hooks_of(&given)?,
         all: if given.has("--allow-all") {
             AllPermit::Granted
         } else {

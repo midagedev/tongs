@@ -380,6 +380,7 @@ impl Unworked {
                 | RunError::ImageRefused { .. }
                 | RunError::Unreadable { .. }
                 | RunError::ApprovalTransport { .. }
+                | RunError::PromptBlocked { .. }
                 | RunError::Name(_) => Self::Unusable,
             }),
             Finish::Dropped => Some(Self::Unusable),

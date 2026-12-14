@@ -27,7 +27,7 @@ use tongs_tui::{Notify, Show, ShowKey};
 use super::ask_budget::AskBudget;
 use super::browser_gpu::BrowserGpu;
 use super::error::Error;
-use super::file::{CompactAt, Engine, File, McpServer, Name};
+use super::file::{CompactAt, Engine, File, HooksConfig, McpServer, Name, TrustedProjectHook};
 use super::history::History;
 use super::keyboard_probe::KeyboardProbe;
 use super::load::Loaded;
@@ -39,6 +39,7 @@ use super::skills::Skills;
 use super::todo::{TodoListing, TodoNudge};
 use crate::adddir::{self, AddDir};
 use crate::app::Env;
+use crate::args::HooksUse;
 use crate::effort::{Budgets, Effort, EffortField};
 use crate::failure::Failure;
 use crate::language::Language;
@@ -172,6 +173,8 @@ pub(crate) struct Flags<'a> {
     pub(crate) skills: Option<Skills>,
     /// `--no-page-check` as `Some(PageCheck::Off)`; a switch can only turn the setting off.
     pub(crate) page_check: Option<PageCheck>,
+    /// `--no-hooks`: leave hooks to the file or turn them off for this command.
+    pub(crate) hooks: HooksUse,
     /// `--max-turns`.
     pub(crate) max_turns: Option<NonZeroU32>,
     /// `--timeout`, in seconds.
@@ -263,6 +266,7 @@ impl Origins {
             ("memory", flags.no_memory),
             ("skills", flags.skills.is_some()),
             ("page_check", flags.page_check.is_some()),
+            ("hooks", flags.hooks.is_off()),
             ("max_turns", flags.max_turns.is_some()),
             ("timeout", flags.timeout.is_some()),
             ("idle_timeout", flags.idle_timeout.is_some()),
@@ -307,6 +311,7 @@ impl Origins {
             ("todo", file.todo.is_some()),
             ("todo_nudge", file.todo_nudge.is_some()),
             ("page_check", file.page_check.is_some()),
+            ("hooks", !matches!(file.hooks, HooksConfig::Absent)),
             ("ask_budget", file.ask_budget.is_some()),
             ("browser_gpu", file.browser_gpu.is_some()),
             ("max_turns", file.max_turns.is_some()),
@@ -473,6 +478,12 @@ pub(crate) struct Resolved {
     /// The checks the harness runs before it accepts the end of a turn (design §7.10): the file's `stop_checks`, none
     /// when it says nothing. Nothing on the command line changes them.
     pub(crate) stop_checks: StopChecks,
+    /// User-configured lifecycle hooks: absent, explicitly off (`--no-hooks` or `"hooks": "off"`), or enabled specs.
+    pub(crate) hooks: HooksConfig,
+    /// Stored trust decisions for repository hook files, keyed by canonical work folder.
+    pub(crate) trusted_project_hooks: BTreeMap<String, TrustedProjectHook>,
+    /// Where the config file lives (even if it does not yet exist on disk), for persisting trust decisions.
+    pub(crate) config_place: Option<Place>,
     /// Whether reduced motion is on: the command line's switch (on only), else `$TONGS_REDUCED_MOTION`, else the
     /// file's `reduced_motion`.
     pub(crate) reduced_motion: bool,
@@ -1075,6 +1086,38 @@ fn browser_of(loaded: &Loaded, env: Env<'_>) -> Option<Given<PathBuf>> {
     })
 }
 
+/// Resolves lifecycle hooks from `--no-hooks` and the config file's `hooks` key.
+fn hooks_of(loaded: &Loaded, flags: &Flags<'_>) -> HooksConfig {
+    if flags.hooks.is_off() {
+        return HooksConfig::Off;
+    }
+    loaded
+        .found()
+        .map_or(HooksConfig::Absent, |(_, file)| file.hooks.clone())
+}
+
+/// Stored repository-hook trust decisions from the config file, if any.
+fn trusted_project_hooks_of(loaded: &Loaded) -> BTreeMap<String, TrustedProjectHook> {
+    loaded.found().map_or_else(BTreeMap::new, |(_, file)| {
+        file.trusted_project_hooks.clone()
+    })
+}
+
+/// Reads `$TONGS_ENDPOINT` unless `--engine` or `--endpoint` takes precedence, returning `(from_env, ignored)`.
+fn endpoint_from_env(flags: &Flags<'_>, env: Env<'_>) -> Result<(Option<String>, bool), Error> {
+    let named = flags.engine.is_some();
+    let exported = endpoint_var(env);
+    let ignored = named && exported.is_some();
+    let from_env = match exported {
+        // The flag wins, so with it the variable is not read: a variable that is not text is no error then.
+        Some(value) if !named && flags.endpoint.is_none() => {
+            Some(value.into_string().map_err(|_| Error::EndpointNotUnicode)?)
+        }
+        Some(_) | None => None,
+    };
+    Ok((from_env, ignored))
+}
+
 /// The settings for `flags`, the environment and the file `loaded` holds.
 ///
 /// # Errors
@@ -1085,16 +1128,7 @@ fn browser_of(loaded: &Loaded, env: Env<'_>) -> Option<Given<PathBuf>> {
 /// the file lacks, and [`Error::NoFile`] when there is no file to hold one.
 pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Result<Resolved, Error> {
     // A named engine is asked for by name, and an address that was only exported does not go with its key.
-    let named = flags.engine.is_some();
-    let exported = endpoint_var(env);
-    let endpoint_var_ignored = named && exported.is_some();
-    let from_env = match exported {
-        // The flag wins, so with it the variable is not read: a variable that is not text is no error then.
-        Some(value) if !named && flags.endpoint.is_none() => {
-            Some(value.into_string().map_err(|_| Error::EndpointNotUnicode)?)
-        }
-        Some(_) | None => None,
-    };
+    let (from_env, endpoint_var_ignored) = endpoint_from_env(flags, env)?;
     let by_hand = flags.endpoint.is_some() || from_env.is_some();
     let chosen = choose(loaded, flags, by_hand)?;
     let motion = reduced_motion_unless_flagged(flags, env)?;
@@ -1183,6 +1217,9 @@ pub(crate) fn resolve(loaded: &Loaded, flags: &Flags<'_>, env: Env<'_>) -> Resul
         add_dirs,
         frozen: frozen_merged(loaded, flags),
         stop_checks: stop_checks_of(loaded),
+        hooks: hooks_of(loaded, flags),
+        trusted_project_hooks: trusted_project_hooks_of(loaded),
+        config_place: loaded.place().cloned(),
         keyboard_probe: keyboard_probe_of(loaded, vars.probing),
         history,
         memory: memory_of(loaded, flags),

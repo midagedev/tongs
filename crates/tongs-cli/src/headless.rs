@@ -47,7 +47,8 @@ use tongs_core::compaction::Upkeep;
 use tongs_core::engine::openai::{OpenAi, OpenAiConfig, Wait as LoadingWait};
 use tongs_core::engine::{CancellationToken, Engine, EngineId};
 use tongs_core::entry::EngineEntry;
-use tongs_core::events::{Event, EventStream, Wait};
+use tongs_core::events::{Event, EventStream, HookOutcome, Wait};
+use tongs_core::hooks::{Hooks, SessionEndReason};
 use tongs_core::memory::Notebook;
 use tongs_core::run::{
     Deadline, Harness, Limits, RunEnd, RunError, STREAM_IDLE, Session, Stop, TokioTimer, UserInput,
@@ -61,7 +62,7 @@ use tongs_core::tools::{AllPermit, ApprovalMode, Reopened};
 use tongs_core::units::{Bytes, Millis};
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
-use tongs_tui::{ToolOutcome, UiEvent};
+use tongs_tui::{HookRowKind, ToolOutcome, UiEvent};
 
 pub(crate) use self::report::RESULT;
 use self::report::{Bounds, Cause, Compaction, Ended, Report, Sandboxing, exit_of};
@@ -195,11 +196,7 @@ pub(crate) fn run(
         return Err(Failure::Args(crate::args::missing_endpoint()));
     }
     let prompt = prompt_of(&args.said, input)?;
-    let output_schema = args
-        .output_schema
-        .as_deref()
-        .map(|path| load_output_schema(path, here))
-        .transpose()?;
+    let output_schema = load_optional_output_schema(args.output_schema.as_deref(), here)?;
     let chosen = chat::work_folder(args.work.as_deref(), here, &settings.add_dirs)?;
     let mail = Mail::of(
         args.inbox.as_deref(),
@@ -219,7 +216,6 @@ pub(crate) fn run(
         here,
         &basis.settings.frozen,
     )?;
-    let permit = permit_for(args.mode);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -258,7 +254,7 @@ pub(crate) fn run(
     // `sandbox`, what this machine can enforce, the places of tongs's own in the folder), once, before anything is sent.
     // `sandbox` owns the session's temp folder, so it lives until the run is over.
     let (tools, mcp, sandbox, shell_names) = chat::tools_of(
-        permit,
+        permit_for(args.mode),
         args.tooling.mcp(),
         args.tooling.no_tools(),
         &basis.settings,
@@ -278,6 +274,7 @@ pub(crate) fn run(
     // nothing sent. Nothing asked is no refusal: the state is said below and the run goes on.
     let sandboxing =
         Sandboxing::of(args.tooling.no_tools(), &sandbox.state()).map_err(Failure::SandboxRun)?;
+    let (hooks, project_hooks_row) = resolve_hooks(args, &basis.settings, env, &root)?;
     let limits = limits_of(&basis.settings);
     let bounds = bounds_of(&limits, &basis.settings);
     let afloat = Afloat {
@@ -290,6 +287,8 @@ pub(crate) fn run(
         prompt: prompt.into_text(),
         sandbox: sandboxing,
         sandbox_row: sandbox.row(),
+        project_hooks_row,
+        hooks,
         place: place_of(
             root,
             today,
@@ -358,6 +357,14 @@ fn place_of(
     }
 }
 
+/// Loads `--output-schema FILE` when passed, returning `Ok(None)` when absent.
+fn load_optional_output_schema(
+    path: Option<&Path>,
+    here: Here<'_>,
+) -> Result<Option<JsonSchema>, Failure> {
+    path.map(|path| load_output_schema(path, here)).transpose()
+}
+
 /// Reads and validates `--output-schema FILE` up front before any server request is sent, capping the read at
 /// [`MAX_SCHEMA_BYTES`] + 1 byte so a huge file is refused without unbounded allocation.
 fn load_output_schema(path: &Path, here: Here<'_>) -> Result<JsonSchema, Failure> {
@@ -402,6 +409,24 @@ fn load_output_schema(path: &Path, here: Here<'_>) -> Result<JsonSchema, Failure
     })
 }
 
+/// Resolves user and trusted repository hooks for a headless `tongs run PROMPT` (never prompts).
+fn resolve_hooks(
+    args: &Agent,
+    settings: &crate::config::Resolved,
+    env: Env<'_>,
+    root: &str,
+) -> Result<(Arc<dyn Hooks>, Option<String>), Failure> {
+    let (hook_shell_env, _) = chat::shell_env(env, &settings.shell_env);
+    crate::hooks::project::resolve_headless(
+        settings,
+        &hook_shell_env,
+        Path::new(root),
+        root,
+        args.trust_project_hooks.as_deref(),
+    )
+    .map_err(Failure::Hooks)
+}
+
 /// Discovers Agent Skills for a headless `tongs run`.
 fn discover_skills(
     setting: crate::config::Skills,
@@ -436,6 +461,10 @@ struct Afloat<'a> {
     sandbox: Sandboxing,
     /// The row that says it when this machine could not give the sandbox, said once before the first request.
     sandbox_row: Option<String>,
+    /// The row that says repository-level hook files were found and ignored, said once in every output.
+    project_hooks_row: Option<String>,
+    /// User-configured lifecycle hooks (or `NoHooks` when absent/disabled).
+    hooks: Arc<dyn Hooks>,
     /// The line that names the `--shell-env` names that were not set, said in every output like the sandbox's.
     shell_row: Option<String>,
     /// Where the work folder is and where the date comes from, for the place note of a new session.
@@ -575,6 +604,15 @@ impl Held {
 }
 
 /// What is written where, as the events go by.
+/// One open tool call row tracked by [`Sink`] in human output mode.
+struct OpenTool {
+    id: u64,
+    name: String,
+    command: Option<String>,
+    rewritten: Option<String>,
+    filtered: Option<String>,
+}
+
 struct Sink<'a> {
     out: &'a mut dyn Write,
     err: &'a mut dyn Write,
@@ -589,8 +627,8 @@ struct Sink<'a> {
     served: ServedAs,
     /// The chat's mapping of events to its rows: only the rows of tool calls are read from it.
     mapper: Mapper,
-    /// The calls whose rows are open: the tool, and the short argument its row shows.
-    open: Vec<(u64, String, Option<String>)>,
+    /// The calls whose rows are open.
+    open: Vec<OpenTool>,
     /// Where `out` goes: on a terminal the answer is written out for the screen.
     stdout: Stdout,
 }
@@ -697,7 +735,27 @@ impl Sink<'_> {
                     self.stdout_line(&eventlog::line(event))
                 }
             }
-            Output::Quiet => Ok(()),
+            Output::Quiet => {
+                if let Event::Hooked {
+                    event: hook_event,
+                    hook,
+                    origin,
+                    tool,
+                    outcome: outcome @ HookOutcome::Failed { .. },
+                    ..
+                } = event
+                    && let Some((line, HookRowKind::Failed)) = crate::hooks::format_hooked(
+                        *hook_event,
+                        hook,
+                        *origin,
+                        tool.as_ref(),
+                        outcome,
+                    )
+                {
+                    self.stderr_always(&format!("! {}", printed::inert(&line)))?;
+                }
+                Ok(())
+            }
             Output::Human => {
                 self.mail_row(event)?;
                 self.rows(event, refusal)
@@ -721,6 +779,27 @@ impl Sink<'_> {
         }
         if let Event::Posted { text, .. } = event {
             return self.stderr_line(&mail::row("told: ", text));
+        }
+        if let Event::Hooked {
+            event: hook_event,
+            hook,
+            origin,
+            tool,
+            outcome,
+            ..
+        } = event
+        {
+            let Some((line, kind)) =
+                crate::hooks::format_hooked(*hook_event, hook, *origin, tool.as_ref(), outcome)
+            else {
+                return Ok(());
+            };
+            return match kind {
+                HookRowKind::Failed => self.stderr_always(&format!("! {}", printed::inert(&line))),
+                HookRowKind::Note | HookRowKind::Action => {
+                    self.stderr_line(&format!("· {}", printed::inert(&line)))
+                }
+            };
         }
         Ok(())
     }
@@ -759,7 +838,24 @@ impl Sink<'_> {
         );
         for ui in mapped {
             if let UiEvent::ToolStarted { id, name, command } = &ui {
-                self.open.push((*id, name.clone(), command.clone()));
+                self.open.push(OpenTool {
+                    id: *id,
+                    name: name.clone(),
+                    command: command.clone(),
+                    rewritten: None,
+                    filtered: None,
+                });
+            } else if let UiEvent::ToolRewritten { id, hook, command } = &ui {
+                if let Some(entry) = self.open.iter_mut().find(|open| open.id == *id) {
+                    entry.rewritten = Some(hook.clone());
+                    if let Some(cmd) = command {
+                        entry.command = Some(cmd.clone());
+                    }
+                }
+            } else if let UiEvent::ToolFiltered { id, filter } = &ui {
+                if let Some(entry) = self.open.iter_mut().find(|open| open.id == *id) {
+                    entry.filtered = Some(filter.hook.clone());
+                }
             } else if let UiEvent::Note { reason, next_step } = &ui {
                 // An answer that held nothing: the chat's own row, as a line, so a person watching a run sees why a
                 // second request follows.
@@ -775,10 +871,16 @@ impl Sink<'_> {
                 read: _,
             } = ui
             {
-                let Some(at) = self.open.iter().position(|(open, _, _)| *open == id) else {
+                let Some(at) = self.open.iter().position(|open| open.id == id) else {
                     continue;
                 };
-                let (_, name, command) = self.open.remove(at);
+                let OpenTool {
+                    name,
+                    command,
+                    rewritten,
+                    filtered,
+                    ..
+                } = self.open.remove(at);
                 // The chat says "rejected" for a call the person turned down; a call nobody could be asked about is said
                 // by its own words.
                 let outcome = match (outcome, refusal) {
@@ -787,12 +889,14 @@ impl Sink<'_> {
                     }
                     (outcome, _) => outcome,
                 };
-                let row = tongs_tui::tool_row(
+                let row = tongs_tui::tool_row_annotated(
                     &name,
                     command.as_deref(),
                     &outcome,
                     took_ms,
                     &images,
+                    rewritten.as_deref(),
+                    filtered.as_deref(),
                     ROW_WIDTH,
                 );
                 self.stderr_line(&row)?;
@@ -840,7 +944,7 @@ impl Driver<'_> {
     fn say_opening(
         &mut self,
         session_line: Option<&str>,
-        always: [&Option<String>; 2],
+        always: [&Option<String>; 3],
         notes: &[String],
     ) -> Result<(), PlayError> {
         if let Some(line) = session_line {
@@ -944,7 +1048,9 @@ impl Afloat<'_> {
             vision: self.basis.settings.vision,
         };
         let (config, _store) = chat::engine_harness(served, &self.journal, self.holder)?;
-        let config = config.limits(self.limits.clone());
+        let config = config
+            .limits(self.limits.clone())
+            .hooks(Arc::clone(&self.hooks));
         let (config, names) = if agent.tooling.no_tools() {
             (config, Vec::new())
         } else {
@@ -1079,7 +1185,7 @@ impl Afloat<'_> {
         driver
             .say_opening(
                 session_line.as_deref(),
-                [&self.sandbox_row, &self.shell_row],
+                [&self.sandbox_row, &self.shell_row, &self.project_hooks_row],
                 &notes,
             )
             .map_err(play)?;
@@ -1101,8 +1207,9 @@ impl Afloat<'_> {
                     .await
             }
         };
-        let (mut ended, mut whole, mut failed) =
-            drive_turn(&mut driver, prompt).await.map_err(play)?;
+        let (mut ended, mut whole, mut failed) = Box::pin(drive_turn(&mut driver, prompt))
+            .await
+            .map_err(play)?;
         let validated_json = match self.output_schema.as_ref() {
             Some(schema) if is_clean_turn(failed.as_ref(), driver.cause, ended, &whole) => {
                 Box::pin(validate_or_repair(
@@ -1125,6 +1232,9 @@ impl Afloat<'_> {
         } else {
             Compaction::NotDue
         };
+        finish_session_hooks(&session, &mut driver, ended, failed.is_some())
+            .await
+            .map_err(play)?;
         let cause = driver.cause;
         let Verdict { exit, line } =
             verdict(failed.as_ref(), cause, &whole, driver.tally.refusals());
@@ -1229,6 +1339,43 @@ async fn validate_or_repair(
             Ok(None)
         }
     }
+}
+
+/// Fires `session_end` and `notify` (`run_ended`) hooks at the end of a headless run and drains any resulting hook
+/// events into `driver`.
+async fn finish_session_hooks(
+    session: &Session,
+    driver: &mut Driver<'_>,
+    ended: Ended,
+    had_failure: bool,
+) -> Result<(), PlayError> {
+    let (end_reason, notify_reason) =
+        if driver.cause.is_some() || ended == Ended::Stopped(Stop::Cancelled) {
+            (SessionEndReason::Cancelled, "cancelled")
+        } else if had_failure {
+            (SessionEndReason::Error, "failed")
+        } else {
+            (SessionEndReason::Done, "done")
+        };
+    // R4 reason: session_end hooks are observe-only; a busy/closed session cannot run them, and any hook failure
+    // is already emitted on the session's event stream below.
+    drop(
+        session
+            .end_session(end_reason, CancellationToken::new())
+            .await,
+    );
+    session
+        .notify(
+            tongs_core::hooks::NotifyKind::RunEnded,
+            session.id().to_string(),
+            &format!("headless run ended: {notify_reason}"),
+            CancellationToken::new(),
+        )
+        .await;
+    while let Some(event) = driver.events.try_next() {
+        driver.see(&event)?;
+    }
+    Ok(())
 }
 
 /// What a run's requests are written under: the engine's reasoning rule and the effort settled for it.

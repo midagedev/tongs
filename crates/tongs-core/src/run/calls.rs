@@ -22,20 +22,25 @@ use std::sync::Arc;
 use super::error::RunError;
 use super::repeats::{Check, Repeats};
 use super::turn::Run;
-use crate::engine::{Call, CancellationToken};
+use crate::engine::{Call, CancellationToken, ToolName};
 use crate::entry::{
-    Entry, EntryBody, ErrorName, NameError, PolicyEntry, PolicyEvent, StartedEntry, ToolEntry,
-    ToolResult,
+    Entry, EntryBody, ErrorName, HookEffect, HookEffectEntry, NameError, PolicyEntry, PolicyEvent,
+    StartedEntry, ToolEntry, ToolResult,
 };
-use crate::events::{ApprovalAnswer, CallOutcome, Event, Refusal, Wait, preview};
+use crate::events::{ApprovalAnswer, CallOutcome, Event, HookOutcome, Refusal, Wait, preview};
+use crate::hooks::{
+    FILTER_OUTPUT_MAX_BYTES, HookEvent, HookFailureKind, HookOrigin, HookText, NotifyInput,
+    NotifyKind, PostToolInput, PreToolInput, PreToolVerdict, RESULT_HEAD_MAX_BYTES, head_line,
+    hook_label, truncate_utf8,
+};
 use crate::ids::EntryId;
 use crate::image::{CheckedImage, ImagesFull, LabeledImage, ToolImage};
 use crate::journal::JournalError;
 use crate::store::Durability;
 use crate::todo;
 use crate::tools::{
-    Admission, Admitted, Allowance, Answer, ApprovalError, ApprovalRequest, Effect, Judgment,
-    ToolError, ToolOutput, Toolbox,
+    Admission, Admitted, Allowance, Answer, ApprovalError, ApprovalRequest, Bar, Effect, Judgment,
+    Plan, Prepared, ToolError, ToolOutput, Toolbox,
 };
 use crate::units::{Bytes, Millis};
 
@@ -245,6 +250,9 @@ enum Asked {
 
 impl Run<'_, '_> {
     /// Answers each of `calls`, which the assistant entry `assistant` made, in order (design §6.2: one at a time).
+    ///
+    /// Any `post_tool` hook feedback collected during the turn is appended as `hook` entries right after the turn's
+    /// last `tool` entry so consecutive `tool` entries preserve OpenAI wire ordering (`OpenCalls`).
     pub(super) async fn calls(
         &mut self,
         assistant: &Arc<Entry>,
@@ -254,13 +262,37 @@ impl Run<'_, '_> {
     ) -> Result<Called, RunError> {
         let TurnCalls { first, rest } = calls;
         let start = Answering::Open(Open::Slipping);
+        let mut post_additions: Vec<(ToolName, HookText)> = Vec::new();
         let (mut last, mut came) = self
-            .next(assistant.id, &first, start, cancel, repeats)
+            .next(
+                assistant.id,
+                &first,
+                start,
+                cancel,
+                repeats,
+                &mut post_additions,
+            )
             .await?;
         for call in rest {
             (last, came) = self
-                .next(assistant.id, &call, came, cancel, repeats)
+                .next(
+                    assistant.id,
+                    &call,
+                    came,
+                    cancel,
+                    repeats,
+                    &mut post_additions,
+                )
                 .await?;
+        }
+        if matches!(came, Answering::Open(_) | Answering::Halted(Halt::Rejected))
+            && !cancel.is_cancelled()
+        {
+            for (tool, addition) in post_additions {
+                last = self
+                    .append_hook_addition(HookEvent::PostTool, Some(tool), addition)
+                    .await?;
+            }
         }
         Ok(Called { last, came })
     }
@@ -306,10 +338,13 @@ impl Run<'_, '_> {
         answering: Answering,
         cancel: &CancellationToken,
         repeats: &mut Repeats,
+        post_additions: &mut Vec<(ToolName, HookText)>,
     ) -> Result<(Arc<Entry>, Answering), RunError> {
         match answering {
             Answering::Open(open) => {
-                let answered = self.call(assistant, call, cancel, repeats).await?;
+                let answered = self
+                    .call(assistant, call, cancel, repeats, post_additions)
+                    .await?;
                 Ok((answered.entry, open.after(answered.outcome)))
             }
             Answering::Halted(halt) => {
@@ -331,26 +366,32 @@ impl Run<'_, '_> {
             .await
     }
 
-    /// Answers one call: the repeat rule, the plan, the approval, then the run.
+    /// Journals `call` as cancelled (before execution) and halts the batch.
+    async fn cancelled_before_run(&mut self, call: &Call) -> Result<Answered, RunError> {
+        let outcome = CallOutcome::Cancelled { took: None };
+        let entry = self
+            .finish(
+                call,
+                ToolResult::Cancelled,
+                outcome,
+                FinishExtras::NONE,
+                false,
+            )
+            .await?;
+        Ok(Answered::halt(entry, Halt::Cancelled))
+    }
+
+    /// Answers one call: the repeat rule, the plan, `pre_tool` hooks, the approval gate, the run, and `post_tool` hooks.
     async fn call(
         &mut self,
         assistant: EntryId,
         call: &Call,
         cancel: &CancellationToken,
         repeats: &mut Repeats,
+        post_additions: &mut Vec<(ToolName, HookText)>,
     ) -> Result<Answered, RunError> {
         if cancel.is_cancelled() {
-            let outcome = CallOutcome::Cancelled { took: None };
-            let entry = self
-                .finish(
-                    call,
-                    ToolResult::Cancelled,
-                    outcome,
-                    FinishExtras::NONE,
-                    false,
-                )
-                .await?;
-            return Ok(Answered::halt(entry, Halt::Cancelled));
+            return self.cancelled_before_run(call).await;
         }
         match repeats.check(call) {
             Check::Run => {}
@@ -385,7 +426,7 @@ impl Run<'_, '_> {
             };
             return self.not_planned(call, &unknown, repeats).await;
         };
-        let prepared = match toolbox.prepare(call.name.as_str(), &call.arguments) {
+        let mut prepared = match toolbox.prepare(call.name.as_str(), &call.arguments) {
             Ok(prepared) => prepared,
             Err(error) => return self.not_planned(call, &error, repeats).await,
         };
@@ -398,7 +439,30 @@ impl Run<'_, '_> {
         // says which mode every call ran under.
         let mode = toolbox.gate().mode();
         self.state.record_mode(self.ctx.seats, mode).await?;
-        let allowance = match toolbox.gate().judge_under(prepared.plan(), mode) {
+        let pre_verdict = Box::pin(self.run_pre_tool_hooks(call, prepared.plan(), cancel)).await;
+        if cancel.is_cancelled() {
+            return self.cancelled_before_run(call).await;
+        }
+        if let PreToolVerdict::Rewrite {
+            hook,
+            origin,
+            arguments,
+            ..
+        } = &pre_verdict
+        {
+            match Box::pin(
+                self.apply_pre_tool_rewrite(&toolbox, call, hook, *origin, arguments, repeats),
+            )
+            .await?
+            {
+                Ok(rewritten) => prepared = rewritten,
+                Err(denied) => return Ok(denied),
+            }
+        }
+        let allowance = match toolbox
+            .gate()
+            .judge_with_hook(prepared.plan(), mode, &pre_verdict)
+        {
             Judgment::Settled(Admission::Allowed(allowance)) => allowance,
             Judgment::Settled(Admission::Rejected { why, remembered }) => {
                 return self.rejected(call, why, remembered, repeats).await;
@@ -411,19 +475,7 @@ impl Run<'_, '_> {
             Judgment::Ask(request) => match self.ask(&toolbox, call, request, cancel).await {
                 Asked::Allowed(allowance) => allowance,
                 Asked::Rejected(why) => return self.rejected(call, why, false, repeats).await,
-                Asked::Withdrawn => {
-                    let outcome = CallOutcome::Cancelled { took: None };
-                    let entry = self
-                        .finish(
-                            call,
-                            ToolResult::Cancelled,
-                            outcome,
-                            FinishExtras::NONE,
-                            false,
-                        )
-                        .await?;
-                    return Ok(Answered::halt(entry, Halt::Cancelled));
-                }
+                Asked::Withdrawn => return self.cancelled_before_run(call).await,
                 Asked::Failed(detail) => {
                     let entry = self
                         .finish(
@@ -439,9 +491,324 @@ impl Run<'_, '_> {
                 }
             },
         };
+        let post_plan = self
+            .ctx
+            .seats
+            .hooks
+            .has_hooks(HookEvent::PostTool)
+            .then(|| prepared.plan().clone());
         let admitted = Admitted::by(prepared, allowance);
-        self.execute(assistant, call, &toolbox, admitted, cancel, repeats)
-            .await
+        Box::pin(self.execute(
+            assistant,
+            call,
+            &toolbox,
+            admitted,
+            post_plan,
+            cancel,
+            repeats,
+            post_additions,
+        ))
+        .await
+    }
+
+    /// Runs `pre_tool` hooks after planning and before the approval gate; emits events for failures and non-pass
+    /// verdicts.
+    async fn run_pre_tool_hooks(
+        &self,
+        call: &Call,
+        plan: &Plan,
+        cancel: &CancellationToken,
+    ) -> PreToolVerdict {
+        if !self.ctx.seats.hooks.has_hooks(HookEvent::PreTool) {
+            return PreToolVerdict::Pass;
+        }
+        let tool_input = parse_tool_input(&call.arguments);
+        let input = PreToolInput {
+            ctx: self.hook_context(),
+            call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            tool_input,
+            plan: plan.clone(),
+        };
+        let report = self.ctx.seats.hooks.pre_tool(&input, cancel).await;
+        self.emit_hook_failures(HookEvent::PreTool, Some(&call.name), report.failures);
+        if cancel.is_cancelled() {
+            return PreToolVerdict::Pass;
+        }
+        match &report.verdict {
+            PreToolVerdict::Pass | PreToolVerdict::Rewrite { ask: None, .. } => {}
+            PreToolVerdict::Ask {
+                hook,
+                origin,
+                reason,
+            } => {
+                self.ctx.events.send(Event::Hooked {
+                    event: HookEvent::PreTool,
+                    hook: hook.clone(),
+                    origin: *origin,
+                    tool: Some(call.name.clone()),
+                    entry: None,
+                    outcome: HookOutcome::Asked {
+                        head: reason.as_deref().map(head_line),
+                    },
+                });
+            }
+            PreToolVerdict::Deny {
+                hook,
+                origin,
+                reason,
+            } => {
+                self.ctx.events.send(Event::Hooked {
+                    event: HookEvent::PreTool,
+                    hook: hook.clone(),
+                    origin: *origin,
+                    tool: Some(call.name.clone()),
+                    entry: None,
+                    outcome: HookOutcome::Denied {
+                        head: head_line(reason),
+                    },
+                });
+            }
+            PreToolVerdict::Rewrite {
+                ask: Some((ask_hook, ask_origin, reason)),
+                ..
+            } => {
+                self.ctx.events.send(Event::Hooked {
+                    event: HookEvent::PreTool,
+                    hook: ask_hook.clone(),
+                    origin: *ask_origin,
+                    tool: Some(call.name.clone()),
+                    entry: None,
+                    outcome: HookOutcome::Asked {
+                        head: reason.as_deref().map(head_line),
+                    },
+                });
+            }
+        }
+        report.verdict
+    }
+
+    /// Re-plans `call` from a `pre_tool` hook's replacement `arguments`, journals both original and rewritten
+    /// arguments on success, or emits a named `hook_bad_rewrite` failure and denies the call if re-planning fails.
+    async fn apply_pre_tool_rewrite(
+        &mut self,
+        toolbox: &Toolbox,
+        call: &Call,
+        hook: &str,
+        origin: HookOrigin,
+        arguments: &str,
+        repeats: &mut Repeats,
+    ) -> Result<Result<Prepared, Answered>, RunError> {
+        match toolbox.prepare(call.name.as_str(), arguments) {
+            Ok(rewritten) => {
+                self.append_side(EntryBody::HookEffect(HookEffectEntry {
+                    effect: HookEffect::ToolRewritten {
+                        call: call.id.clone(),
+                        hook: hook.to_owned(),
+                        origin,
+                        original_arguments: call.arguments.clone(),
+                        rewritten_arguments: arguments.to_owned(),
+                    },
+                }))
+                .await?;
+                self.ctx.events.send(Event::CallPlanned {
+                    call: call.id.clone(),
+                    tool: call.name.clone(),
+                    effects: rewritten.plan().effects().to_vec(),
+                });
+                self.ctx.events.send(Event::Hooked {
+                    event: HookEvent::PreTool,
+                    hook: hook.to_owned(),
+                    origin,
+                    tool: Some(call.name.clone()),
+                    entry: None,
+                    outcome: HookOutcome::Rewritten {
+                        call: call.id.clone(),
+                        rewritten_arguments: arguments.to_owned(),
+                    },
+                });
+                Ok(Ok(rewritten))
+            }
+            Err(error) => {
+                self.ctx.events.send(Event::Hooked {
+                    event: HookEvent::PreTool,
+                    hook: hook.to_owned(),
+                    origin,
+                    tool: Some(call.name.clone()),
+                    entry: None,
+                    outcome: HookOutcome::Failed {
+                        error: HookFailureKind::BadRewrite,
+                        detail: error.to_string(),
+                    },
+                });
+                let bar = Bar::DeniedByHook {
+                    hook: hook_label(hook, origin),
+                    reason: format!("rewritten arguments rejected ({}): {error}", error.name()),
+                };
+                let denied = self
+                    .not_planned(call, &ToolError::Barred(bar), repeats)
+                    .await?;
+                Ok(Err(denied))
+            }
+        }
+    }
+
+    /// Runs `post_tool` hooks on a succeeded tool output BEFORE journaling the `tool` entry so any shorter-or-equal
+    /// replacement takes effect for the model, emits [`HookOutcome::Filtered`], and returns `(hook, origin, original)`
+    /// to record alongside the `tool` entry.
+    async fn apply_post_tool_output_hooks(
+        &self,
+        call: &Call,
+        plan: Option<Plan>,
+        text: &mut String,
+        exit: Option<i32>,
+        cancel: &CancellationToken,
+        post_additions: &mut Vec<(ToolName, HookText)>,
+    ) -> Option<(String, HookOrigin, String)> {
+        let plan = plan?;
+        if cancel.is_cancelled() || !self.ctx.seats.hooks.has_hooks(HookEvent::PostTool) {
+            return None;
+        }
+        let (result_head, result_truncated) = truncate_utf8(text, RESULT_HEAD_MAX_BYTES);
+        let (result_text, _) = truncate_utf8(text, FILTER_OUTPUT_MAX_BYTES);
+        let input = PostToolInput {
+            ctx: self.hook_context(),
+            call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            tool_input: parse_tool_input(plan.arguments()),
+            plan,
+            result_head,
+            result_bytes: text.len(),
+            result_text,
+            result_truncated,
+            exit,
+            is_error: false,
+            error_name: None,
+        };
+        let report = self.ctx.seats.hooks.post_tool(&input, cancel).await;
+        self.emit_hook_failures(HookEvent::PostTool, Some(&call.name), report.failures);
+        if cancel.is_cancelled() {
+            return None;
+        }
+        let mut filtered_record = None;
+        if let Some(HookText {
+            hook,
+            origin,
+            text: replacement,
+        }) = report.verdict.filtered
+        {
+            if replacement.len() > text.len() {
+                self.ctx.events.send(Event::Hooked {
+                    event: HookEvent::PostTool,
+                    hook,
+                    origin,
+                    tool: Some(call.name.clone()),
+                    entry: None,
+                    outcome: HookOutcome::Failed {
+                        error: HookFailureKind::FilterTooLong,
+                        detail: format!(
+                            "returned {} bytes, longer than the {} byte result",
+                            replacement.len(),
+                            text.len()
+                        ),
+                    },
+                });
+            } else {
+                let original_bytes = text.len();
+                let filtered_bytes = replacement.len();
+                let original = std::mem::replace(text, replacement);
+                self.ctx.events.send(Event::Hooked {
+                    event: HookEvent::PostTool,
+                    hook: hook.clone(),
+                    origin,
+                    tool: Some(call.name.clone()),
+                    entry: None,
+                    outcome: HookOutcome::Filtered {
+                        call: call.id.clone(),
+                        original_bytes,
+                        filtered_bytes,
+                    },
+                });
+                filtered_record = Some((hook, origin, original));
+            }
+        }
+        for addition in report.verdict.additions {
+            post_additions.push((call.name.clone(), addition));
+        }
+        filtered_record
+    }
+
+    /// Runs `post_tool` hooks after an executed tool call that ended with an error, collecting bounded feedback
+    /// additions to append after all calls of the turn finish.
+    async fn run_post_tool_error_hooks(
+        &self,
+        call: &Call,
+        plan: Option<Plan>,
+        entry: &Entry,
+        cancel: &CancellationToken,
+        post_additions: &mut Vec<(ToolName, HookText)>,
+    ) {
+        let Some(plan) = plan else {
+            return;
+        };
+        if cancel.is_cancelled() || !self.ctx.seats.hooks.has_hooks(HookEvent::PostTool) {
+            return;
+        }
+        let EntryBody::Tool(tool_entry) = &entry.body else {
+            return;
+        };
+        let (result_head, result_text, result_bytes, result_truncated, error_name) =
+            match &tool_entry.result {
+                ToolResult::Error { name, message } => {
+                    let (head, truncated) = truncate_utf8(message, RESULT_HEAD_MAX_BYTES);
+                    let (bounded, _) = truncate_utf8(message, FILTER_OUTPUT_MAX_BYTES);
+                    (
+                        head,
+                        bounded,
+                        message.len(),
+                        truncated,
+                        Some(name.as_str().to_owned()),
+                    )
+                }
+                ToolResult::Rejected { why } => {
+                    let text = why.as_deref().unwrap_or("");
+                    let (head, truncated) = truncate_utf8(text, RESULT_HEAD_MAX_BYTES);
+                    let (bounded, _) = truncate_utf8(text, FILTER_OUTPUT_MAX_BYTES);
+                    (
+                        head,
+                        bounded,
+                        text.len(),
+                        truncated,
+                        Some("rejected".to_owned()),
+                    )
+                }
+                ToolResult::Output { .. }
+                | ToolResult::Cancelled
+                | ToolResult::NotRun
+                | ToolResult::Interrupted => return,
+            };
+        let input = PostToolInput {
+            ctx: self.hook_context(),
+            call_id: call.id.clone(),
+            tool_name: call.name.clone(),
+            tool_input: parse_tool_input(plan.arguments()),
+            plan,
+            result_head,
+            result_bytes,
+            result_text,
+            result_truncated,
+            exit: None,
+            is_error: true,
+            error_name,
+        };
+        let report = self.ctx.seats.hooks.post_tool(&input, cancel).await;
+        self.emit_hook_failures(HookEvent::PostTool, Some(&call.name), report.failures);
+        if cancel.is_cancelled() {
+            return;
+        }
+        for addition in report.verdict.additions {
+            post_additions.push((call.name.clone(), addition));
+        }
     }
 
     /// Asks the host about `request` (design §7.3): the request and its wait as events, then the answer.
@@ -457,6 +824,25 @@ impl Run<'_, '_> {
             call: call.id.clone(),
             request: Arc::clone(&request),
         });
+        if self.ctx.seats.hooks.has_hooks(HookEvent::Notify) {
+            let reason = match request.hook_ask() {
+                Some((hook, Some(why))) => format!("hook {hook} asks: {why}"),
+                Some((hook, None)) => format!("hook {hook} asks for {}", call.name.as_str()),
+                None => match request.effects().first() {
+                    Some(effect) => format!("{}: {}", call.name.as_str(), effect.describe()),
+                    None => format!("approval needed for {}", call.name.as_str()),
+                },
+            };
+            let input = NotifyInput {
+                ctx: self.hook_context(),
+                kind: NotifyKind::Approval,
+                session_name: self.state.journal.session().to_string(),
+                reason: head_line(&reason),
+            };
+            self.ctx
+                .events
+                .spawn_notify(Arc::clone(&self.ctx.seats.hooks), input);
+        }
         self.ctx.events.send(Event::Waiting {
             wait: Wait::Approval {
                 call: call.id.clone(),
@@ -488,15 +874,22 @@ impl Run<'_, '_> {
     }
 
     /// Runs an admitted call: its "always" key as `policy` entries, its `started` entry when it has an effect beyond
-    /// reading (both synced), the tool with the token, and its `tool` entry (synced after an effect).
+    /// reading (both synced), the tool with the token, `post_tool` hooks (including shorter-or-equal result filters),
+    /// and its `tool` entry (synced after an effect).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "call execution threads plan, cancellation, repeats, and turn post-hook additions without boxing"
+    )]
     async fn execute(
         &mut self,
         assistant: EntryId,
         call: &Call,
         toolbox: &Toolbox,
         admitted: Admitted,
+        post_plan: Option<Plan>,
         cancel: &CancellationToken,
         repeats: &mut Repeats,
+        post_additions: &mut Vec<(ToolName, HookText)>,
     ) -> Result<Answered, RunError> {
         if let Allowance::Always(key) = admitted.allowance() {
             for part in key.parts() {
@@ -543,8 +936,17 @@ impl Run<'_, '_> {
         let took = Millis::new(self.ctx.seats.clock.now().get().saturating_sub(since.get()));
         match ran {
             Ok(output) => {
-                self.finish_output(call, output, took, effectful, repeats)
-                    .await
+                self.finish_output(
+                    call,
+                    output,
+                    took,
+                    effectful,
+                    post_plan,
+                    cancel,
+                    repeats,
+                    post_additions,
+                )
+                .await
             }
             Err(ToolError::Cancelled { .. }) => {
                 let outcome = CallOutcome::Cancelled { took: Some(took) };
@@ -563,25 +965,37 @@ impl Run<'_, '_> {
                 let named = Named::of(&error)?;
                 repeats.record(call, &error_result(&named));
                 let entry = self.failed(call, named, Some(took), effectful).await?;
+                self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                    .await;
                 Ok(Answered::usable(entry))
             }
         }
     }
 
-    /// Applies any side effects of a succeeded `output` (todo answer, read-only grant, outbox post, image blobs),
-    /// journals the `tool` entry, and emits [`Event::CallFinished`].
+    /// Applies any side effects of a succeeded `output` (todo answer, read-only grant, outbox post, image blobs,
+    /// `post_tool` result filters), journals the `tool` entry (and any `ToolFiltered` side entry keeping the original),
+    /// and emits [`Event::CallFinished`].
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "output finalisation threads post-hook plan, cancellation, repeats, and turn feedback without boxing"
+    )]
     async fn finish_output(
         &mut self,
         call: &Call,
         output: ToolOutput,
         took: Millis,
         effectful: bool,
+        post_plan: Option<Plan>,
+        cancel: &CancellationToken,
         repeats: &mut Repeats,
+        post_additions: &mut Vec<(ToolName, HookText)>,
     ) -> Result<Answered, RunError> {
         let mut output = self.todo_answered(output);
         if let Some(named) = self.grant_of(&output).await? {
             repeats.record(call, &error_result(&named));
             let entry = self.failed(call, named, Some(took), effectful).await?;
+            self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                .await;
             return Ok(Answered::usable(entry));
         }
         let exit = output.exit();
@@ -596,10 +1010,20 @@ impl Run<'_, '_> {
         let said = output.said().clone();
         let change = output.take_change();
         let todo = output.todo().cloned();
-        let (text, shown) = output.into_parts();
+        let (mut text, shown) = output.into_parts();
         let kept = self.keep_images(shown).await?;
-        let (result, outcome) = match kept {
+        let (result, outcome, filtered_record) = match kept {
             Kept::Images(images) => {
+                let filtered_record = self
+                    .apply_post_tool_output_hooks(
+                        call,
+                        post_plan,
+                        &mut text,
+                        exit,
+                        cancel,
+                        post_additions,
+                    )
+                    .await;
                 let outcome = CallOutcome::Output {
                     exit,
                     bytes: Bytes::of_len(text.len()),
@@ -616,6 +1040,7 @@ impl Run<'_, '_> {
                         check,
                     },
                     outcome,
+                    filtered_record,
                 )
             }
             // The host keeps no image files: the call is answered by name, and the picture is not in the result
@@ -624,6 +1049,8 @@ impl Run<'_, '_> {
                 let named = Named::of(&ToolError::NoBlobStore)?;
                 repeats.record(call, &error_result(&named));
                 let entry = self.failed(call, named, Some(took), effectful).await?;
+                self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                    .await;
                 return Ok(Answered::usable(entry));
             }
             // The request is full of images: the call is answered by name and none is kept, and the answer names
@@ -634,14 +1061,32 @@ impl Run<'_, '_> {
                 let named = Named::of(&ToolError::TooManyImages { room })?;
                 repeats.record(call, &error_result(&named));
                 let entry = self.failed(call, named, Some(took), effectful).await?;
+                self.run_post_tool_error_hooks(call, post_plan, &entry, cancel, post_additions)
+                    .await;
                 return Ok(Answered::usable(entry));
             }
         };
         repeats.record(call, &result);
+        // Write the `hook_effect` side entry holding the original unfiltered output BEFORE the `tool` entry so a
+        // crash between the two appends can never lose the original output.
+        if let Some((hook, origin, original)) = filtered_record {
+            self.append_side(EntryBody::HookEffect(HookEffectEntry {
+                effect: HookEffect::ToolFiltered {
+                    call: call.id.clone(),
+                    hook,
+                    origin,
+                    original,
+                },
+            }))
+            .await?;
+        }
         let extras = FinishExtras { change, todo };
         let entry = self
             .finish(call, result, outcome, extras, effectful)
             .await?;
+        if cancel.is_cancelled() {
+            return Ok(Answered::halt(entry, Halt::Cancelled));
+        }
         Ok(Answered::usable(entry))
     }
 
@@ -863,6 +1308,12 @@ impl ToolError {
             | Self::WorkerLost => false,
         }
     }
+}
+
+/// Parses a planned tool call's raw JSON arguments string into a [`serde_json::Value`].
+fn parse_tool_input(arguments: &str) -> serde_json::Value {
+    serde_json::from_str(arguments)
+        .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new()))
 }
 
 /// The `tool` entry's result for a named error.

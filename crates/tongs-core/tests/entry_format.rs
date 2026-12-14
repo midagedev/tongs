@@ -9,10 +9,11 @@ use tongs_core::entry::{
     Added, ApproverKind, AssistantEntry, Capability, CommandEnd, CommandEntry, Compaction,
     CutEntry, EmptyEntry, Ended, EngineEntry, EngineName, Entry, EntryBody, EnvName, ErrorName,
     FactEntry, FactSource, Folder, FolderPath, FormatError, HeadEntry, HeadName, HeaderEntry,
-    InboxEntry, InboxEvent, InboxPath, Kind, NoteEntry, NoteKind, Origin, PartialEntry,
-    PolicyEntry, PolicyEvent, Reask, RefusedEntry, Sent, StartedEntry, TodoEntry, ToolEntry,
-    ToolResult, UserEntry, Why,
+    HookEffect, HookEffectEntry, HookEntry, InboxEntry, InboxEvent, InboxPath, Kind, NoteEntry,
+    NoteKind, Origin, PartialEntry, PolicyEntry, PolicyEvent, Reask, RefusedEntry, Sent,
+    StartedEntry, StopReturn, TodoEntry, ToolEntry, ToolResult, UserEntry, Why,
 };
+use tongs_core::hooks::{HookEvent, HookOrigin};
 use tongs_core::ids::EntryId;
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, ToolImage};
 use tongs_core::inbox::{Cause, Mail, Offset, Sender};
@@ -109,6 +110,7 @@ fn goldens() -> Vec<(Entry, &'static str)> {
         speed_goldens(),
         command_goldens(),
         cut_goldens(),
+        hook_goldens(),
         off_path_goldens(),
         side_goldens(),
         inbox_goldens(),
@@ -497,6 +499,91 @@ fn cut_goldens() -> Vec<(Entry, &'static str)> {
                 )),
             ),
             r#"{"v":1,"id":"0000000000000000000000000000000a","parent":"00000000000000000000000000000007","at":1765000000000,"kind":"note","note":"deadline","text":"Context from tongs, not from the user: this run has 10 minutes. When time is short you will be told once; have a usable result in place before then."}"#,
+        ),
+    ]
+}
+
+/// `hook` and `hook_effect` entries: user/project hooks, stop return counter, result filter, and argument rewrite.
+fn hook_goldens() -> Vec<(Entry, &'static str)> {
+    vec![
+        (
+            entry(
+                11,
+                Some(1),
+                EntryBody::Hook(HookEntry {
+                    event: HookEvent::SessionStart,
+                    hook: "env".into(),
+                    origin: HookOrigin::User,
+                    tool: None,
+                    stop_return: None,
+                    text: "Context from a session_start hook (env), not from the user:\nbranch=main"
+                        .into(),
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000b","parent":"00000000000000000000000000000001","at":1765000000000,"kind":"hook","event":"session_start","hook":"env","text":"Context from a session_start hook (env), not from the user:\nbranch=main"}"#,
+        ),
+        (
+            entry(
+                12,
+                Some(4),
+                EntryBody::Hook(HookEntry {
+                    event: HookEvent::PostTool,
+                    hook: "lint".into(),
+                    origin: HookOrigin::Project,
+                    tool: Some(ToolName::new("write")),
+                    stop_return: None,
+                    text: "Feedback from a post_tool hook (lint (project)) for write, not from the user:\nformat clean"
+                        .into(),
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000c","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"hook","event":"post_tool","hook":"lint","origin":"project","tool":"write","text":"Feedback from a post_tool hook (lint (project)) for write, not from the user:\nformat clean"}"#,
+        ),
+        (
+            entry(
+                13,
+                Some(4),
+                EntryBody::Hook(HookEntry {
+                    event: HookEvent::Stop,
+                    hook: "verify".into(),
+                    origin: HookOrigin::User,
+                    tool: None,
+                    stop_return: Some(StopReturn { nth: 1, of: 2 }),
+                    text: "Instruction from a stop hook (verify), not from the user:\nrun tests"
+                        .into(),
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000d","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"hook","event":"stop","hook":"verify","stop_return":{"nth":1,"of":2},"text":"Instruction from a stop hook (verify), not from the user:\nrun tests"}"#,
+        ),
+        (
+            entry(
+                14,
+                Some(4),
+                EntryBody::HookEffect(HookEffectEntry {
+                    effect: HookEffect::ToolFiltered {
+                        call: CallId::new("c1"),
+                        hook: "trim".into(),
+                        origin: HookOrigin::User,
+                        original: "raw output".into(),
+                    },
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000e","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"hook_effect","effect":{"tool_filtered":{"call":"c1","hook":"trim","original":"raw output"}}}"#,
+        ),
+        (
+            entry(
+                15,
+                Some(4),
+                EntryBody::HookEffect(HookEffectEntry {
+                    effect: HookEffect::ToolRewritten {
+                        call: CallId::new("c2"),
+                        hook: "redirect".into(),
+                        origin: HookOrigin::Project,
+                        original_arguments: r#"{"path":"a.txt"}"#.into(),
+                        rewritten_arguments: r#"{"path":"b.txt"}"#.into(),
+                    },
+                }),
+            ),
+            r#"{"v":1,"id":"0000000000000000000000000000000f","parent":"00000000000000000000000000000004","at":1765000000000,"kind":"hook_effect","effect":{"tool_rewritten":{"call":"c2","hook":"redirect","origin":"project","original_arguments":"{\"path\":\"a.txt\"}","rewritten_arguments":"{\"path\":\"b.txt\"}"}}}"#,
         ),
     ]
 }

@@ -13,7 +13,10 @@ use serde_json::{Value, json};
 use tongs_core::compaction::{Again, Kept};
 use tongs_core::engine::{CallId, ToolName};
 use tongs_core::entry::{HeadName, NoteKind};
-use tongs_core::events::{ApprovalAnswer, CallOutcome, Event, Refusal, RunStart, TurnEnd, Wait};
+use tongs_core::events::{
+    ApprovalAnswer, CallOutcome, Event, HookOutcome, Refusal, RunStart, TurnEnd, Wait,
+};
+use tongs_core::hooks::{HookEvent, HookOrigin};
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::inbox::{Offset, Sender};
 use tongs_core::journal::RepairedCall;
@@ -27,7 +30,7 @@ use crate::lines;
 use crate::speed;
 
 /// Every `event` value a line can have, with the fields it carries: the schema `--help` prints.
-pub(crate) const EVENTS: [(&str, &str); 31] = [
+pub(crate) const EVENTS: [(&str, &str); 32] = [
     (
         "session",
         "session (the id), journal (the directory its journal is in); the command's own first line",
@@ -43,6 +46,10 @@ pub(crate) const EVENTS: [(&str, &str); 31] = [
     (
         "checked",
         "entry (the check note, null when none was written), check: {kind: clean, lines} or {kind: returned, nth, lines} or {kind: failing, lines} or {kind: not_checked, pages, why: {kind: off} or {kind: no_browser, detail} or {kind: not_permitted, detail} or {kind: failed, detail}} or {kind: not_checked, checks, why} (commands the config's stop_checks names that were not run); the stop check of a turn that ended by itself, one event a kind: the pages the session changed, opened in a headless browser before the turn was accepted (`lines`: one a page), then the commands of `stop_checks` (`lines`: one a command, its exit and its time)",
+    ),
+    (
+        "hooked",
+        "hook_event (session_start, user_prompt, pre_tool, post_tool, stop, pre_compact, session_end or notify), hook (the hook name), origin (user or project), tool (tool name or null), entry (journal entry id or null), outcome: {kind: added|blocked|asked|denied, head} or {kind: rewritten, call, rewritten_arguments} or {kind: filtered, call, original_bytes, filtered_bytes} or {kind: continued, nth, of, head} or {kind: stop_bound_reached, max, head} or {kind: failed, error, detail}; emitted only when a lifecycle hook acts or fails",
     ),
     (
         "received",
@@ -127,6 +134,7 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::RunStarted { .. } => "run_started",
         Event::Noted { .. } => "noted",
         Event::Checked { .. } => "checked",
+        Event::Hooked { .. } => "hooked",
         Event::Received { .. } => "received",
         Event::InboxRefused { .. } => "inbox_refused",
         Event::TurnStarted { .. } => "turn_started",
@@ -155,6 +163,59 @@ pub(crate) const fn kind(event: &Event) -> &'static str {
         Event::HeadSwitched { .. } => "head_switched",
         Event::Lagged { .. } => "lagged",
     }
+}
+
+/// A `hooked` line: which lifecycle hook fired, on which tool (if any), its journal entry (if any), and outcome.
+fn hooked_json(
+    name: &'static str,
+    hook_event: HookEvent,
+    (hook, origin): (&str, HookOrigin),
+    tool: Option<&ToolName>,
+    entry: Option<&EntryId>,
+    outcome: &HookOutcome,
+) -> Value {
+    let outcome_json = match outcome {
+        HookOutcome::Added { head } => json!({"kind": "added", "head": head}),
+        HookOutcome::Blocked { head } => json!({"kind": "blocked", "head": head}),
+        HookOutcome::Asked { head } => json!({"kind": "asked", "head": head}),
+        HookOutcome::Denied { head } => json!({"kind": "denied", "head": head}),
+        HookOutcome::Rewritten {
+            call,
+            rewritten_arguments,
+        } => json!({
+            "kind": "rewritten",
+            "call": call.as_str(),
+            "rewritten_arguments": rewritten_arguments,
+        }),
+        HookOutcome::Filtered {
+            call,
+            original_bytes,
+            filtered_bytes,
+        } => json!({
+            "kind": "filtered",
+            "call": call.as_str(),
+            "original_bytes": original_bytes,
+            "filtered_bytes": filtered_bytes,
+        }),
+        HookOutcome::Continued { nth, of, head } => {
+            json!({"kind": "continued", "nth": nth, "of": of, "head": head})
+        }
+        HookOutcome::StopBoundReached { max, head } => {
+            json!({"kind": "stop_bound_reached", "max": max, "head": head})
+        }
+        HookOutcome::Failed { error, detail } => {
+            json!({"kind": "failed", "error": error.name(), "detail": detail})
+        }
+    };
+    json!({
+        "event": name,
+        "hook_event": hook_event.name(),
+        "hook": hook,
+        "origin": origin,
+        "tool": tool.map(ToolName::as_str),
+        "entry": entry.map(ToString::to_string),
+        "outcome": outcome_json,
+    })
 }
 
 /// A `checked` line: the note, when one was written, and what the check came to.
@@ -479,6 +540,21 @@ fn fields(event: &Event) -> Value {
         }
         Event::Noted { entry, note, text } => noted_json(name, entry, *note, text),
         Event::Checked { entry, check } => checked_json(name, entry.as_ref(), check),
+        Event::Hooked {
+            event,
+            hook,
+            origin,
+            tool,
+            entry,
+            outcome,
+        } => hooked_json(
+            name,
+            *event,
+            (hook, *origin),
+            tool.as_ref(),
+            entry.as_ref(),
+            outcome,
+        ),
         Event::Received {
             entry,
             from,
@@ -530,12 +606,9 @@ fn fields(event: &Event) -> Value {
             call,
             tool,
             effects,
-        } => json!({
-            "event": name,
-            "call": call.as_str(),
-            "tool": tool.as_str(),
-            "effects": effects_json(effects),
-        }),
+        } => {
+            json!({"event": name, "call": call.as_str(), "tool": tool.as_str(), "effects": effects_json(effects)})
+        }
         Event::ApprovalRequested { call, request } => requested_json(name, call, request),
         Event::ApprovalDecided { call, answer } => {
             json!({"event": name, "call": call.as_str(), "answer": answer_json(answer)})
@@ -570,6 +643,16 @@ fn fields(event: &Event) -> Value {
         Event::RunFailed { refusal } | Event::CompactionStopped { refusal } => {
             json!({"event": name, "refusal": refusal.text(), "name": refusal.name()})
         }
+        Event::JournalRepaired { .. } | Event::Branched { .. } | Event::HeadSwitched { .. } => {
+            tree_fields(name, event)
+        }
+        Event::Lagged { dropped } => json!({"event": name, "dropped": dropped}),
+    }
+}
+
+/// Fields of journal-tree lifecycle events (`journal_repaired`, `branched`, `head_switched`).
+fn tree_fields(name: &str, event: &Event) -> Value {
+    match event {
         Event::JournalRepaired {
             cut,
             calls,
@@ -588,7 +671,34 @@ fn fields(event: &Event) -> Value {
             entry,
             price,
         } => switched_json(name, from, head, to, entry, price),
-        Event::Lagged { dropped } => json!({"event": name, "dropped": dropped}),
+        Event::RunStarted { .. }
+        | Event::Noted { .. }
+        | Event::Checked { .. }
+        | Event::Hooked { .. }
+        | Event::Received { .. }
+        | Event::InboxRefused { .. }
+        | Event::TurnStarted { .. }
+        | Event::Waiting { .. }
+        | Event::FirstToken { .. }
+        | Event::TextDelta { .. }
+        | Event::ThoughtDelta { .. }
+        | Event::CallStart { .. }
+        | Event::CallArgs { .. }
+        | Event::TurnEnded { .. }
+        | Event::Slip { .. }
+        | Event::Posted { .. }
+        | Event::CallPlanned { .. }
+        | Event::ApprovalRequested { .. }
+        | Event::ApprovalDecided { .. }
+        | Event::CallStarted { .. }
+        | Event::CallFinished { .. }
+        | Event::RepeatBlocked { .. }
+        | Event::SummaryAgain { .. }
+        | Event::Compacted { .. }
+        | Event::RunEnded { .. }
+        | Event::RunFailed { .. }
+        | Event::CompactionStopped { .. }
+        | Event::Lagged { .. } => json!({"event": name}),
     }
 }
 

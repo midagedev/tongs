@@ -90,7 +90,7 @@ pub(crate) const RESULT: [(&str, &str); 21] = [
     ("tool_calls", "calls that ended, run or not"),
     (
         "refusals",
-        "calls refused: total, needs_approval, rejected_before, denied_by_rule, plan_mode",
+        "calls refused: total, needs_approval, rejected_before, denied_by_rule, denied_by_hook, plan_mode",
     ),
     (
         "tokens",

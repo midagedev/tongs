@@ -26,7 +26,8 @@ use super::turn::{Asking, Ctx, Run, Sending};
 use crate::compaction::{self, Again, Cut, NotASummary, SummaryTry};
 use crate::engine::{Answer, CancellationToken, Completion, EngineError};
 use crate::entry::{Compaction, Entry, EntryBody, Folder, HeaderEntry, Why};
-use crate::events::{Event, Refusal};
+use crate::events::{Event, HookOutcome, Refusal};
+use crate::hooks::{CompactTrigger, HookEvent, PreCompactInput, SessionStartSource, head_line};
 use crate::ids::EntryId;
 use crate::journal::JournalError;
 use crate::outcome::{Reused, Usage};
@@ -49,10 +50,11 @@ pub(super) async fn drive(
     ctx: &Ctx<'_>,
     cut: Cut,
     limit: Option<Tokens>,
+    trigger: CompactTrigger,
     cancel: &CancellationToken,
 ) -> Result<RunEnd, RunError> {
     let mut run = Run::new(state, ctx);
-    let ended = run.compaction(cut, limit, cancel).await;
+    let ended = run.compaction(cut, limit, trigger, cancel).await;
     run.end(ended).await
 }
 
@@ -70,10 +72,11 @@ impl Run<'_, '_> {
         &mut self,
         cut: Cut,
         limit: Option<Tokens>,
+        trigger: CompactTrigger,
         cancel: &CancellationToken,
     ) -> Result<RunEnd, RunError> {
         let last = self.tip_entry()?;
-        Ok(match self.summarized(cut, limit, cancel).await? {
+        Ok(match self.summarized(cut, limit, trigger, cancel).await? {
             Summarized::Written(entry) => RunEnd {
                 stop: Stop::Compacted,
                 turns: 0,
@@ -87,6 +90,46 @@ impl Run<'_, '_> {
         })
     }
 
+    /// Runs `pre_compact` hooks when configured and collects any extra single-line summary instructions.
+    async fn run_pre_compact_hooks(
+        &self,
+        cut: &Cut,
+        trigger: CompactTrigger,
+        cancel: &CancellationToken,
+    ) -> Vec<String> {
+        if !self.ctx.seats.hooks.has_hooks(HookEvent::PreCompact) {
+            return Vec::new();
+        }
+        let input = PreCompactInput {
+            ctx: self.hook_context(),
+            trigger,
+            summarized_turns: cut.summarized,
+        };
+        let report = self.ctx.seats.hooks.pre_compact(&input, cancel).await;
+        self.emit_hook_failures(HookEvent::PreCompact, None, report.failures);
+        if cancel.is_cancelled() {
+            return Vec::new();
+        }
+        let mut lines = Vec::new();
+        for item in report.verdict.instructions {
+            if item.text.trim().is_empty() {
+                continue;
+            }
+            self.ctx.events.send(Event::Hooked {
+                event: HookEvent::PreCompact,
+                hook: item.hook,
+                origin: item.origin,
+                tool: None,
+                entry: None,
+                outcome: HookOutcome::Added {
+                    head: head_line(&item.text),
+                },
+            });
+            lines.push(item.text);
+        }
+        lines
+    }
+
     /// The summary request of `cut`, and on a summary the header ([`Event::Compacted`]): the compaction run's, and a
     /// run's own between two rounds of its tool loop. `limit` bounds the summary's `max_tokens` when set.
     ///
@@ -97,6 +140,7 @@ impl Run<'_, '_> {
         &mut self,
         cut: Cut,
         limit: Option<Tokens>,
+        trigger: CompactTrigger,
         cancel: &CancellationToken,
     ) -> Result<Summarized, RunError> {
         if cancel.is_cancelled() {
@@ -104,6 +148,10 @@ impl Run<'_, '_> {
         }
         // The summary reads the path's images too: an engine that takes none cannot be asked to.
         self.sendable_to_engine()?;
+        let extra = self.run_pre_compact_hooks(&cut, trigger, cancel).await;
+        if cancel.is_cancelled() {
+            return Ok(Summarized::Cancelled);
+        }
         let mut fields = self.state.fields.clone();
         if let Some(limit) = limit {
             fields.max_tokens = Some(fields.max_tokens.map_or(limit, |own| own.min(limit)));
@@ -120,6 +168,7 @@ impl Run<'_, '_> {
                     self.state.journal.tree().images(),
                     fields.clone(),
                     attempt,
+                    &extra,
                 )
                 .map_err(JournalError::from)?;
             let judged = match self.complete(&request, cancel, Asking::Summary).await {
@@ -144,10 +193,12 @@ impl Run<'_, '_> {
             };
             match (judged, attempt) {
                 (Judged::Summary(completion), _) => {
-                    return self
-                        .written(cut, completion, attempt)
-                        .await
-                        .map(Summarized::Written);
+                    let entry = self.written(cut, completion, attempt, &extra).await?;
+                    self.state.start_hook = None;
+                    let tip = self
+                        .run_session_start_hooks(SessionStartSource::Compact, entry, cancel)
+                        .await?;
+                    return Ok(Summarized::Written(tip));
                 }
                 (Judged::Mendable { again, usage, .. }, SummaryTry::First) => {
                     self.ctx
@@ -171,6 +222,7 @@ impl Run<'_, '_> {
         cut: Cut,
         completion: Completion,
         attempt: SummaryTry,
+        extra: &[String],
     ) -> Result<Arc<Entry>, RunError> {
         let Completion {
             answer,
@@ -179,7 +231,8 @@ impl Run<'_, '_> {
             told: _,
             model: _,
         } = completion;
-        let header = self.header(&cut, &answer.text, usage, &attempt.instruction());
+        let instruction = compaction::summary_instruction(attempt, extra);
+        let header = self.header(&cut, &answer.text, usage, &instruction);
         // The path with the header is projected before anything is written: a path this build cannot send is refused
         // with the journal as it was (the cut came from this path, so it can).
         let mut dry_run = self.state.projection.clone();
@@ -235,6 +288,7 @@ impl Run<'_, '_> {
                 EntryBody::User(_)
                 | EntryBody::Command(_)
                 | EntryBody::Note(_)
+                | EntryBody::Hook(_)
                 | EntryBody::Cut(_)
                 | EntryBody::Assistant(_)
                 | EntryBody::Tool(_)
@@ -247,6 +301,7 @@ impl Run<'_, '_> {
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
                 | EntryBody::Todo(_)
+                | EntryBody::HookEffect(_)
                 | EntryBody::Policy(_) => None,
             });
         let why = Why::Compaction(Compaction {

@@ -7,6 +7,7 @@
 //! waits.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use super::check;
@@ -29,8 +30,12 @@ use crate::engine::{CancellationToken, Engine, EngineId};
 use crate::entry::{
     Entry, EntryBody, HeadEntry, HeadName, HeaderEntry, Kind, PolicyEntry, PolicyEvent, TodoEntry,
 };
-use crate::events::{Channel, Event, EventStream, Refusal, RunStart};
+use crate::events::{Channel, Event, EventStream, HookOutcome, Refusal, RunStart};
 use crate::facts::{EngineFacts, Facts};
+use crate::hooks::{
+    CompactTrigger, HookContext, HookEvent, Hooks, NotifyInput, NotifyKind, SessionEndInput,
+    SessionEndReason, SessionStartSource, head_line,
+};
 use crate::ids::{EntryId, Ids, SessionId};
 use crate::inbox::{Inbox, Start};
 use crate::journal::{Journal, JournalError, Repair};
@@ -82,6 +87,8 @@ pub(crate) struct Seats {
     pub(crate) limits: Limits,
     /// The tools sessions may list.
     pub(crate) tools: Option<ToolSeat>,
+    /// Host-supplied lifecycle hooks.
+    pub(crate) hooks: Arc<dyn Hooks>,
 }
 
 /// A session's state: its journal, the active path's projection, what it sent, and what its requests go with.
@@ -121,6 +128,9 @@ pub(crate) struct State {
     pub(crate) todo: TodoTracker,
     /// Incremental stop-check record on the active path (survives shedding across compactions).
     pub(crate) checks: check::Record,
+    /// Pending `session_start` hook source for this session handle (`New` or `Continue`); consumed once on the first
+    /// prompt or compaction, never journaled and never fired on open/replay.
+    pub(crate) start_hook: Option<SessionStartSource>,
 }
 
 impl State {
@@ -132,6 +142,7 @@ impl State {
         facts: EngineFacts,
         tools: SessionTools,
         sight: Sight,
+        start_hook: SessionStartSource,
     ) -> Result<Self, JournalError> {
         let projection = Projection::open(journal.tree().path(), journal.tree().images())?;
         let requests = Requests::from_tree(journal.tree());
@@ -155,7 +166,16 @@ impl State {
             nudge: Nudge::Off,
             todo,
             checks,
+            start_hook: Some(start_hook),
         })
+    }
+
+    /// Primary work folder passed to lifecycle hooks (`"."` when no root was granted).
+    pub(crate) fn hook_work_folder(&self) -> PathBuf {
+        self.tools.base_work().start().map_or_else(
+            || PathBuf::from("."),
+            |folder| PathBuf::from(folder.as_str()),
+        )
     }
 
     /// Whether the last run's future was dropped before the journal was whole again: inside a write (the journal is
@@ -359,6 +379,8 @@ pub(crate) fn fields(
 struct Inner {
     /// The session's id.
     id: SessionId,
+    /// Primary work folder captured at session open for non-blocking hook inputs (e.g. detached `notify`).
+    work_folder: PathBuf,
     /// The harness's seats.
     seats: Arc<Seats>,
     /// The event channel, outside the state's lock.
@@ -457,7 +479,15 @@ impl Session {
             .await?
             .with_blobs(seats.blobs.clone());
         let facts = seats.facts_of(engine.id()).await?;
-        let state = State::new(journal, engine, fields, facts, tools, sight)?;
+        let state = State::new(
+            journal,
+            engine,
+            fields,
+            facts,
+            tools,
+            sight,
+            SessionStartSource::New,
+        )?;
         Ok(Self::with(seats, id, state))
     }
 
@@ -501,7 +531,15 @@ impl Session {
         let sight = seats.sight_of(engine.as_ref());
         let tools = SessionTools::opened(seats.tools.as_ref(), journal.tree(), work, sight);
         let facts = seats.facts_of(engine.id()).await?;
-        let state = State::new(journal, engine, fields, facts, tools, sight)?;
+        let state = State::new(
+            journal,
+            engine,
+            fields,
+            facts,
+            tools,
+            sight,
+            SessionStartSource::Continue,
+        )?;
         let session = Self::with(seats, id, state);
         if !repair.is_clean() {
             session.inner.events.send(repaired(repair));
@@ -511,9 +549,11 @@ impl Session {
 
     /// The handle over `state`.
     fn with(seats: &Arc<Seats>, id: SessionId, state: State) -> Self {
+        let work_folder = state.hook_work_folder();
         Self {
             inner: Arc::new(Inner {
                 id,
+                work_folder,
                 seats: Arc::clone(seats),
                 events: Channel::new(seats.limits.events.get()),
                 door: door::Door::new(state),
@@ -638,7 +678,15 @@ impl Session {
             seats,
             events: &self.inner.events,
         };
-        let result = compact::drive(&mut state, &ctx, cut, limit, &cancel).await;
+        let result = compact::drive(
+            &mut state,
+            &ctx,
+            cut,
+            limit,
+            CompactTrigger::Manual,
+            &cancel,
+        )
+        .await;
         drop(state);
         self.inner.events.send(match &result {
             Ok(end) => Event::RunEnded {
@@ -650,6 +698,131 @@ impl Session {
             },
         });
         result
+    }
+
+    /// Runs `session_end` hooks (observe only) for this session.
+    ///
+    /// Does nothing and does not acquire the session state lock when no `session_end` hooks are configured. Writes
+    /// nothing to the journal. Any non-fatal hook failures are emitted as [`Event::Hooked`].
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Busy`] while a run is on.
+    ///
+    /// # Cancel safety
+    ///
+    /// Cancelling `cancel` or dropping the returned future stops any running hook process group and leaves the session
+    /// and journal untouched.
+    pub async fn end_session(
+        &self,
+        reason: SessionEndReason,
+        cancel: CancellationToken,
+    ) -> Result<(), SessionError> {
+        let hooks = &self.inner.seats.hooks;
+        if !hooks.has_hooks(HookEvent::SessionEnd) {
+            return Ok(());
+        }
+        let work_folder = self
+            .inner
+            .door
+            .read(State::hook_work_folder)
+            .map_err(|Busy| SessionError::Busy {
+                session: self.inner.id,
+            })?;
+        let input = SessionEndInput {
+            ctx: HookContext {
+                session_id: self.inner.id,
+                work_folder,
+            },
+            reason,
+        };
+        let report = hooks.session_end(&input, &cancel).await;
+        for record in report.failures {
+            self.inner.events.send(Event::Hooked {
+                event: HookEvent::SessionEnd,
+                hook: record.hook,
+                origin: record.origin,
+                tool: None,
+                entry: None,
+                outcome: HookOutcome::Failed {
+                    error: record.failure.kind,
+                    detail: record.failure.detail,
+                },
+            });
+        }
+        Ok(())
+    }
+
+    /// Fires `notify` hooks detached from any turn (non-blocking): used when a turn ends with the terminal unfocused
+    /// or when a host asks the person a question. Output is ignored; failures (including timeout) arrive on the
+    /// session's event stream as [`Event::Hooked`].
+    pub fn notify_detached(&self, kind: NotifyKind, session_name: String, reason: &str) {
+        if !self.inner.seats.hooks.has_hooks(HookEvent::Notify) {
+            return;
+        }
+        let input = NotifyInput {
+            ctx: HookContext {
+                session_id: self.inner.id,
+                work_folder: self.inner.work_folder.clone(),
+            },
+            kind,
+            session_name: if session_name.trim().is_empty() {
+                self.inner.id.to_string()
+            } else {
+                session_name
+            },
+            reason: head_line(reason),
+        };
+        self.inner
+            .events
+            .spawn_notify(Arc::clone(&self.inner.seats.hooks), input);
+    }
+
+    /// Runs `notify` hooks and awaits their completion (bounded by each hook's short timeout, default 5 s), reporting
+    /// any failures on the session's event stream. Used at headless run end before the process exits.
+    ///
+    /// # Cancel safety
+    ///
+    /// Cancelling `cancel` or dropping the returned future ends the running notify hook's process group immediately
+    /// and leaves the session and journal untouched.
+    pub async fn notify(
+        &self,
+        kind: NotifyKind,
+        session_name: String,
+        reason: &str,
+        cancel: CancellationToken,
+    ) {
+        let hooks = &self.inner.seats.hooks;
+        if !hooks.has_hooks(HookEvent::Notify) {
+            return;
+        }
+        let input = NotifyInput {
+            ctx: HookContext {
+                session_id: self.inner.id,
+                work_folder: self.inner.work_folder.clone(),
+            },
+            kind,
+            session_name: if session_name.trim().is_empty() {
+                self.inner.id.to_string()
+            } else {
+                session_name
+            },
+            reason: head_line(reason),
+        };
+        let report = hooks.notify(&input, &cancel).await;
+        for record in report.failures {
+            self.inner.events.send(Event::Hooked {
+                event: HookEvent::Notify,
+                hook: record.hook,
+                origin: record.origin,
+                tool: None,
+                entry: None,
+                outcome: HookOutcome::Failed {
+                    error: record.failure.kind,
+                    detail: record.failure.detail,
+                },
+            });
+        }
     }
 
     /// Makes head `name` at entry `at` and makes it active (design §6.1): the next prompt or resume runs from `at`.
@@ -815,6 +988,7 @@ impl Session {
                         | EntryBody::Command(_)
                         | EntryBody::Cut(_)
                         | EntryBody::Note(_)
+                        | EntryBody::Hook(_)
                         | EntryBody::Partial(_)
                         | EntryBody::Refused(_)
                         | EntryBody::Empty(_)
@@ -824,6 +998,7 @@ impl Session {
                         | EntryBody::Engine(_)
                         | EntryBody::Inbox(_)
                         | EntryBody::Todo(_)
+                        | EntryBody::HookEffect(_)
                         | EntryBody::Policy(_) => None,
                     })
             })
@@ -1491,7 +1666,7 @@ impl Kind {
     /// where its run failed or was dropped before the request it was written for: the `limit` note's request, mostly.
     const fn can_resume(self) -> bool {
         match self {
-            Self::User | Self::Tool | Self::Note => true,
+            Self::User | Self::Tool | Self::Note | Self::Hook => true,
             Self::Header
             | Self::Command
             | Self::Cut
@@ -1505,7 +1680,8 @@ impl Kind {
             | Self::Policy
             | Self::Engine
             | Self::Inbox
-            | Self::Todo => false,
+            | Self::Todo
+            | Self::HookEffect => false,
         }
     }
 }

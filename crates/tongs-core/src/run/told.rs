@@ -32,6 +32,7 @@ impl PathNotes {
                 | EntryBody::Tool(_)
                 | EntryBody::Command(_)
                 | EntryBody::Cut(_)
+                | EntryBody::Hook(_)
                 | EntryBody::Partial(_)
                 | EntryBody::Refused(_)
                 | EntryBody::Empty(_)
@@ -41,7 +42,8 @@ impl PathNotes {
                 | EntryBody::Policy(_)
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
-                | EntryBody::Todo(_) => {}
+                | EntryBody::Todo(_)
+                | EntryBody::HookEffect(_) => {}
             }
         }
         notes

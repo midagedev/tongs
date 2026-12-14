@@ -23,6 +23,7 @@ use super::name::ToolName;
 use super::plan::{AlwaysKey, Effect, KeyPart, Plan};
 use super::rules::Rules;
 use super::seam::BoxFuture;
+use crate::hooks::{PreToolVerdict, hook_label};
 
 /// What a host answers to an approval request (ACP's `PermissionOptionKind`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -93,6 +94,8 @@ pub struct ApprovalRequest {
     effects: Vec<Effect>,
     always_key: AlwaysKey,
     guard: Option<Guard>,
+    hook_ask: Option<(String, Option<String>)>,
+    hook_rewrite: Option<String>,
 }
 
 impl ApprovalRequest {
@@ -126,6 +129,26 @@ impl ApprovalRequest {
     #[must_use]
     pub fn guard(&self) -> Option<Guard> {
         self.guard
+    }
+
+    /// Whether a `pre_tool` hook required approval for this call.
+    #[must_use]
+    pub const fn asked_by_hook(&self) -> bool {
+        self.hook_ask.is_some()
+    }
+
+    /// Name and optional reason of the `pre_tool` hook that forced approval, when one did.
+    #[must_use]
+    pub fn hook_ask(&self) -> Option<(&str, Option<&str>)> {
+        self.hook_ask
+            .as_ref()
+            .map(|(hook, reason)| (hook.as_str(), reason.as_deref()))
+    }
+
+    /// Name of the `pre_tool` hook that rewrote this call's arguments, when one did.
+    #[must_use]
+    pub fn hook_rewrite(&self) -> Option<&str> {
+        self.hook_rewrite.as_deref()
     }
 
     /// One line per effect: exactly what would happen, for a prompt.
@@ -224,6 +247,13 @@ pub enum Bar {
         /// The rule's text.
         rule: String,
     },
+    /// A `pre_tool` hook denied the call.
+    DeniedByHook {
+        /// Name of the denying hook.
+        hook: String,
+        /// Bounded reason from the hook.
+        reason: String,
+    },
     /// The session is in plan mode and the call is more than a read.
     PlanMode,
 }
@@ -231,6 +261,8 @@ pub enum Bar {
 impl Bar {
     /// The name of [`Bar::DeniedByRule`]; a host that reads a refused call back from a journal knows it by this.
     pub const DENIED_BY_RULE: &'static str = "denied_by_rule";
+    /// The name of [`Bar::DeniedByHook`].
+    pub const DENIED_BY_HOOK: &'static str = "denied_by_hook";
     /// The name of [`Bar::PlanMode`].
     pub const PLAN_MODE: &'static str = "plan_mode";
 
@@ -239,6 +271,7 @@ impl Bar {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::DeniedByRule { .. } => Self::DENIED_BY_RULE,
+            Self::DeniedByHook { .. } => Self::DENIED_BY_HOOK,
             Self::PlanMode => Self::PLAN_MODE,
         }
     }
@@ -249,6 +282,9 @@ impl Bar {
         match self {
             Self::DeniedByRule { rule } => format!(
                 "denied_by_rule: the rule {rule:?} in the config denies this call — change the rule in the config file, or ask for something else"
+            ),
+            Self::DeniedByHook { hook, reason } => format!(
+                "denied_by_hook: hook `{hook}` denied this call: {reason} — adjust the hook in the config file, or start with --no-hooks"
             ),
             Self::PlanMode => "plan_mode: the chat is in plan mode, so nothing that changes anything runs — switch the mode with Shift-Tab or /mode".to_owned(),
         }
@@ -261,8 +297,35 @@ impl Bar {
             Self::DeniedByRule { rule } => format!(
                 "denied_by_rule: the user's rules deny this call (the rule {rule:?}); do not repeat it, choose another way or ask the user."
             ),
+            Self::DeniedByHook { hook, reason } => format!(
+                "denied_by_hook: hook `{hook}` denied this call: {reason}"
+            ),
             Self::PlanMode => "plan_mode: the chat is in plan mode and nothing that changes anything runs; describe in words what you would do and which calls it needs, then wait for the user to switch the mode.".to_owned(),
         }
+    }
+
+    /// Parses `(hook, reason)` back from the text written by [`Self::text`] or [`Self::for_model`] for a
+    /// [`Self::DeniedByHook`] bar. Returns `None` if `text` is not a hook-denial message.
+    ///
+    /// Strips the standard next-step suffix (` — adjust the hook …`) and suppresses a redundant default reason
+    /// (``denied by hook `<name>` ``) to `None`.
+    #[must_use]
+    pub fn parse_denied_by_hook(text: &str) -> Option<(String, Option<String>)> {
+        let rest = text
+            .strip_prefix("denied_by_hook: ")
+            .unwrap_or(text)
+            .strip_prefix("hook `")?;
+        let (hook, after) = rest.split_once("` denied this call: ")?;
+        if hook.is_empty() {
+            return None;
+        }
+        let body = after
+            .strip_suffix(" — adjust the hook in the config file, or start with --no-hooks")
+            .unwrap_or(after);
+        let head = body.lines().next().unwrap_or("").trim();
+        let default_msg = format!("denied by hook `{hook}`");
+        let reason = (!head.is_empty() && head != default_msg).then(|| head.to_owned());
+        Some((hook.to_owned(), reason))
     }
 }
 
@@ -432,6 +495,126 @@ impl ApprovalGate {
         self.judge_under(plan, self.mode())
     }
 
+    /// Combines [`judge_under`](Self::judge_under) with a `pre_tool` hook's [`PreToolVerdict`].
+    ///
+    /// Monotonically narrowing: a hook can never widen admission past the approval gate. A call already barred by a
+    /// deny rule, barred by plan mode, or covered by a remembered rejection stays barred/rejected regardless of the hook
+    /// verdict; a hook's `Ask` forces an approval prompt (with no "always" grant) even in `all` mode or under an allow
+    /// rule; and a hook's `Deny` bars the call with [`Bar::DeniedByHook`].
+    #[must_use]
+    pub fn judge_with_hook(
+        &self,
+        plan: &Plan,
+        mode: ApprovalMode,
+        verdict: &PreToolVerdict,
+    ) -> Judgment {
+        let base = self.judge_under(plan, mode);
+        match (base, verdict) {
+            (base, PreToolVerdict::Pass) => base,
+            // Already refused by rule, plan mode, or remembered reject: stricter outcome stays.
+            (refused @ Judgment::Settled(Admission::Barred(_) | Admission::Rejected { .. }), _) => {
+                refused
+            }
+            (
+                _,
+                PreToolVerdict::Deny {
+                    hook,
+                    origin,
+                    reason,
+                },
+            ) => Judgment::Settled(Admission::Barred(Bar::DeniedByHook {
+                hook: hook_label(hook, *origin),
+                reason: reason.clone(),
+            })),
+            (
+                Judgment::Ask(mut request),
+                PreToolVerdict::Ask {
+                    hook,
+                    origin,
+                    reason,
+                },
+            ) => {
+                request.always_key = AlwaysKey::default();
+                request.hook_ask = Some((hook_label(hook, *origin), reason.clone()));
+                Judgment::Ask(request)
+            }
+            (
+                Judgment::Settled(Admission::Allowed(_)),
+                PreToolVerdict::Ask {
+                    hook,
+                    origin,
+                    reason,
+                },
+            ) => {
+                let guard = if mode == ApprovalMode::All {
+                    None
+                } else {
+                    plan.effects()
+                        .iter()
+                        .find_map(|effect| self.protected.guard(effect))
+                };
+                Judgment::Ask(ApprovalRequest {
+                    tool: plan.tool().clone(),
+                    arguments: plan.arguments().to_owned(),
+                    effects: plan.effects().to_vec(),
+                    always_key: AlwaysKey::default(),
+                    guard,
+                    hook_ask: Some((hook_label(hook, *origin), reason.clone())),
+                    hook_rewrite: None,
+                })
+            }
+            (
+                base,
+                PreToolVerdict::Rewrite {
+                    hook, origin, ask, ..
+                },
+            ) => {
+                let rewrite_label = hook_label(hook, *origin);
+                match (base, ask) {
+                    (
+                        refused @ Judgment::Settled(
+                            Admission::Barred(_) | Admission::Rejected { .. },
+                        ),
+                        _,
+                    ) => refused,
+                    (Judgment::Ask(mut request), None) => {
+                        request.hook_rewrite = Some(rewrite_label);
+                        Judgment::Ask(request)
+                    }
+                    (Judgment::Ask(mut request), Some((ask_hook, ask_origin, reason))) => {
+                        request.always_key = AlwaysKey::default();
+                        request.hook_ask =
+                            Some((hook_label(ask_hook, *ask_origin), reason.clone()));
+                        request.hook_rewrite = Some(rewrite_label);
+                        Judgment::Ask(request)
+                    }
+                    (allowed @ Judgment::Settled(Admission::Allowed(_)), None) => allowed,
+                    (
+                        Judgment::Settled(Admission::Allowed(_)),
+                        Some((ask_hook, ask_origin, reason)),
+                    ) => {
+                        let guard = if mode == ApprovalMode::All {
+                            None
+                        } else {
+                            plan.effects()
+                                .iter()
+                                .find_map(|effect| self.protected.guard(effect))
+                        };
+                        Judgment::Ask(ApprovalRequest {
+                            tool: plan.tool().clone(),
+                            arguments: plan.arguments().to_owned(),
+                            effects: plan.effects().to_vec(),
+                            always_key: AlwaysKey::default(),
+                            guard,
+                            hook_ask: Some((hook_label(ask_hook, *ask_origin), reason.clone())),
+                            hook_rewrite: Some(rewrite_label),
+                        })
+                    }
+                }
+            }
+        }
+    }
+
     /// What the gate answers for `plan` under `mode` without asking anyone: refused, settled or the request the
     /// approver must decide. No side effect, no wait.
     ///
@@ -480,6 +663,8 @@ impl ApprovalGate {
                 effects: asking,
                 always_key: AlwaysKey::default(),
                 guard: Some(guard),
+                hook_ask: None,
+                hook_rewrite: None,
             });
         }
         let covered: Vec<&Effect> = plan
@@ -522,6 +707,8 @@ impl ApprovalGate {
             effects: asking,
             always_key: key,
             guard: None,
+            hook_ask: None,
+            hook_rewrite: None,
         })
     }
 

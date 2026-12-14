@@ -255,6 +255,7 @@ fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static 
         | EntryBody::Command(_)
         | EntryBody::Cut(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Empty(_)
@@ -264,7 +265,8 @@ fn entry_rule(parent: Option<EntryId>, body: &EntryBody) -> Result<(), &'static 
         | EntryBody::Policy(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
-        | EntryBody::Todo(_) => Ok(()),
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_) => Ok(()),
     }
 }
 
@@ -280,6 +282,7 @@ const fn declared_fields(kind: Kind) -> &'static [&'static str] {
         Kind::Command => &["command", "ended", "output"],
         Kind::Cut => &["partial", "answer", "calls"],
         Kind::Note => &["note", "text", "mail"],
+        Kind::Hook => &["event", "hook", "origin", "tool", "stop_return", "text"],
         Kind::Partial => &["request", "answer", "ended"],
         Kind::Refused => &["request", "answer", "error"],
         Kind::Empty => &[
@@ -291,6 +294,7 @@ const fn declared_fields(kind: Kind) -> &'static [&'static str] {
         Kind::Policy | Kind::Inbox => &["event"],
         Kind::Engine => &["name", "engine"],
         Kind::Todo => &["edit", "items"],
+        Kind::HookEffect => &["effect"],
     }
 }
 
@@ -367,6 +371,7 @@ impl<'buf, 'a> TopFields<'buf, 'a> {
             Kind::Command => EntryBody::Command(self.read_as()?),
             Kind::Cut => EntryBody::Cut(self.read_as()?),
             Kind::Note => EntryBody::Note(self.read_as()?),
+            Kind::Hook => EntryBody::Hook(self.read_as()?),
             Kind::Partial => EntryBody::Partial(self.read_as()?),
             Kind::Refused => EntryBody::Refused(self.read_as()?),
             Kind::Empty => EntryBody::Empty(self.read_as()?),
@@ -377,6 +382,7 @@ impl<'buf, 'a> TopFields<'buf, 'a> {
             Kind::Engine => EntryBody::Engine(self.read_as()?),
             Kind::Inbox => EntryBody::Inbox(self.read_as()?),
             Kind::Todo => EntryBody::Todo(self.read_as()?),
+            Kind::HookEffect => EntryBody::HookEffect(self.read_as()?),
         })
     }
 
@@ -419,8 +425,8 @@ mod tests {
     use super::*;
     use crate::entry::{
         AssistantEntry, CommandEntry, CutEntry, EmptyEntry, EngineEntry, FactEntry, HeadEntry,
-        HeaderEntry, InboxEntry, NoteEntry, PartialEntry, PolicyEntry, RefusedEntry, StartedEntry,
-        TodoEntry, ToolEntry, UserEntry,
+        HeaderEntry, HookEffectEntry, HookEntry, InboxEntry, NoteEntry, PartialEntry, PolicyEntry,
+        RefusedEntry, StartedEntry, TodoEntry, ToolEntry, UserEntry,
     };
 
     /// The field names `T`'s derived `Deserialize` declares: `T` is asked to read itself from a reader that records the
@@ -441,6 +447,7 @@ mod tests {
             Kind::Command => fields_of::<CommandEntry>(),
             Kind::Cut => fields_of::<CutEntry>(),
             Kind::Note => fields_of::<NoteEntry>(),
+            Kind::Hook => fields_of::<HookEntry>(),
             Kind::Partial => fields_of::<PartialEntry>(),
             Kind::Refused => fields_of::<RefusedEntry>(),
             Kind::Empty => fields_of::<EmptyEntry>(),
@@ -451,6 +458,7 @@ mod tests {
             Kind::Engine => fields_of::<EngineEntry>(),
             Kind::Inbox => fields_of::<InboxEntry>(),
             Kind::Todo => fields_of::<TodoEntry>(),
+            Kind::HookEffect => fields_of::<HookEffectEntry>(),
         }
     }
 

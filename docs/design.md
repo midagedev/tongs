@@ -72,6 +72,7 @@ are never on a path, so no branch reaches one.
 | `assistant` | path | text, reasoning, calls (id, name, argument string as received), finish reason as received; the request's fields, `digest` and `engine` (EngineId); usage; optional `speed` (the request's measured figures, §4.1 "Speed"); floor and verdict |
 | `command` | path | a command a person ran themselves with `!` in the chat: the line, how it ended (`exited` with a code, `signaled`, `timed_out`, `cancelled`) and the output as the `shell` tool bounded it; the next request carries it as a user-side note before the prompt, the output enclosed between two lines the note owns (it is no call and no `tool` entry) |
 | `note` | path | a context note tongs wrote, a user message the model reads: `note`, one of `place`, `memory`, `unattended`, `attended`, `limit`, `message`, `empty`, `length`, `deadline`, `check`, `todo_carried`, `todo_edited`, `todo_nudge` (a closed enum, §7.6; the last three are §7.11's), and `text`, the note exactly as stored and sent; a `message` note also holds `mail`, `{"from", "offset"}`: the sender and the position just past its line in the inbox file (§7.8); the next request carries it as a user-side message joined with the entries around it (§3.4), before the prompt of the run that needs it (the `limit` note, after the tool results of the last turn; a `message` note, at the turn boundary that read it; the `empty` note, after the answer that held nothing: it joins the user message before it, or is a user message of its own after a tool result) |
+| `hook` | path | context, feedback, or stop return contributed by a lifecycle hook (`event`, `hook`, optional `origin`, optional `tool`, optional `stop_return`, bounded `text` marked as coming from a hook rather than the user); rendered as a user-side piece joined with adjacent user entries (§3.4) and replayed byte-for-byte on reopen without re-running hooks (`docs/hooks.md`) |
 | `cut` | path | an answer the person stopped with `Esc`, carried into their next message: the text and reasoning that arrived exactly as they arrived, no calls, `partial`, the entry of the `partial` it repeats, and `calls`, how many tool calls the stopped answer had begun. Written by the next `prompt`, before its `user` entry, only when the journal's last entry that is not a side entry is that `partial` (cancelled, with non-blank text, hanging off the path's tip); the next request carries it as an assistant message and a user-side note of the person's own (§3.4). It is a copy, so the `partial` stays where it was and `resume_run` still repeats the stopped request |
 | `engine` | side | the engine the session runs on from here: its name in the config file (or `addressed` for a chat started with an address alone) and its `EngineId`; written by `/model NAME` and before the first request a chat sends in a session whose last entry says another engine; the last one in journal order is where the session was left, and the requests after it go to that engine (the header's wire profile is not changed) |
 | `tool` | path | a call id and one of: output, exit status and the output's `images`; a named error; `rejected`; `cancelled`; `not_run`; `interrupted` (it started; its effect is unknown) |
@@ -84,6 +85,7 @@ are never on a path, so no branch reaches one.
 | `fact` | side | a copy of an engine fact the session used, with its source (§4.2) |
 | `inbox` | side | `event`: `{"attached": {"path", "offset"}}` when a run attaches an inbox file (the absolute path, and the position it reads from), or `{"refused": {"offset", "bytes", "cause"}}` for a line skipped by name; written only by a run given `--inbox`, so a session that never had one holds none (§7.8) |
 | `todo` | side | a person's edit of the todo list (§7.11): `edit`, one of `{"add": "text"}`, `{"done": n}`, `{"drop": n}` or `"clear"`, and `items`, the whole list after it, each `{"text", "state"}`; written by `/todo` between runs and always synced; the chat refuses a change in a session that does not list the `todo` tool |
+| `hook_effect` | side | `effect`: `{"tool_filtered": {"call", "hook", optional "origin", "original"}}` or `{"tool_rewritten": {"call", "hook", optional "origin", "original_arguments", "rewritten_arguments"}}` recorded beside the path so the journal keeps both original and transformed values without changing wire bytes on replay (`docs/hooks.md`) |
 | `policy` | side | the approval policy at session start; a granted "always" and its key; the permission mode in force when it changed (§7.3); the names, never the values, of the variables `shell` gets (§7.5) |
 | `cache` | side | a pin, unpin, eviction, spill, restore or refusal (M3; not built: a reserved kind no build writes) |
 
@@ -213,6 +215,7 @@ sync, and at worst a torn last line, which repair cuts (`journal_repaired`). It 
 | `command` | Synced | - | at once |
 | `cut` | Written | Written | the next sync |
 | `note` | Written | Written | the next sync |
+| `hook` | Written | Written | the next sync |
 | `partial` | Written | Synced | at once |
 | `refused` | Written | Written | the next sync |
 | `empty` | Written | Written | the next sync |
@@ -223,6 +226,7 @@ sync, and at worst a torn last line, which repair cuts (`journal_repaired`). It 
 | `engine` | Synced | - | at once |
 | `inbox` | Synced | - | at once |
 | `todo` | Synced | - | at once |
+| `hook_effect` | Written | Written | the next sync |
 
 The run's last sync comes however the run ends, so a text turn is one sync: its `user` and `assistant` lines are
 `Written` and a crash before the run's end loses both, and the session is as it was before the prompt. A session
@@ -243,9 +247,9 @@ entry from the root. `header` entries add no message, so a break other than comp
 journal keeps it.
 
 - **Consecutive user-role renders merge** (D12): a summary and a kept tail's first user entry, a context note
-  (the `note` entry, §3.1, §7.6), a command's note (the `command` entry of a line a person ran with `!`, §3.1), a prompt after a cut first turn become one
+  (the `note` entry, §3.1, §7.6), a hook's context or feedback (the `hook` entry, §3.1, `docs/hooks.md`), a command's note (the `command` entry of a line a person ran with `!`, §3.1), a prompt after a cut first turn become one
   user message whose `content` is their texts joined by a blank line, in path order, up to the next assistant or `tool`
-  entry: several commands in a row and the prompt after them are one message. A context note, a command's note and a
+  entry: several commands in a row and the prompt after them are one message. A context note, a hook entry, a command's note and a
   cut's note are one mechanism: each is rendered once, when its entry is taken into the projection, as a piece of the open
   user run (`Piece::Note` in `projection.rs`), so they join it the same way. A template that wants roles to alternate
   gets them (`bloomery: crates/serve/src/fork.rs:595-597`).

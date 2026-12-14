@@ -115,6 +115,16 @@ fn joined_with_or(ways: &[String]) -> String {
 /// The refusal the model reads for a call that would have asked: `needs_approval: <what> asks, and a headless run has no
 /// one to ask — run with <ways>`.
 pub(crate) fn refusal(request: &ApprovalRequest) -> String {
+    if let Some((hook, reason)) = request.hook_ask() {
+        let detail = match reason {
+            Some(why) => format!("hook {hook}: {why}"),
+            None => format!("hook {hook}"),
+        };
+        return format!(
+            "{NEEDS_APPROVAL}: {} asks ({detail}), and `tongs run` has no one to ask — run interactively with `tongs chat`, adjust the hook in your config file, or run with --no-hooks",
+            what(request)
+        );
+    }
     format!(
         "{NEEDS_APPROVAL}: {} asks, and `tongs run` has no one to ask — run with {}",
         what(request),

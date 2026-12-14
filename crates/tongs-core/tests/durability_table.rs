@@ -121,8 +121,13 @@ fn every_kind() -> Vec<String> {
             r#""kind":"note","note":"place","text":"Context from tongs, not from the user: the work folder is /w.""#,
         ),
         line(
-            4,
+            20,
             Some(3),
+            r#""kind":"hook","event":"session_start","hook":"env","text":"Hook output (session_start, hook env), not from the user: branch main""#,
+        ),
+        line(
+            4,
+            Some(20),
             &format!(
                 r#""kind":"assistant","answer":{{"text":"Blue.","finish":"stop"}},"request":{SENT},"usage":{{"prompt":120,"cached":100,"completion":9}},"verdict":"no_floor""#
             ),
@@ -210,6 +215,11 @@ fn every_kind() -> Vec<String> {
             19,
             Some(12),
             r#""kind":"todo","edit":{"done":1},"items":[{"text":"write the docs","state":"done"}]"#,
+        ),
+        line(
+            21,
+            Some(12),
+            r#""kind":"hook_effect","effect":{"tool_filtered":{"call":"c1","hook":"trim","original":"raw output"}}"#,
         ),
         line(
             16,

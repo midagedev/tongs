@@ -406,6 +406,17 @@ pub enum ReadSpan {
     },
 }
 
+/// Summary of a `post_tool` result filter that shortened (or equal-length replaced) a tool's output text.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolFilter {
+    /// Name of the hook that produced the filtered text.
+    pub hook: String,
+    /// Byte length of the original unfiltered tool output.
+    pub original_bytes: usize,
+    /// Byte length of the filtered text sent to the model.
+    pub filtered_bytes: usize,
+}
+
 /// How a tool call ended. Only a call that ran and succeeded is drawn with a check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -424,6 +435,16 @@ pub enum ToolOutcome {
     Rejected,
     /// A deny rule of the config refused it before anyone was asked: it never ran.
     DeniedByRule,
+    /// A `pre_tool` hook refused it before anyone was asked: it never ran. The hook name and optional reason
+    /// are shown inline on the tool row itself (never a second hook row or a third reason row).
+    DeniedByHook {
+        /// Hook name (e.g. `"guard"`).
+        #[serde(default)]
+        hook: String,
+        /// Optional single-line reason from the hook.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
     /// The chat was in plan mode, which runs nothing that changes anything: it never ran, and nobody was asked.
     PlanMode,
     /// The call would have asked and nobody could answer (a headless run, which has no one to ask): it never ran, and the
@@ -449,6 +470,7 @@ impl ToolOutcome {
             Self::Failed { .. } | Self::DeniedByRule => true,
             Self::Done { exit: None }
             | Self::Rejected
+            | Self::DeniedByHook { .. }
             | Self::PlanMode
             | Self::NeedsApproval
             | Self::Cancelled
@@ -464,6 +486,7 @@ impl ToolOutcome {
             Self::Done { .. } | Self::Failed { .. } | Self::Cancelled | Self::Interrupted => true,
             Self::Rejected
             | Self::DeniedByRule
+            | Self::DeniedByHook { .. }
             | Self::PlanMode
             | Self::NeedsApproval
             | Self::NotRun => false,
@@ -718,6 +741,68 @@ pub struct SkillListing {
     pub shadowed: Vec<ShadowedSkillRow>,
 }
 
+/// Visual weight and visibility class of a lifecycle hook row in the transcript.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookRowKind {
+    /// Quiet dim row (`· ...`) for added context/feedback; hidden when `show.notes` is off.
+    #[default]
+    Note,
+    /// Normal-weight row (`· ...`) with the same weight as a tool row, for flow-changing hook actions
+    /// (sending the model back at stop, blocking a prompt); never hidden by `show.notes`.
+    Action,
+    /// Wrapped error rows (`! ...`) for a failed hook; never hidden by `show.notes`.
+    Failed,
+}
+
+/// One configured lifecycle hook row drawn by `/hooks`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookRow {
+    /// Hook name (e.g. `"guard"`).
+    pub name: String,
+    /// Event in plain words (e.g. `"before tools"`, `"at stop"`, `"at start"`).
+    pub event: String,
+    /// Optional matcher grammar for tool hooks (e.g. `"shell(git push *)"`, `"*"`), `None` for non-tool events.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
+    /// Command argv joined for display (never includes `env` values), cut with an ellipsis when wide.
+    pub command: String,
+    /// True when this hook failed in the most recent run.
+    #[serde(default)]
+    pub failed_last_run: bool,
+    /// True when this hook came from a trusted repository hooks file (marked `project` in `/hooks`).
+    #[serde(default)]
+    pub project: bool,
+}
+
+/// Untrusted repository hooks discovered on disk (shown with their full commands in `/hooks`, never loaded until
+/// explicitly reviewed and trusted).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UntrustedProjectHooks {
+    /// Relative path inside the work folder (e.g. `.tongs/hooks.json`).
+    pub path: String,
+    /// Short SHA-256 prefix identifying this exact file content (first 12 hex characters).
+    pub short_hash: String,
+    /// Untrusted hooks in file order (event, matcher, command).
+    #[serde(default)]
+    pub hooks: Vec<HookRow>,
+}
+
+/// What `/hooks` lists: configured hooks (with any `failed last run` mark), untrusted repository hooks, or why hooks
+/// are off.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookListing {
+    /// Why hooks are off (`--no-hooks` or `hooks: off`); `None` when enabled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub off: Option<String>,
+    /// Configured hooks in lifecycle-event and config order.
+    #[serde(default)]
+    pub hooks: Vec<HookRow>,
+    /// Untrusted repository hooks discovered on disk (with their commands and short hash).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untrusted_project: Option<UntrustedProjectHooks>,
+}
+
 /// What the editor the composer was lent to came back with.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "edited", rename_all = "snake_case")]
@@ -868,6 +953,12 @@ pub enum UiEvent {
         /// What the command lists.
         listing: SkillListing,
     },
+    /// The lifecycle hooks listing, answering [`crate::Effect::ListHooks`]: the UI draws configured hooks (name, event
+    /// in words, matcher, command cut with an ellipsis, and any `failed last run` mark), or why hooks are off.
+    HooksListed {
+        /// What the command lists.
+        listing: HookListing,
+    },
     /// The speed figures as they stand now, answering [`crate::Effect::ListStats`]: the UI draws them in the transcript, as
     /// rows nothing else sees. Absent from a log made before the command existed.
     StatsListed {
@@ -974,6 +1065,29 @@ pub enum UiEvent {
         name: String,
         /// The shell command, for a shell call; the arguments, for a call of an MCP tool.
         command: Option<String>,
+    },
+    /// A `pre_tool` hook rewrote the open tool call `id`'s arguments before execution.
+    ///
+    /// Sent after [`UiEvent::ToolStarted`] and before [`UiEvent::ToolFinished`]: updates the shown target when
+    /// `command` is `Some` and appends `· rewritten by hook <hook>` to the tool row.
+    ToolRewritten {
+        /// The call's id (matching the open [`UiEvent::ToolStarted`]).
+        id: u64,
+        /// Name of the `pre_tool` hook that rewrote the arguments.
+        hook: String,
+        /// Optional replacement target string when updated after start.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command: Option<String>,
+    },
+    /// A `post_tool` hook filtered the open tool call `id`'s output to a shorter-or-equal text.
+    ///
+    /// Sent immediately before [`UiEvent::ToolFinished`] for the same `id`: the tool row shows
+    /// `· filtered by <hook>` and `/inspect` records `filtered by hook <hook>: <orig> → <filt> bytes`.
+    ToolFiltered {
+        /// The call's id (matching the open [`UiEvent::ToolStarted`]).
+        id: u64,
+        /// Filter summary (hook name and byte counts).
+        filter: ToolFilter,
     },
     /// A tool call ends.
     ToolFinished {
@@ -1176,6 +1290,21 @@ pub enum UiEvent {
     Checked {
         /// The line, with the word that says what it is at its start.
         line: String,
+    },
+    /// A lifecycle hook acted (added context, sent the model back, blocked a prompt) or failed:
+    /// - [`HookRowKind::Note`] draws one quiet dim row (`· <line>`) and obeys `show.notes`.
+    /// - [`HookRowKind::Action`] draws normal-weight wrapped rows (`· <line>`), same weight as a tool row, never
+    ///   hidden by `show.notes` (e.g. a `stop` hook sending the model back).
+    /// - [`HookRowKind::Failed`] draws visible wrapped error rows (`! <line>`), never hidden by `show.notes`.
+    ///
+    /// Silent passes and hook-denied tool calls (shown on the tool row alone) never emit this event.
+    Hooked {
+        /// Human-readable summary of what the hook did (no internal `snake_case` event names, error-kind identifiers,
+        /// or raw milliseconds).
+        line: String,
+        /// Visual weight and visibility class of the row.
+        #[serde(default)]
+        kind: HookRowKind,
     },
     /// The colour scheme chosen by `--theme` or the config file (`forge` when omitted).
     SchemeIs {

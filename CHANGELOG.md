@@ -23,6 +23,48 @@ speedups across `grep` (2.84× wall), `edit8` (2.64× CPU), `view_session` (−1
 changes: every request matches `tests/golden/` byte for byte, and live runs on `bloomery-serve` 0.4.7
 (`docs/records/2026-12-14-local-bloomery.md`) and hosted `glm-5.4` (`docs/records/2026-12-14-hosted-glm54.md`) pass.
 
+### Lifecycle hooks
+
+- Added lifecycle hooks at eight session boundaries (`session_start`, `user_prompt`, `pre_tool`, `post_tool`, `stop`,
+  `pre_compact`, `session_end`, and detached `notify`) configured in your user config file under `hooks`, with
+  `"hooks": "off"` and `--no-hooks` on `tongs chat` and `tongs run` (`docs/hooks.md`, `docs/config.md`).
+- **Project hooks behind per-folder SHA-256 trust:** repositories may supply `.tongs/hooks.json` or read-only
+  `.claude/settings.local.json` / `.claude/settings.json` (never following symlinks, max 256 KiB). Repository hooks never
+  run before explicit trust (including `session_start`): `tongs chat` prompts once showing each hook's event, matcher,
+  and full command and saves the decision under `trusted_project_hooks` keyed by canonical work folder and exact file
+  SHA-256 (any file edit asks again). Untrusted repositories draw `hooks: N in this repository, not trusted (/hooks trust)`,
+  `/hooks trust` and `/hooks untrust` toggle live, headless `tongs run` skips untrusted files with a stderr notice unless
+  `--trust-project-hooks=<sha256>` matches the exact digest, and trusted repository hooks carry `project` / `(project)`
+  markers under the same limits as user hooks. Unsupported repository hook paths emit a visible `project_hooks_ignored`
+  notice.
+- **Process isolation & monotonic tightening:** hooks run direct argv without a shell, inherit only tongs's allow-listed
+  environment plus per-hook `env` (printed by variable name only in `tongs config`), and are ended by Unix process group
+  on timeout or cancellation. `pre_tool` hooks have no `allow` verdict (any `"allow"` string maps to `pass`) and cannot
+  override `permissions.deny`, `plan` mode, protected paths, the sandbox, or the work-folder limit; a hook-forced ask
+  offers no "always" grant. `pre_tool` and `post_tool` share the exact rule/matcher parser with `permissions`.
+- **`post_tool` result filters:** `post_tool` hooks may replace tool output (`replace` / `updatedMCPToolOutput`) only
+  with text shorter than or equal in UTF-8 bytes; longer replacements fail by name (`hook_filter_too_long`) leaving the
+  original intact. The journal keeps both the filtered text and the original (`tool_filtered`) for byte-equal replay,
+  tool rows show `· filtered by <name>`, and `/inspect` shows `filtered by hook <name>: <before> → <after> bytes`.
+- **`pre_tool` argument rewrite:** `pre_tool` hooks may supply replacement arguments (`arguments` / `updatedInput` /
+  `hookSpecificOutput.updatedInput`, at most one rewrite per call). `tongs` re-plans the call from the rewritten
+  arguments and runs the rewritten plan through the normal permission path, journaling both original and rewritten
+  arguments (`tool_rewritten`) and marking both the approval card and tool row with `rewritten by hook <name>` and the
+  rewritten target. Invalid schema or work-folder escape fails as `hook_bad_rewrite` and denies the call.
+- **Detached `notify` event:** observation-only `notify` hooks (`Notification`) fire detached when `tongs` waits for the
+  person (`approval`, `question`, unfocused `turn_ended`, or headless `run_ended`) with a 5 s default timeout and ignored
+  stdout so they never delay turns; timeouts and non-zero exits are reported visibly.
+- **Protocol, replay & visibility:** strict JSON stdin/stdout/exit-code protocol compatible with existing hook scripts;
+  failed hook output never reaches the model; replay never re-runs hooks; zero cost and byte-identical requests when
+  unused. Hook-added entries (`hook`) and filter/rewrite side records (`hook_effect`) use their own journal kinds, so a
+  session that used hooks does not open in 0.1.1 or earlier builds (older builds fail by name with `unknown_kind` and
+  prompt to upgrade `tongs`). Plain-English transcript rows (no snake_case event names, error-kind identifiers, or raw
+  milliseconds on screen), single-row `⊘ <tool> <target> · denied by hook <name>: <reason>` denials, single-row prompt
+  blocks, normal-weight sent-back stop rows (keeping `(1 of 2)` across reopen), dim context rows obeying `show.notes`,
+  `hook <name> asks: <reason>` approval cards, `/hooks` in chat with `failed last run` marks, `hooked` JSONL events and
+  `refusals.denied_by_hook` in `tongs run --json`, and an injectable `tongs_core::hooks::Hooks` trait for in-process
+  hosts alongside `CommandHooks`.
+
 ### Binary size (−782 KB on x86_64 Linux)
 
 - Release profile: kept `panic = "unwind"` so dropped guards end running `shell`, `page` and MCP process groups and

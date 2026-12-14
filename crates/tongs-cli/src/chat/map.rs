@@ -41,7 +41,7 @@ use serde_json::Value;
 use tongs_core::compaction::{Again, Kept, Relief};
 use tongs_core::engine::{CallId, ServerError};
 use tongs_core::entry::{NoteKind, Reask, note_said};
-use tongs_core::events::{CallOutcome, Event, Refusal, RetryCause, TurnEnd, Wait};
+use tongs_core::events::{CallOutcome, Event, HookOutcome, Refusal, RetryCause, TurnEnd, Wait};
 use tongs_core::image::{ImageRef, SizeText};
 use tongs_core::inbox::Sender;
 use tongs_core::mcp::{ShowingArguments, ShownArguments, is_mcp_tool};
@@ -94,6 +94,8 @@ struct Call {
     tool: String,
     /// What its row shows beside the tool: the command, the first path it names, or an MCP call's arguments.
     detail: Option<String>,
+    /// Name of the `pre_tool` hook that rewrote this call's arguments, if any.
+    rewritten_by: Option<String>,
     /// Its row is open (`ToolStarted` was sent).
     started: bool,
 }
@@ -227,6 +229,7 @@ impl Mapper {
                 ui: self.fresh(),
                 tool: tool.to_owned(),
                 detail: None,
+                rewritten_by: None,
                 started: false,
             },
         }
@@ -349,6 +352,60 @@ impl Mapper {
                 name: call.tool.clone(),
                 command: call.detail.clone(),
             });
+            if let Some(hook) = &call.rewritten_by {
+                out.push(UiEvent::ToolRewritten {
+                    id: call.ui,
+                    hook: hook.clone(),
+                    command: None,
+                });
+            }
+        }
+    }
+
+    /// Maps one [`Event::Hooked`] onto an inline rewrite/filter tag or a standalone transcript row.
+    fn hooked(
+        &mut self,
+        event: tongs_core::hooks::HookEvent,
+        hook: &str,
+        origin: tongs_core::hooks::HookOrigin,
+        tool: Option<&tongs_core::engine::ToolName>,
+        outcome: &HookOutcome,
+        out: &mut Vec<UiEvent>,
+    ) {
+        if let HookOutcome::Rewritten {
+            call,
+            rewritten_arguments,
+        } = outcome
+        {
+            if let Some(open) = self.calls.iter_mut().rev().find(|open| &open.core == call) {
+                open.rewritten_by = Some(tongs_core::hooks::hook_label(hook, origin));
+                if open.tool == "read"
+                    && let Ok(args) = serde_json::from_str::<Value>(rewritten_arguments)
+                    && let Some(path) = args.get("path").and_then(Value::as_str)
+                {
+                    open.detail = Some(read_target(path, &args));
+                }
+            }
+        } else if let HookOutcome::Filtered {
+            call,
+            original_bytes,
+            filtered_bytes,
+        } = outcome
+        {
+            if let Some(open) = self.call(call) {
+                out.push(UiEvent::ToolFiltered {
+                    id: open.ui,
+                    filter: tongs_tui::ToolFilter {
+                        hook: tongs_core::hooks::hook_label(hook, origin),
+                        original_bytes: *original_bytes,
+                        filtered_bytes: *filtered_bytes,
+                    },
+                });
+            }
+        } else if let Some((line, kind)) =
+            crate::hooks::format_hooked(event, hook, origin, tool, outcome)
+        {
+            out.push(UiEvent::Hooked { line, kind });
         }
     }
 
@@ -435,6 +492,14 @@ impl Mapper {
                     out.push(UiEvent::Checked { line });
                 }
             }
+            Event::Hooked {
+                event,
+                hook,
+                origin,
+                tool,
+                outcome,
+                ..
+            } => self.hooked(*event, hook, *origin, tool.as_ref(), outcome, out),
             Event::InboxRefused { refusal, .. } => {
                 out.push(note_of(refusal, "write each line as one JSON object, or use `tongs send`"));
             }
@@ -541,12 +606,18 @@ impl Mapper {
             })
             .flatten()
             .filter(|shown| !shown.is_empty());
+        let detail = command.or(path).or(note).or(skill).or(arguments);
+        if let Some(open) = self.calls.iter_mut().rev().find(|open| &open.core == call) {
+            open.detail = detail;
+            return;
+        }
         let ui = self.fresh();
         self.calls.push(Call {
             core: call.clone(),
             ui,
             tool: tool.to_owned(),
-            detail: command.or(path).or(note).or(skill).or(arguments),
+            detail,
+            rewritten_by: None,
             started: false,
         });
     }
@@ -705,12 +776,26 @@ fn approval(
         },
     };
     let key = request.always_key();
+    let mut guard_parts = Vec::new();
+    if let Some(hook) = request.hook_rewrite() {
+        guard_parts.push(format!("rewritten by hook {hook}"));
+    }
+    if let Some((hook, why)) = request.hook_ask() {
+        match why {
+            Some(why) => guard_parts.push(format!("hook {hook} asks: {why}")),
+            None => guard_parts.push(format!("hook {hook} asks")),
+        }
+    }
+    if let Some(guard) = request.guard() {
+        guard_parts.push(guard.words().to_owned());
+    }
+    let guard = (!guard_parts.is_empty()).then(|| guard_parts.join(" · "));
     UiEvent::ApprovalRequested {
         id,
         tool: request.tool().as_str().to_owned(),
         ask,
         always: (!key.is_empty()).then(|| always_words(key, home)),
-        guard: request.guard().map(|guard| guard.words().to_owned()),
+        guard,
     }
 }
 
@@ -991,12 +1076,16 @@ const fn ms(took: Millis) -> u64 {
     took.get()
 }
 
-/// The row's end for a call that failed with the error named `name`: a call the config's rules or plan mode refused
-/// never ran and asked nobody, and its row says which; every other failure is shown by its name. One owner for the live
-/// chat and a reopened session's transcript.
-pub(crate) fn failed(name: &str) -> ToolOutcome {
+/// The row's end for a call that failed with the error named `name`: a call the config's rules, a `pre_tool` hook, or
+/// plan mode refused never ran and asked nobody, and its row says which; every other failure is shown by its name.
+/// One owner for the live chat and a reopened session's transcript.
+pub(crate) fn failed_with_detail(name: &str, detail: &str) -> ToolOutcome {
     match name {
         Bar::DENIED_BY_RULE => ToolOutcome::DeniedByRule,
+        Bar::DENIED_BY_HOOK => {
+            let (hook, reason) = Bar::parse_denied_by_hook(detail).unwrap_or_default();
+            ToolOutcome::DeniedByHook { hook, reason }
+        }
         Bar::PLAN_MODE => ToolOutcome::PlanMode,
         other => ToolOutcome::Failed {
             name: other.to_owned(),
@@ -1057,6 +1146,13 @@ fn finished(
             name: call.tool.clone(),
             command: call.detail.clone(),
         });
+        if let Some(hook) = &call.rewritten_by {
+            out.push(UiEvent::ToolRewritten {
+                id: call.ui,
+                hook: hook.clone(),
+                command: None,
+            });
+        }
     }
     let (ended, took_ms, images, reason) = match outcome {
         CallOutcome::Output {
@@ -1076,7 +1172,7 @@ fn finished(
             refusal,
             took,
         } => (
-            failed(error.as_str()),
+            failed_with_detail(error.as_str(), refusal.text()),
             took.map(ms),
             Vec::new(),
             reason_of_refusal(refusal),
@@ -1190,7 +1286,7 @@ pub(crate) fn reason_of_said(said: &Said) -> Reason {
 /// without its next step (`no_match: the text to replace is not in src/a.rs`). The plan mode's row says all there is, so
 /// it has none; a deny rule's names the rule, which the row does not.
 pub(crate) fn reason_of_refusal(refusal: &Refusal) -> Reason {
-    if refusal.name() == Some(Bar::PLAN_MODE) {
+    if refusal.name() == Some(Bar::PLAN_MODE) || refusal.name() == Some(Bar::DENIED_BY_HOOK) {
         return Reason::Unsaid;
     }
     Reason::Said {

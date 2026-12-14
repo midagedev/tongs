@@ -20,6 +20,7 @@ fails by name when one of them disagrees with it.
 | `/memory` | the notes earlier sessions saved, and the files they are in | the notes files read now: the chat answers with each file's path and lines, in the transcript |
 | `/todo [change]` | the todo list with numbers; add TEXT, done N, drop N or clear change it between runs | nothing for the bare command: the list is drawn from what the screen holds; add, done, drop and clear change it once no run is going, recorded in the session's journal, and the model is told at the end of your next message |
 | `/skills` | the Agent Skills loaded for this session | the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript |
+| `/hooks [trust]` | the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks | the configured hooks and whether any failed in the last run, or repository hooks trusted/untrusted and persisted to your config file |
 | `/stats` | last run and session speed: tokens a second, prompt processing, first token | the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript |
 | `/config` | the settings in force, each with where it came from | the settings read now: the chat answers with a row a setting, its value and its source (a flag, an environment variable, the config file, the default, or this chat's own /set), which the UI draws in the transcript |
 | `/set KEY VALUE` | change what is shown, for this chat only (a bare /set names the keys); the config file is not written | the choice changed in this chat's screen and drawn at once, or refused by name (a setting that would change what the session sends is refused, with the reason); nothing is written to the config file |
@@ -203,6 +204,10 @@ fails by name when one of them disagrees with it.
   so the model calls the `skill` tool; a skill whose name matches a built-in command does not shadow the built-in (the
   built-in always wins, and `/skills` notes it), and `//<name>` sends the literal `/<name>` as a plain message
   (`docs/model-context.md`, "Agent Skills").
+- `/hooks` lists the lifecycle hooks configured for this session (name, event in plain words, matcher, command cut to
+  fit with an ellipsis, and a `failed last run` mark if a hook failed during the most recent run). Environment variable
+  values are never shown. With hooks off (`--no-hooks` or `"hooks": "off"` in config) it says why. Nothing is sent to
+  the model or journaled (`docs/hooks.md`).
 - `/stats` lists what the requests measured: a row for each model request of the newest run that has an answered
   request (what it reused and computed of the prompt, the tokens it wrote, tokens a second, prompt processing, the wait
   for the first token and the request's wall time), then the session's totals over every answered request on the path

@@ -209,6 +209,11 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
         EntryBody::Started(s) => s.call.as_str().len(),
         EntryBody::Head(h) => h.name.as_str().len(),
         EntryBody::Note(n) => str_bytes(&n.text),
+        EntryBody::Hook(h) => {
+            str_bytes(&h.hook)
+                + h.tool.as_ref().map_or(0, |t| t.as_str().len())
+                + str_bytes(&h.text)
+        }
         EntryBody::Command(c) => str_bytes(&c.command) + str_bytes(&c.output),
         EntryBody::Cut(c) => answer_bytes(&c.answer),
         EntryBody::Partial(p) => answer_bytes(&p.answer) + sent_bytes(&p.request),
@@ -220,7 +225,8 @@ fn entry_heap_bytes(entry: &Entry) -> usize {
         | EntryBody::Policy(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
-        | EntryBody::Todo(_) => 64,
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_) => 64,
     };
     total
 }

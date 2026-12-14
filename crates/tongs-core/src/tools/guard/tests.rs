@@ -22,6 +22,59 @@ fn the_words_a_card_says_are_these_texts() {
         "protected: frozen path",
         "frozen guard wording matches card"
     );
+    assert_eq!(
+        Guard::Hooks.words(),
+        "protected: repository hooks",
+        "hooks guard wording matches card"
+    );
+}
+
+#[test]
+fn repository_hooks_files_and_folders_are_protected_from_write_and_move() {
+    let base = std::env::temp_dir().join(format!("tongs-hooks-guard-{}", std::process::id()));
+    if base.exists() {
+        std::fs::remove_dir_all(&base).expect("clean stale temp dir");
+    }
+    std::fs::create_dir_all(base.join(".tongs")).expect("mkdir .tongs");
+    std::fs::create_dir_all(base.join(".claude")).expect("mkdir .claude");
+    std::fs::create_dir_all(base.join(".agents")).expect("mkdir .agents");
+    std::fs::create_dir_all(base.join("src")).expect("mkdir src");
+
+    let work = WorkFolder::new([base.as_path()]).expect("work folder");
+    let protected = Protected::new(&work, None, None).expect("protected");
+
+    for rel in [
+        ".tongs/hooks.json",
+        ".tongs/hooks",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".claude/hooks.json",
+        ".agents/hooks.json",
+    ] {
+        let target = work.resolve_for_write(rel).expect("resolve hooks path");
+        assert_eq!(
+            protected.guard(&Effect::Write(target)),
+            Some(Guard::Hooks),
+            "writing {rel} must be protected by Guard::Hooks"
+        );
+    }
+
+    let dot_tongs = work.resolve_for_write(".tongs").expect("resolve .tongs");
+    let dst = work.resolve_for_write("moved").expect("resolve moved");
+    assert_eq!(
+        protected.guard(&Effect::Move {
+            from: dot_tongs,
+            to: dst,
+        }),
+        Some(Guard::Hooks),
+        "moving .tongs directory must be protected by Guard::Hooks"
+    );
+
+    let normal = work
+        .resolve_for_write("src/lib.rs")
+        .expect("resolve src/lib.rs");
+    assert_eq!(protected.guard(&Effect::Write(normal)), None);
+    drop(std::fs::remove_dir_all(&base));
 }
 
 #[test]
@@ -189,4 +242,58 @@ fn frozen_globs_guard_writes_directory_moves_and_support_negation() {
     );
 
     std::fs::remove_dir_all(&base).expect("clean temp dir");
+}
+
+#[test]
+fn frozen_globs_and_repository_hooks_both_apply() {
+    let base = std::env::temp_dir().join(format!("tongs-frozen-and-hooks-{}", std::process::id()));
+    if base.exists() {
+        std::fs::remove_dir_all(&base).expect("clean stale temp dir");
+    }
+    std::fs::create_dir_all(base.join("tests")).expect("mkdir tests");
+    std::fs::create_dir_all(base.join(".tongs")).expect("mkdir .tongs");
+    std::fs::create_dir_all(base.join(".claude")).expect("mkdir .claude");
+    std::fs::create_dir_all(base.join("src")).expect("mkdir src");
+
+    let work = WorkFolder::new([base.as_path()]).expect("work folder");
+    // Even if a frozen glob tries to carve out `.tongs/**`, repository hooks stay protected alongside frozen globs.
+    let protected = Protected::new(&work, None, None)
+        .expect("protected")
+        .with_frozen_globs(["tests/**", "!.tongs/**"])
+        .expect("valid frozen globs");
+
+    let frozen_file = work
+        .resolve_for_write("tests/spec.rs")
+        .expect("resolve tests/spec.rs");
+    assert_eq!(
+        protected.guard(&Effect::Write(frozen_file)),
+        Some(Guard::Frozen),
+        "frozen glob still guards tests/spec.rs"
+    );
+
+    for rel in [".tongs/hooks.json", ".claude/settings.json"] {
+        let hook_file = work.resolve_for_write(rel).expect("resolve hooks file");
+        assert_eq!(
+            protected.guard(&Effect::Write(hook_file)),
+            Some(Guard::Hooks),
+            "repository hook file {rel} stays protected alongside frozen globs"
+        );
+    }
+
+    let dot_tongs = work.resolve_for_write(".tongs").expect("resolve .tongs");
+    let moved = work.resolve_for_write("moved").expect("resolve moved");
+    assert_eq!(
+        protected.guard(&Effect::Move {
+            from: dot_tongs,
+            to: moved,
+        }),
+        Some(Guard::Hooks),
+        "moving .tongs stays protected alongside frozen globs"
+    );
+
+    let normal = work
+        .resolve_for_write("src/lib.rs")
+        .expect("resolve src/lib.rs");
+    assert_eq!(protected.guard(&Effect::Write(normal)), None);
+    drop(std::fs::remove_dir_all(&base));
 }

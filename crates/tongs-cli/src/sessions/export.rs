@@ -121,6 +121,10 @@ fn markdown_entry(out: &mut String, entry: &Entry, tools: &mut Tools) {
             let said = format!("Note ({}): {}", note.note, note_said(&note.text));
             writeln!(out, "{}\n", quoted(&said)).ok();
         }
+        EntryBody::Hook(hook) => {
+            let said = format!("Hook ({}, {}): {}", hook.event.name(), hook.hook, hook.text);
+            writeln!(out, "{}\n", quoted(&said)).ok();
+        }
         EntryBody::Cut(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
@@ -131,7 +135,8 @@ fn markdown_entry(out: &mut String, entry: &Entry, tools: &mut Tools) {
         | EntryBody::Policy(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
-        | EntryBody::Todo(_) => {}
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_) => {}
     }
 }
 
@@ -316,6 +321,14 @@ fn json_entry(entry: &Entry, tools: &mut Tools) -> Value {
             object.insert("note".to_owned(), json!(note.note.as_str()));
             object.insert("text".to_owned(), json!(note_said(&note.text)));
         }
+        EntryBody::Hook(hook) => {
+            object.insert("hook_event".to_owned(), json!(hook.event.name()));
+            object.insert("hook".to_owned(), json!(hook.hook));
+            if let Some(tool) = &hook.tool {
+                object.insert("tool".to_owned(), json!(tool.as_str()));
+            }
+            object.insert("text".to_owned(), json!(hook.text));
+        }
         EntryBody::Cut(cut) => {
             object.insert("text".to_owned(), json!(cut.answer.text));
             object.insert("reasoning".to_owned(), json!(cut.answer.reasoning));
@@ -330,7 +343,8 @@ fn json_entry(entry: &Entry, tools: &mut Tools) -> Value {
         | EntryBody::Policy(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
-        | EntryBody::Todo(_) => {}
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_) => {}
     }
     Value::Object(object)
 }

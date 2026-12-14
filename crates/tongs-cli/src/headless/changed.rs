@@ -260,6 +260,7 @@ impl Ledger {
             Event::RunStarted { .. }
             | Event::Noted { .. }
             | Event::Checked { .. }
+            | Event::Hooked { .. }
             | Event::Received { .. }
             | Event::InboxRefused { .. }
             | Event::Posted { .. }

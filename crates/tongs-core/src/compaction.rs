@@ -42,6 +42,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use crate::entry::{Entry, EntryBody, Folder, HeaderEntry, Why};
+use crate::hooks::HookEvent;
 use crate::ids::EntryId;
 use crate::image::ImageSource;
 use crate::projection::{Projection, ProjectionError};
@@ -457,6 +458,23 @@ impl Cut {
         fields: RequestFields,
         attempt: SummaryTry,
     ) -> Result<ChatRequest, ProjectionError> {
+        self.request_asking_with_extra(path, images, fields, attempt, &[])
+    }
+
+    /// [`Cut::request_asking`] with optional extra instruction lines appended after [`SummaryTry::instruction`]
+    /// (from `pre_compact` hooks). When `extra` is empty, the instruction bytes are identical to [`Cut::request_asking`].
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Cut::request_with_images`].
+    pub fn request_asking_with_extra(
+        &self,
+        path: &[Arc<Entry>],
+        images: &ImageSource,
+        fields: RequestFields,
+        attempt: SummaryTry,
+        extra: &[String],
+    ) -> Result<ChatRequest, ProjectionError> {
         let off_path = || ProjectionError::TailStartOffPath {
             // The compaction that would hold it is not written: the path's last entry stands for it.
             header: path.last().map_or(self.tail_start, |entry| entry.id),
@@ -468,10 +486,29 @@ impl Cut {
             .ok_or_else(off_path)?;
         let before = path.get(..at).ok_or_else(off_path)?;
         let after = path.get(at..).ok_or_else(off_path)?;
+        let instruction = summary_instruction(attempt, extra);
         let request = Projection::with_images(before_cut(before, after), images)?
-            .request_ending_with(fields, &attempt.instruction())?;
+            .request_ending_with(fields, &instruction)?;
         Ok(attempt.shaped(request))
     }
+}
+
+/// Builds the summary request's final instruction message, appending non-empty `extra` lines from `pre_compact` hooks.
+#[must_use]
+pub fn summary_instruction(attempt: SummaryTry, extra: &[String]) -> Cow<'static, str> {
+    let base = attempt.instruction();
+    if extra.is_empty() {
+        return base;
+    }
+    let mut out = base.into_owned();
+    for line in extra {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            out.push('\n');
+            out.push_str(trimmed);
+        }
+    }
+    Cow::Owned(out)
 }
 
 /// The entries a summary request projects for a cut that splits `path` into `before` and `after`: `before`, and the last
@@ -594,7 +631,7 @@ pub fn round_cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
             .enumerate()
             .all(|(at, entry)| match &entry.body {
                 EntryBody::Assistant(answer) => at == 0 && !answer.answer.calls.is_empty(),
-                EntryBody::Tool(_) | EntryBody::Note(_) => true,
+                EntryBody::Tool(_) | EntryBody::Note(_) | EntryBody::Hook(_) => true,
                 EntryBody::Header(_)
                 | EntryBody::User(_)
                 | EntryBody::Command(_)
@@ -608,6 +645,7 @@ pub fn round_cut(path: &[Arc<Entry>]) -> Result<Cut, NoCut> {
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
                 | EntryBody::Todo(_)
+                | EntryBody::HookEffect(_)
                 | EntryBody::Policy(_) => false,
             })
     });
@@ -766,6 +804,7 @@ fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
         EntryBody::Header(_)
         | EntryBody::Command(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Empty(_)
@@ -775,6 +814,7 @@ fn kept_by(path: &[Arc<Entry>]) -> Option<Kept> {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => None,
     })
 }
@@ -805,6 +845,7 @@ fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
             EntryBody::Header(_)
             | EntryBody::Command(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Cut(_)
             | EntryBody::Assistant(_)
             | EntryBody::Tool(_)
@@ -817,6 +858,7 @@ fn turn_starts(path: &[Arc<Entry>], from: usize, to: usize) -> Vec<usize> {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => None,
         })
         .collect()
@@ -829,8 +871,28 @@ fn noted_from(path: &[Arc<Entry>], from: usize, at: usize) -> usize {
         && start
             .checked_sub(1)
             .and_then(|earlier| path.get(earlier))
-            .is_some_and(|earlier| {
-                matches!(&earlier.body, EntryBody::Note(note) if note.note.precedes_prompt())
+            .is_some_and(|earlier| match &earlier.body {
+                EntryBody::Note(note) => note.note.precedes_prompt(),
+                EntryBody::Hook(hook) => {
+                    matches!(hook.event, HookEvent::SessionStart | HookEvent::UserPrompt)
+                }
+                EntryBody::Header(_)
+                | EntryBody::User(_)
+                | EntryBody::Assistant(_)
+                | EntryBody::Tool(_)
+                | EntryBody::Command(_)
+                | EntryBody::Cut(_)
+                | EntryBody::Partial(_)
+                | EntryBody::Refused(_)
+                | EntryBody::Empty(_)
+                | EntryBody::Head(_)
+                | EntryBody::Started(_)
+                | EntryBody::Fact(_)
+                | EntryBody::Policy(_)
+                | EntryBody::Engine(_)
+                | EntryBody::Inbox(_)
+                | EntryBody::Todo(_)
+                | EntryBody::HookEffect(_) => false,
             })
     {
         start -= 1;

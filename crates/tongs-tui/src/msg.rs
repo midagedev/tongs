@@ -278,6 +278,18 @@ pub enum Effect {
     /// The person asked for the loaded Agent Skills with `/skills`: the host answers with [`UiEvent::SkillsListed`],
     /// which the UI draws.
     ListSkills,
+    /// The person asked for the configured lifecycle hooks with `/hooks`: the host answers with
+    /// [`UiEvent::HooksListed`], which the UI draws.
+    ListHooks,
+    /// The person typed `/hooks trust` (shows the repository hooks file and short hash and asks for confirmation) or
+    /// `/hooks trust <hash>` (verifies the hash against disk, persists trust for this folder + SHA-256, and loads them).
+    TrustProjectHooks {
+        /// Confirmation hash passed with `/hooks trust <hash>`, or `None` for bare `/hooks trust` (review & ask only).
+        confirm_hash: Option<String>,
+    },
+    /// The person typed `/hooks untrust`: the host revokes trust for the current repository's hooks file and
+    /// disables those project hooks for this chat.
+    UntrustProjectHooks,
     /// The person asked for the speed figures with `/stats`: the host reads the requests of the last run and of the
     /// session and answers with [`UiEvent::StatsListed`], which the UI draws.
     ListStats,

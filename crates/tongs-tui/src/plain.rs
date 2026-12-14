@@ -3,7 +3,7 @@
 //! the cards' ([`crate::cards::tool_done`]); this only chooses the palette that writes no style and the width the row is
 //! cut to.
 
-use crate::cards::{Took, ToolEnd, tool_done};
+use crate::cards::{HookTags, Took, ToolEnd, tool_done_annotated};
 use crate::event::{ToolOutcome, UiImage};
 use crate::style::{Depth, Palette, Theme};
 
@@ -20,13 +20,52 @@ pub fn tool_row(
     images: &[UiImage],
     width: u16,
 ) -> String {
+    tool_row_annotated(name, command, outcome, took_ms, images, None, None, width)
+}
+
+/// Like [`tool_row`], appending `· filtered by <hook>` when a `post_tool` result filter shortened the tool's output.
+#[must_use]
+pub fn tool_row_filtered(
+    name: &str,
+    command: Option<&str>,
+    outcome: &ToolOutcome,
+    took_ms: Option<u64>,
+    images: &[UiImage],
+    filtered: Option<&str>,
+    width: u16,
+) -> String {
+    tool_row_annotated(
+        name, command, outcome, took_ms, images, None, filtered, width,
+    )
+}
+
+/// Like [`tool_row`], appending optional `· rewritten by hook <name>` and/or `· filtered by <name>` hook tags.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "matches tool_row with optional pre_tool rewrite and post_tool filter hook names"
+)]
+#[must_use]
+pub fn tool_row_annotated(
+    name: &str,
+    command: Option<&str>,
+    outcome: &ToolOutcome,
+    took_ms: Option<u64>,
+    images: &[UiImage],
+    rewritten: Option<&str>,
+    filtered: Option<&str>,
+    width: u16,
+) -> String {
     let took = match took_ms {
         Some(ms) if outcome.ran() => Took::Measured(ms),
         Some(_) | None => Took::None,
     };
     let end = ToolEnd::Outcome(outcome.clone());
     let palette = Palette::new(Theme::Dark, Depth::NoColor);
-    tool_done(name, command, &end, took, images, width, palette).plain()
+    let tags = HookTags {
+        rewritten,
+        filtered,
+    };
+    tool_done_annotated(name, command, &end, took, images, tags, width, palette).plain()
 }
 
 #[cfg(test)]
@@ -62,6 +101,10 @@ mod tests {
         for outcome in [
             ToolOutcome::Rejected,
             ToolOutcome::DeniedByRule,
+            ToolOutcome::DeniedByHook {
+                hook: "guard".to_owned(),
+                reason: Some("blocked".to_owned()),
+            },
             ToolOutcome::PlanMode,
             ToolOutcome::NotRun,
         ] {
@@ -113,6 +156,10 @@ mod tests {
             ToolOutcome::Rejected,
             ToolOutcome::NeedsApproval,
             ToolOutcome::DeniedByRule,
+            ToolOutcome::DeniedByHook {
+                hook: "guard".to_owned(),
+                reason: Some("rm forbidden".to_owned()),
+            },
         ];
         for hostile in HOSTILE {
             let mut rows = Vec::new();

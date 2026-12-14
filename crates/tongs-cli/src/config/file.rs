@@ -42,9 +42,10 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use tongs_core::entry::EnvName;
+use tongs_core::hooks::{HookConfigError, HookEvent, HookSpec, MAX_HOOKS_PER_EVENT, MAX_TIMEOUT};
 use tongs_core::tools::{
-    BUILTIN, CheckTable, Protected, Rules, Sandbox, ShellConfig, StopCheckError, StopChecks,
-    TableError,
+    BUILTIN, CheckTable, HOOK_TOOLS, Protected, Rules, Sandbox, ShellConfig, StopCheckError,
+    StopChecks, TableError, ToolMatcher,
 };
 use tongs_core::units::Millis;
 use tongs_core::wire::{BudgetField, ReasoningBudget, ReasoningEffort, ReasoningRule, WireError};
@@ -202,6 +203,14 @@ pub(crate) const TOP: Shape = Shape {
         (
             "stop_checks",
             "an array of checks tongs runs before a model's turn ends, for tongs chat and tongs run PROMPT, each an object with the keys of a stop check below: when a file the row's `when` glob names is written, edited or moved, tongs runs the row's command with sh -c before it accepts the end of the model's turn, under the sandbox, the environment and the permission of a shell call (mode all, or an allow rule such as shell(cargo check); in ask and edits a row no rule allows is not run and is said as not checked), for `timeout` seconds (120 when absent, 600 at most), and hands a non-zero exit back to the model at most twice in your turn; a row is due when a file its glob names changed since the last check or any shell command or MCP call of the model's ran, so after a shell call every named check runs",
+        ),
+        (
+            "hooks",
+            "\"off\", or an object mapping lifecycle events (`session_start`, `user_prompt`, `pre_tool`, `post_tool`, `stop`, `pre_compact`, `session_end`, `notify`) to arrays of hook objects (keys of a hook below), for tongs chat and tongs run PROMPT: runs configured commands at lifecycle boundaries with structured JSON on stdin and stdout; --no-hooks turns them off for one command",
+        ),
+        (
+            "trusted_project_hooks",
+            "an object mapping canonical repository folder paths to `{\"sha256\": \"<64-hex>\", \"trusted\": true|false}`: remembers your trust decision for repository hook files (`.tongs/hooks.json` or compatible read-only files), managed by the startup prompt and `/hooks trust` or `/hooks untrust`; any change to a hooks file changes its SHA-256 and asks again",
         ),
         (
             "effort",
@@ -557,6 +566,84 @@ impl CompactAt {
     }
 }
 
+/// The `hooks` object: lifecycle event names mapped to arrays of hooks.
+pub(crate) const HOOKS: Shape = Shape {
+    of: "hooks",
+    keys: &[
+        (
+            "session_start",
+            "hooks run when a new, resumed or freshly compacted session starts its turn",
+        ),
+        (
+            "user_prompt",
+            "hooks run before a user prompt enters the journal; may add context or block",
+        ),
+        (
+            "pre_tool",
+            "hooks run after a tool call is planned and before the approval gate; may deny, force an ask, or pass (never widen admission)",
+        ),
+        (
+            "post_tool",
+            "hooks run after a tool call finishes; may attach bounded feedback for the model",
+        ),
+        (
+            "stop",
+            "hooks run before a model turn ends; may send the model back at most twice per run",
+        ),
+        (
+            "pre_compact",
+            "hooks run before a compaction summary request is built; may append a bounded instruction line",
+        ),
+        (
+            "session_end",
+            "hooks run when a session closes; observe only",
+        ),
+        (
+            "notify",
+            "hooks run detached when tongs starts waiting for the person (approval, question, unfocused turn end, headless run end); observe only, output ignored, default 5 s timeout",
+        ),
+    ],
+};
+
+/// One entry of a `hooks.<event>` array, written as the table says.
+pub(crate) const HOOK: Shape = Shape {
+    of: "a hook",
+    keys: &[
+        (
+            "name",
+            "what rows and events call the hook by: 1 to 32 characters with no control characters; defaults to `<event>[<index>]`",
+        ),
+        (
+            "matcher",
+            "only on `pre_tool` and `post_tool`: a tool rule in the same grammar as `permissions` (or `*` for every tool); omitted matches every tool",
+        ),
+        (
+            "command",
+            "an array of strings, program first then arguments (required); started directly with no shell",
+        ),
+        (
+            "timeout",
+            "a whole number of seconds, 1 to 60, the hook may run before its process group is ended; 10 when absent (5 for `notify`)",
+        ),
+        (
+            "env",
+            "an object of variable names and values passed beside tongs's allow-listed environment; `tongs config` shows the names only",
+        ),
+    ],
+};
+
+/// What the config file's `hooks` key says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HooksConfig {
+    /// Key omitted in the file (zero hooks).
+    #[default]
+    Absent,
+    /// Explicitly disabled via `"hooks": "off"`.
+    Off,
+    /// Configured hooks in lifecycle-event and config array order.
+    Enabled(Vec<HookSpec>),
+}
+
 /// A row of `stop_checks`, written as the table says.
 pub(crate) const STOP_CHECK: Shape = Shape {
     of: "a stop check",
@@ -686,7 +773,44 @@ pub(crate) struct File {
     pub(crate) checks: CheckTable,
     /// The checks the harness runs before it accepts the end of a turn (design §7.10); none when the file says nothing.
     pub(crate) stop_checks: StopChecks,
+    /// User-configured lifecycle hooks; absent when the file says nothing.
+    pub(crate) hooks: HooksConfig,
+    /// Per-folder trust decisions for repository hook files, keyed by canonical folder path.
+    pub(crate) trusted_project_hooks: BTreeMap<String, TrustedProjectHook>,
 }
+
+/// One persisted trust decision for a repository's hooks file under `trusted_project_hooks`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct TrustedProjectHook {
+    /// Lowercase 64-character hex SHA-256 digest of the hooks file at decision time.
+    pub(crate) sha256: String,
+    /// Whether the person trusted (`true`) or declined (`false`) this file hash.
+    pub(crate) trusted: bool,
+}
+
+/// Normalizes a 64-character ASCII hex SHA-256 digest to lowercase; returns `None` if malformed.
+pub(crate) fn normalize_sha256(raw: &str) -> Option<String> {
+    if raw.len() == 64 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Some(raw.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// One entry of `trusted_project_hooks`.
+const TRUSTED_PROJECT_HOOK: Shape = Shape {
+    of: "a trusted_project_hooks entry",
+    keys: &[
+        (
+            "sha256",
+            "the 64-character hex SHA-256 digest of the repository hooks file",
+        ),
+        (
+            "trusted",
+            "true when trusted at this digest, false when declined",
+        ),
+    ],
+};
 
 impl File {
     /// The values of the file `path` that holds `text`.
@@ -987,11 +1111,74 @@ impl Reader<'_> {
             effort,
             add_dirs,
             checks,
-            stop_checks: match map.get("stop_checks") {
-                Some(value) => self.stop_checks(value, &root_key.child("stop_checks"))?,
-                None => StopChecks::default(),
-            },
+            stop_checks: self.opt_stop_checks(map, &root_key)?,
+            hooks: self.opt_hooks(map, &root_key)?,
+            trusted_project_hooks: self.opt_trusted_project_hooks(map, &root_key)?,
         })
+    }
+
+    fn opt_stop_checks(
+        &self,
+        map: &Map<String, Value>,
+        root_key: &Key,
+    ) -> Result<StopChecks, Error> {
+        match map.get("stop_checks") {
+            Some(value) => self.stop_checks(value, &root_key.child("stop_checks")),
+            None => Ok(StopChecks::default()),
+        }
+    }
+
+    fn opt_hooks(&self, map: &Map<String, Value>, root_key: &Key) -> Result<HooksConfig, Error> {
+        match map.get("hooks") {
+            Some(value) => self.hooks(value, &root_key.child("hooks")),
+            None => Ok(HooksConfig::Absent),
+        }
+    }
+
+    fn opt_trusted_project_hooks(
+        &self,
+        map: &Map<String, Value>,
+        root_key: &Key,
+    ) -> Result<BTreeMap<String, TrustedProjectHook>, Error> {
+        let Some(value) = map.get("trusted_project_hooks") else {
+            return Ok(BTreeMap::new());
+        };
+        let key = root_key.child("trusted_project_hooks");
+        let members = self.members(value, &key)?;
+        let mut out = BTreeMap::new();
+        for (folder, entry) in members {
+            let at = key.child(folder);
+            if folder.is_empty() || folder.chars().any(char::is_control) {
+                return Err(self.bad(&at, "is not a valid folder path"));
+            }
+            let row = self.object(entry, &at, &TRUSTED_PROJECT_HOOK)?;
+            let raw_hash = match row.get("sha256") {
+                Some(v) => self.text(v, &at.child("sha256"))?,
+                None => {
+                    return Err(Error::MissingKey {
+                        path: self.path.to_path_buf(),
+                        key: at.child("sha256").0,
+                    });
+                }
+            };
+            let Some(sha256) = normalize_sha256(&raw_hash) else {
+                return Err(self.bad(
+                    &at.child("sha256"),
+                    "is not a 64-character hex SHA-256 digest",
+                ));
+            };
+            let trusted = match row.get("trusted") {
+                Some(v) => self.flag(v, &at.child("trusted"))?,
+                None => {
+                    return Err(Error::MissingKey {
+                        path: self.path.to_path_buf(),
+                        key: at.child("trusted").0,
+                    });
+                }
+            };
+            out.insert(folder.clone(), TrustedProjectHook { sha256, trusted });
+        }
+        Ok(out)
     }
 
     /// Reads an optional string key and parses it with `parse`, returning `why` when it fails.
@@ -1564,6 +1751,118 @@ impl Reader<'_> {
         Ok(checks)
     }
 
+    /// The `hooks` setting: `"off"` or an object mapping canonical [`HookEvent`] names to arrays of hook specs.
+    fn hooks(&self, value: &Value, key: &Key) -> Result<HooksConfig, Error> {
+        match value {
+            Value::String(word) if word == "off" => return Ok(HooksConfig::Off),
+            Value::String(_) => {
+                return Err(self.bad(key, "is not \"off\" or an object of hook events"));
+            }
+            Value::Object(_) => {}
+            other @ (Value::Null | Value::Bool(_) | Value::Number(_) | Value::Array(_)) => {
+                return Err(self.wrong(key, "\"off\" or an object", other));
+            }
+        }
+        let map = self.object(value, key, &HOOKS)?;
+        let mut specs = Vec::new();
+        for event in HookEvent::ALL {
+            let Some(raw_list) = map.get(event.name()) else {
+                continue;
+            };
+            let list_key = key.child(event.name());
+            let Value::Array(items) = raw_list else {
+                return Err(self.wrong(&list_key, "an array", raw_list));
+            };
+            if items.len() > MAX_HOOKS_PER_EVENT {
+                return Err(self.bad(
+                    &list_key,
+                    "lists more than 16 hooks for one event: at most 16 are allowed per event",
+                ));
+            }
+            for (index, item) in items.iter().enumerate() {
+                specs.push(self.hook_spec(event, index, item, &list_key.item(index))?);
+            }
+        }
+        Ok(HooksConfig::Enabled(specs))
+    }
+
+    /// One hook object under `hooks.<event>[<index>]`.
+    fn hook_spec(
+        &self,
+        event: HookEvent,
+        index: usize,
+        value: &Value,
+        at: &Key,
+    ) -> Result<HookSpec, Error> {
+        let row = self.object(value, at, &HOOK)?;
+        let command = match row.get("command") {
+            Some(cmd_val) => {
+                let cmd_key = at.child("command");
+                let words = self.arguments(cmd_val, &cmd_key)?;
+                let Some(first) = words.first() else {
+                    return Err(self.bad(&cmd_key, "is empty: name the program first"));
+                };
+                if first.trim().is_empty() || first.chars().any(char::is_control) {
+                    return Err(self.bad(
+                        &cmd_key.item(0),
+                        "is empty or holds a control character: name the program first",
+                    ));
+                }
+                words
+            }
+            None => {
+                return Err(Error::MissingKey {
+                    path: self.path.to_path_buf(),
+                    key: at.child("command").0,
+                });
+            }
+        };
+        let name = match row.get("name") {
+            Some(val) => self.text(val, &at.child("name"))?,
+            None => format!("{}[{index}]", event.name()),
+        };
+        let matcher = match row.get("matcher") {
+            Some(val) => {
+                let mkey = at.child("matcher");
+                if !event.takes_matcher() {
+                    return Err(self.bad(&mkey, "is only allowed on pre_tool and post_tool hooks"));
+                }
+                let text = self.text(val, &mkey)?;
+                let parsed =
+                    ToolMatcher::parse(&text, &HOOK_TOOLS).map_err(|error| Error::BadRule {
+                        path: self.path.to_path_buf(),
+                        key: mkey.0,
+                        error,
+                    })?;
+                Some(parsed)
+            }
+            None => None,
+        };
+        let timeout = match row.get("timeout") {
+            Some(val) => {
+                let tkey = at.child("timeout");
+                let secs = self.count(val, &tkey, NonZeroU64::new)?.get();
+                let max_secs = MAX_TIMEOUT.get() / 1_000;
+                if secs > max_secs {
+                    return Err(self.bad(
+                        &tkey,
+                        "is over what a hook may take: write a whole number of seconds from 1 to 60",
+                    ));
+                }
+                Millis::new(secs.saturating_mul(1_000))
+            }
+            None => event.default_timeout(),
+        };
+        let env = match row.get("env") {
+            Some(val) => self.variables(val, &at.child("env"))?,
+            None => Vec::new(),
+        };
+        HookSpec::new(name, event, matcher, command, timeout, env).map_err(|error| {
+            let (field, why) = hook_spec_error(&error);
+            self.bad(&at.child(field), why)
+        })
+    }
+
     /// The names of an array of environment variables: every item a string that is a variable name, the first that is not
     /// named by its place (`shell_env[1]`).
     fn env_names(&self, value: &Value, key: &Key) -> Result<Vec<String>, Error> {
@@ -1642,6 +1941,32 @@ fn stop_check_why(error: &StopCheckError) -> &'static str {
         StopCheckError::Timeout { .. } => {
             "is over what a shell call may take: write a whole number of seconds from 1 to 600"
         }
+    }
+}
+
+/// Maps a core [`HookConfigError`] to the hook field name and refusal message.
+fn hook_spec_error(error: &HookConfigError) -> (&'static str, &'static str) {
+    match error {
+        HookConfigError::BadName { .. } => (
+            "name",
+            "is not a valid hook name: write 1 to 32 characters with no control characters",
+        ),
+        HookConfigError::EmptyCommand => ("command", "is empty: name the program first"),
+        HookConfigError::UnexpectedMatcher { .. } => {
+            ("matcher", "is only allowed on pre_tool and post_tool hooks")
+        }
+        HookConfigError::BadTimeout { .. } => (
+            "timeout",
+            "is over what a hook may take: write a whole number of seconds from 1 to 60",
+        ),
+        HookConfigError::BadEnvName { .. } => (
+            "env",
+            "has an invalid variable name: names must not be empty or hold `=` or NUL",
+        ),
+        HookConfigError::TooManyHooks { .. } => (
+            "hooks",
+            "lists more than 16 hooks for one event: at most 16 are allowed per event",
+        ),
     }
 }
 

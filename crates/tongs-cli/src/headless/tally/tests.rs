@@ -64,6 +64,7 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
         tally.see(&rejected("needs_approval: write a.txt asks", false)),
         tally.see(&rejected("the user said no", true)),
         tally.see(&failed("denied_by_rule")),
+        tally.see(&failed("denied_by_hook")),
         tally.see(&failed("plan_mode")),
         tally.see(&failed("not_found")),
         tally.see(&finished(CallOutcome::NotRun)),
@@ -82,14 +83,15 @@ fn each_kind_of_refused_call_is_counted_by_the_name_it_ends_with() {
             Some(Refusal::NeedsApproval),
             Some(Refusal::Remembered),
             Some(Refusal::DeniedByRule),
+            Some(Refusal::DeniedByHook),
             Some(Refusal::PlanMode),
             None,
             None,
             None
         ]
     );
-    assert_eq!(tally.calls(), 7, "every finished call is a call");
-    assert_eq!(tally.refusals(), 4);
+    assert_eq!(tally.calls(), 8, "every finished call is a call");
+    assert_eq!(tally.refusals(), 5);
     for (kind, count) in tally.refusals_by_kind() {
         assert_eq!(count, 1, "{}", kind.name());
     }

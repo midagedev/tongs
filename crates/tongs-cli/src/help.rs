@@ -11,7 +11,9 @@ use crate::args::{
     SEND_FLAGS, SESSIONS_FLAGS,
 };
 use crate::chat::KEYS;
-use crate::config::{ENGINE, MCP_SERVER, MOTION_WORDS, PERMISSIONS, SHOW, Shape, TOP, lines};
+use crate::config::{
+    ENGINE, HOOK, HOOKS, MCP_SERVER, MOTION_WORDS, PERMISSIONS, SHOW, Shape, TOP, lines,
+};
 use crate::eventlog::EVENTS;
 use crate::exit::Exit;
 use crate::headless::RESULT;
@@ -128,7 +130,15 @@ fn config_file(out: &mut String) {
     out.push_str("or $HOME/.config/tongs/config.json on Linux, macOS and the BSDs, %APPDATA%\\tongs\\config.json on Windows. A file named\n");
     out.push_str("by --config or $TONGS_CONFIG must exist. `tongs config` shows what it gives; `tongs config --init` writes a\n");
     out.push_str("starter. A key that is not listed is refused by name, never ignored.\n");
-    for shape in [&TOP, &SHOW, &ENGINE, &MCP_SERVER, &PERMISSIONS] {
+    for shape in [
+        &TOP,
+        &SHOW,
+        &ENGINE,
+        &MCP_SERVER,
+        &PERMISSIONS,
+        &HOOKS,
+        &HOOK,
+    ] {
         shape_rows(out, shape);
     }
     out.push_str("\nsettings: a flag wins over the chosen engine's field. The engine is --engine NAME, else the file's `default`,\n");
@@ -342,7 +352,7 @@ pub(crate) fn run(version: &str) -> String {
     out.push_str("usage: tongs run (PROMPT | - | -p TEXT | --script FILE) [--endpoint URL] [--engine NAME] [--config FILE] [--model NAME]\n");
     out.push_str("                 [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--show] [--events] [--no-project-file]\n");
     out.push_str("                 [--mode MODE] [--max-turns N] [--timeout SECONDS] [--idle-timeout SECONDS] [--json [--json-deltas WORD] | --quiet] [--work DIR] [-c | --session ID [--here]]\n");
-    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--no-skills] [--no-page-check] [--sandbox NAME]\n");
+    out.push_str("                 [--system SETTING] [--no-tools] [--no-mcp] [--no-memory] [--no-skills] [--no-page-check] [--no-hooks] [--trust-project-hooks SHA256] [--sandbox NAME]\n");
     out.push_str("                 [--shell-env NAME]... [--effort WORD] [--language NAME] [--add-dir PATH]... [--freeze GLOB]...\n");
     out.push_str("                 [--inbox FILE] [--outbox FILE] [--output-schema FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");
@@ -466,7 +476,7 @@ pub(crate) fn chat(version: &str) -> String {
     out.push_str(
         "                  [--reuse SPEC] [--exclusive] [--state-dir DIR] [--key-env NAME] [--no-mcp] [--allow-all]\n",
     );
-    out.push_str("                  [--system SETTING] [--no-memory] [--no-skills] [--no-page-check] [--shell-env NAME]...\n");
+    out.push_str("                  [--system SETTING] [--no-memory] [--no-skills] [--no-page-check] [--no-hooks] [--trust-project-hooks SHA256] [--shell-env NAME]...\n");
     out.push_str("                  [--effort WORD] [--language NAME] [--add-dir PATH]... [--freeze GLOB]...\n");
     out.push_str("                  [--inbox FILE] [--outbox FILE]\n\n");
     out.push_str("flags (a value is the next argument or follows `=`):\n");

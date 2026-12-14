@@ -167,6 +167,7 @@ impl OpenCalls {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Assistant(_) => {
                 if !self.waiting.is_empty() {
                     return Err(ProjectionError::UnansweredCalls {
@@ -195,6 +196,7 @@ impl OpenCalls {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => {
                 return Err(ProjectionError::NotAPathEntry {
                     id: entry.id,
@@ -241,6 +243,7 @@ fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
             | EntryBody::Tool(_)
             | EntryBody::Command(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Cut(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
@@ -251,6 +254,7 @@ fn last_compaction(path: &[Arc<Entry>]) -> Option<(usize, EntryId)> {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => None,
         })
 }
@@ -749,9 +753,11 @@ impl Projection {
                     pieces.push(Piece::Image(sent));
                 }
             }
-            // A person's command and a context note are rendered once, here, into the text the model reads (design §3.4).
+            // A person's command, a context note, and a hook's text are rendered once, here, into the text the model
+            // reads (design §3.4).
             EntryBody::Command(command) => pieces.push(Piece::Note(command.note())),
             EntryBody::Note(note) => pieces.push(Piece::Note(note.text.clone())),
+            EntryBody::Hook(hook) => pieces.push(Piece::Note(hook.text.clone())),
             EntryBody::Tool(_) => {
                 for shown in calls.release() {
                     if let Some(sent) = resolve(&shown.image())? {
@@ -772,6 +778,7 @@ impl Projection {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => {}
         }
 
@@ -788,7 +795,10 @@ impl Projection {
             self.images.first.get_or_insert(entry.id);
         }
         match &entry.body {
-            EntryBody::User(_) | EntryBody::Command(_) | EntryBody::Note(_) => {
+            EntryBody::User(_)
+            | EntryBody::Command(_)
+            | EntryBody::Note(_)
+            | EntryBody::Hook(_) => {
                 self.open.extend(pieces);
             }
             EntryBody::Assistant(assistant) => {
@@ -821,6 +831,7 @@ impl Projection {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => {}
         }
         Ok(())
@@ -852,6 +863,7 @@ impl Projection {
                     | EntryBody::Tool(_)
                     | EntryBody::Command(_)
                     | EntryBody::Note(_)
+                    | EntryBody::Hook(_)
                     | EntryBody::Cut(_)
                     | EntryBody::Partial(_)
                     | EntryBody::Refused(_)
@@ -862,6 +874,7 @@ impl Projection {
                     | EntryBody::Engine(_)
                     | EntryBody::Inbox(_)
                     | EntryBody::Todo(_)
+                    | EntryBody::HookEffect(_)
                     | EntryBody::Policy(_) => None,
                 },
                 Piece::Label(text) | Piece::Note(text) => Some(UserPart::Text(text.as_str())),
@@ -970,9 +983,10 @@ impl Projection {
         images: &ImageSource,
         fields: RequestFields,
         attempt: SummaryTry,
+        extra: &[String],
     ) -> Result<ChatRequest, ProjectionError> {
         let Some(cw) = &self.compacted else {
-            return cut.request_asking(&self.path, images, fields, attempt);
+            return cut.request_asking_with_extra(&self.path, images, fields, attempt, extra);
         };
         let off_path = || ProjectionError::TailStartOffPath {
             header: self.path.last().map_or(cut.tail_start, |entry| entry.id),
@@ -1003,6 +1017,7 @@ impl Projection {
                     | EntryBody::Tool(_)
                     | EntryBody::Command(_)
                     | EntryBody::Note(_)
+                    | EntryBody::Hook(_)
                     | EntryBody::Cut(_)
                     | EntryBody::Partial(_)
                     | EntryBody::Refused(_)
@@ -1013,6 +1028,7 @@ impl Projection {
                     | EntryBody::Engine(_)
                     | EntryBody::Inbox(_)
                     | EntryBody::Todo(_)
+                    | EntryBody::HookEffect(_)
                     | EntryBody::Policy(_) => None,
                 })
                 .or_else(|| match &cw.header_before_tail.body {
@@ -1022,6 +1038,7 @@ impl Projection {
                     | EntryBody::Tool(_)
                     | EntryBody::Command(_)
                     | EntryBody::Note(_)
+                    | EntryBody::Hook(_)
                     | EntryBody::Cut(_)
                     | EntryBody::Partial(_)
                     | EntryBody::Refused(_)
@@ -1032,6 +1049,7 @@ impl Projection {
                     | EntryBody::Engine(_)
                     | EntryBody::Inbox(_)
                     | EntryBody::Todo(_)
+                    | EntryBody::HookEffect(_)
                     | EntryBody::Policy(_) => None,
                 });
             if let (Some(in_force), Some(tip)) = (in_force, before.last()) {
@@ -1055,8 +1073,9 @@ impl Projection {
             tail: cw.tail,
             header_before_tail: Arc::clone(&cw.header_before_tail),
         };
-        let request = Self::with_images_window(window, images)?
-            .request_ending_with(fields, &attempt.instruction())?;
+        let instruction = crate::compaction::summary_instruction(attempt, extra);
+        let request =
+            Self::with_images_window(window, images)?.request_ending_with(fields, &instruction)?;
         Ok(attempt.shaped(request))
     }
 

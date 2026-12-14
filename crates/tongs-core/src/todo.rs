@@ -779,6 +779,7 @@ impl Standing {
                 | EntryBody::Command(_)
                 | EntryBody::Cut(_)
                 | EntryBody::Note(_)
+                | EntryBody::Hook(_)
                 | EntryBody::Partial(_)
                 | EntryBody::Refused(_)
                 | EntryBody::Empty(_)
@@ -788,7 +789,8 @@ impl Standing {
                 | EntryBody::Policy(_)
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
-                | EntryBody::Todo(_) => {}
+                | EntryBody::Todo(_)
+                | EntryBody::HookEffect(_) => {}
             }
             let next = path.get(at + 1).map(|child| child.id);
             for edit in edits.before(entry.id, next) {
@@ -929,6 +931,7 @@ impl TodoTracker {
                 | EntryBody::Command(_)
                 | EntryBody::Cut(_)
                 | EntryBody::Note(_)
+                | EntryBody::Hook(_)
                 | EntryBody::Partial(_)
                 | EntryBody::Refused(_)
                 | EntryBody::Empty(_)
@@ -937,7 +940,8 @@ impl TodoTracker {
                 | EntryBody::Fact(_)
                 | EntryBody::Policy(_)
                 | EntryBody::Engine(_)
-                | EntryBody::Inbox(_) => {
+                | EntryBody::Inbox(_)
+                | EntryBody::HookEffect(_) => {
                     path_entries.insert(*slot_idx, entry);
                 }
             }
@@ -958,6 +962,7 @@ impl TodoTracker {
                     | EntryBody::Command(_)
                     | EntryBody::Cut(_)
                     | EntryBody::Note(_)
+                    | EntryBody::Hook(_)
                     | EntryBody::Partial(_)
                     | EntryBody::Refused(_)
                     | EntryBody::Empty(_)
@@ -967,7 +972,8 @@ impl TodoTracker {
                     | EntryBody::Policy(_)
                     | EntryBody::Engine(_)
                     | EntryBody::Inbox(_)
-                    | EntryBody::Todo(_) => None,
+                    | EntryBody::Todo(_)
+                    | EntryBody::HookEffect(_) => None,
                 };
                 tracker.apply_path_entry(entry, depth, tail_depth);
             }
@@ -1038,6 +1044,7 @@ impl TodoTracker {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Empty(_)
@@ -1047,7 +1054,8 @@ impl TodoTracker {
             | EntryBody::Policy(_)
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
-            | EntryBody::Todo(_) => {
+            | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_) => {
                 self.last_calls.clear();
             }
         }

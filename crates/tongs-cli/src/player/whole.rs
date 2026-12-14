@@ -107,6 +107,7 @@ fn answer_of(entry: &Entry) -> Option<&Answer> {
         | EntryBody::User(_)
         | EntryBody::Command(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Cut(_)
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
@@ -117,6 +118,7 @@ fn answer_of(entry: &Entry) -> Option<&Answer> {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => None,
     }
 }

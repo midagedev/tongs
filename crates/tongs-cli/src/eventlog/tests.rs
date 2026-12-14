@@ -9,8 +9,9 @@ use tongs_core::compaction::{Again, Kept};
 use tongs_core::engine::{CallId, EngineId, ModelName, ToolName};
 use tongs_core::entry::{Capability, Ended, ErrorName, HeadName, NoteKind, ToolResult};
 use tongs_core::events::{
-    ApprovalAnswer, CallOutcome, Event, Refusal, RetryCause, RunStart, TurnEnd, Wait,
+    ApprovalAnswer, CallOutcome, Event, HookOutcome, Refusal, RetryCause, RunStart, TurnEnd, Wait,
 };
+use tongs_core::hooks::HookEvent;
 use tongs_core::ids::{EntryId, SessionId};
 use tongs_core::image::{BlobHash, ImageMedia, ImageRef, Unavailability};
 use tongs_core::inbox::{Offset, Sender};
@@ -155,6 +156,16 @@ fn one_of_each() -> Vec<Event> {
                 nth: 1,
                 lines: vec!["world.html opened in Chrome 160 headless: 1 error".to_owned()],
             }),
+        },
+        Event::Hooked {
+            event: HookEvent::PreTool,
+            hook: "guard".to_owned(),
+            origin: tongs_core::hooks::HookOrigin::User,
+            tool: Some(ToolName::new("shell")),
+            entry: None,
+            outcome: HookOutcome::Denied {
+                head: "force push forbidden".to_owned(),
+            },
         },
         received(),
         refused(),
@@ -376,7 +387,7 @@ fn keys_are_sorted_so_a_line_is_the_same_bytes_each_time() {
 #[test]
 fn the_documented_fields_are_the_fields_a_line_has() {
     // The schema in `EVENTS` is prose; this pins the keys of the lines a reader parses.
-    let expect: [(&str, &[&str]); 30] = [
+    let expect: [(&str, &[&str]); 31] = [
         ("run_started", &["engine", "event", "how"]),
         ("noted", &["entry", "event", "note", "text"]),
         ("checked", &["check", "entry", "event"]),
@@ -416,6 +427,18 @@ fn the_documented_fields_are_the_fields_a_line_has() {
             &["call", "entry", "event", "outcome", "tool"],
         ),
         ("repeat_blocked", &["call", "event", "tool"]),
+        (
+            "hooked",
+            &[
+                "entry",
+                "event",
+                "hook",
+                "hook_event",
+                "origin",
+                "outcome",
+                "tool",
+            ],
+        ),
         ("received", &["entry", "event", "from", "offset", "text"]),
         (
             "inbox_refused",

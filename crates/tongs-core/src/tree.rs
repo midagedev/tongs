@@ -39,6 +39,7 @@ use crate::entry::{
     Class, EngineEntry, Entry, EntryBody, Folder, HeadName, Kind, NoteKind, Origin, PolicyEvent,
     Why,
 };
+use crate::hooks::HookEvent;
 use crate::ids::EntryId;
 use crate::image::{BlobHash, ImageSource};
 use crate::inbox::{Ledger as InboxLedger, Offset as InboxOffset};
@@ -468,6 +469,7 @@ impl TreeFacts {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Empty(_)
@@ -477,6 +479,7 @@ impl TreeFacts {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => Folder::Unrecorded,
         };
         Self {
@@ -556,10 +559,12 @@ impl TreeFacts {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Head(_)
             | EntryBody::Fact(_)
             | EntryBody::Inbox(_)
-            | EntryBody::Todo(_) => {}
+            | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_) => {}
         }
     }
 }
@@ -936,6 +941,7 @@ impl Tree {
                 | Kind::Command
                 | Kind::Cut
                 | Kind::Note
+                | Kind::Hook
                 | Kind::Partial
                 | Kind::Refused
                 | Kind::Empty
@@ -945,7 +951,8 @@ impl Tree {
                 | Kind::Policy
                 | Kind::Engine
                 | Kind::Inbox
-                | Kind::Todo => break,
+                | Kind::Todo
+                | Kind::HookEffect => break,
             }
         }
         (None, depth)
@@ -966,26 +973,23 @@ impl Tree {
         let parent_kind = parent_slot.map(|s| s.kind);
         let mut flags = 0_u8;
 
-        if entry.kind().class() == Class::Path
-            && parent_slot.is_some_and(|s| s.has_flag(FLAG_PATH_INVALID))
-        {
-            flags |= FLAG_PATH_INVALID;
+        if entry.kind().class() == Class::Path {
+            if parent_slot.is_some_and(|s| s.has_flag(FLAG_PATH_INVALID)) {
+                flags |= FLAG_PATH_INVALID;
+            }
+            if parent_waiting > 0 && !matches!(entry.body, EntryBody::Tool(_)) {
+                flags |= FLAG_PATH_INVALID;
+            }
         }
 
         let (waiting, turn, tally) = match &entry.body {
             EntryBody::Header(header) => {
-                if parent_waiting > 0 {
-                    flags |= FLAG_PATH_INVALID;
-                }
                 if matches!(header.why, Why::Compaction(_)) {
                     flags |= FLAG_TODO_RELEVANT;
                 }
                 (0, parent_turn, parent_tally.after(entry))
             }
             EntryBody::User(user) => {
-                if parent_waiting > 0 {
-                    flags |= FLAG_PATH_INVALID;
-                }
                 let opens = opens_turn(user.origin, parent_kind);
                 if opens {
                     flags |= FLAG_OPENS_TURN;
@@ -1000,9 +1004,6 @@ impl Tree {
                 )
             }
             EntryBody::Assistant(assistant) => {
-                if parent_waiting > 0 {
-                    flags |= FLAG_PATH_INVALID;
-                }
                 if assistant
                     .answer
                     .calls
@@ -1031,9 +1032,6 @@ impl Tree {
                 )
             }
             EntryBody::Note(note) => {
-                if parent_waiting > 0 {
-                    flags |= FLAG_PATH_INVALID;
-                }
                 if note.note.precedes_prompt() {
                     flags |= FLAG_PRECEDES_PROMPT;
                 }
@@ -1045,10 +1043,13 @@ impl Tree {
                 }
                 (0, parent_turn, parent_tally.after(entry))
             }
-            EntryBody::Command(_) | EntryBody::Cut(_) => {
-                if parent_waiting > 0 {
-                    flags |= FLAG_PATH_INVALID;
+            EntryBody::Hook(hook) => {
+                if matches!(hook.event, HookEvent::SessionStart | HookEvent::UserPrompt) {
+                    flags |= FLAG_PRECEDES_PROMPT;
                 }
+                (0, parent_turn, parent_tally.after(entry))
+            }
+            EntryBody::Command(_) | EntryBody::Cut(_) => {
                 (0, parent_turn, parent_tally.after(entry))
             }
             EntryBody::Policy(policy) => {
@@ -1071,7 +1072,8 @@ impl Tree {
             | EntryBody::Started(_)
             | EntryBody::Fact(_)
             | EntryBody::Engine(_)
-            | EntryBody::Inbox(_) => (0, parent_turn, parent_tally),
+            | EntryBody::Inbox(_)
+            | EntryBody::HookEffect(_) => (0, parent_turn, parent_tally),
         };
         (waiting, turn, tally, flags)
     }
@@ -1851,6 +1853,7 @@ pub fn images_named_by(entries: &[Arc<Entry>]) -> Vec<(BlobHash, Bytes)> {
             | EntryBody::Command(_)
             | EntryBody::Cut(_)
             | EntryBody::Note(_)
+            | EntryBody::Hook(_)
             | EntryBody::Partial(_)
             | EntryBody::Refused(_)
             | EntryBody::Empty(_)
@@ -1860,6 +1863,7 @@ pub fn images_named_by(entries: &[Arc<Entry>]) -> Vec<(BlobHash, Bytes)> {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
+            | EntryBody::HookEffect(_)
             | EntryBody::Policy(_) => Vec::new(),
         })
         .collect()

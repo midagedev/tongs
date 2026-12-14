@@ -210,6 +210,7 @@ fn images_of(entry: &Entry) -> usize {
         | EntryBody::Command(_)
         | EntryBody::Cut(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Empty(_)
@@ -219,6 +220,7 @@ fn images_of(entry: &Entry) -> usize {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => 0,
     }
 }
@@ -255,7 +257,9 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
-            | EntryBody::Policy(_) => None,
+            | EntryBody::HookEffect(_)
+            | EntryBody::Policy(_)
+            | EntryBody::Hook(_) => None,
         })
         .unwrap_or(0);
     let sent: usize = path
@@ -288,7 +292,9 @@ pub(crate) fn path_images(path: &[Arc<Entry>]) -> PathImages {
             | EntryBody::Engine(_)
             | EntryBody::Inbox(_)
             | EntryBody::Todo(_)
-            | EntryBody::Policy(_) => false,
+            | EntryBody::HookEffect(_)
+            | EntryBody::Policy(_)
+            | EntryBody::Hook(_) => false,
         };
         if stop {
             counted = matches!(entry.body, EntryBody::Assistant(_));
@@ -321,6 +327,7 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
         EntryBody::User(_)
         | EntryBody::Command(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Cut(_)
         | EntryBody::Tool(_)
         | EntryBody::Partial(_)
@@ -332,6 +339,7 @@ pub(crate) fn last_prompt(path: &[Arc<Entry>]) -> Option<CoreTokens> {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => None,
     })?
 }
@@ -455,6 +463,7 @@ const fn listed(node: &Node, continued: bool) -> bool {
         // `partial`. It stays in the journal and as the dim row of the transcript. A head that is a note (a run that
         // stopped before its request) is shown at the nearest listed entry above it.
         Kind::Note
+        | Kind::Hook
         | Kind::Partial
         | Kind::Refused
         | Kind::Empty
@@ -464,7 +473,8 @@ const fn listed(node: &Node, continued: bool) -> bool {
         | Kind::Policy
         | Kind::Engine
         | Kind::Inbox
-        | Kind::Todo => false,
+        | Kind::Todo
+        | Kind::HookEffect => false,
     }
 }
 
@@ -472,7 +482,7 @@ const fn listed(node: &Node, continued: bool) -> bool {
 fn above_notes<'a>(node: &Node, by_id: &BTreeMap<EntryId, &'a Node>) -> Option<&'a Node> {
     let mut at = node.parent;
     while let Some(parent) = at.and_then(|id| by_id.get(&id).copied()) {
-        if parent.kind != Kind::Note {
+        if !matches!(parent.kind, Kind::Note | Kind::Hook) {
             return Some(parent);
         }
         at = parent.parent;
@@ -521,7 +531,7 @@ pub(crate) fn shown(view: &TreeView, prices: &[(EntryId, Price)]) -> Shown {
     let by_id: BTreeMap<EntryId, &Node> = nodes.iter().map(|node| (node.id, node)).collect();
     let continued: std::collections::BTreeSet<EntryId> = nodes
         .iter()
-        .filter(|node| node.kind != Kind::Note)
+        .filter(|node| !matches!(node.kind, Kind::Note | Kind::Hook))
         .filter_map(|node| {
             let above = above_notes(node, &by_id)?;
             (above.turn == node.turn).then_some(above.id)
@@ -613,7 +623,7 @@ fn live_shown(tree: &Tree, projected: &[Arc<Entry>]) -> Shown {
             .get(idx + 1..)
             .unwrap_or_default()
             .iter()
-            .find(|later| later.kind() != Kind::Note)
+            .find(|later| !matches!(later.kind(), Kind::Note | Kind::Hook))
             .and_then(|later| tree.turn_of(later.id));
         let continued = entry.kind() != Kind::Header && next_turn == Some(turn);
         let is_listed = match entry.kind() {
@@ -629,7 +639,9 @@ fn live_shown(tree: &Tree, projected: &[Arc<Entry>]) -> Shown {
             | Kind::Policy
             | Kind::Engine
             | Kind::Inbox
-            | Kind::Todo => false,
+            | Kind::Todo
+            | Kind::HookEffect
+            | Kind::Hook => false,
         };
         if !is_listed {
             continue;
@@ -667,7 +679,9 @@ fn live_shown(tree: &Tree, projected: &[Arc<Entry>]) -> Shown {
                 | EntryBody::Policy(_)
                 | EntryBody::Engine(_)
                 | EntryBody::Inbox(_)
-                | EntryBody::Todo(_) => None,
+                | EntryBody::Todo(_)
+                | EntryBody::HookEffect(_)
+                | EntryBody::Hook(_) => None,
             })
             .collect();
         let label = texts
@@ -722,6 +736,7 @@ fn live_tokens(entry: &Entry) -> Option<Tokens> {
         | EntryBody::Command(_)
         | EntryBody::Cut(_)
         | EntryBody::Note(_)
+        | EntryBody::Hook(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Empty(_)
@@ -731,7 +746,8 @@ fn live_tokens(entry: &Entry) -> Option<Tokens> {
         | EntryBody::Policy(_)
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
-        | EntryBody::Todo(_) => None,
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_) => None,
     }
 }
 
@@ -792,6 +808,7 @@ fn live_label(entry: &Entry) -> String {
         EntryBody::Command(command) => short_line(&format!("ran {}", short_line(&command.command))),
         EntryBody::Cut(cut) => short_line(&cut.answer.text),
         EntryBody::Note(note) => short_line(&format!("note: {}", note.note)),
+        EntryBody::Hook(hook) => short_line(&format!("hook: {}", hook.event.name())),
         EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Empty(_)
@@ -801,6 +818,7 @@ fn live_label(entry: &Entry) -> String {
         | EntryBody::Engine(_)
         | EntryBody::Inbox(_)
         | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_)
         | EntryBody::Policy(_) => String::new(),
     }
 }

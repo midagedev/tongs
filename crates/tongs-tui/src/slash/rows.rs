@@ -5,7 +5,9 @@ use std::iter;
 
 use super::{Name, Offer, ShellWhy, Why, completed};
 use crate::cards::wrap_pieces;
-use crate::event::{Engine, McpCard, McpListing, McpState, SkillListing, Tokens};
+use crate::event::{
+    Engine, HookListing, HookRow, McpCard, McpListing, McpState, SkillListing, Tokens,
+};
 use crate::fuzzy::push_highlighted;
 use crate::layout::{more_row, window_slice};
 use crate::menu::{Mark, Rows, option_row};
@@ -322,6 +324,181 @@ pub(crate) fn skills_rows(listing: &SkillListing, width: u16, palette: Palette) 
     push_loaded_skills(&mut rows, &listing.loaded, width, palette);
     push_skill_notes(&mut rows, listing, width, palette);
     rows
+}
+
+/// Narrow-width threshold below which `/hooks` stacks each hook's command and failure mark onto indented lines.
+const HOOKS_WIDE: u16 = 60;
+
+/// `/hooks`'s answer: configured hooks (name, event in words, matcher, command cut with an ellipsis, and any
+/// `failed last run` mark), or why hooks are off / that none are configured.
+pub(crate) fn hooks_rows(listing: &HookListing, width: u16, palette: Palette) -> Vec<Line> {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let mut rows = Vec::new();
+    if let Some(why) = &listing.off {
+        push_wrapped(
+            &mut rows,
+            width,
+            &[("hooks are off:".to_owned(), ash), (flat(why), text)],
+            0,
+        );
+        return rows;
+    }
+    if listing.hooks.is_empty() && listing.untrusted_project.is_none() {
+        push_wrapped(
+            &mut rows,
+            width,
+            &[(
+                "no hooks configured (add a \"hooks\" key in your user config file)".to_owned(),
+                ash,
+            )],
+            0,
+        );
+        return rows;
+    }
+    if !listing.hooks.is_empty() {
+        if width >= HOOKS_WIDE {
+            push_hooks_wide(&mut rows, &listing.hooks, width, palette);
+        } else {
+            push_hooks_narrow(&mut rows, &listing.hooks, width, palette);
+        }
+    }
+    if let Some(untrusted) = &listing.untrusted_project {
+        let header = format!(
+            "untrusted repository hooks in {} (sha256 {}) — run /hooks trust to review and trust:",
+            flat(&untrusted.path),
+            flat(&untrusted.short_hash)
+        );
+        push_wrapped(&mut rows, width, &[(header, ash)], 0);
+        if !untrusted.hooks.is_empty() {
+            if width >= HOOKS_WIDE {
+                push_hooks_wide(&mut rows, &untrusted.hooks, width, palette);
+            } else {
+                push_hooks_narrow(&mut rows, &untrusted.hooks, width, palette);
+            }
+        }
+    }
+    rows
+}
+
+/// Wide `/hooks` layout: aligned columns (`name`, optional `project`, `event`, optional `matcher`, `command` cut with
+/// `…`) with any `failed last run` badge preserved at the right.
+fn push_hooks_wide(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette: Palette) {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let code = palette.style(Role::Code);
+    let bad = palette.style(Role::Error).bold();
+    let name_col = hooks
+        .iter()
+        .map(|h| display_width(&clean(&h.name)))
+        .max()
+        .unwrap_or(0);
+    let has_project = hooks.iter().any(|h| h.project);
+    let project_col = if has_project {
+        display_width("project")
+    } else {
+        0
+    };
+    let event_col = hooks
+        .iter()
+        .map(|h| display_width(&clean(&h.event)))
+        .max()
+        .unwrap_or(0);
+    let matcher_col = hooks
+        .iter()
+        .filter_map(|h| h.matcher.as_deref())
+        .map(|m| display_width(&clean(m)))
+        .max()
+        .unwrap_or(0);
+    let badge = "  failed last run";
+    let badge_w = display_width(badge);
+    for hook in hooks {
+        let name = flat(&hook.name);
+        let event = flat(&hook.event);
+        let cmd = flat(&hook.command);
+        let mut row = Line::styled(&" ".repeat(usize::from(INDENT)), Style::DEFAULT);
+        row.push_text(&name, text);
+        let pad_name = name_col.saturating_sub(display_width(&clean(&name))) + GAP;
+        row.push_text(&" ".repeat(usize::from(pad_name)), Style::DEFAULT);
+        if has_project {
+            let tag = if hook.project { "project" } else { "" };
+            if !tag.is_empty() {
+                row.push_text(tag, ash);
+            }
+            let pad_tag = project_col.saturating_sub(display_width(tag)) + GAP;
+            row.push_text(&" ".repeat(usize::from(pad_tag)), Style::DEFAULT);
+        }
+        row.push_text(&event, ash);
+        let pad_event = event_col.saturating_sub(display_width(&clean(&event))) + GAP;
+        row.push_text(&" ".repeat(usize::from(pad_event)), Style::DEFAULT);
+        if matcher_col > 0 {
+            let m = hook.matcher.as_deref().map(flat).unwrap_or_default();
+            if !m.is_empty() {
+                row.push_text(&m, code);
+            }
+            let pad_m = matcher_col.saturating_sub(display_width(&clean(&m))) + GAP;
+            row.push_text(&" ".repeat(usize::from(pad_m)), Style::DEFAULT);
+        }
+        let tail_w = if hook.failed_last_run { badge_w } else { 0 };
+        let cmd_room = width.saturating_sub(row.width().saturating_add(tail_w));
+        if cmd_room > 0 {
+            let cut_cmd = Line::styled(&cmd, ash).truncated(cmd_room);
+            row.append(&cut_cmd);
+        }
+        if hook.failed_last_run {
+            row.push_text(badge, bad);
+        }
+        rows.push(row.truncated(width));
+    }
+}
+
+/// Narrow `/hooks` layout (`width < 60`, e.g. 40 columns): stacked rows per hook so name, optional `project` badge,
+/// event, matcher, command (cut with `…`), and `failed last run` each stay legible.
+fn push_hooks_narrow(rows: &mut Vec<Line>, hooks: &[HookRow], width: u16, palette: Palette) {
+    let ash = palette.style(Role::Dim);
+    let text = palette.style(Role::Text);
+    let faint = palette.style(Role::Faint);
+    let code = palette.style(Role::Code);
+    let bad = palette.style(Role::Error).bold();
+    let pad1 = " ".repeat(usize::from(INDENT));
+    let pad2 = " ".repeat(usize::from(2 * INDENT));
+    for hook in hooks {
+        let name = flat(&hook.name);
+        let event = flat(&hook.event);
+        let cmd = flat(&hook.command);
+        let mut head = Line::styled(&pad1, Style::DEFAULT);
+        head.push_text(&name, text);
+        if hook.project {
+            head.push_text(" · ", faint);
+            head.push_text("project", ash);
+        }
+        head.push_text(" · ", faint);
+        head.push_text(&event, ash);
+        let matcher_on_head = hook.matcher.as_deref().map(flat).filter(|m| !m.is_empty());
+        let mut separate_matcher = None;
+        if let Some(m) = matcher_on_head {
+            if head.width() + 3 + display_width(&clean(&m)) <= width {
+                head.push_text(" · ", faint);
+                head.push_text(&m, code);
+            } else {
+                separate_matcher = Some(m);
+            }
+        }
+        rows.push(head.truncated(width));
+        if let Some(m) = separate_matcher {
+            let mut mrow = Line::styled(&pad2, Style::DEFAULT);
+            mrow.push_text(&m, code);
+            rows.push(mrow.truncated(width));
+        }
+        let mut body = Line::styled(&pad2, Style::DEFAULT);
+        body.push_text(&cmd, ash);
+        rows.push(body.truncated(width));
+        if hook.failed_last_run {
+            let mut fail = Line::styled(&pad2, Style::DEFAULT);
+            fail.push_text("failed last run", bad);
+            rows.push(fail.truncated(width));
+        }
+    }
 }
 
 /// Loaded skills section of `/skills`: aligned columns on wide screens, stacked rows on narrow screens.

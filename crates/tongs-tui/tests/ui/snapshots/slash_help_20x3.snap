@@ -68,6 +68,14 @@ tongs
     the Agent Skills
     loaded for this
     session
+  /hooks [trust]
+    the lifecycle
+    hooks configured
+    for this
+    session; `trust`
+    or `untrust`
+    manages
+    repository hooks
   /stats
     last run and
     session speed:
@@ -117,7 +125,7 @@ tongs
     message, not as
     a command
 
-  ↑ 114 lines above
+  ↑ 122 lines above
 ────────────────────
 ›
 --

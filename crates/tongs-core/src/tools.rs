@@ -62,7 +62,10 @@ pub use page::{
 pub(crate) use page::{Opened, Target, open as open_page};
 pub use plan::{AlwaysKey, Effect, KeyPart, MemoryAct, Plan};
 pub use registry::{Registry, Tool};
-pub use rules::{BUILTIN, BadRule, RULE_MAX_CHARS, Rule, RuleError, Rules, Sense, Subject};
+pub use rules::{
+    BUILTIN, BadRule, HOOK_TOOLS, RULE_MAX_CHARS, Rule, RuleError, Rules, Sense, Subject,
+    ToolMatcher,
+};
 pub use schema::{Schema, SchemaSubset};
 pub use seam::{BoxFuture, Bytes, Millis};
 pub(crate) use shell::Capture;

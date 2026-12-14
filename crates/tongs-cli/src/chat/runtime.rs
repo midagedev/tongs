@@ -46,6 +46,7 @@ use tokio::time::sleep;
 use tongs_core::compaction::Upkeep;
 use tongs_core::engine::CancellationToken;
 use tongs_core::events::{EventStream, Refusal};
+use tongs_core::hooks::SessionEndReason;
 use tongs_core::ids::SessionId;
 use tongs_core::journal::JournalError;
 use tongs_core::memory::{MemoryError, Notebook};
@@ -62,8 +63,8 @@ use tongs_core::tools::{ModeSeat, ToolError, WalkBounds, WorkFiles, list_work_fi
 use tongs_core::wire::ReasoningRule;
 use tongs_core::workfolder::WorkFolder;
 use tongs_tui::{
-    Config, Depth, HISTORY_LIMIT, Held, Keys, Mono, Motion, Notify, SandboxShown, Scheme, Show,
-    Theme,
+    Config, Depth, HISTORY_LIMIT, Held, HookListing, Keys, Mono, Motion, Notify, SandboxShown,
+    Scheme, Show, Theme,
 };
 
 use self::grace::{Graced, with_grace};
@@ -219,6 +220,10 @@ pub(crate) struct Fixed {
     pub(crate) skills: Arc<SkillCatalog>,
     /// Why skills are off for this chat, or `None` when enabled (for `/skills`).
     pub(crate) skills_off: Option<String>,
+    /// The lifecycle hooks listing for `/hooks`.
+    pub(crate) hooks: HookListing,
+    /// Stateful hook manager for `/hooks trust` and `/hooks untrust` live-swapping.
+    pub(crate) hook_manager: Option<crate::hooks::project::HookManager>,
 }
 
 impl Fixed {
@@ -254,6 +259,8 @@ impl Fixed {
             mail: Mail::default(),
             skills: Arc::new(SkillCatalog::default()),
             skills_off: crate::skills::off_reason(args.skills, settings.skills, args.no_tools),
+            hooks: crate::hooks::listing(settings),
+            hook_manager: None,
         }
     }
 }
@@ -416,6 +423,8 @@ async fn make(saved: &Saved) -> Result<(Session, Replay), Refusal> {
         mail,
         skills,
         skills_off: _,
+        hooks: _,
+        hook_manager: _,
     } = &saved.fixed;
     let (project, system, language, root, tools, reasoning, effort) = (
         *project,
@@ -779,6 +788,11 @@ fn controller_for(
         crate::skills::commands(&saved.fixed.skills),
         crate::skills::listing(&saved.fixed.skills, saved.fixed.skills_off.clone()),
     );
+    if let Some(manager) = saved.fixed.hook_manager.clone() {
+        controller.hook_manager(manager);
+    } else {
+        controller.hooks(saved.fixed.hooks.clone());
+    }
     controller.notify(look.notify);
     controller.todo(&saved.fixed.tools);
     controller.context(saved.fixed.context);
@@ -887,26 +901,18 @@ async fn chat(
                 // to the controller before `move_done` reads it.
                 drain(&mut events, &mut controller, now);
                 match joined {
-                    Some(Ok(Done::Run(graced))) => controller.wake(Wake::Run(graced.into_finish()), now),
-                    Some(Ok(Done::Shell(graced))) => controller.wake(Wake::Shell(graced.into_finish()), now),
-                    Some(Ok(Done::Connected(graced))) => controller.wake(Wake::Connected(saved.moved_by(graced.into_finish())), now),
-                    Some(Ok(Done::Move(graced))) => controller.wake(Wake::Move(graced.into_finish()), now),
-                    Some(Ok(Done::Refresh(result))) => controller.wake(Wake::Refreshed(result.map(|refreshed| *refreshed)), now),
-                    Some(Ok(Done::Listed(result))) => controller.wake(Wake::Listed(result), now),
-                    Some(Ok(Done::Files(result))) => controller.wake(Wake::Files(result), now),
-                    Some(Ok(Done::Memory(result))) => controller.wake(Wake::Memory(result), now),
-                    Some(Ok(Done::Todo(edited))) => controller.wake(Wake::Todo(edited), now),
-                    Some(Ok(Done::Branch(branch))) => controller.wake(Wake::Branch(branch), now),
-                    Some(Ok(Done::History(result))) => controller.wake(Wake::History(result), now),
-                    Some(Ok(Done::Remembered(result))) => controller.wake(Wake::Remembered(result), now),
-                    Some(Ok(Done::Opened(result))) => controller.wake(Wake::Opened(result.map(|(opened, replay, held)| {
-                        events = adopt(session, opened);
-                        (session.id(), replay, held)
-                    })), now),
-                    Some(Ok(Done::Made(result))) => controller.wake(Wake::Made(result.map(|(made, replay)| {
-                        events = adopt(session, made);
-                        (session.id(), replay)
-                    })), now),
+                    Some(Ok(Done::Opened(result))) => {
+                        let mapped =
+                            map_opened(result, session, &mut events, &mut controller, clock.now())
+                                .await;
+                        controller.wake(Wake::Opened(mapped), now);
+                    }
+                    Some(Ok(Done::Made(result))) => {
+                        let mapped =
+                            map_made(result, session, &mut events, &mut controller, clock.now())
+                                .await;
+                        controller.wake(Wake::Made(mapped), now);
+                    }
                     Some(Ok(Done::Edited(outcome))) => {
                         // The terminal first, the input thread after: what the thread reads from here is read in the chat's
                         // terminal, and the terminal's answers to the modes just set are among it.
@@ -916,6 +922,7 @@ async fn chat(
                         }
                         controller.wake(Wake::Edited { outcome, size: term::size().ok() }, now);
                     }
+                    Some(Ok(other)) => wake_task(other, saved, &mut controller, now),
                     // Nothing aborts a task while the loop runs: a join error is a task that failed inside.
                     Some(Err(error)) => break Err(ChatError::Task(error)),
                     None => {}
@@ -937,6 +944,14 @@ async fn chat(
     // Tasks go first: an editor still running (the chat ends on an error while it has the terminal) is killed before the
     // UI's last bytes are written to a terminal it is not drawing on.
     drop(tasks);
+    end_and_drain(
+        session,
+        SessionEndReason::Exit,
+        &mut events,
+        &mut controller,
+        clock.now(),
+    )
+    .await;
     let last = controller.finish();
     let given = terminal.give_back(&last).map_err(ChatError::Terminal);
     // Closed first, so the input thread is never left blocked on a full queue when it is stopped.
@@ -945,11 +960,105 @@ async fn chat(
     (ended.and_then(|exit| given.map(|()| exit)), history)
 }
 
+/// Delivers a finished background task that needs no session switch or terminal hand-back into `controller`.
+fn wake_task(done: Done, saved: &mut Saved, controller: &mut Controller, now: Now) {
+    match done {
+        Done::Run(graced) => controller.wake(Wake::Run(graced.into_finish()), now),
+        Done::Shell(graced) => controller.wake(Wake::Shell(graced.into_finish()), now),
+        Done::Connected(graced) => {
+            controller.wake(Wake::Connected(saved.moved_by(graced.into_finish())), now);
+        }
+        Done::Move(graced) => controller.wake(Wake::Move(graced.into_finish()), now),
+        Done::Refresh(result) => {
+            controller.wake(Wake::Refreshed(result), now);
+        }
+        Done::Listed(result) => controller.wake(Wake::Listed(result), now),
+        Done::Files(result) => controller.wake(Wake::Files(result), now),
+        Done::Memory(result) => controller.wake(Wake::Memory(result), now),
+        Done::Todo(edited) => controller.wake(Wake::Todo(edited), now),
+        Done::Branch(branch) => controller.wake(Wake::Branch(branch), now),
+        Done::History(result) => controller.wake(Wake::History(result), now),
+        Done::Remembered(result) => controller.wake(Wake::Remembered(result), now),
+        Done::Opened(_) | Done::Made(_) | Done::Edited(_) => {}
+    }
+}
+
 /// Puts `taken` (the session a move opened or made) in the chat's place, and gives the stream of its events, which the loop
 /// reads from now on.
 fn adopt(session: &mut Session, taken: Session) -> EventStream {
     *session = taken;
     session.events()
+}
+
+/// Handles a finished session-open task: runs `session_end` on the old session, adopts the new one, and maps the result.
+async fn map_opened(
+    result: Result<(Session, Replay, Held), SessionError>,
+    session: &mut Session,
+    events: &mut EventStream,
+    controller: &mut Controller,
+    now: Now,
+) -> Result<(SessionId, Replay, Held), SessionError> {
+    let (opened, replay, held) = result?;
+    Ok((
+        switch_to(session, opened, events, controller, now).await,
+        replay,
+        held,
+    ))
+}
+
+/// Handles a finished `/new` session task: runs `session_end` on the old session, adopts the new one, and maps the result.
+async fn map_made(
+    result: Result<(Session, Replay), Refusal>,
+    session: &mut Session,
+    events: &mut EventStream,
+    controller: &mut Controller,
+    now: Now,
+) -> Result<(SessionId, Replay), Refusal> {
+    let (made, replay) = result?;
+    Ok((
+        switch_to(session, made, events, controller, now).await,
+        replay,
+    ))
+}
+
+/// Fires `session_end` hooks on `session` (bounded) and drains any resulting hook events into `controller`.
+async fn end_and_drain(
+    session: &Session,
+    reason: SessionEndReason,
+    events: &mut EventStream,
+    controller: &mut Controller,
+    now: Now,
+) {
+    end_session_bounded(session, reason).await;
+    drain(events, controller, now);
+}
+
+/// Fires `session_end` (`Switched`) on the current session, drains any resulting hook events, adopts `taken`, and
+/// returns the adopted session's id.
+async fn switch_to(
+    session: &mut Session,
+    taken: Session,
+    events: &mut EventStream,
+    controller: &mut Controller,
+    now: Now,
+) -> SessionId {
+    end_and_drain(session, SessionEndReason::Switched, events, controller, now).await;
+    *events = adopt(session, taken);
+    session.id()
+}
+
+/// Fires `session_end` hooks on `session` bounded by [`QUIT_GRACE`] so quitting or switching sessions never hangs.
+async fn end_session_bounded(session: &Session, reason: SessionEndReason) {
+    let cancel = CancellationToken::new();
+    let timer = cancel.clone();
+    let stopper = tokio::spawn(async move {
+        sleep(QUIT_GRACE).await;
+        timer.cancel();
+    });
+    // R4 reason: session_end hooks are observe-only; a busy/closed session cannot run them, and any hook failure
+    // is emitted on the session's event stream.
+    drop(session.end_session(reason, cancel).await);
+    stopper.abort();
 }
 
 /// The error the chat ends with: `ended`, unless it is only the consequence of a panic. A panic gives the terminal back
@@ -1113,7 +1222,15 @@ fn act(
             }
         }
     }
+    fire_notifies(controller, session);
     Ok(())
+}
+
+/// Fires any detached `notify` hooks queued by `controller` without delaying the chat loop.
+fn fire_notifies(controller: &mut Controller, session: &Session) {
+    for (kind, session_name, reason) in controller.take_notifies() {
+        session.notify_detached(kind, session_name, &reason);
+    }
 }
 
 /// Spawns a compaction run on `session`, ensuring the journal names the current engine first.

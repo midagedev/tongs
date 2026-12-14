@@ -381,6 +381,16 @@ pub enum RunError {
     /// A name the run writes broke its rule (a build defect, never the host's).
     #[error(transparent)]
     Name(#[from] NameError),
+    /// A `user_prompt` hook blocked the prompt before it entered the journal; nothing was written or sent.
+    #[error(
+        "prompt_blocked: hook `{hook}` blocked the prompt: {reason} — edit the prompt, adjust the hook, or start with --no-hooks"
+    )]
+    PromptBlocked {
+        /// Name of the hook that blocked the prompt.
+        hook: String,
+        /// Reason shown to the person.
+        reason: String,
+    },
     /// The host asked that the journal say which engine the session runs on before the request ([`super::Session::use_engine`]),
     /// and that could not be done: nothing was sent. The request is a message, a retry or a compaction's summary, so the
     /// next step names all three.

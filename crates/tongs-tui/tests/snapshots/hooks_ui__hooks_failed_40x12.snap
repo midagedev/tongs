@@ -1,0 +1,21 @@
+---
+source: crates/tongs-tui/tests/hooks_ui.rs
+expression: text
+---
+
+   ▝▖
+   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
+  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▜   ▛   qwen3.8-27b ∙ bloomery
+
+› run checks
+
+! hook slow timed out after 10 s (before
+  shell)
+! hook lint exited with status 1 (at
+  stop)
+working (0s) ───────────────────────────
+›
+  esc stop  ^T tree          qwen3.8-27b
+--
+cursor (2, 10)

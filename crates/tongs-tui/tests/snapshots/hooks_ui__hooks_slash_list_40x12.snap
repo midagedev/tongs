@@ -1,0 +1,25 @@
+---
+source: crates/tongs-tui/tests/hooks_ui.rs
+expression: text
+---
+
+   ▝▖
+   ▗▟ ▐   ▗▟▙▖▗▛▜▖▗▛▜▖▗▛▘ ▐▛▘
+  ▟ ╺╺▙    ▐▐ ▝▙▟▘▐▐▐▐▝▙▟▘▗▟▐
+  ▜   ▛   qwen3.8-27b ∙ bloomery
+
+  guard · before tools
+    shell(git push *)
+    /usr/local/bin/check-git-push --str…
+  lint · after tools · write
+    /usr/local/bin/run-very-long-worksp…
+    failed last run
+  verify · at stop
+    /usr/local/bin/verify-before-stop
+
+  ↑ 1 line above
+────────────────────────────────────────
+›
+  ⏎ send  ⇧⏎ newline         qwen3.8-27b
+--
+cursor (2, 10)

@@ -18,6 +18,7 @@
 //! | `command` | path | [`CommandEntry`] |
 //! | `cut` | path | [`CutEntry`] |
 //! | `note` | path | [`NoteEntry`] |
+//! | `hook` | path | [`HookEntry`] |
 //! | `partial` | off-path | [`PartialEntry`] |
 //! | `refused` | off-path | [`RefusedEntry`] |
 //! | `empty` | off-path | [`EmptyEntry`] |
@@ -28,6 +29,7 @@
 //! | `engine` | side | [`EngineEntry`] |
 //! | `inbox` | side | [`InboxEntry`] |
 //! | `todo` | side | [`TodoEntry`] |
+//! | `hook_effect` | side | [`HookEffectEntry`] |
 //!
 //! `job`, `item` and `cache` (design §3.1, marked M3) are reserved: this build refuses them by name
 //! ([`FormatError::ReservedKind`]) until the milestone that writes them defines their fields.
@@ -42,6 +44,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::digest::PrefixDigest;
 use crate::engine::{Answer, CallId, EngineId, ModelName, ServerError, ToolName};
+use crate::hooks::{HookEvent, HookOrigin};
 use crate::ids::EntryId;
 use crate::image::ImageRef;
 use crate::inbox::{Cause, Mail, Offset};
@@ -98,6 +101,8 @@ pub enum EntryBody {
     Cut(CutEntry),
     /// A `note`: context tongs says to the model, as a user-side message of its own.
     Note(NoteEntry),
+    /// A `hook`: bounded context or feedback a lifecycle hook added, marked as coming from a hook.
+    Hook(HookEntry),
     /// A `partial` answer: cancelled or cut.
     Partial(PartialEntry),
     /// A `refused` answer: one tongs could not use.
@@ -118,6 +123,8 @@ pub enum EntryBody {
     Inbox(InboxEntry),
     /// A `todo` record: the person changed the todo list.
     Todo(TodoEntry),
+    /// A `hook_effect` record: side record for a `post_tool` result filter or `pre_tool` argument rewrite.
+    HookEffect(HookEffectEntry),
 }
 
 impl EntryBody {
@@ -132,6 +139,7 @@ impl EntryBody {
             Self::Command(_) => Kind::Command,
             Self::Cut(_) => Kind::Cut,
             Self::Note(_) => Kind::Note,
+            Self::Hook(_) => Kind::Hook,
             Self::Partial(_) => Kind::Partial,
             Self::Refused(_) => Kind::Refused,
             Self::Empty(_) => Kind::Empty,
@@ -142,6 +150,7 @@ impl EntryBody {
             Self::Engine(_) => Kind::Engine,
             Self::Inbox(_) => Kind::Inbox,
             Self::Todo(_) => Kind::Todo,
+            Self::HookEffect(_) => Kind::HookEffect,
         }
     }
 }
@@ -164,6 +173,8 @@ pub enum Kind {
     Cut,
     /// `note`
     Note,
+    /// `hook`
+    Hook,
     /// `partial`
     Partial,
     /// `refused`
@@ -184,6 +195,8 @@ pub enum Kind {
     Inbox,
     /// `todo`
     Todo,
+    /// `hook_effect`
+    HookEffect,
 }
 
 /// The kinds design §3.1 names for a later milestone, refused by name until it defines them.
@@ -191,7 +204,7 @@ pub const RESERVED_KINDS: &[&str] = &["job", "item", "cache"];
 
 impl Kind {
     /// Every kind, in the table's order.
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 19] = [
         Self::Header,
         Self::User,
         Self::Assistant,
@@ -199,6 +212,7 @@ impl Kind {
         Self::Command,
         Self::Cut,
         Self::Note,
+        Self::Hook,
         Self::Partial,
         Self::Refused,
         Self::Empty,
@@ -209,6 +223,7 @@ impl Kind {
         Self::Engine,
         Self::Inbox,
         Self::Todo,
+        Self::HookEffect,
     ];
 
     /// The name the line's `kind` field carries.
@@ -222,6 +237,7 @@ impl Kind {
             Self::Command => "command",
             Self::Cut => "cut",
             Self::Note => "note",
+            Self::Hook => "hook",
             Self::Partial => "partial",
             Self::Refused => "refused",
             Self::Empty => "empty",
@@ -232,6 +248,7 @@ impl Kind {
             Self::Engine => "engine",
             Self::Inbox => "inbox",
             Self::Todo => "todo",
+            Self::HookEffect => "hook_effect",
         }
     }
 
@@ -251,7 +268,8 @@ impl Kind {
             | Self::Tool
             | Self::Command
             | Self::Cut
-            | Self::Note => Class::Path,
+            | Self::Note
+            | Self::Hook => Class::Path,
             Self::Partial | Self::Refused | Self::Empty => Class::OffPath,
             Self::Head
             | Self::Started
@@ -259,7 +277,8 @@ impl Kind {
             | Self::Policy
             | Self::Engine
             | Self::Inbox
-            | Self::Todo => Class::Side,
+            | Self::Todo
+            | Self::HookEffect => Class::Side,
         }
     }
 }
@@ -638,6 +657,40 @@ impl std::fmt::Display for NoteKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
     }
+}
+
+/// Which stop-hook return a `stop` [`HookEntry`] records (`nth` of `of`, counted from 1 within a run).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopReturn {
+    /// Return number within the run (`1..=of`).
+    pub nth: u32,
+    /// Maximum stop-hook returns allowed per run.
+    pub of: u32,
+}
+
+/// A `hook` entry: bounded context, feedback, or stop instruction contributed by a lifecycle hook.
+///
+/// Stored as its own path entry kind so reopening or replaying a session sends the exact bytes recorded in `text`
+/// without ever re-running the hook. Renders as a user-side note (merging into an adjacent user run per design §3.4).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookEntry {
+    /// Lifecycle event that produced this entry (`session_start`, `user_prompt`, `post_tool`, `stop`).
+    pub event: HookEvent,
+    /// Raw name of the hook that produced this text (without any origin suffix).
+    pub hook: String,
+    /// Whether the hook came from the person's config or a trusted repository file.
+    #[serde(default, skip_serializing_if = "HookOrigin::is_user")]
+    pub origin: HookOrigin,
+    /// Tool name when `event` is `post_tool`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool: Option<ToolName>,
+    /// Return count (`nth` of `of`) when `event` is `stop`, so reopened sessions draw the same `(1 of 2)` label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_return: Option<StopReturn>,
+    /// Model-facing text exactly as sent on the wire (including hook attribution).
+    pub text: String,
 }
 
 /// The request an answer came from: its digest and message count, the engine that answered it, and its own fields.
@@ -1138,6 +1191,56 @@ pub enum PolicyEvent {
         /// The granted folder and its access.
         #[serde(flatten)]
         added: Added,
+    },
+}
+
+/// A `hook_effect` side entry: records a `post_tool` result filter or `pre_tool` argument rewrite beside the path so
+/// the journal retains both the original and transformed values without changing wire bytes on replay.
+///
+/// Stored as its own kind (`hook_effect`, never a new variant of `policy`) so an older build that does not know hooks
+/// fails by name with `unknown_kind` ("upgrade tongs") rather than reporting a damaged journal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HookEffectEntry {
+    /// What hook transformation is recorded.
+    pub effect: HookEffect,
+}
+
+/// One recorded hook transformation side entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum HookEffect {
+    /// A `post_tool` hook filtered a tool call's output to a shorter-or-equal text.
+    ///
+    /// Hangs off the `tool` entry whose `result.output.text` holds the filtered text the model saw; this side entry
+    /// preserves the original unfiltered result text so the journal holds both without altering wire bytes on replay.
+    ToolFiltered {
+        /// The call whose output was filtered.
+        call: CallId,
+        /// Raw name of the `post_tool` hook that produced the filtered text.
+        hook: String,
+        /// Whether the hook came from user config or a trusted repository file.
+        #[serde(default, skip_serializing_if = "HookOrigin::is_user")]
+        origin: HookOrigin,
+        /// Original unfiltered tool output text before the hook replaced it.
+        original: String,
+    },
+    /// A `pre_tool` hook rewrote a tool call's arguments before re-planning and approval.
+    ///
+    /// Keeps both the model's original arguments (also in the assistant entry) and the rewritten arguments that were
+    /// re-planned and judged through the normal permission path.
+    ToolRewritten {
+        /// The call whose arguments were rewritten.
+        call: CallId,
+        /// Raw name of the `pre_tool` hook that supplied the replacement arguments.
+        hook: String,
+        /// Whether the hook came from user config or a trusted repository file.
+        #[serde(default, skip_serializing_if = "HookOrigin::is_user")]
+        origin: HookOrigin,
+        /// Original JSON arguments emitted by the model.
+        original_arguments: String,
+        /// Rewritten JSON arguments planned and executed in their place.
+        rewritten_arguments: String,
     },
 }
 

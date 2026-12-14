@@ -83,6 +83,8 @@ request), and **structured** when it holds several values and is edited in the f
 | `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder | structured |
 | `checks` | an object of file extensions to the command that parses files of that kind, which tongs runs on a file after a write or an edit (see below) | structured |
 | `stop_checks` | a list of checks, each a command tongs runs before a model's turn ends when a file its glob names changed or a `shell` or MCP call ran (see below) | structured |
+| `hooks` | lifecycle hooks run at eight session boundaries, or `"off"` (`docs/hooks.md`) | structured |
+| `trusted_project_hooks` | per-folder SHA-256 trust decisions for repository hook files (`docs/hooks.md`) | structured |
 | `show.speed` | `all`, `off` or a list of `decode`, `prompt` and `first_token` | shown |
 | `show.meter` | `true` or `false`: the reuse meter row after a turn | shown |
 | `show.thinking` | `full`, `line` or `off` (`true` and `false` are `line` and `off`): how the model's reasoning is drawn | shown |
@@ -252,7 +254,7 @@ outcome of a tool call. Those are not choices.
   of the rest stay exactly as they were, a key a comment line only mentions is not a key, and a file that does not exist
   yet is made. The file is checked again as the typed parser reads it before anything is written, and replaced by a
   rename of a finished file, so a refusal leaves the old file. A key that holds several values (`engines` or
-  `engines.NAME` as a whole, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `show` as a
+  `engines.NAME` as a whole, `mcpServers`, `permissions`, `shell_env`, `add_dirs`, `checks`, `stop_checks`, `hooks`, `trusted_project_hooks`, `show` as a
   whole), an unknown key (whose refusal names the closest valid keys), a file whose top level is not one object and a
   file that is a symbolic link are refused by name.
 - A VALUE is read as JSON when it is a boolean or a whole number and as text otherwise; `show.speed` and
@@ -284,6 +286,8 @@ or a choice that must be made each time). `none` says which, and why is in the p
 | `--sandbox` | `sandbox` |
 | `--no-memory` | `memory` |
 | `--no-skills` | `skills` |
+| `--no-hooks` | `hooks` |
+| `--trust-project-hooks` | none |
 | `--no-page-check` | `page_check` |
 | `--max-turns` | `max_turns` |
 | `--timeout` | `timeout` |
@@ -401,6 +405,8 @@ $ tongs config --engine hosted     # what that resolves to, as `key value` lines
 | `add_dirs` | a list of folders, `PATH` or `PATH:ro`, the file tools reach beside the work folder (`tongs chat` and `tongs run PROMPT`; `--add-dir` adds to it) |
 | `checks` | an object of file extensions to the command that parses files of that kind: `{"lua": ["luac", "-p"], "sh": []}`; a row replaces the built-in row of its extension and an empty array takes it away (`tongs chat` and `tongs run PROMPT`) |
 | `stop_checks` | (experimental in 0.1.0: its default may change) a list of the checks tongs runs before a model's turn ends, each with the keys of a stop check below: when a file the row's `when` glob names is written, edited or moved, or a `shell` or MCP call ran, the row's command runs with `sh -c` in the work folder, under the sandbox, the environment and the permission of a `shell` call (`tongs chat` and `tongs run PROMPT`) |
+| `hooks` | lifecycle hooks run at eight session boundaries, with the keys of hooks below, or `"off"` (`tongs chat` and `tongs run PROMPT`; `--no-hooks` wins; `docs/hooks.md`) |
+| `trusted_project_hooks` | an object mapping canonical work folder paths to `{"sha256": "<64-hex>", "trusted": true|false}`: remembers per-folder SHA-256 trust decisions for repository hook files (`.tongs/hooks.json` or compatible read-only files), written by the startup prompt and `/hooks trust` / `/hooks untrust`; any change to a hooks file asks again (`docs/hooks.md`) |
 | `effort` | `off`, `low`, `medium`, `high`, `xhigh` or `max`: the reasoning effort of an engine whose entry declares it takes it (`effort_field`, `effort_levels`); an engine's own `effort` wins, `--effort` wins over both |
 | `ask_budget` | `on` (the default) or `off`: whether a start of `tongs chat` or `tongs run PROMPT` whose engine's entry declares no `effort_field`, whose server declares no thinking budget at `/props` and for whose engine no fact is kept may send the one request that asks the server whether it refuses `reasoning_budget`; `$TONGS_ASK_BUDGET` wins; no flag (`tongs run -p`, `--script` and `tongs config` never ask) |
 | `notify` | `bell` (the default), `osc9` or `off`: how the chat calls you back to a window you left |
@@ -479,6 +485,31 @@ No `show` key hides a refusal, an error, an approval, the warning that the sandb
 | `command` | the command tongs runs with `sh -c` in the work folder (required) |
 | `when` | a glob of the files whose change makes the check due, relative to the work folder, as `grep` takes its glob: `src/**`, `**/*.rs`, `Cargo.toml` (required) |
 | `timeout` | a whole number of seconds, 1 to 600, the command may run before it is ended; 120 when absent |
+
+### Keys of hooks
+
+Each key maps to an array of at most 16 hook objects, run sequentially in config order (`docs/hooks.md`). Setting `"hooks": "off"` disables all configured hooks (as `--no-hooks` does for one command).
+
+| key | what it is |
+|---|---|
+| `session_start` | hooks run when a new, resumed or freshly compacted session starts its turn; may add context |
+| `user_prompt` | hooks run before a user prompt enters the journal; may add context or block |
+| `pre_tool` | hooks run after a tool call is planned and before the approval gate; may deny, force an ask, rewrite arguments (re-planned through the normal permission path), or pass (never widen admission) |
+| `post_tool` | hooks run after a tool call finishes; may attach bounded feedback or filter tool output to equal or shorter length |
+| `stop` | hooks run before accepting the end of a model turn; may send the model back at most twice per run |
+| `pre_compact` | hooks run before a compaction summary request is built; may add one bounded instruction line |
+| `session_end` | observe-only hooks run when a headless run finishes or a chat exits or switches sessions |
+| `notify` | detached observe-only hooks fired when tongs waits for the person (approval, question, unfocused turn end, or headless run end); default timeout 5 s, output ignored |
+
+### Keys of a hook
+
+| key | what it is |
+|---|---|
+| `name` | what rows and events call the hook by: 1 to 32 characters with no control characters; defaults to `<event>[<index>]` |
+| `matcher` | only on `pre_tool` and `post_tool`: a tool rule in the same grammar as `permissions` (or `*` for every tool); omitted matches every tool |
+| `command` | an array of strings, program first then arguments (required); started directly with no shell |
+| `timeout` | a whole number of seconds, 1 to 60, the hook may run before its process group is ended; 10 when absent (5 on `notify`) |
+| `env` | an object of extra environment variable names and values passed alongside tongs's allow-listed shell environment (`tongs config` prints variable names only, never values) |
 
 - **`keyboard_probe`** is `off`, or a whole number of milliseconds from 1 to 10000; 1000 when the file says nothing.
   At start `tongs chat` asks the terminal whether it speaks the kitty keyboard protocol (`CSI ? u`, then the primary

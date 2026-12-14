@@ -59,6 +59,7 @@ fn placing(entry: &Entry) -> Option<Placing<'_>> {
         | EntryBody::Tool(_)
         | EntryBody::Command(_)
         | EntryBody::Cut(_)
+        | EntryBody::Hook(_)
         | EntryBody::Partial(_)
         | EntryBody::Refused(_)
         | EntryBody::Empty(_)
@@ -67,7 +68,8 @@ fn placing(entry: &Entry) -> Option<Placing<'_>> {
         | EntryBody::Fact(_)
         | EntryBody::Policy(_)
         | EntryBody::Engine(_)
-        | EntryBody::Todo(_) => None,
+        | EntryBody::Todo(_)
+        | EntryBody::HookEffect(_) => None,
     }
 }
 

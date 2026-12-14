@@ -1293,6 +1293,9 @@ shell_env -
 checks -
 stop_checks -
 stop_checks_source -
+hooks -
+hooks_source -
+trusted_project_hooks -
 effort -
 effort_source -
 effort_field -

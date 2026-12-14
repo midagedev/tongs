@@ -482,15 +482,20 @@ pub(crate) fn changed(
 
 /// The text of a file that holds only `path` set to `literal`.
 fn fresh(path: &str, literal: &str, place: &Path, key: &str) -> Result<String, Error> {
-    let mut inner = literal.to_owned();
     let parts: Vec<&str> = path.split('.').collect();
+    fresh_parts(&parts, literal, place, key)
+}
+
+/// The text of a file that holds only the nested object path `parts` set to `literal`.
+fn fresh_parts(parts: &[&str], literal: &str, place: &Path, key: &str) -> Result<String, Error> {
+    let mut inner = literal.to_owned();
     for (level, name) in parts.iter().enumerate().skip(1).rev() {
         let indent = "  ".repeat(level + 1);
         let close = "  ".repeat(level);
         let quoted = serde_json::to_string(name).unwrap_or_else(|_| format!("\"{name}\""));
         inner = format!("{{\n{indent}{quoted}: {inner}\n{close}}}");
     }
-    let root = parts.first().copied().unwrap_or(path);
+    let root = parts.first().copied().unwrap_or(key);
     let quoted_root = serde_json::to_string(root).unwrap_or_else(|_| format!("\"{root}\""));
     let text = format!("{{\n  {quoted_root}: {inner}\n}}\n");
     File::parse(&text, place).map_err(|error| {
@@ -500,6 +505,62 @@ fn fresh(path: &str, literal: &str, place: &Path, key: &str) -> Result<String, E
         })
     })?;
     Ok(text)
+}
+
+/// Persists a repository-hook trust decision (`trusted_project_hooks.<folder> = { sha256, trusted }`) into
+/// the user's config file at `place`, preserving comments and formatting and replacing the file atomically.
+///
+/// # Errors
+///
+/// [`Error`] if the existing file cannot be read/parsed, is a symlink, has an unsafe top-level shape, or
+/// cannot be written atomically.
+pub(crate) fn save_project_hook_trust(
+    place: &Place,
+    folder: &str,
+    sha256: &str,
+    trusted: bool,
+) -> Result<(), Error> {
+    let text = read_text(place)?;
+    let quoted_hash = serde_json::to_string(sha256).map_err(|_| {
+        Error::EditRefused(EditRefused::Value {
+            key: "trusted_project_hooks".to_owned(),
+            why: "could not encode sha256 as JSON",
+        })
+    })?;
+    let literal = format!("{{ \"sha256\": {quoted_hash}, \"trusted\": {trusted} }}");
+    let parts = ["trusted_project_hooks", folder];
+    let updated = match text.as_deref() {
+        None => fresh_parts(&parts, &literal, &place.path, "trusted_project_hooks")?,
+        Some(existing) => {
+            File::parse(existing, &place.path)?;
+            let eol = if existing.contains("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            };
+            let mask = masked(existing);
+            let open = first_open(&mask)
+                .ok_or_else(|| unsafe_shape(&place.path, "its top level is not one object"))?;
+            let unit = unit_of(existing, &mask, open);
+            let spliced = Splicer {
+                text: existing,
+                mask: &mask,
+                eol,
+                unit: &unit,
+                place: &place.path,
+                key: "trusted_project_hooks",
+            }
+            .edit(open, 0, &parts, &Op::Set(literal))?;
+            File::parse(&spliced, &place.path).map_err(|error| {
+                Error::EditRefused(EditRefused::Result {
+                    key: "trusted_project_hooks".to_owned(),
+                    error: error.to_string(),
+                })
+            })?;
+            spliced
+        }
+    };
+    write_atomic(place, &updated)
 }
 
 fn unsafe_shape(place: &Path, why: &'static str) -> Error {

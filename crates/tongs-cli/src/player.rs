@@ -199,6 +199,7 @@ impl<'a> Printer<'a> {
             | Event::Noted { .. }
             // `tongs run -p` and `--script` register no tools, so nothing is changed and no page is checked.
             | Event::Checked { .. }
+            | Event::Hooked { .. }
             | Event::Received { .. }
             | Event::InboxRefused { .. }
             | Event::Posted { .. }

@@ -171,6 +171,9 @@ table! {
     Skills: "skills", Shape::NoArgument,
         "the Agent Skills loaded for this session",
         "the loaded, unlisted, skipped and shadowed skills: the chat answers with their list, which the UI draws in the transcript";
+    Hooks: "hooks", Shape::Words("trust"),
+        "the lifecycle hooks configured for this session; `trust` or `untrust` manages repository hooks",
+        "the configured hooks and whether any failed in the last run, or repository hooks trusted/untrusted and persisted to your config file";
     Stats: "stats", Shape::NoArgument,
         "last run and session speed: tokens a second, prompt processing, first token",
         "the speed figures read now: the chat answers with one row a model request of the last run and a row of the session's totals, which the UI draws in the transcript";
@@ -253,6 +256,8 @@ pub(crate) enum Command {
     Todo(Option<Word>),
     /// `/skills`.
     Skills,
+    /// `/hooks` with an optional subcommand (`trust` or `untrust`).
+    Hooks(Option<Word>),
     /// `/stats`.
     Stats,
     /// `/config`.
@@ -285,6 +290,7 @@ impl Command {
             Name::Memory => Command::Memory,
             Name::Todo => Command::Todo(argument.map(|words| Word(words.to_owned()))),
             Name::Skills => Command::Skills,
+            Name::Hooks => Command::Hooks(argument.map(|word| Word(word.to_owned()))),
             Name::Stats => Command::Stats,
             Name::Config => Command::Config,
             Name::Set => Command::Set(argument.and_then(|rest| {

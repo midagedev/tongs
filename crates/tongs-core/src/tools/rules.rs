@@ -36,6 +36,13 @@ pub const BUILTIN: [&str; 8] = [
     "read", "list", "grep", "write", "edit", "move", "shell", "page",
 ];
 
+/// Every built-in tool name a `pre_tool` or `post_tool` hook matcher may name directly, including the optional host
+/// tools (`remember`, `forget`, `todo`, `tell`, `skill`).
+pub const HOOK_TOOLS: [&str; 13] = [
+    "read", "list", "grep", "write", "edit", "move", "shell", "page", "remember", "forget", "todo",
+    "tell", "skill",
+];
+
 /// The most characters a rule's text has.
 // PIN(2026-12-11): a rule is a name or a short command pattern; 200 holds any sensible one and bounds what the config
 // error, the refusal and the journal repeat.
@@ -288,6 +295,157 @@ fn first_bad_char(text: &str) -> usize {
         .map_or(0, |(at, _)| at)
 }
 
+/// What a [`ToolMatcher`] matches: any tool (`*`), or one [`Shape`] from the permission-rule grammar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum MatcherShape {
+    /// Any tool call (`*`).
+    Any,
+    /// One parsed permission-rule shape.
+    Rule(Shape),
+}
+
+/// A tool matcher for `pre_tool` and `post_tool` hooks: the same grammar as [`Rule`] plus `*` for every tool,
+/// parsed by the same parser (one grammar, not a copy).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ToolMatcher {
+    source: String,
+    shape: MatcherShape,
+}
+
+impl ToolMatcher {
+    /// A matcher that matches every tool (`*`).
+    #[must_use]
+    pub fn any() -> Self {
+        Self {
+            source: "*".to_owned(),
+            shape: MatcherShape::Any,
+        }
+    }
+
+    /// Parses a tool matcher using the same grammar as [`Rule`], allowing `*` for any tool and bare `shell`.
+    ///
+    /// # Errors
+    ///
+    /// A [`RuleError`] naming the fault and its column.
+    pub fn parse(text: &str, known: &[&str]) -> Result<Self, RuleError> {
+        check_rule_text(text)?;
+        let shape = if text == "*" {
+            MatcherShape::Any
+        } else {
+            MatcherShape::Rule(parse_shape(text, true, known)?)
+        };
+        Ok(Self {
+            source: text.to_owned(),
+            shape,
+        })
+    }
+
+    /// The matcher text as written.
+    #[must_use]
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    /// Whether this matcher matches `plan`.
+    ///
+    /// For `shell(...)` patterns this uses the same over-approximating split as deny rules so a compound command such as
+    /// `echo x; rm -rf build` still triggers a `shell(rm *)` hook.
+    #[must_use]
+    pub fn matches(&self, plan: &Plan) -> bool {
+        match &self.shape {
+            MatcherShape::Any => true,
+            MatcherShape::Rule(shape) => shape_matches(shape, Sense::Deny, plan),
+        }
+    }
+}
+
+impl fmt::Display for ToolMatcher {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.source)
+    }
+}
+
+/// Validates non-emptiness, length bound, and outer padding shared by [`Rule`] and [`ToolMatcher`].
+fn check_rule_text(text: &str) -> Result<(), RuleError> {
+    let fail = |fault, at| RuleError::new(fault, text, at);
+    let chars = text.chars().count();
+    if chars == 0 {
+        return Err(fail(Fault::Empty, 0));
+    }
+    if chars > RULE_MAX_CHARS {
+        return Err(fail(Fault::TooLong { chars }, RULE_MAX_CHARS));
+    }
+    if text.starts_with(' ') {
+        return Err(fail(Fault::Padded, 0));
+    }
+    if text.ends_with(' ') {
+        return Err(fail(Fault::Padded, chars - 1));
+    }
+    Ok(())
+}
+
+/// Parses one [`Shape`] (tool name, `mcp__server__tool`, `mcp__server__*`, or `shell(words)`), shared by [`Rule`] and
+/// [`ToolMatcher`].
+fn parse_shape(text: &str, allow_bare_shell: bool, known: &[&str]) -> Result<Shape, RuleError> {
+    let unknown = || Fault::UnknownTool {
+        known: known.join(", "),
+    };
+    let fail = |fault, at| RuleError::new(fault, text, at);
+    match text.split_once('(') {
+        Some((tool, rest)) => Rule::shell_pattern(text, tool, rest, known),
+        None if text == "shell" && !allow_bare_shell => Err(fail(Fault::ShellNeedsPattern, 0)),
+        None if known.contains(&text) => Ok(Shape::Tool(
+            ToolName::new(text).map_err(|_| fail(unknown(), 0))?,
+        )),
+        None if is_mcp_tool(text) => Rule::mcp(text),
+        None => Err(fail(unknown(), 0)),
+    }
+}
+
+/// Evaluates `shape` against `plan` under `sense` (strict for allow, over-approximating for deny and hook matchers).
+fn shape_matches(shape: &Shape, sense: Sense, plan: &Plan) -> bool {
+    match shape {
+        Shape::Tool(name) => plan.tool() == name,
+        Shape::Server(server) => plan
+            .effects()
+            .iter()
+            .any(|effect| matches!(effect, Effect::Mcp { server: got, .. } if got == server)),
+        Shape::Shell(pattern) => {
+            plan.tool().as_str() == "shell" && admits_commands(sense, pattern, plan.effects())
+        }
+    }
+}
+
+/// Whether the commands `effects` start fit `pattern` under `sense`.
+fn admits_commands(sense: Sense, pattern: &Pattern, effects: &[Effect]) -> bool {
+    let commands: Vec<&str> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::Process { command, .. } => Some(command.as_str()),
+            Effect::Read(_)
+            | Effect::Write(_)
+            | Effect::Move { .. }
+            | Effect::Network { .. }
+            | Effect::Browser { .. }
+            | Effect::Host { .. }
+            | Effect::Mcp { .. }
+            | Effect::Memory { .. }
+            | Effect::Skill { .. } => None,
+        })
+        .collect();
+    match sense {
+        Sense::Allow => {
+            !commands.is_empty()
+                && commands
+                    .iter()
+                    .all(|command| Rule::allowed_command(pattern, command))
+        }
+        Sense::Deny => commands
+            .iter()
+            .any(|command| Rule::denied_command(pattern, command)),
+    }
+}
+
 impl Rule {
     /// Parses an allow rule; a bare tool name must be one of `known`.
     ///
@@ -308,34 +466,8 @@ impl Rule {
     }
 
     fn parse(text: &str, sense: Sense, known: &[&str]) -> Result<Self, RuleError> {
-        let unknown = || Fault::UnknownTool {
-            known: known.join(", "),
-        };
-        let fail = |fault, at| RuleError::new(fault, text, at);
-        let chars = text.chars().count();
-        if chars == 0 {
-            return Err(fail(Fault::Empty, 0));
-        }
-        if chars > RULE_MAX_CHARS {
-            return Err(fail(Fault::TooLong { chars }, RULE_MAX_CHARS));
-        }
-        if text.starts_with(' ') {
-            return Err(fail(Fault::Padded, 0));
-        }
-        if text.ends_with(' ') {
-            return Err(fail(Fault::Padded, chars - 1));
-        }
-        let shape = match text.split_once('(') {
-            Some((tool, rest)) => Self::shell_pattern(text, tool, rest, known)?,
-            None if text == "shell" && sense == Sense::Allow => {
-                return Err(fail(Fault::ShellNeedsPattern, 0));
-            }
-            None if known.contains(&text) => {
-                Shape::Tool(ToolName::new(text).map_err(|_| fail(unknown(), 0))?)
-            }
-            None if is_mcp_tool(text) => Self::mcp(text)?,
-            None => return Err(fail(unknown(), 0)),
-        };
+        check_rule_text(text)?;
+        let shape = parse_shape(text, sense == Sense::Deny, known)?;
         Ok(Self {
             source: text.to_owned(),
             sense,
@@ -464,47 +596,7 @@ impl Rule {
     /// operator; a deny rule for a command needs any part of the command between operators to fit.
     #[must_use]
     pub fn matches(&self, plan: &Plan) -> bool {
-        match &self.shape {
-            Shape::Tool(name) => plan.tool() == name,
-            Shape::Server(server) => plan
-                .effects()
-                .iter()
-                .any(|effect| matches!(effect, Effect::Mcp { server: got, .. } if got == server)),
-            Shape::Shell(pattern) => {
-                plan.tool().as_str() == "shell" && self.admits_commands(pattern, plan.effects())
-            }
-        }
-    }
-
-    /// Whether the commands `effects` start fit `pattern` the way this rule's sense reads them: an allow rule needs
-    /// every command to fit whole, a deny rule needs any one to fit in some part.
-    fn admits_commands(&self, pattern: &Pattern, effects: &[Effect]) -> bool {
-        let commands: Vec<&str> = effects
-            .iter()
-            .filter_map(|effect| match effect {
-                Effect::Process { command, .. } => Some(command.as_str()),
-                Effect::Read(_)
-                | Effect::Write(_)
-                | Effect::Move { .. }
-                | Effect::Network { .. }
-                | Effect::Browser { .. }
-                | Effect::Host { .. }
-                | Effect::Mcp { .. }
-                | Effect::Memory { .. }
-                | Effect::Skill { .. } => None,
-            })
-            .collect();
-        match self.sense {
-            Sense::Allow => {
-                !commands.is_empty()
-                    && commands
-                        .iter()
-                        .all(|command| Self::allowed_command(pattern, command))
-            }
-            Sense::Deny => commands
-                .iter()
-                .any(|command| Self::denied_command(pattern, command)),
-        }
+        shape_matches(&self.shape, self.sense, plan)
     }
 
     /// An allow rule's reading of one command, the way `sh` reads it: nothing in it but plain words (no operator, no

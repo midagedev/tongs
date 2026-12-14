@@ -42,7 +42,7 @@ mod tree;
 mod workspace;
 
 use std::fmt;
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -54,6 +54,7 @@ use tongs_core::engine::openai::{OpenAi, Wait};
 use tongs_core::engine::{Engine, EngineId};
 use tongs_core::entry::EngineEntry;
 use tongs_core::facts::EngineFacts;
+use tongs_core::hooks::Hooks;
 use tongs_core::ids::{RandomIds, SessionId};
 use tongs_core::journal::JournalError;
 use tongs_core::memory::Notebook;
@@ -769,8 +770,16 @@ pub(crate) fn chat(
         .telling(mail.outbox())
         .with_skills(Some(Arc::clone(&skills)))
         .holding(&process.person);
+    let hook_manager = init_chat_hooks(args, settings, env, &root, err)?;
+    let hooks = hook_manager.hooks();
+    let hook_start_rows = hook_manager.start_rows();
+    let project_hooks_row = hook_manager.invalid_note();
     let afloat = Afloat {
         sandbox_row: sandbox.row(),
+        project_hooks_row,
+        hook_start_rows,
+        hook_manager,
+        hooks,
         shell_names,
         sandbox_shown: sandbox.shown(),
         args,
@@ -822,6 +831,33 @@ pub(crate) fn chat(
     settled(exit, chatted.shutdown, left)
 }
 
+/// Initializes the interactive chat's [`crate::hooks::project::HookManager`], prompting on stdin/stderr when
+/// repository hooks await a trust decision.
+fn init_chat_hooks(
+    args: &ChatArgs,
+    settings: &Resolved,
+    env: Env<'_>,
+    root: &str,
+    err: &mut dyn Write,
+) -> Result<crate::hooks::project::HookManager, Failure> {
+    let (hook_shell_env, _) = shell_env(env, &settings.shell_env);
+    let stdin = io::stdin();
+    let mut stdin_lock = stdin.lock();
+    let interactive = stdin_lock.is_terminal().then_some((
+        &mut stdin_lock as &mut dyn BufRead,
+        &mut *err as &mut dyn Write,
+    ));
+    crate::hooks::project::HookManager::init_chat(
+        settings,
+        hook_shell_env,
+        PathBuf::from(root),
+        root.to_owned(),
+        args.trust_project_hooks.as_deref(),
+        interactive,
+    )
+    .map_err(Failure::Hooks)
+}
+
 /// The places a write or a move asks about whatever the mode and the rules say, resolved once for this chat: `.git`
 /// everywhere (and the directory a root `.git` link or `gitdir:` file leads to), and the config file in force and the
 /// state directory when they lie inside the work folder; a move of a folder that holds one of the last three asks too.
@@ -869,6 +905,14 @@ struct Afloat<'a> {
     tools: Tools,
     /// The row the start line says about a sandbox the machine could not give, when it could not.
     sandbox_row: Option<String>,
+    /// The notice printed when a repository-level hook file is invalid or a symlink.
+    project_hooks_row: Option<String>,
+    /// Start rows summarizing configured hooks and any untrusted repository hooks.
+    hook_start_rows: Vec<String>,
+    /// Live hooks manager for `/hooks`, `/hooks trust`, and `/hooks untrust`.
+    hook_manager: crate::hooks::project::HookManager,
+    /// User- and trusted-project lifecycle hooks (or `NoHooks`).
+    hooks: Arc<dyn Hooks>,
     /// What the names `--shell-env` asked for came to: the passed ones go into the place note, the skipped ones are said
     /// with the start rows.
     shell_names: ShellNames,
@@ -909,6 +953,7 @@ impl Afloat<'_> {
         info.extend(self.start.project_notice());
         info.extend(self.start.language_notice());
         info.extend(crate::skills::start_count_row(&self.skills));
+        info.extend(self.hook_start_rows.iter().cloned());
         info.extend(reach::row(basis.config.endpoint(), basis.settings.show));
         info
     }
@@ -942,6 +987,7 @@ impl Afloat<'_> {
             self.holder,
             self.args.no_tools,
             self.tools,
+            self.hooks,
             servers,
         )?;
         // The effort is settled with the facts kept for the engine, which the id the connect made known reads, with what the
@@ -973,6 +1019,7 @@ impl Afloat<'_> {
             .into_iter()
             .collect::<Vec<_>>();
         notes.extend(self.sandbox_row);
+        notes.extend(self.project_hooks_row);
         notes.extend(self.shell_names.row());
         notes.extend(crate::skills::skipped_rows(&self.skills));
         notes.extend(servers.start_rows());
@@ -1016,6 +1063,7 @@ impl Afloat<'_> {
                     effort,
                     mail: self.mail,
                     skills: self.skills,
+                    hook_manager: Some(self.hook_manager),
                     ..runtime::Fixed::of(
                         self.args,
                         &self.engaged.basis.settings,
@@ -1095,7 +1143,7 @@ async fn sail(mcp: &Mcp, afloat: Afloat<'_>, out: &mut dyn Write) -> Result<Ran,
     // terminal that cannot take the erasing of the start line is such a failure: the chat does not open on it.
     let sat = Box::pin(async {
         erased.map_err(Failure::Output)?;
-        afloat.sit(engine, &servers, &mut signals).await
+        Box::pin(afloat.sit(engine, &servers, &mut signals)).await
     })
     .await;
     let Ending { shutdown, said } = ended(&servers, cols, &mut signals, out).await;
@@ -1345,9 +1393,11 @@ fn harness_of(
     holder: Holder,
     no_tools: bool,
     tools: Tools,
+    hooks: Arc<dyn Hooks>,
     servers: &Servers,
 ) -> Result<Made, Failure> {
     let (harness, store) = engine_harness(served, journal, holder)?;
+    let harness = harness.hooks(hooks);
     let (asks_sent, asks) = mpsc::channel(ASKS);
     let (harness, names, mode) = if no_tools {
         (harness, Vec::new(), None)

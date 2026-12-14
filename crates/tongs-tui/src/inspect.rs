@@ -7,6 +7,7 @@
 use std::collections::VecDeque;
 
 use crate::buffer::Buffer;
+use crate::event::ToolFilter;
 use crate::layout::window_slice;
 use crate::msg::{Key, KeyCode};
 use crate::sessions::{hints, put_pair};
@@ -133,6 +134,20 @@ enum ItemDir {
     Prev,
 }
 
+/// Formats a byte count with ASCII thousands commas (`48112` -> `"48,112"`).
+pub(crate) fn format_commas(n: usize) -> String {
+    let digits = n.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
 /// Truncates `text` to at most `cap` bytes on a valid UTF-8 character boundary.
 fn cap_utf8(text: &str, cap: usize) -> String {
     if text.len() <= cap {
@@ -178,13 +193,15 @@ impl InspectLog {
         });
     }
 
-    /// Records a finished tool call, with the one line that says why it failed when the host gave one.
+    /// Records a finished tool call, with the one line that says why it failed when the host gave one,
+    /// and any `post_tool` result filter summary.
     pub(crate) fn push_tool(
         &mut self,
         name: &str,
         command: Option<&str>,
         outcome: &str,
         reason: Option<&str>,
+        filtered: Option<&ToolFilter>,
         took_ms: Option<u64>,
     ) {
         let title = match command {
@@ -192,6 +209,15 @@ impl InspectLog {
             _ => name.to_owned(),
         };
         let mut body = format!("tool: {name}\nstatus: {outcome}");
+        if let Some(filter) = filtered {
+            body.push_str("\nfiltered by hook ");
+            body.push_str(&clean(&filter.hook));
+            body.push_str(": ");
+            body.push_str(&format_commas(filter.original_bytes));
+            body.push_str(" → ");
+            body.push_str(&format_commas(filter.filtered_bytes));
+            body.push_str(" bytes");
+        }
         if let Some(reason) = reason {
             body.push_str("\nreason: ");
             body.push_str(&clean(reason.trim()));
@@ -662,7 +688,7 @@ mod tests {
     fn inspector_records_filters_and_scrolls_bounded_entries() {
         let mut log = InspectLog::default();
         log.push_thought("first line\nsecond line\nthird line", 3, 2_400);
-        log.push_tool("read", Some("src/main.rs"), "ok", None, Some(12));
+        log.push_tool("read", Some("src/main.rs"), "ok", None, None, Some(12));
         log.push_shell("cargo test", "exit 0", "ok 42 passed", Some(900));
 
         let mut view = InspectView::default();
@@ -699,12 +725,13 @@ mod tests {
     #[test]
     fn a_failed_calls_entry_carries_the_reason_line_and_an_ordinary_one_has_none() {
         let mut log = InspectLog::default();
-        log.push_tool("read", Some("a.rs"), "ok", None, Some(3));
+        log.push_tool("read", Some("a.rs"), "ok", None, None, Some(3));
         log.push_tool(
             "shell",
             Some("cp a ~/www/"),
             "exit 1",
             Some("cp: x: Permission denied \u{1b}[31m"),
+            None,
             Some(900),
         );
         let bodies: Vec<&str> = log

@@ -44,6 +44,11 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
   /skills         the Agent Skills
                   loaded for this
                   session
+  /hooks [trust]  the lifecycle hooks
+                  configured for this
+                  session; `trust` or
+                  `untrust` manages
+                  repository hooks
   /stats          last run and session
                   speed: tokens a
                   second, prompt
@@ -75,7 +80,7 @@ source: crates/tongs-tui/tests/ui/snapshots.rs
                   message, not as a
                   command
 
-  ↑ 60 lines above
+  ↑ 65 lines above
 ────────────────────────────────────────
 ›
   ⏎ send  ⇧⏎ newline      qwen3.8-27b q4
