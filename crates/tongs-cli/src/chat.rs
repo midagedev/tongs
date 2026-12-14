@@ -304,6 +304,10 @@ pub(crate) enum Start {
 }
 
 impl Start {
+    pub(crate) const fn is_new(&self) -> bool {
+        matches!(self, Self::New(..))
+    }
+
     pub(crate) fn with_skills(self, catalog: &SkillCatalog) -> Self {
         match self {
             Self::New(parts, work) => Self::New(
@@ -789,7 +793,7 @@ impl Afloat<'_> {
         let (effort, not_kept) = self
             .engaged
             .basis
-            .effort_learned(&asker, &harness, &engine_id)
+            .effort_learned(&asker, &harness, &engine_id, self.start.is_new())
             .await?;
         info.extend(not_kept);
         let (session, replay, began) = self

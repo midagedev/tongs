@@ -832,7 +832,8 @@ and each is a flag, a config key and a line that says what happened.
   `thinking_budget_asked: …`, stating plainly that 2xx gives no sign the server read the field; a 400 or 422 is kept
   as the fact `refused`, nothing is sent, and one row says so, `thinking_budget_refused: …`; any other answer or none keeps
   nothing, sends nothing and says `thinking_budget_unknown: …`, and the next start probes again. It never fails a start. A
-  start with a kept fact probes nothing and carries no `thinking_budget_asked` row. `TONGS_ASK_BUDGET=off` or `"ask_budget": "off"`
+  start with a kept fact probes nothing and carries no `thinking_budget_asked` row, and a reopened session (`-c`,
+  `--session`) does not probe either, so no probe completion request is sent before its resumed request. `TONGS_ASK_BUDGET=off` or `"ask_budget": "off"`
   turns the probe off: no budget is sent, one row says so as `thinking_budget_unknown: no thinking budget is sent — …`,
   and an `--effort` is refused by name, with why and the way out (`tongs doctor`, or `effort_field` in the engine's entry).
   `-p`, `--script` and `tongs config` ask nothing, ask for no effort and send what they always sent. A reopened session that

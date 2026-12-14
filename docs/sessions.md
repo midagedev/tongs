@@ -15,7 +15,9 @@ STATE/tmp/                        the files of your editor while Ctrl-G or /edit
 
 - The journal is the truth: every request is made from it, a branch is a path in it, and `tongs chat --session ID`
   reads it back. Its first line records the folder the session was started in. A journal line carries its format
-  version `v`; this build reads v1 and refuses another by name (`unknown_version`).
+  version `v`; this build reads v1 and refuses another by name (`unknown_version`). A reopened session can carry a
+  reasoning budget the first run did not send (when the server declares or saved facts record one and the session was
+  not started with thinking off); that changes a top-level request field, not the message prefix.
 - A session is open in one chat or run at a time. A second one is refused as `locked`. `tongs sessions` reads the
   journals without taking their locks, so it works beside an open chat.
 - `tongs sessions` prints one line for each session, in the order they were made: `ID LAST-ACTIVITY (UTC) TURNS HEADS

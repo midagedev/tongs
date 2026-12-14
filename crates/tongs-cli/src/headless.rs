@@ -957,7 +957,7 @@ impl Afloat<'_> {
         let placed = Placed::started(self.basis, engine_id.clone());
         let (effort, not_kept) = self
             .basis
-            .effort_learned(&asker, &harness, &engine_id)
+            .effort_learned(&asker, &harness, &engine_id, self.start.is_new())
             .await?;
         notes.extend(not_kept);
         let asks = Asks {

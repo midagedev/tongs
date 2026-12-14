@@ -83,13 +83,14 @@ impl Basis {
         asker: &OpenAi,
         harness: &Harness,
         id: &EngineId,
+        may_probe: bool,
     ) -> Result<(Settled, Option<String>), Failure> {
         let learning = effort::learn(
             asker,
             harness,
             id,
             &Ask::of(&self.settings),
-            self.settings.ask_budget.may_ask(),
+            may_probe && self.settings.ask_budget.may_ask(),
         )
         .await
         .map_err(Failure::Open)?;

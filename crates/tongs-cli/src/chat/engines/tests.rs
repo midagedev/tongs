@@ -1204,3 +1204,55 @@ fn an_address_the_variable_holds_is_a_start_on_an_address_alone_even_over_a_file
         "this session last ran on an address the command line gave, which cannot be found again"
     );
 }
+
+#[tokio::test]
+async fn a_reopen_effort_learn_never_probes_the_server_even_when_ask_budget_is_on() {
+    let server = FakeServer::builder(Profile::Bloomery)
+        .replies([Reply::text("ok")])
+        .start()
+        .await
+        .expect("fake server");
+    let dir = TempDir::new("engines-reopen-no-probe");
+    let file = config_of(&dir, &[("first", &server.url())]);
+    let args = chat_args(&format!("chat --config {}", file.display()));
+    let ask_on = |name: &str| (name == "TONGS_ASK_BUDGET").then(|| OsString::from("on"));
+    let basis = Basis::resolve(Os::Unix, args.config.as_deref(), &args.flags(), &ask_on)
+        .expect("resolved basis");
+    let engine = OpenAi::connect(OpenAiConfig::new(
+        Endpoint::parse(&server.url()).expect("endpoint"),
+    ))
+    .await
+    .expect("connected");
+    let id = engine.id().clone();
+    let asker = effort::handle(&engine);
+    let store = Arc::new(DirStore::new(dir.path().join("sessions"), Holder::fixed(1)));
+    let harness = Harness::new(
+        HarnessConfig::new(
+            store as Arc<dyn Store>,
+            Arc::new(RandomIds::new().expect("ids")),
+        )
+        .engine(Arc::new(engine)),
+    )
+    .expect("harness");
+
+    let (reopened, not_kept) = basis
+        .effort_learned(&asker, &harness, &id, false)
+        .await
+        .expect("reopen learn");
+    assert_eq!(not_kept, None, "reopen writes no fact");
+    assert_eq!(
+        reopened.reasoning,
+        tongs_core::wire::Reasoning::default(),
+        "without kept facts or /props, reopen sends no budget"
+    );
+    let posts = server
+        .requests()
+        .into_iter()
+        .filter(|request| request.method == "POST")
+        .count();
+    assert_eq!(
+        posts, 0,
+        "reopen must send zero POST requests before the resumed turn"
+    );
+    server.shutdown().await.expect("shutdown");
+}
