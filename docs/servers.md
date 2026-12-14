@@ -215,8 +215,9 @@ What each section shows, and where the field is named (fetched 2026-12-14):
   `Infinity`, with or without a sign and in any case, are shown as they are. A number is read from its first 19 digits
   and one power of ten, which may not pass 22 either way (the exponent and the digits behind the point together): up to
   2^53 in those digits the value is the nearest double, and past it, as a server that prints 17 digits does, it is within
-  one unit in the last place. So `0.000001` and `61.508333333333326` are read and `1e-30` and `1e30` are not. A line that
-  does not parse that way, or repeats a series, is counted in `N lines unreadable`; after 4096 lines the reading stops
+  one unit in the last place. So `0.000001` and `61.508333333333326` are read as numbers, and `1e-30` and `1e30` are
+  shown as the server wrote them (a string in `--json`). A line with no number, or one that repeats a series, is counted
+  in `N lines unreadable`; after 4096 lines the reading stops
   and a row says so.
 - bloomery-serve's `/cache` — `ram.limit_bytes`, `ram.used_bytes`, `ttl_s`, and per entry `id`, `kind`, `tokens`, `state`,
   `name`, `pinned`, `age_s`, `ttl_left_s` (<https://github.com/midagedev/bloomery/blob/main/docs/serving.md>, "GET
