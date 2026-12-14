@@ -16,6 +16,21 @@ change the public API of `tongs-core`, the journal format and the bytes a reques
 
 ### Fixes
 
+- **CLI Tokio blocking pool bounded so idle threads return between turns (#31):**
+  - Shared `app::build_runtime()` caps the Tokio `spawn_blocking` pool at `4` workers (derived from the four concurrent
+    blocking lanes in a CLI process: active turn/tool/journal/DNS, history append, UI refresh/branch/mention/list, and
+    inbox/overlap; zero nested blocking waits) with a `1 s` keep-alive (`max_blocking_threads(4)`,
+    `thread_keep_alive(1 s)`), preventing idle blocking workers from ratcheting up under Linux futex FIFO wakeups.
+  - Measured on x86_64 Linux with `tools/bench/soak.py` against release builds (`9,840,448 B -> 9,840,384 B`, `-64 B`):
+    - Inter-turn pause run (arms B and D, 54 s, `/new` every 2 turns, 2.5 s pause between turns, 1 s sampling, 1 ms
+      server delay): chat `/new` arm B median threads `4 -> 2` (returning to the 2 permanent threads between turns; RSS
+      median `12.02 -> 11.86 MiB`, anon median `2.72 -> 2.69 MiB`); headless `--inbox` arm D median threads `2 -> 2`
+      (main + active inbox poll; RSS median `11.90 -> 11.80 MiB`).
+    - Rapid 3-minute soak (arms A, B, and D, 0.05 h, `/new` every 5 turns, 0.3 s pause, 2 s sampling, 1 ms server
+      delay, 90 samples): arm A (91 turns) threads min `4 -> 2` / p50 `4 -> 4` / max `4 -> 4`, RSS p50
+      `12.96 -> 13.04 MiB`, anon last `4.12 -> 3.94 MiB`; arm B (76 turns, 16 sessions) threads min `2 -> 2` / p50
+      `4 -> 4` / max `4 -> 4`, RSS max `14.84 -> 14.68 MiB`, anon last `4.35 -> 4.11 MiB`; arm D (351–354 turns)
+      threads `1..3 -> 1..3`, RSS p50 `12.29 -> 12.38 MiB`.
 - **Frozen paths (`--freeze`, `permissions.frozen`) enforced against `shell`, MCP tools, and stop checks on every OS (#33):**
   - On macOS under Seatbelt confinement, frozen globs (with `!` carve-outs, ancestor-directory unlink denials, and
     Scheme-quoted POSIX ERE regexes for wildcards such as `*.lock`) are denied before `.git` and tongs config/state
